@@ -7210,8 +7210,6 @@ def executeTool(toolName, args, boolean bpsChecked = false) {
         case "hub_write_file": return toolWriteFile(args)
         case "hub_delete_file": return toolDeleteFile(args)
 
-        // Installed Apps Integration
-
         // HPM Package State
         case "hub_list_hpm_packages": return toolListHpmPackagesWithDrift(args)
 
