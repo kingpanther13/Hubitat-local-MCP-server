@@ -8,28 +8,35 @@ import support.ToolSpecBase
 class DeviceHealthTroubleshootingSpec extends ToolSpecBase {
     static final String CHECKINS = '/hub/reliability/checkins'
 
-    // Shaped like a firmware 2.5.3 reply: device ids are numbers, snooze keys are finding ids.
+    // Shaped like a live 2.5.3 reply: device findings carry no id/title/metrics, app findings carry no
+    // id, general findings do; device ids are numbers; snooze keys are device:/app:<kind>:<id> or a
+    // general finding's id, whose middle part need not equal its findingType (device:network:<id>).
     private static Map checkins() {
         [
-            generatedAt: '2026-11-17T16:58:01+0000', thresholdHours: 24, monitoredDeviceCount: 3,
+            generatedAt: '2026-11-17T17:35:35+0000', thresholdHours: 24, monitoredDeviceCount: 3,
+            backgroundMonitoringEnabled: true, backgroundScanIntervalHours: 1,
+            lastBackgroundScanAt: '2026-11-17T17:18:57+0000', scanDurationMillis: 4748,
             findings: [
                 deviceFinding(1, 'Kitchen Motion'),
                 deviceFinding(7, 'Garage Contact')
             ],
-            appFindings: [[id: 'app:missingSubscriptions:55', findingType: 'missingSubscriptions', deviceId: null,
-                appId: 55, appName: 'Porch Lights', appType: 'Rule-5.1', title: 'Porch Lights has no automatic trigger evidence',
-                severity: 'warning', explanation: 'No subscriptions were found.', subtitle: 'Rule-5.1',
-                observedAt: '2026-11-17T16:58:01+0000', metrics: [], recommendations: ['Open the rule and save it.'], affectedApps: []]],
+            appFindings: [[appId: 55, appName: 'Porch Lights', appType: 'Rule-5.1', findingType: 'missingSubscriptions',
+                title: 'Porch Lights has no automatic trigger evidence', severity: 'warning',
+                explanation: 'This enabled rule has no event subscriptions, pending schedules, or recognized endpoint triggers.',
+                metrics: [[label: 'Event subscriptions', value: 'None'], [label: 'Pending schedules', value: 'None']],
+                recommendations: ['Review whether the rule should have an automatic trigger.']]],
             generalFindings: [
                 [id: 'radio:zwaveUnhealthy', findingType: 'zwaveRadioUnhealthy', deviceId: null,
                     title: 'Z-Wave radio is not healthy', severity: 'critical',
                     explanation: 'The Z-Wave controller health check is reporting a problem.', subtitle: 'Z-Wave radio',
-                    observedAt: '2026-11-17T16:58:01+0000', metrics: [[label: 'Status', value: 'Unhealthy']],
+                    observedAt: '2026-11-17T17:35:35+0000', metrics: [[label: 'Status', value: 'Unhealthy']],
                     recommendations: ['Review Z-Wave Details and hub logs before restarting or resetting the radio.'], affectedApps: []],
-                [id: 'battery:lowBattery:7', findingType: 'lowBattery', deviceId: 7, title: 'Garage Contact battery is low',
-                    severity: 'warning', explanation: 'Battery is at 8%.', subtitle: 'Garage Contact',
-                    observedAt: '2026-11-17T16:58:01+0000', metrics: [[label: 'Battery', value: '8%']],
-                    recommendations: ['Replace the battery.'], affectedApps: []]
+                [id: 'device:network:7', findingType: 'missingIp', deviceId: 7, title: 'Garage Contact has no known IP address',
+                    severity: 'critical', explanation: 'The integration currently has no address for this device.',
+                    subtitle: 'Generic Matter Contact · Matter', observedAt: '2026-11-17T17:35:35+0000',
+                    metrics: [[label: 'IP address', value: 'Not available']],
+                    recommendations: ['Check device power and network connectivity.'],
+                    affectedApps: [[disabled: false, id: 55, label: 'Porch Lights']]]
             ],
             history: [[id: 'radio:zwaveUnhealthy:1794934626181', findingId: 'radio:zwaveUnhealthy',
                 findingType: 'zwaveRadioUnhealthy', title: 'Z-Wave radio is not healthy',
@@ -38,20 +45,18 @@ class DeviceHealthTroubleshootingSpec extends ToolSpecBase {
                 lowBatteryCriticalPercent: 10, zWaveWeakRssiThreshold: -95, zWaveRouteChangesThreshold: 10,
                 zigbeeWeakRssiThreshold: -85, zigbeeWeakLqiThreshold: 80, excludedDeviceIds: [1, 7],
                 ignoredRuleTriggerAppIds: [55], onDemandDeviceIds: [7],
-                snoozedUntil: ['device:checkinOverdue:1': 1894934626181L, 'device:checkinOverdue:7': 1894934626181L,
-                               'battery:lowBattery:7': 1894934626181L, 'radio:zwaveUnhealthy': 1894934626181L]],
-            backgroundMonitoringEnabled: true, backgroundScanIntervalHours: 1,
-            lastBackgroundScanAt: 1794934626181L, scanDurationMillis: 22
+                snoozedUntil: ['device:silentDevice:1': 1894934626181L, 'device:silentDevice:7': 1894934626181L,
+                               'device:network:7': 1894934626181L, 'app:missingSubscriptions:55': 1894934626181L]]
         ]
     }
 
     private static Map deviceFinding(int id, String name) {
-        [id: "device:checkinOverdue:${id}".toString(), findingType: 'checkinOverdue', deviceId: id, deviceName: name,
-            deviceType: 'Generic Zigbee Motion Sensor', protocol: 'Zigbee', room: 'Kitchen', title: "${name}: no recent communication observed".toString(),
-            severity: 'warning', explanation: 'Last activity exceeded the 24 hour check-in threshold.', subtitle: 'Zigbee',
-            observedAt: '2026-11-17T16:58:01+0000', hoursSilent: 30, thresholdHours: 24, evidenceSource: 'Last activity',
-            metrics: [[label: 'Hours silent', value: 30]], recommendations: ['Check the battery.'],
-            affectedApps: [[id: 55, label: 'Porch Lights', disabled: false]]]
+        [deviceId: id, deviceName: name, deviceType: 'Generic Zigbee Motion Sensor', protocol: 'Zigbee',
+            findingType: 'silentDevice', severity: 'warning', hoursSilent: 2583, thresholdHours: 24,
+            lastCommunicationAt: '2026-08-02T01:35:56+0000', evidenceSource: 'Last device activity',
+            expectedWakeupIntervalSeconds: null, missedWakeups: null,
+            recommendations: ['Wake the device manually and verify or replace its battery.'],
+            affectedApps: [[disabled: false, id: 55, label: 'Porch Lights']]]
     }
 
     private void devices(boolean bypass) {
@@ -92,7 +97,7 @@ class DeviceHealthTroubleshootingSpec extends ToolSpecBase {
         tc.findings*.deviceId == [1, 7]
         tc.findings[0].deviceName == 'Kitchen Motion'
         tc.appFindings*.appId == [55]
-        tc.generalFindings*.id == ['radio:zwaveUnhealthy', 'battery:lowBattery:7']
+        tc.generalFindings*.id == ['radio:zwaveUnhealthy', 'device:network:7']
         tc.settings.excludedDeviceIds == [1, 7]
         tc.settings.snoozedUntil.size() == 4
         !tc.containsKey('findingsWithheld')
@@ -115,7 +120,7 @@ class DeviceHealthTroubleshootingSpec extends ToolSpecBase {
         tc.settings.excludedDeviceIds == [1]
         tc.settings.onDemandDeviceIds == []
         tc.settings.ignoredRuleTriggerAppIds == [55]
-        tc.settings.snoozedUntil.keySet() == ['device:checkinOverdue:1', 'radio:zwaveUnhealthy'] as Set
+        tc.settings.snoozedUntil.keySet() == ['device:silentDevice:1', 'app:missingSubscriptions:55'] as Set
         tc.settings.lowBatteryWarningPercent == 20
         !tc.containsKey('history')
     }
