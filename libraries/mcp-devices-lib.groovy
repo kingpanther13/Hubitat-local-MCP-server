@@ -2513,7 +2513,7 @@ private Integer _pollSleepMs(pollIntervalMs, remainingMs, tickElapsedMs) {
 // caller error.
 def _resolveSinceWindow(args, hoursBack) {
     if (args.since == null) {
-        return [new Date(now() - (hoursBack * 3600000L)), "relative", hoursBack, null]
+        return [new Date(now() - ((hoursBack * 3600000L) as long)), "relative", hoursBack, null]
     }
     def parsed = _parseSinceArg(args.since)
     if (parsed == null) {
@@ -2532,7 +2532,13 @@ def _resolveSinceWindow(args, hoursBack) {
 }
 
 def toolGetDeviceHistory(args) {
-    def hoursBack = Math.min(args.hoursBack ?: 24, 168)
+    def hoursBack = 24
+    if (args.hoursBack != null) {
+        if (!(args.hoursBack instanceof Number) || args.hoursBack <= 0 || args.hoursBack > 168) {
+            throw new IllegalArgumentException("hoursBack must be a number greater than 0 and at most 168 (7 days), e.g. 0.5 for 30 minutes (got: ${_describeValueForError(args.hoursBack)})")
+        }
+        hoursBack = args.hoursBack
+    }
     def limit = Math.min(args.limit ?: 100, 500)
     def attributeFilter = args.attribute
     def (sinceDate, sinceMode, effectiveHoursBack, sinceEcho) = _resolveSinceWindow(args, hoursBack)
@@ -4440,13 +4446,13 @@ If no exact device match: suggest similar devices and get user confirmation befo
         ],
         [
             name: "hub_list_device_events",
-            description: """Event history for one device (deviceId), the events one installed app or rule emitted (appId), or with neither the location and hub events (mode, HSM, hub variables, reboots, low memory).[[FLAT_TRIM]] Device rows carry producedBy (what caused the event) and triggered (the apps it fired); attribute 'command-on' shows who sent a command. Without hoursBack, since, until or attribute, a device call returns its most recent events. Location rows carry kind 'location' or 'hub'.[[/FLAT_TRIM]]""",
+            description: """Event history for one device (deviceId), the events one installed app or rule emitted itself (appId), or with neither the location and hub events (mode, HSM, hub variables, reboots, low memory).[[FLAT_TRIM]] A command an app sends is not an event of that app: it appears in the target device's events. Device rows carry producedBy (what caused the event) and triggered (the apps it fired); attribute 'command-on' shows who sent a command. Without hoursBack, since, until or attribute, a device call returns its most recent events. Location rows carry kind 'location' or 'hub'.[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
                     deviceId: [type: ["string", "integer"], description: "Exclusive with appId; omit both for location and hub events"],
                     appId: [type: "integer", description: "Installed app or rule; exclusive with deviceId"],
-                    hoursBack: [type: "integer", description: "Max 168; ignored with since"],
+                    hoursBack: [type: "number", description: "Hours, over 0 and at most 168, e.g. 0.5; ignored with since"],
                     since: [type: ["string", "integer"], description: "Window start (exclusive): ISO-8601 with offset or epoch ms"],
                     until: [type: ["string", "integer"], description: "Window end (inclusive), same formats"],
                     attribute: [type: "string", description: "Device attribute, e.g. switch; location: mode, hsmStatus, hsmAlert or variable:<name> for a hub variable"],

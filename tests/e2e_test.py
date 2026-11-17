@@ -3358,6 +3358,13 @@ class TestRunner:
         by_int = self.client.call_tool("hub_list_device_events", {"deviceId": int(dev_id), "hoursBack": 168})
         assert by_int.get("deviceId") == str(dev_id) and by_int.get("source") == "device", \
             f"integer deviceId should echo as the string id {str(dev_id)!r}: {by_int}"
+        # A fractional hoursBack is a real window, not a crash; outside (0, 168] is refused.
+        half = self.client.call_tool("hub_list_device_events", {"deviceId": dev_id, "hoursBack": 0.5})
+        assert half.get("sinceMode") == "relative" and half.get("hoursBack") == 0.5 and \
+            isinstance(half.get("events"), list), f"hoursBack 0.5 must read a 30-minute window: {half}"
+        for bad in (0, 200):
+            self._expect_tool_refusal("hub_list_device_events", {"deviceId": dev_id, "hoursBack": bad},
+                                      "hoursBack must be a number greater than 0 and at most 168")
         bm = _bookmark_from(hist.get("events", []))
 
         # Seed only if the scaffold lacks >=2 distinct timestamps (rare -- it is the

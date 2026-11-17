@@ -108,6 +108,10 @@ def test_event_bookmark_reaches_history_after_expected_zero_refusals(refusal):
         if args["deviceId"] in (0, "0"):
             return _raw_tool_body({"success": False, "isError": True, "error": refusal}, is_error=True)
         assert str(args["deviceId"]) == "42"
+        hours = args.get("hoursBack")
+        if hours is not None and not 0 < hours <= 168:
+            return _raw_tool_body({"success": False, "isError": True, "error":
+                                   "hoursBack must be a number greater than 0 and at most 168"}, is_error=True)
         since = args.get("since")
         explicit = since is not None
         until = args.get("until")
