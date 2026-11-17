@@ -1768,6 +1768,20 @@ private Map _troubleshootingCenter() {
         Map out = [:]
         ["generatedAt", "thresholdHours", "monitoredDeviceCount", "findings", "appFindings", "generalFindings",
          "settings", "backgroundScanIntervalHours", "lastBackgroundScanAt"].each { if (data.containsKey(it)) out.put(it, data.get(it)) }
+        // The hub lists a snoozed finding like any other; its snooze sits only in settings, keyed by a
+        // general finding's id, else device:/app:<findingType>:<id>.
+        Map snoozes = (data.settings instanceof Map && data.settings.snoozedUntil instanceof Map) ? data.settings.snoozedUntil : [:]
+        long nowMs = now()
+        [findings: "device:", appFindings: "app:", generalFindings: null].each { key, prefix ->
+            def list = out.get(key)
+            if (!(list instanceof List)) return
+            list.each { f ->
+                if (!(f instanceof Map)) return
+                String snoozeKey = prefix == null ? f.id?.toString() : "${prefix}${f.findingType}:${prefix == 'device:' ? f.deviceId : f.appId}".toString()
+                def until = snoozes.get(snoozeKey)
+                if (until instanceof Number && ((Number) until).longValue() > nowMs) f.put("snoozedUntil", until)
+            }
+        }
         if (allowed == null) return out
         // Device-keyed general findings (low battery, weak signal, failed node) name a device too.
         Set hiddenIds = []

@@ -104,6 +104,24 @@ class DeviceHealthTroubleshootingSpec extends ToolSpecBase {
         result.summary.totalDevices == 2
     }
 
+    def 'a finding snoozed now carries snoozedUntil, matched by its own snooze key; an expired snooze is not shown'() {
+        given:
+        devices(true)
+        def reply = checkins()
+        reply.settings.snoozedUntil['device:silentDevice:7'] = 1000L
+        hubGet.register(CHECKINS) { JsonOutput.toJson(reply) }
+
+        when:
+        def tc = script.toolDeviceHealthCheck([includeTroubleshooting: true]).troubleshootingCenter
+
+        then:
+        tc.findings[0].snoozedUntil == 1894934626181L
+        !tc.findings[1].containsKey('snoozedUntil')
+        tc.appFindings[0].snoozedUntil == 1894934626181L
+        !tc.generalFindings[0].containsKey('snoozedUntil')
+        tc.generalFindings[1].snoozedUntil == 1894934626181L
+    }
+
     def 'with bypass OFF out-of-scope device findings and their settings entries are withheld'() {
         given:
         devices(false)
