@@ -1434,7 +1434,7 @@ private Map _deviceDependents(String deviceId, Map fj, dependentsCursor) {
         count = pageRows.size()
     }
     def dashboardIds = fj?.dashboards instanceof List ?
-        (fj.dashboards.findAll { it instanceof Map && it.id != null }.collect { it.id.toString() } as Set) : ([] as Set)
+        (fj.dashboards.findAll { it instanceof Map && it.id != null && it.selected == true }.collect { it.id.toString() } as Set) : ([] as Set)
     def rows = pageRows.collect { a ->
         def row = [id: a?.id, name: a?.name, label: a?.label, trueLabel: a?.trueLabel, disabled: a?.disabled == true, source: 'devicePage']
         if (dashboardIds.contains(a?.id?.toString())) row.legacyDashboard = true
@@ -1452,10 +1452,14 @@ private Map _deviceDependents(String deviceId, Map fj, dependentsCursor) {
         extra.each { a ->
             def row = a + [source: 'platform']
             def node = hierarchy?.get(a.id?.toString())
-            if (node) {
-                if (node.hidden) row.hidden = true
-                row.parentAppId = node.parentId
-                if (node.parentId != null) row.parentHidden = hierarchy.get(node.parentId)?.hidden == true
+            if (hierarchy != null) {
+                // The hub creates some apps itself (Easy Mobile Dashboards for every room and for All
+                // Devices) and leaves them off the Apps list, or hidden there, until the user adds one;
+                // a dependent like that is not something the user set up.
+                if (node?.parentId != null) row.parentAppId = node.parentId
+                if (node == null || node.hidden || (node.parentId != null && hierarchy.get(node.parentId)?.hidden)) {
+                    row.notAddedByUser = true
+                }
             }
             rows << row
         }
@@ -4378,7 +4382,7 @@ def _getAllToolDefinitions_partDevices() {
         ],
         [
             name: "hub_get_device",
-            description: """Inspect one device. Default summary gives capabilities, current attributes and commands; waitFor blocks until an attribute matches. Use mode='configuration' before updates[[FLAT_TRIM]] to discover editable fields, saved preferences, types/defaults/options and driver information; mode='details' exposes configuration and other device information by section[[/FLAT_TRIM]].[[FLAT_TRIM]] Read status distinguishes unavailable information from unset values.[[/FLAT_TRIM]] Before deleting, disabling or replacing a device, read sections=['relationships']: appsUsing lists every app that uses it.[[FLAT_TRIM]] Each row says where it came from (source devicePage or platform) and marks legacyDashboard, hidden and parentHidden entries, so dashboards and hidden-parent children can be told from automations. See hub_get_tool_guide(section='performance_devices').[[/FLAT_TRIM]]""",
+            description: """Inspect one device. Default summary gives capabilities, current attributes and commands; waitFor blocks until an attribute matches. Use mode='configuration' before updates[[FLAT_TRIM]] to discover editable fields, saved preferences, types/defaults/options and driver information; mode='details' exposes configuration and other device information by section[[/FLAT_TRIM]].[[FLAT_TRIM]] Read status distinguishes unavailable information from unset values.[[/FLAT_TRIM]] Before deleting, disabling or replacing a device, read sections=['relationships']: appsUsing lists every app that uses it.[[FLAT_TRIM]] Each row says where it came from (source devicePage or platform) and marks legacyDashboard and notAddedByUser entries, so dashboards and apps the hub created on its own can be told from automations. See hub_get_tool_guide(section='performance_devices').[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [

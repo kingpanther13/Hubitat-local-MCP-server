@@ -9,7 +9,7 @@ import support.ToolSpecBase
  * _installedAppHierarchy). Gateway: hub_read_devices -> hub_get_device.
  *
  * Covers: the device page's appsUsing joined with the apps only getAppsUsingDevice reports,
- * the source / legacyDashboard / hidden / parentHidden markers, the /hub2/appsList read only
+ * the source / legacyDashboard / notAddedByUser markers, the /hub2/appsList read only
  * when platform-only rows exist, parentApp identity-only redaction, count and countMismatch,
  * a malformed appsUsing, both lookups failing, dependentsCursor paging and its validation,
  * and the dispatch envelope in both catalog modes.
@@ -45,16 +45,16 @@ class ToolGetDeviceDependentsSpec extends ToolSpecBase {
         then:
         r.appsUsing*.id == [100, 3L]
         r.appsUsing[0].source == 'devicePage'
-        !r.appsUsing[0].containsKey('parentHidden')
+        !r.appsUsing[0].containsKey('notAddedByUser')
         r.appsUsing[1] == [id: 3L, name: 'Easy Mobile Dashboard', label: 'Favorites', trueLabel: null, disabled: false,
-                           source: 'platform', parentAppId: '2', parentHidden: true]
+                           source: 'platform', parentAppId: '2', notAddedByUser: true]
         r.appsUsingCount == 2
         !r.containsKey('countMismatch')
         !r.containsKey('platformLookup')
         !r.containsKey('appListLookup')
     }
 
-    def "marks a hidden platform-only app itself"() {
+    def "marks a platform-only app the Apps list hides as not added by the user"() {
         given:
         device('42', [appsUsing: [], appsUsingCount: 0])
         script.metaClass.getAppsUsingDevice = { Long id -> [[id: 9L, name: 'Internal', label: 'Internal']] }
@@ -64,9 +64,41 @@ class ToolGetDeviceDependentsSpec extends ToolSpecBase {
         def row = relationships('42').appsUsing[0]
 
         then:
-        row.hidden == true
-        row.parentAppId == null
-        !row.containsKey('parentHidden')
+        row.notAddedByUser == true
+        !row.containsKey('hidden')
+        !row.containsKey('parentAppId')
+    }
+
+    def "marks a platform-only app missing from the Apps list as not added by the user"() {
+        given: 'the hub leaves its own Easy Mobile Dashboards off the Apps list entirely'
+        device('42', [appsUsing: [], appsUsingCount: 0])
+        script.metaClass.getAppsUsingDevice = { Long id -> [[id: 12L, name: 'Easy Mobile Dashboard', label: 'All Devices']] }
+        hubGet.register('/hub2/appsList') { p -> JsonOutput.toJson([apps: [[data: [id: 88, name: 'Easy Dashboards', hidden: false], children: []]]]) }
+
+        when:
+        def row = relationships('42').appsUsing[0]
+
+        then:
+        row.source == 'platform'
+        row.notAddedByUser == true
+        !row.containsKey('parentAppId')
+    }
+
+    def "leaves a platform-only app the user added unmarked, with its parent"() {
+        given:
+        device('42', [appsUsing: [], appsUsingCount: 0])
+        script.metaClass.getAppsUsingDevice = { Long id -> [[id: 582L, name: 'Easy Dashboard', label: 'Mine']] }
+        hubGet.register('/hub2/appsList') { p ->
+            JsonOutput.toJson([apps: [[data: [id: 88, name: 'Easy Dashboards', hidden: false],
+                                       children: [[data: [id: 582, name: 'Mine', hidden: false], children: []]]]]])
+        }
+
+        when:
+        def row = relationships('42').appsUsing[0]
+
+        then:
+        row.parentAppId == '88'
+        !row.containsKey('notAddedByUser')
     }
 
     def "skips the app list when the platform lookup adds nothing"() {
@@ -82,10 +114,11 @@ class ToolGetDeviceDependentsSpec extends ToolSpecBase {
         !hubGet.calls.any { it.path == '/hub2/appsList' }
     }
 
-    def "marks legacy Hubitat Dashboards from the device page's dashboard list"() {
+    def "marks legacy Hubitat Dashboards that have the device selected"() {
         given:
-        device('42', [appsUsing: [[id: 100, name: 'Rule-5.1', label: 'R'], [id: 7, name: 'Dashboard', label: 'Kitchen']],
-                      appsUsingCount: 2, dashboards: [[id: 7, name: 'Kitchen', selected: true], [id: 8, name: 'Hall', selected: false]]])
+        device('42', [appsUsing: [[id: 100, name: 'Rule-5.1', label: 'R'], [id: 7, name: 'Dashboard', label: 'Kitchen'],
+                                  [id: 8, name: 'Dashboard', label: 'Hall']],
+                      appsUsingCount: 3, dashboards: [[id: 7, name: 'Kitchen', selected: true], [id: 8, name: 'Hall', selected: false]]])
         script.metaClass.getAppsUsingDevice = { Long id -> [] }
 
         when:
@@ -94,6 +127,7 @@ class ToolGetDeviceDependentsSpec extends ToolSpecBase {
         then:
         !rows[0].containsKey('legacyDashboard')
         rows[1].legacyDashboard == true
+        !rows[2].containsKey('legacyDashboard')
     }
 
     def "keeps the platform rows unmarked and says so when the app list cannot be read"() {

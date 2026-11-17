@@ -2940,7 +2940,7 @@ Tools in this section have mixed gate requirements. `hub_list_apps` (scope=insta
 }
 ```
 
-**Expected**: Calls `hub_get_device` with valid deviceId, `mode='details'` and `sections=['relationships']`. Returns `sections.relationships.appsUsing`, each row with `source` (`devicePage` or `platform`). AI lists app names/labels and can tell dashboard or hidden-parent rows (`legacyDashboard`, `parentHidden`) from automations.
+**Expected**: Calls `hub_get_device` with valid deviceId, `mode='details'` and `sections=['relationships']`. Returns `sections.relationships.appsUsing`, each row with `source` (`devicePage` or `platform`). AI lists app names/labels and can tell dashboard rows the user never added (`legacyDashboard`, `notAddedByUser`) from automations.
 
 ### T204 — Find apps using a fake device (error handling)
 
