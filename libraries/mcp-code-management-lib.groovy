@@ -2729,125 +2729,6 @@ def toolListInstalledApps(args) {
     }
 }
 
-// getAppsUsingDevice(Long) from the app API, projected like the appsUsing rows. Null when the
-// platform lacks it (firmware before 2.5.2) or the call fails.
-def _platformAppsUsingDevice(String deviceId) {
-    if (!(deviceId ==~ /\d+/)) return null
-    try {
-        def apps = getAppsUsingDevice(deviceId as Long)
-        if (!(apps instanceof List)) return null
-        return apps.findAll { it != null }.collect { a ->
-            def disabled = null
-            try { disabled = a.disabled } catch (Exception ignored) { }
-            def trueLabel = null
-            try { trueLabel = a.trueLabel } catch (Exception ignored) { }
-            [id: a.id, name: a.name, label: a.label, trueLabel: trueLabel, disabled: disabled == true]
-        }
-    } catch (Exception e) {
-        mcpLog(_hubFirmwareBefore("2.5.2") ? "debug" : "warn", "installed-apps", "getAppsUsingDevice(${deviceId}) unavailable: ${e.message}")
-        return null
-    }
-}
-
-def toolGetDeviceInUseBy(args) {
-    if (!args?.deviceId) throw new IllegalArgumentException("deviceId is required")
-    def deviceId = args.deviceId.toString().trim()
-    boolean listed = _requireDeviceToolAccess(deviceId)
-
-    try {
-        def responseText = hubInternalGet("/device/fullJson/${deviceId}")
-        if (!responseText) {
-            return [success: false, error: "Empty response from /device/fullJson/${deviceId}", note: "Device ID may not exist."]
-        }
-        def parsed
-        try {
-            parsed = new groovy.json.JsonSlurper().parseText(responseText)
-        } catch (Exception parseErr) {
-            return [success: false, error: "Failed to parse device JSON: ${parseErr.message}", note: "Device ID '${deviceId}' may not exist, or firmware changed the endpoint format."]
-        }
-
-        // Unknown native ids can return parseable JSON with empty appsUsing. Require
-        // matching identity for bypass-only access before reporting no dependents.
-        if (!(parsed instanceof Map) || (!listed &&
-            (!(parsed.device instanceof Map) || parsed.device.id?.toString() != deviceId))) {
-            return [success: false, deviceId: deviceId,
-                    error: "Device metadata could not be verified for ${deviceId}.",
-                    note: "Verify the device exists in the native Devices page and retry."]
-        }
-
-        // Defensive shape check: if firmware drifts and appsUsing arrives as a Map
-        // (or anything other than List), the collect{} below would produce all-null
-        // entries silently. Surface that loud rather than letting the paginator
-        // hand the LLM a bag of nulls. _typeName labels the shape (the sandbox returns
-        // null for .class on parsed-Map values).
-        if (parsed?.appsUsing != null && !(parsed.appsUsing instanceof List)) {
-            String shape = _typeName(parsed.appsUsing)
-            mcpLog("warn", "installed-apps", "hub_list_device_dependents: appsUsing is ${shape} not List for device ${deviceId} -- treating as empty")
-            return [success: false, deviceId: deviceId, error: "Firmware returned unexpected appsUsing shape: ${shape}", note: "Hub firmware may have changed the /device/fullJson endpoint contract."]
-        }
-        def appsUsing = parsed?.appsUsing ?: []
-        def count
-        try {
-            count = (parsed?.appsUsingCount != null) ? (parsed.appsUsingCount as Integer) : appsUsing.size()
-        } catch (NumberFormatException ne) {
-            // A non-numeric appsUsingCount is a firmware/paging signal worth recording
-            // (e.g. hub returns "42+" for truncated counts); fall back to the list size
-            // so the caller still gets a usable count.
-            mcpLog("warn", "installed-apps", "hub_list_device_dependents: non-numeric appsUsingCount '${parsed?.appsUsingCount}' for device ${deviceId}; using appsUsing.size()=${appsUsing.size()}")
-            count = appsUsing.size()
-        }
-
-        def appsUsingList = appsUsing.collect { a ->
-            [
-                id: a?.id,
-                name: a?.name,         // app type name (e.g. "Room Lights", "Rule-5.1")
-                label: a?.label,       // user-visible label, may include HTML decoration
-                trueLabel: a?.trueLabel,  // label stripped of HTML (null if same as label)
-                disabled: a?.disabled == true
-            ]
-        }
-        // The platform's getAppsUsingDevice() (firmware 2.5.2) also reports apps the device page
-        // leaves out of appsUsing, such as Easy Mobile Dashboards; add those it alone returns.
-        boolean countMismatch = (count != appsUsingList.size())
-        def seen = appsUsingList.collect { it.id?.toString() } as Set
-        def platformApps = _platformAppsUsingDevice(deviceId)
-        def extra = (platformApps ?: []).findAll { !seen.contains(it.id?.toString()) }
-        if (extra) {
-            appsUsingList.addAll(extra)
-            count = Math.max(count as int, appsUsingList.size())
-        }
-        def cursor = args?.cursor
-        def paged = _paginateList(appsUsingList, cursor, 100, "hub_list_device_dependents")
-        def result = [
-            deviceId: deviceId,
-            // extraBreadcrumb is the canonical UI breadcrumb label; fall back to .name or
-            // .label if a future firmware drops that field so callers still get a usable
-            // device-name string instead of silent null.
-            deviceName: parsed?.extraBreadcrumb ?: parsed?.name ?: parsed?.label,
-            appsUsing: paged.page,
-            count: count
-        ]
-        // The device page's raw parentApp carries the app type's OAuth secret; keep its identity only.
-        def pa = parsed?.parentApp
-        if (pa instanceof Map) result.parentApp = [id: pa.id, name: pa.name, label: pa.label, parentAppId: pa.parentAppId]
-        if (platformApps == null && !_hubFirmwareBefore("2.5.2")) result.platformLookup = "unavailable"
-        // Surface the count/array disparity when firmware reports an appsUsingCount that
-        // doesn't match the appsUsing array length (truncation / paging signal), measured
-        // before the platform lookup above added its entries.
-        if (countMismatch) {
-            result.countMismatch = "appsUsingCount=${parsed?.appsUsingCount} but appsUsing array carries ${appsUsing.size()} entries -- firmware may be truncating"
-        }
-        if (cursor != null) {
-            result.total = appsUsingList.size()
-            if (paged.nextCursor != null) result.nextCursor = paged.nextCursor
-        }
-        return result
-    } catch (Exception e) {
-        mcpLogError("installed-apps", "hub_list_device_dependents failed for device ${deviceId}", e)
-        return [success: false, error: "Failed: ${e.message}", note: "Verify the device ID is valid and the Read master is enabled."]
-    }
-}
-
 def _getAllToolDefinitions_partCodeManagement() {
     // The list builds in a closure so its strings live in the closure's own class: the app class is
     // near the JVM 65,535 constant-pool limit.
@@ -3136,19 +3017,6 @@ A transport drop can lose the response while the hub still commits this write; v
                 required: ["appId"]
             ]
         ],
-        // Installed Apps Integration (built-in + user app visibility)
-        [
-            name: "hub_list_device_dependents",
-            description: """List all apps that reference a specific device[[FLAT_TRIM]] (Room Lighting instances, Rule Machine rules, Groups and Scenes, Mode Manager, dashboards, Maker API, Echo Skill, etc.)[[/FLAT_TRIM]] — critical before device cleanup, troubleshooting, or reassignment.[[FLAT_TRIM]] Requires the Read master.[[/FLAT_TRIM]]""",
-            inputSchema: [
-                type: "object",
-                properties: [
-                    deviceId: [type: "string", description: "Device ID from hub_list_devices"],
-                    cursor: [type: "string", description: "Opt-in pagination cursor for the appsUsing list. Omit for unbounded; pass \"\" for the first page, iterate nextCursor (page size 100)."]
-                ],
-                required: ["deviceId"]
-            ]
-        ],
     ] }
     return defs()
 }
@@ -3161,7 +3029,7 @@ def _readOnlyToolNames_partCodeManagement() {
         // Apps/drivers (read)
         "hub_list_apps", "hub_list_drivers", "hub_list_libraries", "hub_get_source",
         // Installed apps (read) -- instances list folded into hub_list_apps(scope='instances').
-        "hub_list_device_dependents", "hub_get_app_config"
+        "hub_get_app_config"
     ]
 }
 
@@ -3198,7 +3066,6 @@ def _toolDisplayMeta_partCodeManagement() {
         hub_create_library: [title: "Install Library", summary: "Install a new Groovy library."],
         hub_update_library: [title: "Update Library Code", summary: "Modify an existing library's source code."],
         hub_delete_item: [title: "Delete Code Item", summary: "Permanently delete an app, driver, or library (auto-backs up first)."],
-        hub_list_device_dependents: [title: "List Device Dependents", summary: "Find all apps that reference a device."],
         hub_get_app_config: [title: "Get App Configuration", summary: "Read an installed app's configuration page."]
     ]
 }

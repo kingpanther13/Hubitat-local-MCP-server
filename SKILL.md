@@ -110,7 +110,7 @@ The server uses a **category gateway proxy** pattern to reduce the MCP `tools/li
 Read gateways (`hub_read_*`, every sub-tool read-only):
 | Gateway | Tools | Domain |
 |---------|-------|--------|
-| `hub_read_apps_code` | 10 | List apps/drivers/libraries/bundles, get source, backups (list/get), device-in-use-by lookup, app config inspection with linked pages, HPM package state (read-only) |
+| `hub_read_apps_code` | 9 | List apps/drivers/libraries/bundles, get source, backups (list/get), app config inspection with linked pages, HPM package state (read-only) |
 | `hub_read_devices` | 5 | List/get devices (with an optional attribute wait), device events, compatible-device catalog search, Hub Mesh read incl. available device/variable links (read-only) |
 | `hub_read_diagnostics` | 6 | Logs page tabs (log history, stats, cloud calls, events, jobs, hub actions) and the MCP log, metrics, memory history, device health, radio details (zwave/zigbee), captured states (read-only) |
 | `hub_read_files` | 2 | File Manager list + read (read-only) |

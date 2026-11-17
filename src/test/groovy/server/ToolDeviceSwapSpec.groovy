@@ -413,7 +413,7 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
         result.note.contains('child')
         result.note.contains('hub_manage_virtual_device')
         result.note.contains('free-standing')
-        result.note.contains('hub_list_device_dependents')
+        result.note.contains("sections=['relationships']")
 
         and: 'cleanup deleted the transient instance and NO oldDev write (or any wizard step) was attempted'
         calls.findAll { it.step == 'delete' }*.path == ["/installedapp/delete/${SWAP_APP_ID}".toString()]

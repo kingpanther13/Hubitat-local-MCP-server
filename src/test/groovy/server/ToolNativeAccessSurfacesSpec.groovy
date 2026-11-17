@@ -92,11 +92,11 @@ class ToolNativeAccessSurfacesSpec extends ToolSpecBase {
         }
 
         when:
-        def result = script.toolGetDeviceInUseBy([deviceId: '42'])
+        def result = script.toolGetDevice('42', 'details', ['relationships'])
 
         then:
-        result.count == 1
-        result.appsUsing*.id == [8]
+        result.sections.relationships.appsUsingCount == 1
+        result.sections.relationships.appsUsing*.id == [8]
 
         where:
         ownership    | bypass
@@ -114,12 +114,12 @@ class ToolNativeAccessSurfacesSpec extends ToolSpecBase {
         hubGet.register('/device/fullJson/42') { body }
 
         when:
-        def result = script.toolGetDeviceInUseBy([deviceId: '42'])
+        def result = script.toolGetDevice('42', 'details', ['relationships'])
 
         then:
         result.success == false
         result.error
-        !result.containsKey('appsUsing')
+        !result.containsKey('sections')
 
         where:
         body << ['{}', '{"device":{},"appsUsing":[]}', '{"device":{"id":99},"appsUsing":[]}', '[]', 'invalid']
@@ -127,7 +127,7 @@ class ToolNativeAccessSurfacesSpec extends ToolSpecBase {
 
     def 'dependents denies unselected without bypass before HTTP'() {
         when:
-        script.toolGetDeviceInUseBy([deviceId: '42'])
+        script.toolGetDevice('42', 'details', ['relationships'])
 
         then:
         thrown(IllegalArgumentException)

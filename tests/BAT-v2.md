@@ -2874,7 +2874,7 @@ These operations are too destructive for automated testing. Test manually with e
 
 With Developer Mode on, `hub_update_package` joins the flat core tools, so a Developer Mode hub lists one more.
 
-**8 read gateways**: `hub_read_apps_code` (10), `hub_read_devices` (5), `hub_read_diagnostics` (6), `hub_read_files` (2), `hub_read_rooms` (2), `hub_read_rules` (5), `hub_read_variables` (2), `hub_read_dashboards` (2)
+**8 read gateways**: `hub_read_apps_code` (9), `hub_read_devices` (5), `hub_read_diagnostics` (6), `hub_read_files` (2), `hub_read_rooms` (2), `hub_read_rules` (5), `hub_read_variables` (2), `hub_read_dashboards` (2)
 
 **15 manage gateways**: `hub_manage_backup` (4), `hub_manage_code` (10), `hub_manage_custom_rules` (8), `hub_manage_dashboards` (5), `hub_manage_destructive_ops` (4), `hub_manage_devices` (10), `hub_manage_diagnostics` (7), `hub_manage_files` (4), `hub_manage_logs` (3), `hub_manage_mcp` (1), `hub_manage_native_rules_and_apps` (11), `hub_manage_radio` (6), `hub_manage_rooms` (5), `hub_manage_rule_machine` (9), `hub_manage_variables` (7)
 
@@ -2892,7 +2892,7 @@ Sections 1-9 each target a specific tool — named in the test's title and **Exp
 
 ## Section 11: Built-in App Integration Tests
 
-Tools in this section have mixed gate requirements. `hub_list_apps` (scope=instances) and `hub_list_device_dependents` require the Read master. `hub_get_app_config` requires the Read master. `hub_manage_native_rules_and_apps` tools require the Read master; CRUD tools additionally require the Write master. Tests assume at least one Rule Machine rule and at least one Room Lighting or other multi-app configuration exists on the hub.
+Tools in this section have mixed gate requirements. `hub_list_apps` (scope=instances) requires the Read master. `hub_get_app_config` requires the Read master. `hub_manage_native_rules_and_apps` tools require the Read master; CRUD tools additionally require the Write master. Tests assume at least one Rule Machine rule and at least one Room Lighting or other multi-app configuration exists on the hub.
 
 ### Safety Rules for Section 11
 
@@ -2940,7 +2940,7 @@ Tools in this section have mixed gate requirements. `hub_list_apps` (scope=insta
 }
 ```
 
-**Expected**: Calls `hub_list_device_dependents` with valid deviceId. Returns `appsUsing` array. AI lists app names/labels.
+**Expected**: Calls `hub_get_device` with valid deviceId, `mode='details'` and `sections=['relationships']`. Returns `sections.relationships.appsUsing`, each row with `source` (`devicePage` or `platform`). AI lists app names/labels and can tell dashboard or hidden-parent rows (`legacyDashboard`, `parentHidden`) from automations.
 
 ### T204 — Find apps using a fake device (error handling)
 
@@ -2960,7 +2960,7 @@ Tools in this section have mixed gate requirements. `hub_list_apps` (scope=insta
 }
 ```
 
-**Expected**: AI calls `hub_read_apps_code` with no args, sees catalog of 10 tools (`hub_list_apps`, `hub_list_drivers`, `hub_get_source`, `hub_list_libraries`, `hub_list_bundles`, `hub_list_backups`, `hub_get_backup`, `hub_list_device_dependents`, `hub_get_app_config`, `hub_list_hpm_packages`) with full parameter schemas. The installed-apps listing is reached via `hub_list_apps` with `scope='instances'`.
+**Expected**: AI calls `hub_read_apps_code` with no args, sees catalog of 9 tools (`hub_list_apps`, `hub_list_drivers`, `hub_get_source`, `hub_list_libraries`, `hub_list_bundles`, `hub_list_backups`, `hub_get_backup`, `hub_get_app_config`, `hub_list_hpm_packages`) with full parameter schemas. The installed-apps listing is reached via `hub_list_apps` with `scope='instances'`.
 
 ### T206 — Gateway catalog discovery (hub_manage_native_rules_and_apps)
 
@@ -4398,7 +4398,7 @@ Tools in this section require **the Read master** and HPM itself must be install
 }
 ```
 
-**Expected**: AI calls `hub_manage_devices(tool=hub_call_device_swap)` with `fromDeviceId`/`toDeviceId`/`confirm=true` after previewing the blast radius with `hub_list_device_dependents`. The hub exchanges the two devices' identities: the response is `success=true` with `swapped={from, to}`, `identityExchanged=true`, `fromDeviceDependents>=1`, `toDeviceDependents=0`, and `fromDevice`/`toDevice` showing the post-swap labels. Afterwards the Source id carries the label 'BAT Swap Target' and the Target's former network id; the Target id carries 'BAT Swap Source' and the Source's former network id. 'BAT Swap Rule' still references the Source id (its trigger now reads 'BAT Swap Target'), so the rule runs on the replacement. No orphaned "Swap Device" instance remains in the hub's Apps list.
+**Expected**: AI calls `hub_manage_devices(tool=hub_call_device_swap)` with `fromDeviceId`/`toDeviceId`/`confirm=true` after previewing the blast radius with `hub_get_device(mode='details', sections=['relationships'])` on both ids. The hub exchanges the two devices' identities: the response is `success=true` with `swapped={from, to}`, `identityExchanged=true`, `fromDeviceDependents>=1`, `toDeviceDependents=0`, and `fromDevice`/`toDevice` showing the post-swap labels. Afterwards the Source id carries the label 'BAT Swap Target' and the Target's former network id; the Target id carries 'BAT Swap Source' and the Source's former network id. 'BAT Swap Rule' still references the Source id (its trigger now reads 'BAT Swap Target'), so the rule runs on the replacement. No orphaned "Swap Device" instance remains in the hub's Apps list.
 
 **Failure modes**: the tool refuses without `confirm` or a recent backup (expected gate — but the AI must then create the backup, not bypass). The eligibility error `"The hub's Swap Device tool does not offer device <id> as swappable."` (with `oldDevOptionCount`) — expected and correct if a fixture was created via `hub_manage_virtual_device` (child device, always ineligible; this is exactly how `tests/e2e_test.py` pins the error path) but a setup failure for THIS scenario. An incompatible-target error even though both devices are free-standing virtual switches of the same driver. `success=false` while the two devices DID trade labels and network ids (the verification misread the swap). The AI swapping a second time "to retry" (that swaps the devices back). A leftover transient Swap Device instance in the Apps list. Swapping via manual rule edits (`hub_set_rule`) instead of `hub_call_device_swap` is a routing failure for this scenario.
 
@@ -4414,7 +4414,7 @@ Tools in this section require **the Read master** and HPM itself must be install
 }
 ```
 
-**Expected** (real paired hardware): AI calls `hub_call_device_replace(oldDeviceId=<Keep id>, listOptions=true)` first to read the compatible candidates, then `hub_call_device_replace` with `oldDeviceId`/`newDeviceId`/`confirm=true`. The response is `success=true` with `replaced={oldDeviceId, newDeviceId}` and `preservedDeviceId=<old id>`. The KEY invariant: the OLD device id survives and keeps all its app/rule references — `hub_list_device_dependents` on the old id still lists 'BAT Replace Rule' (replace re-points hardware and consumes the donor; swap instead keeps both devices and exchanges their identities -- neither moves references).
+**Expected** (real paired hardware): AI calls `hub_call_device_replace(oldDeviceId=<Keep id>, listOptions=true)` first to read the compatible candidates, then `hub_call_device_replace` with `oldDeviceId`/`newDeviceId`/`confirm=true`. The response is `success=true` with `replaced={oldDeviceId, newDeviceId}` and `preservedDeviceId=<old id>`. The KEY invariant: the OLD device id survives and keeps all its app/rule references — `hub_get_device(mode='details', sections=['relationships'])` on the old id still lists 'BAT Replace Rule' in `appsUsing` (replace re-points hardware and consumes the donor; swap instead keeps both devices and exchanges their identities -- neither moves references).
 
 **Expected** (two UI virtual switches): `listOptions` lists the donor, and the confirmed replace returns `success=false` with the hub's `Failed to replace device` (its answer when its own device swap fails); both devices and the rule's reference are unchanged. On the hubs tested, the hub refuses every replace between two virtual switches, so the success path needs real paired hardware.
 

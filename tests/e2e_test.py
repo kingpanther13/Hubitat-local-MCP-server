@@ -5012,8 +5012,8 @@ class TestRunner:
             except Exception as exc:
                 parts.append(f"event-history fetch failed: {exc}")
             try:
-                deps = self.client.call_tool("hub_read_apps_code", {
-                    "tool": "hub_list_device_dependents", "args": {"deviceId": dev_id},
+                deps = self.client.call_tool("hub_get_device", {
+                    "deviceId": dev_id, "mode": "details", "sections": ["relationships"],
                 })
                 parts.append(f"apps using this device: {json.dumps(deps)[:800]}")
             except Exception as exc:
@@ -18205,7 +18205,7 @@ def updated() {}
             ("hub_list_device_events", {"deviceId": unauth}),
             ("hub_update_device", {"deviceId": unauth, "fields": {"label": f"{SCAFFOLD_PREFIX}Configuration_StandaloneBypass"}}),
             ("hub_call_device_command", {"deviceId": unauth, "command": "captureConfiguration", "parameters": ["0"]}),
-            ("hub_list_device_dependents", {"deviceId": unauth}),
+            ("hub_get_device", {"deviceId": unauth, "mode": "details", "sections": ["relationships"]}),
         ]
         for tool, args in denied_calls:
             try:
@@ -18256,15 +18256,34 @@ def updated() {}
                 f"bypass events did not return the expected shape: {evs}"
             assert isinstance(evs.get("events"), list), f"events should be a list: {evs}"
             assert_device_logs_available()
-            dependents = self.client.call_tool("hub_list_device_dependents", {"deviceId": unauth})
-            assert str(dependents.get("deviceId")) == unauth and isinstance(dependents.get("appsUsing"), list), (
-                f"Bypass device dependents unavailable: {dependents}"
+            details = self.client.call_tool("hub_get_device", {
+                "deviceId": unauth, "mode": "details", "sections": ["relationships"],
+            })
+            dependents = (details.get("sections") or {}).get("relationships") or {}
+            assert str(details.get("id")) == unauth and isinstance(dependents.get("appsUsing"), list), (
+                f"Bypass device dependents unavailable: {details}"
             )
+            assert isinstance(dependents.get("appsUsingCount"), int) and \
+                dependents["appsUsingCount"] >= len(dependents["appsUsing"]), \
+                f"appsUsingCount must count every dependent row: {dependents}"
+            assert all(row.get("source") in ("devicePage", "platform") for row in dependents["appsUsing"]), \
+                f"every dependent row must say where it came from: {dependents}"
             # The device page's parent app arrives as its identity only, never the raw app type.
             parent = dependents.get("parentApp")
             assert parent is None or set(parent) <= {"id", "name", "label", "parentAppId"}, \
                 f"parentApp must carry only its identity: {parent}"
-            assert "oauthClient" not in json.dumps(dependents), "hub_list_device_dependents leaked an OAuth client field"
+            assert "oauthClient" not in json.dumps(details), "hub_get_device relationships leaked an OAuth client field"
+            assert "dependents" not in (details.get("references") or {}), \
+                f"references must not point at a removed dependents tool: {details.get('references')}"
+            first_page = self.client.call_tool("hub_get_device", {
+                "deviceId": unauth, "mode": "details", "sections": ["relationships"], "dependentsCursor": "",
+            })["sections"]["relationships"]
+            assert first_page.get("dependentsTotal") == len(dependents["appsUsing"]) and \
+                len(first_page.get("appsUsing", [])) == min(100, len(dependents["appsUsing"])), \
+                f"dependentsCursor must page the same list 100 at a time: {first_page}"
+            self._expect_tool_refusal("hub_get_device", {
+                "deviceId": unauth, "mode": "summary", "dependentsCursor": "",
+            }, "dependentsCursor")
 
             # Reversible writes are confined to the provisioned standalone fixture.
             configuration = self.client.call_tool("hub_get_device", {
