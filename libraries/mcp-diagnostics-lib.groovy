@@ -1757,6 +1757,54 @@ private Map _deviceHealthInventory() {
     return [devices: byId.values() as List]
 }
 
+// GET /hub/reliability/checkins is the Troubleshooting Center's only read; its other endpoints
+// (snooze, exclude, settings save, device test) change the hub and stay in the hub UI.
+private Map _troubleshootingCenter() {
+    try {
+        def data = new groovy.json.JsonSlurper().parseText(hubInternalGet("/hub/reliability/checkins") ?: "")
+        if (!(data instanceof Map) || !(data.findings instanceof List)) throw new IllegalStateException("unexpected shape")
+        // Same scope as the stale check: null (bypass) sees every device.
+        Set allowed = _mcpAuthorizedIds(getChildDevices() ?: [])
+        Map out = [:]
+        ["generatedAt", "thresholdHours", "monitoredDeviceCount", "findings", "appFindings", "generalFindings",
+         "settings", "backgroundScanIntervalHours", "lastBackgroundScanAt"].each { if (data.containsKey(it)) out.put(it, data.get(it)) }
+        if (allowed == null) return out
+        // Device-keyed general findings (low battery, weak signal, failed node) name a device too.
+        Set hiddenIds = []
+        int withheld = 0
+        ["findings", "generalFindings"].each { key ->
+            if (out[key] instanceof List) {
+                out[key] = out[key].findAll { f ->
+                    boolean keep = !(f instanceof Map) || f.deviceId == null || allowed.contains(f.deviceId.toString())
+                    if (!keep) { withheld++; hiddenIds << f.id?.toString() }
+                    keep
+                }
+            }
+        }
+        if (out.settings instanceof Map) {
+            Map settings = new LinkedHashMap(out.settings)
+            ["excludedDeviceIds", "onDemandDeviceIds"].each { key ->
+                if (settings[key] instanceof List) settings[key] = settings[key].findAll { allowed.contains(it?.toString()) }
+            }
+            if (settings.snoozedUntil instanceof Map) {
+                // Snooze keys are finding ids; device check-in ones read device:<findingType>:<deviceId>.
+                settings.snoozedUntil = settings.snoozedUntil.findAll { k, v ->
+                    String key = k.toString()
+                    !hiddenIds.contains(key) && !(key.startsWith("device:") && !allowed.contains(key.tokenize(":").last()))
+                }
+            }
+            out.settings = settings
+        }
+        if (withheld > 0) out.findingsWithheld = withheld
+        return out
+    } catch (Exception e) {
+        // Response text is not logged: the hub's reply can carry device names and settings.
+        mcpLog("warn", "monitoring", "hub_get_device_health Troubleshooting Center read failed (${e.class.simpleName})")
+        return [error: "Troubleshooting Center read failed (${e.class.simpleName}).",
+            note: "The Troubleshooting Center needs hub firmware 2.5.3 or later; the rest of this result is unaffected. See hub_get_tool_guide(section='performance')."]
+    }
+}
+
 def toolDeviceHealthCheck(args) {
     def staleHours = args.staleHours ?: 24
     def includeHealthy = args.includeHealthy ?: false
@@ -1778,6 +1826,9 @@ def toolDeviceHealthCheck(args) {
     }
     if (pingCount < 1 || pingCount > 5) {
         throw new IllegalArgumentException("pingCount must be between 1 and 5 (got ${pingCount})")
+    }
+    if (args.includeTroubleshooting != null && !(args.includeTroubleshooting instanceof Boolean)) {
+        throw new IllegalArgumentException("includeTroubleshooting must be a boolean")
     }
 
     def pingResults = pingHosts ? runPingChecks(pingHosts, pingCount) : null
@@ -1829,6 +1880,8 @@ def toolDeviceHealthCheck(args) {
         }
     }
 
+    Map troubleshooting = args.includeTroubleshooting ? _troubleshootingCenter() : null
+
     def inventory
     try {
         inventory = _deviceHealthInventory()
@@ -1845,6 +1898,7 @@ def toolDeviceHealthCheck(args) {
         if (tracerouteResult != null) failedResult.traceroute = tracerouteResult
         if (speedtestResult != null) failedResult.speedtest = speedtestResult
         if (identifyHubFields != null) failedResult.putAll(identifyHubFields)
+        if (troubleshooting != null) failedResult.troubleshootingCenter = troubleshooting
         return failedResult
     }
     def devices = inventory.devices
@@ -1857,6 +1911,7 @@ def toolDeviceHealthCheck(args) {
         if (tracerouteResult != null) emptyResult.traceroute = tracerouteResult
         if (speedtestResult != null) emptyResult.speedtest = speedtestResult
         if (identifyHubFields != null) emptyResult.putAll(identifyHubFields)
+        if (troubleshooting != null) emptyResult.troubleshootingCenter = troubleshooting
         return emptyResult
     }
 
@@ -1973,6 +2028,10 @@ def toolDeviceHealthCheck(args) {
 
     if (identifyHubFields != null) {
         result.putAll(identifyHubFields)
+    }
+
+    if (troubleshooting != null) {
+        result.troubleshootingCenter = troubleshooting
     }
 
     mcpLog("info", "monitoring", "Device health check: ${healthy.size()} healthy, ${stale.size()} stale, ${unknown.size()} unknown (threshold: ${staleHours}h)")
@@ -3054,7 +3113,7 @@ def _getAllToolDefinitions_partDiagnostics() {
         ],
         [
             name: "hub_get_device_health",
-            description: "Hub network diagnostics + device-staleness checks. Checks selected devices and MCP-managed children, or all hub devices when allowlist bypass is enabled, for no activity in staleHours.",
+            description: "Hub network diagnostics + device-staleness checks, plus the hub's Troubleshooting Center findings on request. Checks selected devices and MCP-managed children, or all hub devices when allowlist bypass is enabled, for no activity in staleHours.",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -3065,6 +3124,7 @@ def _getAllToolDefinitions_partDiagnostics() {
                     tracerouteHost: [type: "string", description: "Optional single IPv4 dotted-quad host (e.g. '8.8.8.8') to traceroute; plain-text route table returned under traceroute.output."],
                     speedtest: [type: "boolean", description: "If true, run the hub's WAN download speedtest; plain-text wget log with the measured speed returned under speedtest.output. Default: false."],
                     identifyHub: [type: "boolean", description: "Blink hub LED to identify hub. Default: false.", default: false],
+                    includeTroubleshooting: [type: "boolean", description: "Also read the hub's Troubleshooting Center findings (firmware 2.5.3+) under troubleshootingCenter. Default: false.[[FLAT_TRIM]] Read-only; see the performance guide section.[[/FLAT_TRIM]]", default: false],
                     cursor: [type: "string", description: "Opt-in pagination cursor for the staleDevices array.[[FLAT_TRIM]] Omit to get all stale devices in one response (subject to the universal response-size guard). Pass nextCursor from a prior call to fetch the next page (page size 100). unknownDevices and healthyDevices are always returned in full alongside the page.[[/FLAT_TRIM]]"]
                 ]
             ]
@@ -3275,7 +3335,7 @@ def _toolDisplayMeta_partDiagnostics() {
         hub_get_metrics: [title: "Get Hub Metrics", summary: "Hub metrics with CSV trend history."],
         hub_get_memory_history: [title: "Get Memory History", summary: "Free-memory and CPU-load history with summary stats."],
         hub_call_gc: [title: "Force Garbage Collection", summary: "Force JVM garbage collection and report freed memory."],
-        hub_get_device_health: [title: "Get Device Health", summary: "Find stale devices, ICMP-ping LAN hosts, run traceroute/WAN speedtest, and optionally blink the hub identify LED."],
+        hub_get_device_health: [title: "Get Device Health", summary: "Find stale devices, read Troubleshooting Center findings, ping LAN hosts, run traceroute/speedtest, or blink the hub LED."],
         hub_get_radio_details: [title: "Get Radio Details", summary: "Radio details, topology, node state, status, channel scan, SmartStart, firmware, Zigbee activity, Z-Wave backup jobs."],
         hub_set_zwave: [title: "Set Z-Wave Radio", summary: "Enable/disable the Z-Wave radio, set region and long-range channel, or switch to or from Z-Wave JS."],
         hub_set_zigbee: [title: "Set Zigbee Radio", summary: "Enable/disable the radio, set channel/power, radio settings (rebuild-on-reboot, ping-inactive), or per-device keep-alive ping."],

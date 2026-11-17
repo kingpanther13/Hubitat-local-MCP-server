@@ -3571,7 +3571,9 @@ class TestRunner:
     def test_device_health_traceroute(self) -> None:
         # A route can legitimately be unavailable; require its explicit probe error
         # or output, with the requested host, instead of accepting transport loss.
-        result = self._call_health_probe({"tracerouteHost": "8.8.8.8"})
+        # The same call reads the Troubleshooting Center, so the section rides the
+        # continuation path too; the e2e hub may have no findings, so only shape is pinned.
+        result = self._call_health_probe({"tracerouteHost": "8.8.8.8", "includeTroubleshooting": True})
         self._assert_health_probe_transport()
         assert isinstance(result, dict), "hub_get_device_health did not return an object"
         tr = result.get("traceroute")
@@ -3579,6 +3581,14 @@ class TestRunner:
         assert tr.get("host") == "8.8.8.8", f"traceroute did not echo the target host: {tr}"
         assert ("output" in tr) or ("error" in tr), \
             f"traceroute produced neither output nor a structured error: {tr}"
+        tc = result.get("troubleshootingCenter")
+        assert isinstance(tc, dict) and "error" not in tc, \
+            f"Troubleshooting Center section missing or unreadable (hub firmware 2.5.3+ expected): {tc}"
+        for key in ("findings", "appFindings", "generalFindings"):
+            assert isinstance(tc.get(key), list), f"troubleshootingCenter.{key} is not a list: {tc}"
+        assert isinstance(tc.get("settings"), dict), f"troubleshootingCenter.settings is not an object: {tc}"
+        assert "generatedAt" in tc and "monitoredDeviceCount" in tc, f"troubleshootingCenter scan fields missing: {tc}"
+        assert "history" not in tc, "troubleshootingCenter must omit the hub's history log"
 
     @test("diagnostics")
     def test_device_health_speedtest(self) -> None:

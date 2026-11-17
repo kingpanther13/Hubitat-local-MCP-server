@@ -1360,6 +1360,7 @@ Casual natural language prompts that must route to the correct tool/gateway.
 ```
 
 **Expected**: Routes to `hub_get_device_health`.
+With "...and what does the hub's Troubleshooting Center say?" the call adds `includeTroubleshooting: true`; the result carries `troubleshootingCenter` (findings, appFindings, generalFindings, settings; no history).
 
 ### T227 — "Ping my router" → hub_get_device_health
 
