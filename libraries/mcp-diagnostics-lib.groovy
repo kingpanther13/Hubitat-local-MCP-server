@@ -1759,27 +1759,39 @@ private Map _deviceHealthInventory() {
 
 // GET /hub/reliability/checkins is the Troubleshooting Center's only read; its other endpoints
 // (snooze, exclude, settings save, device test) change the hub and stay in the hub UI.
-private Map _troubleshootingCenter() {
+private Map _troubleshootingCenter(Number resolvedSinceHours = null) {
     try {
         def data = new groovy.json.JsonSlurper().parseText(hubInternalGet("/hub/reliability/checkins") ?: "")
         if (!(data instanceof Map) || !(data.findings instanceof List)) throw new IllegalStateException("unexpected shape")
         // Same scope as the stale check: null (bypass) sees every device.
         Set allowed = _mcpAuthorizedIds(getChildDevices() ?: [])
-        Map out = [:]
+        Map out = [findingsWithheld: 0]
         ["generatedAt", "thresholdHours", "monitoredDeviceCount", "findings", "appFindings", "generalFindings",
          "settings", "backgroundScanIntervalHours", "lastBackgroundScanAt"].each { if (data.containsKey(it)) out.put(it, data.get(it)) }
-        // The hub lists a snoozed finding like any other; its snooze sits only in settings, keyed by a
-        // general finding's id, else device:/app:<findingType>:<id>.
+        // Snoozes and history entries share one key per finding: a general finding's id, else
+        // device:/app:<findingType>:<id>. The hub lists a snoozed finding like any other.
         Map snoozes = (data.settings instanceof Map && data.settings.snoozedUntil instanceof Map) ? data.settings.snoozedUntil : [:]
+        List history = data.history instanceof List ? data.history.findAll { it instanceof Map } : []
         long nowMs = now()
         [findings: "device:", appFindings: "app:", generalFindings: null].each { key, prefix ->
             def list = out.get(key)
             if (!(list instanceof List)) return
             list.each { f ->
                 if (!(f instanceof Map)) return
-                String snoozeKey = prefix == null ? f.id?.toString() : "${prefix}${f.findingType}:${prefix == 'device:' ? f.deviceId : f.appId}".toString()
-                def until = snoozes.get(snoozeKey)
+                String fKey = prefix == null ? f.id?.toString() : "${prefix}${f.findingType}:${prefix == 'device:' ? f.deviceId : f.appId}".toString()
+                def until = snoozes.get(fKey)
                 if (until instanceof Number && ((Number) until).longValue() > nowMs) f.put("snoozedUntil", until)
+                // A reopened finding keeps its resolved entry beside the open one; the open one dates this occurrence.
+                List seen = history.findAll { it.findingId?.toString() == fKey }
+                def entry = seen.find { it.resolvedAt == null } ?: seen.max { _tcTimeMs(it.firstSeenAt) ?: 0L }
+                if (entry?.firstSeenAt != null) f.put("firstSeenAt", entry.firstSeenAt)
+            }
+        }
+        if (resolvedSinceHours != null) {
+            long since = nowMs - (long) (resolvedSinceHours.doubleValue() * 3600000d)
+            List recent = history.findAll { Long at = _tcTimeMs(it.resolvedAt); at != null && at >= since }
+            out.recentlyResolved = recent.sort { -_tcTimeMs(it.resolvedAt) }.collect {
+                [findingId: it.findingId, findingType: it.findingType, title: it.title, firstSeenAt: it.firstSeenAt, resolvedAt: it.resolvedAt]
             }
         }
         if (allowed == null) return out
@@ -1795,21 +1807,26 @@ private Map _troubleshootingCenter() {
                 }
             }
         }
+        // Device check-in keys read device:<findingType>:<deviceId>; a general verdict's key can differ.
+        Closure hiddenKey = { String k -> hiddenIds.contains(k) || (k.startsWith("device:") && !allowed.contains(k.tokenize(":").last())) }
+        if (out.recentlyResolved instanceof List) {
+            out.recentlyResolved = out.recentlyResolved.findAll { e ->
+                boolean hide = hiddenKey(e.findingId?.toString() ?: "")
+                if (hide) withheld++
+                !hide
+            }
+        }
         if (out.settings instanceof Map) {
             Map settings = new LinkedHashMap(out.settings)
             ["excludedDeviceIds", "onDemandDeviceIds"].each { key ->
                 if (settings[key] instanceof List) settings[key] = settings[key].findAll { allowed.contains(it?.toString()) }
             }
             if (settings.snoozedUntil instanceof Map) {
-                // Snooze keys are finding ids; device check-in ones read device:<findingType>:<deviceId>.
-                settings.snoozedUntil = settings.snoozedUntil.findAll { k, v ->
-                    String key = k.toString()
-                    !hiddenIds.contains(key) && !(key.startsWith("device:") && !allowed.contains(key.tokenize(":").last()))
-                }
+                settings.snoozedUntil = settings.snoozedUntil.findAll { k, v -> !hiddenKey(k.toString()) }
             }
             out.settings = settings
         }
-        if (withheld > 0) out.findingsWithheld = withheld
+        out.findingsWithheld = withheld
         return out
     } catch (Exception e) {
         // Response text is not logged: the hub's reply can carry device names and settings.
@@ -1817,6 +1834,11 @@ private Map _troubleshootingCenter() {
         return [error: "Troubleshooting Center read failed (${e.class.simpleName}).",
             note: "The Troubleshooting Center needs hub firmware 2.5.3 or later; on 2.5.3 or later, retry. The rest of this result is unaffected. See hub_get_tool_guide(section='performance_devices')."]
     }
+}
+
+// History times are epoch ms; anything else reads as no time.
+private Long _tcTimeMs(v) {
+    return v instanceof Number ? ((Number) v).longValue() : null
 }
 
 def toolDeviceHealthCheck(args) {
@@ -1843,6 +1865,13 @@ def toolDeviceHealthCheck(args) {
     }
     if (args.includeTroubleshooting != null && !(args.includeTroubleshooting instanceof Boolean)) {
         throw new IllegalArgumentException("includeTroubleshooting must be a boolean")
+    }
+    def resolvedHours = args.resolvedSinceHours
+    if (resolvedHours != null) {
+        if (args.includeTroubleshooting != true) throw new IllegalArgumentException("resolvedSinceHours needs includeTroubleshooting=true")
+        if (!(resolvedHours instanceof Number) || resolvedHours <= 0 || resolvedHours > 168) {
+            throw new IllegalArgumentException("resolvedSinceHours must be a number above 0 and at most 168 (got ${resolvedHours})")
+        }
     }
 
     def pingResults = pingHosts ? runPingChecks(pingHosts, pingCount) : null
@@ -1894,7 +1923,7 @@ def toolDeviceHealthCheck(args) {
         }
     }
 
-    Map troubleshooting = args.includeTroubleshooting ? _troubleshootingCenter() : null
+    Map troubleshooting = args.includeTroubleshooting ? _troubleshootingCenter((Number) resolvedHours) : null
 
     def inventory
     try {
@@ -3139,6 +3168,7 @@ def _getAllToolDefinitions_partDiagnostics() {
                     speedtest: [type: "boolean", description: "If true, run the hub's WAN download speedtest; plain-text wget log with the measured speed returned under speedtest.output. Default: false."],
                     identifyHub: [type: "boolean", description: "Blink hub LED to identify hub. Default: false.", default: false],
                     includeTroubleshooting: [type: "boolean", description: "Also read the hub's Troubleshooting Center findings (firmware 2.5.3+) under troubleshootingCenter. Default: false.[[FLAT_TRIM]] Read-only; see hub_get_tool_guide(section='performance_devices').[[/FLAT_TRIM]]", default: false],
+                    resolvedSinceHours: [type: "number", description: "With includeTroubleshooting, list findings resolved in the last N hours (max 168) under recentlyResolved."],
                     cursor: [type: "string", description: "Opt-in pagination cursor for the staleDevices array.[[FLAT_TRIM]] Omit to get all stale devices in one response (subject to the universal response-size guard). Pass nextCursor from a prior call to fetch the next page (page size 100). unknownDevices and healthyDevices are always returned in full alongside the page.[[/FLAT_TRIM]]"]
                 ]
             ]

@@ -3589,6 +3589,34 @@ class TestRunner:
         assert isinstance(tc.get("settings"), dict), f"troubleshootingCenter.settings is not an object: {tc}"
         assert "generatedAt" in tc and "monitoredDeviceCount" in tc, f"troubleshootingCenter scan fields missing: {tc}"
         assert "history" not in tc, "troubleshootingCenter must omit the hub's history log"
+        assert next(iter(tc)) == "findingsWithheld" and isinstance(tc["findingsWithheld"], int), \
+            f"troubleshootingCenter must lead with an integer findingsWithheld: {list(tc)[:3]}"
+        assert "recentlyResolved" not in tc, "recentlyResolved must appear only when resolvedSinceHours is set"
+
+    @test("diagnostics")
+    def test_device_health_recently_resolved(self) -> None:
+        # The e2e hub may have resolved nothing in the window, so only shape is pinned.
+        result = self.client.call_tool("hub_get_device_health",
+                                       {"includeTroubleshooting": True, "resolvedSinceHours": 24})
+        tc = result.get("troubleshootingCenter") if isinstance(result, dict) else None
+        assert isinstance(tc, dict) and "error" not in tc, f"Troubleshooting Center section missing: {tc}"
+        recent = tc.get("recentlyResolved")
+        assert isinstance(recent, list), f"recentlyResolved is not a list: {tc}"
+        for entry in recent:
+            assert set(entry) <= {"findingId", "findingType", "title", "firstSeenAt", "resolvedAt"}, \
+                f"recentlyResolved entry carries unexpected keys: {entry}"
+            assert isinstance(entry.get("resolvedAt"), int), f"resolvedAt is not epoch ms: {entry}"
+        assert isinstance(tc.get("findingsWithheld"), int), f"findingsWithheld missing: {tc}"
+        # Each refusal is a validation error raised before any hub read.
+        for args, needle in (({"resolvedSinceHours": 24}, "needs includeTroubleshooting=true"),
+                             ({"includeTroubleshooting": True, "resolvedSinceHours": 0}, "at most 168"),
+                             ({"includeTroubleshooting": True, "resolvedSinceHours": 200}, "at most 168")):
+            try:
+                refused = self.client.call_tool("hub_get_device_health", args)
+            except McpToolError as exc:
+                assert needle in str(exc), f"{args}: unexpected refusal text: {exc}"
+            else:
+                raise AssertionError(f"hub_get_device_health{args} must be refused, got: {str(refused)[:300]}")
 
     @test("diagnostics")
     def test_device_health_speedtest(self) -> None:
