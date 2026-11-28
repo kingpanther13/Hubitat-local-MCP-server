@@ -9345,7 +9345,7 @@ def updated() {}
             for change, expected in (
                     (native_change("order", ids=["03", "1"]), "Ordering requires unique positive native action IDs, each a plain number"),
                     (native_log("BAT_E2E bad condition", condition="-1"), "A positive native row ID is required, written as a plain number"),
-                    (native_change("delete", part="condition", id="01"), 'Invalid native row ID "01": send the row\'s id as a plain number'),
+                    (native_delete("condition", "01"), 'Invalid native row ID "01": send the row\'s id as a plain number'),
                     (self._rm_switch_condition(switch, "off", id="0" + str(off)), f'Invalid native row ID "0{off}": send the row\'s id as a plain number')):
                 id_error = self._rm_refuse(app_id, [change])
                 assert expected in id_error, id_error
