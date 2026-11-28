@@ -11787,13 +11787,15 @@ def updated() {}
                 f"updated source did not land on the hub: {after}"
             try:
                 # Inside the try: a write that lands with its response lost still gets the setting turned back off.
-                self._mcp_settings({"redactAccessTokens": True})
+                self.client.call_tool("hub_manage_mcp", {"tool": "hub_update_mcp_settings",
+                                                         "args": {"settings": {"redactAccessTokens": True}, "confirm": True}})
                 masked_read = self.client.call_tool("hub_read_apps_code", {
                     "tool": "hub_get_source", "args": {"type": "app", "id": code_app_id}})
                 assert callback_line in (masked_read.get("source") or ""), \
                     f"Hide access tokens rewrote a GString in the source: {(masked_read.get('source') or '')[-200:]!r}"
             finally:
-                self._mcp_settings({"redactAccessTokens": False})
+                self.client.call_tool("hub_manage_mcp", {"tool": "hub_update_mcp_settings",
+                                                         "args": {"settings": {"redactAccessTokens": False}, "confirm": True}})
             version_after = int(after["version"])
             assert version_after > version_before, \
                 f"version did not advance after update ({version_before} -> {version_after})"
