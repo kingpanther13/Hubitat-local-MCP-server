@@ -105,12 +105,14 @@ class AccessTokenRedactionSpec extends ToolSpecBase {
         result.page.sections[0].inputs.find { it.name == 'accessToken' }.value == MARKER
     }
 
-    def "a token key holding a structure is walked, not replaced"() {
+    // A rule's local named accessToken sits in allLocalVars as {type, value}: its value is the token, whatever it holds.
+    def "a token key holding a {type, value} local has its value masked whole; any other structure is walked"() {
         when:
-        def out = script._redactAccessTokens([accessToken: [value: "x?access_token=${TOKEN}"], list: ["a", 1, null]])
+        def out = script._redactAccessTokens([accessToken: [type: 'string', value: "x?access_token=${TOKEN}"], list: ["a", 1, null],
+                                              access_token: [[note: "x?access_token=${TOKEN}"]]])
 
         then:
-        out == [accessToken: [value: "x?access_token=${MARKER}".toString()], list: ["a", 1, null]]
+        out == [accessToken: [type: 'string', value: MARKER], list: ["a", 1, null], access_token: [[note: "x?access_token=${MARKER}".toString()]]]
     }
 
     @spock.lang.Unroll

@@ -317,7 +317,7 @@ private List _nfDevices(Map field) {
 
 private String _nfValue(Map field, Object value) {
     if (!field.supported || field.disabled || (!field.app_field && field.name =~ /[\[\]\r\n]/)) throw new IllegalArgumentException("Unsupported or disabled native field: ${field.name}")
-    if (_isRedactionMarker(value)) throw new IllegalArgumentException("${field.name} is the redaction marker, not a value; omit the field to keep the stored one")
+    if (_isRedactionMarker(value)) throw new IllegalArgumentException("${field.name} contains a redaction marker, not its real value; send the real value, or omit the field to keep the stored one")
     // A device input also takes the {id: label} map a configuration read returns.
     if (field.device && value instanceof Map) {
         List ids = value.keySet().collect { it.toString() }
@@ -355,6 +355,46 @@ private Map _nfPublic(Map context, List optionsFor) {
     [page: context.page, fields: fields, controls: context.controls.values().collect { control ->
         control.findAll { key, value -> !(key in ['params', 'stateAttribute']) }
     }, messages: context.messages, unsupported: context.unsupported]
+}
+
+// A Rule Machine rule's page prints its local variables as text (the locals table, the variable editor's value), so the
+// values hub_get_rule hides are collected, each -> its marker: a credential-named local, and one named accessToken
+// under Hide access tokens. A value under four characters is left out, since it would match ordinary page text.
+void _nfLocalSecrets(Long id, Map hidden) {
+    def locals = _nrHandle(id).getAllLocalVars()
+    (locals instanceof Map ? locals : [:]).each { name, row ->
+        def value = row instanceof Map ? row.value : row
+        if (value?.toString()?.size() < 4) return
+        if (_appConfigMasksSetting(name?.toString(), row instanceof Map && row.type?.toString() == 'boolean' ? 'bool' : 'text', value)) hidden.put(value.toString(), _appConfigRedactedMarker())
+        else if (_redactsAccessTokens() && name?.toString() ==~ /(?i)access_?token/ && value instanceof CharSequence) hidden.put(value.toString(), _accessTokenRedactedMarker())
+    }
+}
+
+// A form result prints the same page hub_get_app_config reads, so it is masked the same way: secret URL parameters, the
+// lock-code parameters lock names, and a rule's hidden local variables wherever the page prints them. Only display text
+// is rewritten; names, control ids, option values and page names are sent back, so they stay. A field whose value
+// changed has redacted:true and must not be written back.
+private Map _nfMaskPage(Long id, def nativeApp, Map pub, Map lock) {
+    Map hidden = [:]
+    if (_rmIsEditableRuleType(nativeApp?.appType?.namespace, nativeApp?.appType?.name)) {
+        try { _nfLocalSecrets(id, hidden) }
+        catch (Exception unread) {
+            mcpLog('warn', 'rm-native', "form on app ${id}: local variables unreadable (${unread.message}); page text not checked for them")
+            pub.localVariablesError = "The rule's local variables could not be read (${unread.message}), so a credential-named local's value is not masked where the page prints it.".toString()
+        }
+    }
+    Map mask = (lock ?: [names: [], codes: []]) + [texts: hidden]
+    Closure scrub = { Map row, List keys -> row + _ruleSecretsMasked(row.findAll { k, v -> k in keys || k == 'name' }, mask).findAll { k, v -> k != 'name' } }
+    pub.put('fields', pub.get('fields').collect { Map field ->
+        Map out = scrub(field, ['title', 'description', 'value'])
+        if (_redactsAccessTokens() && out.value instanceof CharSequence) out.value = _redactAccessTokens(out.value)
+        if (out.value != field.value) out.redacted = true
+        out
+    })
+    pub.controls = pub.controls.collect { scrub(it, ['title', 'confirmation']) }
+    pub.page = scrub(pub.page, ['title'])
+    pub.messages = _ruleSecretsMasked(pub.messages, mask)
+    pub
 }
 
 // The recovery point a form workflow takes before its first render: Rule Machine rules and Button
@@ -559,7 +599,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
         if (step.kind == 'submit' && (!(step.get(expectKey) instanceof String) || (step.get('fields') != null && !(step.get('fields') instanceof Map)))) throw new IllegalArgumentException("Submit requires ${expectKey} and an optional fields object".toString())
         if (step.activate != null && !(step.activate instanceof String)) throw new IllegalArgumentException("activate requires a returned ${names.control} string".toString())
         def marked = step.get('fields') instanceof Map ? step.get('fields').find { k, v -> _isRedactionMarker(v) } : null
-        if (marked) throw new IllegalArgumentException("${marked.key} is the redaction marker, not a value; omit the field to keep the stored one")
+        if (marked) throw new IllegalArgumentException("${marked.key} contains a redaction marker, not its real value; send the real value, or omit the field to keep the stored one")
     }
     requireDestructiveConfirm(args.confirm)
     Long id = _exactIntId(rawId) as Long
@@ -579,6 +619,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
     Map labelOutcome = [:]
     Map context = NATIVE_FORM_CONTEXTS[key]
     Map backup = null
+    Map pageLock = null
     try {
         if (context && context.expires < now()) { NATIVE_FORM_CONTEXTS.remove(key); context = null }
         if (context && context.app_id != id) context = null
@@ -616,12 +657,13 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 if (index + 1 < args.steps.size()) throw new IllegalStateException('Native navigation ended the form; remaining steps were not executed')
             } else {
                 context = _nfContext(id, model, step.kind == 'open' ? step.from : null)
+                pageLock = _ruleLockParams(model.settings instanceof Map ? model.settings : [:])
                 context.backup = backup
                 _nfCache(key, context)
                 completed << [kind: step.kind, page: context.page.name]
             }
         }
-        [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (navigation ? [navigated_app_id: navigation.app_id, navigated_page: navigation.page] : [:]) + (createdId == null ? [:] : [created_app_id: createdId]) + (context ? _nfPublic(context, optionsFor) : [closed: true]) + _nfLabelReport(labelOutcome)
+        [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (navigation ? [navigated_app_id: navigation.app_id, navigated_page: navigation.page] : [:]) + (createdId == null ? [:] : [created_app_id: createdId]) + (context ? _nfMaskPage(id, nativeApp, _nfPublic(context, optionsFor), pageLock) : [closed: true]) + _nfLabelReport(labelOutcome)
     } catch (Exception failure) {
         mcpLogError('rm-native', "${toolName} form failed for app ${id}: ${failure.message}".toString(), failure)
         // A lost response can follow a successful write; stale controls must never be replayed automatically.

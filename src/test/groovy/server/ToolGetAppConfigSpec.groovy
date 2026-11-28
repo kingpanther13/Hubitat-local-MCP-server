@@ -900,6 +900,49 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         !JsonOutput.toJson(result).contains('QTOK333') && !JsonOutput.toJson(result).contains('UPW444')
     }
 
+    // Live: with Hide access tokens on and Hide credentials off, allLocalVars.accessToken.value read in clear while the
+    // page's locals paragraph in the same response read the access-token marker.
+    @spock.lang.Unroll
+    def "an accessToken local nested in appState follows Hide access tokens whatever the credentials setting (credentials=#credentials)"() {
+        given:
+        settingsMap.enableRead = true
+        settingsMap.redactCredentials = credentials
+        settingsMap.redactAccessTokens = true
+        hubGet.register('/installedapp/configure/json/35') { params -> makeAppConfigJson() }
+        registerAppStatus([[name: 'allLocalVars', value: [accessToken: [type: 'string', value: 'N3LOCALTOK'], counter: [type: 'integer', value: 3]]]])
+
+        when:
+        def result = script.toolGetAppConfig([appId: 35, includeStatus: true])
+        Map row = result.appState.find { it.name == 'allLocalVars' }
+
+        then:
+        row.value.accessToken == expected
+        row.value.counter == [type: 'integer', value: 3]
+        row.redacted == true
+        !JsonOutput.toJson(result).contains('N3LOCALTOK')
+
+        where:
+        credentials || expected
+        false       || [type: 'string', value: '***redacted (access token)***']
+        true        || '***redacted (access token)***'
+    }
+
+    def "hub_get_app_config via dispatch keeps an accessToken local nested in appState out of the response with only Hide access tokens on"() {
+        given:
+        settingsMap.enableRead = true
+        settingsMap.redactCredentials = false
+        settingsMap.redactAccessTokens = true
+        hubGet.register('/installedapp/configure/json/35') { params -> makeAppConfigJson() }
+        registerAppStatus([[name: 'allLocalVars', value: [accessToken: [type: 'string', value: 'N3LOCALTOK']]]])
+
+        when:
+        def response = mcpDriver.callTool('hub_get_app_config', [appId: 35, includeStatus: true])
+
+        then:
+        response.result.isError != true
+        !response.toString().contains('N3LOCALTOK')
+    }
+
     def "a URL password in a setting is masked in settings and in the page text"() {
         given:
         settingsMap.enableRead = true
@@ -1019,6 +1062,77 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
 
         where:
         withStatus << [false, true]
+    }
+
+    private Map pageWithLocals(String paragraph, Map locals) {
+        settingsMap.enableRead = true
+        def sections = [[title: '', input: [], body: [[element: 'paragraph', description: paragraph]]]]
+        hubGet.register('/installedapp/configure/json/35') { params ->
+            makeAppConfigJson([configPage: [name: 'mainPage', title: 'Rule', install: true, refreshInterval: null, sections: sections]])
+        }
+        registerAppStatus([[name: 'paused', value: false]])
+        script.metaClass._nrState = { Long id -> [:] }
+        script.metaClass._nrHandle = { Long id -> [getAllLocalVars: { -> locals }] as Expando }
+        [:]
+    }
+
+    // Live: a local named accessToken was masked in hub_get_rule but printed in clear in this page's locals table.
+    @spock.lang.Unroll
+    def "a Rule Machine rule's accessToken local follows Hide access tokens in the page text (redactAccessTokens=#tokens)"() {
+        given:
+        settingsMap.redactAccessTokens = tokens
+        pageWithLocals('NameTypeValueaccessTokenStringN16LOCALTOK', [accessToken: [type: 'string', value: 'N16LOCALTOK']])
+
+        when:
+        def result = script.toolGetAppConfig([appId: 35])
+
+        then:
+        result.page.sections[0].paragraphs == [tokens ? 'NameTypeValueaccessTokenString***redacted (access token)***' : 'NameTypeValueaccessTokenStringN16LOCALTOK']
+
+        where:
+        tokens << [true, false]
+    }
+
+    @spock.lang.Unroll
+    def "hub_get_app_config via dispatch masks an accessToken local in the page text (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        settingsMap.redactAccessTokens = true
+        pageWithLocals('NameTypeValueaccessTokenStringN16LOCALTOK', [accessToken: [type: 'string', value: 'N16LOCALTOK']])
+
+        when:
+        def response = mcpDriver.callTool('hub_get_app_config', [appId: 35])
+
+        then:
+        response.result.isError != true
+        !response.toString().contains('N16LOCALTOK')
+
+        where:
+        useGateways << [true, false]
+    }
+
+    // Live: a pin of 1234 replaced first left hunter***redacted (password)*** of a password hunter1234.
+    def "a short hidden value inside a longer one cannot leave the longer one's rest in the page text"() {
+        given:
+        pageWithLocals('pinString1234passwordStringhunter1234', [pin: [type: 'string', value: '1234'], password: [type: 'string', value: 'hunter1234']])
+
+        when:
+        def result = script.toolGetAppConfig([appId: 35])
+
+        then:
+        result.page.sections[0].paragraphs == ['pinString***redacted (password)***passwordString***redacted (password)***']
+    }
+
+    // Live: ;key= and #key= stayed in clear while ?key= and &key= were masked (the page reader decodes &amp;).
+    def "a secret URL parameter after a semicolon, a hash or an ampersand is masked in the page text"() {
+        given:
+        pageWithLocals('GET http://h/x;key=SEMI1 then http://h/x#key=HASH1 then http://h/x?a=1&amp;sig=AMP1&amp;mode=on', [:])
+
+        when:
+        def result = script.toolGetAppConfig([appId: 35])
+
+        then:
+        result.page.sections[0].paragraphs == ['GET http://h/x;key=***redacted (password)*** then http://h/x#key=***redacted (password)*** then http://h/x?a=1&sig=***redacted (password)***&mode=on']
     }
 
     def "a value masked in settings is masked in the page text too"() {

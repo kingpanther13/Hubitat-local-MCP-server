@@ -24,13 +24,15 @@ private Boolean _ndNativeFlag(Map health, String name) {
     _appStateFlag(health.get(name))
 }
 
-private List _ndSettings(Long id) {
+// out, when given, receives the lock-code parameters (lock) the settings name.
+private List _ndSettings(Long id, Map out = null) {
     def response = _ndJson(hubInternalGet("/installedapp/settings/${id}"))
     if (!(response instanceof Map) || !(response.settings instanceof List)) throw new IllegalStateException('Native settings are unavailable')
     if (response.settings.any { !(it instanceof Map) || !(it.name instanceof String) }) throw new IllegalStateException('Unexpected native setting row')
     // A lock-code action's parameters, the PIN among them, are masked like a credential, and an HTTP URL's secret query
     // parameters within their values.
     Map lock = _ruleLockParams(response.settings.collectEntries { [(it.name): it.value] })
+    if (out != null) out.lock = lock
     response.settings.collect { row ->
         boolean secret = _redactsCredentials() && (row.type == 'password' || _appConfigIsSecretSetting(row.name, row.type, row.value) || row.name in lock.names)
         def setting = [name: row.name, type: row.type, multiple: row.multiple, value: secret ? null : _ruleSecretsMasked(row.value, lock), deviceIds: row.deviceList instanceof Map ? row.deviceList.keySet().collect { it.toString() }.sort() : null]
@@ -149,7 +151,8 @@ private int _ndEnvelopeBytes(Map document) {
 // response cap keeps the parts that fit whole, pages the first that does not, and lists the others that do not fit
 // in omittedSections.
 // health: the health a caller already holds (a write's read-back, whose own checks stand for it); false leaves it out.
-Map toolGetRuleDocument(Map args, Object health = null) {
+// lock: the lock-code parameters a write already knows (_ndWriteLock), for a read-back that reads no health.
+Map toolGetRuleDocument(Map args, Object health = null, Map lock = null) {
     Long id = _ndId(args.ruleId)
     boolean withLocals = args.localVariables == true
     String toolName = withLocals ? 'hub_get_rule' : 'hub_set_rule'
@@ -160,7 +163,9 @@ Map toolGetRuleDocument(Map args, Object health = null) {
     def limit = read.limit
     _nrHandle(id)
     try {
-        def document = health == false ? [ruleId: id] : [health: health ?: _rmCheckRuleHealth(id as Integer), ruleId: id]
+        // The health check's status read carries the settings, so it also yields the lock-code parameters (marked.lock).
+        Map marked = [:]
+        def document = health == false ? [ruleId: id] : [health: health ?: _rmCheckRuleHealth(id as Integer, marked), ruleId: id]
         // Only these sections come from native state, so a read of health, settings or the locals alone never reads it.
         Map nativeState = sections.any { it in ['actions', 'conditions', 'triggers', 'expressions'] } ? _nrState(id) : null
         // hub_get_rule returns the locals with every read except a page of another section.
@@ -187,15 +192,17 @@ Map toolGetRuleDocument(Map args, Object health = null) {
         if ('conditions' in sections) document.conditions = nativeState.capabsfalse instanceof Map ? nativeState.capabsfalse : [:]
         if ('triggers' in sections) document.triggers = nativeState.capabstrue instanceof Map ? nativeState.capabstrue : [:]
         if ('expressions' in sections) document.expressions = nativeState.eval instanceof Map ? nativeState.eval : [:]
+        Map settingsRead = [:]
         if ('settings' in sections) {
             // A requested section that did not come back is a failed read, as on the Basic Rule path; the health stays.
-            try { document.settings = _ndSettings(id) }
+            try { document.settings = _ndSettings(id, settingsRead) }
             catch (Exception settingsFailure) {
                 String why = (settingsFailure.message ?: settingsFailure.toString()).toString()
                 return [success: false, health: document.health, ruleId: id, settings: null, settingsError: why, error: "Rule ${id} could not be read: ${why}".toString(),
                     note: "The read does not open the rule's page or change its configuration, so retrying once is safe. If it fails again, check that the hub answers with hub_get_info. See hub_get_tool_guide(section='builtin_app_tools_rules')."]
             }
         }
+        _ndMaskRows(document, lock ?: marked.lock ?: settingsRead.lock)
         // Match the tools/call JSON-within-text envelope; reserve 1 KiB for its actual request ID and response metadata.
         int budget = _responseSizeLimitBytes() - 1024
         String section = read.paged ? sections[0] : null
@@ -294,7 +301,9 @@ private void _ndValidateChange(Object change) {
         if (!(change instanceof Map) || change.keySet().any { !(it in ['part', 'value']) } || !(change.value instanceof Map)) throw new IllegalArgumentException('Each change requires part and value')
         def value = change.value
         if (!ND_CHANGE_KEYS.containsKey(change.part) || value.keySet().any { !(it in ND_CHANGE_KEYS.get(change.part)) }) throw new IllegalArgumentException('Unknown change part or field')
-        if (value.containsKey('id') && (value.id == null || !value.id.toString().isInteger() || value.id.toString().toInteger() < (change.part == 'expression' ? 0 : 1))) throw new IllegalArgumentException('Invalid native row ID')
+        // Rule Machine keys its rows by the plain number, so 07, -0 or +7 would not name row 7 or 0 (an upsert would add a
+        // new row instead).
+        if (value.containsKey('id') && (!_nmCanonicalId(value.id) || value.id.toString().toInteger() < (change.part == 'expression' ? 0 : 1))) throw new IllegalArgumentException("Invalid native row ID ${groovy.json.JsonOutput.toJson(value.id)}: send the row's id as a plain number such as 3, with no sign or leading zero".toString())
         if (change.part in ['condition', 'trigger']) {
             if (!(value.capability instanceof String) || !value.capability.trim()) throw new IllegalArgumentException('Native capability is required')
             _ndValidateFields(value.get('fields'), ['tCapab1', 'rCapab_1'], 'Capability selector must not be repeated in fields')
@@ -321,10 +330,10 @@ private void _ndValidateChange(Object change) {
         if (change.part == 'expression' && (!value.containsKey('id') || !(value.tokens instanceof List) || !value.tokens)) throw new IllegalArgumentException('Expression ID and tokens are required')
         // Expression 0 is the Required Expression, whose conditions Rule Machine also keeps in predCapabs; only a required
         // change rebinds them, so an expression change there would leave the two disagreeing.
-        if (change.part == 'expression' && value.id.toString() == '0') throw new IllegalArgumentException("Expression 0 is the Required Expression: change it with {part:'required', value:{tokens}}, which also updates the conditions it uses")
+        if (change.part == 'expression' && value.id.toString().toInteger() == 0) throw new IllegalArgumentException("Expression 0 is the Required Expression: change it with {part:'required', value:{tokens}}, which also updates the conditions it uses")
         if (change.part == 'delete' && (!(value.part in ['action', 'condition', 'trigger']) || !value.containsKey('id'))) throw new IllegalArgumentException('Deletion requires a native collection and ID')
         if (change.part == 'order') {
-            if (!(value.ids instanceof List) || value.ids.any { it == null || !it.toString().isInteger() || it.toString().toInteger() <= 0 } || value.ids.collect { it.toString() }.unique(false).size() != value.ids.size()) throw new IllegalArgumentException('Ordering requires unique positive native action IDs')
+            if (!(value.ids instanceof List) || value.ids.any { !_nmCanonicalId(it) || it.toString().toInteger() <= 0 } || value.ids.collect { it.toString() }.unique(false).size() != value.ids.size()) throw new IllegalArgumentException('Ordering requires unique positive native action IDs, each a plain number with no sign or leading zero')
         }
         if (change.part == 'required' && (!(value.tokens instanceof List) || !value.tokens)) throw new IllegalArgumentException('Required expression tokens are required')
         if (change.part == 'terminator' && !(value.subtype in ND_TERMINATOR_METHODS.keySet())) throw new IllegalArgumentException('Unsupported terminator')
@@ -339,8 +348,14 @@ private void _ndValidateChange(Object change) {
             if (value.operation in ['create', 'set'] && !value.containsKey('value')) throw new IllegalArgumentException('Variable value is required')
             // The stored type governs set and delete; a type there would be silently ignored.
             if (value.operation != 'create' && value.containsKey('type')) throw new IllegalArgumentException('Variable type is accepted only when creating a local variable')
+            // Before the type check, so a masked value is refused for what it is.
+            if (_isRedactionMarker(value.value)) throw new IllegalArgumentException("Local variable ${value.name}'s value contains a redaction marker from a masked read, not its real value; send the real value, or leave the variable out of the changes to keep the stored one".toString())
             if (value.operation == 'create') _nmLocalValue(value.type?.toString(), value.value)
         }
+        // A read masks a secret inside a value (an HTTP action URL's apikey=), and writing that value back would store the marker.
+        List rows = (value.get('fields') instanceof List ? value.get('fields') : []) + (value.events instanceof List ? value.events.collectMany { event -> event instanceof Map && event.get('fields') instanceof List ? event.get('fields') : [] } : [])
+        def masked = rows.find { row -> row instanceof Map && _isRedactionMarker(row.value) }
+        if (masked != null) throw new IllegalArgumentException("Field ${masked.name} contains a redaction marker from a masked read, not its real value; send the real value, or omit the field to keep the stored one".toString())
     }
     checks.call(null)
 }
@@ -542,8 +557,9 @@ private Map _ndMarkedNow(Long id) {
 
 // before: the rows Rule Machine marked before an update (_ndMarkedNow); a write fails only for a row it newly marks.
 private Map _ndApply(Long id, List changes, boolean created, Map before = null) {
+    Map writeLock = _ndWriteLock(before, changes, created)
     // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
-    return { wrapped ->
+    Map applied = { wrapped ->
     def outcomes = []
     boolean started = created
     // 0 while the changes run, 1 once every change is written, 2 once Done was pressed: the failure note says which.
@@ -706,7 +722,7 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
         }
         // The write is verified by now, so a failed read-back, returned or thrown, must not read as a failed write that a caller would re-send.
         Map document
-        try { document = toolGetRuleDocument([ruleId: id, sections: ['actions', 'conditions', 'triggers', 'expressions', 'variables']], false) }
+        try { document = toolGetRuleDocument([ruleId: id, sections: ['actions', 'conditions', 'triggers', 'expressions', 'variables']], false, writeLock) }
         catch (Exception readBack) { document = [success: false, error: readBack.message ?: readBack.toString()] }
         if (document.success == false) {
             written.documentReadError = document.error
@@ -722,6 +738,7 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
         [success: false, partial: started, ruleId: id, created: created, results: outcomes, remaining: changes.drop(outcomes.size()), error: failure.message?.toString(), note: _ndFailureNote(started, created, stage)]
     }
     }.call(null)
+    _ndMaskResults(applied, writeLock)
 }
 
 // What the caller should do after a failed batch: the hub log carries the detail, the response the recovery. stage is
@@ -761,7 +778,7 @@ Map toolUpdateRuleDocument(Map args) {
         // disabledActions stays null only when the rule's compiled state went unread or is malformed; the writes below
         // verify against that same state, so a rule whose state cannot be read is not edited either. Unread marked
         // rows would let a newly marked row go unnoticed.
-        boolean unread = beforeHealth.broken == null || beforeHealth.disabledActions == null || beforeHealth.brokenRows == null || !marked
+        boolean unread = beforeHealth.broken == null || beforeHealth.disabledActions == null || beforeHealth.brokenRows == null || !marked.containsKey('rows')
         if (unread) {
             String why = beforeHealth.broken == null ? "broken flag could not be read before the write, so whether it is already broken is unknown" :
                 beforeHealth.disabledActions == null ? "compiled state could not be read before the write, so it is not known to be intact" :
@@ -783,6 +800,68 @@ Map toolUpdateRuleDocument(Map args) {
         if (attempted) NATIVE_FORM_CONTEXTS.entrySet().findAll { entry -> entry.value.app_id?.toString() == id.toString() }.each { entry -> NATIVE_FORM_CONTEXTS.remove(entry.key, entry.value) }
         NATIVE_FORM_BUSY.remove(appKey)
     }
+}
+
+// The rule's rows print device labels and action parameters (an HTTP URL, a lock code), so the document sections are
+// masked as the health's brokenRows are. lock is what the read already holds (the health's status settings, the settings
+// section or a write's _ndWriteLock); nothing is read for it. Without one, a PIN cannot be told apart, so every run of four
+// or more digits in the actions is masked and lockCodesNote says so. A section whose masking fails is left out, never
+// returned in clear, and the health stays.
+private void _ndMaskRows(Map document, Map lock) {
+    Closure body = { wrapped ->
+        List keys = ['actions', 'conditions', 'triggers', 'expressions'].findAll { document.get(it) != null }
+        if (!keys || !_redactsCredentials()) return
+        String marker = _appConfigRedactedMarker()
+        Closure digits
+        digits = { node -> node instanceof Map ? node.collectEntries { k, v -> [(k): digits.call(v)] } : node instanceof List ? node.collect { digits.call(it) } :
+            node instanceof CharSequence ? node.toString().replaceAll(/(?<![\w.])\d{4,}(?![\w.])/, marker) : node }
+        keys.each { key ->
+            try { document.put(key, lock == null && key == 'actions' ? digits.call(_ruleSecretsMasked(document.get(key), [names: [], codes: []])) : _ruleSecretsMasked(document.get(key), lock ?: [names: [], codes: []])) }
+            catch (Exception failure) {
+                document.put(key, null)
+                document.put("${key}Error".toString(), "The ${key} could not be masked (${failure.message ?: failure.toString()}), so they are left out; read them again.".toString())
+            }
+        }
+        if (lock == null && 'actions' in keys) document.lockCodesNote = "The rule's settings went unread, so a lock code could not be told apart: every number of four or more digits in the actions reads ${marker}.".toString()
+    }
+    body.call(null)
+}
+
+// The lock-code parameters a write's results and read-back are masked with: the rule's before the write (an update's
+// health), plus every custom action parameter of four or more digits the batch itself sends, since a setCode action the
+// batch adds or edits holds its PIN there. Null when the rule's own are unknown.
+Map _ndWriteLock(Map before, List changes, boolean created) {
+    return { wrapped ->
+        Map base = before?.lock instanceof Map ? before.lock : (created ? [names: [], codes: []] : null)
+        if (base == null) return null
+        List sent = (changes ?: []).findAll { it instanceof Map && it.part == 'action' && it.value instanceof Map && it.value.get('fields') instanceof List }
+            .collectMany { change -> change.value.get('fields').findAll { row -> row instanceof Map && row.name ==~ /cpVal\d+\.#/ && row.value?.toString() ==~ /\d{4,}/ }*.value*.toString() }
+        [names: base.names ?: [], codes: ((base.codes ?: []) + sent).unique()]
+    }.call(null)
+}
+
+// A write's per-change results (labels and errors print device labels and action parameters) masked like the document.
+// When the masking cannot be done they are cut to each change's part and success, as for an oversized receipt, so the
+// write's verdict and backup key still come back.
+private Map _ndMaskResults(Map result, Map lock) {
+    return { wrapped ->
+        // A variable change returns the local as Rule Machine stores it, which no URL or lock-code pass would hide, so
+        // it reads as the document's localVariables row does: a credential-named or accessToken value hidden, redacted:true.
+        if (result?.results instanceof List) result.results.each { row ->
+            def variable = row instanceof Map && row.result instanceof Map ? row.result.variable : null
+            if (variable instanceof Map && variable.name instanceof CharSequence) row.result.variable = variable + _rmPublicLocalVariable(variable.name.toString(), variable)
+        }
+        if (!(result?.results instanceof List) || !_redactsCredentials()) return result
+        String why = lock == null ? "the rule's lock-code parameters were not read" : null
+        if (why == null) {
+            try { result.results = _ruleSecretsMasked(result.results, lock); return result }
+            catch (Exception failure) { why = "masking them failed (${failure.message ?: failure.toString()})".toString() }
+        }
+        mcpLog('warn', 'rm-native', "hub_set_rule: rule ${result.ruleId}'s per-change results were cut to part and success: ${why}".toString())
+        result.results = result.results.collect { row -> [part: row instanceof Map ? row.part : null, success: row instanceof Map && row.result instanceof Map ? row.result.success : null] }
+        result.resultsNote = "Each change's result keeps only its part and success, because ${why}; read the rule with hub_get_rule for its rows.".toString()
+        result
+    }.call(null)
 }
 
 private Map _ndEditBackup(Long id, String reason) {
@@ -868,11 +947,12 @@ private void _ndValidateSchema(Object value, Map schema, String path, boolean co
     if (schema.type == 'object') {
         def unknown = schema.additionalProperties == false ? value.keySet().find { !schema.properties.containsKey(it) } : null
         if (unknown != null) throw new IllegalArgumentException("Unknown ${path} property: ${unknown}".toString())
-        if (complete && schema.required?.any { !value.containsKey(it) }) throw new IllegalArgumentException("Missing required ${path} property")
+        def missing = complete ? schema.required?.find { !value.containsKey(it) } : null
+        if (missing != null) throw new IllegalArgumentException("Missing required ${path}.${missing} property".toString())
         value.each { key, item -> if (schema.properties?.containsKey(key)) _ndValidateSchema(item, schema.properties.get(key), "${path}.${key}".toString(), complete) }
     } else if (schema.type == 'array') {
         if ((schema.minItems != null && value.size() < schema.minItems) || (schema.maxItems != null && value.size() > schema.maxItems)) throw new IllegalArgumentException("Invalid ${path} length")
-        value.each { item -> _ndValidateSchema(item, schema.items, path, complete) }
+        value.eachWithIndex { item, i -> _ndValidateSchema(item, schema.items, "${path}[${i}]".toString(), complete) }
     } else if (schema.type == 'string') {
         if ((schema.minLength != null && value.trim().size() < schema.minLength) || (schema.maxLength != null && value.size() > schema.maxLength)) throw new IllegalArgumentException("Invalid ${path} length")
     } else if (schema.minimum != null) {
@@ -963,11 +1043,13 @@ Typed fields use exact native names containing # for the allocated ID, for examp
 
 Example changes: [{part:"action",value:{type:"messageActs",subtype:"getLogMsg",fields:[{name:"logmsg.#",type:"textarea",value:"Document action"}]}}]. Writes render the native trigger/action/main pages, check health, submit native Done, and read subscriptions plus a fresh document (without health: the write's own checks stand for it); a document too large to send with the result is left out (documentOmitted:true), so read it by section, and a receipt still too large keeps each change's part and success and counts the subscriptions and jobs (trimmed says so). These pages can mutate native state; a document read renders none of them.
 
+A read and a write's per-change results mask secrets as hub_get_rule does (a secret URL parameter, a lock code; no redacted flag on the sections). A field or variable value that contains a marker from such a read, whole or inside a URL, is refused before anything is written: send the real value, or leave the field or variable out to keep the stored one.
+
 ## Native Rule Forms
 
 hub_set_rule(operation:"form",ruleId,args:{steps:[{kind:"open"}]},confirm:true) operates an enabled Rule-5.1 or Button Rule-5.1 rule, or its Rule Machine parent; hub_set_native_app(operation:"form",app_id,...) runs the same steps on any other classic app, spelling expectPage and optionsFor as expect_page and options_for, and its result keys in snake_case (control_id, created_app_id, navigated_app_id, reopen_required). Read action variants, input names and option values from the returned forms instead of guessing them. Even open renders execute app code and can change state or cause side effects. An open's optional page names a registered native page, and from names the page that links to it, so a sub-page opened directly offers its Done back to that parent. Follow returned controls for page parameters and breadcrumbs. A create_child control creates the parent's native child type, returns createdAppId and closes the parent context; open the child separately to configure it. Apps are deleted with hub_delete_native_app.
 
-Submit with {kind:"submit",expectPage:"last returned page",fields:{"native field name":value},activate:"returned controlId"}; without activate it saves the fields and refreshes the page. Control IDs tell apart native buttons that share a name, such as editing and deleting the same variable. With Hide passwords and credentials on (the default), form results mask password-typed fields and fields whose names look like credentials (API keys, tokens, passwords, PINs, lock codes) with the same marker hub_get_app_config uses; with it off they read as stored, except for a per-client token. A page with both a next page and a done page renders its Done as the _action_done control, which the hub answers by saving the page and rendering that same page again. An app without pages also shows the hub's default fields, label (the app's name) and mode[mode] (a list of mode IDs from its options), and a page's own label and mode elements are the same two fields; the hub does not always keep the label posted with mode[mode], so after such a submit the label is checked and posted again on its own when the hub put back an older one (labelRestored). Native enum keys, device IDs, booleans and single/multiple cardinality are checked before the request. A file-text input takes the file's text, not a path. Each submit posts the supplied settings and, as the browser does, the shown default of every other input with no stored value; a password's default is never posted, and page code can still change its own settings. args.optionsFor:["device field name"] expands device choices on the final returned page.
+Submit with {kind:"submit",expectPage:"last returned page",fields:{"native field name":value},activate:"returned controlId"}; without activate it saves the fields and refreshes the page. Control IDs tell apart native buttons that share a name, such as editing and deleting the same variable. Form results are masked as hub_get_app_config masks the same page. With Hide passwords and credentials on (the default), password-typed fields and fields whose names look like credentials (API keys, tokens, passwords, PINs, lock codes) read the same marker, and so do, in field values, control titles and messages, a secret-named URL parameter, a URL's user:password@ password, a lock-code action's parameters and a rule's credential-named local variable values; with it off they read as stored, except for a per-client token. Access tokens, an accessToken local's value included, follow Hide access tokens. A field whose value carries a marker has redacted:true. A field value that contains a marker, whole or inside a URL, is refused: send the real value, or omit the field to keep the stored one. A page with both a next page and a done page renders its Done as the _action_done control, which the hub answers by saving the page and rendering that same page again. An app without pages also shows the hub's default fields, label (the app's name) and mode[mode] (a list of mode IDs from its options), and a page's own label and mode elements are the same two fields; the hub does not always keep the label posted with mode[mode], so after such a submit the label is checked and posted again on its own when the hub put back an older one (labelRestored). Native enum keys, device IDs, booleans and single/multiple cardinality are checked before the request. A file-text input takes the file's text, not a path. Each submit posts the supplied settings and, as the browser does, the shown default of every other input with no stored value; a password's default is never posted, and page code can still change its own settings. args.optionsFor:["device field name"] expands device choices on the final returned page.
 
 A batch holds 1 through 16 steps, each using the form the step before it returned, so dependent fields require another submit after they appear. A button handler runs before its step's fields are saved, as in the browser: submit the fields it needs in an earlier step. A button without submitOnChange reloads and needs a separate field submission.
 

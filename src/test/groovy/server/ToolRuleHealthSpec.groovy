@@ -258,6 +258,53 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         'off' | false  | ['IF (**Broken Condition**) GET http://x.test/api?apikey=SECRETKEY&mode=on', 'IF (**Broken Condition**) Lock: setCode(1, 482913, Guest)']
     }
 
+    // Live: Rule Machine's actionLabel() puts its table style block on the same line as a marked row, which came back as
+    // the row's text.
+    def "a style or script block on a marked line is not part of the row's text"() {
+        given:
+        labels.action = '<style>.mdl-data-table tbody tr:hover{background-color:inherit} .tstat-col td,.tstat-col th { padding:1px 6px !important;}</style>IF (' +
+            marker('Condition') + ") Log: gated<SCRIPT type='text/javascript'>var x = 1;</SCRIPT>"
+        seed(100, [actionList: ['1'], actions: ['1': [method: 'getLogMsg', cond: '1']]], [:], [setting('logmsg.1', 'textarea', null, 'gated')])
+
+        expect:
+        script._rmCheckRuleHealth(100).brokenRows == [[kind: 'action', id: null, text: 'IF (**Broken Condition**) Log: gated']]
+    }
+
+    // Live shape: the actions page's table, where the line break after the previous action falls inside that row's
+    // buttons, so splitting on line breaks alone gave the row the buttons' glyphs (the &#65291 insert plus and the ✂ cut glyph) as a prefix.
+    def "a marked action in the actions page's table reads as its own cell"() {
+        given:
+        labels.action = "<table><tr><td><div class='app-button-link' title='Edit Action'>Log: 'plain one'\n</div></td>" +
+            "<td><div title='Insert New Action Before'><span><b>&#65291</b></span></div></td>" +
+            "<td><div title='Cut Action'><i>✂</i></div></td></tr>" +
+            "<tr><td><div title='Select for Copy Action'><i class='he-checkbox-unchecked'></i></div></td>" +
+            "<td title='Edit Action'><div class='app-button-link'>IF (" + marker('Condition') + ") Log: 'gated'\n</div></td>" +
+            "<td><div title='Cut Action'><i>✂</i></div></td></tr></table>"
+        seed(100, [actionList: ['1', '2'], actions: ['1': [method: 'getLogMsg'], '2': [method: 'getLogMsg', cond: '1']]], [:],
+            [setting('logmsg.1', 'textarea', null, 'plain one'), setting('logmsg.2', 'textarea', null, 'gated')])
+
+        expect:
+        script._rmCheckRuleHealth(100).brokenRows == [[kind: 'action', id: null, text: "IF (**Broken Condition**) Log: 'gated'"]]
+    }
+
+    @spock.lang.Unroll
+    def "a marked row's text masks a secret parameter after #separator"() {
+        given:
+        labels.action = 'IF (' + marker('Condition') + ') GET ' + url
+        seed(100, [actionList: ['1'], actions: ['1': [method: 'getHttp', cond: '1']]])
+
+        expect:
+        script._rmCheckRuleHealth(100).brokenRows*.text == ['IF (**Broken Condition**) GET ' + masked]
+
+        where:
+        separator              | url                                  | masked
+        'a semicolon'          | 'http://h/x;key=SEMI1&mode=on'       | 'http://h/x;key=***redacted (password)***&mode=on'
+        'a hash'               | 'http://h/x#auth=HASH1'              | 'http://h/x#auth=***redacted (password)***'
+        'an escaped ampersand' | 'http://h/x?a=1&amp;sig=AMP1&amp;b=2' | 'http://h/x?a=1&amp;sig=***redacted (password)***&amp;b=2'
+        'a question mark'      | 'http://h/x?a=1&key=Q1;mode=on'      | 'http://h/x?a=1&key=***redacted (password)***'
+        'a secret holding ;'   | 'http://h/x?psw=ab;cd&x=1'           | 'http://h/x?psw=***redacted (password)***&x=1'
+    }
+
     def "a label method that fails leaves brokenRows null with a checkErrors entry, so an update is refused"() {
         given:
         labels.condition = { -> throw new IllegalStateException('label down') }

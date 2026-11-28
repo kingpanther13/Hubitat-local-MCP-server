@@ -270,11 +270,11 @@ class NativeDocumentsSpec extends ToolSpecBase {
         script.toolSetRule([operation: 'read', ruleId: 42, args: [sections: ['bogus']]])
         then:
         def refused = thrown(IllegalArgumentException)
-        refused.message == 'Invalid args.sections: "bogus" is not one of actions, conditions, triggers, expressions, variables, settings'
+        refused.message == 'Invalid args.sections[0]: "bogus" is not one of actions, conditions, triggers, expressions, variables, settings'
         when: 'through dispatch the error points at the hub_set_rule guide section'
         def inner = mcpDriver.parseInner(mcpDriver.callTool('hub_set_rule', [operation: 'read', ruleId: 42, args: [sections: ['bogus']]]))
         then:
-        inner.error.startsWith('Invalid args.sections: "bogus" is not one of actions, conditions, triggers, expressions, variables, settings')
+        inner.error.startsWith('Invalid args.sections[0]: "bogus" is not one of actions, conditions, triggers, expressions, variables, settings')
         inner.error.contains("set_rule_reference")
         where:
         useGateways << [true, false]
@@ -1270,7 +1270,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         given:
         def reads = 0
         def passed = null
-        script.metaClass.toolGetRuleDocument = { Map args, Object health -> reads++; passed = health; [success: false, ruleId: 42L, error: 'Rule 42 could not be read: boom', note: 'retrying once is safe'] }
+        script.metaClass.toolGetRuleDocument = { Map args, Object health, Map lock -> reads++; passed = health; [success: false, ruleId: 42L, error: 'Rule 42 could not be read: boom', note: 'retrying once is safe'] }
         when:
         def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
         then:
@@ -1285,7 +1285,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
     def 'a verified write whose document is too large to send keeps its receipt and backup key and leaves the document out'() {
         given:
         def backups = backupsOn()
-        script.metaClass.toolGetRuleDocument = { Map args, Object health -> [ruleId: 42L, actions: [[id: '1', text: 'x' * 200000]]] }
+        script.metaClass.toolGetRuleDocument = { Map args, Object health, Map lock -> [ruleId: 42L, actions: [[id: '1', text: 'x' * 200000]]] }
         when:
         def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
         then:
@@ -1314,7 +1314,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
 
     def 'a verified write whose document fits returns it inline'() {
         given:
-        script.metaClass.toolGetRuleDocument = { Map args, Object health -> [ruleId: 42L, actions: [[id: '1', text: 'x' * 1000]]] }
+        script.metaClass.toolGetRuleDocument = { Map args, Object health, Map lock -> [ruleId: 42L, actions: [[id: '1', text: 'x' * 1000]]] }
         when:
         def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
         then:
@@ -1325,7 +1325,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
 
     def 'a verified write whose document read-back throws is still a successful write with the read error beside it'() {
         given: "the read-back's rule lookup throws instead of returning a failed read"
-        script.metaClass.toolGetRuleDocument = { Map args, Object health -> throw new IllegalStateException('lookup timed out') }
+        script.metaClass.toolGetRuleDocument = { Map args, Object health, Map lock -> throw new IllegalStateException('lookup timed out') }
         when:
         def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
         then:
@@ -1361,6 +1361,300 @@ class NativeDocumentsSpec extends ToolSpecBase {
         events.empty
         where:
         useGateways << [true, false]
+    }
+
+    // Live: expression ids "00" and "-0" were accepted as new expressions, since a text compare let them past the id-0 check.
+    @spock.lang.Unroll
+    def 'a non-canonical row id #id in a #part change is refused before anything is read or written'() {
+        given:
+        def backups = backupsOn()
+        when:
+        script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [change]])
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.startsWith('changes[0]: ')
+        e.message.contains('plain number')
+        backups.isEmpty()
+        events.empty
+        where:
+        part         | id    | change
+        'expression' | '00'  | [part: 'expression', value: [id: '00', tokens: ['4']]]
+        'expression' | '-0'  | [part: 'expression', value: [id: '-0', tokens: ['4']]]
+        'expression' | '+1'  | [part: 'expression', value: [id: '+1', tokens: ['4']]]
+        'condition'  | '04'  | [part: 'condition', value: [id: '04', capability: 'Switch', fields: [[name: 'state_#', type: 'enum', value: 'on']]]]
+        'delete'     | '01'  | [part: 'delete', value: [part: 'action', id: '01']]
+        'order'      | '03'  | [part: 'order', value: [ids: ['03', '1']]]
+        'action'     | '-1'  | [part: 'action', value: [type: 'messageActs', subtype: 'getLogMsg', condition: '-1', fields: [[name: 'logmsg.#', type: 'textarea', value: 'x']]]]
+    }
+
+    @spock.lang.Unroll
+    def 'hub_set_rule via dispatch refuses expression id #id as an isError validation result (useGateways=#useGateways)'() {
+        given:
+        settingsMap.useGateways = useGateways
+        when:
+        def response = mcpDriver.callTool('hub_set_rule', [operation: 'update', ruleId: 42, confirm: true, args: [changes: [[part: 'expression', value: [id: id, tokens: ['4']]]]]])
+        then:
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains('plain number')
+        events.empty
+        where:
+        [id, useGateways] << [['00', '-0'], [true, false]].combinations()
+    }
+
+    // Live: a URL read back with its apikey masked, edited and written back, stored the marker in place of the key.
+    @spock.lang.Unroll
+    def 'a change whose #what carries a redaction marker is refused before the backup and any write'() {
+        given:
+        def backups = backupsOn()
+        when:
+        script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [change]])
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.startsWith('changes[0]: ')
+        e.message.contains(named)
+        e.message.contains('redaction marker')
+        backups.isEmpty()
+        events.empty
+        where:
+        what                     | named                    | change
+        'URL field, part masked' | 'Field httper.#'         | [part: 'action', value: [id: '3', type: 'httpActs', subtype: 'getHTTPGet', fields: [[name: 'httper.#', type: 'text', value: 'http://192.0.2.1/api2?apikey=***redacted (password)***&mode=on']]]]
+        'access token marker'    | 'Field httper.#'         | [part: 'action', value: [type: 'httpActs', subtype: 'getHTTPGet', fields: [[name: 'httper.#', type: 'text', value: 'http://h/cb?accessToken=***redacted (access token)***']]]]
+        'list field value'       | 'Field state_#'          | [part: 'condition', value: [capability: 'Switch', fields: [[name: 'state_#', type: 'enum', value: ['on', '***redacted (password)***']]]]]
+        'wait event field'       | 'Field tstate#'          | [part: 'action', value: [type: 'delayActs', subtype: 'getWaitEvents', fields: [], events: [[capability: 'Switch', fields: [[name: 'tstate#', type: 'text', value: 'x ***redacted (password)***']]]]]]
+        'local variable value'   | 'Local variable webhook' | [part: 'variable', value: [operation: 'set', name: 'webhook', value: 'http://h/x?key=***redacted (password)***']]
+        'typed local create'     | 'Local variable count'   | [part: 'variable', value: [operation: 'create', name: 'count', type: 'integer', value: '***redacted (password)***']]
+    }
+
+    @spock.lang.Unroll
+    def 'hub_set_rule via dispatch refuses a field value carrying a redaction marker as an isError validation result (useGateways=#useGateways)'() {
+        given:
+        settingsMap.useGateways = useGateways
+        def backups = backupsOn()
+        when:
+        def response = mcpDriver.callTool('hub_set_rule', [operation: 'update', ruleId: 42, confirm: true, args: [changes: [[part: 'action', value: [id: '3', type: 'httpActs', subtype: 'getHTTPGet',
+            fields: [[name: 'httper.#', type: 'text', value: 'http://192.0.2.1/api2?apikey=***redacted (password)***&mode=on']]]]]]])
+        then:
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains('httper.# contains a redaction marker')
+        backups.isEmpty()
+        events.empty
+        where:
+        useGateways << [true, false]
+    }
+
+    // Live: a condition on a device labelled with a URL showed its apikey in document.conditions while brokenRows masked it.
+    @spock.lang.Unroll
+    def 'the document sections mask a secret URL parameter and a lock code the way brokenRows do (redactCredentials=#redact)'() {
+        given:
+        settingsMap.redactCredentials = redact
+        nativeState.capabsfalse = ['4': 'cam http://192.0.2.1/?apikey=N15KEY is on']
+        nativeState.capabstrue = ['5': 'cam http://192.0.2.1/?token=N15TRIG changed']
+        nativeState.actions = ['3': [method: 'getLogMsg', text: 'Lock: setCode(1, 482913, Guest)'], '1': [method: 'getHTTPGet', url: 'http://h/x?sig=N15ACT']]
+        nativeState.eval = ['0': ['4'], '7': ['http://h/?key=N15EXPR']]
+        // The lock-code parameters come from the health's status read, which carries the settings.
+        statusSettings = [[name: 'cCmd.3', type: 'enum', value: 'setCode', deviceIdsForDeviceList: [], deviceList: null],
+                          [name: 'cpVal2.3', type: 'text', value: '482913', deviceIdsForDeviceList: [], deviceList: null]]
+        when:
+        def document = script.toolGetRuleDocument([ruleId: 42, sections: ['actions', 'conditions', 'triggers', 'expressions']])
+        String text = JsonOutput.toJson(document)
+        then:
+        ['N15KEY', 'N15TRIG', 'N15ACT', 'N15EXPR', '482913'].every { text.contains(it) == !redact }
+        document.conditions['4'] == (redact ? 'cam http://192.0.2.1/?apikey=***redacted (password)*** is on' : 'cam http://192.0.2.1/?apikey=N15KEY is on')
+        where:
+        redact << [true, false]
+    }
+
+    @spock.lang.Unroll
+    def 'hub_get_rule via dispatch masks a secret URL parameter in document.conditions (useGateways=#useGateways)'() {
+        given:
+        settingsMap.enableRead = true
+        settingsMap.useGateways = useGateways
+        nativeState.capabsfalse = ['4': 'cam http://192.0.2.1/?apikey=N15KEY is on']
+        when:
+        def response = useGateways ? mcpDriver.callTool('hub_read_rules', [tool: 'hub_get_rule', args: [ruleId: 42, sections: ['conditions']]]) :
+            mcpDriver.callTool('hub_get_rule', [ruleId: 42, sections: ['conditions']])
+        def inner = mcpDriver.parseInner(response)
+        then:
+        inner.conditions['4'] == 'cam http://192.0.2.1/?apikey=***redacted (password)*** is on'
+        !response.toString().contains('N15KEY')
+        where:
+        useGateways << [false, true]
+    }
+
+    def "a write's per-change label is masked as the document is"() {
+        given:
+        script.metaClass._nmUpsertCondition = { Long id, boolean trigger, Map value -> events << 'condition'; [success: true, id: '7', label: 'cam http://192.0.2.1/?apikey=N15KEY is on'] }
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [[part: 'condition', value: [capability: 'Switch', fields: [[name: 'state_#', type: 'enum', value: 'on']]]]]])
+        then:
+        result.success == true
+        result.results[0].result.label == 'cam http://192.0.2.1/?apikey=***redacted (password)*** is on'
+        !JsonOutput.toJson(result).contains('N15KEY')
+    }
+
+    // Live: results[1].result.variable read {name:'apiKey', value:<secret>} while document.variables.apiKey in the same
+    // response read {value:null, redacted:true}.
+    @spock.lang.Unroll
+    def "a variable change's result reads #name like the document's local (credentials=#credentials, tokens=#tokens)"() {
+        given:
+        settingsMap.redactCredentials = credentials
+        settingsMap.redactAccessTokens = tokens
+        nativeState.allLocalVars.put(name, [type: 'string', value: 'before'])
+        script.metaClass._nmLocal = { Long id, String op, String n = null, Object value = null, String type = null ->
+            events << 'variable'; [success: true, partial: false, variable: [name: n, type: 'string', value: value]] }
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [[part: 'variable', value: [operation: 'set', name: name, value: stored]]]])
+        then:
+        result.success == true
+        result.results[0].result.variable == expected
+        where:
+        name          | stored        | credentials | tokens || expected
+        'apiKey'      | 'SECRETV9'    | true        | false  || [name: 'apiKey', type: 'string', value: null, redacted: true]
+        'apiKey'      | 'SECRETV9'    | false       | false  || [name: 'apiKey', type: 'string', value: 'SECRETV9']
+        'accessToken' | 'TOKV9TOKV9'  | false       | true   || [name: 'accessToken', type: 'string', value: '***redacted (access token)***', redacted: true]
+        'webhook'     | 'http://h/x?apikey=K9' | true | false || [name: 'webhook', type: 'string', value: 'http://h/x?apikey=***redacted (password)***', redacted: true]
+        'plainNote'   | 'plain'       | true        | false  || [name: 'plainNote', type: 'string', value: 'plain']
+    }
+
+    def "hub_set_rule create via dispatch keeps a credential-named variable's value out of its per-change result"() {
+        given:
+        script.metaClass._nmLocal = { Long id, String op, String n = null, Object value = null, String type = null ->
+            events << 'variable'; [success: true, partial: false, variable: [name: n, type: type, value: value]] }
+        when:
+        def response = mcpDriver.callTool('hub_set_rule', [operation: 'create', confirm: true, args: [parentId: 28, name: 'Masked var',
+            changes: [[part: 'variable', value: [operation: 'create', name: 'apiKey', type: 'string', value: 'SECRETV9']]]]])
+        def inner = mcpDriver.parseInner(response)
+        then:
+        inner.results[0].result.variable.redacted == true
+        !response.toString().contains('SECRETV9')
+    }
+
+    // The rows are masked with what the read already holds: no settings read of their own.
+    @spock.lang.Unroll
+    def 'a #what read masks its rows from the reads it already makes (#gets settings reads)'() {
+        given:
+        nativeState.capabsfalse = ['4': 'cam http://192.0.2.1/?apikey=N15KEY is on']
+        when:
+        def document = script.toolGetRuleDocument(args)
+        then:
+        document.success != false
+        document.health instanceof Map
+        document.conditions['4'] == 'cam http://192.0.2.1/?apikey=***redacted (password)*** is on'
+        hubGet.calls.count { it.path == '/installedapp/settings/42' } == gets
+        hubGet.calls.count { it.path == '/installedapp/statusJson/42' } == 1
+        where:
+        what              | args                                                                   | gets
+        'default'         | [ruleId: 42, localVariables: true]                                     | 1
+        'conditions-only' | [ruleId: 42, localVariables: true, sections: ['conditions']]           | 0
+        'hub_set_rule'    | [ruleId: 42]                                                           | 1
+    }
+
+    // With the status read failing, the lock-code parameters come from the settings section when it is read; when it is
+    // not, the rows are still returned with URL secrets masked, every long number in the actions masked, and a note.
+    @spock.lang.Unroll
+    def 'a #what read whose status read fails keeps its health and does not return a lock code in clear'() {
+        given:
+        hubGet.register('/installedapp/statusJson/42') { q -> throw new IllegalStateException('status down') }
+        hubGet.register('/installedapp/settings/42') { q -> JsonOutput.toJson([settings: [[name: 'cCmd.3', type: 'enum', multiple: false, value: 'setCode'],
+            [name: 'cpVal2.3', type: 'text', multiple: false, value: '482913']]]) }
+        nativeState.capabsfalse = ['4': 'cam http://192.0.2.1/?apikey=N15KEY is on']
+        nativeState.actions = ['3': [method: 'getDefinedAction', text: 'Lock: setCode(1, 482913, Guest)'], '1': [method: 'getLogMsg']]
+        when:
+        def document = script.toolGetRuleDocument([ruleId: 42, localVariables: true] + (sections ? [sections: sections] : [:]))
+        String text = JsonOutput.toJson(document)
+        then:
+        document.success != false
+        document.health.checkErrors.any { it.contains('status down') }
+        !text.contains('N15KEY') && !text.contains('482913')
+        document.containsKey('lockCodesNote') == noted
+        where:
+        what              | sections                    | noted
+        'default'         | null                        | false
+        'actions-only'    | ['actions', 'conditions']   | true
+    }
+
+    @spock.lang.Unroll
+    def 'a verified update whose results cannot be masked keeps its success and backup key, its results cut to part and success (#why)'() {
+        given:
+        def backups = backupsOn()
+        // A lock whose texts are not a map makes the masking itself throw.
+        script.metaClass._ndWriteLock = { Map before, List changes, boolean created -> why == 'no lock' ? null : [names: [], codes: [], texts: 'not a map'] }
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
+        then:
+        result.success == true
+        result.backup.backupKey == 'k'
+        result.results == [[part: 'action', success: true]]
+        result.resultsNote.contains('keeps only its part and success')
+        backups == [42]
+        where:
+        why << ['no lock', 'masking throws']
+    }
+
+    def "a create's per-change label is masked, with nothing read for it"() {
+        given:
+        script.metaClass._nmUpsertCondition = { Long id, boolean trigger, Map value -> events << 'condition'; [success: true, id: '7', label: 'cam http://192.0.2.1/?apikey=N15KEY is on'] }
+        when:
+        def result = script.toolCreateRuleDocument([parentId: 28, name: 'Masked create', confirm: true,
+            changes: [[part: 'condition', value: [capability: 'Switch', fields: [[name: 'state_#', type: 'enum', value: 'on']]]]]])
+        then:
+        result.success == true
+        result.results[0].result.label == 'cam http://192.0.2.1/?apikey=***redacted (password)*** is on'
+        !JsonOutput.toJson(result).contains('N15KEY')
+    }
+
+    def "a write that adds a setCode action has the PIN it sends masked in that change's result"() {
+        given:
+        script.metaClass._nmUpsertAction = { Long id, Map value -> events << 'action'; [success: true, id: '6', label: 'Lock: setCode(1, 482913, Guest)'] }
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [[part: 'action', value: [type: 'modeActs', subtype: 'getDefinedAction', fields: [
+            [name: 'cCmd.#', type: 'enum', value: 'setCode'], [name: 'cpVal1.#', type: 'number', value: 1], [name: 'cpVal2.#', type: 'text', value: '482913']]]]]])
+        then:
+        result.success == true
+        result.results[0].result.label == 'Lock: setCode(1, ***redacted (password)***, Guest)'
+        !JsonOutput.toJson(result).contains('482913')
+    }
+
+    // Live: http://h/cb?accessToken=W2TOK came back in clear with Hide access tokens on.
+    @spock.lang.Unroll
+    def 'a camelCase accessToken URL parameter in a setting and a local follows Hide access tokens (redactAccessTokens=#tokens)'() {
+        given:
+        settingsMap.redactAccessTokens = tokens
+        hubGet.register('/installedapp/settings/42') { q -> JsonOutput.toJson([settings: [
+            [name: 'httper.1', type: 'text', multiple: false, value: 'http://h/cb?accessToken=W2TOK&mode=on']]]) }
+        nativeState.allLocalVars.callback = [type: 'string', value: 'http://h/cb?accessToken=W2LOC']
+        when:
+        def document = script.toolGetRuleDocument([ruleId: 42, localVariables: true, sections: ['settings']])
+        Map setting = document.settings.find { it.name == 'httper.1' }
+        Map local = document.localVariables.find { it.name == 'callback' }
+        then:
+        setting.value == (tokens ? 'http://h/cb?accessToken=***redacted (access token)***&mode=on' : 'http://h/cb?accessToken=W2TOK&mode=on')
+        setting.redacted == (tokens ? true : null)
+        local.value == (tokens ? 'http://h/cb?accessToken=***redacted (access token)***' : 'http://h/cb?accessToken=W2LOC')
+        local.redacted == (tokens ? true : null)
+        where:
+        tokens << [true, false]
+    }
+
+    @spock.lang.Unroll
+    def 'hub_get_rule via dispatch masks a camelCase accessToken URL parameter (useGateways=#useGateways)'() {
+        given:
+        settingsMap.enableRead = true
+        settingsMap.useGateways = useGateways
+        settingsMap.redactAccessTokens = true
+        hubGet.register('/installedapp/settings/42') { q -> JsonOutput.toJson([settings: [
+            [name: 'httper.1', type: 'text', multiple: false, value: 'http://h/cb?accessToken=W2TOK&mode=on']]]) }
+        nativeState.allLocalVars.callback = [type: 'string', value: 'http://h/cb?accessToken=W2LOC']
+        when:
+        def response = useGateways ? mcpDriver.callTool('hub_read_rules', [tool: 'hub_get_rule', args: [ruleId: 42, sections: ['settings']]]) :
+            mcpDriver.callTool('hub_get_rule', [ruleId: 42, sections: ['settings']])
+        def inner = mcpDriver.parseInner(response)
+        then:
+        inner.settings.find { it.name == 'httper.1' }.redacted == true
+        inner.localVariables.find { it.name == 'callback' }.redacted == true
+        !response.toString().contains('W2TOK') && !response.toString().contains('W2LOC')
+        where:
+        useGateways << [false, true]
     }
 
     def 'an expression or Required Expression naming a condition whose device is gone is refused before the backup (#part)'() {
@@ -1506,7 +1800,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         given:
         def backups = backupsOn()
         script.metaClass._responseSizeLimitBytes = { -> 12000 }
-        script.metaClass.toolGetRuleDocument = { Map args, Object health -> [ruleId: 42L] }
+        script.metaClass.toolGetRuleDocument = { Map args, Object health, Map lock -> [ruleId: 42L] }
         List many = (1..200).collect { [filter: 'true', handler: 'h', name: "switch${it}".toString(), subscriptionData: null, type: 'DEVICE', typeId: it, typeName: 'Lamp'] }
         hubGet.register('/installedapp/statusJson/42') { q -> JsonOutput.toJson([eventSubscriptions: many, scheduledJobs: [],
             installedApp: [id: 42, label: 'Doc rule', disabled: false, installed: true, appType: [name: 'Rule-5.1', namespace: 'hubitat']],

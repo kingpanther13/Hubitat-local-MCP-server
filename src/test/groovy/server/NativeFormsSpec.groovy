@@ -925,6 +925,94 @@ class NativeFormsSpec extends ToolSpecBase {
         !fields.find { it.name == 'zipCode' }.containsKey('redacted')
     }
 
+    // Live: a rule's selectActions page printed an HTTP action's URL secrets, a credential-named local's value and an
+    // accessToken local in clear, in control titles, messages and the variable editor's field, which hub_get_app_config
+    // masks for the same page.
+    private void rulePageWithSecrets() {
+        script.metaClass.getAppByAppId = { Long id -> [id: id, appType: [namespace: 'hubitat', name: 'Rule-5.1'], disabled: false] }
+        script.metaClass._nrHandle = { Long id -> [getAllLocalVars: { -> [apiKey: [type: 'string', value: 'SECRETVAL77'], accessToken: [type: 'string', value: 'TOKVAL1234'], note: [type: 'string', value: 'plain-note']] }] as Expando }
+        model.configPage.sections[0].input << [element: 'input', name: 'editAct', type: 'button', title: 'Send GET to: http://bob:SECRETPASS@example.invalid/api?apikey=SECRETKEY&x=1']
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'Edit value of apiKey: SECRETVAL77']
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'Edit value of hookUrl: http://x/h?token=SECRET9&x=1']
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'Edit value of accessToken: TOKVAL1234']
+        model.configPage.sections[0].input << [element: 'input', name: 'varV', type: 'textarea', title: 'Value of apiKey', defaultValue: 'SECRETVAL77']
+        model.configPage.sections[0].input << [element: 'input', name: 'noteV', type: 'textarea', defaultValue: 'plain-note']
+    }
+
+    def 'a rule form masks URL secrets, credential-named locals and access tokens as hub_get_app_config does'() {
+        given:
+        settingsMap.redactAccessTokens = true
+        rulePageWithSecrets()
+        when:
+        def result = open()
+        String text = JsonOutput.toJson(result)
+        then:
+        result.success
+        ['SECRETPASS', 'SECRETKEY', 'SECRETVAL77', 'SECRET9', 'TOKVAL1234'].every { !text.contains(it) }
+        result.controls.find { it.name == 'editAct' }.title == 'Send GET to: http://bob:***redacted (password)***@example.invalid/api?apikey=***redacted (password)***&x=1'
+        result.messages.contains('Edit value of apiKey: ***redacted (password)***')
+        result.messages.contains('Edit value of hookUrl: http://x/h?token=***redacted (password)***&x=1')
+        result.messages.contains('Edit value of accessToken: ***redacted (access token)***')
+        result.fields.find { it.name == 'varV' }.value == '***redacted (password)***'
+        result.fields.find { it.name == 'varV' }.redacted == true
+        result.fields.find { it.name == 'noteV' }.value == 'plain-note'
+        !result.fields.find { it.name == 'noteV' }.containsKey('redacted')
+        result.controls.find { it.name == 'editAct' }.control_id.startsWith('editAct')
+    }
+
+    def 'a masked form field value sent back is refused before anything is posted'() {
+        given:
+        rulePageWithSecrets()
+        String masked = open().fields.find { it.name == 'varV' }.value
+        calls.clear()
+        when:
+        submit([varV: masked])
+        then:
+        def failure = thrown(IllegalArgumentException)
+        failure.message.contains('varV contains a redaction marker')
+        calls.empty
+    }
+
+    def 'with Hide passwords and credentials off, a rule form still masks an accessToken local under Hide access tokens'() {
+        given:
+        settingsMap.redactCredentials = false
+        settingsMap.redactAccessTokens = true
+        rulePageWithSecrets()
+        when:
+        def result = open()
+        then:
+        result.messages.contains('Edit value of accessToken: ***redacted (access token)***')
+        result.messages.contains('Edit value of apiKey: SECRETVAL77')
+        result.fields.find { it.name == 'varV' }.value == 'SECRETVAL77'
+    }
+
+    def 'a form on an app that is not a rule masks URL secrets without reading local variables'() {
+        given:
+        script.metaClass._nrHandle = { Long id -> throw new AssertionError('locals read for an app that is not a rule') }
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'Endpoint: http://x/h?apikey=SECRETKEY&x=1']
+        when:
+        def result = open()
+        then:
+        result.messages.contains('Endpoint: http://x/h?apikey=***redacted (password)***&x=1')
+    }
+
+    def 'hub_set_rule form via dispatch returns the masked page (useGateways=#useGateways)'() {
+        given:
+        settingsMap.useGateways = useGateways
+        settingsMap.redactAccessTokens = true
+        rulePageWithSecrets()
+        when:
+        def response = mcpDriver.callTool('hub_set_rule', [operation: 'form', ruleId: 42, args: [steps: [[kind: 'open']]], confirm: true])
+        def inner = mcpDriver.parseInner(response)
+        then:
+        response.result.isError != true
+        inner.success == true
+        inner.fields.find { it.name == 'varV' }.redacted == true
+        ['SECRETPASS', 'SECRETKEY', 'SECRETVAL77', 'SECRET9', 'TOKVAL1234'].every { !response.toString().contains(it) }
+        where:
+        useGateways << [true, false]
+    }
+
     def 'with Hide passwords and credentials off, a stored password reads as stored'() {
         given:
         settingsMap.redactCredentials = false
@@ -1117,7 +1205,9 @@ class NativeFormsSpec extends ToolSpecBase {
         calls.empty
         where:
         step << [[kind: 'open', page: '../settings'], [kind: 'open', url: '/anything'], [kind: 'submit', fields: [:]], [kind: 'invoke', method: 'updated'],
-                 [kind: 'submit', expect_page: 'edit', fields: [text: '***redacted (password)***']]]
+                 [kind: 'submit', expect_page: 'edit', fields: [text: '***redacted (password)***']],
+                 [kind: 'submit', expect_page: 'edit', fields: [text: 'http://x/api?apikey=***redacted (password)***&mode=on']],
+                 [kind: 'submit', expect_page: 'edit', fields: [text: 'cb?accessToken=***redacted (access token)***']]]
     }
 
     @Unroll

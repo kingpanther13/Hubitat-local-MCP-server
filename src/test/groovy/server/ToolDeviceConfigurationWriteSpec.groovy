@@ -289,7 +289,9 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
         [fields: [dataValues: [foo: 7]]]                          | 'dataValues must be a non-empty object of string values'
         [fields: [dataValues: [:]]]                               | 'dataValues must be a non-empty object of string values'
         [fields: [dataValues: [' ': 'x']]]                        | 'dataValues must be a non-empty object of string values'
-        [fields: [dataValues: [code: '***redacted (password)***']]] | 'dataValues cannot take the redaction marker'
+        [fields: [dataValues: [code: '***redacted (password)***']]] | 'dataValues cannot take a value containing a redaction marker'
+        [fields: [dataValues: [url: 'http://x/?apikey=***redacted (password)***']]] | 'dataValues cannot take a value containing a redaction marker'
+        [fields: [dataValues: [url: 'http://x/?access_token=***redacted (access token)***']]] | 'dataValues cannot take a value containing a redaction marker'
         [fields: [room: true]]                                    | 'room must be a room name or id'
     }
 
@@ -349,7 +351,10 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
         [homeKitEnabled: false]          | null                  | { Map m -> m.remove('googleHomeEnabled') }    | 'current assistant assignments'
         [:]                              | [doesNotExist: true]  | { Map m -> }                                  | "Unknown preference 'doesNotExist'"
         [:]                              | [logEnable: 'perhaps'] | { Map m -> }                                 | 'requires a boolean value'
-        [:]                              | [logEnable: '***redacted (password)***'] | { Map m -> }               | "Preference 'logEnable' is the redaction marker"
+        [:]                              | [logEnable: '***redacted (password)***'] | { Map m -> }               | "Preference 'logEnable' contains a redaction marker"
+        [:]                              | [logEnable: 'http://x/?apikey=***redacted (password)***'] | { Map m -> } | "Preference 'logEnable' contains a redaction marker"
+        [:]                              | [logEnable: 'cb?access_token=***redacted (access token)***'] | { Map m -> } | "Preference 'logEnable' contains a redaction marker"
+        [:]                              | [modes: ['a', 'x ***redacted (password)***']] | { Map m -> }          | "Preference 'modes' contains a redaction marker"
         [:]                              | [offset: 11]          | { Map m -> }                                  | 'above its declared range'
         [deviceTypeId: 101]              | [logEnable: false]    | { Map m -> }                                  | 'Change the driver first'
     }
@@ -1183,7 +1188,7 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
 
         then:
         def ex = thrown(IllegalArgumentException)
-        ex.message.contains("Preference 'apiToken' is the redaction marker")
+        ex.message.contains("Preference 'apiToken' contains a redaction marker")
         posts.empty
         model.settings.find { it.name == 'apiToken' }.value == 'fixture-secret'
     }

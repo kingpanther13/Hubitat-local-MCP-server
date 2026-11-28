@@ -3089,7 +3089,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         def response = mcpDriver.callTool('hub_set_rule', [operation: 'create', confirm: true, args: [parentId: 21, changes: [[part:'required', value:[tokens:['1']]]]]])
         then:
         response.result.isError == true
-        mcpDriver.parseInner(response).error.contains('Missing required args property')
+        mcpDriver.parseInner(response).error.contains('Missing required args.name property')
         where:
         useGateways << [true, false]
     }

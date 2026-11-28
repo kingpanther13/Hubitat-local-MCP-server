@@ -728,13 +728,8 @@ def toolGetAppConfig(args) {
         // A rule's page prints its locals whether or not includeStatus read them, so a Rule Machine rule's locals are read
         // in-process, as hub_get_rule does (no render, no status read), and the credential-named ones are scrubbed too.
         if (typeNames.any { _rmIsEditableRuleType(appTypeNamespace, it) }) {
-            try {
-                def locals = _nrHandle(appIdStr as Long).getAllLocalVars()
-                (locals instanceof Map ? locals : [:]).each { name, row ->
-                    def value = row instanceof Map ? row.value : row
-                    if (_appConfigMasksSetting(name?.toString(), row instanceof Map && row.type?.toString() == 'boolean' ? 'bool' : 'text', value) && value?.toString()?.size() >= 4) hidden.put(value.toString(), _appConfigRedactedMarker())
-                }
-            } catch (Exception unread) { mcpLog("warn", "hub-admin", "hub_get_app_config app ${appIdStr}: local variables unreadable (${unread.message}); page text not checked for them") }
+            try { _nfLocalSecrets(appIdStr as Long, hidden) }
+            catch (Exception unread) { mcpLog("warn", "hub-admin", "hub_get_app_config app ${appIdStr}: local variables unreadable (${unread.message}); page text not checked for them") }
         }
         // Everything but the parts already masked: the page, and the controls whose titles carry the same tables.
         if (hidden) {

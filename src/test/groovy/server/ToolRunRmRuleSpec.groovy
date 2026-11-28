@@ -25,6 +25,8 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
     List<Map> posts = []
     // Each rule's stopped/paused flags as its App Status page reads them; a stopRule/pausRule click flips one, as on a hub.
     Map<String, Map> flags = [:]
+    // Ids whose app the hub reports disabled (hub_set_app_disabled).
+    Set<Integer> disabledIds = [] as Set
 
     def setup() {
         rmUtils = new RMUtilsMock()
@@ -32,7 +34,7 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
         script.metaClass.getAppByAppId = { Long id ->
             Integer key = id as Integer
             if (appTypes.containsKey(key) && appTypes[key] == null) return null
-            [id: id, appType: [namespace: 'hubitat', name: appTypes.containsKey(key) ? appTypes[key] : 'Rule-5.1']]
+            [id: id, disabled: disabledIds.contains(key), appType: [namespace: 'hubitat', name: appTypes.containsKey(key) ? appTypes[key] : 'Rule-5.1']]
         }
         script.metaClass.hubInternalPostForm = { String path, Map body, Integer t = 420 ->
             posts << [path: path, body: body]
@@ -438,6 +440,83 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
         inner.error.contains('rule 134 is paused')
         inner.note.contains("action:'resume'")
         clicks('runAction').isEmpty()
+
+        where:
+        useGateways << [true, false]
+    }
+
+    // A disabled app runs none of its handlers, yet the hub accepts the click (live): runAction reported a run that
+    // never happened, and a toggle's flag never moved.
+    @spock.lang.Unroll
+    def "action=#action on a disabled #type is refused before any read or click, naming the rule and how to enable it"() {
+        given:
+        appTypes[135] = type
+        rule(135, action == 'start', action == 'resume')
+        disabledIds << 135
+
+        when:
+        script.toolRunRmRule([ruleId: 135, action: action])
+
+        then:
+        def failure = thrown(IllegalArgumentException)
+        failure.message == "Rule 135 is disabled, and a disabled rule ignores every hub_call_rule action. Enable it first with hub_set_app_disabled(appId: <ruleId>, disabled: false). Nothing was dispatched."
+        posts.isEmpty()
+        hubGet.calls.isEmpty()
+        rmUtils.calls.isEmpty()
+
+        where:
+        [action, type] << [['actions', 'stop', 'start', 'pause', 'resume'], ['Rule-5.1', 'Button Rule-5.1']].combinations()
+    }
+
+    def "a batch holding a disabled rule is refused whole, naming every disabled rule, and runs none of them"() {
+        given:
+        rule(136, false, false)
+        rule(137, false, false)
+        rule(138, false, false)
+        disabledIds.addAll([137, 138])
+
+        when:
+        script.toolRunRmRule([ruleId: [136, 137, 138], action: 'pause'])
+
+        then:
+        def failure = thrown(IllegalArgumentException)
+        failure.message.startsWith("Rules 137, 138 are disabled")
+        failure.message.endsWith("Nothing was dispatched.")
+        posts.isEmpty()
+        flags['136'].paused == false
+    }
+
+    def "a disabled Visual Rule is refused the same way, without calling its builder"() {
+        given:
+        visualRule(171, 'graph', false)
+        disabledIds << 171
+
+        when:
+        script.toolRunRmRule([ruleId: 171, action: 'actions'])
+
+        then:
+        thrown(IllegalArgumentException)
+        !hubGet.calls*.path.any { it.startsWith('/app/ruleBuilder') }
+    }
+
+    @spock.lang.Unroll
+    def "hub_call_rule via dispatch on a disabled rule returns an isError refusal that clicks nothing (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        rule(139, false, false)
+        disabledIds << 139
+
+        when:
+        def response = mcpDriver.callTool('hub_call_rule', [ruleId: 139, action: 'pause'])
+
+        then:
+        response.error == null
+        response.result.isError == true
+        def inner = mcpDriver.parseInner(response)
+        inner.success == false
+        inner.error.contains('Rule 139 is disabled')
+        inner.error.contains('hub_set_app_disabled(appId: <ruleId>, disabled: false)')
+        posts.isEmpty()
 
         where:
         useGateways << [true, false]

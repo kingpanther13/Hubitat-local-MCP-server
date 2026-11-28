@@ -75,7 +75,27 @@ class SetRuleSurfaceSpec extends ToolSpecBase {
         [operation: 'create', args: [parent_id: 28, name: 'Example', changes: []]]                       || 'Unknown args property: parent_id'
         [operation: 'create', confirm: true, args: [parent_id: 28, name: 'Example']]                     || 'Unknown args property: parent_id'
         [operation: 'form', ruleId: 42, args: [steps: [[kind: 'open']], options_for: ['devices']]]       || 'Unknown args property: options_for'
-        [operation: 'form', ruleId: 42, args: [steps: [[kind: 'submit', expect_page: 'mainPage']]]]      || 'Unknown args.steps property: expect_page'
+        [operation: 'form', ruleId: 42, args: [steps: [[kind: 'submit', expect_page: 'mainPage']]]]      || 'Unknown args.steps[0] property: expect_page'
+    }
+
+    def 'a confirmed write missing a required property names it, after any unknown key, before anything runs'() {
+        given:
+        settingsMap.enableMandatoryBPS = false
+        script.metaClass.getAppByAppId = { Long id -> throw new AssertionError('unexpected native access') }
+        when:
+        script.executeTool('hub_set_rule', request + [confirm: true])
+        then:
+        def failure = thrown(IllegalArgumentException)
+        failure.message == message
+        where:
+        request                                                                                                  || message
+        [operation: 'create', args: [parentId: 28, name: 'Example']]                                             || 'Missing required args.changes property'
+        [operation: 'create', args: [parentId: 28, changes: []]]                                                 || 'Missing required args.name property'
+        [operation: 'create', args: [name: 'Example', changes: []]]                                              || 'Missing required args.parentId property'
+        [operation: 'update', ruleId: 42, args: [:]]                                                             || 'Missing required args.changes property'
+        [operation: 'update', ruleId: 42, args: [changes: [[part: 'action']]]]                                   || 'Missing required args.changes[0].value property'
+        [operation: 'update', ruleId: 42, args: [changes: [[part: 'required', value: [tokens: []]], [value: [:]]]]] || 'Missing required args.changes[1].part property'
+        [operation: 'update', ruleId: 42, args: [changes: [[part: 'action', valu: [:]]]]]                        || 'Unknown args.changes[0] property: valu'
     }
 
     def 'read shaped classification includes discovery but excludes confirmed writes'() {

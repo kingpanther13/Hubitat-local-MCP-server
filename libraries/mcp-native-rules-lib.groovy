@@ -473,6 +473,9 @@ def toolRunRmRule(args) {
     ruleIds.each { _requireUnprotectedAppMutation(it, "change rule runtime") }
     Map guard = _rmRequireRuleTargets(ruleIds, "hub_call_rule", true)
     if (guard.failure) return _rmRunGuardFailure(ruleIds, guard)
+    // The hub accepts a click on a disabled app but runs none of its handlers, so every action would report a run or a
+    // toggle that never happened; the whole call is refused, as for an invalid id.
+    _rmRefuseDisabled(guard.disabled, 'hub_call_rule action')
     // The guard admits only built-in types, so every type it returns is in the hubitat namespace.
     List<Integer> visual = ruleIds.findAll { _rmIsVisualRuleType('hubitat', guard.types.get(it)) }
     if (visual && action in ["stop", "start"]) {
@@ -586,17 +589,19 @@ private Map _rmRunGuardFailure(List<Integer> ruleIds, Map guard) {
 // no rule, or has no app at all. Every id is looked up before anything is dispatched. A missing or
 // non-rule id throws; a lookup that fails (or an app whose type cannot be read) is logged and refused
 // as a runtime failure, since its target was never confirmed. Visual Rules pass only with visualRules.
-// Returns [types: id -> app type name] or [failure: result map].
+// Returns [types: id -> app type name, disabled: the ids of disabled apps] or [failure: result map].
 private Map _rmRequireRuleTargets(List<Integer> ruleIds, String toolName, boolean visualRules = false) {
     Map<Integer, String> types = [:]
     List<Integer> missing = []
     Map<Integer, String> unreadable = [:]
     Map<Integer, String> notRules = [:]
+    List<Integer> disabled = []
     ruleIds.each { id ->
         try {
             def app = getAppByAppId(id as Long)
             if (app == null) missing << id
             else {
+                if (app.disabled == true) disabled << id
                 def typeName = app.appType?.name?.toString()
                 def namespace = app.appType?.namespace
                 if (!typeName) unreadable.put(id, "its app type could not be read")
@@ -615,7 +620,7 @@ private Map _rmRequireRuleTargets(List<Integer> ruleIds, String toolName, boolea
         unreadable.each { id, why -> mcpLog("warn", "rm-interop", "${toolName}: app ${id} could not be identified (${why}); nothing dispatched") }
         return [failure: _rmLookupFailure(unreadable), unreadable: unreadable]
     }
-    return [types: types]
+    return [types: types, disabled: disabled]
 }
 
 // Where the runtime tools' rule ids come from; Basic Rules are left out, since these tools refuse them.
@@ -811,6 +816,7 @@ def toolSetRmRuleBoolean(args) {
     ruleIds.each { _requireUnprotectedAppMutation(it, "set rule private boolean") }
     Map guard = _rmRequireRuleTargets(ruleIds, "hub_set_rule_private_boolean")
     if (guard.failure) return guard.failure + [ruleIds: ruleIds]
+    _rmRefuseDisabled(guard.disabled, 'private boolean change')
     Map sent = sendRmAction(ruleIds, rmAction, "hub_set_rule_private_boolean value=${resolved}")
     if (sent.success != true) return sent
     // RMUtils hands the action to Rule Machine, which can set the flag after the dispatch returns, so each rule's flag
@@ -831,6 +837,11 @@ def toolSetRmRuleBoolean(args) {
             error: "The ${rmAction} dispatch was accepted, but the private boolean of rule(s) ${off.join(', ')} then read ${off.collect { seen.get(it) }.join(', ')}, not ${resolved}.".toString(),
             note: "Read each rule with hub_get_rule (health.privateBoolean) before sending the value again; setting a value a rule already has changes nothing. See hub_get_tool_guide(section='builtin_app_tools_rules')."]
     }.call(null)
+}
+
+private void _rmRefuseDisabled(List<Integer> disabled, String what) {
+    if (!disabled) return
+    throw new IllegalArgumentException("${disabled.size() > 1 ? 'Rules' : 'Rule'} ${disabled.join(', ')} ${disabled.size() > 1 ? 'are' : 'is'} disabled, and a disabled rule ignores every ${what}. Enable it first with hub_set_app_disabled(appId: <ruleId>, disabled: false). Nothing was dispatched.".toString())
 }
 
 // Shared sendAction wrapper. Returns a consistent success/error result map.
@@ -1045,8 +1056,7 @@ Map _rmDeleteAction(Integer appId, Integer actionIdx, boolean skipStructuralChec
     // ELSE / ELSE-IF / END-IF / END-REP rows, so also requiring actType would let a
     // UI-built closer skip the refusal and silently unbalance the rule.
     def sType = settingsByName["actSubType.${actionIdx}".toString()]?.value?.toString()
-    def structuralSubTypes = ["getIfThen", "getElseIf", "getElse", "getEndIf", "getRepeat", "getWhile", "getUntil", "getRepeatWhile", "getEndRepeat"]
-    if (sType in structuralSubTypes && !skipStructuralCheck) {
+    if (_rmActTypeForStructuralSubType(sType) != null && !skipStructuralCheck) {
         // Both sides walk the rule's OWN actions. A leftover settings row is not
         // part of the rule's structure, and the set-diff does not reliably cancel
         // it out: a stale closer can absorb the imbalance a real deletion creates,
@@ -3291,7 +3301,7 @@ private Map _naUpdate(Long id, Map args) {
     String page = args.page
     String guide = " See hub_get_tool_guide(section='set_native_app_reference')."
     def marked = fields instanceof Map ? fields.find { k, v -> _isRedactionMarker(v) } : null
-    if (marked) throw new IllegalArgumentException("${marked.key} is the redaction marker, not a value; omit the field to keep the stored one")
+    if (marked) throw new IllegalArgumentException("${marked.key} contains a redaction marker, not its real value; send the real value, or omit the field to keep the stored one")
     _requireUnprotectedAppMutation(id, 'edit')
     def nativeApp = getAppByAppId(id)
     if (nativeApp?.id?.toString() != id.toString()) throw new IllegalArgumentException('app_id must identify an installed app')

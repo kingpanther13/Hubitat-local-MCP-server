@@ -1,9 +1,12 @@
 library(name: "McpNativeModelLib", namespace: "mcp", author: "kingpanther13", description: "Native rule semantic compiler.")
 
 private String _nmId(Object value, boolean allowZero = false) {
-    if (value == null || !value.toString().isInteger() || value.toString().toInteger() < (allowZero ? 0 : 1)) throw new IllegalArgumentException('A positive native row ID is required')
+    if (!_nmCanonicalId(value) || value.toString().toInteger() < (allowZero ? 0 : 1)) throw new IllegalArgumentException("A ${allowZero ? 'native row ID of 0 or more' : 'positive native row ID'} is required, written as a plain number with no sign or leading zero".toString())
     value.toString()
 }
+
+// An integer row id in the one spelling Rule Machine keys rows by; isInteger() because ten digits can pass int's range.
+private boolean _nmCanonicalId(Object value) { value != null && value.toString() ==~ /0|[1-9]\d{0,9}/ && value.toString().isInteger() }
 
 private Object _nmEntry(Map values, String id) {
     values?.find { key, value -> key.toString() == id }?.value
@@ -348,6 +351,21 @@ private Map _nmRejectAction(Long ruleId, String id, Map baseline, Map savedSetti
         [firstR: expressionIds.unique(), waitNdx: [".${id}".toString()], waitDone: [".${id}".toString()]], cancel, failure)
 }
 
+// A row's compiled label with the labels of the devices its device fields select taken out, longest first. They are read
+// from the rule's stored settings, whose device pickers carry each device's label, only when the label needs them.
+private String _nmWithoutDeviceLabels(Long ruleId, List fields, String label) {
+    return { wrapped ->
+        Map inventory = _nmSettingsInventory(ruleId)
+        List names = fields.findAll { it.type?.toString()?.startsWith('capability') }.collectMany { field ->
+            def devices = inventory.get(field.name)?.deviceList
+            devices instanceof Map ? devices.values().findAll { it != null && it.toString() }.collect { it.toString() } : []
+        }.unique().sort { -it.length() }
+        String text = label
+        names.each { name -> text = text.replace(name, '') }
+        text
+    }.call(null)
+}
+
 Map _nmUpsertCondition(Long ruleId, boolean trigger, Map row) {
     if (row == null || row.keySet().any { !(it in ['id', 'capability', 'fields']) } || !(row.capability instanceof String) || !row.capability.trim()) throw new IllegalArgumentException('A capability and typed fields are required')
     Map before = _nrState(ruleId)
@@ -390,7 +408,11 @@ Map _nmUpsertCondition(Long ruleId, boolean trigger, Map row) {
         // With "Display current values" on, RM shows each device's value in a span after it (inline black on 2.5.2,
         // classed on 2.5.3); a device with no value yet shows null there. Only that value span is removed.
         String bare = label instanceof String ? label.replaceAll(/\(?<span (?:style='color:black'|class='text-color')>\(?[^<]*\)?<\/span>\)?/, '') : null
-        boolean compiled = bare?.trim() && !bare.contains('null') && !bare.contains('BROKEN') && !(bare =~ /\*\*Broken [^*]+\*\*/)
+        // Rule Machine prints null for a value it could not render and BROKEN for its own marking, but a selected device's
+        // label can hold either word, so the labels are taken out first. Only its status span marks a row: a device can be
+        // labelled **Broken Pipe** (_nmActionLabel's test).
+        if (bare != null && (bare.contains('null') || bare.contains('BROKEN'))) bare = _nmWithoutDeviceLabels(ruleId, settings, bare)
+        boolean compiled = bare?.trim() && !bare.contains('null') && !bare.contains('BROKEN') && !(bare =~ /<span\b[^>]*>\s*\*\*Broken [^*]+\*\*\s*<\/span>/)
         if (!(compiled && persisted && membership)) return _nmRejectCondition(ruleId, trigger, editing, id, baseline, savedSettings, settings, render,
             [error: compiled ? 'Native input persistence failed' : 'Native row did not compile a valid label', compiledLabel: label?.toString()])
         [success: true, id: id, label: label, partial: false, settingsVerified: true]

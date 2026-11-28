@@ -584,7 +584,9 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'object value'      | [logging: [a: 1]]      | 'Scalar values are required for logging'
     }
 
-    def 'a masked read passed back is refused before the backup and before any page render'() {
+    // A read masks a secret inside a value too (an HTTP URL's apikey=), so a value that merely contains a marker is one.
+    @spock.lang.Unroll
+    def 'a masked read passed back is refused before the backup and before any page render (#label)'() {
         given:
         settingsMap.backupBeforeRuleEdits = true
         script.metaClass._rmBackupBeforeEdit = { Integer id, String reason, String page = null -> gets << "backup:${id}".toString(); [backupKey: "k${id}".toString()] }
@@ -592,13 +594,19 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         pages['/installedapp/configure/json/70'] = page(70L, notifierInputs(), [settings: [origLabel: 'N']])
 
         when:
-        update(70L, [fields: [origLabel: script._appConfigRedactedMarker()]])
+        update(70L, [fields: [origLabel: value]])
 
         then:
         def e = thrown(IllegalArgumentException)
-        e.message.contains('origLabel is the redaction marker')
+        e.message.contains('origLabel contains a redaction marker')
         !gets.any { it.startsWith('backup:') || it.startsWith('/installedapp/configure/json/70') }
         posts.isEmpty()
+
+        where:
+        label                  | value
+        'the whole marker'     | '***redacted (password)***'
+        'a URL with one'       | 'http://x/api?apikey=***redacted (password)***&mode=on'
+        'an access token one'  | 'http://x/cb?access_token=***redacted (access token)***'
     }
 
     def 'a device input takes the {id: label} map a configuration read returns, posted as its ids'() {

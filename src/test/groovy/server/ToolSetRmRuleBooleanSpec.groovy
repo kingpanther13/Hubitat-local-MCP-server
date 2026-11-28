@@ -22,6 +22,7 @@ class ToolSetRmRuleBooleanSpec extends ToolSpecBase {
     RMUtilsMock rmUtils
     // App type per id for the getAppByAppId stub; an id mapped to null has no app, an absent id is a Rule-5.1 rule.
     Map<Integer, String> appTypes = [:]
+    Set<Integer> disabledIds = [] as Set
 
     def setup() {
         rmUtils = new RMUtilsMock()
@@ -32,7 +33,7 @@ class ToolSetRmRuleBooleanSpec extends ToolSpecBase {
         script.metaClass.getAppByAppId = { Long id ->
             Integer key = id as Integer
             if (appTypes.containsKey(key) && appTypes[key] == null) return null
-            [id: id, appType: [namespace: 'hubitat', name: appTypes.containsKey(key) ? appTypes[key] : 'Rule-5.1']]
+            [id: id, disabled: disabledIds.contains(key), appType: [namespace: 'hubitat', name: appTypes.containsKey(key) ? appTypes[key] : 'Rule-5.1']]
         }
     }
 
@@ -543,6 +544,38 @@ class ToolSetRmRuleBooleanSpec extends ToolSpecBase {
 
         cleanup:
         PAUSE_EXECUTION_OVERRIDE.set(null)
+
+        where:
+        useGateways << [true, false]
+    }
+
+    // A disabled rule ignores the dispatch (live), so the read-back would report a value that never changed.
+    def "a disabled rule is refused before any dispatch, naming the rule and how to enable it"() {
+        given:
+        disabledIds.addAll([3, 4])
+
+        when:
+        script.toolSetRmRuleBoolean([ruleId: [2, 3, 4], value: false])
+
+        then:
+        def failure = thrown(IllegalArgumentException)
+        failure.message == "Rules 3, 4 are disabled, and a disabled rule ignores every private boolean change. Enable it first with hub_set_app_disabled(appId: <ruleId>, disabled: false). Nothing was dispatched."
+        rmUtils.calls.findAll { it.method == 'sendAction' }.isEmpty()
+    }
+
+    @spock.lang.Unroll
+    def "hub_set_rule_private_boolean via dispatch on a disabled rule returns an isError refusal (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        disabledIds << 5
+
+        when:
+        def response = mcpDriver.callTool('hub_set_rule_private_boolean', [ruleId: 5, value: true])
+
+        then:
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains('Rule 5 is disabled')
+        rmUtils.calls.findAll { it.method == 'sendAction' }.isEmpty()
 
         where:
         useGateways << [true, false]

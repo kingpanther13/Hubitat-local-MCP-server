@@ -379,6 +379,82 @@ class NativeModelSpec extends ToolSpecBase {
         !settings.containsKey('tCapab_4')
     }
 
+    // Live: a condition on a device labelled "**Broken Pipe**" was refused; only Rule Machine's status span marks a row.
+    @spock.lang.Unroll
+    def 'a #kind label is refused only for Rule Machine status span, not for a device label with asterisks (#label)'() {
+        given:
+        nativeRule.selectConditions = { Map params ->
+            if (nativeState.hasAll == true) nativeState.capabsfalse.put('4', label)
+            authorForm([[name: 'state_4', type: 'enum', multiple: false, options: ['on', 'off']]])
+        }
+        nativeRule.selectTriggers = { ->
+            if (nativeState.hasAll == true) nativeState.capabstrue = ['4': label]
+            authorForm([[name: 'tstate4', type: 'enum', multiple: false, options: ['on', 'off']]])
+        }
+        when:
+        def result = script._nmUpsertCondition(42L, kind == 'trigger', [capability: 'Switch', fields: [[name: kind == 'trigger' ? 'tstate#' : 'state_#', type: 'enum', value: 'on']]])
+        then:
+        result.success == compiles
+        compiles || result.error == 'Native row did not compile a valid label'
+        where:
+        kind        | label                                                                  | compiles
+        'condition' | '**Broken Pipe** sensor is on'                                         | true
+        'trigger'   | '**Broken Pipe** sensor turns on'                                      | true
+        'condition' | "<span class='text-hubitat-danger'>**Broken Condition**</span> is on"  | false
+        'trigger'   | "<span style='color:red'>**Broken Trigger**</span>"                    | false
+    }
+
+    // Live: a condition and a trigger on a switch labelled "BROKEN window sensor" or "Annulled null zone" were refused,
+    // since the null and BROKEN checks matched the device's own label.
+    @spock.lang.Unroll
+    def 'a #kind on a device labelled #device compiles=#compiles when its label reads #label'() {
+        given:
+        String field = kind == 'trigger' ? 'tDev4' : 'rDev_4'
+        nativeRule.selectConditions = { Map params ->
+            if (nativeState.hasAll == true) nativeState.capabsfalse.put('4', label)
+            authorForm([[name: 'rDev_4', type: 'capability.switch', multiple: true], [name: 'state_4', type: 'enum', multiple: false, options: ['on', 'off']]])
+        }
+        nativeRule.selectTriggers = { ->
+            if (nativeState.hasAll == true) nativeState.capabstrue = ['4': label]
+            authorForm([[name: 'tDev4', type: 'capability.switch', multiple: true], [name: 'tstate4', type: 'enum', multiple: false, options: ['on', 'off']]])
+        }
+        // The stored settings carry each picker's devices with their labels, as /installedapp/settings returns them.
+        script.metaClass.hubInternalGet = { String path, Map query = null ->
+            if (path == '/device/listJson') return [[id: 7], [id: 8]]
+            if (path.startsWith('/app/ruleBuilderJson/')) return [broken: nativeState.broken == true]
+            [settings: settings.collect { name, row -> [name: name, type: row.type, value: row.value, multiple: row.multiple,
+                deviceList: name == field ? ['7': device] : null] }]
+        }
+        when:
+        def result = script._nmUpsertCondition(42L, kind == 'trigger', [capability: 'Switch', fields: [
+            [name: kind == 'trigger' ? 'tDev#' : 'rDev_#', type: 'capability.switch', value: ['7']],
+            [name: kind == 'trigger' ? 'tstate#' : 'state_#', type: 'enum', value: 'on']]])
+        then:
+        result.success == compiles
+        compiles || result.error == 'Native row did not compile a valid label'
+        where:
+        kind        | device                 | label                                | compiles
+        'condition' | 'BROKEN window sensor' | 'BROKEN window sensor is on'         | true
+        'trigger'   | 'BROKEN window sensor' | 'BROKEN window sensor turns on'      | true
+        'condition' | 'Annulled null zone'   | 'Annulled null zone is on'           | true
+        'trigger'   | 'Annulled null zone'   | 'Annulled null zone turns on'        | true
+        'condition' | 'Lamp'                 | 'null is on'                         | false
+        'trigger'   | 'Lamp'                 | 'Lamp turns null'                    | false
+    }
+
+    @spock.lang.Unroll
+    def 'a refused row id names the range it takes (allowZero=#allowZero)'() {
+        when:
+        script._nmId('-3', allowZero)
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.startsWith(expected)
+        where:
+        allowZero | expected
+        true      | 'A native row ID of 0 or more is required'
+        false     | 'A positive native row ID is required'
+    }
+
     def 'terminator must actually enter native action list with correct method'() {
         given:
         nativeRule.addAction = { String subtype -> nativeState.actions = ['1': [method: 'getEndIf', label: 'END-IF']]; nativeState.actionList = ['1'] }
@@ -687,7 +763,7 @@ class NativeModelSpec extends ToolSpecBase {
         }
         // The health check's own path is covered by ToolRuleHealthSpec: here it reports the rule healthy with condition 2 marked.
         script.metaClass._rmCheckRuleHealth = { Integer id, Map marked ->
-            marked.putAll([rows: [[kind: 'condition', id: '2', setting: 'rDev_2']], marks: [trigger: 0, condition: 1, action: 1], inUse: ['2'], emptied: ['2']])
+            marked.putAll([lock: [names: [], codes: []], rows: [[kind: 'condition', id: '2', setting: 'rDev_2']], marks: [trigger: 0, condition: 1, action: 1], inUse: ['2'], emptied: ['2']])
             [broken: false, disabledActions: [], brokenRows: marked.rows, checkErrors: []]
         }
         List posts = []

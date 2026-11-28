@@ -3779,8 +3779,11 @@ class TestRunner:
                 f"manufacturer 634 (0x027A) must resolve to Zooz: {data}"
             assert data.get("userCode") == "***redacted (password)***", f"userCode must read hidden: {data}"
             # Writing a masked read back is refused, so the stored credential is never overwritten with the marker.
+            # A value that merely contains a marker (a masked URL) is a masked read too.
             for edit in ({"fields": {"dataValues": {"userCode": "***redacted (password)***"}}},
-                         {"preferences": {"autoOff": "***redacted (password)***"}}):
+                         {"preferences": {"autoOff": "***redacted (password)***"}},
+                         {"fields": {"dataValues": {"userCode": "http://x/?apikey=***redacted (password)***"}}},
+                         {"preferences": {"autoOff": "http://x/?access_token=***redacted (access token)***"}}):
                 try:
                     echoed_back = self.client.call_tool("hub_update_device", {"deviceId": dev_id, **edit})
                 except McpToolError as exc:
@@ -6719,9 +6722,15 @@ def updated() {}
                 f"includeSettings hid a board pin or status code: {named}"
             # A masked read written back is refused by update and by a form submit, so the stored
             # password is never overwritten with the marker (the reads below still return the secret).
+            # A value that merely contains a marker (a masked URL) is refused the same way.
+            embedded = ("http://x/?apikey=***redacted (password)***", "http://x/?access_token=***redacted (access token)***")
             for call in (lambda: self._native_app("update", {"fields": {"p": "***redacted (password)***"}}, instance_id),
                          lambda: self._native_app("form", {"steps": [{"kind": "submit", "expect_page": "pagePw",
-                                                                     "fields": {"apiKey": "***redacted (password)***"}}]}, instance_id)):
+                                                                     "fields": {"apiKey": "***redacted (password)***"}}]}, instance_id),
+                         *[lambda value=value: self._native_app("update", {"fields": {"apiKey": value}}, instance_id) for value in embedded],
+                         *[lambda value=value: self._native_app("form", {"steps": [{"kind": "submit", "expect_page": "pagePw",
+                                                                                   "fields": {"apiKey": value}}]}, instance_id)
+                           for value in embedded]):
                 try:
                     echoed_back = call()
                 except McpToolError as exc:
@@ -7688,6 +7697,28 @@ def updated() {}
                 self._rm_refuse(app_id, [native_log("disabled must not land")])
                 self._rm_refused(self._rm_call({
                     "operation": "form", "ruleId": app_id, "confirm": True, "args": {"steps": [{"kind": "open"}]}}))
+                # The hub accepts a click on a disabled rule but runs none of its handlers, so every hub_call_rule
+                # action is refused before anything is dispatched, a batch naming it included, and the rule is unchanged.
+                disabled_before = self._rm_health(app_id)
+                for action, rule_ids in (("actions", app_id), ("pause", app_id), ("stop", app_id), ("resume", [app_id]), ("start", [app_id])):
+                    try:
+                        refused_call = self.client.call_tool("hub_call_rule", {"ruleId": rule_ids, "action": action})
+                    except McpToolError as exc:
+                        refused_call = _tool_error_payload(exc)
+                    assert f"Rule {app_id} is disabled" in str(refused_call.get("error")) \
+                        and "hub_set_app_disabled(appId: <ruleId>, disabled: false)" in str(refused_call.get("error")) \
+                        and "Nothing was dispatched." in str(refused_call.get("error")), (action, refused_call)
+                try:
+                    refused_flag = self.client.call_tool("hub_set_rule_private_boolean", {
+                        "ruleId": app_id, "value": not disabled_before.get("privateBoolean")})
+                except McpToolError as exc:
+                    refused_flag = _tool_error_payload(exc)
+                assert f"Rule {app_id} is disabled" in str(refused_flag.get("error")) \
+                    and "private boolean change" in str(refused_flag.get("error")), refused_flag
+                disabled_after = self._rm_health(app_id)
+                assert (disabled_after.get("paused"), disabled_after.get("stopped"), disabled_after.get("privateBoolean")) \
+                    == (disabled_before.get("paused"), disabled_before.get("stopped"), disabled_before.get("privateBoolean")), \
+                    (disabled_before, disabled_after)
             finally:
                 self.client.call_tool("hub_set_app_disabled", {"appId": app_id, "disabled": False})
             self._rm_wait(lambda: self._rm_listed(app_id).get("status") == "active", what="enabled")
@@ -7696,6 +7727,22 @@ def updated() {}
             mode_id = self._rm_ids(mode)[0]
             removed = self._rm_update(app_id, [native_delete("trigger", mode_id)])
             assert mode_id not in removed["document"]["triggers"] and len(removed["document"]["triggers"]) == 1, removed
+            # Last, since the session stays open for minutes and every list-status check above relies on the toggle
+            # re-rendering the page: with a hub_set_rule form session open on the rule, a toggle lands but leaves the
+            # page unrendered (a render would rewrite the session's in-progress state) and says so; the session then
+            # still submits on its page.
+            before_toggles = self._rm_values(app_id)
+            opened = self._rm_open(app_id)
+            for action in ("pause", "resume"):
+                toggled = self.client.call_tool("hub_call_rule", {"ruleId": app_id, "action": action})
+                assert toggled.get("success") is True and toggled.get("rmAction", "").startswith("pausRule button") \
+                    and "a hub_set_rule form session is open on it" in str(toggled.get("note")), toggled
+            self._rm_form(app_id, self._rm_step(opened))
+            assert self._rm_health(app_id).get("paused") is False
+            # A submit also posts the shown default of an input with no stored value, so only the settings held before count.
+            after_toggles = self._rm_values(app_id)
+            assert {name: after_toggles.get(name) for name in before_toggles} == before_toggles, \
+                "toggling with a form session open changed the rule's settings"
             deleted = self.client.call_tool("hub_delete_native_app", {"appId": app_id, "confirm": True})
             assert deleted.get("success") is True, deleted
             deleted_inline = True
@@ -7974,7 +8021,10 @@ def updated() {}
                 and len(status["scheduledJobs"]) == health.get("scheduledJobCount"), (status, health)
             # A cookie-named value is a live login: a local named like one reads masked in the App Status appState
             # (nested under allLocalVars) and in hub_get_rule's localVariables.
-            self._rm_update(app_id, [native_change("variable", operation="create", name="e2eSessionCookie", type="string", value="e2e-cookie-value")])
+            cookie_write = self._rm_update(app_id, [native_change("variable", operation="create", name="e2eSessionCookie", type="string", value="e2e-cookie-value")])
+            # The write's per-change result reads the new local as the document does: hidden, marked redacted.
+            cookie_result = (cookie_write.get("results") or [{}])[0].get("result") or {}
+            assert (cookie_result.get("variable") or {}).get("redacted") is True and "e2e-cookie-value" not in json.dumps(cookie_write), cookie_write
             masked = self.client.call_tool("hub_get_app_config", {"appId": str(app_id), "includeStatus": True})
             locals_row = next((row for row in masked.get("appState") or [] if row.get("name") == "allLocalVars"), None)
             assert locals_row is not None and "e2e-cookie-value" not in json.dumps(masked), masked.get("appState")
@@ -8000,8 +8050,8 @@ def updated() {}
             # masked, by the short URL names (apikey) and by the credential names settings use (psw, clientSecret),
             # whole even when the value holds a '?', so no tail after it (PSW&) survives.
             # The URL's password holds an '@', so it runs to the authority's last '@' and is masked whole.
-            self._rm_update(app_id, [self._rm_action("messageActs", "getHTTPGet", [(
-                "httper", "text", "http://user:E2EPW1@UPW2@192.0.2.1/x?apikey=E2E_SECRET&psw=E2E?PSW&clientSecret=E2E_CLIENT&room=den")])])
+            http_id = self._rm_ids(self._rm_update(app_id, [self._rm_action("messageActs", "getHTTPGet", [(
+                "httper", "text", "http://user:E2EPW1@UPW2@192.0.2.1/x?apikey=E2E_SECRET&psw=E2E?PSW&clientSecret=E2E_CLIENT&room=den")])]))[0]
             read_settings = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["settings"]})
             http_rows = [row for row in read_settings.get("settings") or [] if str(row.get("name", "")).startswith("httper.")]
             urls = [row.get("value") for row in http_rows]
@@ -8023,20 +8073,99 @@ def updated() {}
             if "192.0.2.1/x?apikey=" in page_text:
                 assert f"192.0.2.1/x?apikey={masked}" in page_text, page_text
             assert not any(secret in json.dumps(config) for secret in ("E2EPW1", "UPW2", "E2E_SECRET", "E2E?PSW", "PSW&", "E2E_CLIENT")), "hub_get_app_config showed a URL secret"
+            # The masked URL read back, edited and written back would store the marker in place of its secrets, so the
+            # write is refused before anything is written, and the stored URL reads as it did.
+            edited = self._rm_call({"operation": "update", "ruleId": int(app_id), "confirm": True, "args": {"changes": [
+                self._rm_action("messageActs", "getHTTPGet", [("httper", "text", urls[0].replace("/x?", "/y?"))], id=http_id)]}})
+            assert "contains a redaction marker" in self._rm_refused(edited) and edited.get("partial") is not True, edited
+            reread = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["settings"]})
+            assert [row.get("value") for row in reread.get("settings") or [] if str(row.get("name", "")).startswith("httper.")] == urls, reread
+            # A local's masked value written back is refused the same way, and the local keeps its stored value.
+            note_back = self._rm_call({"operation": "update", "ruleId": int(app_id), "confirm": True, "args": {"changes": [
+                native_change("variable", operation="set", name="e2eNote", value=note["value"] + "&edited=1")]}})
+            assert "Local variable e2eNote's value contains a redaction marker" in self._rm_refused(note_back), note_back
+            note_after = next((row for row in self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": []}).get("localVariables") or []
+                               if row.get("name") == "e2eNote"), None)
+            assert note_after == note, (note, note_after)
+            noted_raw = self.client.call_tool("hub_get_app_config", {"appId": str(app_id), "includeStatus": True})
+            assert "edited=1" not in json.dumps(noted_raw), "the refused local write landed"
+            # In the rule's page text a short secret inside a longer one is replaced after it, so no tail of the longer
+            # one is left, and a secret parameter after ';' or '#' is masked like one after '?' or '&'.
+            self._rm_update(app_id, [
+                native_change("variable", operation="create", name="e2eDoorPin", type="string", value="Q7ZX"),
+                native_change("variable", operation="create", name="e2ePassword", type="string", value="E2EhunterQ7ZX"),
+                native_change("variable", operation="create", name="e2eMatrix", type="string", value="http://192.0.2.1/m;key=E2E_SEMI&mode=on"),
+                native_change("variable", operation="create", name="e2eFragment", type="string", value="http://192.0.2.1/f#sig=E2E_HASH")])
+            locals_now = {row.get("name"): row for row in
+                          self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": []}).get("localVariables") or []}
+            assert locals_now["e2eMatrix"].get("value") == f"http://192.0.2.1/m;key={masked}&mode=on" \
+                and locals_now["e2eMatrix"].get("redacted") is True, locals_now
+            assert locals_now["e2eFragment"].get("value") == f"http://192.0.2.1/f#sig={masked}" \
+                and locals_now["e2eFragment"].get("redacted") is True, locals_now
+            page_dump = json.dumps(self.client.call_tool("hub_get_app_config", {"appId": str(app_id)}))
+            for secret in ("E2Ehunter", "Q7ZX", "E2E_SEMI", "E2E_HASH"):
+                assert secret not in page_dump, f"the rule's page showed {secret}"
             # An access_token= in a local's URL follows Hide access tokens (default off), and the row it changes is
             # marked as not fit to write back.
+            # A camelCase accessToken= is one too, in a local and in an HTTP action's URL, and so is a local named accessToken,
+            # in hub_get_rule and in the rule's page text.
             self._rm_update(app_id, [native_change("variable", operation="create", name="e2eCallback", type="string",
-                                                   value="http://192.0.2.1/cb?access_token=E2E_AT9")])
+                                                   value="http://192.0.2.1/cb?access_token=E2E_AT9"),
+                                     native_change("variable", operation="create", name="e2eCamelCallback", type="string",
+                                                   value="http://192.0.2.1/cb?accessToken=E2E_W2LOC&mode=on"),
+                                     native_change("variable", operation="create", name="accessToken", type="string", value="E2E_N16LOCALTOK"),
+                                     self._rm_action("messageActs", "getHTTPGet", [("httper", "text", "http://192.0.2.1/cb?accessToken=E2E_W2SET&mode=on")])])
             def set_redact_tokens(on: bool) -> None:
                 self.client.call_tool("hub_manage_mcp", {"tool": "hub_update_mcp_settings",
                                                          "args": {"settings": {"redactAccessTokens": on}, "confirm": True}})
             try:
                 # Inside the try: a write that lands with its response lost still gets the setting turned back off.
                 set_redact_tokens(True)
-                callback = next((row for row in self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": []}).get("localVariables") or []
-                                 if row.get("name") == "e2eCallback"), None)
+                token_read = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["settings"]})
+                token_locals = {row.get("name"): row for row in token_read.get("localVariables") or []}
+                callback = token_locals.get("e2eCallback")
                 assert callback is not None and callback.get("value") == "http://192.0.2.1/cb?access_token=***redacted (access token)***" \
                     and callback.get("redacted") is True, callback
+                token_marker = "***redacted (access token)***"
+                camel = token_locals.get("e2eCamelCallback")
+                assert camel is not None and camel.get("value") == f"http://192.0.2.1/cb?accessToken={token_marker}&mode=on" \
+                    and camel.get("redacted") is True, camel
+                assert (token_locals.get("accessToken") or {}).get("value") == token_marker, token_locals.get("accessToken")
+                camel_settings = [row for row in token_read.get("settings") or [] if "cb?accessToken=" in str(row.get("value"))]
+                assert [(row.get("value"), row.get("redacted")) for row in camel_settings] == \
+                    [(f"http://192.0.2.1/cb?accessToken={token_marker}&mode=on", True)], camel_settings
+                assert not any(secret in json.dumps(token_read) for secret in ("E2E_W2LOC", "E2E_W2SET", "E2E_N16LOCALTOK")), token_read
+                token_page = json.dumps(self.client.call_tool("hub_get_app_config", {"appId": str(app_id)}))
+                assert not any(secret in token_page for secret in ("E2E_W2LOC", "E2E_W2SET", "E2E_N16LOCALTOK")), \
+                    "the rule's page showed an access token Hide access tokens masks"
+                # A form prints the same page, so it is masked the same way: the HTTP action's URL secrets and the
+                # credential-named and accessToken locals, in control titles, messages and the variable editor's value.
+                page_secrets = ("e2e-cookie-value", "E2EPW1", "UPW2", "E2E_SECRET", "E2E?PSW", "E2E_CLIENT", "E2E_QTOK",
+                                "E2E_N16LOCALTOK", "E2E_W2LOC", "E2E_W2SET")
+                actions_form = self._rm_open(app_id, "selectActions")
+                assert not any(secret in json.dumps(actions_form) for secret in page_secrets), "a rule form showed a secret hub_get_app_config masks"
+                editor = next((control for control in actions_form.get("controls") or []
+                               if str(control.get("title", "")).startswith("Edit value of e2eSessionCookie")), None)
+                assert editor is not None, [control.get("title") for control in actions_form.get("controls") or []]
+                editing = self._rm_form(app_id, self._rm_step(actions_form, control=editor))
+                assert not any(secret in json.dumps(editing) for secret in page_secrets), "the variable editor showed a secret"
+                masked_fields = [field for field in editing.get("fields") or [] if "***redacted" in str(field.get("value"))]
+                assert masked_fields and all(field.get("redacted") is True for field in masked_fields), editing.get("fields")
+                # The masked value sent back is refused before anything is posted.
+                sent_back = self._rm_call({"operation": "form", "ruleId": int(app_id), "confirm": True, "args": {"steps": [
+                    self._rm_step(editing, fields={masked_fields[0]["name"]: masked_fields[0]["value"]})]}})
+                assert "contains a redaction marker" in self._rm_refused(sent_back), sent_back
+                # The accessToken local nested in appState's allLocalVars follows Hide access tokens alone, with
+                # Hide passwords and credentials off.
+                try:
+                    self._mcp_settings({"redactCredentials": False})
+                    token_status = self.client.call_tool("hub_get_app_config", {"appId": str(app_id), "includeStatus": True})
+                    token_locals_row = next((row for row in token_status.get("appState") or [] if row.get("name") == "allLocalVars"), None)
+                    assert token_locals_row is not None and token_locals_row.get("redacted") is True, token_locals_row
+                    assert ((token_locals_row.get("value") or {}).get("accessToken") or {}).get("value") == token_marker, token_locals_row
+                    assert "E2E_N16LOCALTOK" not in json.dumps(token_status), "appState showed the accessToken local"
+                finally:
+                    self._mcp_settings({"redactCredentials": True})
             finally:
                 set_redact_tokens(False)
             # The tool takes ruleId; a client still sending appId is told so.
@@ -8323,6 +8452,16 @@ def updated() {}
             if result.get("ruleId"):
                 self.created_native_app_ids.append(str(result["ruleId"]))
             self._rm_refused(result)
+        # A missing required property is named, and an unknown key is named before it; nothing is created.
+        parent_id = self._native_rule_parent_id()
+        for args, named in (({"parentId": parent_id, "name": f"{PREFIX}CreateNoChanges"}, "Missing required args.changes property"),
+                            ({"parentId": parent_id, "changes": []}, "Missing required args.name property"),
+                            ({"parentId": parent_id, "name": f"{PREFIX}CreateNoValue", "changes": [{"part": "action"}]},
+                             "Missing required args.changes[0].value property"),
+                            ({"parentId": parent_id, "name": f"{PREFIX}CreateTypo", "changes": [{"part": "action", "valu": {}}]},
+                             "Unknown args.changes[0] property: valu")):
+            refused_create = self._rm_call({"operation": "create", "confirm": True, "args": args})
+            assert named in self._rm_refused(refused_create), (args, refused_create)
         assert rule_ids() == before, "a refused create left a child rule"
         result = self._rm_call({"operation": "create", "confirm": True, "args": {
             "parentId": self._native_rule_parent_id(), "name": f"{PREFIX}CreateStop_{_run_artifact_suffix()}",
@@ -9106,7 +9245,7 @@ def updated() {}
                     in str(bad.get("error")) and "hub_get_tool_guide(section='builtin_app_tools_rules')" in str(bad.get("error")), (sections, bad)
             # hub_set_rule's read names its own sections and its own guide section.
             set_bad = refused("hub_set_rule", {"operation": "read", "ruleId": int(app_id), "args": {"sections": ["bogus"]}})
-            assert 'Invalid args.sections: "bogus" is not one of actions, conditions, triggers, expressions, variables, settings' \
+            assert 'Invalid args.sections[0]: "bogus" is not one of actions, conditions, triggers, expressions, variables, settings' \
                 in str(set_bad.get("error")) and "set_rule_reference" in str(set_bad.get("error")), set_bad
             # A paged read names the sections it was sent and the bad cursor or limit, with the guide section.
             for args, text in (({"sections": ["actions", "triggers"], "limit": 5}, 'Paged reads require exactly one section, got ["actions","triggers"].'),
@@ -9184,6 +9323,10 @@ def updated() {}
             before_zero = self._rm_snapshot(app_id)
             zero_error = self._rm_refuse(app_id, [native_change("expression", id=0, tokens=[on])])
             assert "Expression 0 is the Required Expression" in zero_error and "part:'required'" in zero_error, zero_error
+            # Rule Machine keys rows by the plain number, so "00" and "-0" would add a new expression, not name 0.
+            for spelling in ("00", "-0"):
+                spelling_error = self._rm_refuse(app_id, [native_change("expression", id=spelling, tokens=[on])])
+                assert "plain number" in spelling_error, spelling_error
             assert self._rm_snapshot(app_id) == before_zero, "a refused expression 0 change changed the rule"
             assert "is off" in self._rm_page(app_id).lower()
             self._rm_refuse_all(app_id, [
@@ -9346,6 +9489,26 @@ def updated() {}
             after = self._rm_update(app_id, [native_delete("condition", unused)])["document"]
             for section in ("conditions", "actions", "expressions"):
                 assert after[section] == before[section], section
+            # Only Rule Machine's status span marks a row, so a condition on a device whose own label reads
+            # **Broken Pipe** compiles, and so do a condition and a trigger on one whose label holds BROKEN and null,
+            # words Rule Machine also prints for its own marking and a missing value. A secret URL parameter in a
+            # device's label reads masked in the document and in the write's per-change label, as in brokenRows.
+            odd_id, odd_dni, _ = self._rm_disposable_switch("**Broken Pipe**")
+            url_id, url_dni, _ = self._rm_disposable_switch("cam http://192.0.2.1/?apikey=E2EN15KEY")
+            word_id, word_dni, _ = self._rm_disposable_switch("BROKEN window null zone")
+            labelled = self._rm_update(app_id, [self._rm_switch_condition(odd_id), self._rm_switch_condition(url_id),
+                                                self._rm_switch_condition(word_id), self._rm_switch_trigger(word_id)])
+            odd, url_cond, word_cond, word_trig = self._rm_ids(labelled)
+            assert "E2EN15KEY" not in json.dumps(labelled.get("results")), labelled.get("results")
+            read_conditions = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["conditions"]}).get("conditions") or {}
+            assert "**Broken Pipe**" in str(read_conditions.get(odd)), read_conditions
+            assert "?apikey=***redacted (password)***" in str(read_conditions.get(url_cond)) and "E2EN15KEY" not in json.dumps(read_conditions), read_conditions
+            assert "BROKEN window null zone" in str(read_conditions.get(word_cond)), read_conditions
+            self._rm_update(app_id, [native_delete("condition", odd), native_delete("condition", url_cond),
+                                     native_delete("condition", word_cond), native_delete("trigger", word_trig)])
+            self._rm_delete_device(odd_dni)
+            self._rm_delete_device(url_dni)
+            self._rm_delete_device(word_dni)
             # Once a conditional action's device is deleted its condition renders "**Broken Condition**", which
             # Rule Machine does not call broken: the rule stays editable, until an edit of the gated action itself.
             gone_id, gone_dni, _ = self._rm_disposable_switch("CondGone")
@@ -9357,6 +9520,9 @@ def updated() {}
             assert health.get("broken") is False and health.get("ok") is False, health
             assert ("condition", str(gone), f"rDev_{gone}") in \
                 [(row.get("kind"), str(row.get("id")), row.get("setting")) for row in health.get("brokenRows") or []], health
+            # Rule Machine's action labels carry a style block on the gated action's line, which is not the row's text.
+            assert not any("{" in str(row.get("text") or "") or "mdl-data-table" in str(row.get("text") or "")
+                           for row in health.get("brokenRows") or []), health.get("brokenRows")
             assert "Broken Condition" in self._rm_page(app_id), "deleting the device did not break its condition"
             # An unrelated edit is written, and reports the rows already marked before it.
             unrelated = self._rm_update(app_id, [native_log("unrelated")])
