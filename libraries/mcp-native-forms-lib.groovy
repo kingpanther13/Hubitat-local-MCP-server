@@ -345,7 +345,7 @@ private Map _nfPublic(Map context, List optionsFor) {
         ['device', 'ignore', 'capability', 'present', 'default_value', 'app_field', 'sidecars', 'hub_default', 'nav_problem'].each { result.remove(it) }
         if (field.type == 'password' && _redactsCredentials()) result.redacted = true
         // The whole-result pass keys on a setting's name, and here the token sits under value.
-        else if (field.name ==~ /(?i)access_?token/ && result.value instanceof CharSequence && result.value && _redactsAccessTokens()) result.value = _accessTokenRedactedMarker()
+        else if (field.name ==~ /(?i)access_?token/ && result.value instanceof CharSequence && result.value && _redactsAccessTokens()) { result.value = _accessTokenRedactedMarker(); result.redacted = true }
         // The same name rule as hub_get_app_config: a free-text apiKey or brokerPassword is a secret too.
         else if (_appConfigMasksSetting(field.name, field.type, result.value)) { result.value = _appConfigRedactedMarker(); result.redacted = true }
         if (field.device && field.name in optionsFor) result.options = _nfDevices(field)
@@ -370,30 +370,44 @@ void _nfLocalSecrets(Long id, Map hidden) {
     }
 }
 
-// A form result prints the same page hub_get_app_config reads, so it is masked the same way: secret URL parameters, the
-// lock-code parameters lock names, and a rule's hidden local variables wherever the page prints them. Only display text
-// is rewritten; names, control ids, option values and page names are sent back, so they stay. A field whose value
-// changed has redacted:true and must not be written back.
-private Map _nfMaskPage(Long id, def nativeApp, Map pub, Map lock) {
+// What a form result is masked with, as hub_get_app_config masks the same page: secret URL parameters, the lock-code
+// parameters lock names, and the values masked elsewhere wherever the page prints them (a rule's hidden local variables,
+// and a field hidden by its name). unread says why a rule's locals could not be read.
+private Map _nfPageMask(Long id, def nativeApp, Map lock, Map context) {
     Map hidden = [:]
+    String unread = null
     if (_rmIsEditableRuleType(nativeApp?.appType?.namespace, nativeApp?.appType?.name)) {
         try { _nfLocalSecrets(id, hidden) }
-        catch (Exception unread) {
-            mcpLog('warn', 'rm-native', "form on app ${id}: local variables unreadable (${unread.message}); page text not checked for them")
-            pub.localVariablesError = "The rule's local variables could not be read (${unread.message}), so a credential-named local's value is not masked where the page prints it.".toString()
+        catch (Exception failure) {
+            mcpLog('warn', 'rm-native', "form on app ${id}: local variables unreadable (${failure.message}); page text not checked for them")
+            unread = (failure.message ?: failure.toString()).toString()
         }
     }
-    Map mask = (lock ?: [names: [], codes: []]) + [texts: hidden]
+    (context?.get('fields') instanceof Map ? context.get('fields').values() : []).each { Map field ->
+        if (_appConfigMasksSetting(field.name, field.type, field.value)) _appConfigMaskedLeaves(field.value, _appConfigRedactedMarker(), hidden)
+    }
+    [mask: (lock ?: [names: [], codes: []]) + [texts: hidden], unread: unread]
+}
+
+// Only display text is rewritten (titles, descriptions, option and device labels, messages, field values); names,
+// control ids, option values and page names are sent back to the hub, so they stay. scrub hands _ruleSecretsMasked the
+// row's name, by which it judges a {name, value} row (a lock-code parameter's value). A field whose value changed has
+// redacted:true and must not be written back.
+private Map _nfMaskPage(Map pub, Map pageMask) {
+    Map mask = pageMask.mask
+    if (pageMask.unread) pub.localVariablesError = "The rule's local variables could not be read (${pageMask.unread}), so a credential-named local's value is not masked where the page prints it.".toString()
     Closure scrub = { Map row, List keys -> row + _ruleSecretsMasked(row.findAll { k, v -> k in keys || k == 'name' }, mask).findAll { k, v -> k != 'name' } }
     pub.put('fields', pub.get('fields').collect { Map field ->
         Map out = scrub(field, ['title', 'description', 'value'])
         if (_redactsAccessTokens() && out.value instanceof CharSequence) out.value = _redactAccessTokens(out.value)
         if (out.value != field.value) out.redacted = true
+        if (out.options instanceof List) out.options = out.options.collect { it instanceof Map ? it + [label: _ruleSecretsMasked(it.label, mask)] : it }
         out
     })
     pub.controls = pub.controls.collect { scrub(it, ['title', 'confirmation']) }
     pub.page = scrub(pub.page, ['title'])
     pub.messages = _ruleSecretsMasked(pub.messages, mask)
+    pub.unsupported = _ruleSecretsMasked(pub.unsupported, mask)
     pub
 }
 
@@ -663,12 +677,17 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 completed << [kind: step.kind, page: context.page.name]
             }
         }
-        [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (navigation ? [navigated_app_id: navigation.app_id, navigated_page: navigation.page] : [:]) + (createdId == null ? [:] : [created_app_id: createdId]) + (context ? _nfMaskPage(id, nativeApp, _nfPublic(context, optionsFor), pageLock) : [closed: true]) + _nfLabelReport(labelOutcome)
+        [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (navigation ? [navigated_app_id: navigation.app_id, navigated_page: navigation.page] : [:]) + (createdId == null ? [:] : [created_app_id: createdId]) + (context ? _nfMaskPage(_nfPublic(context, optionsFor), _nfPageMask(id, nativeApp, pageLock, context)) : [closed: true]) + _nfLabelReport(labelOutcome)
     } catch (Exception failure) {
-        mcpLogError('rm-native', "${toolName} form failed for app ${id}: ${failure.message}".toString(), failure)
+        // The page's own error text can quote a stored value (RM's "For input string" quotes the setting it failed on),
+        // so it is masked as the page would be.
+        String error
+        try { error = failure.message == null ? null : _ruleSecretsMasked(failure.message.toString(), _nfPageMask(id, nativeApp, pageLock, context).mask) }
+        catch (Exception unmasked) { error = "The form failed, and its error text could not be masked (${unmasked.message}), so it is left out; see the hub log.".toString() }
+        mcpLogError('rm-native', "${toolName} form failed for app ${id}: ${error}".toString(), failure)
         // A lost response can follow a successful write; stale controls must never be replayed automatically.
         if (attempted) NATIVE_FORM_CONTEXTS.remove(key)
-        [success: false, (idKey): id, partial: attempted, completed: completed, error: failure.message?.toString(),
+        [success: false, (idKey): id, partial: attempted, completed: completed, error: error,
          reopen_required: attempted, remaining_steps: args.steps.size() - completed.size()] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (backup == null ? [:] : [backup: backup]) + (navigation ? [navigated_app_id: navigation.app_id, navigated_page: navigation.page, closed: true] : [:]) + (createdId == null ? [:] : [created_app_id: createdId])
     } finally { _nfRelease(id) }
 }

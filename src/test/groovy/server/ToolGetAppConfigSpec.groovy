@@ -1123,6 +1123,31 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         result.page.sections[0].paragraphs == ['pinString***redacted (password)***passwordString***redacted (password)***']
     }
 
+    // Live: with both Hide settings on, an HTTP action's cb?accessToken=TOK1 read cb?***redacted (password)***=TOK1 (and
+    // access_token=TOK2 read access_***redacted (password)***=TOK2): a masked lv_ row's name was collected as a hidden
+    // value and replaced before the access-token pass could see the parameter. Its type word was masked everywhere too.
+    @spock.lang.Unroll
+    def "only a masked local's value is hidden in the page text, so a URL access token is masked as one (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        settingsMap.redactAccessTokens = true
+        Map locals = [accessToken: [type: 'string', value: 'R16LOCA'], token: [type: 'string', value: 'R16LOCB']]
+        pageWithLocals('GET http://192.0.2.1/cb?accessToken=TOK1&mode=on and http://192.0.2.1/cb?access_token=TOK2&mode=on NameTypeValuetokenstringR16LOCB', locals)
+        registerAppStatus([[name: 'lv_accessToken', value: [name: 'accessToken', type: 'string', value: 'R16LOCA']],
+                           [name: 'lv_token', value: [name: 'token', type: 'string', value: 'R16LOCB']], [name: 'allLocalVars', value: locals]])
+
+        when:
+        def response = mcpDriver.callTool('hub_get_app_config', [appId: 35, includeStatus: true])
+        def inner = mcpDriver.parseInner(response)
+
+        then:
+        inner.page.sections[0].paragraphs == ['GET http://192.0.2.1/cb?accessToken=***redacted (access token)***&mode=on and http://192.0.2.1/cb?access_token=***redacted (access token)***&mode=on NameTypeValuetokenstring***redacted (password)***']
+        ['TOK1', 'TOK2', 'R16LOCA', 'R16LOCB'].every { !response.toString().contains(it) }
+
+        where:
+        useGateways << [true, false]
+    }
+
     // Live: ;key= and #key= stayed in clear while ?key= and &key= were masked (the page reader decodes &amp;).
     def "a secret URL parameter after a semicolon, a hash or an ampersand is masked in the page text"() {
         given:

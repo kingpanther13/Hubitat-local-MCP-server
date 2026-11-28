@@ -5,7 +5,7 @@ private String _nmId(Object value, boolean allowZero = false) {
     value.toString()
 }
 
-// An integer row id in the one spelling Rule Machine keys rows by; isInteger() because ten digits can pass int's range.
+// An integer row id in the one spelling Rule Machine keys rows by; isInteger() because ten digits can exceed int's range.
 private boolean _nmCanonicalId(Object value) { value != null && value.toString() ==~ /0|[1-9]\d{0,9}/ && value.toString().isInteger() }
 
 private Object _nmEntry(Map values, String id) {

@@ -151,7 +151,7 @@ private int _ndEnvelopeBytes(Map document) {
 // response cap keeps the parts that fit whole, pages the first that does not, and lists the others that do not fit
 // in omittedSections.
 // health: the health a caller already holds (a write's read-back, whose own checks stand for it); false leaves it out.
-// lock: the lock-code parameters a write already knows (_ndWriteLock), for a read-back that reads no health.
+// lock: the rule's lock-code parameters when already known, for a read-back that reads no health; null means unknown.
 Map toolGetRuleDocument(Map args, Object health = null, Map lock = null) {
     Long id = _ndId(args.ruleId)
     boolean withLocals = args.localVariables == true
@@ -301,8 +301,8 @@ private void _ndValidateChange(Object change) {
         if (!(change instanceof Map) || change.keySet().any { !(it in ['part', 'value']) } || !(change.value instanceof Map)) throw new IllegalArgumentException('Each change requires part and value')
         def value = change.value
         if (!ND_CHANGE_KEYS.containsKey(change.part) || value.keySet().any { !(it in ND_CHANGE_KEYS.get(change.part)) }) throw new IllegalArgumentException('Unknown change part or field')
-        // Rule Machine keys its rows by the plain number, so 07, -0 or +7 would not name row 7 or 0 (an upsert would add a
-        // new row instead).
+        // Rule Machine keys its rows by the plain number, so 07, -0 or +7 would not name row 7 or 0: an expression upsert
+        // would add a new row, and a condition or action edit would report its row missing.
         if (value.containsKey('id') && (!_nmCanonicalId(value.id) || value.id.toString().toInteger() < (change.part == 'expression' ? 0 : 1))) throw new IllegalArgumentException("Invalid native row ID ${groovy.json.JsonOutput.toJson(value.id)}: send the row's id as a plain number such as 3, with no sign or leading zero".toString())
         if (change.part in ['condition', 'trigger']) {
             if (!(value.capability instanceof String) || !value.capability.trim()) throw new IllegalArgumentException('Native capability is required')
@@ -555,7 +555,8 @@ private Map _ndMarkedNow(Long id) {
     _rmMarkedRows(_nrHandle(id), state, settings)
 }
 
-// before: the rows Rule Machine marked before an update (_ndMarkedNow); a write fails only for a row it newly marks.
+// before: the health's marked map from before an update (its rows, and its lock when the status settings were read);
+// a write fails only for a row it newly marks.
 private Map _ndApply(Long id, List changes, boolean created, Map before = null) {
     Map writeLock = _ndWriteLock(before, changes, created)
     // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
@@ -803,10 +804,10 @@ Map toolUpdateRuleDocument(Map args) {
 }
 
 // The rule's rows print device labels and action parameters (an HTTP URL, a lock code), so the document sections are
-// masked as the health's brokenRows are. lock is what the read already holds (the health's status settings, the settings
-// section or a write's _ndWriteLock); nothing is read for it. Without one, a PIN cannot be told apart, so every run of four
-// or more digits in the actions is masked and lockCodesNote says so. A section whose masking fails is left out, never
-// returned in clear, and the health stays.
+// masked as the health's brokenRows are. lock: the rule's lock-code parameters if known (nothing is read for them);
+// null means unknown, so a PIN cannot be told apart and every standalone number of four or more digits in the actions
+// is masked, which lockCodesNote says. A section whose masking fails is left out, never returned in clear, and the
+// health stays.
 private void _ndMaskRows(Map document, Map lock) {
     Closure body = { wrapped ->
         List keys = ['actions', 'conditions', 'triggers', 'expressions'].findAll { document.get(it) != null }
@@ -822,7 +823,7 @@ private void _ndMaskRows(Map document, Map lock) {
                 document.put("${key}Error".toString(), "The ${key} could not be masked (${failure.message ?: failure.toString()}), so they are left out; read them again.".toString())
             }
         }
-        if (lock == null && 'actions' in keys) document.lockCodesNote = "The rule's settings went unread, so a lock code could not be told apart: every number of four or more digits in the actions reads ${marker}.".toString()
+        if (lock == null && 'actions' in keys) document.lockCodesNote = "The rule's settings went unread, so a lock code could not be told apart: every standalone number of four or more digits in the actions reads ${marker}.".toString()
     }
     body.call(null)
 }
@@ -842,21 +843,24 @@ Map _ndWriteLock(Map before, List changes, boolean created) {
 
 // A write's per-change results (labels and errors print device labels and action parameters) masked like the document.
 // When the masking cannot be done they are cut to each change's part and success, as for an oversized receipt, so the
-// write's verdict and backup key still come back.
+// write's verdict and backup key still come back. A write with no per-change results (a restore) has nothing to mask.
 private Map _ndMaskResults(Map result, Map lock) {
     return { wrapped ->
-        // A variable change returns the local as Rule Machine stores it, which no URL or lock-code pass would hide, so
-        // it reads as the document's localVariables row does: a credential-named or accessToken value hidden, redacted:true.
-        if (result?.results instanceof List) result.results.each { row ->
-            def variable = row instanceof Map && row.result instanceof Map ? row.result.variable : null
-            if (variable instanceof Map && variable.name instanceof CharSequence) row.result.variable = variable + _rmPublicLocalVariable(variable.name.toString(), variable)
-        }
-        if (!(result?.results instanceof List) || !_redactsCredentials()) return result
-        String why = lock == null ? "the rule's lock-code parameters were not read" : null
-        if (why == null) {
-            try { result.results = _ruleSecretsMasked(result.results, lock); return result }
-            catch (Exception failure) { why = "masking them failed (${failure.message ?: failure.toString()})".toString() }
-        }
+        if (!(result?.results instanceof List) || !result.results) return result
+        String why = null
+        try {
+            // A variable change returns the local as Rule Machine stores it, which no URL or lock-code pass would hide, so
+            // it reads as the document's localVariables row does: a credential-named or accessToken value hidden, redacted:true.
+            result.results.each { row ->
+                def variable = row instanceof Map && row.result instanceof Map ? row.result.variable : null
+                if (variable instanceof Map && variable.name instanceof CharSequence) row.result.variable = variable + _rmPublicLocalVariable(variable.name.toString(), variable)
+            }
+            if (_redactsCredentials()) {
+                if (lock == null) why = "the rule's lock-code parameters were not read"
+                else result.results = _ruleSecretsMasked(result.results, lock)
+            }
+        } catch (Exception failure) { why = "masking them failed (${failure.message ?: failure.toString()})".toString() }
+        if (why == null) return result
         mcpLog('warn', 'rm-native', "hub_set_rule: rule ${result.ruleId}'s per-change results were cut to part and success: ${why}".toString())
         result.results = result.results.collect { row -> [part: row instanceof Map ? row.part : null, success: row instanceof Map && row.result instanceof Map ? row.result.success : null] }
         result.resultsNote = "Each change's result keeps only its part and success, because ${why}; read the rule with hub_get_rule for its rows.".toString()
@@ -1043,13 +1047,13 @@ Typed fields use exact native names containing # for the allocated ID, for examp
 
 Example changes: [{part:"action",value:{type:"messageActs",subtype:"getLogMsg",fields:[{name:"logmsg.#",type:"textarea",value:"Document action"}]}}]. Writes render the native trigger/action/main pages, check health, submit native Done, and read subscriptions plus a fresh document (without health: the write's own checks stand for it); a document too large to send with the result is left out (documentOmitted:true), so read it by section, and a receipt still too large keeps each change's part and success and counts the subscriptions and jobs (trimmed says so). These pages can mutate native state; a document read renders none of them.
 
-A read and a write's per-change results mask secrets as hub_get_rule does (a secret URL parameter, a lock code; no redacted flag on the sections). A field or variable value that contains a marker from such a read, whole or inside a URL, is refused before anything is written: send the real value, or leave the field or variable out to keep the stored one.
+A read and a write's per-change results mask secrets as hub_get_rule does (a secret URL parameter, a lock code; no redacted flag on the sections; lockCodesNote and <section>Error as there). When a write's per-change results cannot be masked, each keeps only its part and success and resultsNote says why; the write's verdict and backup stand, so read the rule with hub_get_rule for its rows. A field or variable value that contains a marker from such a read, whole or inside a URL, is refused before anything is written: send the real value, or leave the field or variable out to keep the stored one.
 
 ## Native Rule Forms
 
 hub_set_rule(operation:"form",ruleId,args:{steps:[{kind:"open"}]},confirm:true) operates an enabled Rule-5.1 or Button Rule-5.1 rule, or its Rule Machine parent; hub_set_native_app(operation:"form",app_id,...) runs the same steps on any other classic app, spelling expectPage and optionsFor as expect_page and options_for, and its result keys in snake_case (control_id, created_app_id, navigated_app_id, reopen_required). Read action variants, input names and option values from the returned forms instead of guessing them. Even open renders execute app code and can change state or cause side effects. An open's optional page names a registered native page, and from names the page that links to it, so a sub-page opened directly offers its Done back to that parent. Follow returned controls for page parameters and breadcrumbs. A create_child control creates the parent's native child type, returns createdAppId and closes the parent context; open the child separately to configure it. Apps are deleted with hub_delete_native_app.
 
-Submit with {kind:"submit",expectPage:"last returned page",fields:{"native field name":value},activate:"returned controlId"}; without activate it saves the fields and refreshes the page. Control IDs tell apart native buttons that share a name, such as editing and deleting the same variable. Form results are masked as hub_get_app_config masks the same page. With Hide passwords and credentials on (the default), password-typed fields and fields whose names look like credentials (API keys, tokens, passwords, PINs, lock codes) read the same marker, and so do, in field values, control titles and messages, a secret-named URL parameter, a URL's user:password@ password, a lock-code action's parameters and a rule's credential-named local variable values; with it off they read as stored, except for a per-client token. Access tokens, an accessToken local's value included, follow Hide access tokens. A field whose value carries a marker has redacted:true. A field value that contains a marker, whole or inside a URL, is refused: send the real value, or omit the field to keep the stored one. A page with both a next page and a done page renders its Done as the _action_done control, which the hub answers by saving the page and rendering that same page again. An app without pages also shows the hub's default fields, label (the app's name) and mode[mode] (a list of mode IDs from its options), and a page's own label and mode elements are the same two fields; the hub does not always keep the label posted with mode[mode], so after such a submit the label is checked and posted again on its own when the hub put back an older one (labelRestored). Native enum keys, device IDs, booleans and single/multiple cardinality are checked before the request. A file-text input takes the file's text, not a path. Each submit posts the supplied settings and, as the browser does, the shown default of every other input with no stored value; a password's default is never posted, and page code can still change its own settings. args.optionsFor:["device field name"] expands device choices on the final returned page.
+Submit with {kind:"submit",expectPage:"last returned page",fields:{"native field name":value},activate:"returned controlId"}; without activate it saves the fields and refreshes the page. Control IDs tell apart native buttons that share a name, such as editing and deleting the same variable. Form results mask the page much as hub_get_app_config does. With Hide passwords and credentials on (the default), password-typed fields and fields whose names look like credentials (API keys, tokens, passwords, PINs, lock codes) read the same marker, and so do, in field values, option and device labels, control titles, messages, unsupported entries and a failed step's error, a secret-named URL parameter, a URL's user:password@ password, a lock-code action's parameters, a rule's credential-named local variable values and the value of a credential-named field on the page wherever else the page prints it; with it off they read as stored, except for a per-client token. Unlike hub_get_app_config, a form does not search the page text for settings that are not on the page or for App Status values other than a rule's locals. Access tokens, an accessToken local's value included, follow Hide access tokens. A field whose value carries a marker has redacted:true. When a rule's local variables cannot be read the form still returns, and localVariablesError says their values are not masked in the page text. A field value that contains a marker, whole or inside a URL, is refused: send the real value, or omit the field to keep the stored one. A page with both a next page and a done page renders its Done as the _action_done control, which the hub answers by saving the page and rendering that same page again. An app without pages also shows the hub's default fields, label (the app's name) and mode[mode] (a list of mode IDs from its options), and a page's own label and mode elements are the same two fields; the hub does not always keep the label posted with mode[mode], so after such a submit the label is checked and posted again on its own when the hub put back an older one (labelRestored). Native enum keys, device IDs, booleans and single/multiple cardinality are checked before the request. A file-text input takes the file's text, not a path. Each submit posts the supplied settings and, as the browser does, the shown default of every other input with no stored value; a password's default is never posted, and page code can still change its own settings. args.optionsFor:["device field name"] expands device choices on the final returned page.
 
 A batch holds 1 through 16 steps, each using the form the step before it returned, so dependent fields require another submit after they appear. A button handler runs before its step's fields are saved, as in the browser: submit the fields it needs in an earlier step. A button without submitOnChange reloads and needs a separate field submission.
 

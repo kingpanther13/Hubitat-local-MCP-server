@@ -41,6 +41,19 @@ class AccessTokenRedactionSpec extends ToolSpecBase {
 
     void cleanup() { script.callerClient = null }
 
+    // Live: hub_get_source of an app holding "http://h/x?accessToken=${state.accessToken}&a=1" read the expression as
+    // the marker, so writing that source back would have broken the app.
+    def "a Groovy expression after an access-token parameter is source code, never a token, and stays"() {
+        expect:
+        script._redactAccessTokens(text) == expected
+
+        where:
+        text                                                              || expected
+        'def u() { "http://h/x?accessToken=${state.accessToken}&a=1" }'   || 'def u() { "http://h/x?accessToken=${state.accessToken}&a=1" }'
+        'def u() { "http://h/x?access_token=$token&a=1" }'                || 'def u() { "http://h/x?access_token=$token&a=1" }'
+        'http://h/x?accessToken=TOK1&a=1'                                 || 'http://h/x?accessToken=' + MARKER + '&a=1'
+    }
+
     @spock.lang.Unroll
     def "tokens come back unchanged when redactAccessTokens is off (useGateways=#useGateways)"() {
         given:

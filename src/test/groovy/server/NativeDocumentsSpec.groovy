@@ -1395,7 +1395,8 @@ class NativeDocumentsSpec extends ToolSpecBase {
         def response = mcpDriver.callTool('hub_set_rule', [operation: 'update', ruleId: 42, confirm: true, args: [changes: [[part: 'expression', value: [id: id, tokens: ['4']]]]]])
         then:
         response.result.isError == true
-        mcpDriver.parseInner(response).error.contains('plain number')
+        // The message has no end punctuation of its own, so a period keeps it from running into the guide pointer.
+        mcpDriver.parseInner(response).error.contains('with no sign or leading zero. See hub_get_tool_guide(')
         events.empty
         where:
         [id, useGateways] << [['00', '-0'], [true, false]].combinations()
@@ -1589,6 +1590,86 @@ class NativeDocumentsSpec extends ToolSpecBase {
         backups == [42]
         where:
         why << ['no lock', 'masking throws']
+    }
+
+    // The variable-row pass ran outside the guard, so a throw there lost the verified write's receipt and backup key.
+    def "a verified update whose variable result cannot be masked still returns its receipt, results cut to part and success"() {
+        given:
+        def backups = backupsOn()
+        script.metaClass._nmLocal = { Long id, String op, String n = null, Object value = null, String type = null ->
+            events << 'variable'; [success: true, partial: false, variable: [name: n, type: 'integer', value: value]] }
+        script.metaClass._rmPublicLocalVariable = { String name, Map row -> throw new IllegalStateException('variable pass failed') }
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [[part: 'variable', value: [operation: 'set', name: 'counter', value: 5]]]])
+        then:
+        result.success == true
+        result.backup.backupKey == 'k'
+        result.results == [[part: 'variable', success: true]]
+        result.resultsNote.contains('variable pass failed')
+        backups == [42]
+    }
+
+    // A native restore rebuilds with no changes and no before-health, so it has no per-change results and no lock.
+    def 'a write with no per-change results is neither cut nor logged as cut'() {
+        given:
+        List warnings = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> if (level == 'warn') warnings << message }
+        when:
+        def result = script._ndApply(42L, [], false)
+        then:
+        result.success == true
+        result.results == []
+        !result.containsKey('resultsNote')
+        !warnings.any { it.contains('per-change results were cut') }
+    }
+
+    // The before-health also yields the lock-code parameters, so a PIN the rule already stores is masked in the
+    // per-change results and in the read-back document, which reads no health of its own.
+    def 'an update on a rule that already stores a setCode PIN keeps it out of the whole result, its results whole'() {
+        given:
+        statusSettings = [[name: 'cCmd.3', type: 'enum', value: 'setCode', deviceIdsForDeviceList: [], deviceList: null],
+                          [name: 'cpVal2.3', type: 'text', value: '482913', deviceIdsForDeviceList: [], deviceList: null]]
+        nativeState.actions = ['3': [method: 'getDefinedAction', text: 'Lock: setCode(1, 482913, Guest)'], '1': [method: 'getLogMsg']]
+        script.metaClass._nmUpsertAction = { Long id, Map value -> events << 'action'; [success: true, partial: false, id: '6', label: 'Log: the code is 482913 now'] }
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
+        then:
+        result.success == true
+        !JsonOutput.toJson(result).contains('482913')
+        result.results[0].result.label == 'Log: the code is ***redacted (password)*** now'
+        result.results[0].result.id == '6'
+        !result.containsKey('resultsNote')
+    }
+
+    def 'a document section whose masking throws is left out with its error, the health and the other sections stay'() {
+        given:
+        def bomb = new Object() { String toString() { throw new IllegalStateException('unreadable row key') } }
+        Map document = [health: [ok: true], ruleId: 42L, conditions: [(bomb): 'cam http://h/?apikey=N16KEY is on'], actions: ['1': 'GET http://h/?apikey=N16ACT']]
+        when:
+        script._ndMaskRows(document, [names: [], codes: []])
+        then:
+        document.conditions == null
+        document.conditionsError.contains('unreadable row key')
+        document.health == [ok: true]
+        document.actions == ['1': 'GET http://h/?apikey=***redacted (password)***']
+        !document.toString().contains('N16KEY') && !document.toString().contains('N16ACT')
+    }
+
+    // A health that read the status settings fills marked.lock, which is not the marked rows: an update must still refuse.
+    def 'an update whose before-health filled only the lock and not the marked rows is refused before its backup'() {
+        given:
+        def backups = backupsOn()
+        script.metaClass._rmCheckRuleHealth = { Integer id, Map marked = null ->
+            if (marked != null) marked.lock = [names: [], codes: []]
+            [broken: false, disabledActions: [], brokenRows: [], checkErrors: []]
+        }
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
+        then:
+        result.success == false
+        result.error.contains('marked rows could not be read before the write')
+        backups.isEmpty()
+        events.empty
     }
 
     def "a create's per-change label is masked, with nothing read for it"() {

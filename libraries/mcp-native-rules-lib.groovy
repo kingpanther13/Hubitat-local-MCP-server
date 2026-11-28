@@ -473,8 +473,8 @@ def toolRunRmRule(args) {
     ruleIds.each { _requireUnprotectedAppMutation(it, "change rule runtime") }
     Map guard = _rmRequireRuleTargets(ruleIds, "hub_call_rule", true)
     if (guard.failure) return _rmRunGuardFailure(ruleIds, guard)
-    // The hub accepts a click on a disabled app but runs none of its handlers, so every action would report a run or a
-    // toggle that never happened; the whole call is refused, as for an invalid id.
+    // The hub accepts a click on a disabled app but runs none of its handlers: actions would report a run that never
+    // happened, and a toggle would click and then fail its read-back. The whole call is refused, as for an invalid id.
     _rmRefuseDisabled(guard.disabled, 'hub_call_rule action')
     // The guard admits only built-in types, so every type it returns is in the hubitat namespace.
     List<Integer> visual = ruleIds.findAll { _rmIsVisualRuleType('hubitat', guard.types.get(it)) }
@@ -841,7 +841,8 @@ def toolSetRmRuleBoolean(args) {
 
 private void _rmRefuseDisabled(List<Integer> disabled, String what) {
     if (!disabled) return
-    throw new IllegalArgumentException("${disabled.size() > 1 ? 'Rules' : 'Rule'} ${disabled.join(', ')} ${disabled.size() > 1 ? 'are' : 'is'} disabled, and a disabled rule ignores every ${what}. Enable it first with hub_set_app_disabled(appId: <ruleId>, disabled: false). Nothing was dispatched.".toString())
+    boolean many = disabled.size() > 1
+    throw new IllegalArgumentException("${many ? 'Rules' : 'Rule'} ${disabled.join(', ')} ${many ? 'are' : 'is'} disabled, and a disabled rule ignores every ${what}. Enable ${many ? 'them' : 'it'} first with hub_set_app_disabled(appId: <ruleId>, disabled: false). Nothing was dispatched.".toString())
 }
 
 // Shared sendAction wrapper. Returns a consistent success/error result map.

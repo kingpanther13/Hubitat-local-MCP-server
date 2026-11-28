@@ -1013,6 +1013,82 @@ class NativeFormsSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
+    // Live: an integer local holding a URL made the rule's page fail with For input string: "<the URL>", returned in
+    // clear while hub_get_app_config's configPageError masked it.
+    def "a failed step's error text is masked as the page would be"() {
+        given:
+        rulePageWithSecrets()
+        model.configPage.error = 'For input string: "http://u:PW77@h.example/?token=Q123" near SECRETVAL77'
+        when:
+        def result = open()
+        then:
+        !result.success
+        result.error == 'Native form reported an error: For input string: "http://u:***redacted (password)***@h.example/?token=***redacted (password)***" near ***redacted (password)***; inspect the native editor and logs'
+    }
+
+    def 'a rule whose local variables cannot be read still returns its form, URL secrets masked, with localVariablesError'() {
+        given:
+        rulePageWithSecrets()
+        script.metaClass._nrHandle = { Long id -> [getAllLocalVars: { -> throw new IllegalStateException('locals gone') }] as Expando }
+        when:
+        def result = open()
+        then:
+        result.success
+        result.localVariablesError.contains('locals gone')
+        result.controls.find { it.name == 'editAct' }.title == 'Send GET to: http://bob:***redacted (password)***@example.invalid/api?apikey=***redacted (password)***&x=1'
+    }
+
+    def 'a field named accessToken reads the access-token marker with redacted:true under Hide access tokens'() {
+        given:
+        settingsMap.redactAccessTokens = true
+        model.settings.accessToken = 'FORMTOK123'
+        model.configPage.sections[0].input << [element: 'input', name: 'accessToken', type: 'text']
+        when:
+        def field = open().fields.find { it.name == 'accessToken' }
+        then:
+        field.value == '***redacted (access token)***'
+        field.redacted == true
+    }
+
+    // Live: optionsFor listed a device labelled with an apikey= URL in clear, which hub_get_app_config masks.
+    def "device and option labels, unsupported entries and a credential-named field's value printed elsewhere are masked"() {
+        given:
+        devices = [[id: 7, label: 'cam http://192.0.2.1/?apikey=DEVKEY1'], [id: 8, label: 'Fixture two']]
+        model.settings.apiKey = 'FIELDKEY99'
+        model.configPage.sections[0].input << [element: 'input', name: 'apiKey', type: 'text']
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'Current key: FIELDKEY99']
+        model.configPage.sections[0].input << [element: 'input', name: 'pickUrl', type: 'enum', options: [['u1': 'http://h/?token=OPTKEY1']]]
+        model.configPage.sections[0].input << [element: 'href', name: 'ext', url: 'http://h/', title: 'Open http://h/?apikey=NAVKEY1']
+        when:
+        def result = script.toolCallAppForm([app_id: 42, steps: [[kind: 'open']], options_for: ['devices'], confirm: true])
+        String text = JsonOutput.toJson(result)
+        then:
+        result.success
+        ['DEVKEY1', 'FIELDKEY99', 'OPTKEY1', 'NAVKEY1'].every { !text.contains(it) }
+        result.fields.find { it.name == 'devices' }.options.find { it.value == '7' }.label == 'cam http://192.0.2.1/?apikey=***redacted (password)***'
+        result.fields.find { it.name == 'pickUrl' }.options == [[value: 'u1', label: 'http://h/?token=***redacted (password)***']]
+        result.messages.contains('Current key: ***redacted (password)***')
+        result.unsupported.contains('Navigation requires a browser: Open http://h/?apikey=***redacted (password)***')
+    }
+
+    def 'a form on a page whose settings hold a setCode PIN masks it in titles, paragraphs and its field'() {
+        given:
+        model.settings['cCmd.3'] = 'setCode'
+        model.settings['cpVal2.3'] = '482913'
+        model.configPage.sections[0].input << [element: 'input', name: 'cpVal2.3', type: 'text', title: 'Code']
+        model.configPage.sections[0].input << [element: 'input', name: 'editAct3', type: 'button', title: 'Lock: setCode(1, 482913, Guest)']
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'Action 3 sets code 482913 on the lock']
+        when:
+        def result = open()
+        then:
+        result.success
+        !JsonOutput.toJson(result).contains('482913')
+        result.fields.find { it.name == 'cpVal2.3' }.value == '***redacted (password)***'
+        result.fields.find { it.name == 'cpVal2.3' }.redacted == true
+        result.controls.find { it.name == 'editAct3' }.title == 'Lock: setCode(1, ***redacted (password)***, Guest)'
+        result.messages.contains('Action 3 sets code ***redacted (password)*** on the lock')
+    }
+
     def 'with Hide passwords and credentials off, a stored password reads as stored'() {
         given:
         settingsMap.redactCredentials = false

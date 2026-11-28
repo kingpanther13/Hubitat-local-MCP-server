@@ -726,7 +726,8 @@ def toolGetAppConfig(args) {
             _appConfigMaskedLeaves(raw, maskTokens ? _redactAccessTokens([(name): masked]).get(name) : masked, hidden)
         }
         // A rule's page prints its locals whether or not includeStatus read them, so a Rule Machine rule's locals are read
-        // in-process, as hub_get_rule does (no render, no status read), and the credential-named ones are scrubbed too.
+        // in-process, as hub_get_rule does (no render, no status read), and the credential-named ones are scrubbed too,
+        // as is one named accessToken under Hide access tokens.
         if (typeNames.any { _rmIsEditableRuleType(appTypeNamespace, it) }) {
             try { _nfLocalSecrets(appIdStr as Long, hidden) }
             catch (Exception unread) { mcpLog("warn", "hub-admin", "hub_get_app_config app ${appIdStr}: local variables unreadable (${unread.message}); page text not checked for them") }
@@ -744,13 +745,15 @@ def toolGetAppConfig(args) {
 }
 
 // The text values (four characters or more) that masking replaced, each -> its marker: raw beside its masked copy,
-// where a password or access-token marker stands in for a value or a whole map or list.
+// where a password or access-token marker stands in for a value or a whole map or list. Inside a whole masked map only
+// the secret is collected (a row's value, never its name or type): page text rewritten at a variable's name would hide
+// a URL's accessToken= parameter name from the access-token pass, and at its type would mask every word "string".
 private void _appConfigMaskedLeaves(Object raw, Object masked, Map out) {
     if (raw == null || masked == null) return
     List markers = [_appConfigRedactedMarker(), _accessTokenRedactedMarker()]
     if (masked instanceof CharSequence && masked.toString() in markers) {
         Closure leaves
-        leaves = { node -> node instanceof Map ? node.values().each { leaves.call(it) } : (node instanceof List ? node.each { leaves.call(it) } : (node instanceof CharSequence || node instanceof Number ? (node.toString().size() >= 4 && !(node.toString() in markers) ? out.put(node.toString(), masked.toString()) : null) : null)) }
+        leaves = { node -> node instanceof Map ? (node.containsKey('value') ? leaves.call(node.value) : node.each { k, v -> if (!(k in ['name', 'type'])) leaves.call(v) }) : (node instanceof List ? node.each { leaves.call(it) } : (node instanceof CharSequence || node instanceof Number ? (node.toString().size() >= 4 && !(node.toString() in markers) ? out.put(node.toString(), masked.toString()) : null) : null)) }
         leaves.call(raw)
     } else if (raw instanceof Map && masked instanceof Map) masked.each { k, v -> _appConfigMaskedLeaves(raw.get(k), v, out) }
     else if (raw instanceof List && masked instanceof List && raw.size() == masked.size()) for (i in 0..<raw.size()) _appConfigMaskedLeaves(raw.get(i), masked.get(i), out)

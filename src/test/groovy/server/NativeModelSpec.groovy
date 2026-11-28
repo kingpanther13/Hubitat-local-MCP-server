@@ -455,6 +455,25 @@ class NativeModelSpec extends ToolSpecBase {
         false     | 'A positive native row ID is required'
     }
 
+    // Ten digits pass the spelling check, so the int range must refuse what Rule Machine could never key a row by.
+    @spock.lang.Unroll
+    def 'a row id is canonical only in the plain spelling within int range (#id -> #ok)'() {
+        expect:
+        script._nmCanonicalId(id) == ok
+        where:
+        id           | ok
+        '0'          | true
+        '7'          | true
+        7            | true
+        '2147483647' | true
+        '9999999999' | false
+        '2147483648' | false
+        '07'         | false
+        '-0'         | false
+        '+7'         | false
+        null         | false
+    }
+
     def 'terminator must actually enter native action list with correct method'() {
         given:
         nativeRule.addAction = { String subtype -> nativeState.actions = ['1': [method: 'getEndIf', label: 'END-IF']]; nativeState.actionList = ['1'] }

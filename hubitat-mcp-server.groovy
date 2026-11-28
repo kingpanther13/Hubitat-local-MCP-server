@@ -5278,8 +5278,10 @@ private def _renderValidationError(id, toolName, reactiveToolName, args, String 
                 [details: _toolLogDetails(reactiveToolName, toolName, args)])
         }
     }
+    // A message without end punctuation would run straight into the pointer's sentence.
+    String joint = text =~ /[.!?]\s*$/ ? ' ' : '. '
     def failure = [success: false, isError: true, tool: _externalToolName(reactiveToolName as String),
-                   error: hint ? "${text} ${hint}".toString() : text, __validation: true]
+                   error: hint ? "${text}${joint}${hint}".toString() : text, __validation: true]
     // A refusal on a later slice sits on top of committed work; hand that ledger back
     // exactly as a runtime failure would, so the caller does not repeat the whole batch.
     _mrtrAttachLedger(failure, rec)
@@ -5509,8 +5511,10 @@ private def _redactAccessTokens(value) {
         String text = value.toString()
         boolean clientTokens = text.contains("clientTokens")
         if (!clientTokens && !text.toLowerCase().contains("access")) return value
-        // A value already masked (a page scrub runs first) is left whole: the marker has spaces in it.
-        String masked = text.replaceAll(/(?i)(access_?token=)(?!\*\*\*redacted)[^&\s"'<>#]+/, '$1' + marker)
+        // A value already masked (a page scrub runs first) is left whole: the marker has spaces in it. A value starting
+        // with $ is a Groovy expression in source code (${state.accessToken}), never a token, and masking it would break
+        // the source if it were written back.
+        String masked = text.replaceAll(/(?i)(access_?token=)(?!\*\*\*redacted|\$)[^&\s"'<>#]+/, '$1' + marker)
                             .replaceAll(/(?i)("access_?token"\s*:\s*")[^"]*(")/, '$1' + marker + '$2')
         // Once clientTokens appears, every "token" string value in the text is masked: a
         // serialized clientTokens map carries each token under that key, and over-masking is safe.
@@ -10546,11 +10550,11 @@ private Map _ruleLockParams(Map settings) {
     [names: names, codes: names.collect { settings.get(it)?.toString() }.findAll { it ==~ /\d{4,}/ }]
 }
 
-// With Hide passwords and credentials on, masks a secret-named URL query, matrix (;) or fragment (#) parameter
-// (access_token follows Hide access tokens), the password in a URL's user:password@ part and the lock-code parameters lock (_ruleLockParams) names, at
-// any depth; other free-text parameters are not recognised. A {name, value} row is judged by its name. lock.texts,
-// when given, maps values the response masked elsewhere (under either setting) to their marker, replaced in text
-// wherever they appear.
+// With Hide passwords and credentials on, masks a secret-named URL query, matrix (;) or fragment (#) parameter (an
+// access token, spelled access_token or accessToken, follows Hide access tokens instead), the password in a URL's
+// user:password@ part and the lock-code parameters lock (_ruleLockParams) names, at any depth; other free-text
+// parameters are not recognised. A {name, value} row is judged by its name. lock.texts, when given, maps values the
+// response masked elsewhere (under either setting) to their marker, replaced in text wherever they appear.
 private Object _ruleSecretsMasked(Object value, Map lock) {
     boolean credentials = _redactsCredentials()
     if (!credentials && !lock.texts) return value
@@ -11040,7 +11044,8 @@ private String _rmLabelName(label) {
  * stays false because part of it went unchecked, and a Rule Machine rule whose broken flag goes unread always has
  * one. A value the hub does not return reads null.
  */
-// marked, when given, receives the whole _rmMarkedRows result, so an update reuses it instead of calling the labels again.
+// marked, when given, receives the whole _rmMarkedRows result, so an update reuses it instead of calling the labels again,
+// and lock, the lock-code parameters the status settings name.
 Map _rmCheckRuleHealth(Integer appId, Map marked = null) {
     def issues = []
     def checkErrors = []
@@ -12818,7 +12823,7 @@ Every action on a Rule Machine rule clicks the rule's own page button (`runActio
 
 ### hub_get_rule
 
-`hub_get_rule(ruleId, sections?, cursor?, limit?)` reads one Rule Machine rule, Button Rule or Basic Rule. It returns `health` (first), `ruleId`, `localVariables` and, for a Rule Machine 5.1 rule or Button Rule, the document hub_set_rule(operation='read') returns: `actions`, `conditions`, `triggers`, `expressions` and `settings`, all by default, or the ones named in `sections`; `sections: []` returns the health and local variables alone. Page one section, `localVariables` included, with `cursor` ("" first, then each `nextCursor`) and `limit` (1-100, default 50), exactly as the hub_set_rule read does (see set_rule_reference); a page of another section leaves `localVariables` out. A read over the response size cap returns `health`, then the parts that fit whole; the first that does not fit is paged (`pagedSection`, `page`, `nextCursor`: continue with `sections: [<pagedSection>]` and that cursor), the rest are listed in `omittedSections` (read each with `sections: [<name>]`, `cursor: ""`); a single row too large to send beside the health returns `success:false` with the health. A Basic Rule returns `health`, `localVariables: null` and its `settings` (the same `[{name, type, multiple, value, deviceIds}]` rows; whole, so `cursor` and `limit` are refused). Requested settings that cannot be read return `success:false` with `error`, `settingsError` and the health, for every rule type. With Hide passwords and credentials on, `settings` masks credential-named and password-typed values (`value: null`, `redacted: true`), every parameter of a lock-code custom action (setCode, whose parameters carry the PIN) the same way, and a secret-named URL query, matrix (`;`) or fragment (`#`) parameter or a URL's `user:password@` password inside a value (an HTTP action's `apikey=` or `token=`; a password holding a raw `/` cannot be told from the path and is not masked); other free-text values are not recognised. Every `settings` or `localVariables` row that carries a marker, hidden whole, masked in part or an access token, has `redacted: true`, and its value must not be written back: hub_set_rule, hub_set_native_app and the form tools refuse a value that contains a marker. The `actions`, `conditions`, `triggers` and `expressions` sections, and a write's per-change results, are masked the same way but carry no `redacted` flag, except a variable change's `variable`, which reads like a `localVariables` row. A paged `localVariables` read that fails returns `success:false` with the `cursor` to retry. Any other app returns `health`, `localVariables: null` and a `note`: a Visual Rule's definition is read with hub_get_visual_rule, any other app's configuration and App Status with hub_get_app_config(includeStatus: true).
+`hub_get_rule(ruleId, sections?, cursor?, limit?)` reads one Rule Machine rule, Button Rule or Basic Rule. It returns `health` (first), `ruleId`, `localVariables` and, for a Rule Machine 5.1 rule or Button Rule, the document hub_set_rule(operation='read') returns: `actions`, `conditions`, `triggers`, `expressions` and `settings`, all by default, or the ones named in `sections`; `sections: []` returns the health and local variables alone. Page one section, `localVariables` included, with `cursor` ("" first, then each `nextCursor`) and `limit` (1-100, default 50), exactly as the hub_set_rule read does (see set_rule_reference); a page of another section leaves `localVariables` out. A read over the response size cap returns `health`, then the parts that fit whole; the first that does not fit is paged (`pagedSection`, `page`, `nextCursor`: continue with `sections: [<pagedSection>]` and that cursor), the rest are listed in `omittedSections` (read each with `sections: [<name>]`, `cursor: ""`); a single row too large to send beside the health returns `success:false` with the health. A Basic Rule returns `health`, `localVariables: null` and its `settings` (the same `[{name, type, multiple, value, deviceIds}]` rows; whole, so `cursor` and `limit` are refused). Requested settings that cannot be read return `success:false` with `error`, `settingsError` and the health, for every rule type. With Hide passwords and credentials on, `settings` masks credential-named and password-typed values (`value: null`, `redacted: true`), every parameter of a lock-code custom action (setCode, whose parameters carry the PIN) the same way, and a secret-named URL query, matrix (`;`) or fragment (`#`) parameter or a URL's `user:password@` password inside a value (an HTTP action's `apikey=` or `token=`; a password holding a raw `/` cannot be told from the path and is not masked); other free-text values are not recognised. Every `settings` or `localVariables` row that carries a marker, hidden whole, masked in part or an access token, has `redacted: true`, and its value must not be written back: hub_set_rule, hub_set_native_app and the form tools refuse a value that contains a marker. The `actions`, `conditions`, `triggers` and `expressions` sections, and a write's per-change results, are masked the same way but carry no `redacted` flag, except a variable change's `variable`, which reads like a `localVariables` row. When the rule's settings went unread, a lock code cannot be told apart, so every standalone number of four or more digits in `actions` reads the marker and `lockCodesNote` says so. A section whose masking fails reads null with `<section>Error` (for example `actionsError`) saying why, and the rest of the read stands; read it again. A paged `localVariables` read that fails returns `success:false` with the `cursor` to retry. Any other app returns `health`, `localVariables: null` and a `note`: a Visual Rule's definition is read with hub_get_visual_rule, any other app's configuration and App Status with hub_get_app_config(includeStatus: true).
 
 - `localVariables`: `[{name, type, value}]`, the rule's own list, including a value the running rule just set. `type` is Rule Machine's token (integer, bigdecimal, string, boolean, datetime), the value a hub_set_rule variable change takes. A credential-named variable's value is hidden (`redacted:true`) while credential hiding is on, and a URL in a string value has its secret-named query value and `user:password@` password masked as in `settings`; an `accessToken` variable, and an `access_token=` or `accessToken=` in a URL, follow Hide access tokens. Each such row has `redacted: true`. Hub globals are read with hub_list_variables.
 - If the local variables alone cannot be read, `localVariables` is null and `localVariablesError` says why; the health and the requested sections still return.

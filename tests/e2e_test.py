@@ -8114,7 +8114,9 @@ def updated() {}
                                      native_change("variable", operation="create", name="e2eCamelCallback", type="string",
                                                    value="http://192.0.2.1/cb?accessToken=E2E_W2LOC&mode=on"),
                                      native_change("variable", operation="create", name="accessToken", type="string", value="E2E_N16LOCALTOK"),
-                                     self._rm_action("messageActs", "getHTTPGet", [("httper", "text", "http://192.0.2.1/cb?accessToken=E2E_W2SET&mode=on")])])
+                                     native_change("variable", operation="create", name="token", type="string", value="E2E_R16TOKLOC"),
+                                     self._rm_action("messageActs", "getHTTPGet", [("httper", "text", "http://192.0.2.1/cb?accessToken=E2E_W2SET&mode=on")]),
+                                     self._rm_action("messageActs", "getHTTPGet", [("httper", "text", "http://192.0.2.1/cb?access_token=E2E_R16AT2&mode=on")])])
             def set_redact_tokens(on: bool) -> None:
                 self.client.call_tool("hub_manage_mcp", {"tool": "hub_update_mcp_settings",
                                                          "args": {"settings": {"redactAccessTokens": on}, "confirm": True}})
@@ -8138,6 +8140,18 @@ def updated() {}
                 token_page = json.dumps(self.client.call_tool("hub_get_app_config", {"appId": str(app_id)}))
                 assert not any(secret in token_page for secret in ("E2E_W2LOC", "E2E_W2SET", "E2E_N16LOCALTOK")), \
                     "the rule's page showed an access token Hide access tokens masks"
+                # With both Hide settings on, a masked local stands in the page text by its value only: its name (accessToken,
+                # token) replaced there would hide a URL's accessToken= or access_token= from the access-token pass, and
+                # its type word "string" would be masked wherever the page prints it.
+                status_page = self.client.call_tool("hub_get_app_config", {"appId": str(app_id), "pageName": "selectActions", "includeStatus": True})
+                status_text = json.dumps({key: value for key, value in status_page.items() if key != "appState"})
+                for url in (f"cb?accessToken={token_marker}&mode=on", f"cb?access_token={token_marker}&mode=on"):
+                    assert url in status_text, f"the page does not show {url}"
+                assert "***=" not in status_text and "access_***" not in status_text, "a URL parameter's name was masked"
+                # The response prints "string" (the status note names appState strings), which a collected type word would mask.
+                assert "string" in status_text, "the word string was masked"
+                assert not any(secret in json.dumps(status_page) for secret in ("E2E_W2SET", "E2E_R16AT2", "E2E_R16TOKLOC", "E2E_N16LOCALTOK")), \
+                    "hub_get_app_config with includeStatus showed a secret"
                 # A form prints the same page, so it is masked the same way: the HTTP action's URL secrets and the
                 # credential-named and accessToken locals, in control titles, messages and the variable editor's value.
                 page_secrets = ("e2e-cookie-value", "E2EPW1", "UPW2", "E2E_SECRET", "E2E?PSW", "E2E_CLIENT", "E2E_QTOK",
@@ -9323,10 +9337,18 @@ def updated() {}
             before_zero = self._rm_snapshot(app_id)
             zero_error = self._rm_refuse(app_id, [native_change("expression", id=0, tokens=[on])])
             assert "Expression 0 is the Required Expression" in zero_error and "part:'required'" in zero_error, zero_error
-            # Rule Machine keys rows by the plain number, so "00" and "-0" would add a new expression, not name 0.
+            # Rule Machine keys rows by the plain number, so "00" and "-0" would add a new expression, not name 0, and
+            # any other row id must be spelled plainly too; each is refused before anything is written.
             for spelling in ("00", "-0"):
                 spelling_error = self._rm_refuse(app_id, [native_change("expression", id=spelling, tokens=[on])])
                 assert "plain number" in spelling_error, spelling_error
+            for change, expected in (
+                    (native_change("order", ids=["03", "1"]), "Ordering requires unique positive native action IDs, each a plain number"),
+                    (native_log("BAT_E2E bad condition", condition="-1"), "A positive native row ID is required, written as a plain number"),
+                    (native_change("delete", part="condition", id="01"), 'Invalid native row ID "01": send the row\'s id as a plain number'),
+                    (self._rm_switch_condition(switch, "off", id="0" + str(off)), f'Invalid native row ID "0{off}": send the row\'s id as a plain number')):
+                id_error = self._rm_refuse(app_id, [change])
+                assert expected in id_error, id_error
             assert self._rm_snapshot(app_id) == before_zero, "a refused expression 0 change changed the rule"
             assert "is off" in self._rm_page(app_id).lower()
             self._rm_refuse_all(app_id, [
@@ -11746,7 +11768,9 @@ def updated() {}
             print("    [PHASE] APP_CODE_UPDATE round-trip")
             # Leg 1: round-trip edit -- valid modified source must save, advance the hub's
             # version counter, and be readable back via hub_get_source.
-            source_v2 = source_v1.replace("UPDATE-LEG-MARKER-V1", "UPDATE-LEG-MARKER-V2")
+            # The endpoint URL built from a GString is source code, never a token, so Hide access tokens leaves it alone.
+            callback_line = 'def e2eCallbackUrl() { return "http://h/x?accessToken=${state.accessToken}&a=1" }'
+            source_v2 = source_v1.replace("UPDATE-LEG-MARKER-V1", "UPDATE-LEG-MARKER-V2") + "\n" + callback_line + "\n"
             updated = self.client.call_tool("hub_manage_code", {
                 "tool": "hub_update_app",
                 "args": {"appId": code_app_id, "source": source_v2,
@@ -11761,6 +11785,15 @@ def updated() {}
             })
             assert "UPDATE-LEG-MARKER-V2" in (after.get("source") or ""), \
                 f"updated source did not land on the hub: {after}"
+            try:
+                # Inside the try: a write that lands with its response lost still gets the setting turned back off.
+                self._mcp_settings({"redactAccessTokens": True})
+                masked_read = self.client.call_tool("hub_read_apps_code", {
+                    "tool": "hub_get_source", "args": {"type": "app", "id": code_app_id}})
+                assert callback_line in (masked_read.get("source") or ""), \
+                    f"Hide access tokens rewrote a GString in the source: {(masked_read.get('source') or '')[-200:]!r}"
+            finally:
+                self._mcp_settings({"redactAccessTokens": False})
             version_after = int(after["version"])
             assert version_after > version_before, \
                 f"version did not advance after update ({version_before} -> {version_after})"

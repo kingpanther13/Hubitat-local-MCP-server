@@ -13,7 +13,7 @@ import support.ToolSpecBase
  * in the target state is left alone, and re-rendered after the click so hub_list_rules is current.
  * A Visual Rule runs through /app/ruleBuilderRun and pauses through /app/ruleBuilderPause, and has
  * no stop. Every id is looked up before anything runs (the target guard): a missing id, a non-rule
- * app or a failed lookup refuses the whole call, a batch included.
+ * app or a failed lookup refuses the whole call, a batch included, and so does a disabled rule.
  */
 class ToolRunRmRuleSpec extends ToolSpecBase {
 

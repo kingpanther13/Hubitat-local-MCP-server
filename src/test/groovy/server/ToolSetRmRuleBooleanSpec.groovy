@@ -14,8 +14,8 @@ import support.ToolSpecBase
  * (capitalized strings, integers, yes/no, on/off) throw IllegalArgumentException.
  *
  * Covers: gate-throw, missing ruleId, missing value, the full accept matrix,
- * the full reject matrix, rmAction mapping for each resolved Boolean, and the target guard
- * every id passes before the one RMUtils dispatch.
+ * the full reject matrix, rmAction mapping for each resolved Boolean, the target guard
+ * every id passes before the one RMUtils dispatch, and the refusal of a call naming a disabled rule.
  */
 class ToolSetRmRuleBooleanSpec extends ToolSpecBase {
 
@@ -549,7 +549,7 @@ class ToolSetRmRuleBooleanSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
-    // A disabled rule ignores the dispatch (live), so the read-back would report a value that never changed.
+    // A disabled rule ignores the dispatch (live), so the read-back would report the change unconfirmed.
     def "a disabled rule is refused before any dispatch, naming the rule and how to enable it"() {
         given:
         disabledIds.addAll([3, 4])
@@ -559,7 +559,7 @@ class ToolSetRmRuleBooleanSpec extends ToolSpecBase {
 
         then:
         def failure = thrown(IllegalArgumentException)
-        failure.message == "Rules 3, 4 are disabled, and a disabled rule ignores every private boolean change. Enable it first with hub_set_app_disabled(appId: <ruleId>, disabled: false). Nothing was dispatched."
+        failure.message == "Rules 3, 4 are disabled, and a disabled rule ignores every private boolean change. Enable them first with hub_set_app_disabled(appId: <ruleId>, disabled: false). Nothing was dispatched."
         rmUtils.calls.findAll { it.method == 'sendAction' }.isEmpty()
     }
 
