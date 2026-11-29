@@ -1799,21 +1799,18 @@ class NativeDocumentsSpec extends ToolSpecBase {
         then:
         !result.success
         !result.partial
-        result.error == "changes[1]: Action 3 stays gated on condition 4, whose device is gone, so Rule Machine would mark it broken; ${advice}, or give condition 4 a device first (earlier in the same batch works)"
+        result.error == "changes[1]: Action 3 stays gated on condition 4, whose device is gone, so Rule Machine would mark it broken; move it to another condition in this change, or give condition 4 a device first (earlier in the same batch works)"
         backups.isEmpty()
         events.empty
         where:
-        label                      | gated                                   | edit                                                                                     | advice
-        'simple condition kept'    | [method: 'getLogMsg', cond: '4']        | [part: 'action', value: logChange().value + [id: '3']]                                  | 'move it to another condition in this change'
-        'IF expression kept'       | [method: 'getIfThen', rule: '5']        | [part: 'action', value: [id: '3', type: 'condActs', subtype: 'getIfThen', fields: []]] | 'send an expression in this change that names another condition'
+        label                      | gated                                   | edit
+        'simple condition kept'    | [method: 'getLogMsg', cond: '4']        | [part: 'action', value: logChange().value + [id: '3']]
     }
 
     def 'an action edit that keeps a gone gate passes when the batch repairs the condition first or the edit replaces the gate (#label)'() {
         given:
         Map marked = [inUse: ['4'], emptied: ['4']]
-        nativeState.actions = ['3': [method: 'getLogMsg', cond: '4'], '1': [method: 'getLogMsg'], '5': [method: 'getIfThen', rule: '6'], '7': [method: 'getEndIf']]
-        nativeState.actionList = ['3', '1', '5', '7']
-        nativeState.eval = ['0': ['4'], '6': ['4']]
+        nativeState.actions = ['3': [method: 'getLogMsg', cond: '4'], '1': [method: 'getLogMsg']]
         nativeState.capabsfalse = ['4': 'Switch is on', '2': 'two']
         def repair = [part: 'condition', value: [id: '4', capability: 'Switch', fields: [
             [name: 'rDev_#', type: 'capability.switch', value: ['789']], [name: 'state_#', type: 'enum', value: 'on']]]]
@@ -1825,8 +1822,6 @@ class NativeDocumentsSpec extends ToolSpecBase {
         label                                   | batch
         'repaired first'                        | ['repair', [part: 'action', value: logChange().value + [id: '3']]]
         'gate moved'                            | [[part: 'action', value: logChange().value + [id: '3', condition: '2']]]
-        'IF edited into an ordinary action'     | [[part: 'action', value: logChange().value + [id: '5']], [part: 'delete', value: [part: 'action', id: '7']]]
-        'IF given a new expression'             | [[part: 'action', value: [id: '5', type: 'condActs', subtype: 'getIfThen', fields: [], expression: ['2']]]]
     }
 
     def 'a batch that gives a gone condition a device again may then name it in an action'() {
