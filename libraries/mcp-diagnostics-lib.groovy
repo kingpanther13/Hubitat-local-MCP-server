@@ -579,10 +579,9 @@ def _runNativeLogFetchBody(Map job = [:]) {
         boolean invalid = fetchError instanceof IllegalArgumentException
         String error = fetchError.message ?: fetchError.toString()
         if (work != null && !invalid) {
-            // The text can quote what the tool read, so URL secrets are masked first (as the client's results are), then capped.
-            String shown = _ruleSecretsMasked(error, [names: [], codes: []]).take(300)
-            error = "${work.tool} read failed (${fetchError.class.simpleName}: ${shown})".toString()
-            mcpLog('error', 'hub-admin', "${work.tool} background read failed: ${shown}")
+            // Only the class: the text can quote a stored secret the tool read (a page error quoting a password).
+            error = "${work.tool} read failed (${fetchError.class.simpleName}); call it again.".toString()
+            mcpLog('error', 'hub-admin', "${work.tool} background read failed (${fetchError.class.name})")
         }
         result = [error: error, invalid: invalid]
         if (work != null) result.scope = work.scope

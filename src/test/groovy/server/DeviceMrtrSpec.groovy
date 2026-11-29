@@ -352,7 +352,7 @@ class DeviceMrtrSpec extends ToolSpecBase {
         'hub_get_device' | 'hub_read_devices' | [deviceId: '88', mode: 'details']
     }
 
-    def "a background hub_get_rule failure is named with its tool and masked message, and a validation failure keeps its own"() {
+    def "a background hub_get_rule failure is named with its tool and exception class only, and a validation failure keeps its own"() {
         given:
         List logged = []
         script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> if (level == 'error') logged << message }
@@ -369,12 +369,13 @@ class DeviceMrtrSpec extends ToolSpecBase {
         done.result.isError == true
         inner.error.contains(expected)
         !groovy.json.JsonOutput.toJson(done).contains('Q14KEY')
+        !logged.any { it.contains('Q14KEY') }
         logged.any { it.contains('hub_get_rule background read failed') } == !(failure instanceof IllegalArgumentException)
 
         where:
         failure                                                              | expected
         new IllegalArgumentException('No app with id 7 is installed')        | 'No app with id 7 is installed'
-        new IllegalStateException('fetch http://h/x?apikey=Q14KEY timed out') | 'hub_get_rule read failed (IllegalStateException: fetch http://h/x?apikey=***redacted (password)*** timed out)'
+        new IllegalStateException('fetch http://h/x?apikey=Q14KEY timed out') | 'hub_get_rule read failed (IllegalStateException); call it again.'
     }
 
     def "device read cannot replay a cached profile after scope is revoked"() {
