@@ -1649,7 +1649,8 @@ class NativeDocumentsSpec extends ToolSpecBase {
         script._ndMaskRows(document, [names: [], codes: []])
         then:
         document.conditions == null
-        document.conditionsError.contains('unreadable row key')
+        document.conditionsError.contains('IllegalStateException')
+        !document.conditionsError.contains('unreadable row key')
         document.health == [ok: true]
         document.actions == ['1': 'GET http://h/?apikey=***redacted (password)***']
         !document.toString().contains('N16KEY') && !document.toString().contains('N16ACT')

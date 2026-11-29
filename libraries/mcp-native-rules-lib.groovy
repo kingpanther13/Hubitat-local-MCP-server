@@ -1775,8 +1775,8 @@ Map _rmBackupRuleSnapshot(Integer ruleId, String reason, boolean requireNativeEx
     return _withBackupLock("rule ${ruleId} snapshot (${reason})") { _rmWriteRuleSnapshotLocked(ruleId, reason, built.snapshot as Map, protectedKey) }
 }
 
-// Password-typed and credential-named settings never reach a File Manager snapshot: their values are
-// dropped and their names returned, so a restore can leave the live value alone or ask for it to be re-entered.
+// Password-typed and credential-named settings never reach a File Manager snapshot (a copy the page prints is scrubbed
+// too, from four characters up): their values are dropped and their names returned, so a restore can leave the live value alone or ask for it to be re-entered.
 private Set _rmRedactSnapshotPasswords(Map config, Map status) {
     Set names = [] as Set
     // Each dropped value -> the marker, for the page text below.
@@ -1799,8 +1799,8 @@ private Set _rmRedactSnapshotPasswords(Map config, Map status) {
         }
     }
     if (config?.settings instanceof Map) names.each { _appConfigMaskedLeaves(config.settings.remove(it), marker, dropped) }
-    // The page can print a dropped value (a paragraph quoting it). Restore reads only the inputs' names, types, values,
-    // defaults and options, so those stay and the rest of the page text has the values replaced.
+    // The page can print a dropped value (a paragraph quoting it). The inputs' names, types, values, defaults and options
+    // are kept as stored; every other page string has the values replaced.
     if (dropped && config?.configPage instanceof Map) config.configPage = _rmScrubSnapshotText(config.configPage, dropped.keySet().sort { -it.length() }, marker)
     names
 }

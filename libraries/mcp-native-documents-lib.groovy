@@ -822,7 +822,8 @@ private void _ndMaskRows(Map document, Map lock) {
             try { document.put(key, lock == null && key == 'actions' ? digits.call(_ruleSecretsMasked(document.get(key), [names: [], codes: []])) : _ruleSecretsMasked(document.get(key), lock ?: [names: [], codes: []])) }
             catch (Exception failure) {
                 document.put(key, null)
-                document.put("${key}Error".toString(), "The ${key} could not be masked (${failure.message ?: failure.toString()}), so they are left out; read them again.".toString())
+                // The failure's message can quote the value it choked on, so only its class is named.
+                document.put("${key}Error".toString(), "The ${key} could not be masked (${failure.class.name}), so they are left out; read them again.".toString())
             }
         }
         if (lock == null && 'actions' in keys) document.lockCodesNote = "The rule's settings went unread, so a lock code could not be told apart: every standalone number of four or more digits in the actions reads ${marker}.".toString()

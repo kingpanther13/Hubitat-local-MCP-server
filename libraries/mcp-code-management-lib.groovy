@@ -794,8 +794,8 @@ String _appStatusSecrets(Integer appId, Map fetched, Map hidden, Map known = nul
     null
 }
 
-// A page error with every stored secret masked, as the page's text is (see _appStatusSecrets), plus, for a Rule Machine
-// rule (rule) whose locals the main path has not read, its credential-named locals. When App Status cannot be read, the
+// A page error with every stored secret masked, as the page's text is (see _appStatusSecrets), plus, when rule is true,
+// the Rule Machine rule's credential-named locals (read here only when nothing else read them). When App Status cannot be read, the
 // URL secrets and lock codes are still masked and configPageErrorNote says the stored values went unchecked.
 private Map _appConfigErrorMasked(Integer appId, Object error, Map known, Map fetched, Map hidden, boolean rule = false) {
     if (rule) {
