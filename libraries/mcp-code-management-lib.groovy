@@ -748,18 +748,26 @@ def toolGetAppConfig(args) {
     }.call(null)
 }
 
-// Only display text gets the values masked elsewhere: an id, name, type, kind, page or URL, and the value of an
-// option, an input with options, a selected device, a mode or a control, is sent back to the hub or names something
-// there, and a short value can sit inside one (temp in temperatureSensor).
+// Only display text gets the values masked elsewhere: an id or control id, name, type, kind, page name, state
+// attribute or endpoint, and the value of an option, a choice input (_appConfigChoiceInput), a selected device, a
+// mode or a control, is sent back to the hub or names something there, and a short value can sit inside one (temp
+// in temperatureSensor). An external link's URL is never sent back, so it is masked like text.
 private Object _appConfigDisplayMasked(Object node, Map mask, String key, boolean choice = false) {
-    if (!(node instanceof Map) && (key in ['id', 'name', 'type', 'kind', 'page', 'url', 'endpoint', 'namespace'] || (choice && key == 'value'))) return node
+    if (!(node instanceof Map) && (key in ['id', 'control_id', 'name', 'type', 'kind', 'page', 'stateAttribute', 'endpoint', 'namespace'] || (choice && key == 'value'))) return node
     if (node instanceof Map) {
-        // An input with options holds one of their values.
-        boolean picks = key in ['options', 'selected', 'restrictedModes', 'controls'] || node.containsKey('options')
+        boolean picks = key in ['options', 'selected', 'restrictedModes', 'controls'] || _appConfigChoiceInput(node)
         return node.collectEntries { k, v -> [(k): _appConfigDisplayMasked(v, mask, k?.toString(), picks)] }
     }
     if (node instanceof List) return node.collect { _appConfigDisplayMasked(it, mask, key, choice) }
     node instanceof CharSequence ? _ruleSecretsMasked(node, mask) : node
+}
+
+// An input whose value is one of its choices (an option key, device ids, mode ids), sent back as it stands. Every
+// form field carries an options key, so only a non-empty one counts.
+boolean _appConfigChoiceInput(Map field) {
+    String type = field.type?.toString()
+    def options = field.options
+    ((options instanceof Collection || options instanceof Map) && !options.isEmpty()) || _nrIsDeviceType(type) || type == 'mode' || field.selected != null
 }
 
 // The text values (minLength characters or more) that masking replaced, each -> its marker: raw beside its masked copy,

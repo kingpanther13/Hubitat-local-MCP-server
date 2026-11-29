@@ -1174,6 +1174,27 @@ class NativeFormsSpec extends ToolSpecBase {
         'pw1'    | 'pw12 and xpw1 stay'
     }
 
+    def "a choice field's value equal to a short secret, and a picked device id equal to one, are kept"() {
+        given: 'the password and the enum value are both pw1; pinCode and the picked device id are both 13'
+        devices = [[id: 13, label: 'Porch'], [id: 8, label: 'Fixture two']]
+        model.settings.credential = 'pw1'
+        model.settings.pinCode = '13'
+        model.settings.selection = ['pw1']
+        model.settings.devices = ['13': 'Porch']
+        model.configPage.sections[0].input.find { it.name == 'selection' }.options = [['pw1': 'Alpha'], ['b': 'Beta']]
+        model.configPage.sections[0].input << [element: 'input', name: 'pinCode', type: 'text', title: 'PIN']
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'PIN 13 and pw1 set']
+        when:
+        def result = open()
+        def fields = result.fields.collectEntries { [(it.name): it] }
+        then:
+        result.success
+        result.messages.contains('PIN ***redacted (password)*** and ***redacted (password)*** set')
+        fields.selection.value == ['pw1'] && !fields.selection.redacted
+        fields.devices.value == ['13'] && !fields.devices.redacted
+        fields.pinCode.value == '***redacted (password)***' && fields.pinCode.redacted
+    }
+
     def 'a rule whose local variables cannot be read still returns its form, URL secrets masked, with localVariablesError'() {
         given:
         rulePageWithSecrets()

@@ -1761,9 +1761,10 @@ class NativeDocumentsSpec extends ToolSpecBase {
     }
 
     def 'an action naming a condition whose device is gone is refused before the backup, so an earlier variable never lands (#label)'() {
-        given: "condition 4's device picker lost its device; no label marks it yet, since nothing uses it"
+        given: "condition 4's device picker lost its device; unless inUse, no label marks it yet, since nothing uses it"
         def backups = backupsOn()
-        nativeState.inUseConds = []
+        nativeState.inUseConds = inUse
+        if (inUse) labels.condition = marker('Condition')
         statusSettings = [[name: 'rDev_4', type: 'capability.switch', value: null, deviceIdsForDeviceList: [], deviceList: null]]
         when:
         def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [
@@ -1775,10 +1776,11 @@ class NativeDocumentsSpec extends ToolSpecBase {
         backups.isEmpty()
         events.empty
         where:
-        label                | batch
-        'IF expression'      | [[part: 'action', value: [type: 'condActs', subtype: 'getIfThen', fields: [], expression: ['4']]], logChange(), [part: 'terminator', value: [subtype: 'endIf']]]
-        'IF then END-IF'     | [[part: 'action', value: [type: 'condActs', subtype: 'getIfThen', fields: [], expression: ['4']]], [part: 'terminator', value: [subtype: 'endIf']]]
-        'simple condition'   | [[part: 'action', value: [type: 'messageActs', subtype: 'getLogMsg', condition: '4', fields: [[name: 'logmsg.#', type: 'textarea', value: 'x']]]]]
+        label                        | inUse | batch
+        'IF expression'              | []    | [[part: 'action', value: [type: 'condActs', subtype: 'getIfThen', fields: [], expression: ['4']]], logChange(), [part: 'terminator', value: [subtype: 'endIf']]]
+        'IF then END-IF'             | []    | [[part: 'action', value: [type: 'condActs', subtype: 'getIfThen', fields: [], expression: ['4']]], [part: 'terminator', value: [subtype: 'endIf']]]
+        'IF then END-IF, marked'     | ['4'] | [[part: 'action', value: [type: 'condActs', subtype: 'getIfThen', fields: [], expression: ['4']]], [part: 'terminator', value: [subtype: 'endIf']]]
+        'simple condition'           | []    | [[part: 'action', value: [type: 'messageActs', subtype: 'getLogMsg', condition: '4', fields: [[name: 'logmsg.#', type: 'textarea', value: 'x']]]]]
     }
 
     def 'a batch that gives a gone condition a device again may then name it in an action'() {

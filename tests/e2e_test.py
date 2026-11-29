@@ -6424,6 +6424,13 @@ class TestRunner:
                 f"hub_get_rule should classify a Basic Rule as basic-rule: {bh}"
             assert bh.get("broken") is None and bh.get("paused") is False, f"a new Basic Rule: no broken flag, not paused: {bh}"
             assert isinstance(br.get("settings"), list) and "note" not in br, br
+            # The Basic Rules parent holds no rule: it reads as any other app, its health and a note, no settings.
+            parent_id = (cfg.get("app") or {}).get("parentAppId")
+            assert parent_id, f"the Basic Rule names no parent app: {cfg.get('app')}"
+            parent_read = self.client.call_tool("hub_read_rules", {"tool": "hub_get_rule", "args": {"ruleId": int(parent_id)}})
+            assert (parent_read.get("health") or {}).get("ruleFormat") == "classic-app" and "settings" not in parent_read \
+                and parent_read.get("localVariables") is None \
+                and "hub_get_app_config(includeStatus: true)" in str(parent_read.get("note")), parent_read
             # A Basic Rule's settings come back whole, so a paged read is refused by name.
             try:
                 paged = self.client.call_tool("hub_read_rules", {"tool": "hub_get_rule",
@@ -6662,6 +6669,7 @@ def pagePw() {
             input "p2", "password", title: "Second password", required: false
             input "p3", "password", title: "Short password", required: false
             input "temperatureSensor", "text", title: "Sensor", required: false
+            input "temperatureButton", "button", title: "Read temp"
             paragraph "p-state: ${settings.p == 'SECRET_VALUE' ? 'kept' : 'changed'}"
             paragraph "login: ${settings.p}"
             paragraph "short: ${settings.p3}; pw12 stays"
@@ -6742,10 +6750,15 @@ def updated() {}
                 assert "short: ***redacted (password)***; pw12 stays" in text, f"{where} did not mask the short password as a word: {payload}"
                 names = {i.get("name") for s in (payload.get("page") or {}).get("sections", []) for i in s.get("inputs", [])}
                 assert "temperatureSensor" in names, f"{where} rewrote an input name holding a password: {sorted(names)}"
+                ids = {c.get("control_id") for c in payload.get("controls") or []}
+                assert any(str(i).startswith("temperatureButton|") for i in ids), \
+                    f"{where} rewrote a control_id holding a password: {sorted(map(str, ids))}"
             assert secret not in json.dumps(form), f"the form printed the stored password: {form.get('messages')}"
             assert "short: ***redacted (password)***; pw12 stays" in json.dumps(form.get("messages")), \
                 f"the form did not mask the short password as a word: {form.get('messages')}"
             assert "temperatureSensor" in {f["name"] for f in form.get("fields", [])}, f"the form rewrote a field name: {form.get('fields')}"
+            assert any(str(c.get("control_id")).startswith("temperatureButton|") for c in form.get("controls", [])), \
+                f"the form rewrote a control_id: {form.get('controls')}"
             boom_config = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance_id, "pageName": "pageBoom"}})
             boom_form = self._native_app("form", {"steps": [{"kind": "open", "page": "pageBoom"}]}, instance_id, refused=True)
             boom_update = self._native_app("update", {"page": "pageBoom", "fields": {"note": "x"}}, instance_id, refused=True)

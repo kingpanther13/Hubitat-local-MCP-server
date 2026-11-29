@@ -468,7 +468,8 @@ private Map _nfMaskPage(Map pub, Map pageMask) {
     if (pageMask.unread) pub.localVariablesError = "The rule's local variables could not be read (${pageMask.unread}), so a credential-named local's value is not masked where the page prints it.".toString()
     Closure scrub = { Map row, List keys -> row + _ruleSecretsMasked(row.findAll { k, v -> k in keys || k == 'name' }, mask).findAll { k, v -> k != 'name' } }
     pub.put('fields', pub.get('fields').collect { Map field ->
-        Map out = scrub(field, ['title', 'description', 'value'])
+        // A choice input's value is an option key, device or mode id, sent back as it stands (see _appConfigChoiceInput).
+        Map out = scrub(field, _appConfigChoiceInput(field) ? ['title', 'description'] : ['title', 'description', 'value'])
         if (_redactsAccessTokens() && out.value instanceof CharSequence) out.value = _redactAccessTokens(out.value)
         if (out.value != field.value) out.redacted = true
         if (out.options instanceof List) out.options = out.options.collect { it instanceof Map ? it + [label: _ruleSecretsMasked(it.label, mask)] : it }

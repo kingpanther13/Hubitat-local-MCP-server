@@ -1282,6 +1282,75 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         flags << [[:], [includeStatus: true], [includeSettings: true]]
     }
 
+    // Live: a button named temperatureSensor kept its name but its control_id read ***redacted (password)***eratureSensor||.
+    def "a button whose name holds a stored password keeps its control_id and name; its title is masked"() {
+        given:
+        settingsMap.enableRead = true
+        def sections = [[title: '', input: [], body: [[element: 'input', name: 'pw', type: 'password', title: 'Password'],
+            [element: 'input', name: 'temperatureSensor', type: 'button', title: 'Read temp']]]]
+        hubGet.register('/installedapp/configure/json/35') { params ->
+            makeAppConfigJson([configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: sections], settings: [pw: 'temp']])
+        }
+
+        when:
+        def control = script.toolGetAppConfig([appId: 35]).controls.find { it.name == 'temperatureSensor' }
+
+        then:
+        control.control_id == 'temperatureSensor||'
+        control.title == 'Read ***redacted (password)***'
+    }
+
+    // Live: a text input holding the password (note = "login hunter42 here") and an external link carrying it in a
+    // non-secret parameter both came back in clear.
+    def "a text input's value and an external link's URL that print a stored password are masked (#flags)"() {
+        given:
+        settingsMap.enableRead = true
+        def sections = [[title: '', input: [], body: [[element: 'input', name: 'brokerPw', type: 'password', title: 'Password'],
+            [element: 'input', name: 'note', type: 'text', title: 'Note'],
+            [element: 'href', url: 'https://broker.example/login?u=me&next=hunter42', title: 'Open broker']]]]
+        hubGet.register('/installedapp/configure/json/35') { params ->
+            makeAppConfigJson([configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: sections],
+                               settings: [brokerPw: 'hunter42', note: 'login hunter42 here']])
+        }
+        registerStatusJson([brokerPw: 'password', note: 'text'])
+
+        when:
+        def result = script.toolGetAppConfig([appId: 35] + flags)
+
+        then:
+        result.page.sections[0].inputs.find { it.name == 'note' }.value == 'login ***redacted (password)*** here'
+        result.page.hrefs[0].url == 'https://broker.example/login?u=me&next=***redacted (password)***'
+        !JsonOutput.toJson(result.page).contains('hunter42')
+
+        where:
+        flags << [[:], [includeStatus: true], [includeSettings: true]]
+    }
+
+    def "a choice input's value equal to a short secret, and a picked device id equal to one, are kept"() {
+        given: 'pin and the enum value are both pw1; pinCode and the picked device id are both 13'
+        settingsMap.enableRead = true
+        def sections = [[title: '', input: [], body: [[element: 'input', name: 'pw', type: 'password', title: 'Password'],
+            [element: 'input', name: 'pinCode', type: 'text', title: 'PIN'],
+            [element: 'input', name: 'preset', type: 'enum', title: 'Preset', options: [[pw1: 'First'], [pw2: 'Second']]],
+            [element: 'input', name: 'lights', type: 'capability.switch', title: 'Lights', multiple: true],
+            [element: 'paragraph', description: 'PIN 13 and pw1 set']]]]
+        hubGet.register('/installedapp/configure/json/35') { params ->
+            makeAppConfigJson([configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: sections],
+                               settings: [pw: 'pw1', pinCode: '13', preset: 'pw1', lights: ['13': 'Porch']]])
+        }
+
+        when:
+        def result = script.toolGetAppConfig([appId: 35])
+        def inputs = result.page.sections[0].inputs.collectEntries { [(it.name): it] }
+
+        then:
+        result.page.sections[0].paragraphs == ['PIN ***redacted (password)*** and ***redacted (password)*** set']
+        inputs.preset.value == 'pw1'
+        inputs.preset.options*.value == ['pw1', 'pw2']
+        inputs.lights.value == ['13']
+        inputs.lights.selected == [[value: '13', label: 'Porch']]
+    }
+
     // Live: a 3-character password pw1 came back in clear even with includeSettings.
     def "a short stored password is masked as a whole word only (#flags)"() {
         given:

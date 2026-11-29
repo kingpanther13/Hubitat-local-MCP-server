@@ -424,7 +424,16 @@ private def _deviceReadSnapshot(String tool, Map args, Map context) {
     }
     if (snapshot.state == "pending") return [status: "in_progress", tool: tool]
     context.fetchedAt = snapshot.fetchedAt
-    return new groovy.json.JsonSlurper().parseText(snapshot.text)
+    return _snapshotKeyOrder(new groovy.json.JsonSlurper().parseText(snapshot.text), snapshot.keys)
+}
+
+// A parsed snapshot with its top-level keys back in the leaf's order; any key the list lacks follows.
+Object _snapshotKeyOrder(Object parsed, List keys) {
+    if (!(parsed instanceof Map) || !keys) return parsed
+    Map ordered = [:]
+    keys.each { key -> if (parsed.containsKey(key)) ordered.put(key, parsed.get(key)) }
+    parsed.each { key, value -> if (!ordered.containsKey(key)) ordered.put(key, value) }
+    ordered
 }
 
 private Map _hubReadSnapshot(Map query, Map args, Map deviceRead) {
@@ -517,7 +526,7 @@ private Map _observeHubReadSnapshot(String key, String fetchId, Map job, Map arg
                     if (snapshot.invalid == true) throw new IllegalArgumentException(snapshot.error.toString())
                     throw new IllegalStateException(snapshot.error.toString())
                 }
-                return [state: "ready", text: snapshot.text, fetchedAt: snapshot.at]
+                return [state: "ready", text: snapshot.text, fetchedAt: snapshot.at, keys: snapshot.keys]
             }
             remaining = Math.min(remainingBudget, Math.max(0L, deadline - now()))
             if (remaining <= 0L) {
@@ -543,6 +552,7 @@ def _runNativeLogFetchBody(Map job = [:]) {
         work = current.work as Map
     }
     Map result
+    Map caller = callerClient
     try {
         if (work != null) {
             if (work.scope != _deviceReadAccessScope()) {
@@ -552,26 +562,31 @@ def _runNativeLogFetchBody(Map job = [:]) {
             // is checked alongside the live read master and leaf permissions.
             String outer = work.outerTool?.toString() ?: work.tool.toString()
             Map outerArgs = outer == work.tool ? work.args as Map : [tool: work.tool, args: work.args]
-            Map caller = callerClient
             callerClient = work.client as Map
-            def payload
-            try { payload = _executeWithDeviceReadContext(outer, outerArgs, null) }
-            finally { callerClient = caller }
+            def payload = _executeWithDeviceReadContext(outer, outerArgs, null)
             String text = groovy.json.JsonOutput.toJson(payload)
             int bytes = text.getBytes("UTF-8").length
             int limit = _responseSizeLimitBytes()
-            if (bytes > limit) text = groovy.json.JsonOutput.toJson(
+            boolean fits = bytes <= limit
+            if (!fits) text = groovy.json.JsonOutput.toJson(
                 _responseTooLargeEnvelope(work.tool.toString(), bytes, limit))
-            result = [text: text, scope: work.scope]
+            // The hub's JSON parser sorts keys, so the leaf's top-level order (hub_get_rule's health first) is kept beside the text.
+            result = [text: text, scope: work.scope, keys: fits && payload instanceof Map ? payload.keySet().collect { it.toString() } : null]
         } else {
             result = [text: hubInternalGet("/logs/past/json", job.query as Map, 30)]
         }
     } catch (Exception fetchError) {
         boolean invalid = fetchError instanceof IllegalArgumentException
-        result = [error: work != null && !invalid ? "Device read failed (${fetchError.class.simpleName})".toString() :
-                    (fetchError.message ?: fetchError.toString()), invalid: invalid]
+        String error = fetchError.message ?: fetchError.toString()
+        if (work != null && !invalid) {
+            // The text can quote what the tool read, so URL secrets are masked first (as the client's results are), then capped.
+            String shown = _ruleSecretsMasked(error, [names: [], codes: []]).take(300)
+            error = "${work.tool} read failed (${fetchError.class.simpleName}: ${shown})".toString()
+            mcpLog('error', 'hub-admin', "${work.tool} background read failed: ${shown}")
+        }
+        result = [error: error, invalid: invalid]
         if (work != null) result.scope = work.scope
-    }
+    } finally { callerClient = caller }
     synchronized (NATIVE_LOG_SNAPSHOTS) {
         if (NATIVE_LOG_SNAPSHOTS[job.key]?.fetchId == job.fetchId) {
             NATIVE_LOG_SNAPSHOTS.put(job.key, result + [at: now(), fetchId: job.fetchId, pending: false,
