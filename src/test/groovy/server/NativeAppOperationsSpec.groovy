@@ -1312,6 +1312,74 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'the sub-page'  | true        | 'onMeansPage'
     }
 
+    // A page whose error quotes a stored value: its model, and App Status typing that value as a password.
+    private Map erroredPage(Long id, String error) {
+        Map model = page(id, [input('note', 'text')], [page: 'pageBoom'])
+        model.configPage.error = error
+        model
+    }
+
+    // Live: an update of a page that throws on a stored password (parseInt of it) returned and logged the password.
+    def 'an update whose page error quotes a stored password is masked in the result and the log'() {
+        given:
+        existing(72L)
+        pages['/installedapp/configure/json/72'] = page(72L, [input('note', 'text')])
+        pages['/installedapp/configure/json/72/pageBoom'] = erroredPage(72L, 'For input string: "R18SECRETPW"')
+        pages['/installedapp/statusJson/72'] = [appSettings: [[name: 'brokerPw', type: 'password', value: 'R18SECRETPW']], appState: []]
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+
+        when:
+        def result = update(72L, [page: 'pageBoom', fields: [note: 'x']])
+
+        then:
+        !result.success
+        result.error == 'Native form reported an error: For input string: "***redacted (password)***"; inspect the native editor and logs'
+        !JsonOutput.toJson(result).contains('R18SECRETPW')
+        !records.toString().contains('R18SECRETPW')
+        records.any { it.level == 'error' && it.message.contains('***redacted (password)***') }
+        posts.isEmpty()
+    }
+
+    def 'an update page error is masked as far as it can be when App Status cannot be read, and the note says so'() {
+        given:
+        existing(73L)
+        pages['/installedapp/configure/json/73'] = erroredPage(73L, 'bad http://u:PW77@h.example/')
+
+        when:
+        def result = update(73L, [fields: [note: 'x']])
+
+        then:
+        result.error.contains('http://u:***redacted (password)***@h.example/')
+        result.note.contains('Stored secrets could not be checked against this error text (App Status unreadable:')
+    }
+
+    def 'a create whose new page errors on a stored password is masked; one whose parent page errors masks URL secrets with no App Status read'() {
+        given:
+        parentAt(40L, 'notifierChild', 'Notifier')
+        childAt(91L, 40L, 'Notifier', [erroredPage(91L, 'For input string: "R18SECRETPW"')])
+        pages['/installedapp/statusJson/91'] = [appSettings: [[name: 'brokerPw', type: 'password', value: 'R18SECRETPW']], appState: []]
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message] }
+
+        when:
+        def child = create([app_type: 'notifier', name: 'N'])
+
+        then:
+        !child.success
+        child.error.contains('"***redacted (password)***"') && !child.error.contains('R18SECRETPW')
+        !records.toString().contains('R18SECRETPW')
+
+        when: 'the parent page itself errors, before any child exists'
+        gets.clear()
+        pages['/installedapp/configure/json/40'] = erroredPage(40L, 'bad http://u:PW77@h.example/')
+        def parent = create([app_type: 'notifier', name: 'N'])
+
+        then:
+        parent.error.contains('http://u:***redacted (password)***@h.example/')
+        !gets.any { it.startsWith('/installedapp/statusJson/') }
+    }
+
     def 'an update takes its backup before the first render, and a refused update still took it'() {
         given:
         settingsMap.backupBeforeRuleEdits = true

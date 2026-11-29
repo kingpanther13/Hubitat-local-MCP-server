@@ -457,8 +457,7 @@ private void _ndPreflight(Long id, List changes, Map marked = null) {
             named.findAll { it != null && it.toString().isInteger() }.each { token -> _ndKnownRow(rows.condition, token.toString(), 'Expression references an unknown condition') }
             // Rule Machine marks a condition whose device is gone once an expression or action names it, which would fail the write after it lands.
             def gone = named.find { it?.toString() in emptied }
-            if (gone != null) throw new IllegalArgumentException((change.part == 'action' ? "Action names condition ${gone}, whose device is gone, so Rule Machine would mark it broken; name another condition, or give condition ${gone} a device first (earlier in the same batch works)" :
-                "Expression names condition ${gone}, whose device is gone, so Rule Machine would mark it broken; repair or delete that condition first").toString())
+            if (gone != null) throw new IllegalArgumentException("${change.part == 'action' ? 'Action' : 'Expression'} names condition ${gone}, whose device is gone, so Rule Machine would mark it broken; name another condition, or give condition ${gone} a device first (earlier in the same batch works)".toString())
             // Only the condition's own device picker repairs it; a relative device (relDevice_#) leaves it gone.
             if (change.part == 'condition' && value.containsKey('id') && value.get('fields')?.any { it instanceof Map && it.name == 'rDev_#' && it.type?.toString()?.startsWith('capability') && it.value }) emptied.remove(value.id.toString())
             if (change.part == 'variable') {
@@ -736,34 +735,13 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
         } else written.document = document
         written
     } catch (Exception failure) {
-        String error = _ndFailureLogged(id, "hub_set_rule ${created ? 'create' : 'update'} failed for rule ${id}".toString(), failure, writeLock)
-        [success: false, partial: started, ruleId: id, created: created, results: outcomes, remaining: changes.drop(outcomes.size()), error: error, note: _ndFailureNote(started, created, stage)]
+        // Rule Machine's own exceptions, not only a page's error (Done's), can quote a stored value.
+        Map masked = _nfFailureLogged(id, "hub_set_rule ${created ? 'create' : 'update'} failed for rule ${id}".toString(), failure, writeLock, true, true)
+        [success: false, partial: started, ruleId: id, created: created, results: outcomes, remaining: changes.drop(outcomes.size()), error: masked.error,
+         note: _ndFailureNote(started, created, stage) + (masked.unchecked ? ' ' + masked.unchecked : '')]
     }
     }.call(null)
     _ndMaskResults(applied, writeLock)
-}
-
-// A write failure's text, masked and logged: Rule Machine's own exceptions and a page's error (Done's) can quote a stored
-// value, so the mask adds the rule's credential-named locals and every stored secret App Status types to lock. With no
-// rule id (its creation failed) only URL secrets are masked.
-private String _ndFailureLogged(Long id, String what, Throwable failure, Map lock) {
-    String error
-    Map mask = null
-    try {
-        Map hidden = [:]
-        if (id != null) {
-            try { _nfLocalSecrets(id, hidden) }
-            catch (Exception unread) { mcpLog('warn', 'rm-native', "rule ${id}: local variables unreadable (${unread.message}); the failure's text not checked for them") }
-        }
-        mask = (lock ?: [names: [], codes: []]) + [texts: hidden]
-        if (id != null) mask = _nfFailureMask(id, mask)
-        error = failure.message == null ? null : _ruleSecretsMasked(failure.message.toString(), mask)
-    } catch (Exception unmasked) {
-        mask = null
-        error = "The write failed, and its error text could not be masked (${unmasked.class.name}), so it is left out.".toString()
-    }
-    _nfLogFailure("${what}: ${error}".toString(), failure, mask)
-    error
 }
 
 // What the caller should do after a failed batch: the hub log carries the detail, the response the recovery. stage is
@@ -925,8 +903,9 @@ Map toolCreateRuleDocument(Map args) {
         _nrHandle(id).updateLabel(name)
         _ndApply(id, changes, true)
     } catch (Exception failure) {
-        String error = _ndFailureLogged(verifiedChild ? id : null, "hub_set_rule create failed for rule ${id} under parent ${parentId}".toString(), failure, null)
-        [success: false, partial: true, ruleId: verifiedChild ? id : null, created: verifiedChild, error: error, note: verifiedChild ? _ndFailureNote(true, true) : 'No rule was created.']
+        Map masked = _nfFailureLogged(verifiedChild ? id : null, "hub_set_rule create failed for rule ${id} under parent ${parentId}".toString(), failure, null, true, true)
+        [success: false, partial: true, ruleId: verifiedChild ? id : null, created: verifiedChild, error: masked.error,
+         note: (verifiedChild ? _ndFailureNote(true, true) : 'No rule was created.') + (masked.unchecked ? ' ' + masked.unchecked : '')]
     }
 }
 

@@ -3144,12 +3144,14 @@ private Map _naCreate(Map args) {
             if (childId == null) throw refused
             return _naRefusedCreate(type, childId, refused.message, guide)
         } catch (Exception failure) {
-            mcpLogError('rm-native', "hub_set_native_app create of ${type} failed before its page was saved", failure)
-            if (childId == null) return [success: false, app_type: type, error: failure.message?.toString(),
-                    note: "Check the ${reg.parentTypeName} app with hub_list_apps before retrying: the hub may have created a child anyway.${guide}".toString()]
+            // A page's error text can quote a stored value; with no child yet, only URL secrets are masked.
+            Map masked = _nfFailureLogged(childId, "hub_set_native_app create of ${type} failed before its page was saved".toString(), failure)
+            String unchecked = masked.unchecked ? ' ' + masked.unchecked : ''
+            if (childId == null) return [success: false, app_type: type, error: masked.error,
+                    note: "Check the ${reg.parentTypeName} app with hub_list_apps before retrying: the hub may have created a child anyway.${guide}${unchecked}".toString()]
             String cleanup = _naRemoveUnfinished(childId)
-            return [success: false, app_type: type, app_id: childId, error: failure.message?.toString(), orphan_cleanup: cleanup == null ? 'removed' : "failed: ${cleanup}".toString(),
-                    note: (cleanup == null ? 'The unfinished app was removed; nothing was created.' : "Delete app ${childId} with hub_delete_native_app before creating again.").toString() + guide]
+            return [success: false, app_type: type, app_id: childId, error: masked.error, orphan_cleanup: cleanup == null ? 'removed' : "failed: ${cleanup}".toString(),
+                    note: (cleanup == null ? 'The unfinished app was removed; nothing was created.' : "Delete app ${childId} with hub_delete_native_app before creating again.").toString() + guide + unchecked]
         }
         Map saved
         try { saved = _naSave(childId, child, supplied, null, false) }
@@ -3160,9 +3162,9 @@ private Map _naCreate(Map args) {
             return _naRefusedCreate(type, childId, refused.message, guide,
                 "create without ${revealing.join(', ')} and finish it with update or form".toString())
         } catch (Exception failure) {
-            mcpLogError('rm-native', "hub_set_native_app create: saving the first page of new app ${childId} failed", failure)
-            return [success: false, partial: true, app_type: type, app_id: childId, error: failure.message?.toString(),
-                    note: "App ${childId} exists and its page may already be saved. Open it with hub_set_native_app(operation:'form', app_id:${childId}, args:{steps:[{kind:'open'}]}, confirm:true) to see its state, then finish or delete it; do not create it again.${guide}".toString()]
+            Map masked = _nfFailureLogged(childId, "hub_set_native_app create: saving the first page of new app ${childId} failed".toString(), failure)
+            return [success: false, partial: true, app_type: type, app_id: childId, error: masked.error,
+                    note: "App ${childId} exists and its page may already be saved. Open it with hub_set_native_app(operation:'form', app_id:${childId}, args:{steps:[{kind:'open'}]}, confirm:true) to see its state, then finish or delete it; do not create it again.${guide}${masked.unchecked ? ' ' + masked.unchecked : ''}".toString()]
         }
         boolean refusedDone = saved.done && !saved.committed && saved.done != '_action_done|Done|'
         if (refusedDone) {
@@ -3396,10 +3398,10 @@ private Map _naUpdate(Long id, Map args) {
 }
 
 private Map _naUpdateFailure(Long id, Exception failure, Map backup, boolean attempted, String guide) {
-    mcpLogError('rm-native', "hub_set_native_app update failed for app ${id}", failure)
+    Map masked = _nfFailureLogged(id, "hub_set_native_app update failed for app ${id}".toString(), failure)
     String recovery = attempted ? "Some fields may already be saved. Open the app with hub_set_native_app(operation:'form', app_id:${id}, args:{steps:[{kind:'open'}]}, confirm:true) to see what it holds before retrying" +
         (backup?.backupKey ? "; hub_restore_backup(backupKey:'${backup.backupKey}') returns it to its state before this update." : '.') : 'Nothing was written.'
-    [success: false, app_id: id, partial: attempted, error: failure.message?.toString(), backup: backup, note: (recovery + guide).toString()]
+    [success: false, app_id: id, partial: attempted, error: masked.error, backup: backup, note: (recovery + guide + (masked.unchecked ? ' ' + masked.unchecked : '')).toString()]
 }
 
 

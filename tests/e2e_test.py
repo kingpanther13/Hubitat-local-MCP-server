@@ -6732,10 +6732,13 @@ def updated() {}
             assert secret not in json.dumps(form), f"the form printed the stored password: {form.get('messages')}"
             boom_config = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance_id, "pageName": "pageBoom"}})
             boom_form = self._native_app("form", {"steps": [{"kind": "open", "page": "pageBoom"}]}, instance_id, refused=True)
+            boom_update = self._native_app("update", {"page": "pageBoom", "fields": {"note": "x"}}, instance_id, refused=True)
             boom_logs = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {"mode": "mcp", "limit": 50}})
-            for where, payload in (("hub_get_app_config", boom_config), ("the form", boom_form), ("the MCP log", boom_logs)):
+            for where, payload in (("hub_get_app_config", boom_config), ("the form", boom_form), ("the update", boom_update), ("the MCP log", boom_logs)):
                 assert secret not in json.dumps(payload), f"{where} returned the password a page error quoted: {payload}"
-            assert "***redacted (password)***" in str(boom_form.get("error")), f"the page error was not masked: {boom_form}"
+            for where, text in (("configPageError", boom_config.get("configPageError")), ("the form", boom_form.get("error")),
+                                ("the update", boom_update.get("error"))):
+                assert "***redacted (password)***" in str(text), f"{where} did not carry the masked page error: {text}"
             # A board pin and a status code next to a credential word are not credentials.
             assert named.get("doorLedPin") == "13" and named.get("lockErrorCode") == "E42", \
                 f"includeSettings hid a board pin or status code: {named}"

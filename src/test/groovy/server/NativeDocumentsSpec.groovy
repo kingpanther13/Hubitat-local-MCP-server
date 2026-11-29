@@ -1748,7 +1748,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         then:
         !result.success
         !result.partial
-        result.error == "changes[0]: Expression names condition 4, whose device is gone, so Rule Machine would mark it broken; repair or delete that condition first"
+        result.error == "changes[0]: Expression names condition 4, whose device is gone, so Rule Machine would mark it broken; name another condition, or give condition 4 a device first (earlier in the same batch works)"
         backups.isEmpty()
         events.empty
         where:
@@ -1807,7 +1807,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         script._ndPreflight(42L, script._ndChanges(batch), marked)
         then:
         def error = thrown(IllegalArgumentException)
-        error.message.endsWith('Expression names condition 4, whose device is gone, so Rule Machine would mark it broken; repair or delete that condition first')
+        error.message.endsWith('Expression names condition 4, whose device is gone, so Rule Machine would mark it broken; name another condition, or give condition 4 a device first (earlier in the same batch works)')
         where:
         batch << [
             [[part: 'required', value: [tokens: ['4']]], [part: 'condition', value: [id: '4', capability: 'Switch', fields: [

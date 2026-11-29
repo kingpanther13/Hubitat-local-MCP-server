@@ -1053,7 +1053,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def result = open()
         Map entry = records.find { it.level == 'error' }
         then:
-        result.error.contains('could not be masked (mask broke)')
+        result.error.contains('could not be masked (java.lang.IllegalStateException)') && !result.error.contains('mask broke')
         entry.extra.stackTrace.startsWith('java.lang.IllegalStateException (message withheld: masking failed)\n')
         entry.extra.stackTrace.readLines().size() > 1
         !entry.toString().contains('PW77') && !entry.toString().contains('Q123')
@@ -1138,6 +1138,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def result = open()
         then:
         result.error.contains('http://u:***redacted (password)***@h.example/')
+        result.note.startsWith('Stored secrets could not be checked against this error text (App Status unreadable: hub busy)')
         records.any { it.level == 'warn' && it.message.contains('stored secrets could not be checked') && it.message.contains('hub busy') }
     }
 

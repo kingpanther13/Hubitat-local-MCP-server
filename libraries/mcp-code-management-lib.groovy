@@ -530,7 +530,8 @@ def toolGetAppConfig(args) {
         }
         if (!(parsed.configPage.sections instanceof List)) {
             return [success: false, error: "This page has no sections to read.", note: _appConfigNote("Read the app's default page (omit pageName) and read another page from its page.hrefs"), appId: appIdStr as Integer, fingerprint: "sections not a list"] +
-                (parsed.configPage.error ? [configPageError: _appConfigErrorMasked(appIdStr as Integer, parsed.configPage.error, parsed.settings, [:], [:])] : [:])
+                (parsed.configPage.error ? _appConfigErrorMasked(appIdStr as Integer, parsed.configPage.error, parsed.settings instanceof Map ? parsed.settings : [:], [:],
+                    [:], _rmIsEditableRuleType(parsed.app.appType instanceof Map ? parsed.app.appType.namespace : null, parsed.app.appType instanceof Map ? parsed.app.appType.name : null)) : [:])
         }
 
         def appTypeRaw = parsed.app.appType
@@ -738,7 +739,7 @@ def toolGetAppConfig(args) {
             catch (Exception unread) { mcpLog("warn", "hub-admin", "hub_get_app_config app ${appIdStr}: local variables unreadable (${unread.message}); page text not checked for them") }
         }
         // App Status types every setting, so once read it settles what the page could not.
-        if (result.configPageError) result.configPageError = _appConfigErrorMasked(appIdStr as Integer, result.configPageError, parsed.settings, fetched, hidden)
+        if (result.configPageError) result.putAll(_appConfigErrorMasked(appIdStr as Integer, result.configPageError, parsed.settings instanceof Map ? parsed.settings : [:], fetched, hidden))
         else if (fetched.status instanceof Map) _appStatusSecrets(appIdStr as Integer, fetched, hidden, parsed.settings)
         // Everything but the parts already masked: the page, and the controls whose titles carry the same tables.
         if (hidden) {
@@ -793,12 +794,17 @@ String _appStatusSecrets(Integer appId, Map fetched, Map hidden, Map known = nul
     null
 }
 
-// A page error with every stored secret masked, as the page's text is (see _appStatusSecrets); when App Status cannot
-// be read, the URL secrets and lock codes are still masked and the log says the stored values went unchecked.
-private Object _appConfigErrorMasked(Integer appId, Object error, Map known, Map fetched, Map hidden) {
+// A page error with every stored secret masked, as the page's text is (see _appStatusSecrets), plus, for a Rule Machine
+// rule (rule) whose locals the main path has not read, its credential-named locals. When App Status cannot be read, the
+// URL secrets and lock codes are still masked and configPageErrorNote says the stored values went unchecked.
+private Map _appConfigErrorMasked(Integer appId, Object error, Map known, Map fetched, Map hidden, boolean rule = false) {
+    if (rule) {
+        try { _nfLocalSecrets(appId as Long, hidden) }
+        catch (Exception unreadLocals) { mcpLog("warn", "hub-admin", "hub_get_app_config app ${appId}: local variables unreadable (${unreadLocals.message}); the page error not checked for them") }
+    }
     String unread = _appStatusSecrets(appId, fetched, hidden, known)
     if (unread) mcpLog("warn", "hub-admin", "hub_get_app_config app ${appId}: stored secrets could not be checked against the page error (${unread})")
-    _ruleSecretsMasked(error, _ruleLockParams(known instanceof Map ? known : [:]) + [texts: hidden])
+    [configPageError: _ruleSecretsMasked(error, _ruleLockParams(known) + [texts: hidden])] + (unread ? [configPageErrorNote: _nfUncheckedNote(unread)] : [:])
 }
 
 // includeStatus: the app's App Status lists from the one shared read. A failed read leaves the rest of the result standing.

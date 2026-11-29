@@ -1242,6 +1242,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
 
         then:
         result.configPageError == 'bad http://u:***redacted (password)***@h.example/'
+        result.configPageErrorNote.startsWith('Stored secrets could not be checked against this error text (App Status unreadable: hub busy)')
         warned.any { it.contains('stored secrets could not be checked against the page error') && it.contains('hub busy') }
     }
 
