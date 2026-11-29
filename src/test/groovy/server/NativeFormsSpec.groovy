@@ -1054,8 +1054,91 @@ class NativeFormsSpec extends ToolSpecBase {
         Map entry = records.find { it.level == 'error' }
         then:
         result.error.contains('could not be masked (mask broke)')
-        entry.extra == null
+        entry.extra.stackTrace.startsWith('java.lang.IllegalStateException (message withheld: masking failed)\n')
+        entry.extra.stackTrace.readLines().size() > 1
         !entry.toString().contains('PW77') && !entry.toString().contains('Q123')
+    }
+
+    def "a stack whose masking fails is withheld, saying so, while the masked message stays"() {
+        given:
+        rulePageWithSecrets()
+        model.configPage.error = 'For input string: "http://u:PW77@h.example/"'
+        script.metaClass._exceptionWithLine = { Throwable t -> throw new IllegalStateException('no line') }
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+        when:
+        open()
+        Map entry = records.find { it.level == 'error' }
+        then:
+        entry.message.contains('http://u:***redacted (password)***@h.example/')
+        entry.extra.stackTrace == 'stack withheld: masking failed'
+    }
+
+    def "a stack is masked whole before it is cut, so a secret across the cut leaves no prefix"() {
+        given:
+        model.settings.credential = 'R18SECRETPW'
+        model.configPage.error = 'For input string: "R18SECRETPW"'
+        String trace = ('x' * 1995) + 'R18SECRETPW tail'
+        script.metaClass.getStackTrace = { Throwable t -> trace }
+        statusRows([[name: 'credential', type: 'password', value: 'R18SECRETPW']])
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+        when:
+        open()
+        Map entry = records.find { it.level == 'error' }
+        then:
+        entry.extra.stackTrace.size() <= 2000
+        !entry.extra.stackTrace.contains('R18S')
+    }
+
+    // App Status as the hub lists it: each setting with its type and stored value.
+    private void statusRows(List rows) {
+        script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30, boolean retry = false ->
+            calls << [path: path, query: query]
+            JsonOutput.toJson(path.startsWith('/installedapp/statusJson/') ? [appSettings: rows, appState: [], eventSubscriptions: [], scheduledJobs: []] :
+                path == '/device/listJson' ? devices : model)
+        }
+    }
+
+    // Live: a page that throws on a stored password (Integer.parseInt of it) quoted the password in its error, and no
+    // rendered input said it was one: a fresh open, a submit in a later call (whose cached context keeps no values),
+    // and the log all carried it in clear.
+    def "a page error quoting a stored password is masked by its App Status type (#label)"() {
+        given:
+        model.settings = [brokerPw: 'R18SECRETPW']
+        model.configPage.sections[0].input << [element: 'input', name: 'boom', type: 'bool', submitOnChange: true]
+        statusRows([[name: 'brokerPw', type: 'password', value: 'R18SECRETPW'], [name: 'lockCodeDevices', type: 'capability.lock', value: null]])
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+        if (later) assert open().success
+        model.configPage.error = 'For input string: "R18SECRETPW"'
+        when:
+        def result = later ? submit([boom: true]) : open()
+        then:
+        !result.success
+        result.error == 'Native form reported an error: For input string: "***redacted (password)***"; inspect the native editor and logs'
+        !records.toString().contains('R18SECRETPW')
+        records.any { it.level == 'error' && it.message.contains('***redacted (password)***') }
+        where:
+        label                   | later
+        'a fresh open'          | false
+        'a submit in a later call' | true
+    }
+
+    def "a page error is still masked as far as it can be when App Status cannot be read, and the log says so"() {
+        given:
+        model.configPage.error = 'For input string: "http://u:PW77@h.example/"'
+        script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30, boolean retry = false ->
+            if (path.startsWith('/installedapp/statusJson/')) throw new IllegalStateException('hub busy')
+            JsonOutput.toJson(model)
+        }
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message] }
+        when:
+        def result = open()
+        then:
+        result.error.contains('http://u:***redacted (password)***@h.example/')
+        records.any { it.level == 'warn' && it.message.contains('stored secrets could not be checked') && it.message.contains('hub busy') }
     }
 
     // Live: a password field carries no value in the form, so a paragraph quoting its stored value was returned in clear.
@@ -1217,7 +1300,8 @@ class NativeFormsSpec extends ToolSpecBase {
         !result.success
         result.partial
         result.error.contains('Native form reported an error')
-        calls*.path == ['/installedapp/update/json']
+        // No navigation follows; the one read after it is App Status, for the stored secrets the error text may quote.
+        calls*.path == ['/installedapp/update/json', '/installedapp/statusJson/42']
     }
 
     def 'engine failures carry the hub own error text, HTTP status and parse failure'() {

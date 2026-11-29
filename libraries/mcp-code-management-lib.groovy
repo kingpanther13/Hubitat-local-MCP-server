@@ -530,7 +530,7 @@ def toolGetAppConfig(args) {
         }
         if (!(parsed.configPage.sections instanceof List)) {
             return [success: false, error: "This page has no sections to read.", note: _appConfigNote("Read the app's default page (omit pageName) and read another page from its page.hrefs"), appId: appIdStr as Integer, fingerprint: "sections not a list"] +
-                (parsed.configPage.error ? [configPageError: parsed.configPage.error] : [:])
+                (parsed.configPage.error ? [configPageError: _appConfigErrorMasked(appIdStr as Integer, parsed.configPage.error, parsed.settings, [:], [:])] : [:])
         }
 
         def appTypeRaw = parsed.app.appType
@@ -717,7 +717,10 @@ def toolGetAppConfig(args) {
         boolean maskTokens = _redactsAccessTokens()
         _appConfigMaskedLeaves(parsed.settings, result.settings, hidden)
         // The page can print a stored secret (a paragraph quoting a password input) whether or not settings were asked for.
-        if (parsed.settings instanceof Map) _appConfigStoredSecrets(parsed.settings, (formFields ?: [:]).collectEntries { k, f -> [(k): f.type] } + passwordInputNames.collectEntries { [(it): 'password'] }, hidden)
+        // A setting this page does not type is judged by its name only when it holds free text: an off-page lock-code
+        // device picker holds device ids.
+        Map pageTypes = (formFields ?: [:]).collectEntries { k, f -> [(k): f.type] } + passwordInputNames.collectEntries { [(it): 'password'] }
+        if (parsed.settings instanceof Map) _appConfigStoredSecrets(parsed.settings.findAll { k, v -> pageTypes.containsKey(k?.toString()) || v instanceof CharSequence }, pageTypes, hidden)
         // An access token is masked by the central pass, after this point, so its raw value is collected here.
         if (maskTokens && parsed.settings instanceof Map) _appConfigMaskedLeaves(parsed.settings, _redactAccessTokens(parsed.settings), hidden)
         def rawState = fetched.status instanceof Map ? fetched.status.appState : null
@@ -734,6 +737,9 @@ def toolGetAppConfig(args) {
             try { _nfLocalSecrets(appIdStr as Long, hidden) }
             catch (Exception unread) { mcpLog("warn", "hub-admin", "hub_get_app_config app ${appIdStr}: local variables unreadable (${unread.message}); page text not checked for them") }
         }
+        // App Status types every setting, so once read it settles what the page could not.
+        if (result.configPageError) result.configPageError = _appConfigErrorMasked(appIdStr as Integer, result.configPageError, parsed.settings, fetched, hidden)
+        else if (fetched.status instanceof Map) _appStatusSecrets(appIdStr as Integer, fetched, hidden, parsed.settings)
         // Everything but the parts already masked: the page, and the controls whose titles carry the same tables.
         if (hidden) {
             // A sub-page link's page name is passed back as pageName, so it is never rewritten.
@@ -761,11 +767,38 @@ private void _appConfigMaskedLeaves(Object raw, Object masked, Map out) {
     else if (raw instanceof List && masked instanceof List && raw.size() == masked.size()) for (i in 0..<raw.size()) _appConfigMaskedLeaves(raw.get(i), masked.get(i), out)
 }
 
-// Under Hide passwords and credentials, the stored value of each secret setting -> the marker, judged by its type where
-// types (setting name -> input type) has one, else by its name. A value under four characters is left out.
-void _appConfigStoredSecrets(Map settings, Map types, Map hidden) {
+// Under Hide passwords and credentials, the value of each secret setting in stored -> the marker, in hidden. A setting
+// types (name -> input type) gives a type is secret when that type is password, or when the type holds free text and
+// the name looks like a credential; one with no type is judged by its name alone. A value under four characters is left out.
+void _appConfigStoredSecrets(Map stored, Map types, Map hidden) {
     if (!_redactsCredentials()) return
-    settings?.each { k, v -> if (_appConfigIsSecretSetting(k?.toString(), types.get(k?.toString()), v)) _appConfigMaskedLeaves(v, _appConfigRedactedMarker(), hidden) }
+    stored?.each { k, v -> if (_appConfigIsSecretSetting(k?.toString(), types.get(k?.toString()), v)) _appConfigMaskedLeaves(v, _appConfigRedactedMarker(), hidden) }
+}
+
+// Every stored secret App Status types, into hidden: a failed page renders no inputs to say which settings are secret,
+// yet its error can quote any of them. fetched is the call's shared App Status read, made here when nothing made it yet
+// and never repeated after a failure; known fills a value App Status leaves out. Returns why the read failed, or null.
+String _appStatusSecrets(Integer appId, Map fetched, Map hidden, Map known = null) {
+    if (!_redactsCredentials()) return null
+    if (fetched.status == null && fetched.statusError == null) {
+        try { fetched.status = _rmFetchStatusJson(appId) }
+        catch (Exception unread) { fetched.statusError = unread }
+    }
+    if (fetched.statusError != null) return (fetched.statusError.message ?: fetched.statusError.toString()).toString()
+    def rows = fetched.status instanceof Map ? fetched.status.appSettings : null
+    if (!(rows instanceof List)) return 'its App Status page carried no settings'
+    rows = rows.findAll { it instanceof Map && it.name != null }
+    _appConfigStoredSecrets(rows.collectEntries { [(it.name.toString()): it.value != null ? it.value : known?.get(it.name.toString())] },
+        rows.collectEntries { [(it.name.toString()): it.type?.toString()] }, hidden)
+    null
+}
+
+// A page error with every stored secret masked, as the page's text is (see _appStatusSecrets); when App Status cannot
+// be read, the URL secrets and lock codes are still masked and the log says the stored values went unchecked.
+private Object _appConfigErrorMasked(Integer appId, Object error, Map known, Map fetched, Map hidden) {
+    String unread = _appStatusSecrets(appId, fetched, hidden, known)
+    if (unread) mcpLog("warn", "hub-admin", "hub_get_app_config app ${appId}: stored secrets could not be checked against the page error (${unread})")
+    _ruleSecretsMasked(error, _ruleLockParams(known instanceof Map ? known : [:]) + [texts: hidden])
 }
 
 // includeStatus: the app's App Status lists from the one shared read. A failed read leaves the rest of the result standing.

@@ -370,10 +370,10 @@ void _nfLocalSecrets(Long id, Map hidden) {
     }
 }
 
-// What a form result is masked with, as hub_get_app_config masks the same page: secret URL parameters, the lock-code
+// What a form result is masked with, much as hub_get_app_config masks the same page: secret URL parameters, the lock-code
 // parameters lock names, and the values masked elsewhere wherever the page prints them (a rule's hidden local variables,
 // and the value, stored or shown, of a field hidden by its type or name). unread says why a rule's locals could not be read.
-private Map _nfPageMask(Long id, def nativeApp, Map lock, Map context, Map settings = null) {
+private Map _nfPageMask(Long id, def nativeApp, Map lock, Map context, Map stored = null) {
     Map hidden = [:]
     String unread = null
     if (_rmIsEditableRuleType(nativeApp?.appType?.namespace, nativeApp?.appType?.name)) {
@@ -388,8 +388,33 @@ private Map _nfPageMask(Long id, def nativeApp, Map lock, Map context, Map setti
         if (_appConfigMasksSetting(field.name, field.type, field.value)) _appConfigMaskedLeaves(field.value, _appConfigRedactedMarker(), hidden)
     }
     // A password field carries no value here, yet the page can print the stored one (a paragraph quoting it).
-    _appConfigStoredSecrets(settings?.findAll { k, v -> fields.containsKey(k?.toString()) }, fields.collectEntries { k, f -> [(k): f.type] }, hidden)
+    _appConfigStoredSecrets(stored?.findAll { k, v -> fields.containsKey(k?.toString()) }, fields.collectEntries { k, f -> [(k): f.type] }, hidden)
     [mask: (lock ?: [names: [], codes: []]) + [texts: hidden], unread: unread]
+}
+
+// mask with every stored secret App Status types added (see _appStatusSecrets): for a failure's text, which can quote
+// any stored value. The read is made only here, on a failure; when it fails the log says the values went unchecked.
+Map _nfFailureMask(Long id, Map mask, Map known = null) {
+    Map hidden = [:] + (mask.texts ?: [:])
+    String unread = _appStatusSecrets(id as Integer, [:], hidden, known)
+    if (unread) mcpLog('warn', 'rm-native', "app ${id}: stored secrets could not be checked against a failure's text (${unread})")
+    mask + [texts: hidden]
+}
+
+// Logs a failure whose text can quote stored values, its message already masked. The stack is masked whole, then cut,
+// so a secret across the cut cannot leave a prefix; with no mask (masking failed) only the class name and the first
+// frames are logged, which carry no page values.
+void _nfLogFailure(String message, Throwable failure, Map mask) {
+    String frames = failure.getStackTrace()?.take(5)?.collect { it.toString() }?.join('\n') ?: ''
+    String stack = "${failure.class.name} (message withheld: masking failed)\n${frames}".toString()
+    if (mask != null) try {
+        String trace = null
+        try { trace = getStackTrace(failure)?.toString() } catch (Exception ignored) { }
+        if (!trace) trace = "${failure.class.name}: ${failure.message}\n${frames}".toString()
+        String line = _exceptionWithLine(failure)
+        stack = _ruleSecretsMasked(trace.startsWith(line) ? trace : "${line}\n${trace}".toString(), mask).take(2000)
+    } catch (Exception unmasked) { stack = 'stack withheld: masking failed' }
+    mcpLog('error', 'rm-native', message, null, [stackTrace: stack])
 }
 
 // Only display text is rewritten (titles, descriptions, option and device labels, messages, field values); names,
@@ -690,16 +715,16 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
         Map mask = null
         try {
             mask = _nfPageMask(id, nativeApp, pageLock, context, pageSettings).mask
+            // A failed page renders no inputs to say which settings are secret, and a context cached by an earlier call
+            // keeps no values.
+            if (failure.message?.contains('Native form reported an error')) mask = _nfFailureMask(id, mask, pageSettings)
             error = failure.message == null ? null : _ruleSecretsMasked(failure.message.toString(), mask)
         }
-        catch (Exception unmasked) { mask = null; error = "The form failed, and its error text could not be masked (${unmasked.message}), so it is left out.".toString() }
-        // The logged stack opens with the raw message, so it is logged only once masked.
-        String stack = null
-        if (mask != null) try {
-            String line = _exceptionWithLine(failure), trace = _exceptionStack(failure)
-            stack = _ruleSecretsMasked(trace.startsWith(line) ? trace : "${line}\n${trace}".toString(), mask)
-        } catch (Exception ignored) { }
-        mcpLog('error', 'rm-native', "${toolName} form failed for app ${id}: ${error}".toString(), null, stack == null ? null : [stackTrace: stack])
+        catch (Exception unmasked) {
+            mask = null
+            error = "The form failed, and its error text could not be masked (${unmasked.message}), so it is left out.".toString()
+        }
+        _nfLogFailure("${toolName} form failed for app ${id}: ${error}".toString(), failure, mask)
         // A lost response can follow a successful write; stale controls must never be replayed automatically.
         if (attempted) NATIVE_FORM_CONTEXTS.remove(key)
         [success: false, (idKey): id, partial: attempted, completed: completed, error: error,

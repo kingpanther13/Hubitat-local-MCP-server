@@ -6646,6 +6646,7 @@ class TestRunner:
 preferences {
     page(name: "pagePw")
     page(name: "pageMore")
+    page(name: "pageBoom")
 }
 
 def pagePw() {
@@ -6658,6 +6659,7 @@ def pagePw() {
             input "lockErrorCode", "text", title: "Lock error code", required: false
             input "note", "text", title: "Note", required: false
             paragraph "p-state: ${settings.p == 'SECRET_VALUE' ? 'kept' : 'changed'}"
+            paragraph "login: ${settings.p}"
             href "pageMore", title: "More", description: "open"
         }
     }
@@ -6667,6 +6669,11 @@ def pageMore() {
     dynamicPage(name: "pageMore", title: "More") {
         section { input "note2", "text", title: "Second note", required: false }
     }
+}
+
+def pageBoom() {
+    Integer.parseInt(settings.p.toString())
+    dynamicPage(name: "pageBoom", title: "Boom") { section { paragraph "unreachable" } }
 }
 
 def installed() {}
@@ -6717,6 +6724,18 @@ def updated() {}
             inputs = {i.get("name"): i for s in (config.get("page") or {}).get("sections", []) for i in s.get("inputs", [])}
             assert inputs.get("doorLedPin", {}).get("value") == "13" and inputs.get("apiKey", {}).get("value") == "***redacted (password)***" and \
                 inputs["p"].get("redacted") is True and "value" not in inputs["p"], f"page inputs did not read the stored values: {inputs}"
+            # A page that prints the stored password has it masked without includeSettings, and in a form; so does a page
+            # whose error quotes it (parseInt of the password), which renders no input saying it is one, and its log entry.
+            plain_config = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance_id}})
+            assert "login: ***redacted (password)***" in json.dumps(plain_config) and secret not in json.dumps(plain_config), \
+                f"the default call printed the stored password: {plain_config}"
+            assert secret not in json.dumps(form), f"the form printed the stored password: {form.get('messages')}"
+            boom_config = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance_id, "pageName": "pageBoom"}})
+            boom_form = self._native_app("form", {"steps": [{"kind": "open", "page": "pageBoom"}]}, instance_id, refused=True)
+            boom_logs = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {"mode": "mcp", "limit": 50}})
+            for where, payload in (("hub_get_app_config", boom_config), ("the form", boom_form), ("the MCP log", boom_logs)):
+                assert secret not in json.dumps(payload), f"{where} returned the password a page error quoted: {payload}"
+            assert "***redacted (password)***" in str(boom_form.get("error")), f"the page error was not masked: {boom_form}"
             # A board pin and a status code next to a credential word are not credentials.
             assert named.get("doorLedPin") == "13" and named.get("lockErrorCode") == "E42", \
                 f"includeSettings hid a board pin or status code: {named}"
@@ -6743,9 +6762,11 @@ def updated() {}
                 stored_config = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {
                     "appId": instance_id, "includeSettings": True}})
                 stored = stored_config.get("settings") or {}
+                plain_page = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance_id}})
             finally:
                 self._mcp_settings({"redactCredentials": True})
             assert plain.get("p") == secret and plain.get("apiKey") == api_key, f"with the setting off the form hid a value: {plain}"
+            assert f"login: {secret}" in json.dumps(plain_page), f"with the setting off the page text hid the password: {plain_page}"
             assert self._app_config_input_values(stored_config).get("p") == secret, \
                 f"with the setting off a page input hid a value: {self._app_config_input_values(stored_config)}"
             assert stored.get("p") == secret and stored.get("disarmPin") == pin, \
@@ -8258,7 +8279,7 @@ def updated() {}
             gated = self._rm_call({"operation": "update", "ruleId": int(cond_id),
                                    "args": {"changes": [native_log("newly gated", condition=gone)]}, "confirm": True})
             assert f"Action names condition {gone}, whose device is gone" in self._rm_refused(gated) and gated.get("partial") is False, gated
-            assert self._native_rule_document(cond_id).get("actions") == before_gate, "a newly marked action was left behind"
+            assert self._native_rule_document(cond_id).get("actions") == before_gate, "the refused action was written"
             # Moving the gated action to a condition on a live switch is written, and its label is no longer marked.
             # (Editing it while it keeps the marked condition would make broken() call the rule broken, so this comes
             # while broken() still calls it healthy.)

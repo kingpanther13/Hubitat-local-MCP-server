@@ -1768,7 +1768,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         then:
         !result.success
         !result.partial
-        result.error == "changes[1]: Action names condition 4, whose device is gone, so Rule Machine would mark it broken; repair or delete that condition first"
+        result.error == "changes[1]: Action names condition 4, whose device is gone, so Rule Machine would mark it broken; name another condition, or give condition 4 a device first (earlier in the same batch works)"
         backups.isEmpty()
         events.empty
         where:
@@ -1981,6 +1981,26 @@ class NativeDocumentsSpec extends ToolSpecBase {
         result.partial
         result.error == "Native Done failed: connection reset; the rule's stopped and paused state was verified unchanged"
         result.note.startsWith('Every change was written and Done was sent, but it may or may not have taken, or a check after it failed. Do not send the changes again: read the rule with hub_get_rule before anything else.')
+    }
+
+    // Done renders the rule's page, whose error can quote a stored value; nothing rendered says which settings are secret.
+    def 'a Done page error quoting a stored secret is masked in the result and the log'() {
+        given:
+        statusSettings = [[name: 'httpPw', type: 'password', value: 'R18SECRETPW', deviceIdsForDeviceList: [], deviceList: null]]
+        script.metaClass.hubInternalPostFormRaw = { String path, String body, int t = 420, boolean retry = false ->
+            events << [path: path, body: body]
+            [status: 200, data: JsonOutput.toJson([configPage: [name: 'mainPage', error: 'For input string: "R18SECRETPW"']])]
+        }
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
+        then:
+        !result.success
+        result.error.startsWith('Native Done failed: Native form reported an error: For input string: "***redacted (password)***"')
+        !JsonOutput.toJson(result).contains('R18SECRETPW')
+        !records.toString().contains('R18SECRETPW')
+        records.any { it.level == 'error' && it.message.contains('***redacted (password)***') && it.extra?.stackTrace }
     }
 
     def 'a Done that lands and then throws, or answers a body that is not JSON, still puts a stopped and paused rule back, once (#why)'() {

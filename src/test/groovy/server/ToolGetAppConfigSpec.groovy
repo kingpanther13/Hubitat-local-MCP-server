@@ -1197,6 +1197,71 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         !hubGet.calls.any { it.path.toString().startsWith('/installedapp/statusJson') }
     }
 
+    // Live: a page that throws on its stored password renders no inputs, so neither the page nor the setting's name said
+    // it was one, and the default call returned it in configPageError.
+    def "a page error quoting a stored password is masked by its App Status type (#label)"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/installedapp/configure/json/35') { params ->
+            makeAppConfigJson([configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: sections,
+                                            error: 'java.lang.NumberFormatException: For input string: "R18SECRETPW" on line 9'],
+                               settings: known])
+        }
+        hubGet.register('/installedapp/statusJson/35') { params ->
+            JsonOutput.toJson([installedApp: [id: 35], appState: [], appSettings: [[name: 'brokerPw', type: 'password', value: statusValue],
+                [name: 'boom', type: 'bool', value: true]]])
+        }
+
+        when:
+        def result = script.toolGetAppConfig([appId: 35])
+
+        then:
+        result.configPageError == 'java.lang.NumberFormatException: For input string: "***redacted (password)***" on line 9'
+        !JsonOutput.toJson(result).contains('R18SECRETPW')
+
+        where:
+        label                                        | sections | known                                  | statusValue
+        'App Status carries the value'               | []       | [boom: true]                           | 'R18SECRETPW'
+        'the value comes from the page settings'     | []       | [brokerPw: 'R18SECRETPW', boom: true]  | null
+        'a page that rendered no sections'           | null     | [brokerPw: 'R18SECRETPW']              | 'R18SECRETPW'
+    }
+
+    def "a page error is masked as far as it can be when App Status cannot be read, and the log says so"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/installedapp/configure/json/35') { params ->
+            makeAppConfigJson([configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: [],
+                                            error: 'bad http://u:PW77@h.example/'], settings: [:]])
+        }
+        hubGet.register('/installedapp/statusJson/35') { params -> throw new IllegalStateException('hub busy') }
+        List warned = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> if (level == 'warn') warned << message }
+
+        when:
+        def result = script.toolGetAppConfig([appId: 35])
+
+        then:
+        result.configPageError == 'bad http://u:***redacted (password)***@h.example/'
+        warned.any { it.contains('stored secrets could not be checked against the page error') && it.contains('hub busy') }
+    }
+
+    def "the default call leaves an off-page setting that holds no free text alone, whatever its name"() {
+        given: 'an off-page lock-code device picker holding a device id that the page also prints'
+        settingsMap.enableRead = true
+        def sections = [[title: '', input: [], body: [[element: 'paragraph', description: 'Device 12345 and key APIKEY99']]]]
+        hubGet.register('/installedapp/configure/json/35') { params ->
+            makeAppConfigJson([configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: sections],
+                               settings: [lockCodeDevices: ['12345'], apiKey: 'APIKEY99']])
+        }
+
+        when:
+        def result = script.toolGetAppConfig([appId: 35])
+
+        then:
+        result.page.sections[0].paragraphs == ['Device 12345 and key ***redacted (password)***']
+        !hubGet.calls.any { it.path.toString().startsWith('/installedapp/statusJson') }
+    }
+
     def "includeStatus runs eventSubscriptions and scheduledJobs through the same masking before any truncation"() {
         given: 'the live subscription shape, plus one whose data an app filled with a credential-named map'
         settingsMap.enableRead = true

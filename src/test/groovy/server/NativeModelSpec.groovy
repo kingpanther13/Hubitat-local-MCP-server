@@ -757,7 +757,7 @@ class NativeModelSpec extends ToolSpecBase {
     // The row step alone is covered above; this runs it through the whole update, as the review asked: preflight, the
     // health check's marked rows, the row step's rollback and the result the caller sees.
     def 'a whole update that edits an action kept on the marked condition is rolled back: the rule is unchanged and not partial'() {
-        given: "condition 2's device was deleted; action 1 is gated on it, and its label stays marked after an edit that keeps it there"
+        given: "condition 2's device was deleted; action 1 is gated on it, and its label stays marked after an edit that leaves condition out, so the stored one stays"
         settingsMap.backupBeforeRuleEdits = false
         stateMap.lastBackupTimestamp = 1234567890000L
         nativeState.actions = ['1': [method: 'getLogMsg', cond: '2']]
