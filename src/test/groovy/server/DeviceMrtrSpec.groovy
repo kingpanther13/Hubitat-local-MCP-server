@@ -280,11 +280,12 @@ class DeviceMrtrSpec extends ToolSpecBase {
 
     // Live: over the cloud a long rule read whole in the worker (no request there, so the LAN cap) and the relay's
     // smaller cap then refused it as response_too_large, with no health and no page.
-    def "a continued hub_get_rule pages against the requester's relay cap, not the worker's LAN cap"() {
+    def "a continued hub_get_rule pages against the requester's cap, not the worker's (#source)"() {
         given:
         boolean inRequest = true
-        script.metaClass._isCloudRequest = { -> inRequest }
-        script.metaClass._requestSource = { -> inRequest ? 'cloud' : null }
+        settingsMap.lanBudgetMs = 6000
+        script.metaClass._isCloudRequest = { -> inRequest && source == 'cloud' }
+        mcpDriver.requestSource = source
         List limits = []
         script.metaClass.toolGetNativeRule = { Map ruleArgs ->
             clock.addAndGet(12000L)
@@ -299,17 +300,24 @@ class DeviceMrtrSpec extends ToolSpecBase {
         when: 'the worker runs as a scheduled job, with no request'
         String token = call('hub_read_rules', args).result.requestState
         inRequest = false
+        mcpDriver.requestSource = null
         finish(runInMillisCalls[0])
         inRequest = true
+        mcpDriver.requestSource = source
         def done = call('hub_read_rules', args, token)
         def inner = mcpDriver.parseInner(done)
 
-        then:
-        limits == [99000]
+        then: 'over the cloud the leaf pages under the relay cap; over the LAN it reads whole under the LAN cap'
+        limits == [cap]
         done.result.isError != true
         inner.keySet().first() == 'health'
-        inner.pagedSection == 'actions' && inner.nextCursor == 'c2'
+        (inner.pagedSection == 'actions' && inner.nextCursor == 'c2') == paged
         inner.status != 'response_too_large'
+
+        where:
+        source  | cap                                      | paged
+        'cloud' | 99000                                    | true
+        'local' | (131072 - 11072)                         | false
     }
 
     def "a hub_get_rule continuation from one client cannot be continued by another"() {

@@ -768,7 +768,7 @@ class NativeModelSpec extends ToolSpecBase {
         settings.put('actType.1', [type: 'enum', value: 'messageActs'])
         settings.put('actSubType.1', [type: 'enum', value: 'getLogMsg'])
         settings.put('logmsg.1', [type: 'text', value: 'gated'])
-        settings.put('rDev_2', [type: 'capability.switch', value: null, deviceList: null])
+        settings.put('rDev_2', [type: 'capability.switch', value: ['789'], deviceList: ['789': 'Lamp']])
         nativeRule.removeSetting = { String name -> settings.remove(name) }
         // Marked only while the committed action is still gated on condition 2, so an edit that dropped the gate would pass.
         nativeRule.thisActionLabel = { Object actionId -> nativeState.actions?.get(actionId?.toString())?.cond?.toString() == '2' ?

@@ -9588,7 +9588,11 @@ def updated() {}
             # Rule Machine does not call broken: the rule stays editable, until an edit of the gated action itself.
             gone_id, gone_dni, _ = self._rm_disposable_switch("CondGone")
             gone = self._rm_ids(self._rm_update(app_id, [self._rm_switch_condition(gone_id)]))[0]
-            gated = self._rm_ids(self._rm_update(app_id, [native_log("gated by a deleted device", condition=gone)]))[0]
+            # An IF whose expression names the same condition, built while its device is still there.
+            gated, gated_if = self._rm_ids(self._rm_update(app_id, [
+                native_log("gated by a deleted device", condition=gone),
+                native_change("action", type="condActs", subtype="getIfThen", fields=[], expression=[gone]),
+                native_log("if-branch"), native_change("terminator", subtype="endIf")]))[:2]
             self._rm_delete_device(gone_dni)
             # Read before anything renders the page: broken() stays false, and the label methods mark the condition.
             health = self._rm_health(app_id)
@@ -9631,10 +9635,14 @@ def updated() {}
             # alone or after a variable create (the batch a live review saw land the variable and roll the action back):
             # refused before the backup and any write, so the rule is unchanged, not partial, and still editable.
             before_kept = self._native_rule_document(app_id).get("actions")
-            for batch in ([native_log("gated edit", id=gated)],
-                          [native_change("variable", operation="create", name="lvB", type="integer", value=1), native_log("gated edit", id=gated)]):
+            lv_b = native_change("variable", operation="create", name="lvB", type="integer", value=1)
+            if_edit = native_change("action", id=gated_if, type="condActs", subtype="getIfThen", fields=[])
+            for batch, row, advice in (([native_log("gated edit", id=gated)], gated, "move it to another condition in this change"),
+                                       ([lv_b, native_log("gated edit", id=gated)], gated, "move it to another condition in this change"),
+                                       ([lv_b, if_edit], gated_if, "send an expression in this change that names another condition")):
                 kept = self._rm_call({"operation": "update", "ruleId": int(app_id), "confirm": True, "args": {"changes": batch}})
-                assert f"Action {gated} stays gated on condition {gone}, whose device is gone" in self._rm_refused(kept) \
+                kept_error = self._rm_refused(kept)
+                assert f"Action {row} stays gated on condition {gone}, whose device is gone" in kept_error and advice in kept_error \
                     and kept.get("partial") is False and not kept.get("results"), kept
                 assert self._rm_snapshot(app_id) == before_gone, "a refused edit keeping the gone gate changed the rule"
                 assert self._rm_backup_keys(app_id) == backups_gone, "a refused edit keeping the gone gate took a backup"
