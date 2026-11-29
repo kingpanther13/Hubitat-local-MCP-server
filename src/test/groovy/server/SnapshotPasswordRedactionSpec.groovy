@@ -71,6 +71,37 @@ class SnapshotPasswordRedactionSpec extends ToolSpecBase {
         toggle << [null, false]
     }
 
+    // A sealed e2e run found the page's own text quoting the password in the stored snapshot.
+    def "a snapshot of a page that prints its password carries no copy, and keeps the inputs restore reads"() {
+        given:
+        List uploads = []
+        script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads << new String(b, 'UTF-8') }
+        hubGet.register('/installedapp/configure/json/79') { params ->
+            JsonOutput.toJson([
+                app: [id: 79, name: 'Bridge', label: 'Bridge', trueLabel: 'Bridge', installed: true, appType: [name: 'Bridge', namespace: 'someDeveloper']],
+                configPage: [name: 'pagePw', title: 'Login R18SECRETPW', sections: [[input: [[name: 'p', type: 'password'],
+                    [name: 'note', type: 'text', title: 'Note', defaultValue: 'plain'],
+                    [element: 'paragraph', description: 'login: R18SECRETPW (and ak-live-9)']]]]],
+                settings: [p: 'R18SECRETPW', apiKey: 'ak-live-9', note: 'plain'],
+                childApps: []])
+        }
+        hubGet.register('/installedapp/statusJson/79') { params ->
+            JsonOutput.toJson([installedApp: [id: 79], appState: [],
+                appSettings: [[name: 'p', type: 'password', value: 'R18SECRETPW'], [name: 'apiKey', type: 'text', value: 'ak-live-9'], [name: 'note', type: 'text', value: 'plain']]])
+        }
+
+        when:
+        script._rmBackupRuleSnapshot(79, 'pre-update')
+        def snap = new JsonSlurper().parseText(uploads[0])
+
+        then:
+        !uploads[0].contains('R18SECRETPW') && !uploads[0].contains('ak-live-9')
+        snap.configJson.configPage.sections[0].input[2].description == 'login: ***redacted (password)*** (and ***redacted (password)***)'
+        snap.configJson.configPage.sections[0].input[1] == [name: 'note', type: 'text', title: 'Note', defaultValue: 'plain']
+        snap.configJson.settings == [note: 'plain']
+        snap.redactedSettings == ['apiKey', 'p']
+    }
+
     def "a snapshot without password settings carries no redactedSettings"() {
         given:
         List uploads = []

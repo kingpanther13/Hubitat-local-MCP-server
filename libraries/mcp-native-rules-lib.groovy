@@ -1779,20 +1779,40 @@ Map _rmBackupRuleSnapshot(Integer ruleId, String reason, boolean requireNativeEx
 // dropped and their names returned, so a restore can leave the live value alone or ask for it to be re-entered.
 private Set _rmRedactSnapshotPasswords(Map config, Map status) {
     Set names = [] as Set
+    // Each dropped value -> the marker, for the page text below.
+    Map dropped = [:]
+    String marker = _appConfigRedactedMarker()
     if (status?.appSettings instanceof List) status.appSettings.each { row ->
-        if (row instanceof Map && row.name && (row.type?.toString() == 'password' || _appConfigIsSecretSetting(row.name, row.type, row.value))) { names << row.name.toString(); row.value = null }
+        if (row instanceof Map && row.name && (row.type?.toString() == 'password' || _appConfigIsSecretSetting(row.name, row.type, row.value))) {
+            names << row.name.toString()
+            _appConfigMaskedLeaves(row.value, marker, dropped)
+            row.value = null
+        }
     }
     (config?.configPage?.sections ?: []).each { section ->
         (section instanceof Map && section.input instanceof List ? section.input : []).each { input ->
             if (input instanceof Map && input.name && (input.type?.toString() == 'password' || input.name.toString() in names ||
                     _appConfigIsSecretSetting(input.name, input.type, input.value != null ? input.value : input.defaultValue))) {
                 names << input.name.toString()
-                ['value', 'defaultValue'].each { key -> if (input.containsKey(key)) input.put(key, null) }
+                ['value', 'defaultValue'].each { key -> if (input.containsKey(key)) { _appConfigMaskedLeaves(input.get(key), marker, dropped); input.put(key, null) } }
             }
         }
     }
-    if (config?.settings instanceof Map) names.each { config.settings.remove(it) }
+    if (config?.settings instanceof Map) names.each { _appConfigMaskedLeaves(config.settings.remove(it), marker, dropped) }
+    // The page can print a dropped value (a paragraph quoting it). Restore reads only the inputs' names, types, values,
+    // defaults and options, so those stay and the rest of the page text has the values replaced.
+    if (dropped && config?.configPage instanceof Map) config.configPage = _rmScrubSnapshotText(config.configPage, dropped.keySet().sort { -it.length() }, marker)
     names
+}
+
+private Object _rmScrubSnapshotText(Object node, List values, String marker, String key = null) {
+    if (key in ['name', 'type', 'value', 'defaultValue', 'options']) return node
+    if (node instanceof Map) return node.collectEntries { k, v -> [(k): _rmScrubSnapshotText(v, values, marker, k?.toString())] }
+    if (node instanceof List) return node.collect { _rmScrubSnapshotText(it, values, marker, key) }
+    if (!(node instanceof CharSequence)) return node
+    String text = node.toString()
+    values.each { text = text.replace(it.toString(), marker) }
+    text
 }
 
 // The App Cloner export with every password-typed or credential-named setting value nulled; names collects them.
