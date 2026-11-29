@@ -1360,15 +1360,16 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         childAt(91L, 40L, 'Notifier', [erroredPage(91L, 'For input string: "R18SECRETPW"')])
         pages['/installedapp/statusJson/91'] = [appSettings: [[name: 'brokerPw', type: 'password', value: 'R18SECRETPW']], appState: []]
         List records = []
-        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message] }
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
 
         when:
         def child = create([app_type: 'notifier', name: 'N'])
 
-        then:
+        then: 'the log entry, its stackTrace included, carries no raw value'
         !child.success
         child.error.contains('"***redacted (password)***"') && !child.error.contains('R18SECRETPW')
         !records.toString().contains('R18SECRETPW')
+        records.any { it.level == 'error' && it.extra?.stackTrace }
 
         when: 'the parent page itself errors, before any child exists'
         gets.clear()

@@ -278,6 +278,40 @@ class DeviceMrtrSpec extends ToolSpecBase {
         restored.keySet() as List == ['health', 'ruleId', 'actions', 'extra']
     }
 
+    // Live: over the cloud a long rule read whole in the worker (no request there, so the LAN cap) and the relay's
+    // smaller cap then refused it as response_too_large, with no health and no page.
+    def "a continued hub_get_rule pages against the requester's relay cap, not the worker's LAN cap"() {
+        given:
+        boolean inRequest = true
+        script.metaClass._isCloudRequest = { -> inRequest }
+        script.metaClass._requestSource = { -> inRequest ? 'cloud' : null }
+        List limits = []
+        script.metaClass.toolGetNativeRule = { Map ruleArgs ->
+            clock.addAndGet(12000L)
+            int limit = script._responseSizeLimitBytes() as int
+            limits << limit
+            // A leaf that fits its reply under the cap it is given, as hub_get_rule's own paging does.
+            limit > 105000 ? [health: [ok: true], ruleId: 7, actions: ['1': 'x' * 104000]] :
+                [health: [ok: true], ruleId: 7, actions: ['1': 'x' * 1000], pagedSection: 'actions', nextCursor: 'c2']
+        }
+        Map args = [tool: 'hub_get_rule', args: [ruleId: 7]]
+
+        when: 'the worker runs as a scheduled job, with no request'
+        String token = call('hub_read_rules', args).result.requestState
+        inRequest = false
+        finish(runInMillisCalls[0])
+        inRequest = true
+        def done = call('hub_read_rules', args, token)
+        def inner = mcpDriver.parseInner(done)
+
+        then:
+        limits == [99000]
+        done.result.isError != true
+        inner.keySet().first() == 'health'
+        inner.pagedSection == 'actions' && inner.nextCursor == 'c2'
+        inner.status != 'response_too_large'
+    }
+
     def "a hub_get_rule continuation from one client cannot be continued by another"() {
         given:
         script.metaClass.toolGetNativeRule = { Map ruleArgs -> clock.addAndGet(12000L); [health: [ok: true], ruleId: 7, localVariables: []] }

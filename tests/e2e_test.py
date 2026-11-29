@@ -9627,16 +9627,17 @@ def updated() {}
                     and refused.get("partial") is False, refused
                 assert self._rm_snapshot(app_id) == before_gone, "a refused action naming the gone condition changed the rule"
                 assert self._rm_backup_keys(app_id) == backups_gone, "a refused action naming the gone condition took a backup"
-            # Editing the gated action while it stays on the marked condition would turn Rule Machine's own broken()
-            # true, so the edit is rolled back at the action: the rule is unchanged, not partial, and still editable.
+            # An edit of the gated action that leaves out condition keeps its gate on the condition whose device is gone,
+            # alone or after a variable create (the batch a live review saw land the variable and roll the action back):
+            # refused before the backup and any write, so the rule is unchanged, not partial, and still editable.
             before_kept = self._native_rule_document(app_id).get("actions")
-            kept = self._rm_call({"operation": "update", "ruleId": int(app_id), "confirm": True,
-                                  "args": {"changes": [native_log("gated edit", id=gated)]}})
-            kept_error = self._rm_refused(kept)
-            assert "Rule Machine marks this action broken" in kept_error and "move it to another condition" in kept_error \
-                and kept.get("partial") is False, kept
-            # rolledBack is the action's own outcome, in its results entry.
-            assert [(row.get("part"), (row.get("result") or {}).get("rolledBack")) for row in kept.get("results") or []] == [("action", True)], kept
+            for batch in ([native_log("gated edit", id=gated)],
+                          [native_change("variable", operation="create", name="lvB", type="integer", value=1), native_log("gated edit", id=gated)]):
+                kept = self._rm_call({"operation": "update", "ruleId": int(app_id), "confirm": True, "args": {"changes": batch}})
+                assert f"Action {gated} stays gated on condition {gone}, whose device is gone" in self._rm_refused(kept) \
+                    and kept.get("partial") is False and not kept.get("results"), kept
+                assert self._rm_snapshot(app_id) == before_gone, "a refused edit keeping the gone gate changed the rule"
+                assert self._rm_backup_keys(app_id) == backups_gone, "a refused edit keeping the gone gate took a backup"
             assert self._native_rule_document(app_id).get("actions") == before_kept, "the refused gated edit changed the actions"
             assert self._rm_health(app_id).get("broken") is False
             later = self._rm_update(app_id, [native_log("after the refused edit")])
@@ -10736,12 +10737,16 @@ def updated() {}
             document = asyncio.run(read_native_document_sections(fetch_section))
             assert_exact_native_conditions(config, document, changes)
             assert_exact_native_actions(config, document, changes, messages)
-            # Unpaged, a long rule's document can pass the response cap; the guard's hint then names the health-only read.
+            # Unpaged, a long rule's document can pass the response cap; hub_get_rule then pages the first part that does
+            # not fit, against the caller's own cap (the relay's is smaller), health first, never response_too_large.
             whole = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id)})
-            if whole.get("response_too_large"):
-                assert "sections:[]" in str(whole.get("suggestion")), whole
+            shape = {key: whole.get(key) for key in ("pagedSection", "omittedSections", "page", "nextCursor", "response_too_large", "status")}
+            assert not whole.get("response_too_large") and whole.get("status") != "response_too_large", shape
+            assert next(iter(whole)) == "health" and isinstance(whole.get("health"), dict), shape
+            if whole.get("pagedSection"):
+                assert whole.get("nextCursor"), shape
             else:
-                assert isinstance(whole.get("health"), dict) and len(whole.get("actions") or []) == len(document["actions"]), whole
+                assert len(whole.get("actions") or []) == len(document["actions"]), shape
             self._assert_rule_healthy(app_id)
         finally:
             self._delete_native(app_id)

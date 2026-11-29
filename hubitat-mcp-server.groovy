@@ -28,7 +28,7 @@
 @groovy.transform.Field static volatile long SETUP_RETRY_AT = 0L
 @groovy.transform.Field static final Object SETUP_REFRESH_LOCK = new Object()
 @groovy.transform.Field static final Set LIVE_WRITE_EXECUTIONS = new java.util.HashSet()
-// A detached slice's view of the settings its request read (see _requestSettingsSnapshot); set for
+// A detached slice's (or background read's) view of the settings its request read (see _requestSettingsSnapshot); set for
 // the slice and cleared after it, so it outlives the per-tool cache clear but never a worker run.
 @groovy.transform.Field Map REQUEST_SETTINGS = null
 // The backup toggles as the request's own execution read them. A detached write runs in a
@@ -1564,7 +1564,7 @@ def hubResponseCapBytes() { 131072 }
 // (measured: 99,689 bytes delivered, 104,261 dropped), so a cloud result is held to 99,000 bytes. A detached
 // worker has no request of its own: it goes by the transport its request came over, and by the relay's cap when
 // that is unknown.
-def _responseSizeLimitBytes() { (mrtrWorkerSliceStartedAt == null ? _isCloudRequest() : _requestSetting('requestSource') != 'local') ? 99000 : hubResponseCapBytes() - 11072 }
+def _responseSizeLimitBytes() { (mrtrWorkerSliceStartedAt == null && REQUEST_SETTINGS == null ? _isCloudRequest() : _requestSetting('requestSource') != 'local') ? 99000 : hubResponseCapBytes() - 11072 }
 
 def handleHealth() {
     if (!_transportEnabled()) {

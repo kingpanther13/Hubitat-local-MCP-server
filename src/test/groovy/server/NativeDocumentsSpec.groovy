@@ -1783,6 +1783,48 @@ class NativeDocumentsSpec extends ToolSpecBase {
         'simple condition'           | []    | [[part: 'action', value: [type: 'messageActs', subtype: 'getLogMsg', condition: '4', fields: [[name: 'logmsg.#', type: 'textarea', value: 'x']]]]]
     }
 
+    // Live: [create a local, edit action 1 without a condition key] on an action gated on a condition whose device was
+    // deleted wrote the local, rolled the action back and reported partial:true.
+    def 'an action edit that keeps its gate on a gone condition is refused before the backup, so an earlier variable never lands (#label)'() {
+        given: "action 3 is gated on condition 4, whose device picker lost its device"
+        def backups = backupsOn()
+        nativeState.inUseConds = ['4']
+        labels.condition = marker('Condition')
+        nativeState.actions = ['3': gated, '1': [method: 'getLogMsg']]
+        nativeState.eval = ['0': ['4'], '5': ['4']]
+        statusSettings = [[name: 'rDev_4', type: 'capability.switch', value: null, deviceIdsForDeviceList: [], deviceList: null]]
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [
+            [part: 'variable', value: [operation: 'create', name: 'lvB', type: 'integer', value: 1]], edit]])
+        then:
+        !result.success
+        !result.partial
+        result.error == "changes[1]: Action 3 stays gated on condition 4, whose device is gone, so Rule Machine would mark it broken; move it to another condition in this change, or give condition 4 a device first (earlier in the same batch works)"
+        backups.isEmpty()
+        events.empty
+        where:
+        label                      | gated                                   | edit
+        'simple condition kept'    | [method: 'getLogMsg', cond: '4']        | [part: 'action', value: logChange().value + [id: '3']]
+        'IF expression kept'       | [method: 'getIfThen', rule: '5']        | [part: 'action', value: [id: '3', type: 'condActs', subtype: 'getIfThen', fields: []]]
+    }
+
+    def 'an action edit that keeps a gone gate passes when the batch repairs the condition first or the edit replaces the gate (#label)'() {
+        given:
+        Map marked = [inUse: ['4'], emptied: ['4']]
+        nativeState.actions = ['3': [method: 'getLogMsg', cond: '4'], '1': [method: 'getLogMsg']]
+        nativeState.capabsfalse = ['4': 'Switch is on', '2': 'two']
+        def repair = [part: 'condition', value: [id: '4', capability: 'Switch', fields: [
+            [name: 'rDev_#', type: 'capability.switch', value: ['789']], [name: 'state_#', type: 'enum', value: 'on']]]]
+        when:
+        script._ndPreflight(42L, script._ndChanges(batch.collect { it == 'repair' ? repair : it }), marked)
+        then:
+        noExceptionThrown()
+        where:
+        label                  | batch
+        'repaired first'       | ['repair', [part: 'action', value: logChange().value + [id: '3']]]
+        'gate moved'           | [[part: 'action', value: logChange().value + [id: '3', condition: '2']]]
+    }
+
     def 'a batch that gives a gone condition a device again may then name it in an action'() {
         given:
         Map marked = [inUse: [], emptied: ['4']]
