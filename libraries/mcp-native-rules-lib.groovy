@@ -1775,44 +1775,24 @@ Map _rmBackupRuleSnapshot(Integer ruleId, String reason, boolean requireNativeEx
     return _withBackupLock("rule ${ruleId} snapshot (${reason})") { _rmWriteRuleSnapshotLocked(ruleId, reason, built.snapshot as Map, protectedKey) }
 }
 
-// Password-typed and credential-named settings never reach a File Manager snapshot (a copy the page prints is scrubbed
-// too, from four characters up): their values are dropped and their names returned, so a restore can leave the live value alone or ask for it to be re-entered.
+// Password-typed and credential-named settings never reach a File Manager snapshot: their values are
+// dropped and their names returned, so a restore can leave the live value alone or ask for it to be re-entered.
 private Set _rmRedactSnapshotPasswords(Map config, Map status) {
     Set names = [] as Set
-    // Each dropped value -> the marker, for the page text below.
-    Map dropped = [:]
-    String marker = _appConfigRedactedMarker()
     if (status?.appSettings instanceof List) status.appSettings.each { row ->
-        if (row instanceof Map && row.name && (row.type?.toString() == 'password' || _appConfigIsSecretSetting(row.name, row.type, row.value))) {
-            names << row.name.toString()
-            _appConfigMaskedLeaves(row.value, marker, dropped)
-            row.value = null
-        }
+        if (row instanceof Map && row.name && (row.type?.toString() == 'password' || _appConfigIsSecretSetting(row.name, row.type, row.value))) { names << row.name.toString(); row.value = null }
     }
     (config?.configPage?.sections ?: []).each { section ->
         (section instanceof Map && section.input instanceof List ? section.input : []).each { input ->
             if (input instanceof Map && input.name && (input.type?.toString() == 'password' || input.name.toString() in names ||
                     _appConfigIsSecretSetting(input.name, input.type, input.value != null ? input.value : input.defaultValue))) {
                 names << input.name.toString()
-                ['value', 'defaultValue'].each { key -> if (input.containsKey(key)) { _appConfigMaskedLeaves(input.get(key), marker, dropped); input.put(key, null) } }
+                ['value', 'defaultValue'].each { key -> if (input.containsKey(key)) input.put(key, null) }
             }
         }
     }
-    if (config?.settings instanceof Map) names.each { _appConfigMaskedLeaves(config.settings.remove(it), marker, dropped) }
-    // The page can print a dropped value (a paragraph quoting it). The inputs' names, types, values, defaults and options
-    // are kept as stored; every other page string has the values replaced.
-    if (dropped && config?.configPage instanceof Map) config.configPage = _rmScrubSnapshotText(config.configPage, dropped.keySet().sort { -it.length() }, marker)
+    if (config?.settings instanceof Map) names.each { config.settings.remove(it) }
     names
-}
-
-private Object _rmScrubSnapshotText(Object node, List values, String marker, String key = null) {
-    if (key in ['name', 'type', 'value', 'defaultValue', 'options']) return node
-    if (node instanceof Map) return node.collectEntries { k, v -> [(k): _rmScrubSnapshotText(v, values, marker, k?.toString())] }
-    if (node instanceof List) return node.collect { _rmScrubSnapshotText(it, values, marker, key) }
-    if (!(node instanceof CharSequence)) return node
-    String text = node.toString()
-    values.each { text = text.replace(it.toString(), marker) }
-    text
 }
 
 // The App Cloner export with every password-typed or credential-named setting value nulled; names collects them.
@@ -2780,7 +2760,7 @@ def toolGetNativeRule(args) {
     String typeName = target.appType?.name?.toString()
     def namespace = target.appType?.namespace
     if (_rmIsEditableRuleType(namespace, typeName)) return toolGetRuleDocument(docArgs)
-    boolean basicRule = namespace == 'hubitat' && _classicAppFormat(typeName) == 'basic-rule'
+    boolean basicRule = _classicAppFormat(namespace, typeName) == 'basic-rule'
     // A Basic Rule's settings are short and come back whole, so there is nothing to page.
     if (basicRule && read.paged) throw new IllegalArgumentException("A Basic Rule's settings are returned whole; omit cursor and limit.")
     Map result = [health: _rmCheckRuleHealth(id as Integer), ruleId: id, localVariables: null]
