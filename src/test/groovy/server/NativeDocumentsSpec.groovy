@@ -1055,20 +1055,22 @@ class NativeDocumentsSpec extends ToolSpecBase {
 
     @spock.lang.Unroll
     def 'an empty picker on a row that is not in use is not broken (#label)'() {
-        given: "the Required Expression is off, so condition 4 is in use only when an action references it"
+        given: "the Required Expression is off, so condition 4 is in use only when an action references it; another row of the same kind is marked, so the label check passes and only the in-use check leaves this one out"
         nativeState.actions = ['3': [method: 'getLogMsg'], '1': [method: 'getLogMsg'], '8': [method: 'getLogMsg', cond: '4']]
-        statusSettings = [[name: setting, type: 'capability.switch', value: null, deviceIdsForDeviceList: [], deviceList: null]]
+        nativeState.capabsfalse = ['4': 'Switch is on', '2': 'two']
+        nativeState.inUseConds = ['2']
+        labels.put(kind, marker(kind.capitalize()))
+        statusSettings = [setting, used].collect { [name: it, type: 'capability.switch', value: null, deviceIdsForDeviceList: [], deviceList: null] }
         when:
         def health = script.toolGetRuleDocument([ruleId: 42, sections: []]).health
         then:
-        health.brokenRows == []
+        health.brokenRows == [marked]
         health.broken == false
-        health.ok == true
         where:
-        label                                              | setting
-        'a condition no action or expression uses'         | 'rDev_4'
-        'a trigger picker for a row not yet added'         | 'tDev9'
-        'an action row outside the action list'            | 'onOffSwitch.8'
+        label                                              | kind        | setting         | used            | marked
+        'a condition no action or expression uses'         | 'condition' | 'rDev_4'        | 'rDev_2'        | [kind: 'condition', id: '2', setting: 'rDev_2', text: 'two']
+        'a trigger picker for a row not yet added'         | 'trigger'   | 'tDev9'         | 'tDev5'         | [kind: 'trigger', id: '5', setting: 'tDev5', text: 'Switch changed']
+        'an action row outside the action list'            | 'action'    | 'onOffSwitch.8' | 'onOffSwitch.3' | [kind: 'action', id: '3', setting: 'onOffSwitch.3']
     }
 
     def 'a condition Rule Machine lists as in use is found from its emptied picker, a null device list reading as no devices'() {
@@ -1775,6 +1777,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         where:
         label                | batch
         'IF expression'      | [[part: 'action', value: [type: 'condActs', subtype: 'getIfThen', fields: [], expression: ['4']]], logChange(), [part: 'terminator', value: [subtype: 'endIf']]]
+        'IF then END-IF'     | [[part: 'action', value: [type: 'condActs', subtype: 'getIfThen', fields: [], expression: ['4']]], [part: 'terminator', value: [subtype: 'endIf']]]
         'simple condition'   | [[part: 'action', value: [type: 'messageActs', subtype: 'getLogMsg', condition: '4', fields: [[name: 'logmsg.#', type: 'textarea', value: 'x']]]]]
     }
 
@@ -3165,13 +3168,16 @@ class NativeDocumentsSpec extends ToolSpecBase {
         settingsMap.enableRead = false
         script.executeTool('hub_set_rule', [operation: 'read', ruleId: 42, args: [:]])
         then:
-        thrown(IllegalArgumentException)
-        when:
+        def readOff = thrown(IllegalArgumentException)
+        readOff.message.contains('Read tools are disabled')
+        when: 'a valid batch, so only the Write master can refuse it'
         settingsMap.enableRead = true
         settingsMap.enableWrite = false
-        script.executeTool('hub_set_rule', [operation: 'update', ruleId: 42, confirm: true, args: [changes: []]])
+        script.executeTool('hub_set_rule', [operation: 'update', ruleId: 42, confirm: true, args: [changes: [logChange()]]])
         then:
-        thrown(IllegalArgumentException)
+        def writeOff = thrown(IllegalArgumentException)
+        writeOff.message.contains('Write tools are disabled')
+        events.empty
         when:
         settingsMap.enableWrite = true
         def probe = script.executeTool('hub_set_rule', [operation: 'update', ruleId: 42, confirm: false, args: [changes: [logChange()]]])

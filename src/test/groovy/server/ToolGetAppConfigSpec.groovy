@@ -940,6 +940,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
 
         then:
         response.result.isError != true
+        mcpDriver.parseInner(response).appState.find { it.name == 'allLocalVars' }.value.accessToken == [type: 'string', value: '***redacted (access token)***']
         !response.toString().contains('N3LOCALTOK')
     }
 
@@ -1105,6 +1106,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
 
         then:
         response.result.isError != true
+        mcpDriver.parseInner(response).page.sections[0].paragraphs == ['NameTypeValueaccessTokenString***redacted (access token)***']
         !response.toString().contains('N16LOCALTOK')
 
         where:
@@ -1244,6 +1246,62 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         result.configPageError == 'bad http://u:***redacted (password)***@h.example/'
         result.configPageErrorNote.startsWith('Stored secrets could not be checked against this error text (App Status unreadable: hub busy)')
         warned.any { it.contains('stored secrets could not be checked against the page error') && it.contains('hub busy') }
+    }
+
+    // Live: with a password temp, the control id temperatureSensor came back as ***redacted (password)***eratureSensor.
+    def "a stored password is masked in display text only, never in an id, name, page name or option value (#flags)"() {
+        given:
+        settingsMap.enableRead = true
+        def sections = [[title: 'temp setup', input: [[name: 'pw', type: 'password', title: 'Password'],
+            [name: 'temperatureSensor', type: 'enum', title: 'temp sensor', options: [[temperature: 'temp probe']], value: 'temperature']],
+            body: [[element: 'paragraph', description: 'Broker login: temp (saved), temperature 21'],
+            [element: 'href', page: 'tempPage', title: 'Open temp']]]]
+        hubGet.register('/installedapp/configure/json/35') { params ->
+            makeAppConfigJson([configPage: [name: 'tempPage0', title: 'App', install: true, refreshInterval: null, sections: sections],
+                               settings: [pw: 'temp', temperatureSensor: 'temperature']])
+        }
+        registerStatusJson([pw: 'password', temperatureSensor: 'enum'])
+
+        when:
+        def result = script.toolGetAppConfig([appId: 35] + flags)
+        def inputs = result.page.sections[0].inputs
+
+        then:
+        result.page.sections[0].paragraphs == ['Broker login: ***redacted (password)*** (saved), ***redacted (password)***erature 21']
+        result.page.sections[0].title == '***redacted (password)*** setup'
+        inputs*.name == ['pw', 'temperatureSensor']
+        inputs[1].title == '***redacted (password)*** sensor'
+        inputs[1].options == [[value: 'temperature', label: '***redacted (password)*** probe']]
+        inputs[1].value == 'temperature'
+        result.page.name == 'tempPage0'
+        result.page.hrefs[0].page == 'tempPage'
+        result.page.hrefs[0].title == 'Open ***redacted (password)***'
+        result.controls == null || !JsonOutput.toJson(result.controls*.name).contains('redacted')
+
+        where:
+        flags << [[:], [includeStatus: true], [includeSettings: true]]
+    }
+
+    // Live: a 3-character password pw1 came back in clear even with includeSettings.
+    def "a short stored password is masked as a whole word only (#flags)"() {
+        given:
+        settingsMap.enableRead = true
+        def sections = [[title: '', input: [], body: [[element: 'input', name: 'pw', type: 'password', title: 'Password'],
+            [element: 'paragraph', description: 'Broker login: pw1 (saved); pw12 and xpw1 stay']]]]
+        hubGet.register('/installedapp/configure/json/35') { params ->
+            makeAppConfigJson([configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: sections],
+                               settings: [pw: 'pw1']])
+        }
+        registerStatusJson([pw: 'password'])
+
+        when:
+        def result = script.toolGetAppConfig([appId: 35] + flags)
+
+        then:
+        result.page.sections[0].paragraphs == ['Broker login: ***redacted (password)*** (saved); pw12 and xpw1 stay']
+
+        where:
+        flags << [[:], [includeStatus: true], [includeSettings: true]]
     }
 
     def "the default call leaves an off-page setting that holds no free text alone, whatever its name"() {

@@ -3400,7 +3400,7 @@ def _budgetAwareTools() {
             "hub_get_logs", "hub_get_info",
             "hub_report_issue", "hub_get_custom_rule",
             "hub_get_device", "hub_list_devices", "hub_get_device_health", "hub_list_libraries",
-            "hub_list_rules"] as Set
+            "hub_list_rules", "hub_get_rule"] as Set
 }
 
 // ==================== MCP 2026-07-28 request-to-request continuation ====================
@@ -3413,7 +3413,7 @@ def _mrtrWriteTools() {
             "hub_restore_backup", "hub_create_backup"] as Set
 }
 
-// Reads whose single hub fetch grows with hub size and can outrun the relay. They continue
+// Reads whose single hub fetch grows with hub (or rule) size and can outrun the relay. They continue
 // under the same requestState contract as the writes above but never hold a write lease, never
 // count toward the write cap, and store no payload in their terminal record (a replay re-runs
 // the read from its cached snapshot). The leaf itself answers status: "in_progress" while its
@@ -3421,12 +3421,12 @@ def _mrtrWriteTools() {
 def _mrtrReadTools() {
     return ["hub_get_logs", "hub_get_info",
             "hub_report_issue", "hub_get_custom_rule", "hub_get_device", "hub_list_devices",
-            "hub_get_device_health", "hub_list_libraries", "hub_list_rules"] as Set
+            "hub_get_device_health", "hub_list_libraries", "hub_list_rules", "hub_get_rule"] as Set
 }
 
 // Reads served from a background snapshot: the worker runs the whole leaf and the request answers in_progress
 // until it lands.
-private Set _mrtrSnapshotReadTools() { ["hub_get_device", "hub_list_devices", "hub_get_device_health", "hub_list_rules"] as Set }
+private Set _mrtrSnapshotReadTools() { ["hub_get_device", "hub_list_devices", "hub_get_device_health", "hub_list_rules", "hub_get_rule"] as Set }
 
 // A waitFor runs inline on the request clock, so a budgeted transport ends it by the deadline.
 private boolean _deviceSnapshotRead(leaf, leafArgs) {
@@ -10554,7 +10554,8 @@ private Map _ruleLockParams(Map settings) {
 // access token, spelled access_token or accessToken, follows Hide access tokens instead), the password in a URL's
 // user:password@ part and the lock-code parameters lock (_ruleLockParams) names, at any depth; other free-text
 // parameters are not recognised. A {name, value} row is judged by its name. lock.texts, when given, maps values the
-// response masked elsewhere (under either setting) to their marker, replaced in text wherever they appear.
+// response masked elsewhere (under either setting) to their marker, replaced in text wherever they appear (a short one
+// as a whole word only).
 private Object _ruleSecretsMasked(Object value, Map lock) {
     boolean credentials = _redactsCredentials()
     if (!credentials && !lock.texts) return value
@@ -10600,8 +10601,9 @@ private Object _ruleSecretsMasked(Object value, Map lock) {
         if (credentials) text = text.replaceAll(/([A-Za-z][\w+.\-]{0,31}:\/\/[^\s:\/@?#"'<>]*:)[^\s\/?#"'<>]+(?=@)/) { all, pre -> "${pre}${marker}".toString() }
         // In page text, where a PIN sits among other words.
         if (credentials && text =~ /\s/) lock.codes.each { code -> text = text.replaceAll('(?<![\\w.])' + java.util.regex.Pattern.quote(code) + '(?![\\w.])', marker) }
-        // Values masked elsewhere in the same response, which a page can print run together with other text.
-        texts.each { entry -> text = text.replace(entry.key.toString(), entry.value.toString()) }
+        // Values masked elsewhere in the same response, which a page can print run together with other text. One under
+        // four characters is matched only as a whole word, so ordinary words around it are not rewritten.
+        texts.each { entry -> String k = entry.key.toString(); text = k.size() < 4 ? text.replaceAll('(?<!\\w)' + java.util.regex.Pattern.quote(k) + '(?!\\w)', java.util.regex.Matcher.quoteReplacement(entry.value.toString())) : text.replace(k, entry.value.toString()) }
         text
     }
     walk.call(value, null)
@@ -10898,11 +10900,12 @@ private Map _rmFetchSettingsByName(Integer appId) {
 }
 
 // Basic Rules and Button Controllers get their own ruleFormat so a caller can tell them from Rule Machine;
-// neither has a compiled broken flag.
-private String _classicAppFormat(String typeName) {
-    def t = typeName?.toLowerCase() ?: ""
-    if (t.contains("basic rule")) return "basic-rule"
-    if (t.contains("button controller")) return "button-controller"
+// neither has a compiled broken flag. Only the built-in child types count: their parents (Basic Rules, Button
+// Controllers) hold no rule, and a community app's type may share the words.
+private String _classicAppFormat(namespace, String typeName) {
+    if (namespace?.toString() != 'hubitat') return "classic-app"
+    if (typeName ==~ /Basic Rule-\d.*/) return "basic-rule"
+    if (typeName ==~ /Button Controller-\d.*/) return "button-controller"
     return "classic-app"
 }
 
@@ -11101,7 +11104,7 @@ Map _rmCheckRuleHealth(Integer appId, Map marked = null) {
     // makes Groovy 2.4 compile the whole statement twice.
     boolean otherApp = typeName != null && !visual && !ruleType
     if (otherApp) {
-        result.ruleFormat = _classicAppFormat(typeName)
+        result.ruleFormat = _classicAppFormat(namespace, typeName)
     } else {
         def cs = _ruleCompiledState(appId)
         if (cs?.ruleFormat != null) {
@@ -12726,7 +12729,7 @@ A single tool can also be switched off under **Advanced: Per-tool Overrides**. A
   - `pageNote` appears when the hub rendered another page than `pageName`: the app reaches that page only through its link, so open it in a form workflow.
   - Each input is the field hub_set_native_app(operation='form') returns; a device picker adds `selected`, its devices with labels. `unsupported` lists page parts a form cannot drive, such as a community app's create button. When the page cannot be modelled, `formError` says why: inputs carry no values and there are no controls.
   - `appType.namespace` and `appType.name` name the type; `appType.system` and `appType.menu` are the fields hub_list_apps(scope='types') gives for every type at once.
-  - `includeSettings=true` adds the raw settings map: 500-1000 app-encoded keys on large apps (Room Lighting stores per-device scene levels as `dm~<deviceId>~<scene>`). Secrets read `***redacted (password)***`: every setting the hub types as a password, on any page, and free-text settings with credential-shaped names (password, pass, psw, secret, token, API key, credential, cookie, session, bearer, PIN, lock or alarm code, ...). A secret-named URL query parameter (an HTTP action's `apikey=` or `token=`), the password in a URL's `user:password@` (one holding a raw `/` cannot be told from the path and is not masked) and every parameter of a lock-code custom action (setCode, whose parameters carry the PIN) read the marker too, in the settings and in the page's inputs, links and text (matrix `;` and fragment `#` parameters too); other free-text values are not recognised. OAuth accessToken settings follow the Hide access tokens setting. Page inputs read as in the form tools: a password input carries no value and `redacted: true`; a credential-named input reads the marker. A value masked in `settings`, `appState` or a rule's local variables, and, even without `includeSettings`, the stored value of a secret input on this page or of a credential-named text setting (of every secret setting App Status types when the page errors, `configPageError` included; when App Status cannot be read, `configPageErrorNote` says only URL secrets and lock codes are masked there), is masked wherever the page prints it too, except a value shorter than 4 characters, which is not searched for in the page text, so a very short secret may appear there. With Hide passwords and credentials turned off in the MCP app's settings they read as stored. When the setting types cannot be read the map is withheld and `settingsNote` says why.
+  - `includeSettings=true` adds the raw settings map: 500-1000 app-encoded keys on large apps (Room Lighting stores per-device scene levels as `dm~<deviceId>~<scene>`). Secrets read `***redacted (password)***`: every setting the hub types as a password, on any page, and free-text settings with credential-shaped names (password, pass, psw, secret, token, API key, credential, cookie, session, bearer, PIN, lock or alarm code, ...). A secret-named URL query parameter (an HTTP action's `apikey=` or `token=`), the password in a URL's `user:password@` (one holding a raw `/` cannot be told from the path and is not masked) and every parameter of a lock-code custom action (setCode, whose parameters carry the PIN) read the marker too, in the settings and in the page's inputs, links and text (matrix `;` and fragment `#` parameters too); other free-text values are not recognised. OAuth accessToken settings follow the Hide access tokens setting. Page inputs read as in the form tools: a password input carries no value and `redacted: true`; a credential-named input reads the marker. A value masked in `settings`, `appState` or a rule's local variables, and, even without `includeSettings`, the stored value of a secret input on this page or of a credential-named text setting (of every secret setting App Status types when the page errors, `configPageError` included; when App Status cannot be read, `configPageErrorNote` says only URL secrets and lock codes are masked there), is masked wherever the page's display text prints it too (never in an id, name, type, page name or option value, which are sent back as they are). A secret setting's value under 4 characters is matched only as a whole word; a shorter `appState` or local-variable value is not searched for. With Hide passwords and credentials turned off in the MCP app's settings they read as stored. When the setting types cannot be read the map is withheld and `settingsNote` says why.
   - `includeStatus=true` adds the app's App Status lists, for any app and also with `summary=true`: `appState` (the app's stored state as `[{name, value}]`; a community app's working data, a webCoRE piston's definition, logs and trace), `eventSubscriptions` and `scheduledJobs`. With Hide passwords and credentials on, a value whose name looks like a credential (a session cookie included) reads `***redacted (password)***`, also inside nested maps and lists, where a key is judged on its own and after its parent's name (a bare `code` under `lockCodes`) and a `{name, value}` row by its name; in `eventSubscriptions` and `scheduledJobs` map data is masked by key name the same way, while string data (a hub stores `subscriptionData` as a string such as `"3"`) is shown as the hub stores it, except that a secret-named URL query value or a URL's `user:password@` password in it is masked, as in any `appState` string; every `appState` row that carries a marker (by its name, an access token or a URL secret, nested values included) has `redacted: true`, and its value must not be written back; `statusRedactionNote` says so. Access tokens (an `accessToken` entry, each per-client token in `clientTokens`) read `***redacted (access token)***` whenever Hide access tokens is on, and always for a per-client token; `statusRedactionNote` also says whether an app's stored token is shown; for a per-client token it says both are always hidden. A status page that carried no app state reads `appState: []` with `appStateMissing: true`, unlike an app whose state is empty. When the lists would push the response past the size cap (a webCoRE piston's state can), `appState` lists names only with its values omitted, `statusTruncated` is true and `statusTruncatedNote` says what was cut; if that is still too large, `eventSubscriptions` and `scheduledJobs` are cut too, with `eventSubscriptionsTotal` / `scheduledJobsTotal` giving their full counts, and as a last resort `appState` is left out with `appStateTotal` giving its count. When the status page cannot be read the three lists are omitted and `statusNote` says why. hub_get_rule counts a rule's subscriptions and jobs from the same read.
   - A type='mode' input's `value` is its stored setting. Day Lights uses ten of them for per-mode levels, gated by `useModeOverrides`; most apps use one as an "only during these modes" restriction.
   - **Mode gating in the built-in apps.** The hub has no "modes in use by" list, so read each app; resolve mode IDs with hub_list_modes.

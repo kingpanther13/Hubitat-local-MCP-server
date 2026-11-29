@@ -998,9 +998,9 @@ class ToolRuleHealthSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "a built-in classic app is classified by its type without a compiled read or a render: #typeName -> #expected"() {
+    def "a built-in classic app is classified by its type without a compiled read or a render: #typeName (#namespace) -> #expected"() {
         given:
-        appType(typeName)
+        appType(typeName, namespace)
         hubGet.register('/installedapp/statusJson/100') { statusJson(100, [:], [typeName: typeName]) }
 
         when:
@@ -1017,11 +1017,14 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         h.stopped == null
         h.paused == paused
 
-        where:
-        typeName                | expected            | paused
-        'Basic Rule-1.0'        | 'basic-rule'        | false
-        'Button Controller-5.1' | 'button-controller' | null
-        'Notifier-1.0'          | 'classic-app'       | null
+        where: "a parent (Basic Rules, Button Controllers) holds no rule, and a community type sharing the words is not built in"
+        typeName                | namespace  | expected            | paused
+        'Basic Rule-1.0'        | 'hubitat'  | 'basic-rule'        | false
+        'Basic Rules'           | 'hubitat'  | 'classic-app'       | null
+        'Basic Rule-1.0'        | 'someDev'  | 'classic-app'       | null
+        'Button Controller-5.1' | 'hubitat'  | 'button-controller' | null
+        'Button Controllers'    | 'hubitat'  | 'classic-app'       | null
+        'Notifier-1.0'          | 'hubitat'  | 'classic-app'       | null
     }
 
     @spock.lang.Unroll
@@ -1170,6 +1173,8 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         typeName                | format              | pointer                                   | useGateways
         'Button Controller-5.1' | 'button-controller' | 'hub_get_app_config(includeStatus: true)' | true
         'Notifier-1.0'          | 'classic-app'       | 'hub_get_app_config(includeStatus: true)' | false
+        'Basic Rules'           | 'classic-app'       | 'hub_get_app_config(includeStatus: true)' | true
+        'Basic Rules'           | 'classic-app'       | 'hub_get_app_config(includeStatus: true)' | false
     }
 
     @spock.lang.Unroll

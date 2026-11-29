@@ -413,9 +413,11 @@ private def _deviceReadSnapshot(String tool, Map args, Map context) {
     // and a leaf that honours it would cut a read the continuation exists to finish.
     Map workArgs = _mrtrCopyMap(args)
     workArgs.remove("__reqT0")
+    // client: the worker runs as the client that asked, so its tool access and forced masking (hub_get_rule's
+    // settings and locals) still apply there.
     Map work = [id: context.id, fresh: context.fresh, tool: tool,
                 outerTool: context.outerTool ?: tool,
-                args: workArgs, scope: _deviceReadAccessScope()]
+                args: workArgs, scope: _deviceReadAccessScope(), client: callerClient]
     Map snapshot = _hubReadSnapshot(null, args, work)
     if (work.scope != _deviceReadAccessScope()) {
         throw new IllegalArgumentException("Device access changed during this read; start a fresh call.")
@@ -550,7 +552,11 @@ def _runNativeLogFetchBody(Map job = [:]) {
             // is checked alongside the live read master and leaf permissions.
             String outer = work.outerTool?.toString() ?: work.tool.toString()
             Map outerArgs = outer == work.tool ? work.args as Map : [tool: work.tool, args: work.args]
-            def payload = _executeWithDeviceReadContext(outer, outerArgs, null)
+            Map caller = callerClient
+            callerClient = work.client as Map
+            def payload
+            try { payload = _executeWithDeviceReadContext(outer, outerArgs, null) }
+            finally { callerClient = caller }
             String text = groovy.json.JsonOutput.toJson(payload)
             int bytes = text.getBytes("UTF-8").length
             int limit = _responseSizeLimitBytes()

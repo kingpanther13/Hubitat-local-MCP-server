@@ -210,6 +210,93 @@ class DeviceMrtrSpec extends ToolSpecBase {
         reads == 2
     }
 
+    // Live: a rule with twelve 10 KB string locals took about 39 s to read over the cloud relay and the call 504ed.
+    def "a slow hub_get_rule read continues from its background snapshot with its paging arguments, and the next call is fresh"() {
+        given:
+        int reads = 0
+        String value = 'Before'
+        List seenArgs = []
+        script.metaClass.toolGetNativeRule = { Map ruleArgs ->
+            reads++; seenArgs << ruleArgs; clock.addAndGet(12000L)
+            [health: [ok: true], ruleId: 7, localVariables: [[name: 'big', type: 'string', value: value]], nextCursor: 'c2']
+        }
+        Map args = [tool: 'hub_get_rule', args: [ruleId: 7, sections: ['localVariables'], cursor: '', limit: 5]]
+        long started = clock.get()
+
+        when:
+        def first = call('hub_read_rules', args)
+
+        then:
+        first.result.resultType == 'input_required'
+        clock.get() - started < 10000L
+        reads == 0
+        runInMillisCalls.size() == 1
+
+        when:
+        finish(runInMillisCalls[0])
+        def complete = call('hub_read_rules', args, first.result.requestState)
+        def replay = call('hub_read_rules', args, first.result.requestState)
+
+        then:
+        complete.result.resultType == 'complete'
+        mcpDriver.parseInner(complete).localVariables[0].value == 'Before'
+        mcpDriver.parseInner(complete).nextCursor == 'c2'
+        mcpDriver.parseInner(replay).localVariables[0].value == 'Before'
+        reads == 1
+        seenArgs[0].subMap(['ruleId', 'sections', 'cursor', 'limit']) == [ruleId: 7, sections: ['localVariables'], cursor: '', limit: 5]
+        !seenArgs[0].containsKey('__reqT0')
+        script._activeWrites().isEmpty()
+
+        when: 'an independent call after a change reads again'
+        value = 'After'
+        def next = call('hub_read_rules', args)
+        finish(runInMillisCalls.last())
+        def fresh = mcpDriver.parseInner(call('hub_read_rules', args, next.result.requestState))
+
+        then:
+        fresh.localVariables[0].value == 'After'
+        reads == 2
+    }
+
+    def "a hub_get_rule continuation from one client cannot be continued by another"() {
+        given:
+        script.metaClass.toolGetNativeRule = { Map ruleArgs -> clock.addAndGet(12000L); [health: [ok: true], ruleId: 7, localVariables: []] }
+        Map args = [tool: 'hub_get_rule', args: [ruleId: 7]]
+        script.metaClass._resolveCaller = { -> script.callerClient = [id: '1', label: 'Alpha']; null }
+        script.metaClass._clientToolDenial = { String tool, Object toolArgs = null -> null }
+        String token = call('hub_read_rules', args).result.requestState
+        finish(runInMillisCalls[0])
+        script.metaClass._resolveCaller = { -> script.callerClient = [id: '2', label: 'Beta']; null }
+
+        when:
+        def other = call('hub_read_rules', args, token)
+
+        then:
+        token != null
+        other.error == [code: -32602, message: "Invalid params: requestState does not match this tool and its original arguments"]
+        !groovy.json.JsonOutput.toJson(other).contains('"localVariables"')
+    }
+
+    // The worker is a scheduled execution with no caller of its own: hub_get_rule masks every credential for a client
+    // whatever the main settings say, so the read must run as the client that asked.
+    def "the background read runs as the client that started it, and the worker's caller is restored afterwards"() {
+        given:
+        List seen = []
+        script.metaClass.toolGetNativeRule = { Map ruleArgs -> seen << script.callerClient; [health: [ok: true], ruleId: 7] }
+        script.metaClass._clientToolDenial = { String tool, Object toolArgs = null -> null }
+        script.callerClient = [id: '1', label: 'Alpha']
+
+        when:
+        def pending = script._deviceReadSnapshot('hub_get_rule', [ruleId: 7], [id: 'snap-1', fresh: true, outerTool: 'hub_get_rule'])
+        script.callerClient = null
+        finish(runInMillisCalls[0])
+
+        then:
+        pending.status == 'in_progress'
+        seen == [[id: '1', label: 'Alpha']]
+        script.callerClient == null
+    }
+
     def "device read cannot replay a cached profile after scope is revoked"() {
         given:
         settingsMap.selectedDevices = [new TestDevice(id: 88, label: 'Private')]

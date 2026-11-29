@@ -385,7 +385,7 @@ private Map _nfPageMask(Long id, def nativeApp, Map lock, Map context, Map store
     }
     Map fields = context?.get('fields') instanceof Map ? context.get('fields') : [:]
     fields.values().each { Map field ->
-        if (_appConfigMasksSetting(field.name, field.type, field.value)) _appConfigMaskedLeaves(field.value, _appConfigRedactedMarker(), hidden)
+        if (_appConfigMasksSetting(field.name, field.type, field.value)) _appConfigMaskedLeaves(field.value, _appConfigRedactedMarker(), hidden, 1)
     }
     // A password field carries no value here, yet the page can print the stored one (a paragraph quoting it).
     _appConfigStoredSecrets(stored?.findAll { k, v -> fields.containsKey(k?.toString()) }, fields.collectEntries { k, f -> [(k): f.type] }, hidden)

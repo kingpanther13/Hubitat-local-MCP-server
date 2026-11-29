@@ -742,38 +742,48 @@ def toolGetAppConfig(args) {
         if (result.configPageError) result.putAll(_appConfigErrorMasked(appIdStr as Integer, result.configPageError, parsed.settings instanceof Map ? parsed.settings : [:], fetched, hidden))
         else if (fetched.status instanceof Map) _appStatusSecrets(appIdStr as Integer, fetched, hidden, parsed.settings)
         // Everything but the parts already masked: the page, and the controls whose titles carry the same tables.
-        if (hidden) {
-            // A sub-page link's page name is passed back as pageName, so it is never rewritten.
-            List hrefPages = (result.page?.hrefs ?: []).collect { it instanceof Map ? it.page : null }
-            result.keySet().findAll { !(it in ['settings', 'appState']) }.each { key -> result.put(key, _ruleSecretsMasked(result.get(key), [names: [], codes: [], texts: hidden])) }
-            hrefPages.eachWithIndex { page, i -> if (page != null) result.page.hrefs[i].page = page }
-        }
+        if (hidden) result.putAll(_appConfigDisplayMasked(result.findAll { k, v -> !(k in ['settings', 'appState']) }, [names: [], codes: [], texts: hidden], null))
 
         return result
     }.call(null)
 }
 
-// The text values (four characters or more) that masking replaced, each -> its marker: raw beside its masked copy,
+// Only display text gets the values masked elsewhere: an id, name, type, kind, page or URL, and the value of an
+// option, an input with options, a selected device, a mode or a control, is sent back to the hub or names something
+// there, and a short value can sit inside one (temp in temperatureSensor).
+private Object _appConfigDisplayMasked(Object node, Map mask, String key, boolean choice = false) {
+    if (!(node instanceof Map) && (key in ['id', 'name', 'type', 'kind', 'page', 'url', 'endpoint', 'namespace'] || (choice && key == 'value'))) return node
+    if (node instanceof Map) {
+        // An input with options holds one of their values.
+        boolean picks = key in ['options', 'selected', 'restrictedModes', 'controls'] || node.containsKey('options')
+        return node.collectEntries { k, v -> [(k): _appConfigDisplayMasked(v, mask, k?.toString(), picks)] }
+    }
+    if (node instanceof List) return node.collect { _appConfigDisplayMasked(it, mask, key, choice) }
+    node instanceof CharSequence ? _ruleSecretsMasked(node, mask) : node
+}
+
+// The text values (minLength characters or more) that masking replaced, each -> its marker: raw beside its masked copy,
 // where a password or access-token marker stands in for a value or a whole map or list. Inside a whole masked map only
 // the secret is collected (a row's value, never its name or type): page text rewritten at a variable's name would hide
 // a URL's accessToken= parameter name from the access-token pass, and at its type would mask every word "string".
-private void _appConfigMaskedLeaves(Object raw, Object masked, Map out) {
+private void _appConfigMaskedLeaves(Object raw, Object masked, Map out, int minLength = 4) {
     if (raw == null || masked == null) return
     List markers = [_appConfigRedactedMarker(), _accessTokenRedactedMarker()]
     if (masked instanceof CharSequence && masked.toString() in markers) {
         Closure leaves
-        leaves = { node -> node instanceof Map ? (node.containsKey('value') ? leaves.call(node.value) : node.each { k, v -> if (!(k in ['name', 'type'])) leaves.call(v) }) : (node instanceof List ? node.each { leaves.call(it) } : (node instanceof CharSequence || node instanceof Number ? (node.toString().size() >= 4 && !(node.toString() in markers) ? out.put(node.toString(), masked.toString()) : null) : null)) }
+        leaves = { node -> node instanceof Map ? (node.containsKey('value') ? leaves.call(node.value) : node.each { k, v -> if (!(k in ['name', 'type'])) leaves.call(v) }) : (node instanceof List ? node.each { leaves.call(it) } : (node instanceof CharSequence || node instanceof Number ? (node.toString().trim().size() >= minLength && !(node.toString() in markers) ? out.put(node.toString(), masked.toString()) : null) : null)) }
         leaves.call(raw)
-    } else if (raw instanceof Map && masked instanceof Map) masked.each { k, v -> _appConfigMaskedLeaves(raw.get(k), v, out) }
-    else if (raw instanceof List && masked instanceof List && raw.size() == masked.size()) for (i in 0..<raw.size()) _appConfigMaskedLeaves(raw.get(i), masked.get(i), out)
+    } else if (raw instanceof Map && masked instanceof Map) masked.each { k, v -> _appConfigMaskedLeaves(raw.get(k), v, out, minLength) }
+    else if (raw instanceof List && masked instanceof List && raw.size() == masked.size()) for (i in 0..<raw.size()) _appConfigMaskedLeaves(raw.get(i), masked.get(i), out, minLength)
 }
 
 // Under Hide passwords and credentials, the value of each secret setting in stored -> the marker, in hidden. A setting
 // types (name -> input type) gives a type is secret when that type is password, or when the type holds free text and
-// the name looks like a credential; one with no type is judged by its name alone. A value under four characters is left out.
+// the name looks like a credential; one with no type is judged by its name alone. A value of any length is collected:
+// _ruleSecretsMasked matches one under four characters as a whole word only.
 void _appConfigStoredSecrets(Map stored, Map types, Map hidden) {
     if (!_redactsCredentials()) return
-    stored?.each { k, v -> if (_appConfigIsSecretSetting(k?.toString(), types.get(k?.toString()), v)) _appConfigMaskedLeaves(v, _appConfigRedactedMarker(), hidden) }
+    stored?.each { k, v -> if (_appConfigIsSecretSetting(k?.toString(), types.get(k?.toString()), v)) _appConfigMaskedLeaves(v, _appConfigRedactedMarker(), hidden, 1) }
 }
 
 // Every stored secret App Status types, into hidden: a failed page renders no inputs to say which settings are secret,

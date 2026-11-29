@@ -1154,6 +1154,26 @@ class NativeFormsSpec extends ToolSpecBase {
         !JsonOutput.toJson(result).contains('private-password')
     }
 
+    // Live: a password temp rewrote the id temperatureSensor, and a 3-character pw1 came back in clear.
+    def "a stored password is masked in display text only, a short one as a whole word (#password)"() {
+        given:
+        model.settings.credential = password
+        model.configPage.sections[0].input << [element: 'input', name: 'temperatureSensor', type: 'button', title: "Read ${password}".toString()]
+        model.configPage.sections[0].input << [element: 'input', name: 'temperatureNote', type: 'text', title: 'Note']
+        model.configPage.sections[0].input << [element: 'paragraph', description: "Broker login: ${password} (saved); ${password}2 and x${password} stay".toString()]
+        when:
+        def result = open()
+        then:
+        result.success
+        result.messages.contains('Broker login: ***redacted (password)*** (saved); ' + kept)
+        result.controls.find { it.name == 'temperatureSensor' }.title == 'Read ***redacted (password)***'
+        result.fields*.name.contains('temperatureNote')
+        where:
+        password | kept
+        'temp'   | '***redacted (password)***2 and x***redacted (password)*** stay'
+        'pw1'    | 'pw12 and xpw1 stay'
+    }
+
     def 'a rule whose local variables cannot be read still returns its form, URL secrets masked, with localVariablesError'() {
         given:
         rulePageWithSecrets()
