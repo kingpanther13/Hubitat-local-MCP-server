@@ -1177,6 +1177,26 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         result.page.sections[0].paragraphs == ['Broker login: brokerPwd=***redacted (password)*** (saved)']
     }
 
+    // Live: a community app's paragraph quoting its password input came back in clear unless includeSettings was set.
+    def "the default call masks a stored secret the page prints, without returning settings or reading App Status"() {
+        given:
+        settingsMap.enableRead = true
+        def sections = [[title: '', input: [], body: [[element: 'input', name: 'brokerPw', type: 'password', title: 'Password'],
+            [element: 'paragraph', description: 'Broker login: S3CRETPW, key APIKEY99, count 1234']]]]
+        hubGet.register('/installedapp/configure/json/35') { params ->
+            makeAppConfigJson([configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: sections],
+                               settings: [brokerPw: 'S3CRETPW', apiKey: 'APIKEY99', count: 1234]])
+        }
+
+        when:
+        def result = script.toolGetAppConfig([appId: 35])
+
+        then:
+        result.page.sections[0].paragraphs == ['Broker login: ***redacted (password)***, key ***redacted (password)***, count 1234']
+        !result.containsKey('settings')
+        !hubGet.calls.any { it.path.toString().startsWith('/installedapp/statusJson') }
+    }
+
     def "includeStatus runs eventSubscriptions and scheduledJobs through the same masking before any truncation"() {
         given: 'the live subscription shape, plus one whose data an app filled with a credential-named map'
         settingsMap.enableRead = true

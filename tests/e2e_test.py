@@ -8253,17 +8253,12 @@ def updated() {}
             assert edited.get("broken") is False, edited
             assert sorted((row.get("kind"), str(row.get("id"))) for row in edited.get("brokenRowsBefore") or []) == \
                 sorted((row.get("kind"), str(row.get("id"))) for row in marked_rows), (marked_rows, edited)
-            # Gating one more action on the marked condition adds a row Rule Machine marks, so that write fails.
+            # Gating one more action on the marked condition would add a row Rule Machine marks, so it is refused unwritten.
             before_gate = self._native_rule_document(cond_id).get("actions")
             gated = self._rm_call({"operation": "update", "ruleId": int(cond_id),
                                    "args": {"changes": [native_log("newly gated", condition=gone)]}, "confirm": True})
-            gate_error = self._rm_refused(gated)
-            if "Rule Machine marks this action broken" in gate_error:
-                # Refused at the action itself, which is rolled back.
-                assert gated.get("partial") is False, gated
-                assert self._native_rule_document(cond_id).get("actions") == before_gate, "a newly marked action was left behind"
-            else:
-                assert "The write adds rows Rule Machine marks broken: action" in gate_error, gated
+            assert f"Action names condition {gone}, whose device is gone" in self._rm_refused(gated) and gated.get("partial") is False, gated
+            assert self._native_rule_document(cond_id).get("actions") == before_gate, "a newly marked action was left behind"
             # Moving the gated action to a condition on a live switch is written, and its label is no longer marked.
             # (Editing it while it keeps the marked condition would make broken() call the rule broken, so this comes
             # while broken() still calls it healthy.)
@@ -9560,11 +9555,22 @@ def updated() {}
             assert f"Expression names condition {gone}, whose device is gone" in gone_error and gone_required.get("partial") is False, gone_required
             assert self._rm_snapshot(app_id) == before_gone, "the refused Required Expression changed the rule"
             assert self._rm_backup_keys(app_id) == backups_gone, "the refused Required Expression took a backup"
+            # So is a batch whose IF or simple conditional action names it: the variable created first never lands.
+            for named in ([native_change("action", type="condActs", subtype="getIfThen", fields=[], expression=[gone]),
+                           native_log("then-branch"), native_change("terminator", subtype="endIf")],
+                          [native_log("gated again", condition=gone)],
+                          [native_log("gated edit", id=gated, condition=gone)]):
+                refused = self._rm_call({"operation": "update", "ruleId": int(app_id), "confirm": True, "args": {"changes": [
+                    native_change("variable", operation="create", name="v17a", type="integer", value=1), *named]}})
+                assert f"Action names condition {gone}, whose device is gone" in self._rm_refused(refused) \
+                    and refused.get("partial") is False, refused
+                assert self._rm_snapshot(app_id) == before_gone, "a refused action naming the gone condition changed the rule"
+                assert self._rm_backup_keys(app_id) == backups_gone, "a refused action naming the gone condition took a backup"
             # Editing the gated action while it stays on the marked condition would turn Rule Machine's own broken()
             # true, so the edit is rolled back at the action: the rule is unchanged, not partial, and still editable.
             before_kept = self._native_rule_document(app_id).get("actions")
             kept = self._rm_call({"operation": "update", "ruleId": int(app_id), "confirm": True,
-                                  "args": {"changes": [native_log("gated edit", id=gated, condition=gone)]}})
+                                  "args": {"changes": [native_log("gated edit", id=gated)]}})
             kept_error = self._rm_refused(kept)
             assert "Rule Machine marks this action broken" in kept_error and "move it to another condition" in kept_error \
                 and kept.get("partial") is False, kept

@@ -757,7 +757,7 @@ class NativeModelSpec extends ToolSpecBase {
     // The row step alone is covered above; this runs it through the whole update, as the review asked: preflight, the
     // health check's marked rows, the row step's rollback and the result the caller sees.
     def 'a whole update that edits an action kept on the marked condition is rolled back: the rule is unchanged and not partial'() {
-        given: "condition 2's device was deleted; action 1 is gated on it, and its label stays marked after the edit"
+        given: "condition 2's device was deleted; action 1 is gated on it, and its label stays marked after an edit that keeps it there"
         settingsMap.backupBeforeRuleEdits = false
         stateMap.lastBackupTimestamp = 1234567890000L
         nativeState.actions = ['1': [method: 'getLogMsg', cond: '2']]
@@ -791,7 +791,7 @@ class NativeModelSpec extends ToolSpecBase {
         Map settingsBefore = new groovy.json.JsonSlurper().parseText(groovy.json.JsonOutput.toJson(settings))
 
         when:
-        def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [[part: 'action', value: [id: '1', type: 'messageActs', subtype: 'getLogMsg', condition: '2',
+        def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [[part: 'action', value: [id: '1', type: 'messageActs', subtype: 'getLogMsg',
             fields: [[name: 'logmsg.#', type: 'text', value: 'edited']]]]]])
 
         then: 'refused at the action, rolled back, and never finished with Done'
@@ -809,7 +809,7 @@ class NativeModelSpec extends ToolSpecBase {
         settings == settingsBefore
 
         when: 'the same edit through hub_set_rule'
-        def response = mcpDriver.callTool('hub_set_rule', [operation: 'update', ruleId: 42, confirm: true, args: [changes: [[part: 'action', value: [id: '1', type: 'messageActs', subtype: 'getLogMsg', condition: '2',
+        def response = mcpDriver.callTool('hub_set_rule', [operation: 'update', ruleId: 42, confirm: true, args: [changes: [[part: 'action', value: [id: '1', type: 'messageActs', subtype: 'getLogMsg',
             fields: [[name: 'logmsg.#', type: 'text', value: 'edited']]]]]]])
         def inner = mcpDriver.parseInner(response)
 

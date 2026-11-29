@@ -692,7 +692,8 @@ private Map _rmToggleButton(Integer ruleId, String action, String flag, String b
         try {
             current = _rmRuntimeFlag(ruleId, flag)
         } catch (Exception e) {
-            return [success: false, ruleId: ruleId, error: "hub_call_rule action=${action}: cannot read the rule's ${flag} state before the toggle (${e.message})".toString(),
+            // dispatched:false lets a continuation keep an earlier slice's row for this rule, whose click may have landed.
+            return [success: false, ruleId: ruleId, dispatched: false, error: "hub_call_rule action=${action}: cannot read the rule's ${flag} state before the toggle (${e.message})".toString(),
                     note: "Nothing was clicked. Retry; hub_get_rule reads the rule's state."]
         }
         if (current == target) {
@@ -740,7 +741,7 @@ private Map _vrbTogglePaused(Integer ruleId, String action) {
     def compiled = _ruleCompiledState(ruleId)
     if (!(compiled?.ruleFormat in ["vrb-graph", "vrb-classic"]) || compiled.paused == null) {
         def why = compiled?.readError ?: "its builder state did not name a paused flag"
-        return [success: false, ruleId: ruleId, error: "hub_call_rule action=${action}: cannot read the Visual Rule's paused state (${why})".toString(),
+        return [success: false, ruleId: ruleId, dispatched: false, error: "hub_call_rule action=${action}: cannot read the Visual Rule's paused state (${why})".toString(),
                 note: "Nothing was changed. Retry; hub_get_visual_rule reads the rule."]
     }
     if (compiled.paused == target) {

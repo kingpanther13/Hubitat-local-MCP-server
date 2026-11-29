@@ -372,8 +372,8 @@ void _nfLocalSecrets(Long id, Map hidden) {
 
 // What a form result is masked with, as hub_get_app_config masks the same page: secret URL parameters, the lock-code
 // parameters lock names, and the values masked elsewhere wherever the page prints them (a rule's hidden local variables,
-// and a field hidden by its name). unread says why a rule's locals could not be read.
-private Map _nfPageMask(Long id, def nativeApp, Map lock, Map context) {
+// and the value, stored or shown, of a field hidden by its type or name). unread says why a rule's locals could not be read.
+private Map _nfPageMask(Long id, def nativeApp, Map lock, Map context, Map settings = null) {
     Map hidden = [:]
     String unread = null
     if (_rmIsEditableRuleType(nativeApp?.appType?.namespace, nativeApp?.appType?.name)) {
@@ -383,9 +383,12 @@ private Map _nfPageMask(Long id, def nativeApp, Map lock, Map context) {
             unread = (failure.message ?: failure.toString()).toString()
         }
     }
-    (context?.get('fields') instanceof Map ? context.get('fields').values() : []).each { Map field ->
+    Map fields = context?.get('fields') instanceof Map ? context.get('fields') : [:]
+    fields.values().each { Map field ->
         if (_appConfigMasksSetting(field.name, field.type, field.value)) _appConfigMaskedLeaves(field.value, _appConfigRedactedMarker(), hidden)
     }
+    // A password field carries no value here, yet the page can print the stored one (a paragraph quoting it).
+    _appConfigStoredSecrets(settings?.findAll { k, v -> fields.containsKey(k?.toString()) }, fields.collectEntries { k, f -> [(k): f.type] }, hidden)
     [mask: (lock ?: [names: [], codes: []]) + [texts: hidden], unread: unread]
 }
 
@@ -634,6 +637,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
     Map context = NATIVE_FORM_CONTEXTS[key]
     Map backup = null
     Map pageLock = null
+    Map pageSettings = null
     try {
         if (context && context.expires < now()) { NATIVE_FORM_CONTEXTS.remove(key); context = null }
         if (context && context.app_id != id) context = null
@@ -671,20 +675,31 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 if (index + 1 < args.steps.size()) throw new IllegalStateException('Native navigation ended the form; remaining steps were not executed')
             } else {
                 context = _nfContext(id, model, step.kind == 'open' ? step.from : null)
-                pageLock = _ruleLockParams(model.settings instanceof Map ? model.settings : [:])
+                pageSettings = model.settings instanceof Map ? model.settings : [:]
+                pageLock = _ruleLockParams(pageSettings)
                 context.backup = backup
                 _nfCache(key, context)
                 completed << [kind: step.kind, page: context.page.name]
             }
         }
-        [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (navigation ? [navigated_app_id: navigation.app_id, navigated_page: navigation.page] : [:]) + (createdId == null ? [:] : [created_app_id: createdId]) + (context ? _nfMaskPage(_nfPublic(context, optionsFor), _nfPageMask(id, nativeApp, pageLock, context)) : [closed: true]) + _nfLabelReport(labelOutcome)
+        [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (navigation ? [navigated_app_id: navigation.app_id, navigated_page: navigation.page] : [:]) + (createdId == null ? [:] : [created_app_id: createdId]) + (context ? _nfMaskPage(_nfPublic(context, optionsFor), _nfPageMask(id, nativeApp, pageLock, context, pageSettings)) : [closed: true]) + _nfLabelReport(labelOutcome)
     } catch (Exception failure) {
         // The page's own error text can quote a stored value (RM's "For input string" quotes the setting it failed on),
         // so it is masked as the page would be.
         String error
-        try { error = failure.message == null ? null : _ruleSecretsMasked(failure.message.toString(), _nfPageMask(id, nativeApp, pageLock, context).mask) }
-        catch (Exception unmasked) { error = "The form failed, and its error text could not be masked (${unmasked.message}), so it is left out; see the hub log.".toString() }
-        mcpLogError('rm-native', "${toolName} form failed for app ${id}: ${error}".toString(), failure)
+        Map mask = null
+        try {
+            mask = _nfPageMask(id, nativeApp, pageLock, context, pageSettings).mask
+            error = failure.message == null ? null : _ruleSecretsMasked(failure.message.toString(), mask)
+        }
+        catch (Exception unmasked) { mask = null; error = "The form failed, and its error text could not be masked (${unmasked.message}), so it is left out.".toString() }
+        // The logged stack opens with the raw message, so it is logged only once masked.
+        String stack = null
+        if (mask != null) try {
+            String line = _exceptionWithLine(failure), trace = _exceptionStack(failure)
+            stack = _ruleSecretsMasked(trace.startsWith(line) ? trace : "${line}\n${trace}".toString(), mask)
+        } catch (Exception ignored) { }
+        mcpLog('error', 'rm-native', "${toolName} form failed for app ${id}: ${error}".toString(), null, stack == null ? null : [stackTrace: stack])
         // A lost response can follow a successful write; stale controls must never be replayed automatically.
         if (attempted) NATIVE_FORM_CONTEXTS.remove(key)
         [success: false, (idKey): id, partial: attempted, completed: completed, error: error,

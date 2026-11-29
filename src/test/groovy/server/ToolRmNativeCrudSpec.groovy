@@ -3135,6 +3135,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         def response = mcpDriver.callTool('hub_set_rule', [operation: 'update', ruleId: 100, confirm: true, args: [changes: [[part:'required', value:[tokens:['1']]]]]])
         then:
         response.error == null
+        response.result.isError == true
         def inner = mcpDriver.parseInner(response)
         !inner.success
         inner.partial

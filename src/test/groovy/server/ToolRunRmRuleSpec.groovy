@@ -718,6 +718,30 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
+    def "a #label refusal before the click is marked unsent, so a retry slice keeps the earlier row that may record a landed click"() {
+        given:
+        if (label == 'Rule Machine') hubGet.register('/installedapp/statusJson/141') { params -> '{}' }
+        else {
+            appTypes[141] = 'Visual Rule Builder 2.0'
+            hubGet.register('/app/ruleBuilderJson/141') { params -> '{}' }
+            hubGet.register('/app/ruleBuilder20Json/141') { params -> JsonOutput.toJson([name: 'Porch', ruleJson: '', validationErrors: []]) }
+        }
+        def earlier = [success: false, ruleId: 141, error: 'the click was accepted, but the state then read false']
+
+        when:
+        def retry = script.toolRunRmRule([ruleId: 141, action: 'pause'])
+
+        then:
+        retry.success == false
+        retry.dispatched == false
+        posts.isEmpty()
+        script._mrtrCollapseRuleResults([earlier, retry]) == [earlier]
+
+        where:
+        label << ['Rule Machine', 'Visual Rule']
+    }
+
+    @spock.lang.Unroll
     def "hub_call_rule via dispatch keeps a landed #action successful with a note when the page re-render fails (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways

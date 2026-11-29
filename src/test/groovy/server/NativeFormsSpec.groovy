@@ -1026,6 +1026,50 @@ class NativeFormsSpec extends ToolSpecBase {
         result.error == 'Native form reported an error: For input string: "http://u:***redacted (password)***@h.example/?token=***redacted (password)***" near ***redacted (password)***; inspect the native editor and logs'
     }
 
+    // Live: the logged message was masked while its stackTrace, which opens with the raw failure message, was not.
+    def "a failed step's log entry is masked in its message and its stack"() {
+        given:
+        rulePageWithSecrets()
+        model.configPage.error = 'For input string: "http://u:PW77@h.example/?token=Q123" near SECRETVAL77'
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+        when:
+        open()
+        Map entry = records.find { it.level == 'error' }
+        then:
+        entry.message.contains('token=***redacted (password)***')
+        entry.extra.stackTrace.contains('token=***redacted (password)***')
+        ['PW77', 'Q123', 'SECRETVAL77'].every { !entry.toString().contains(it) }
+    }
+
+    def "a failure whose text cannot be masked is logged without its message or stack"() {
+        given:
+        rulePageWithSecrets()
+        model.configPage.error = 'For input string: "http://u:PW77@h.example/?token=Q123"'
+        script.metaClass._appConfigStoredSecrets = { Map settings, Map types, Map hidden -> throw new IllegalStateException('mask broke') }
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+        when:
+        def result = open()
+        Map entry = records.find { it.level == 'error' }
+        then:
+        result.error.contains('could not be masked (mask broke)')
+        entry.extra == null
+        !entry.toString().contains('PW77') && !entry.toString().contains('Q123')
+    }
+
+    // Live: a password field carries no value in the form, so a paragraph quoting its stored value was returned in clear.
+    def "a page printing a password field's stored value has it masked"() {
+        given:
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'Broker login: private-password']
+        when:
+        def result = open()
+        then:
+        result.success
+        result.messages.contains('Broker login: ***redacted (password)***')
+        !JsonOutput.toJson(result).contains('private-password')
+    }
+
     def 'a rule whose local variables cannot be read still returns its form, URL secrets masked, with localVariablesError'() {
         given:
         rulePageWithSecrets()
@@ -1245,7 +1289,7 @@ class NativeFormsSpec extends ToolSpecBase {
         given:
         script.metaClass.getAppByAppId = { Long id -> [id: id, appType: [namespace: 'someDeveloper', name: 'Community App'], disabled: false] }
         List logged = []
-        script.metaClass.mcpLogError = { String component, String message, Exception error -> logged << message }
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> if (level == 'error') logged << message }
         when:
         def opened = open()
         def failed = script.toolSetNativeApp([operation: 'form', app_id: 42, args: [steps: [[kind: 'submit', expect_page: 'nowhere']]], confirm: true])

@@ -1757,6 +1757,42 @@ class NativeDocumentsSpec extends ToolSpecBase {
         'required'   | [part: 'required', value: [tokens: ['NOT', '4']]]
     }
 
+    def 'an action naming a condition whose device is gone is refused before the backup, so an earlier variable never lands (#label)'() {
+        given: "condition 4's device picker lost its device; no label marks it yet, since nothing uses it"
+        def backups = backupsOn()
+        nativeState.inUseConds = []
+        statusSettings = [[name: 'rDev_4', type: 'capability.switch', value: null, deviceIdsForDeviceList: [], deviceList: null]]
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [
+            [part: 'variable', value: [operation: 'create', name: 'v17a', type: 'integer', value: 1]]] + batch])
+        then:
+        !result.success
+        !result.partial
+        result.error == "changes[1]: Action names condition 4, whose device is gone, so Rule Machine would mark it broken; repair or delete that condition first"
+        backups.isEmpty()
+        events.empty
+        where:
+        label                | batch
+        'IF expression'      | [[part: 'action', value: [type: 'condActs', subtype: 'getIfThen', fields: [], expression: ['4']]], logChange(), [part: 'terminator', value: [subtype: 'endIf']]]
+        'simple condition'   | [[part: 'action', value: [type: 'messageActs', subtype: 'getLogMsg', condition: '4', fields: [[name: 'logmsg.#', type: 'textarea', value: 'x']]]]]
+    }
+
+    def 'a batch that gives a gone condition a device again may then name it in an action'() {
+        given:
+        Map marked = [inUse: [], emptied: ['4']]
+        def repair = [part: 'condition', value: [id: '4', capability: 'Switch', fields: [
+            [name: 'rDev_#', type: 'capability.switch', value: ['789']], [name: 'state_#', type: 'enum', value: 'on']]]]
+        when:
+        script._ndPreflight(42L, script._ndChanges([repair] + actions), marked)
+        then:
+        noExceptionThrown()
+        where:
+        actions << [
+            [[part: 'action', value: [type: 'condActs', subtype: 'getIfThen', fields: [], expression: ['4']]], [part: 'terminator', value: [subtype: 'endIf']]],
+            [[part: 'action', value: [type: 'messageActs', subtype: 'getLogMsg', condition: '4', fields: [[name: 'logmsg.#', type: 'textarea', value: 'x']]]]]
+        ]
+    }
+
     def 'a batch that gives a gone condition a device again may then name it in the Required Expression'() {
         given: "condition 4's device picker lost its device"
         Map marked = [inUse: [], emptied: ['4']]
@@ -2774,6 +2810,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         then:
         !result.success
         !result.partial
+        result.error == 'changes[0]: Referenced native conditions must be detached before deletion'
         events.empty
         nativeState.capabsfalse.'4' == 'Switch is on'
     }
