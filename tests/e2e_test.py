@@ -6757,8 +6757,8 @@ def updated() {}
             assert "short: ***redacted (password)***; pw12 stays" in json.dumps(form.get("messages")), \
                 f"the form did not mask the short password as a word: {form.get('messages')}"
             assert "temperatureSensor" in {f["name"] for f in form.get("fields", [])}, f"the form rewrote a field name: {form.get('fields')}"
-            assert any(str(c.get("control_id")).startswith("temperatureButton|") for c in form.get("controls", [])), \
-                f"the form rewrote a control_id: {form.get('controls')}"
+            assert any(str(c.get("controlId")).startswith("temperatureButton|") for c in form.get("controls", [])), \
+                f"the form rewrote a controlId: {form.get('controls')}"
             boom_config = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance_id, "pageName": "pageBoom"}})
             boom_form = self._native_app("form", {"steps": [{"kind": "open", "page": "pageBoom"}]}, instance_id, refused=True)
             boom_update = self._native_app("update", {"page": "pageBoom", "fields": {"note": "x"}}, instance_id, refused=True)
@@ -14574,6 +14574,14 @@ def updated() {}
         # snake_case name must be refused and pointed at the new one, not silently ignored.
         refusal = self._expect_tool_refusal("hub_get_hub_mesh", {"include_token": True}, "include_token")
         assert "includeToken" in refusal, f"old-name refusal does not name includeToken: {refusal[:300]}"
+        # Old names inside object arguments are refused too, and the refusal lists the valid keys.
+        # Neither call carries confirm, and both refusals fire before the confirm gate, so nothing is written.
+        refusal = self._expect_tool_refusal("hub_set_native_app", {"operation": "create", "args": {"app_type": "notifier"}},
+                                            "Unknown args property: app_type")
+        assert "appType" in refusal, f"nested old-name refusal does not list appType: {refusal[:300]}"
+        refusal = self._expect_tool_refusal("hub_update_app", {"appId": "1", "oauth": {"refresh_secret": True}},
+                                            "Unknown oauth field: refresh_secret")
+        assert "refreshSecret" in refusal, f"oauth old-name refusal does not list refreshSecret: {refusal[:300]}"
 
     @test("system_tools")
     def test_hub_mesh_update_validation(self) -> None:

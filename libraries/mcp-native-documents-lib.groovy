@@ -960,7 +960,7 @@ private void _ndValidateSchema(Object value, Map schema, String path, boolean co
     if (schema.enum != null && !(value in schema.enum)) throw new IllegalArgumentException("Invalid ${path}: ${groovy.json.JsonOutput.toJson(value)} is not one of ${schema.enum.join(', ')}".toString())
     if (schema.type == 'object') {
         def unknown = schema.additionalProperties == false ? value.keySet().find { !schema.properties.containsKey(it) } : null
-        if (unknown != null) throw new IllegalArgumentException("Unknown ${path} property: ${unknown}".toString())
+        if (unknown != null) throw new IllegalArgumentException("Unknown ${path} property: ${unknown}. Valid: ${schema.properties.keySet().join(', ')}.".toString())
         def missing = complete ? schema.required?.find { !value.containsKey(it) } : null
         if (missing != null) throw new IllegalArgumentException("Missing required ${path}.${missing} property".toString())
         value.each { key, item -> if (schema.properties?.containsKey(key)) _ndValidateSchema(item, schema.properties.get(key), "${path}.${key}".toString(), complete) }

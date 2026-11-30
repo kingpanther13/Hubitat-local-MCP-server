@@ -154,7 +154,7 @@ Every MCP tool is gated. The layers, from broadest to narrowest:
 ### Pagination & response-size discipline
 
 - Tools that can return long lists MUST support the project's universal cursor convention (`cursor` / `nextCursor`), unless the response naturally fits within the 120KB `tools/call` cap. Current cursor-paginated tools are listed in `TOOL_GUIDE.md`.
-- For tools where a "concise" vs "detailed" payload distinction is useful, support a `response_format` enum or equivalent. Anthropic's worked example reduced a response from 206 tokens to 72 just by adding the enum.
+- For tools where a "concise" vs "detailed" payload distinction is useful, support a `responseFormat` enum or equivalent. Anthropic's worked example reduced a response from 206 tokens to 72 just by adding the enum.
 - The universal 120KB response-size guard at `handleMcpRequest` remains the backstop — it is NOT a substitute for in-tool filtering, pagination, or projection.
 
 ### Testing & eval

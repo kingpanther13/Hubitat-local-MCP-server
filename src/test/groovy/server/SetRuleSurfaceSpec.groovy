@@ -78,6 +78,25 @@ class SetRuleSurfaceSpec extends ToolSpecBase {
         [operation: 'form', ruleId: 42, args: [steps: [[kind: 'submit', expect_page: 'mainPage']]]]      || 'Unknown args.steps[0] property: expect_page'
     }
 
+    def 'hub_set_native_app refuses its old snake_case keys by name and lists the valid ones, before anything runs'() {
+        given:
+        settingsMap.enableMandatoryBPS = false
+        script.metaClass.getAppByAppId = { Long id -> throw new AssertionError('unexpected native access') }
+        when:
+        script.executeTool('hub_set_native_app', request)
+        then:
+        def failure = thrown(IllegalArgumentException)
+        failure.message.contains(named)
+        failure.message.contains(valid)
+        where:
+        request                                                                                           || named                                         | valid
+        [operation: 'form', app_id: 42, args: [steps: [[kind: 'open']]]]                                  || 'Unknown hub_set_native_app argument: app_id' | 'appId'
+        [operation: 'create', args: [app_type: 'notifier']]                                               || 'Unknown args property: app_type'             | 'Valid: appType'
+        [operation: 'create', args: [appType: 'button_rule', controller_id: 7, button_number: 1]]         || 'Unknown args property: '                     | 'controllerId'
+        [operation: 'form', appId: 42, args: [steps: [[kind: 'open']], options_for: ['devices']]]         || 'Unknown args property: options_for'          | 'optionsFor'
+        [operation: 'form', appId: 42, args: [steps: [[kind: 'submit', expect_page: 'mainPage']]]]        || 'Unknown args.steps[0] property: expect_page' | 'expectPage'
+    }
+
     def 'a confirmed write missing a required property names it, after any unknown key, before anything runs'() {
         given:
         settingsMap.enableMandatoryBPS = false
@@ -86,7 +105,7 @@ class SetRuleSurfaceSpec extends ToolSpecBase {
         script.executeTool('hub_set_rule', request + [confirm: true])
         then:
         def failure = thrown(IllegalArgumentException)
-        failure.message == message
+        failure.message == message || failure.message.startsWith("${message}. Valid: ")
         where:
         request                                                                                                  || message
         [operation: 'create', args: [parentId: 28, name: 'Example']]                                             || 'Missing required args.changes property'

@@ -2049,6 +2049,8 @@ def _toolUpdateAppCode(args, Map packageWorkerContext) {
     if (args.updates != null) {
         throw new IllegalArgumentException("Bulk mode ('updates' array) is not supported for hub_update_app. Apps do not cluster the way drivers do; update each app individually.")
     }
+    // Checked before the confirm gate and any write: the OAuth leg runs only after a source save.
+    if (args.oauth != null) _validateOAuthArg(args.oauth)
     if (args.oauth == null) {
         requireDestructiveConfirm(args.confirm)
         return toolUpdateItemCodeInner("app", "appId", args, packageWorkerContext)
@@ -2084,10 +2086,16 @@ def _toolUpdateAppCode(args, Map packageWorkerContext) {
 // has empty creds and the hub generates them. If the current-creds read FAILS, it refuses (returns
 // success:false) rather than submit empty creds and risk blanking a live client. Returns the
 // resulting clientId/clientSecret.
-private Map _updateAppOAuth(appId, oauth) {
+private void _validateOAuthArg(oauth) {
     if (!(oauth instanceof Map)) {
-        throw new IllegalArgumentException("oauth must be an object, e.g. {enabled: true} (optionally client_id, client_secret, refresh_secret).")
+        throw new IllegalArgumentException("oauth must be an object, e.g. {enabled: true} (optionally clientId, clientSecret, refreshSecret).")
     }
+    List unknown = ((oauth as Map).keySet().collect { it.toString() } - ['enabled', 'clientId', 'clientSecret', 'refreshSecret']).sort()
+    if (unknown) throw new IllegalArgumentException("Unknown oauth field${unknown.size() == 1 ? '' : 's'}: ${unknown.join(', ')}. Valid: enabled, clientId, clientSecret, refreshSecret. Nothing was changed.".toString())
+}
+
+private Map _updateAppOAuth(appId, oauth) {
+    _validateOAuthArg(oauth)
     // Self-protection: never alter the MCP server's OWN app OAuth -- the clientId/secret back the
     // live /mcp access token, so changing them would break this very connection. Gated like the
     // source self-update guard (Developer Mode required to override). Match BOTH the installed-INSTANCE
@@ -2107,16 +2115,16 @@ private Map _updateAppOAuth(appId, oauth) {
     }
 
     boolean enabled = (oauth.enabled != null) ? (oauth.enabled == true) : true
-    boolean refreshSecret = (oauth.refresh_secret == true)
-    String clientId = (oauth.client_id != null) ? oauth.client_id.toString() : null
-    String clientSecret = (oauth.client_secret != null) ? oauth.client_secret.toString() : null
+    boolean refreshSecret = (oauth.refreshSecret == true)
+    String clientId = (oauth.clientId != null) ? oauth.clientId.toString() : null
+    String clientSecret = (oauth.clientSecret != null) ? oauth.clientSecret.toString() : null
     if (clientId == null || clientSecret == null) {
         def cur = _readAppOAuthCreds(appId)
         if (cur == null) {
             // Read FAILED -- can't tell whether the app already has creds. Submitting empty would
             // clobber existing ones, so refuse rather than risk blanking a live OAuth client.
             return [success: false, error: "Could not read the app's current OAuth credentials to preserve them.",
-                    note: "Refusing to submit empty credentials (would clobber an already-enabled app's live creds). Pass client_id + client_secret explicitly, or retry."]
+                    note: "Refusing to submit empty credentials (would clobber an already-enabled app's live creds). Pass clientId + clientSecret explicitly, or retry."]
         }
         if (clientId == null) clientId = cur.clientId?.toString() ?: ""
         if (clientSecret == null) clientSecret = cur.clientSecret?.toString() ?: ""
@@ -3116,7 +3124,7 @@ A transport drop can lose the response while the hub still commits this write; v
         // Hub Admin App Configuration Read (grouped with installed-apps peers)
         [
             name: "hub_get_app_config",
-            description: """Read an installed classic app's page as the Hubitat UI renders it: the app's identity, the page's sections with each input in the shape hub_set_native_app(operation:'form') returns it (keys snake_case here, camelCase there), and its child apps and devices. The pages it links to are listed in page.hrefs. controls lists the page's buttons and links with the control_id that hub_set_native_app or hub_set_rule(operation:'form') activates as controlId, and pageNote says when the hub rendered another page than pageName. Secret values are redacted unless Hide passwords and credentials is off (always for a per-client token).""",
+            description: """Read an installed classic app's page as the Hubitat UI renders it: the app's identity, the page's sections with each input in the shape hub_set_native_app(operation:'form') returns it (keys snake_case here, camelCase there), and its child apps and devices. The pages it links to are listed in page.hrefs. controls lists the page's buttons and links with the control_id that hub_set_native_app or hub_set_rule(operation:'form') takes as a step's activate value, and pageNote says when the hub rendered another page than pageName. Secret values are redacted unless Hide passwords and credentials is off (always for a per-client token).""",
             inputSchema: [
                 type: "object",
                 properties: [

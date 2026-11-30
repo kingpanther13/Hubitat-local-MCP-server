@@ -4,9 +4,11 @@ import support.ToolSpecBase
 
 /**
  * Tool parameters are camelCase, matching the hub's own MCP tools (ruleId, appId, deviceId).
- * Walks every tool's inputSchema, nested objects and array items included, plus the
- * per-operation `args` schemas that hub_set_rule and hub_set_native_app validate against,
+ * Walks every tool's inputSchema (properties, items, additionalProperties, oneOf/anyOf/allOf),
+ * plus the per-operation `args` schemas that hub_set_rule and hub_set_native_app validate against,
  * since those keys sit inside a free-form `args` object the top-level schema cannot show.
+ * Keys of an object parameter declared without `properties` (checked by a key list in code)
+ * are not visible here, and word breaks inside a name (includeSmartstart) cannot be judged.
  */
 class ToolParameterNamingSpec extends ToolSpecBase {
 
@@ -15,7 +17,7 @@ class ToolParameterNamingSpec extends ToolSpecBase {
         if (!(schema instanceof Map)) return found
         (schema.properties ?: [:]).each { key, sub ->
             String path = "${where}.${key}"
-            if (key.toString().contains('_')) found << path
+            if (!(key.toString() ==~ /[a-z][a-zA-Z0-9]*/)) found << path
             found.addAll(snakeKeys(path, sub))
         }
         if (schema.items) found.addAll(snakeKeys("${where}[]", schema.items))
@@ -49,7 +51,9 @@ class ToolParameterNamingSpec extends ToolSpecBase {
     def "the walker reports a nested snake_case key"() {
         expect: 'guards the guard: a walker that silently stopped recursing would pass everything'
         snakeKeys('t', [type: 'object', properties: [okKey: [type: 'object', properties: [bad_key: [type: 'string']]],
-                                                     list: [type: 'array', items: [type: 'object', properties: [also_bad: [type: 'string']]]]]]) ==
-            ['t.okKey.bad_key', 't.list[].also_bad']
+                                                     list: [type: 'array', items: [type: 'object', properties: [also_bad: [type: 'string']]]],
+                                                     map: [type: 'object', additionalProperties: [type: 'object', properties: [Upper: [type: 'string']]]],
+                                                     alt: [anyOf: [[type: 'object', properties: ['dash-key': [type: 'string']]]]]]]) ==
+            ['t.okKey.bad_key', 't.list[].also_bad', 't.map{}.Upper', 't.alt.dash-key']
     }
 }
