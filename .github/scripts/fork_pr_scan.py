@@ -92,11 +92,35 @@ def added_lines(patch: str) -> list[tuple[int, str]]:
         if hunk:
             lineno = int(hunk.group(1))
             continue
+        if raw.startswith("\\"):
+            continue  # "\ No newline at end of file" is not a line of either copy
         if raw.startswith("+") and not raw.startswith("+++"):
             out.append((lineno, raw[1:].rstrip("\r")))
             lineno += 1
         elif not raw.startswith("-"):
             lineno += 1
+    return out
+
+
+def continued_lines(patch: str) -> set[int]:
+    """Added lines that may continue the line before them: one ending in an odd run of backslashes,
+    or one the patch doesn't show (an added line opening a hunk past line 1). bash joins a
+    continued line onto that one, so a "#" there need not start a comment."""
+    out: set[int] = set()
+    lineno = 0
+    prev: str | None = None
+    for raw in patch.split("\n"):
+        hunk = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)", raw)
+        if hunk:
+            lineno, prev = int(hunk.group(1)), None
+            continue
+        if raw.startswith(("\\", "-")):
+            continue
+        if raw.startswith("+") and not raw.startswith("+++"):
+            if (prev is None and lineno > 1) or (prev is not None and (len(prev) - len(prev.rstrip("\\"))) % 2):
+                out.add(lineno)
+        prev = raw[1:].rstrip("\r")
+        lineno += 1
     return out
 
 
@@ -117,7 +141,8 @@ def fill_missing_patches(files: list[dict], fetch) -> None:
             continue
         # Split on "\n" only: splitlines() also breaks at characters Python and bash don't
         # (\u2028, \x0c, ...), so moving code across one of those would vanish from the diff.
-        diff = difflib.unified_diff(old.split("\n"), new.split("\n"), lineterm="", n=0)
+        # One line of context, so the line an added line may continue is in the patch.
+        diff = difflib.unified_diff(old.split("\n"), new.split("\n"), lineterm="", n=1)
         f["patch"] = "\n".join(line for line in diff if not line.startswith(("--- ", "+++ ")))
 
 
@@ -160,12 +185,14 @@ def build_report(files: list[dict]) -> tuple[str, bool]:
             unscannable.append(path)
             continue
         scanned.append(path)
+        continued = continued_lines(patch or "")
         for lineno, text in added_lines(patch or ""):
             stripped = text.strip()
             # A comment is "#" after only the blanks bash and Python both skip; str.strip() also eats
             # characters bash reads as part of a word. A "\r" ends a Python comment, and in bash a
-            # "#" right after it starts none, so a line holding one is never skipped.
-            if not stripped or (COMMENT.match(text) and "\r" not in text):
+            # "#" right after it starts none, so a line holding one is never skipped; nor is one
+            # that may continue the line before it.
+            if not stripped or (COMMENT.match(text) and "\r" not in text and lineno not in continued):
                 continue
             # ALL matching kinds, not the first: an exfiltration line reads the environment AND
             # calls the network, and a reviewer needs to see both against that one line. Each part
