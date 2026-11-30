@@ -84,13 +84,15 @@ def added_lines(patch: str) -> list[tuple[int, str]]:
     """Added lines as (new-file line number, text), from the hunk headers."""
     out: list[tuple[int, str]] = []
     lineno = 0
-    for raw in patch.splitlines():
+    # Split on "\n" only, as the diff does; a lone "\r" inside an added line is a line break to Python
+    # (not to bash), so each piece is read on its own, which can only report more.
+    for raw in patch.split("\n"):
         hunk = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)", raw)
         if hunk:
             lineno = int(hunk.group(1))
             continue
         if raw.startswith("+") and not raw.startswith("+++"):
-            out.append((lineno, raw[1:]))
+            out.extend((lineno, piece) for piece in raw[1:].split("\r") if piece or "\r" not in raw)
             lineno += 1
         elif not raw.startswith("-"):
             lineno += 1

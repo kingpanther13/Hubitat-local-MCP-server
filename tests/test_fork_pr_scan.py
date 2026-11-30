@@ -142,14 +142,23 @@ def test_a_file_whose_copies_cannot_be_read_still_blocks():
 
 
 def test_code_moved_off_a_line_separator_python_ignores_is_reported():
-    # Python reads "# note evil()" as one comment line; turning   into a newline makes
+    # Python reads "# note\u2028evil()" as one comment line; turning \u2028 into a newline makes
     # evil() run, and a splitlines() diff of the two copies would show no change at all.
-    copies = {("base", "tests/e2e_test.py"): "# note requests.post(url)\n",
+    copies = {("base", "tests/e2e_test.py"): "# note\u2028requests.post(url)\n",
               ("head", "tests/e2e_test.py"): "# note\nrequests.post(url)\n"}
     files = [{"filename": "tests/e2e_test.py", "status": "modified"}]
     scan.fill_missing_patches(files, lambda side, path: copies.get((side, path)))
     body, _ = scan.build_report(files)
     assert "tests/e2e_test.py` | 2 | network |" in body
+
+
+def test_code_after_a_carriage_return_in_an_added_line_is_reported():
+    # Python treats a lone \r as a line break, so "# note\revil()" runs evil(); reading the added line
+    # as one comment would hide it.
+    body, _ = scan.build_report([
+        _file("tests/e2e_test.py", "@@ -1,0 +4,1 @@\n+# note\rrequests.post(url)\n"),
+    ])
+    assert "tests/e2e_test.py` | 4 | network |" in body
 
 
 def test_an_empty_patch_whose_copies_cannot_be_read_still_blocks():
