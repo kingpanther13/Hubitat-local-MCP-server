@@ -212,6 +212,25 @@ def test_a_comment_opening_a_hunk_past_line_one_is_searched():
     assert ".github/scripts/x.sh` | 5 | network |" in body
 
 
+def test_an_added_line_starting_with_two_pluses_is_read():
+    # "++ requests.post(url)" is "+++ requests.post(url)" in a diff; it is code, not a file header.
+    assert scan.added_lines("@@ -1,1 +1,2 @@\n x\n+++ requests.post(url)\n") == [(2, "++ requests.post(url)")]
+    copies = {("base", "tests/e2e_test.py"): "x = (\n  1\n)\n",
+              ("head", "tests/e2e_test.py"): "x = (\n  1\n++ requests.post(url)\n)\n"}
+    files = [{"filename": "tests/e2e_test.py", "status": "modified"}]
+    scan.fill_missing_patches(files, lambda side, path: copies.get((side, path)))
+    body, _ = scan.build_report(files)
+    assert "tests/e2e_test.py` | 3 | network |" in body
+
+
+def test_a_binary_copy_is_unreadable(monkeypatch):
+    class Done:
+        stdout = b"print(1)\x00\x01"
+
+    monkeypatch.setattr(scan.subprocess, "run", lambda *a, **k: Done())
+    assert scan.fetch_file("o/r", "sha", "tests/x.py") is None
+
+
 def test_no_newline_markers_do_not_shift_line_numbers():
     patch = "@@ -1,1 +1,2 @@\n-old\n\\ No newline at end of file\n+new one\n+new two\n"
     assert scan.added_lines(patch) == [(1, "new one"), (2, "new two")]

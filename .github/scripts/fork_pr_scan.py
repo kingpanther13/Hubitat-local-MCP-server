@@ -94,7 +94,7 @@ def added_lines(patch: str) -> list[tuple[int, str]]:
             continue
         if raw.startswith("\\"):
             continue  # "\ No newline at end of file" is not a line of either copy
-        if raw.startswith("+") and not raw.startswith("+++"):
+        if raw.startswith("+"):
             out.append((lineno, raw[1:].rstrip("\r")))
             lineno += 1
         elif not raw.startswith("-"):
@@ -116,7 +116,7 @@ def continued_lines(patch: str) -> set[int]:
             continue
         if raw.startswith(("\\", "-")):
             continue
-        if raw.startswith("+") and not raw.startswith("+++"):
+        if raw.startswith("+"):
             if (prev is None and lineno > 1) or (prev is not None and (len(prev) - len(prev.rstrip("\\"))) % 2):
                 out.add(lineno)
         prev = raw[1:].rstrip("\r")
@@ -143,7 +143,8 @@ def fill_missing_patches(files: list[dict], fetch) -> None:
         # (\u2028, \x0c, ...), so moving code across one of those would vanish from the diff.
         # One line of context, so the line an added line may continue is in the patch.
         diff = difflib.unified_diff(old.split("\n"), new.split("\n"), lineterm="", n=1)
-        f["patch"] = "\n".join(line for line in diff if not line.startswith(("--- ", "+++ ")))
+        # Drop the two file headers by position: an added line "++ x" is "+++ x" in the diff.
+        f["patch"] = "\n".join(list(diff)[2:])
 
 
 def fetch_file(repo: str, sha: str, path: str) -> str | None:
@@ -152,7 +153,8 @@ def fetch_file(repo: str, sha: str, path: str) -> str | None:
             ["gh", "api", "-H", "Accept: application/vnd.github.raw+json", f"repos/{repo}/contents/{path}?ref={sha}"],
             check=True, capture_output=True,
         ).stdout
-        return raw.decode("utf-8")
+        # A NUL byte decodes as UTF-8 but means a binary file, which must stay unreadable.
+        return None if b"\x00" in raw else raw.decode("utf-8")
     except (subprocess.CalledProcessError, UnicodeDecodeError):
         return None
 
