@@ -84,15 +84,15 @@ def added_lines(patch: str) -> list[tuple[int, str]]:
     """Added lines as (new-file line number, text), from the hunk headers."""
     out: list[tuple[int, str]] = []
     lineno = 0
-    # Split on "\n" only, as the diff does; a lone "\r" inside an added line is a line break to Python
-    # (not to bash), so each piece is read on its own, which can only report more.
+    # Split on "\n" only, as the diff does: splitlines() also breaks at "\r" and other separators,
+    # which would cut an added line in two and leave its second half uncounted.
     for raw in patch.split("\n"):
         hunk = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)", raw)
         if hunk:
             lineno = int(hunk.group(1))
             continue
         if raw.startswith("+") and not raw.startswith("+++"):
-            out.extend((lineno, piece) for piece in raw[1:].split("\r") if piece or "\r" not in raw)
+            out.append((lineno, raw[1:].rstrip("\r")))
             lineno += 1
         elif not raw.startswith("-"):
             lineno += 1
@@ -161,7 +161,9 @@ def build_report(files: list[dict]) -> tuple[str, bool]:
         scanned.append(path)
         for lineno, text in added_lines(patch or ""):
             stripped = text.strip()
-            if not stripped or stripped.startswith("#"):
+            # A "\r" inside a line ends a Python comment there, and in bash a "#" right after it
+            # starts no comment, so such a line is searched whole.
+            if not stripped or (stripped.startswith("#") and "\r" not in stripped):
                 continue
             # ALL matching kinds, not the first: an exfiltration line reads the environment AND
             # calls the network, and a reviewer needs to see both against that one line.
@@ -186,7 +188,7 @@ def build_report(files: list[dict]) -> tuple[str, bool]:
         if findings:
             lines += ["| File | Line | Kind | Added code |", "| --- | --- | --- | --- |"]
             for path, lineno, label, text in findings:
-                cell = text.replace("|", "\\|").replace("`", "'")
+                cell = text.replace("|", "\\|").replace("`", "'").replace("\r", "\\r")
                 lines.append(f"| `{path}` | {lineno} | {label} | `{cell}` |")
         else:
             # Only ever said about files actually read -- next to an unreadable diff it would be
