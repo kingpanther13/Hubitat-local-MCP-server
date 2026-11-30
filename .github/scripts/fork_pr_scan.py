@@ -110,8 +110,11 @@ def fill_missing_patches(files: list[dict], fetch) -> None:
         old = "" if f.get("status") == "added" else fetch("base", f.get("previous_filename") or path)
         new = fetch("head", path)
         if old is None or new is None:
+            f["patch"] = None
             continue
-        diff = difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=0)
+        # Split on "\n" only: splitlines() also breaks at characters Python and bash don't
+        # ( , \x0c, ...), so moving code across one of those would vanish from the diff.
+        diff = difflib.unified_diff(old.split("\n"), new.split("\n"), lineterm="", n=0)
         f["patch"] = "\n".join(line for line in diff if not line.startswith(("--- ", "+++ ")))
 
 

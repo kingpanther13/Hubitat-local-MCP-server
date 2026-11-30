@@ -141,6 +141,23 @@ def test_a_file_whose_copies_cannot_be_read_still_blocks():
     assert "no diff available" in body
 
 
+def test_code_moved_off_a_line_separator_python_ignores_is_reported():
+    # Python reads "# note evil()" as one comment line; turning   into a newline makes
+    # evil() run, and a splitlines() diff of the two copies would show no change at all.
+    copies = {("base", "tests/e2e_test.py"): "# note requests.post(url)\n",
+              ("head", "tests/e2e_test.py"): "# note\nrequests.post(url)\n"}
+    files = [{"filename": "tests/e2e_test.py", "status": "modified"}]
+    scan.fill_missing_patches(files, lambda side, path: copies.get((side, path)))
+    body, _ = scan.build_report(files)
+    assert "tests/e2e_test.py` | 2 | network |" in body
+
+
+def test_an_empty_patch_whose_copies_cannot_be_read_still_blocks():
+    files = [{"filename": "tests/e2e_test.py", "status": "modified", "patch": ""}]
+    scan.fill_missing_patches(files, lambda side, path: None)
+    assert scan.build_report(files)[1]
+
+
 def test_files_with_a_patch_or_outside_the_watched_paths_are_not_fetched():
     asked = []
     files = [_file("tests/e2e_test.py", "@@ -1,0 +1,1 @@\n+x = 1\n"),
