@@ -14575,11 +14575,14 @@ def updated() {}
         refusal = self._expect_tool_refusal("hub_get_hub_mesh", {"include_token": True}, "include_token")
         assert "includeToken" in refusal, f"old-name refusal does not name includeToken: {refusal[:300]}"
         # Old names inside object arguments are refused too, and the refusal lists the valid keys.
-        # Neither call carries confirm, and both refusals fire before the confirm gate, so nothing is written.
+        # The native-app call carries no confirm. hub_update_app needs confirm to reach its own checks
+        # (the generic required-parameter check runs first and cannot see inside oauth); the oauth
+        # check fires before any hub call, and the app id names no app, so nothing can be written.
         refusal = self._expect_tool_refusal("hub_set_native_app", {"operation": "create", "args": {"app_type": "notifier"}},
                                             "Unknown args property: app_type")
         assert "appType" in refusal, f"nested old-name refusal does not list appType: {refusal[:300]}"
-        refusal = self._expect_tool_refusal("hub_update_app", {"appId": "1", "oauth": {"refresh_secret": True}},
+        refusal = self._expect_tool_refusal("hub_update_app", {"appId": "999999", "oauth": {"refresh_secret": True},
+                                                               "confirm": True},
                                             "Unknown oauth field: refresh_secret")
         assert "refreshSecret" in refusal, f"oauth old-name refusal does not list refreshSecret: {refusal[:300]}"
 
