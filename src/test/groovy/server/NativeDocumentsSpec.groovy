@@ -1791,7 +1791,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         nativeState.inUseConds = ['4']
         labels.condition = marker('Condition')
         nativeState.actions = ['3': gated, '1': [method: 'getLogMsg']]
-        nativeState.eval = ['0': ['4'], '5': ['4']]
+        nativeState.capabsfalse = ['4': 'Switch is on', '2': 'two']
         statusSettings = [[name: 'rDev_4', type: 'capability.switch', value: null, deviceIdsForDeviceList: [], deviceList: null]]
         when:
         def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [
@@ -1805,6 +1805,8 @@ class NativeDocumentsSpec extends ToolSpecBase {
         where:
         label                      | gated                                   | edit
         'simple condition kept'    | [method: 'getLogMsg', cond: '4']        | [part: 'action', value: logChange().value + [id: '3']]
+        // The write sends the kept condition whatever the new type, so a kind change keeps the gate too.
+        'kind changed, gate kept'  | [method: 'getLogMsg', cond: '4']        | [part: 'action', value: [id: '3', type: 'delayActs', subtype: 'getWaitRule', expression: ['2'], fields: []]]
     }
 
     def 'an action edit that keeps a gone gate passes when the batch repairs the condition first or the edit replaces the gate (#label)'() {
