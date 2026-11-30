@@ -12819,8 +12819,9 @@ def updated() {}
             assert not any(t in json.dumps(status) for t in tokens), \
                 "redactAccessTokens on: the access token is still in the includeStatus read"
             rows = [r for r in (status.get("appState") or []) if isinstance(r, dict) and r.get("name") == "accessToken"]
-            assert len(rows) == 1, "includeStatus read lists no accessToken state row for the server app"
+            # A truncated status read may drop appState entirely, so the row checks need a complete read.
             if not status.get("statusTruncated"):
+                assert len(rows) == 1, "includeStatus read lists no accessToken state row for the server app"
                 assert rows[0].get("value") == marker, "redactAccessTokens on: the accessToken state row is not marked as redacted"
         finally:
             unwinding = sys.exc_info()[0] is not None

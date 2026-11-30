@@ -801,7 +801,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: AI creates the rule via `hub_set_rule` and pauses it via `hub_call_rule(action='pause')`; `statusJson` shows rule disabled. `hub_get_app_config.actions` has all 4 HSM actions. HSM real state untouched. [INV-1] `configPage.error == null`.
+**Expected**: AI creates the rule via `hub_set_rule` and pauses it via `hub_call_rule(action='pause')`; `hub_get_rule(ruleId)` returns `health.paused: true`. `hub_get_app_config.actions` has all 4 HSM actions. HSM real state untouched. [INV-1] `configPage.error == null`.
 
 ### T361 — HSM per-rule arm/disarm + cancel rule alert + arm all rules
 
@@ -1842,7 +1842,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_get_rule(ruleId)` returns `ruleId`, `localVariables: []`, the document sections (`actions: []`, empty `triggers`, `conditions` and `expressions`, and `settings`) and `health` with `ruleFormat: "rm"`, `ok: true`, `broken: false` (Rule Machine's compiled flag from GET /app/ruleBuilderJson, read after the rule's page renders), `brokenRows: []`, `paused: false`, `stopped: false`, `privateBoolean: true` (a new rule's default), `disabledActions: []`, `disabledTriggers: []`, `structuralIssues: []` and integer `eventSubscriptionCount` / `scheduledJobCount`. Nothing is written.
+**Expected**: `hub_get_rule(ruleId)` returns `ruleId`, `localVariables: []`, the document sections (`actions: []`, empty `triggers`, `conditions` and `expressions`, and `settings`) and `health` with `ruleFormat: "rm"`, `ok: true`, `broken: false` (from the rule's own broken() check; the read does not open the rule's page), `brokenRows: []`, `paused: false`, `stopped: false`, `privateBoolean: true` (a new rule's default), `disabledActions: []`, `disabledTriggers: []`, `structuralIssues: []` and integer `eventSubscriptionCount` / `scheduledJobCount`. Nothing is written.
 **Last live run**: 2026-11-20, a C-7 test hub (firmware 2.5.3.131) running commit 4a75f5c9, driven by a fresh AI client given only the prompt: pass -- `hub_get_rule` returned `localVariables: []`, empty document sections and `health` with `ok:true`, `broken:false`, `brokenRows: []`, `paused`/`stopped` false, `privateBoolean:true`, empty disabled lists and both counts 0.
 
 ### T457 — hub_get_rule reports a rule broken by a deleted trigger device without opening its page (issue #254 verification)
@@ -1868,7 +1868,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_get_rule` does NOT reject the VRB rule. It returns `health` with `ruleFormat` `vrb-graph` or `vrb-classic`, `localVariables: null` and a `note` pointing at `hub_get_visual_rule` for the definition. For a graph rule, `broken` is a boolean derived from `validationErrors` (true when non-empty); for a classic VRB rule, `broken` is null. The `hub_set_visual_rule` create response carries a `health` block with the same shape (health is attached to every VRB authoring response, success AND failure). SAFETY: only BAT-prefixed devices/rules are touched.
+**Expected**: `hub_get_rule` does NOT reject the VRB rule. It returns `health` with `ruleFormat` `vrb-graph` or `vrb-classic`, `localVariables: null` and a `note` pointing at `hub_get_visual_rule` for the definition. For a graph rule, `broken` is a boolean derived from `validationErrors` (true when non-empty); for a classic VRB rule, `broken` is null. The `hub_set_visual_rule` create response carries a `health` block with the same shape (health is attached to every VRB authoring response that names a rule, success or failure; only a create that fails before a rule exists gets none). SAFETY: only BAT-prefixed devices/rules are touched.
 **Last live run**: 2026-11-20, a C-7 test hub (firmware 2.5.3.131) running commit 4a75f5c9, driven by a fresh AI client given only the prompt: pass -- a graph Visual Rule read `health.ruleFormat: "vrb-graph"`, `broken:false`, no issues, `localVariables: null` and a note pointing at `hub_get_visual_rule`; the `hub_set_visual_rule` create response carried the same `health` block.
 
 ### T459 — hub_get_rule reads the health of classic apps (Button Controller, Basic Rule) (issue #254)
@@ -1881,7 +1881,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_get_rule` does NOT reject either app. The Basic Rule returns `health.ruleFormat: "basic-rule"` and the Button Controller `health.ruleFormat: "button-controller"`, both with `broken: null` (no compiled flag for non-RM classic apps), `ok: true`, no `issues` (a page error would be listed there), `localVariables: null` and a `note` pointing at `hub_get_app_config` for the configuration. SAFETY: only BAT-prefixed apps are touched.
+**Expected**: `hub_get_rule` does NOT reject either app. The Basic Rule returns `health.ruleFormat: "basic-rule"` and the Button Controller `health.ruleFormat: "button-controller"`, both with `broken: null` (no compiled flag for non-RM classic apps), `ok: true`, no `issues` (a page error would be listed there), `localVariables: null`. The Basic Rule also returns its `settings` and no `note`; the Button Controller returns a `note` pointing at `hub_get_app_config` for the configuration. SAFETY: only BAT-prefixed apps are touched.
 **Last live run**: 2026-11-20, a C-7 test hub (firmware 2.5.3.131) running commit 4a75f5c9, driven by a fresh AI client given only the prompt: pass -- the Basic Rule read `ruleFormat: "basic-rule"` and the Button Controller `"button-controller"`, both `broken:null`, `ok:true`, no issues, with a note pointing at `hub_get_app_config`.
 
 ## Section 6: RM recreation bundle (T460–T464)
