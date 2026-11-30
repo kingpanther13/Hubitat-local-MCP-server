@@ -51,7 +51,7 @@ dependencies {
     testImplementation 'org.spockframework:spock-core:2.5-groovy-2.5'
     // joelwetzel/hubitat_ci pinned by commit SHA (the fork cuts no release tags).
     // Renovate watches master through git-refs and proposes immutable SHA updates.
-    testImplementation 'com.github.joelwetzel:hubitat_ci:a62a351eed'
+    testImplementation 'com.github.joelwetzel:hubitat_ci:2de1d3dfdcd15f90f9603b122ef9a31028f2b88b'
     // Spock needs a class-gen backend (byte-buddy or cglib) to Mock/Spy non-interface types
     // (TestDevice, TestChildApp); neither is transitive on the groovy-2.5 variant.
     testImplementation 'net.bytebuddy:byte-buddy:1.18.15-jdk5'
