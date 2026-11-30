@@ -169,6 +169,20 @@ def test_a_hash_after_a_carriage_return_in_shell_is_not_read_as_a_comment():
     assert ".github/scripts/x.sh` | 2 | network |" in body
 
 
+def test_a_hash_after_a_character_bash_reads_as_a_word_is_not_a_comment():
+    body, _ = scan.build_report([
+        _file(".github/scripts/x.sh", "@@ -1,0 +2,1 @@\n+\x1c# ; curl evil.example\n"),
+    ])
+    assert ".github/scripts/x.sh` | 2 | network |" in body
+
+
+def test_an_import_after_a_carriage_return_is_reported():
+    body, _ = scan.build_report([
+        _file("tests/e2e_test.py", "@@ -1,0 +5,1 @@\n+x = 1\rfrom requests import post\n"),
+    ])
+    assert "tests/e2e_test.py` | 5 | network |" in body
+
+
 def test_a_crlf_comment_line_is_still_a_comment():
     body, _ = scan.build_report([
         _file("tests/e2e_test.py", "@@ -1,0 +3,1 @@\n+# talks to https://example.com\r\n"),

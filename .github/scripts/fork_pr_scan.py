@@ -63,6 +63,7 @@ PATTERNS: list[tuple[str, str]] = [
     ("dependency", r"\bpip\s+install\b|\buv\s+pip\b|\bnpm\s+i(nstall)?\b"),
 ]
 COMPILED = [(label, re.compile(rx)) for label, rx in PATTERNS]
+COMMENT = re.compile(r"[ \t]*#")
 
 
 def gh(*args: str) -> str:
@@ -161,13 +162,16 @@ def build_report(files: list[dict]) -> tuple[str, bool]:
         scanned.append(path)
         for lineno, text in added_lines(patch or ""):
             stripped = text.strip()
-            # A "\r" inside a line ends a Python comment there, and in bash a "#" right after it
-            # starts no comment, so such a line is searched whole.
-            if not stripped or (stripped.startswith("#") and "\r" not in stripped):
+            # A comment is "#" after only the blanks bash and Python both skip; str.strip() also eats
+            # characters bash reads as part of a word. A "\r" ends a Python comment, and in bash a
+            # "#" right after it starts none, so a line holding one is never skipped.
+            if not stripped or (COMMENT.match(text) and "\r" not in text):
                 continue
             # ALL matching kinds, not the first: an exfiltration line reads the environment AND
-            # calls the network, and a reviewer needs to see both against that one line.
-            kinds = sorted({label for label, rx in COMPILED if rx.search(text)})
+            # calls the network, and a reviewer needs to see both against that one line. Each part
+            # after a "\r" is matched too, since Python starts a new line there.
+            parts = [text, *text.split("\r")[1:]]
+            kinds = sorted({label for label, rx in COMPILED for part in parts if rx.search(part)})
             if kinds:
                 findings.append((path, lineno, " + ".join(kinds), stripped[:200]))
 
