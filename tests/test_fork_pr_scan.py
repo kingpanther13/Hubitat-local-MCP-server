@@ -106,6 +106,47 @@ def test_a_watched_file_without_a_patch_blocks_instead_of_reporting_clean():
     assert "No network calls, environment reads, or dependency changes" not in body
 
 
+def test_a_large_file_without_a_patch_is_diffed_from_its_two_copies():
+    copies = {("base", "tests/e2e_test.py"): "a\nb\nc\n",
+              ("head", "tests/e2e_test.py"): "a\nb\n    requests.post(url)\nc\n"}
+    files = [{"filename": "tests/e2e_test.py", "status": "modified"}]
+    scan.fill_missing_patches(files, lambda side, path: copies.get((side, path)))
+    body, blocking = scan.build_report(files)
+    assert not blocking, "a diff the scan built itself is read like the API's"
+    assert "tests/e2e_test.py` | 3 | network |" in body
+
+
+def test_an_added_or_renamed_file_without_a_patch_reads_the_right_base():
+    asked = []
+
+    def fetch(side, path):
+        asked.append((side, path))
+        return "x = 1\n"
+
+    files = [{"filename": "tests/new_helper.py", "status": "added"},
+             {"filename": "tests/moved.py", "status": "renamed", "previous_filename": "tests/old.py"}]
+    scan.fill_missing_patches(files, fetch)
+    assert ("base", "tests/new_helper.py") not in asked, "an added file has no base copy to fetch"
+    assert ("base", "tests/old.py") in asked, "a renamed file's base copy is under its old name"
+    assert not scan.build_report(files)[1]
+
+
+def test_a_file_whose_copies_cannot_be_read_still_blocks():
+    files = [{"filename": "tests/e2e_test.py", "status": "modified"}]
+    scan.fill_missing_patches(files, lambda side, path: None)
+    body, blocking = scan.build_report(files)
+    assert blocking
+    assert "no diff available" in body
+
+
+def test_files_with_a_patch_or_outside_the_watched_paths_are_not_fetched():
+    asked = []
+    files = [_file("tests/e2e_test.py", "@@ -1,0 +1,1 @@\n+x = 1\n"),
+             {"filename": "hubitat-mcp-server.groovy", "status": "modified"}]
+    scan.fill_missing_patches(files, lambda side, path: asked.append(path))
+    assert asked == []
+
+
 def test_a_deleted_watched_file_does_not_block():
     body, blocking = scan.build_report([{"filename": ".github/scripts/old.sh", "status": "removed"}])
     assert not blocking

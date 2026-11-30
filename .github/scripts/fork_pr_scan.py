@@ -11,12 +11,14 @@ Advisory by design -- e2e tests legitimately call the network, so findings canno
 block. Two things DO exit nonzero, because in both cases the reviewer would
 otherwise approve on a report that isn't one: a change to the pinned conformance
 requirements (a poisoned dependency needs no knowledge of this project and looks
-like housekeeping in a diff), and a watched file whose diff the API won't serve
-(oversized or binary), which leaves its added code unread. A maintainer who wants
-either case tested can dispatch hub-e2e.yml manually.
+like housekeeping in a diff), and a watched file whose added code it cannot read
+(binary, or neither the PR diff nor the file at both commits could be fetched). The
+API omits the diff of a large file, so the scan then diffs the file itself, from its
+copy at the merge base and at the PR head. A maintainer who wants either blocking
+case tested can dispatch hub-e2e.yml manually.
 
 Runs from the BASE checkout with no secrets and never executes PR code -- it only
-reads the PR's patch through the API.
+reads the PR's patch and file contents through the API.
 
 Env: GH_TOKEN, BASE_REPO (owner/name), PR_NUMBER. SCAN_DRY_RUN=1 prints the comment
 body and the exit verdict without posting, for validating the scanner itself.
@@ -24,6 +26,7 @@ body and the exit verdict without posting, for validating the scanner itself.
 
 from __future__ import annotations
 
+import difflib
 import json
 import os
 import re
@@ -94,6 +97,35 @@ def added_lines(patch: str) -> list[tuple[int, str]]:
     return out
 
 
+def fill_missing_patches(files: list[dict], fetch) -> None:
+    """Give each watched file the API served without a diff one built from its two copies.
+
+    fetch(side, path) returns the file's text at the merge base ("base") or the PR head ("head"),
+    or None when it can't be read; a file it can't read keeps no patch, so build_report blocks on it.
+    """
+    for f in files:
+        path = f["filename"]
+        if f.get("patch") or f.get("status") == "removed" or not watched(path):
+            continue
+        old = "" if f.get("status") == "added" else fetch("base", f.get("previous_filename") or path)
+        new = fetch("head", path)
+        if old is None or new is None:
+            continue
+        diff = difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=0)
+        f["patch"] = "\n".join(line for line in diff if not line.startswith(("--- ", "+++ ")))
+
+
+def fetch_file(repo: str, sha: str, path: str) -> str | None:
+    try:
+        raw = subprocess.run(
+            ["gh", "api", "-H", "Accept: application/vnd.github.raw+json", f"repos/{repo}/contents/{path}?ref={sha}"],
+            check=True, capture_output=True,
+        ).stdout
+        return raw.decode("utf-8")
+    except (subprocess.CalledProcessError, UnicodeDecodeError):
+        return None
+
+
 def build_report(files: list[dict]) -> tuple[str, bool]:
     """Return the comment body and whether the scan blocks approval."""
     findings: list[tuple[str, int, str, str]] = []
@@ -107,8 +139,8 @@ def build_report(files: list[dict]) -> tuple[str, bool]:
         if path == HARD_FAIL_PATH:
             dep_changed.append(path)
         patch = f.get("patch")
-        # The API omits `patch` for an oversized or binary diff. Reporting such a file as scanned
-        # would hand the reviewer a clean list over code nobody read, so it blocks instead.
+        # No patch left after fill_missing_patches means the added code could not be read. Reporting
+        # such a file as scanned would hand the reviewer a clean list over code nobody read.
         if not patch and f.get("status") != "removed":
             unscannable.append(path)
             continue
@@ -163,9 +195,10 @@ def build_report(files: list[dict]) -> tuple[str, bool]:
             "",
             "**Blocking: no diff available for "
             + ", ".join(f"`{p}`" for p in sorted(unscannable))
-            + ".** GitHub omits the patch for an oversized or binary change, so this scan cannot "
-            "report what those files add. Read them at the PR head; e2e is not offered for approval "
-            "until they are scannable, and a manual workflow run is the way through.",
+            + ".** The file is binary, or neither its diff nor its copies at the merge base and the "
+            "PR head could be read, so this scan cannot report what it adds. Read it at the PR head; "
+            "e2e is not offered for approval until it is scannable, and a manual workflow run is "
+            "the way through.",
         ]
 
     return "\n".join(lines), bool(dep_changed or unscannable)
@@ -176,7 +209,15 @@ def main() -> int:
     pr = os.environ["PR_NUMBER"]
 
     pages = json.loads(gh("api", f"repos/{repo}/pulls/{pr}/files?per_page=100", "--paginate", "--slurp"))
-    body, blocking = build_report([f for page in pages for f in page])
+    files = [f for page in pages for f in page]
+    pull = json.loads(gh("api", f"repos/{repo}/pulls/{pr}"))
+    head_repo = (pull["head"].get("repo") or {}).get("full_name") or repo
+    head_sha = pull["head"]["sha"]
+    # The PR's file diffs are taken against the merge base, so the self-built ones are too.
+    merge_base = json.loads(gh("api", f"repos/{repo}/compare/{pull['base']['sha']}...{head_sha}"))["merge_base_commit"]["sha"]
+    fill_missing_patches(files, lambda side, path: fetch_file(
+        repo if side == "base" else head_repo, merge_base if side == "base" else head_sha, path))
+    body, blocking = build_report(files)
     print(body)
 
     if os.environ.get("SCAN_DRY_RUN") == "1":
