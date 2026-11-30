@@ -1229,7 +1229,7 @@ class NativeFormsSpec extends ToolSpecBase {
         model.configPage.sections[0].input << [element: 'input', name: 'pickUrl', type: 'enum', options: [['u1': 'http://h/?token=OPTKEY1']]]
         model.configPage.sections[0].input << [element: 'href', name: 'ext', url: 'http://h/', title: 'Open http://h/?apikey=NAVKEY1']
         when:
-        def result = script.toolCallAppForm([app_id: 42, steps: [[kind: 'open']], options_for: ['devices'], confirm: true])
+        def result = script.toolCallAppForm([appId: 42, steps: [[kind: 'open']], optionsFor: ['devices'], confirm: true])
         String text = JsonOutput.toJson(result)
         then:
         result.success

@@ -1363,7 +1363,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
 
         when:
-        def child = create([app_type: 'notifier', name: 'N'])
+        def child = create([appType: 'notifier', name: 'N'])
 
         then: 'the log entry, its stackTrace included, carries no raw value'
         !child.success
@@ -1374,7 +1374,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         when: 'the parent page itself errors, before any child exists'
         gets.clear()
         pages['/installedapp/configure/json/40'] = erroredPage(40L, 'bad http://u:PW77@h.example/')
-        def parent = create([app_type: 'notifier', name: 'N'])
+        def parent = create([appType: 'notifier', name: 'N'])
 
         then:
         parent.error.contains('http://u:***redacted (password)***@h.example/')
