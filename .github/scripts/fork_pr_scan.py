@@ -126,6 +126,14 @@ def fetch_file(repo: str, sha: str, path: str) -> str | None:
         return None
 
 
+def _event_head_sha() -> str | None:
+    try:
+        with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as fh:
+            return json.load(fh)["pull_request"]["head"]["sha"]
+    except (KeyError, OSError, ValueError, TypeError):
+        return None
+
+
 def build_report(files: list[dict]) -> tuple[str, bool]:
     """Return the comment body and whether the scan blocks approval."""
     findings: list[tuple[str, int, str, str]] = []
@@ -140,8 +148,9 @@ def build_report(files: list[dict]) -> tuple[str, bool]:
             dep_changed.append(path)
         patch = f.get("patch")
         # No patch left after fill_missing_patches means the added code could not be read. Reporting
-        # such a file as scanned would hand the reviewer a clean list over code nobody read.
-        if not patch and f.get("status") != "removed":
+        # such a file as scanned would hand the reviewer a clean list over code nobody read. An
+        # empty built diff (a rename with no edits) was read and adds nothing.
+        if patch is None and f.get("status") != "removed":
             unscannable.append(path)
             continue
         scanned.append(path)
@@ -213,6 +222,13 @@ def main() -> int:
     pull = json.loads(gh("api", f"repos/{repo}/pulls/{pr}"))
     head_repo = (pull["head"].get("repo") or {}).get("full_name") or repo
     head_sha = pull["head"]["sha"]
+    # The e2e job checks out the event's head; a push since then makes the file list above describe
+    # other code, and that push starts its own run, which scans it.
+    event_sha = _event_head_sha()
+    if event_sha and event_sha != head_sha:
+        print(f"::error::the PR head moved from {event_sha} to {head_sha} after this run started; "
+              "the run for the new head scans it.")
+        return 1
     # The PR's file diffs are taken against the merge base, so the self-built ones are too.
     merge_base = json.loads(gh("api", f"repos/{repo}/compare/{pull['base']['sha']}...{head_sha}"))["merge_base_commit"]["sha"]
     fill_missing_patches(files, lambda side, path: fetch_file(

@@ -128,7 +128,9 @@ def test_an_added_or_renamed_file_without_a_patch_reads_the_right_base():
     scan.fill_missing_patches(files, fetch)
     assert ("base", "tests/new_helper.py") not in asked, "an added file has no base copy to fetch"
     assert ("base", "tests/old.py") in asked, "a renamed file's base copy is under its old name"
-    assert not scan.build_report(files)[1]
+    body, blocking = scan.build_report(files)
+    assert not blocking, "a rename with no edits builds an empty diff, which was read and adds nothing"
+    assert "tests/moved.py" in body
 
 
 def test_a_file_whose_copies_cannot_be_read_still_blocks():
@@ -145,6 +147,15 @@ def test_files_with_a_patch_or_outside_the_watched_paths_are_not_fetched():
              {"filename": "hubitat-mcp-server.groovy", "status": "modified"}]
     scan.fill_missing_patches(files, lambda side, path: asked.append(path))
     assert asked == []
+
+
+def test_the_event_head_sha_is_read_from_the_event_payload(tmp_path, monkeypatch):
+    event = tmp_path / "event.json"
+    event.write_text('{"pull_request": {"head": {"sha": "abc123"}}}', encoding="utf-8")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    assert scan._event_head_sha() == "abc123"
+    monkeypatch.delenv("GITHUB_EVENT_PATH")
+    assert scan._event_head_sha() is None
 
 
 def test_a_deleted_watched_file_does_not_block():
