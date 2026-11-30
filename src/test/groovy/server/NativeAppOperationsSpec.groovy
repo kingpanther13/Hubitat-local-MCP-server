@@ -188,7 +188,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.success
         raws == ['/installedapp/createchild/hubitat/Rule-5.1/parent/43']
         posts*.body*._action_update == ['Done']
-        result.note.contains("hub_set_rule(operation:'update', rule_id:91")
+        result.note.contains("hub_set_rule(operation:'update', ruleId:91")
     }
 
     def 'a create drops the caller cached form context of the parent page it changed'() {
@@ -261,6 +261,30 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         posts.isEmpty()
         raws.isEmpty()
         gets.isEmpty()
+    }
+
+    @spock.lang.Unroll
+    def 'a button_controller create without buttonDev (#label) is refused before the parent is found or installed'() {
+        given:
+        atomicStateMap.parentAppIds = [:]
+
+        when:
+        create(args)
+
+        then:
+        IllegalArgumentException e = thrown()
+        e.message.contains('button_controller requires fields.buttonDev')
+        e.message.contains('Nothing was created.')
+        gets.isEmpty()
+        raws.isEmpty()
+        posts.isEmpty()
+        deleted.isEmpty()
+
+        where:
+        label            | args
+        'no fields'      | [app_type: 'button_controller']
+        'other fields'   | [app_type: 'button_controller', fields: [origLabel: 'Kitchen']]
+        'empty buttonDev'| [app_type: 'button_controller', fields: [buttonDev: []]]
     }
 
     def 'name is refused, and the new app removed, when the first page renders no label input'() {
@@ -560,7 +584,9 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'object value'      | [logging: [a: 1]]      | 'Scalar values are required for logging'
     }
 
-    def 'a masked read passed back is refused before the backup and before any page render'() {
+    // A read masks a secret inside a value too (an HTTP URL's apikey=), so a value that merely contains a marker is one.
+    @spock.lang.Unroll
+    def 'a masked read passed back is refused before the backup and before any page render (#label)'() {
         given:
         settingsMap.backupBeforeRuleEdits = true
         script.metaClass._rmBackupBeforeEdit = { Integer id, String reason, String page = null -> gets << "backup:${id}".toString(); [backupKey: "k${id}".toString()] }
@@ -568,13 +594,19 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         pages['/installedapp/configure/json/70'] = page(70L, notifierInputs(), [settings: [origLabel: 'N']])
 
         when:
-        update(70L, [fields: [origLabel: script._appConfigRedactedMarker()]])
+        update(70L, [fields: [origLabel: value]])
 
         then:
         def e = thrown(IllegalArgumentException)
-        e.message.contains('origLabel is the redaction marker')
+        e.message.contains('origLabel contains a redaction marker')
         !gets.any { it.startsWith('backup:') || it.startsWith('/installedapp/configure/json/70') }
         posts.isEmpty()
+
+        where:
+        label                  | value
+        'the whole marker'     | '***redacted (password)***'
+        'a URL with one'       | 'http://x/api?apikey=***redacted (password)***&mode=on'
+        'an access token one'  | 'http://x/cb?access_token=***redacted (access token)***'
     }
 
     def 'a device input takes the {id: label} map a configuration read returns, posted as its ids'() {
@@ -1278,6 +1310,75 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         label           | rootRenders | named
         'the root page' | false       | 'its default page'
         'the sub-page'  | true        | 'onMeansPage'
+    }
+
+    // A page whose error quotes a stored value: its model, and App Status typing that value as a password.
+    private Map erroredPage(Long id, String error) {
+        Map model = page(id, [input('note', 'text')], [page: 'pageBoom'])
+        model.configPage.error = error
+        model
+    }
+
+    // Live: an update of a page that throws on a stored password (parseInt of it) returned and logged the password.
+    def 'an update whose page error quotes a stored password is masked in the result and the log'() {
+        given:
+        existing(72L)
+        pages['/installedapp/configure/json/72'] = page(72L, [input('note', 'text')])
+        pages['/installedapp/configure/json/72/pageBoom'] = erroredPage(72L, 'For input string: "R18SECRETPW"')
+        pages['/installedapp/statusJson/72'] = [appSettings: [[name: 'brokerPw', type: 'password', value: 'R18SECRETPW']], appState: []]
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+
+        when:
+        def result = update(72L, [page: 'pageBoom', fields: [note: 'x']])
+
+        then:
+        !result.success
+        result.error == 'Native form reported an error: For input string: "***redacted (password)***"; inspect the native editor and logs'
+        !JsonOutput.toJson(result).contains('R18SECRETPW')
+        !records.toString().contains('R18SECRETPW')
+        records.any { it.level == 'error' && it.message.contains('***redacted (password)***') }
+        posts.isEmpty()
+    }
+
+    def 'an update page error is masked as far as it can be when App Status cannot be read, and the note says so'() {
+        given:
+        existing(73L)
+        pages['/installedapp/configure/json/73'] = erroredPage(73L, 'bad http://u:PW77@h.example/')
+
+        when:
+        def result = update(73L, [fields: [note: 'x']])
+
+        then:
+        result.error.contains('http://u:***redacted (password)***@h.example/')
+        result.note.contains('Stored secrets could not be checked against this error text (App Status unreadable:')
+    }
+
+    def 'a create whose new page errors on a stored password is masked; one whose parent page errors masks URL secrets with no App Status read'() {
+        given:
+        parentAt(40L, 'notifierChild', 'Notifier')
+        childAt(91L, 40L, 'Notifier', [erroredPage(91L, 'For input string: "R18SECRETPW"')])
+        pages['/installedapp/statusJson/91'] = [appSettings: [[name: 'brokerPw', type: 'password', value: 'R18SECRETPW']], appState: []]
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+
+        when:
+        def child = create([app_type: 'notifier', name: 'N'])
+
+        then: 'the log entry, its stackTrace included, carries no raw value'
+        !child.success
+        child.error.contains('"***redacted (password)***"') && !child.error.contains('R18SECRETPW')
+        !records.toString().contains('R18SECRETPW')
+        records.any { it.level == 'error' && it.extra?.stackTrace }
+
+        when: 'the parent page itself errors, before any child exists'
+        gets.clear()
+        pages['/installedapp/configure/json/40'] = erroredPage(40L, 'bad http://u:PW77@h.example/')
+        def parent = create([app_type: 'notifier', name: 'N'])
+
+        then:
+        parent.error.contains('http://u:***redacted (password)***@h.example/')
+        !gets.any { it.startsWith('/installedapp/statusJson/') }
     }
 
     def 'an update takes its backup before the first render, and a refused update still took it'() {

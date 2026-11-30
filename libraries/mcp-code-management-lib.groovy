@@ -151,11 +151,12 @@ def _projectAppType(Map t, boolean builtIn, Map enrich) {
     return out
 }
 
-private List _nameFiltered(List rows, filter) {
-    // Rows whose name contains the filter, ignoring case and the hub's HTML (a list's own names).
+private List _nameFiltered(List rows, filter, boolean matchType = false) {
+    // Rows whose name (and, for app instances, app type) contains the filter, ignoring case and the hub's HTML. A
+    // Button Rule is named after its button, so only its type ("Button Rule-5.1") finds it.
     String f = filter?.toString()?.trim()?.toLowerCase()
     if (!f) return rows
-    return rows.findAll { it instanceof Map && (stripAppConfigHtml(it.name) ?: "").toLowerCase().contains(f) }
+    return rows.findAll { row -> row instanceof Map && (matchType ? [row.name, row.type] : [row.name]).any { (stripAppConfigHtml(it) ?: "").toLowerCase().contains(f) } }
 }
 
 def toolListHubDrivers(args) {
@@ -419,11 +420,6 @@ private stripOptionsHtml(options) {
     return options
 }
 
-// The Rule Machine parent app is not a rule; older hubs still run Rule-4.x children.
-private boolean _rmIsRuleAppType(String name) {
-    return name != null && name ==~ /(Button )?Rule-\d.*/
-}
-
 // A 404/410 from a configure or summary read means the app is gone or is an install shell whose
 // page cannot render; any other failure returns null. HttpResponseException is duck-typed off the
 // exception because it fails to load on the test classpath.
@@ -440,263 +436,463 @@ private String _appConfigNote(String step) {
 }
 
 def toolGetAppConfig(args) {
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
 
-    if (args?.appId == null || args.appId.toString().trim() == "") {
-        throw new IllegalArgumentException("appId is required")
-    }
-    def appIdStr = args.appId.toString().trim()
-    if (!appIdStr.isInteger()) {
-        throw new IllegalArgumentException("appId must be numeric: ${appIdStr}")
-    }
+        if (args?.appId == null || args.appId.toString().trim() == "") {
+            throw new IllegalArgumentException("appId is required")
+        }
+        def appIdStr = args.appId.toString().trim()
+        if (!appIdStr.isInteger()) {
+            throw new IllegalArgumentException("appId must be numeric: ${appIdStr}")
+        }
 
-    def pageName = args?.pageName?.toString()?.trim()
-    if (pageName && !pageName.matches(/[A-Za-z0-9_]+/)) {
-        throw new IllegalArgumentException("pageName must be alphanumeric/underscore only: ${pageName}")
-    }
+        def pageName = args?.pageName?.toString()?.trim()
+        if (pageName && !pageName.matches(/[A-Za-z0-9_]+/)) {
+            throw new IllegalArgumentException("pageName must be alphanumeric/underscore only: ${pageName}")
+        }
 
-    boolean includeSettings = args?.includeSettings == true
+        boolean includeSettings = args?.includeSettings == true
+        boolean includeStatus = args?.includeStatus == true
 
-    // The thin per-app record renders no page, so it stays cheap on apps with expensive pages.
-    if (args?.summary == true) {
-        def summaryPath = "/installedapp/json/${appIdStr}"
-        mcpLog("info", "hub-admin", "hub_get_app_config appId=${appIdStr} summary mode")
-        def summaryText
+        // The thin per-app record renders no page, so it stays cheap on apps with expensive pages.
+        if (args?.summary == true) {
+            def summaryPath = "/installedapp/json/${appIdStr}"
+            mcpLog("info", "hub-admin", "hub_get_app_config appId=${appIdStr} summary mode")
+            def summaryText
+            try {
+                summaryText = hubInternalGet(summaryPath, null, 30)
+            } catch (Exception e) {
+                Map gone = _appConfigNotFound(e, summaryPath, appIdStr)
+                if (gone) return gone
+                mcpLogError("hub-admin", "hub_get_app_config summary fetch failed", e)
+                return [success: false, error: "Failed to fetch app summary [${e.class.simpleName}]: ${e.message}", note: _appConfigNote('Retry once; if it fails again, check that the hub answers with hub_get_info'), appId: appIdStr as Integer]
+            }
+            if (!summaryText) {
+                return [success: false, error: "Empty response from ${summaryPath}.", note: _appConfigNote('Retry once; if it fails again, read the app without summary=true'), appId: appIdStr as Integer]
+            }
+            def summaryParsed
+            try {
+                summaryParsed = new groovy.json.JsonSlurper().parseText(summaryText)
+            } catch (Exception e) {
+                mcpLogError("hub-admin", "hub_get_app_config summary JSON parse failed", e)
+                return [success: false, error: "Failed to parse app summary JSON: ${e.message}", note: _appConfigNote('Retry once; if it fails again, read the app without summary=true'), appId: appIdStr as Integer]
+            }
+            if (!(summaryParsed instanceof Map)) {
+                return [success: false, error: "Unexpected response shape: the app summary is not a JSON object.", note: _appConfigNote('Retry once; if it fails again, read the app without summary=true'), appId: appIdStr as Integer, fingerprint: "top-level not a Map"]
+            }
+            def summaryResult = [:]
+            summaryResult.putAll(summaryParsed)
+            // The record names the app's type but not its namespace; the installed app itself carries both.
+            try { summaryResult.namespace = getAppByAppId(appIdStr as Long)?.appType?.namespace?.toString() }
+            catch (Exception lookup) { mcpLog("warn", "hub-admin", "hub_get_app_config app ${appIdStr}: type namespace unreadable: ${lookup.message}") }
+            summaryResult.success = true
+            summaryResult.endpoint = summaryPath
+            if (includeStatus) _appConfigAttachStatus(summaryResult, appIdStr as Integer)
+            return summaryResult
+        }
+
+        def path = "/installedapp/configure/json/${appIdStr}"
+        if (pageName) path += "/${pageName}"
+
+        mcpLog("info", "hub-admin", "hub_get_app_config appId=${appIdStr} page=${pageName ?: 'main'} includeSettings=${includeSettings}")
+
+        def responseText
         try {
-            summaryText = hubInternalGet(summaryPath, null, 30)
+            responseText = hubInternalGet(path, null, 30)
         } catch (Exception e) {
-            Map gone = _appConfigNotFound(e, summaryPath, appIdStr)
+            Map gone = _appConfigNotFound(e, path, appIdStr)
             if (gone) return gone
-            mcpLogError("hub-admin", "hub_get_app_config summary fetch failed", e)
-            return [success: false, error: "Failed to fetch app summary [${e.class.simpleName}]: ${e.message}", note: _appConfigNote('Retry once; if it fails again, check that the hub answers with hub_get_info'), appId: appIdStr as Integer]
+            mcpLogError("hub-admin", "hub_get_app_config fetch failed", e)
+            return [success: false, error: "Failed to fetch app config [${e.class.simpleName}]: ${e.message}", note: _appConfigNote('Retry once; if it fails again, check that the hub answers with hub_get_info'), appId: appIdStr as Integer]
         }
-        if (!summaryText) {
-            return [success: false, error: "Empty response from ${summaryPath}.", note: _appConfigNote('Retry once; if it fails again, read the app without summary=true'), appId: appIdStr as Integer]
+
+        if (!responseText) {
+            return [success: false, error: "Empty response from ${path}.", note: _appConfigNote('Retry once; if it fails again, check that the app still exists with hub_get_app_config(summary=true)'), appId: appIdStr as Integer]
         }
-        def summaryParsed
+
+        def parsed
         try {
-            summaryParsed = new groovy.json.JsonSlurper().parseText(summaryText)
+            parsed = new groovy.json.JsonSlurper().parseText(responseText)
         } catch (Exception e) {
-            mcpLogError("hub-admin", "hub_get_app_config summary JSON parse failed", e)
-            return [success: false, error: "Failed to parse app summary JSON: ${e.message}", note: _appConfigNote('Retry once; if it fails again, read the app without summary=true'), appId: appIdStr as Integer]
+            mcpLogError("hub-admin", "hub_get_app_config JSON parse failed", e)
+            return [success: false, error: "Failed to parse app config JSON: ${e.message}", note: _appConfigNote('Retry once; if it fails again, check that the app still exists with hub_get_app_config(summary=true)'), appId: appIdStr as Integer]
         }
-        if (!(summaryParsed instanceof Map)) {
-            return [success: false, error: "Unexpected response shape: the app summary is not a JSON object.", note: _appConfigNote('Retry once; if it fails again, read the app without summary=true'), appId: appIdStr as Integer, fingerprint: "top-level not a Map"]
+
+        if (!(parsed instanceof Map)) {
+            return [success: false, error: "Unexpected response shape: the page is not a JSON object.", note: _appConfigNote('Retry once; if it fails again, check that the app still exists with hub_get_app_config(summary=true)'), appId: appIdStr as Integer, fingerprint: "top-level not a Map"]
         }
-        def summaryResult = [:]
-        summaryResult.putAll(summaryParsed)
-        // The record names the app's type but not its namespace; the installed app itself carries both.
-        try { summaryResult.namespace = getAppByAppId(appIdStr as Long)?.appType?.namespace?.toString() }
-        catch (Exception lookup) { mcpLog("warn", "hub-admin", "hub_get_app_config app ${appIdStr}: type namespace unreadable: ${lookup.message}") }
-        summaryResult.success = true
-        summaryResult.endpoint = summaryPath
-        return summaryResult
-    }
+        if (!(parsed.app instanceof Map)) {
+            return [success: false, error: "Unexpected response shape: the page names no app.", note: _appConfigNote("Check the id with hub_list_apps(scope='instances')"), appId: appIdStr as Integer, fingerprint: "missing app"]
+        }
+        if (!(parsed.configPage instanceof Map)) {
+            return [success: false, error: "Unexpected response shape: the page has no configPage.", note: _appConfigNote('Retry once; if it fails again, check that the app still exists with hub_get_app_config(summary=true)'), appId: appIdStr as Integer, fingerprint: "missing configPage"]
+        }
+        if (!(parsed.configPage.sections instanceof List)) {
+            return [success: false, error: "This page has no sections to read.", note: _appConfigNote("Read the app's default page (omit pageName) and read another page from its page.hrefs"), appId: appIdStr as Integer, fingerprint: "sections not a list"] +
+                (parsed.configPage.error ? _appConfigErrorMasked(appIdStr as Integer, parsed.configPage.error, parsed.settings instanceof Map ? parsed.settings : [:], [:],
+                    [:], _rmIsEditableRuleType(parsed.app.appType instanceof Map ? parsed.app.appType.namespace : null, parsed.app.appType instanceof Map ? parsed.app.appType.name : null)) : [:])
+        }
 
-    def path = "/installedapp/configure/json/${appIdStr}"
-    if (pageName) path += "/${pageName}"
+        def appTypeRaw = parsed.app.appType
+        def appObj = [
+            id: parsed.app.id,
+            label: stripAppConfigHtml(parsed.app.trueLabel ?: parsed.app.label),
+            name: parsed.app.name,
+            appType: appTypeRaw instanceof Map ? [namespace: appTypeRaw.namespace, name: appTypeRaw.name, system: appTypeRaw.system == true, menu: appTypeRaw.menu] : null,
+            disabled: parsed.app.disabled == true,
+            parentAppId: parsed.app.parentAppId,
+            installed: parsed.app.installed == true
+        ]
 
-    mcpLog("info", "hub-admin", "hub_get_app_config appId=${appIdStr} page=${pageName ?: 'main'} includeSettings=${includeSettings}")
-
-    def responseText
-    try {
-        responseText = hubInternalGet(path, null, 30)
-    } catch (Exception e) {
-        Map gone = _appConfigNotFound(e, path, appIdStr)
-        if (gone) return gone
-        mcpLogError("hub-admin", "hub_get_app_config fetch failed", e)
-        return [success: false, error: "Failed to fetch app config [${e.class.simpleName}]: ${e.message}", note: _appConfigNote('Retry once; if it fails again, check that the hub answers with hub_get_info'), appId: appIdStr as Integer]
-    }
-
-    if (!responseText) {
-        return [success: false, error: "Empty response from ${path}.", note: _appConfigNote('Retry once; if it fails again, check that the app still exists with hub_get_app_config(summary=true)'), appId: appIdStr as Integer]
-    }
-
-    def parsed
-    try {
-        parsed = new groovy.json.JsonSlurper().parseText(responseText)
-    } catch (Exception e) {
-        mcpLogError("hub-admin", "hub_get_app_config JSON parse failed", e)
-        return [success: false, error: "Failed to parse app config JSON: ${e.message}", note: _appConfigNote('Retry once; if it fails again, check that the app still exists with hub_get_app_config(summary=true)'), appId: appIdStr as Integer]
-    }
-
-    if (!(parsed instanceof Map)) {
-        return [success: false, error: "Unexpected response shape: the page is not a JSON object.", note: _appConfigNote('Retry once; if it fails again, check that the app still exists with hub_get_app_config(summary=true)'), appId: appIdStr as Integer, fingerprint: "top-level not a Map"]
-    }
-    if (!(parsed.app instanceof Map)) {
-        return [success: false, error: "Unexpected response shape: the page names no app.", note: _appConfigNote("Check the id with hub_list_apps(scope='instances')"), appId: appIdStr as Integer, fingerprint: "missing app"]
-    }
-    if (!(parsed.configPage instanceof Map)) {
-        return [success: false, error: "Unexpected response shape: the page has no configPage.", note: _appConfigNote('Retry once; if it fails again, check that the app still exists with hub_get_app_config(summary=true)'), appId: appIdStr as Integer, fingerprint: "missing configPage"]
-    }
-    if (!(parsed.configPage.sections instanceof List)) {
-        return [success: false, error: "This page has no sections to read.", note: _appConfigNote("Read the app's default page (omit pageName) and read another page from its page.hrefs"), appId: appIdStr as Integer, fingerprint: "sections not a list"] +
-            (parsed.configPage.error ? [configPageError: parsed.configPage.error] : [:])
-    }
-
-    def appTypeRaw = parsed.app.appType
-    def appObj = [
-        id: parsed.app.id,
-        label: stripAppConfigHtml(parsed.app.trueLabel ?: parsed.app.label),
-        name: parsed.app.name,
-        appType: appTypeRaw instanceof Map ? [namespace: appTypeRaw.namespace, name: appTypeRaw.name, system: appTypeRaw.system == true, menu: appTypeRaw.menu] : null,
-        disabled: parsed.app.disabled == true,
-        parentAppId: parsed.app.parentAppId,
-        installed: parsed.app.installed == true
-    ]
-
-    boolean isRmRule = _rmIsRuleAppType((appTypeRaw instanceof Map ? appTypeRaw.name : null)?.toString()) ||
-        _rmIsRuleAppType(parsed.app.name?.toString())
-    // RM keeps which rows are disabled in its state; the page only italicises them. Other rule versions, or unreadable
-    // state, leave the page as the only marker.
-    boolean rmHasDisabled = isRmRule
-    if (isRmRule && [appTypeRaw instanceof Map ? appTypeRaw.name : null, parsed.app.name].any { it?.toString() in ['Rule-5.1', 'Button Rule-5.1'] }) {
+        // The type's namespace is required, so a community app with a rule-like type name is not a rule.
+        def appTypeNamespace = appTypeRaw instanceof Map ? appTypeRaw.namespace : null
+        List typeNames = [appTypeRaw instanceof Map ? appTypeRaw.name : null, parsed.app.name]
+        boolean isRmRule = typeNames.any { _rmIsRuleAppType(appTypeNamespace, it) }
+        // RM keeps which rows are disabled in its state; the page only italicises them. Other rule versions, or unreadable
+        // state, leave the page as the only marker.
+        boolean rmHasDisabled = isRmRule
+        if (isRmRule && typeNames.any { _rmIsEditableRuleType(appTypeNamespace, it) }) {
+            try {
+                Map rmState = _nrState(appIdStr as Long)
+                rmHasDisabled = [rmState.disabledActions, rmState.disabledTriggers].any { it instanceof Collection && !it.isEmpty() }
+            } catch (Exception unreadable) {
+                mcpLog("warn", "hub-admin", "hub_get_app_config app ${appIdStr}: rule state unreadable (${unreadable.class.simpleName}: ${unreadable.message}); disabled rows read from the page")
+            }
+        }
+        // Inputs and controls read as hub_set_native_app / hub_set_rule(operation:'form') return them, with the
+        // same redaction: a page input is redacted by its own type or by a credential-shaped name.
+        Map formFields = null
+        Map form = null
+        String formError = null
         try {
-            Map rmState = _nrState(appIdStr as Long)
-            rmHasDisabled = [rmState.disabledActions, rmState.disabledTriggers].any { it instanceof Collection && !it.isEmpty() }
-        } catch (Exception unreadable) {
-            mcpLog("warn", "hub-admin", "hub_get_app_config app ${appIdStr}: rule state unreadable (${unreadable.class.simpleName}: ${unreadable.message}); disabled rows read from the page")
+            form = _nfPublic(_nfContext(appIdStr as Long, parsed as Map), [])
+            formFields = form.get('fields').collectEntries { [(it.name): it] }
+        } catch (IllegalStateException unmodelled) {
+            mcpLog("warn", "hub-admin", "hub_get_app_config app ${appIdStr}: page form unreadable: ${unmodelled.message}")
+            formError = unmodelled.message
+        } catch (Exception unexpected) {
+            mcpLogError("hub-admin", "hub_get_app_config app ${appIdStr}: page form read failed", unexpected)
+            formError = "${unexpected.class.simpleName}: ${unexpected.message}".toString()
         }
-    }
-    // Inputs and controls read as hub_set_native_app / hub_set_rule(operation:'form') return them, with the
-    // same redaction: a page input is redacted by its own type or by a credential-shaped name.
-    Map formFields = null
-    Map form = null
-    String formError = null
-    try {
-        form = _nfPublic(_nfContext(appIdStr as Long, parsed as Map), [])
-        formFields = form.get('fields').collectEntries { [(it.name): it] }
-    } catch (IllegalStateException unmodelled) {
-        mcpLog("warn", "hub-admin", "hub_get_app_config app ${appIdStr}: page form unreadable: ${unmodelled.message}")
-        formError = unmodelled.message
-    } catch (Exception unexpected) {
-        mcpLogError("hub-admin", "hub_get_app_config app ${appIdStr}: page form read failed", unexpected)
-        formError = "${unexpected.class.simpleName}: ${unexpected.message}".toString()
-    }
-    def passwordInputNames = [] as Set
-    def sections = []
-    def pageHrefs = []
-    for (s in parsed.configPage.sections) {
-        if (!(s instanceof Map)) continue
-        def section = [title: stripAppConfigHtml(s.title), inputs: []]
-        def paragraphs = []
-        def components = []
-        // The page renders a section from its body. Each input also appears in the section's input list,
-        // which is read too, once per name, for a page whose body leaves an input out.
-        List elements = (s.body instanceof List ? s.body : []) + (s.input instanceof List ? s.input.findAll { it instanceof Map && (it.element ?: 'input') == 'input' } : [])
-        Set seen = [] as Set
-        for (b in elements) {
-            if (!(b instanceof Map)) continue
-            String element = b.element?.toString() ?: 'input'
-            if (element == 'input' && b.name && b.type != 'button') {
-                if (!seen.add(b.name.toString())) continue
-                if (b.type == 'password') passwordInputNames << b.name.toString()
-                section.inputs << _appConfigInput(b, formFields?.get(b.name.toString()), parsed.settings)
-            } else if (element in ['label', 'mode']) {
-                Map appField = formFields?.get(element == 'mode' ? 'mode[mode]' : 'label')
-                if (appField) section.inputs << appField
-            } else if (element == 'component' && b.name) {
-                components << [name: b.name, title: stripAppConfigHtml(b.title), description: stripAppConfigHtml(b.description)].findAll { k, v -> v }
-            } else if (element == 'href' && (b.page || b.url)) {
-                // A link to an external page or a sub-page, with the summary the page prints under it. The page
-                // renders the external link whenever it has a url.
-                Map link = b.url ? [url: b.url.toString()] : [page: b.page.toString()]
-                link.title = _uiPlainTitle(b.title)
-                def description = _appConfigShownText(b.description)
-                if (description) link.description = description
-                List disabled = rmHasDisabled ? _appConfigDisabledRows(b.description) : []
-                if (disabled) link.disabled = disabled
-                pageHrefs << link
-            } else if (element == 'paragraph') {
-                def rawHtml = (b.description ?: b.title)?.toString()
-                def text = _appConfigShownText(rawHtml)
-                if (!text) continue
-                List disabled = rmHasDisabled ? _appConfigDisabledRows(rawHtml) : []
-                paragraphs << (disabled ? [text: text, disabled: disabled] : text)
-            }
-        }
-        if (paragraphs) section.paragraphs = paragraphs
-        if (components) section.components = components
-        sections << section
-    }
-
-    def children = (parsed.childApps instanceof List ? parsed.childApps : []).findAll { it instanceof Map }.collect { c ->
-        [id: c.id, label: stripAppConfigHtml(c.label ?: c.name), name: c.name]
-    }
-    def childDevices = (parsed.childDevices instanceof List ? parsed.childDevices : []).findAll { it instanceof Map }.collect { d ->
-        [id: d.id, name: stripAppConfigHtml(d.label ?: d.name)]
-    }
-    Map modeNames = parsed.modeMap instanceof Map ? parsed.modeMap : [:]
-    appObj.restrictedModes = _nfAppValue(parsed as Map, true).collect { id -> [value: id, label: modeNames.get(id)?.toString()] }
-
-    def result = [
-        success: true,
-        app: appObj,
-        page: [
-            name: parsed.configPage.name,
-            title: stripAppConfigHtml(parsed.configPage.title),
-            install: parsed.configPage.install == true,
-            refreshInterval: parsed.configPage.refreshInterval,
-            sections: sections
-        ],
-        childApps: children,
-        childDevices: childDevices,
-        endpoint: path
-    ]
-    if (parsed.configPage.error) result.configPageError = parsed.configPage.error
-    if (pageHrefs) result.page.hrefs = pageHrefs
-    if (pageName && parsed.configPage.name != null && parsed.configPage.name.toString() != pageName) {
-        String formTool = isRmRule ? "hub_set_rule" : "hub_set_native_app"
-        result.pageNote = "The hub rendered '${parsed.configPage.name}' instead of '${pageName}'; this app reaches that page only through its own link: open it with ${formTool}(operation:'form') and activate the href.".toString()
-    }
-    if (form != null) {
-        result.controls = form.get('controls')
-        // The page parts a form workflow cannot drive, such as another app's create button.
-        if (form.get('unsupported')) result.unsupported = form.get('unsupported')
-    } else {
-        result.formError = formError
-        result.note = _appConfigNote("Input values and controls are withheld: ${formError}. Read the stored values with includeSettings=true")
-    }
-
-    int settingsCount = (parsed.settings instanceof Map) ? parsed.settings.size() : 0
-    result.settingsKeyCount = settingsCount
-    if (includeSettings) {
-        def rawSettings = (parsed.settings instanceof Map) ? parsed.settings : [:]
-        if (!rawSettings || !_redactsCredentials()) {
-            result.settings = rawSettings
-        } else {
-            // configure/json carries no types for settings declared on other pages. statusJson lists
-            // every setting with its type, passwords included; only the App Status page hides those
-            // rows, so one extra GET covers all pages. Without it a
-            // password named outside the credential-name pattern cannot be told apart, so fail
-            // closed: withhold the map rather than return it partly redacted.
-            Map settingTypes = _appConfigSettingTypes(appIdStr as Integer)
-            // A value the types do not cover and no safe rule classifies is the same gap: fail closed.
-            List untyped = settingTypes == null ? [] : rawSettings.findAll { k, v ->
-                String key = k?.toString()
-                !passwordInputNames.contains(key) && !settingTypes.containsKey(key) && !_appConfigEmptyValue(v) && !(v instanceof Boolean) && !_appConfigSecretName(key)
-            }.keySet().collect { it.toString() }
-            if (settingTypes == null) {
-                result.settingsNote = "Raw settings withheld: the app's setting types could not be read from /installedapp/statusJson/${appIdStr}, so password values could not be identified for redaction. Retry; the config page above is unaffected.".toString()
-            } else if (untyped) {
-                mcpLog("warn", "hub-admin", "hub_get_app_config: statusJson for app ${appIdStr} types none of ${untyped}; raw settings withheld")
-                result.settingsNote = "Raw settings withheld: /installedapp/statusJson/${appIdStr} carries no type for ${untyped.take(5).join(', ')}${untyped.size() > 5 ? " and ${untyped.size() - 5} more" : ''}, so a password among them could not be told apart. Retry; the config page above is unaffected.".toString()
-            } else {
-                def redactedPw = _appConfigRedactedMarker()
-                def redacted = [:]
-                rawSettings.each { k, v ->
-                    String key = k?.toString()
-                    String type = passwordInputNames.contains(key) ? "password" : settingTypes.get(key)
-                    redacted.put(k, _appConfigIsSecretSetting(key, type, v) ? redactedPw : v)
+        def passwordInputNames = [] as Set
+        def sections = []
+        def pageHrefs = []
+        for (s in parsed.configPage.sections) {
+            if (!(s instanceof Map)) continue
+            def section = [title: stripAppConfigHtml(s.title), inputs: []]
+            def paragraphs = []
+            def components = []
+            // The page renders a section from its body. Each input also appears in the section's input list,
+            // which is read too, once per name, for a page whose body leaves an input out.
+            List elements = (s.body instanceof List ? s.body : []) + (s.input instanceof List ? s.input.findAll { it instanceof Map && (it.element ?: 'input') == 'input' } : [])
+            Set seen = [] as Set
+            for (b in elements) {
+                if (!(b instanceof Map)) continue
+                String element = b.element?.toString() ?: 'input'
+                if (element == 'input' && b.name && b.type != 'button') {
+                    if (!seen.add(b.name.toString())) continue
+                    if (b.type == 'password') passwordInputNames << b.name.toString()
+                    section.inputs << _appConfigInput(b, formFields?.get(b.name.toString()), parsed.settings)
+                } else if (element in ['label', 'mode']) {
+                    Map appField = formFields?.get(element == 'mode' ? 'mode[mode]' : 'label')
+                    if (appField) section.inputs << appField
+                } else if (element == 'component' && b.name) {
+                    components << [name: b.name, title: stripAppConfigHtml(b.title), description: stripAppConfigHtml(b.description)].findAll { k, v -> v }
+                } else if (element == 'href' && (b.page || b.url)) {
+                    // A link to an external page or a sub-page, with the summary the page prints under it. The page
+                    // renders the external link whenever it has a url.
+                    Map link = b.url ? [url: b.url.toString()] : [page: b.page.toString()]
+                    link.title = _uiPlainTitle(b.title)
+                    def description = _appConfigShownText(b.description)
+                    if (description) link.description = description
+                    List disabled = rmHasDisabled ? _appConfigDisabledRows(b.description) : []
+                    if (disabled) link.disabled = disabled
+                    pageHrefs << link
+                } else if (element == 'paragraph') {
+                    def rawHtml = (b.description ?: b.title)?.toString()
+                    def text = _appConfigShownText(rawHtml)
+                    if (!text) continue
+                    List disabled = rmHasDisabled ? _appConfigDisabledRows(rawHtml) : []
+                    paragraphs << (disabled ? [text: text, disabled: disabled] : text)
                 }
-                result.settings = redacted
-                result.settingsRedactionNote = "Secret values read ${redactedPw}: every setting the hub types as a password, on any page of the app, plus free-text settings whose names look like credentials (password, passwd, pwd, pass, passphrase, passcode, secret, token, API/access/private key, credential, psk, a PIN, or a code named for a lock, user, alarm, keypad, installer or similar). OAuth accessToken settings follow the Hide access tokens setting instead. Empty values are shown as-is. Turn off Hide passwords and credentials in the MCP app's settings to read them.".toString()
             }
+            if (paragraphs) section.paragraphs = paragraphs
+            if (components) section.components = components
+            sections << section
         }
-    } else if (settingsCount > 0) {
-        result.settingsNote = "Raw settings omitted; pass includeSettings=true to include them."
-    }
 
-    return result
+        def children = (parsed.childApps instanceof List ? parsed.childApps : []).findAll { it instanceof Map }.collect { c ->
+            [id: c.id, label: stripAppConfigHtml(c.label ?: c.name), name: c.name]
+        }
+        def childDevices = (parsed.childDevices instanceof List ? parsed.childDevices : []).findAll { it instanceof Map }.collect { d ->
+            [id: d.id, name: stripAppConfigHtml(d.label ?: d.name)]
+        }
+        Map modeNames = parsed.modeMap instanceof Map ? parsed.modeMap : [:]
+        appObj.restrictedModes = _nfAppValue(parsed as Map, true).collect { id -> [value: id, label: modeNames.get(id)?.toString()] }
+
+        def result = [
+            success: true,
+            app: appObj,
+            page: [
+                name: parsed.configPage.name,
+                title: stripAppConfigHtml(parsed.configPage.title),
+                install: parsed.configPage.install == true,
+                refreshInterval: parsed.configPage.refreshInterval,
+                sections: sections
+            ],
+            childApps: children,
+            childDevices: childDevices,
+            endpoint: path
+        ]
+        if (parsed.configPage.error) result.configPageError = parsed.configPage.error
+        if (pageHrefs) result.page.hrefs = pageHrefs
+        if (pageName && parsed.configPage.name != null && parsed.configPage.name.toString() != pageName) {
+            String formTool = isRmRule ? "hub_set_rule" : "hub_set_native_app"
+            result.pageNote = "The hub rendered '${parsed.configPage.name}' instead of '${pageName}'; this app reaches that page only through its own link: open it with ${formTool}(operation:'form') and activate the href.".toString()
+        }
+        if (form != null) {
+            result.controls = form.get('controls')
+            // The page parts a form workflow cannot drive, such as another app's create button.
+            if (form.get('unsupported')) result.unsupported = form.get('unsupported')
+        } else {
+            result.formError = formError
+            result.note = _appConfigNote("Input values and controls are withheld: ${formError}. Read the stored values with includeSettings=true")
+        }
+
+        // A rule's page repeats its HTTP action URLs, custom action parameters and local variables (the locals table in a
+        // control's title too), so they are masked there as in settings.
+        Map lock = _ruleLockParams(parsed.settings instanceof Map ? parsed.settings : [:])
+        result.page = _ruleSecretsMasked(result.page, lock)
+        if (result.controls != null) result.controls = _ruleSecretsMasked(result.controls, lock)
+        // includeSettings and includeStatus share one App Status read.
+        Map fetched = [:]
+        int settingsCount = (parsed.settings instanceof Map) ? parsed.settings.size() : 0
+        result.settingsKeyCount = settingsCount
+        if (includeSettings) {
+            def rawSettings = (parsed.settings instanceof Map) ? parsed.settings : [:]
+            if (!rawSettings || !_redactsCredentials()) {
+                result.settings = rawSettings
+            } else {
+                // configure/json carries no types for settings declared on other pages. statusJson lists
+                // every setting with its type, passwords included; only the App Status page hides those
+                // rows, so one extra GET covers all pages. Without it a
+                // password named outside the credential-name pattern cannot be told apart, so fail
+                // closed: withhold the map rather than return it partly redacted.
+                Map settingTypes = _appConfigSettingTypes(appIdStr as Integer, fetched)
+                // A value the types do not cover and no safe rule classifies is the same gap: fail closed.
+                List untyped = settingTypes == null ? [] : rawSettings.findAll { k, v ->
+                    String key = k?.toString()
+                    !passwordInputNames.contains(key) && !settingTypes.containsKey(key) && !_appConfigEmptyValue(v) && !(v instanceof Boolean) && !_appConfigSecretName(key)
+                }.keySet().collect { it.toString() }
+                if (settingTypes == null) {
+                    result.settingsNote = "Raw settings withheld: the app's setting types could not be read from /installedapp/statusJson/${appIdStr}, so password values could not be identified for redaction. Retry; the config page above is unaffected.".toString()
+                } else if (untyped) {
+                    mcpLog("warn", "hub-admin", "hub_get_app_config: statusJson for app ${appIdStr} types none of ${untyped}; raw settings withheld")
+                    result.settingsNote = "Raw settings withheld: /installedapp/statusJson/${appIdStr} carries no type for ${untyped.take(5).join(', ')}${untyped.size() > 5 ? " and ${untyped.size() - 5} more" : ''}, so a password among them could not be told apart. Retry; the config page above is unaffected.".toString()
+                } else {
+                    def redactedPw = _appConfigRedactedMarker()
+                    def redacted = [:]
+                    rawSettings.each { k, v ->
+                        String key = k?.toString()
+                        String type = passwordInputNames.contains(key) ? "password" : settingTypes.get(key)
+                        redacted.put(k, _appConfigIsSecretSetting(key, type, v) ? redactedPw : v)
+                    }
+                    result.settings = _ruleSecretsMasked(redacted, lock)
+                    result.settingsRedactionNote = "Secret values read ${redactedPw}: every setting the hub types as a password, on any page of the app, plus free-text settings whose names look like credentials (password, passwd, pwd, psw, pass, passphrase, passcode, secret, token, API/access/private key, credential, psk, cookie, session, bearer, a PIN, or a code named for a lock, user, alarm, keypad, installer or similar), the value of a URL query parameter named like one or by a short URL name (key, auth, sig, signature, pin; an HTTP action's apikey= or token=), the password in a URL's user:password@, and every parameter of a lock-code custom action (setCode), here and in the page text. Other free-text values are not recognised. OAuth accessToken settings follow the Hide access tokens setting instead. Empty values are shown as-is. Turn off Hide passwords and credentials in the MCP app's settings to read them.".toString()
+                }
+            }
+        } else if (settingsCount > 0) {
+            result.settingsNote = "Raw settings omitted; pass includeSettings=true to include them."
+        }
+        // A failed status read is not repeated in the same call: a slow failure would wait again each time.
+        if (includeStatus && fetched.status == null && fetched.statusError == null) {
+            try { fetched.status = _rmFetchStatusJson(appIdStr as Integer) }
+            catch (Exception unread) { fetched.statusError = unread }
+        }
+        if (includeStatus) _appConfigAttachStatus(result, appIdStr as Integer, fetched.statusError ?: fetched.status)
+        // A rule's page prints its local variables and other stored values as plain text (the locals table), so a value
+        // masked in this response's settings or appState is masked in the page too.
+        // Each hidden value -> the marker that stands in for it.
+        Map hidden = [:]
+        boolean maskTokens = _redactsAccessTokens()
+        _appConfigMaskedLeaves(parsed.settings, result.settings, hidden)
+        // The page can print a stored secret (a paragraph quoting a password input) whether or not settings were asked for.
+        // A setting this page does not type is judged by its name only when it holds free text: an off-page lock-code
+        // device picker holds device ids.
+        Map pageTypes = (formFields ?: [:]).collectEntries { k, f -> [(k): f.type] } + passwordInputNames.collectEntries { [(it): 'password'] }
+        if (parsed.settings instanceof Map) _appConfigStoredSecrets(parsed.settings.findAll { k, v -> pageTypes.containsKey(k?.toString()) || v instanceof CharSequence }, pageTypes, hidden)
+        // An access token is masked by the central pass, after this point, so its raw value is collected here.
+        if (maskTokens && parsed.settings instanceof Map) _appConfigMaskedLeaves(parsed.settings, _redactAccessTokens(parsed.settings), hidden)
+        def rawState = fetched.status instanceof Map ? fetched.status.appState : null
+        Map rawRows = rawState instanceof Map ? rawState : (rawState instanceof List ? rawState.findAll { it instanceof Map }.collectEntries { [(it.name?.toString()): it.value] } : [:])
+        // From the full state, not result.appState, which fitting an oversized status can drop entirely.
+        if (includeStatus) rawRows.each { name, raw ->
+            def masked = _appStateMasked(name?.toString(), raw)
+            _appConfigMaskedLeaves(raw, maskTokens ? _redactAccessTokens([(name): masked]).get(name) : masked, hidden)
+        }
+        // A rule's page prints its locals whether or not includeStatus read them, so a Rule Machine rule's locals are read
+        // in-process, as hub_get_rule does (no render, no status read), and the credential-named ones are scrubbed too,
+        // as is one named accessToken under Hide access tokens.
+        if (typeNames.any { _rmIsEditableRuleType(appTypeNamespace, it) }) {
+            try { _nfLocalSecrets(appIdStr as Long, hidden) }
+            catch (Exception unread) { mcpLog("warn", "hub-admin", "hub_get_app_config app ${appIdStr}: local variables unreadable (${unread.message}); page text not checked for them") }
+        }
+        // App Status types every setting, so once read it settles what the page could not.
+        if (result.configPageError) result.putAll(_appConfigErrorMasked(appIdStr as Integer, result.configPageError, parsed.settings instanceof Map ? parsed.settings : [:], fetched, hidden))
+        else if (fetched.status instanceof Map) _appStatusSecrets(appIdStr as Integer, fetched, hidden, parsed.settings)
+        // Everything but the parts already masked: the page, and the controls whose titles carry the same tables.
+        if (hidden) result.putAll(_appConfigDisplayMasked(result.findAll { k, v -> !(k in ['settings', 'appState']) }, [names: [], codes: [], texts: hidden], null))
+
+        return result
+    }.call(null)
+}
+
+// Only display text gets the values masked elsewhere: an id or control id, name, type, kind, page name, state
+// attribute or endpoint, and the value of an option, a choice input (_appConfigChoiceInput), a selected device, a
+// mode or a control, is sent back to the hub or names something there, and a short value can sit inside one (temp
+// in temperatureSensor). An external link's URL is never sent back, so it is masked like text.
+private Object _appConfigDisplayMasked(Object node, Map mask, String key, boolean choice = false) {
+    if (!(node instanceof Map) && (key in ['id', 'control_id', 'name', 'type', 'kind', 'page', 'stateAttribute', 'endpoint', 'namespace'] || (choice && key == 'value'))) return node
+    if (node instanceof Map) {
+        boolean picks = key in ['options', 'selected', 'restrictedModes', 'controls'] || _appConfigChoiceInput(node)
+        return node.collectEntries { k, v -> [(k): _appConfigDisplayMasked(v, mask, k?.toString(), picks)] }
+    }
+    if (node instanceof List) return node.collect { _appConfigDisplayMasked(it, mask, key, choice) }
+    node instanceof CharSequence ? _ruleSecretsMasked(node, mask) : node
+}
+
+// An input whose value is one of its choices (an option key, device ids, mode ids), sent back as it stands. Every
+// form field carries an options key, so only a non-empty one counts.
+boolean _appConfigChoiceInput(Map field) {
+    String type = field.type?.toString()
+    def options = field.options
+    ((options instanceof Collection || options instanceof Map) && !options.isEmpty()) || _nrIsDeviceType(type) || type == 'mode' || field.selected != null
+}
+
+// The text values (minLength characters or more) that masking replaced, each -> its marker: raw beside its masked copy,
+// where a password or access-token marker stands in for a value or a whole map or list. Inside a whole masked map only
+// the secret is collected (a row's value, never its name or type): page text rewritten at a variable's name would hide
+// a URL's accessToken= parameter name from the access-token pass, and at its type would mask every word "string".
+private void _appConfigMaskedLeaves(Object raw, Object masked, Map out, int minLength = 4) {
+    if (raw == null || masked == null) return
+    List markers = [_appConfigRedactedMarker(), _accessTokenRedactedMarker()]
+    if (masked instanceof CharSequence && masked.toString() in markers) {
+        Closure leaves
+        leaves = { node -> node instanceof Map ? (node.containsKey('value') ? leaves.call(node.value) : node.each { k, v -> if (!(k in ['name', 'type'])) leaves.call(v) }) : (node instanceof List ? node.each { leaves.call(it) } : (node instanceof CharSequence || node instanceof Number ? (node.toString().trim().size() >= minLength && !(node.toString() in markers) ? out.put(node.toString(), masked.toString()) : null) : null)) }
+        leaves.call(raw)
+    } else if (raw instanceof Map && masked instanceof Map) masked.each { k, v -> _appConfigMaskedLeaves(raw.get(k), v, out, minLength) }
+    else if (raw instanceof List && masked instanceof List && raw.size() == masked.size()) for (i in 0..<raw.size()) _appConfigMaskedLeaves(raw.get(i), masked.get(i), out, minLength)
+}
+
+// Under Hide passwords and credentials, the value of each secret setting in stored -> the marker, in hidden. A setting
+// types (name -> input type) gives a type is secret when that type is password, or when the type holds free text and
+// the name looks like a credential; one with no type is judged by its name alone. A value of any length is collected:
+// _ruleSecretsMasked matches one under four characters as a whole word only.
+void _appConfigStoredSecrets(Map stored, Map types, Map hidden) {
+    if (!_redactsCredentials()) return
+    stored?.each { k, v -> if (_appConfigIsSecretSetting(k?.toString(), types.get(k?.toString()), v)) _appConfigMaskedLeaves(v, _appConfigRedactedMarker(), hidden, 1) }
+}
+
+// Every stored secret App Status types, into hidden: a failed page renders no inputs to say which settings are secret,
+// yet its error can quote any of them. fetched is the call's shared App Status read, made here when nothing made it yet
+// and never repeated after a failure; known fills a value App Status leaves out. Returns why the read failed, or null.
+String _appStatusSecrets(Integer appId, Map fetched, Map hidden, Map known = null) {
+    if (!_redactsCredentials()) return null
+    if (fetched.status == null && fetched.statusError == null) {
+        try { fetched.status = _rmFetchStatusJson(appId) }
+        catch (Exception unread) { fetched.statusError = unread }
+    }
+    if (fetched.statusError != null) return (fetched.statusError.message ?: fetched.statusError.toString()).toString()
+    def rows = fetched.status instanceof Map ? fetched.status.appSettings : null
+    if (!(rows instanceof List)) return 'its App Status page carried no settings'
+    rows = rows.findAll { it instanceof Map && it.name != null }
+    _appConfigStoredSecrets(rows.collectEntries { [(it.name.toString()): it.value != null ? it.value : known?.get(it.name.toString())] },
+        rows.collectEntries { [(it.name.toString()): it.type?.toString()] }, hidden)
+    null
+}
+
+// A page error with every stored secret masked, as the page's text is (see _appStatusSecrets), plus, when rule is true,
+// the Rule Machine rule's credential-named locals (read here only when nothing else read them). When App Status cannot be read, the
+// URL secrets and lock codes are still masked and configPageErrorNote says the stored values went unchecked.
+private Map _appConfigErrorMasked(Integer appId, Object error, Map known, Map fetched, Map hidden, boolean rule = false) {
+    if (rule) {
+        try { _nfLocalSecrets(appId as Long, hidden) }
+        catch (Exception unreadLocals) { mcpLog("warn", "hub-admin", "hub_get_app_config app ${appId}: local variables unreadable (${unreadLocals.message}); the page error not checked for them") }
+    }
+    String unread = _appStatusSecrets(appId, fetched, hidden, known)
+    if (unread) mcpLog("warn", "hub-admin", "hub_get_app_config app ${appId}: stored secrets could not be checked against the page error (${unread})")
+    [configPageError: _ruleSecretsMasked(error, _ruleLockParams(known) + [texts: hidden])] + (unread ? [configPageErrorNote: _nfUncheckedNote(unread)] : [:])
+}
+
+// includeStatus: the app's App Status lists from the one shared read. A failed read leaves the rest of the result standing.
+// fetched: the shared read, or the exception it already failed with.
+private void _appConfigAttachStatus(Map result, Integer appId, Object fetched = null) {
+    try {
+        if (fetched instanceof Exception) throw fetched
+        Map status = _appStatusRead(appId, fetched)
+        result.appState = status.appState
+        result.eventSubscriptions = status.eventSubscriptions
+        result.scheduledJobs = status.scheduledJobs
+        // A status page with no app state is not an app with empty state.
+        if (status.appStateMissing) result.appStateMissing = true
+        List redaction = []
+        // A client token hides both whatever the settings say, so the settings advice below would mislead it.
+        if (callerClient != null) redaction << "This client's token always reads credential-named appState values, URL secrets inside appState strings and access tokens as redacted, whatever the MCP app's settings say."
+        else if (_redactsCredentials()) redaction << "appState values whose names look like credentials, at any depth, read ${_appConfigRedactedMarker()}, as settings do, and so does a secret-named URL query value or a URL's user:password@ password inside any appState string (every appState row carrying a marker has redacted: true; do not write its value back); turn off Hide passwords and credentials in the MCP app's settings to read them.".toString()
+        // Access tokens follow their own setting, so say which way it went when the app stores one; clientTokens is
+        // also credential-named, so Hide passwords and credentials masks it whatever Hide access tokens says.
+        List held = callerClient == null ? status.appState.findAll { it.name?.toString() in ['accessToken', 'clientTokens'] }*.name*.toString() : []
+        if (held && _redactsAccessTokens()) redaction << "The app's access tokens read as redacted (Hide access tokens is on)."
+        else if (held) {
+            List shown = _redactsCredentials() ? held - ['clientTokens'] : held
+            if (shown) redaction << "The app's ${shown.join(' and ')} ${shown.size() > 1 ? 'are' : 'is'} shown, because Hide access tokens is off in the MCP app's settings.".toString()
+            if (shown.size() < held.size()) redaction << "Its clientTokens read as redacted under Hide passwords and credentials."
+        }
+        if (redaction) result.statusRedactionNote = redaction.join(' ')
+        _appConfigFitStatus(result)
+    } catch (Exception e) {
+        mcpLog("warn", "hub-admin", "hub_get_app_config app ${appId}: status read failed (${e.message})")
+        result.statusNote = "The app's status page could not be read (${e.message ?: e.toString()}), so appState, eventSubscriptions and scheduledJobs are omitted. Retry; the rest of this read is unaffected.".toString()
+    }
+}
+
+// A large appState (a webCoRE piston) can push the whole read past the tools/call size cap, which would lose all
+// of it. Over budget, appState keeps its names only; still over, the subscription and job lists are cut in half
+// until it fits, each with its full count; still over, the names go too, leaving appState's count.
+private void _appConfigFitStatus(Map result) {
+    int budget = _responseSizeLimitBytes() - 1024
+    if (_appConfigResultBytes(result) <= budget) return
+    result.appState = result.appState.collect { row -> [name: row?.name] }
+    result.statusTruncated = true
+    List cut = []
+    ['eventSubscriptions', 'scheduledJobs'].each { key ->
+        List full = result.get(key)
+        int keep = full.size()
+        while (keep > 0 && _appConfigResultBytes(result) > budget) {
+            keep = keep.intdiv(2)
+            result.put(key, full.take(keep))
+        }
+        if (keep < full.size()) {
+            result.put("${key}Total".toString(), full.size())
+            cut << "${key} lists the first ${keep} of ${full.size()}".toString()
+        }
+    }
+    String stateText = "appState lists names only, its values omitted"
+    if (_appConfigResultBytes(result) > budget) {
+        result.appStateTotal = result.appState.size()
+        result.remove('appState')
+        stateText = "appState is omitted (${result.appStateTotal} entries)".toString()
+    }
+    result.statusTruncatedNote = ("The status lists were too large for one response, so ${stateText}" +
+        (cut ? "; ${cut.join('; ')}" : "") + ". The app's App Status page in the Hubitat UI shows the values. " +
+        "See hub_get_tool_guide(section='builtin_app_tools_apps').").toString()
+}
+
+// The tools/call response this result would make: JSON inside the text content, so quotes are escaped twice.
+private int _appConfigResultBytes(Map result) {
+    def envelope = jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(result)]]])
+    groovy.json.JsonOutput.toJson(envelope).getBytes('UTF-8').length
 }
 
 // Rule Machine wraps each disabled action or trigger row, and its "Disabled Action" / "Disabled Trigger" legend,
@@ -736,11 +932,13 @@ private Map _appConfigInput(Map element, Map field, Object storedSettings) {
 
 // name -> input type for every setting of an installed app, from statusJson appSettings.
 // Null when the read fails or the shape is not the expected list, so the caller can fail closed.
-private Map _appConfigSettingTypes(Integer appId) {
+private Map _appConfigSettingTypes(Integer appId, Map fetched = [:]) {
     def status
     try {
         status = _rmFetchStatusJson(appId)
+        fetched.status = status
     } catch (Exception e) {
+        fetched.statusError = e
         mcpLog("warn", "hub-admin", "hub_get_app_config: statusJson read for app ${appId} failed (${e.message}); raw settings withheld")
         return null
     }
@@ -2492,7 +2690,7 @@ def toolListInstalledApps(args) {
             }
         }
 
-        if (args?.nameFilter) filtered = _nameFiltered(filtered, args.nameFilter)
+        if (args?.nameFilter) filtered = _nameFiltered(filtered, args.nameFilter, true)
         def paged = _paginateList(filtered, cursor, 50, "hub_list_apps")
         def result = [
             apps: paged.page,
@@ -2657,7 +2855,7 @@ def _getAllToolDefinitions_partCodeManagement() {
                 properties: [
                     scope: [type: "string", enum: ["instances", "types"], description: "What to list. 'instances' (default) = running app instances with parent/child tree; 'types' = installed app-type catalog (community + built-in), each with system/isBuiltIn and menu (Apps/Automations/Integrations tab, null if undeclared).", default: "instances"],
                     filter: [type: "string", enum: ["all", "builtin", "user", "disabled", "parents", "children"], description: "scope='instances' only: category filter."],
-                    nameFilter: [type: "string", description: "Name contains (case-insensitive)."],
+                    nameFilter: [type: "string", description: "Name contains (case-insensitive); for scope='instances' the app type too, so 'Button Rule' finds Button Rules, which are named after their button."],
                     includeHidden: [type: "boolean", description: "scope='instances' only: include hidden apps (typically Hubitat internal). Default: false", default: false],
                     cursor: [type: "string", description: "Opt-in pagination cursor. Omit for unbounded (subject to 120KB guard); pass \"\" for the first page, iterate nextCursor (page size 50)."]
                 ]
@@ -2925,6 +3123,7 @@ A transport drop can lose the response while the hub still commits this write; v
                     appId: [type: "string", description: "Installed-app ID (decimal). From hub_list_apps (scope='instances'), hub_list_rules, or the numeric id in the Hubitat UI URL (/installedapp/configure/<id>)."],
                     pageName: [type: "string", description: "The page to read instead of the default page: a page.hrefs[].page name from a page of this app already read."],
                     includeSettings: [type: "boolean", description: "Include the raw app-internal settings key-value map (default false). Set true only for power-user inspection.", default: false],
+                    includeStatus: [type: "boolean", description: "Also return the app's App Status lists: appState (the app's stored state as [{name, value}], credential-named values redacted), eventSubscriptions and scheduledJobs, whose map data is masked by key name and string data shown as stored, a secret URL query value masked (default false). Works with summary=true. Lists too large for one response come back cut, with statusTruncated=true.", default: false],
                     summary: [type: "boolean", description: "Fast identity-only read: returns the thin app record (id, name, type, disabled, user) and the type's namespace, no config page; pageName/includeSettings ignored.", default: false]
                 ],
                 required: ["appId"]

@@ -10,7 +10,7 @@ private String _nfText(Object value) { _nfEntities(stripHtmlTags(value?.toString
 private String _nfEntities(String value) {
     value.replace('&quot;', '"').replace('&#39;', "'").replace('&apos;', "'").replace('&lt;', '<').replace('&gt;', '>').replace('&nbsp;', ' ').replace('&amp;', '&')
 }
-private String _nfKey(Long id) { "${app.id}:${id}".toString() }
+private String _nfKey(Long id) { "${app?.id}:${id}".toString() }
 private String _nfCallerKey() { "${app.id}:caller:${callerClient == null ? 'main' : 'client:' + callerClient.id}".toString() }
 
 private Map _nfJson(Object value) {
@@ -170,6 +170,9 @@ private Map _nfWire(Map field, String encoded) {
 private void _nfWalk(Object node, Map fields, Map controls, List messages, List unsupported, Map model, int position = 0) {
     if (node instanceof List) { node.eachWithIndex { item, index -> _nfWalk(item, fields, controls, messages, unsupported, model, index) }; return }
     if (!(node instanceof Map)) return
+    // Read before the chain: a comparison chain inside an else-if makes Groovy 2.4 compile the whole chain twice,
+    // and the server class is close to its constant-pool limit.
+    boolean childApp = node.element == 'app' && node.namespace == 'hubitat' && node.appName instanceof String && node.appName && node.name && node.appId?.toString() == model.app?.id?.toString()
     if (node.element == 'input' && node.name && node.type) {
         String name = node.name.toString()
         String type = node.type.toString()
@@ -218,7 +221,7 @@ private void _nfWalk(Object node, Map fields, Map controls, List messages, List 
             if (fields.containsKey(name) && fields[name] != field) throw new IllegalStateException('Native form contains ambiguous fields')
             fields.put(name, field)
         }
-    } else if (node.element == 'app' && node.namespace == 'hubitat' && node.appName instanceof String && node.appName && node.name && node.appId?.toString() == model.app?.id?.toString()) {
+    } else if (childApp) {
         _nfControl(controls, [name: node.name.toString(), value: node.appName, kind: 'create_child', title: _nfText(node.title)])
     } else if (node.element in ['label', 'mode']) {
         _nfAppField(fields, model, node.element == 'mode', node)
@@ -314,7 +317,7 @@ private List _nfDevices(Map field) {
 
 private String _nfValue(Map field, Object value) {
     if (!field.supported || field.disabled || (!field.app_field && field.name =~ /[\[\]\r\n]/)) throw new IllegalArgumentException("Unsupported or disabled native field: ${field.name}")
-    if (_isRedactionMarker(value)) throw new IllegalArgumentException("${field.name} is the redaction marker, not a value; omit the field to keep the stored one")
+    if (_isRedactionMarker(value)) throw new IllegalArgumentException("${field.name} contains a redaction marker, not its real value; send the real value, or omit the field to keep the stored one")
     // A device input also takes the {id: label} map a configuration read returns.
     if (field.device && value instanceof Map) {
         List ids = value.keySet().collect { it.toString() }
@@ -342,7 +345,7 @@ private Map _nfPublic(Map context, List optionsFor) {
         ['device', 'ignore', 'capability', 'present', 'default_value', 'app_field', 'sidecars', 'hub_default', 'nav_problem'].each { result.remove(it) }
         if (field.type == 'password' && _redactsCredentials()) result.redacted = true
         // The whole-result pass keys on a setting's name, and here the token sits under value.
-        else if (field.name ==~ /(?i)access_?token/ && result.value instanceof CharSequence && result.value && _redactsAccessTokens()) result.value = _accessTokenRedactedMarker()
+        else if (field.name ==~ /(?i)access_?token/ && result.value instanceof CharSequence && result.value && _redactsAccessTokens()) { result.value = _accessTokenRedactedMarker(); result.redacted = true }
         // The same name rule as hub_get_app_config: a free-text apiKey or brokerPassword is a secret too.
         else if (_appConfigMasksSetting(field.name, field.type, result.value)) { result.value = _appConfigRedactedMarker(); result.redacted = true }
         if (field.device && field.name in optionsFor) result.options = _nfDevices(field)
@@ -354,6 +357,131 @@ private Map _nfPublic(Map context, List optionsFor) {
     }, messages: context.messages, unsupported: context.unsupported]
 }
 
+// A Rule Machine rule's page prints its local variables as text (the locals table, the variable editor's value), so the
+// values hub_get_rule hides are collected, each -> its marker: a credential-named local, and one named accessToken
+// under Hide access tokens. A value under four characters is left out, since it would match ordinary page text.
+void _nfLocalSecrets(Long id, Map hidden) {
+    def locals = _nrHandle(id).getAllLocalVars()
+    (locals instanceof Map ? locals : [:]).each { name, row ->
+        def value = row instanceof Map ? row.value : row
+        if (value?.toString()?.size() < 4) return
+        if (_appConfigMasksSetting(name?.toString(), row instanceof Map && row.type?.toString() == 'boolean' ? 'bool' : 'text', value)) hidden.put(value.toString(), _appConfigRedactedMarker())
+        else if (_redactsAccessTokens() && name?.toString() ==~ /(?i)access_?token/ && value instanceof CharSequence) hidden.put(value.toString(), _accessTokenRedactedMarker())
+    }
+}
+
+// What a form result is masked with, much as hub_get_app_config masks the same page: secret URL parameters, the lock-code
+// parameters lock names, and the values masked elsewhere wherever the page prints them (a rule's hidden local variables,
+// and the value, stored or shown, of a field hidden by its type or name). unread says why a rule's locals could not be read.
+private Map _nfPageMask(Long id, def nativeApp, Map lock, Map context, Map stored = null) {
+    Map hidden = [:]
+    String unread = null
+    if (_rmIsEditableRuleType(nativeApp?.appType?.namespace, nativeApp?.appType?.name)) {
+        try { _nfLocalSecrets(id, hidden) }
+        catch (Exception failure) {
+            mcpLog('warn', 'rm-native', "form on app ${id}: local variables unreadable (${failure.message}); page text not checked for them")
+            unread = (failure.message ?: failure.toString()).toString()
+        }
+    }
+    Map fields = context?.get('fields') instanceof Map ? context.get('fields') : [:]
+    fields.values().each { Map field ->
+        if (_appConfigMasksSetting(field.name, field.type, field.value)) _appConfigMaskedLeaves(field.value, _appConfigRedactedMarker(), hidden, 1)
+    }
+    // A password field carries no value here, yet the page can print the stored one (a paragraph quoting it).
+    _appConfigStoredSecrets(stored?.findAll { k, v -> fields.containsKey(k?.toString()) }, fields.collectEntries { k, f -> [(k): f.type] }, hidden)
+    [mask: (lock ?: [names: [], codes: []]) + [texts: hidden], unread: unread]
+}
+
+// mask with every stored secret App Status types added (see _appStatusSecrets): for a failure's text, which can quote
+// any stored value. The read is made only here, on a failure. unread says why it failed, and the log says so too.
+Map _nfFailureMask(Long id, Map mask, Map known = null) {
+    Map hidden = [:] + (mask.texts ?: [:])
+    String unread = _appStatusSecrets(id as Integer, [:], hidden, known)
+    if (unread) mcpLog('warn', 'rm-native', "app ${id}: stored secrets could not be checked against a failure's text (${unread})")
+    [mask: mask + [texts: hidden], unread: unread]
+}
+
+// What a client is told when App Status could not be read for a failure's text: it is masked only as far as it could be.
+String _nfUncheckedNote(String unread) {
+    "Stored secrets could not be checked against this error text (App Status unreadable: ${unread}), so only URL secrets and lock codes are masked in it; retry for a fully masked error.".toString()
+}
+
+// A failure's text and its log entry, masked: lock (URL secrets, lock codes), a rule's credential-named locals when
+// locals, and, for a page's error (any failure when always), every stored secret App Status types, since a failed page
+// names no secret input. With no id only URL secrets are masked. Returns [error], plus unchecked (a note for the
+// client) when App Status could not be read.
+Map _nfFailureLogged(Long id, String what, Throwable failure, Map lock = null, boolean locals = false, boolean always = false) {
+    String error
+    Map mask = null
+    String unread = null
+    try {
+        Map hidden = [:]
+        if (id != null && locals) {
+            try { _nfLocalSecrets(id, hidden) }
+            catch (Exception unreadLocals) { mcpLog('warn', 'rm-native', "app ${id}: local variables unreadable (${unreadLocals.message}); the failure's text not checked for them") }
+        }
+        mask = (lock ?: [names: [], codes: []]) + [texts: hidden]
+        if (id != null && (always || failure.message?.contains('Native form reported an error'))) {
+            Map checked = _nfFailureMask(id, mask)
+            mask = checked.mask
+            unread = checked.unread
+        }
+        error = failure.message == null ? null : _ruleSecretsMasked(failure.message.toString(), mask)
+    } catch (Exception unmasked) {
+        mask = null
+        error = "The operation failed, and its error text could not be masked (${unmasked.class.name}), so it is left out.".toString()
+    }
+    _nfLogFailure("${what}: ${error}".toString(), failure, mask)
+    [error: error] + (unread ? [unchecked: _nfUncheckedNote(unread)] : [:])
+}
+
+// Logs a failure whose text can quote stored values, its message already masked. The stack is masked whole, then cut,
+// so a secret across the cut cannot leave a prefix; with no mask (masking failed) only the class name and the first
+// frames are logged, which carry no page values.
+void _nfLogFailure(String message, Throwable failure, Map mask) {
+    String stack
+    if (mask == null) stack = "${failure.class.name} (message withheld: masking failed)\n${_nfFrames(failure)}".toString()
+    else {
+        try {
+            String trace = null
+            try { trace = getStackTrace(failure)?.toString() } catch (Exception ignored) { }
+            if (!trace) trace = "${failure.class.name}: ${failure.message}\n${_nfFrames(failure)}".toString()
+            String line = _exceptionWithLine(failure)
+            stack = _ruleSecretsMasked(trace.startsWith(line) ? trace : "${line}\n${trace}".toString(), mask).take(2000)
+        } catch (Exception unmasked) { stack = 'stack withheld: masking failed' }
+    }
+    mcpLog('error', 'rm-native', message, null, [stackTrace: stack])
+}
+
+// A failure's first frames, read only where they are logged: frame text names code, never page values.
+private String _nfFrames(Throwable failure) {
+    try { return failure.getStackTrace()?.take(5)?.collect { it.toString() }?.join('\n') ?: '' }
+    catch (Exception ignored) { return '' }
+}
+
+// Only display text is rewritten (titles, descriptions, option and device labels, messages, field values); names,
+// control ids, option values and page names are sent back to the hub, so they stay. scrub hands _ruleSecretsMasked the
+// row's name, by which it judges a {name, value} row (a lock-code parameter's value). A field whose value changed has
+// redacted:true and must not be written back.
+private Map _nfMaskPage(Map pub, Map pageMask) {
+    Map mask = pageMask.mask
+    if (pageMask.unread) pub.localVariablesError = "The rule's local variables could not be read (${pageMask.unread}), so a credential-named local's value is not masked where the page prints it.".toString()
+    Closure scrub = { Map row, List keys -> row + _ruleSecretsMasked(row.findAll { k, v -> k in keys || k == 'name' }, mask).findAll { k, v -> k != 'name' } }
+    pub.put('fields', pub.get('fields').collect { Map field ->
+        // A choice input's value is an option key, device or mode id, sent back as it stands (see _appConfigChoiceInput).
+        Map out = scrub(field, _appConfigChoiceInput(field) ? ['title', 'description'] : ['title', 'description', 'value'])
+        if (_redactsAccessTokens() && out.value instanceof CharSequence) out.value = _redactAccessTokens(out.value)
+        if (out.value != field.value) out.redacted = true
+        if (out.options instanceof List) out.options = out.options.collect { it instanceof Map ? it + [label: _ruleSecretsMasked(it.label, mask)] : it }
+        out
+    })
+    pub.controls = pub.controls.collect { scrub(it, ['title', 'confirmation']) }
+    pub.page = scrub(pub.page, ['title'])
+    pub.messages = _ruleSecretsMasked(pub.messages, mask)
+    pub.unsupported = _ruleSecretsMasked(pub.unsupported, mask)
+    pub
+}
+
 // The recovery point a form workflow takes before its first render: Rule Machine rules and Button
 // Rules use their exact native export, the Rule Machine parent has no child state to restore, and
 // every other classic app uses the generic configuration snapshot of the page being worked on (page
@@ -362,7 +490,7 @@ private Map _nfPublic(Map context, List optionsFor) {
 private Map _nfBackup(Long id, def nativeApp, String page) {
     boolean builtIn = nativeApp?.appType?.namespace == 'hubitat'
     if (builtIn && nativeApp.appType.name == 'Rule Machine') return [skipped: true, reason: 'Parent creation/navigation has no existing child state to restore; opening a child starts its own protected workflow']
-    if (builtIn && nativeApp.appType.name in ['Rule-5.1', 'Button Rule-5.1']) return _ndEditBackup(id, 'pre-native-form')
+    if (_rmIsEditableRuleType(nativeApp?.appType?.namespace, nativeApp?.appType?.name)) return _ndEditBackup(id, 'pre-native-form')
     if (_effectiveBackupSetting('backupBeforeRuleEdits') == 'false') return [skipped: true, reason: 'Automatic pre-edit backups are disabled']
     _rmBackupBeforeEdit(id.toInteger(), 'pre-native-form', page)
 }
@@ -394,7 +522,7 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
     Map body = [:] + context.envelope
     supplied.each { name, value ->
         Map field = context.get('fields').get(name)
-        if (!field && context.controls.values().any { it.kind == 'button' && it.name == name }) throw new IllegalArgumentException("${name} is a button on the current native page, not a field; activate its control_id instead")
+        if (!field && context.controls.values().any { it.kind == 'button' && it.name == name }) throw new IllegalArgumentException("${name} is a button on the current native page, not a field; activate its ${_nfKeyNames(toolName).control} instead")
         if (!field) throw new IllegalArgumentException("Field is not present on the current native page: ${name}")
         body.putAll(_nfWire(field, _nfValue(field, value)))
     }
@@ -421,7 +549,7 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
     String reloadPath = null
     if (activate) {
         control = context.controls[activate]
-        if (!control) throw new IllegalArgumentException('Choose one exact returned native control_id')
+        if (!control) throw new IllegalArgumentException("Choose one exact returned native ${_nfKeyNames(toolName).control}".toString())
         if (control.disabled) throw new IllegalArgumentException('The native control is disabled')
         if (control.kind == 'local_app' && supplied) throw new IllegalArgumentException('Submit fields separately before opening another native app form')
         if (control.kind == 'create_child' && supplied) throw new IllegalArgumentException('Submit parent fields separately before creating a child')
@@ -532,31 +660,41 @@ private void _nfForget(Long id) {
     if (NATIVE_FORM_CONTEXTS[key]?.app_id == id) NATIVE_FORM_CONTEXTS.remove(key)
 }
 
-Map toolCallAppForm(Map args, String toolName = 'hub_set_rule') {
-    if (args.keySet().any { !(it in ['app_id', 'steps', 'options_for', 'confirm', 'bestPracticeKey']) } || !args.app_id?.toString()?.isLong() || args.app_id.toString().toLong() < 1) throw new IllegalArgumentException('A positive app_id is required')
+// hub_set_rule spells its keys in camelCase (its results are renamed by _ndCamelForm); hub_set_native_app keeps its snake_case names.
+private Map _nfKeyNames(String toolName) {
+    toolName == 'hub_set_rule' ? [id: 'ruleId', expect: 'expectPage', options: 'optionsFor', control: 'controlId'] : [id: 'app_id', expect: 'expect_page', options: 'options_for', control: 'control_id']
+}
+
+Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
+    Map names = _nfKeyNames(toolName)
+    String idKey = names.id
+    String expectKey = names.expect
+    def rawId = args.get(idKey)
+    if (args.keySet().any { !(it in [idKey, 'steps', names.options, 'confirm', 'bestPracticeKey']) } || _exactIntId(rawId) == null) throw new IllegalArgumentException("A positive ${idKey} is required".toString())
     if (!(args.steps instanceof List) || args.steps.size() < 1 || args.steps.size() > 16) throw new IllegalArgumentException('Provide 1 through 16 open/submit steps')
-    List optionsFor = args.options_for ?: []
-    if (!(optionsFor instanceof List) || optionsFor.size() > 32 || optionsFor.any { !(it instanceof String) }) throw new IllegalArgumentException('options_for must contain at most 32 field names')
+    List optionsFor = args.get(names.options) ?: []
+    if (!(optionsFor instanceof List) || optionsFor.size() > 32 || optionsFor.any { !(it instanceof String) }) throw new IllegalArgumentException("${names.options} must contain at most 32 field names".toString())
     args.steps.each { step ->
         if (!(step instanceof Map) || !(step.kind in ['open', 'submit'])) throw new IllegalArgumentException('Unknown form step')
-        List keys = step.kind == 'open' ? ['kind', 'page', 'from'] : ['kind', 'expect_page', 'fields', 'activate']
-        if (step.keySet().any { !(it in keys) }) throw new IllegalArgumentException('Unknown form step property')
+        List keys = step.kind == 'open' ? ['kind', 'page', 'from'] : ['kind', expectKey, 'fields', 'activate']
+        def unknownKey = step.keySet().find { !(it in keys) }
+        if (unknownKey != null) throw new IllegalArgumentException("Unknown form step property: ${unknownKey}".toString())
         if (step.kind == 'open' && step.page != null && (!(step.page instanceof String) || !(step.page ==~ /[A-Za-z_][A-Za-z0-9_.-]*/))) throw new IllegalArgumentException('A registered native page name is required')
         if (step.kind == 'open' && step.from != null && (step.page == null || !(step.from instanceof String) || !(step.from ==~ /[A-Za-z_][A-Za-z0-9_.-]*/))) throw new IllegalArgumentException('from names the parent page of the opened page and requires page')
-        if (step.kind == 'submit' && (!(step.expect_page instanceof String) || (step.get('fields') != null && !(step.get('fields') instanceof Map)))) throw new IllegalArgumentException('Submit requires expect_page and an optional fields object')
-        if (step.activate != null && !(step.activate instanceof String)) throw new IllegalArgumentException('activate requires a returned control_id string')
+        if (step.kind == 'submit' && (!(step.get(expectKey) instanceof String) || (step.get('fields') != null && !(step.get('fields') instanceof Map)))) throw new IllegalArgumentException("Submit requires ${expectKey} and an optional fields object".toString())
+        if (step.activate != null && !(step.activate instanceof String)) throw new IllegalArgumentException("activate requires a returned ${names.control} string".toString())
         def marked = step.get('fields') instanceof Map ? step.get('fields').find { k, v -> _isRedactionMarker(v) } : null
-        if (marked) throw new IllegalArgumentException("${marked.key} is the redaction marker, not a value; omit the field to keep the stored one")
+        if (marked) throw new IllegalArgumentException("${marked.key} contains a redaction marker, not its real value; send the real value, or omit the field to keep the stored one")
     }
     requireDestructiveConfirm(args.confirm)
-    Long id = args.app_id.toString().toLong()
+    Long id = _exactIntId(rawId) as Long
     _requireUnprotectedAppMutation(id, 'edit native form')
     def nativeApp = getAppByAppId(id)
-    if (nativeApp?.id?.toString() != id.toString()) throw new IllegalArgumentException('app_id must identify an installed app')
+    if (nativeApp?.id?.toString() != id.toString()) throw new IllegalArgumentException("${idKey} must identify an installed app".toString())
     if (nativeApp.disabled == true) throw new IllegalArgumentException('Enable the app before editing its form')
     String key = _nfCallerKey()
     try { _nfAcquire(id) }
-    catch (IllegalStateException busy) { return [success: false, app_id: id, error: busy.message, note: 'Wait for the running form operation to finish, then retry.'] }
+    catch (IllegalStateException busy) { return [success: false, (idKey): id, error: busy.message, note: 'Wait for the running form operation to finish, then retry.'] }
     List completed = []
     List defaultsPosted = []
     List defaultsNotPosted = []
@@ -566,6 +704,8 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_rule') {
     Map labelOutcome = [:]
     Map context = NATIVE_FORM_CONTEXTS[key]
     Map backup = null
+    Map pageLock = null
+    Map pageSettings = null
     try {
         if (context && context.expires < now()) { NATIVE_FORM_CONTEXTS.remove(key); context = null }
         if (context && context.app_id != id) context = null
@@ -581,7 +721,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_rule') {
                 model = _nfPage(id, step.page)
             } else {
                 if (!context) throw new IllegalArgumentException('Open the native form first; its context has expired or is unavailable')
-                if (step.expect_page != context.page.name) throw new IllegalArgumentException('expect_page does not match the last returned native page')
+                if (step.get(expectKey) != context.page.name) throw new IllegalArgumentException("${expectKey} does not match the last returned native page".toString())
                 Map plan = _nfPrepare(id, context, step.get('fields') ?: [:], step.activate, toolName)
                 if (backup == null) backup = _nfBackup(id, nativeApp, context.page.name ?: null)
                 attempted = true
@@ -603,18 +743,40 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_rule') {
                 if (index + 1 < args.steps.size()) throw new IllegalStateException('Native navigation ended the form; remaining steps were not executed')
             } else {
                 context = _nfContext(id, model, step.kind == 'open' ? step.from : null)
+                pageSettings = model.settings instanceof Map ? model.settings : [:]
+                pageLock = _ruleLockParams(pageSettings)
                 context.backup = backup
                 _nfCache(key, context)
                 completed << [kind: step.kind, page: context.page.name]
             }
         }
-        [success: true, app_id: id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (navigation ? [navigated_app_id: navigation.app_id, navigated_page: navigation.page] : [:]) + (createdId == null ? [:] : [created_app_id: createdId]) + (context ? _nfPublic(context, optionsFor) : [closed: true]) + _nfLabelReport(labelOutcome)
+        [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (navigation ? [navigated_app_id: navigation.app_id, navigated_page: navigation.page] : [:]) + (createdId == null ? [:] : [created_app_id: createdId]) + (context ? _nfMaskPage(_nfPublic(context, optionsFor), _nfPageMask(id, nativeApp, pageLock, context, pageSettings)) : [closed: true]) + _nfLabelReport(labelOutcome)
     } catch (Exception failure) {
-        mcpLogError('rm-native', "${toolName} form failed for app ${id}: ${failure.message}".toString(), failure)
+        // The page's own error text can quote a stored value (RM's "For input string" quotes the setting it failed on),
+        // so it is masked as the page would be.
         // A lost response can follow a successful write; stale controls must never be replayed automatically.
         if (attempted) NATIVE_FORM_CONTEXTS.remove(key)
-        [success: false, app_id: id, partial: attempted, completed: completed, error: failure.message?.toString(),
-         reopen_required: attempted, remaining_steps: args.steps.size() - completed.size()] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (backup == null ? [:] : [backup: backup]) + (navigation ? [navigated_app_id: navigation.app_id, navigated_page: navigation.page, closed: true] : [:]) + (createdId == null ? [:] : [created_app_id: createdId])
+        String error
+        String unread = null
+        Map mask = null
+        try {
+            mask = _nfPageMask(id, nativeApp, pageLock, context, pageSettings).mask
+            // A failed page renders no inputs to say which settings are secret, and a context cached by an earlier call
+            // keeps no values.
+            if (failure.message?.contains('Native form reported an error')) {
+                Map checked = _nfFailureMask(id, mask, pageSettings)
+                mask = checked.mask
+                unread = checked.unread
+            }
+            error = failure.message == null ? null : _ruleSecretsMasked(failure.message.toString(), mask)
+        }
+        catch (Exception unmasked) {
+            mask = null
+            error = "The form failed, and its error text could not be masked (${unmasked.class.name}), so it is left out.".toString()
+        }
+        _nfLogFailure("${toolName} form failed for app ${id}: ${error}".toString(), failure, mask)
+        [success: false, (idKey): id, partial: attempted, completed: completed, error: error,
+         reopen_required: attempted, remaining_steps: args.steps.size() - completed.size()] + (unread ? [note: _nfUncheckedNote(unread)] : [:]) + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (backup == null ? [:] : [backup: backup]) + (navigation ? [navigated_app_id: navigation.app_id, navigated_page: navigation.page, closed: true] : [:]) + (createdId == null ? [:] : [created_app_id: createdId])
     } finally { _nfRelease(id) }
 }
 

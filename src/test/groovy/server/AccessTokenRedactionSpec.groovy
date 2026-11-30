@@ -41,6 +41,19 @@ class AccessTokenRedactionSpec extends ToolSpecBase {
 
     void cleanup() { script.callerClient = null }
 
+    // Live: hub_get_source of an app holding "http://h/x?accessToken=${state.accessToken}&a=1" read the expression as
+    // the marker, so writing that source back would have broken the app.
+    def "a Groovy expression after an access-token parameter is source code, never a token, and stays"() {
+        expect:
+        script._redactAccessTokens(text) == expected
+
+        where:
+        text                                                              || expected
+        'def u() { "http://h/x?accessToken=${state.accessToken}&a=1" }'   || 'def u() { "http://h/x?accessToken=${state.accessToken}&a=1" }'
+        'def u() { "http://h/x?access_token=$token&a=1" }'                || 'def u() { "http://h/x?access_token=$token&a=1" }'
+        'http://h/x?accessToken=TOK1&a=1'                                 || 'http://h/x?accessToken=' + MARKER + '&a=1'
+    }
+
     @spock.lang.Unroll
     def "tokens come back unchanged when redactAccessTokens is off (useGateways=#useGateways)"() {
         given:
@@ -105,11 +118,32 @@ class AccessTokenRedactionSpec extends ToolSpecBase {
         result.page.sections[0].inputs.find { it.name == 'accessToken' }.value == MARKER
     }
 
-    def "a token key holding a structure is walked, not replaced"() {
+    // A rule's local named accessToken sits in allLocalVars as {type, value}: its value is the token, whatever it holds.
+    def "a token key holding a {type, value} local has its value masked whole; any other structure is walked"() {
         when:
-        def out = script._redactAccessTokens([accessToken: [value: "x?access_token=${TOKEN}"], list: ["a", 1, null]])
+        def out = script._redactAccessTokens([accessToken: [type: 'string', value: "x?access_token=${TOKEN}"], list: ["a", 1, null],
+                                              access_token: [[note: "x?access_token=${TOKEN}"]]])
 
         then:
-        out == [accessToken: [value: "x?access_token=${MARKER}".toString()], list: ["a", 1, null]]
+        out == [accessToken: [type: 'string', value: MARKER], list: ["a", 1, null], access_token: [[note: "x?access_token=${MARKER}".toString()]]]
+    }
+
+    @spock.lang.Unroll
+    def "an accessToken held as a {name, value} row inside a state value follows the toggle (redactAccessTokens=#on)"() {
+        given:
+        settingsMap.redactAccessTokens = on
+        hubGet.register('/installedapp/statusJson/35') { params ->
+            JsonOutput.toJson([installedApp: [id: 35], appSettings: [], eventSubscriptions: [], scheduledJobs: [],
+                               appState: [[name: 'cache', value: [[name: 'accessToken', value: TOKEN], [name: 'room', value: 'den']]]]])
+        }
+
+        when:
+        def rows = script._appStatusRead(35).appState.find { it.name == 'cache' }.value
+
+        then:
+        rows == [[name: 'accessToken', value: on ? MARKER : TOKEN], [name: 'room', value: 'den']]
+
+        where:
+        on << [true, false]
     }
 }

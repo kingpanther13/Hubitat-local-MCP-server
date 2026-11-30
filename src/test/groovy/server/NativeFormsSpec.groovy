@@ -925,6 +925,339 @@ class NativeFormsSpec extends ToolSpecBase {
         !fields.find { it.name == 'zipCode' }.containsKey('redacted')
     }
 
+    // Live: a rule's selectActions page printed an HTTP action's URL secrets, a credential-named local's value and an
+    // accessToken local in clear, in control titles, messages and the variable editor's field, which hub_get_app_config
+    // masks for the same page.
+    private void rulePageWithSecrets() {
+        script.metaClass.getAppByAppId = { Long id -> [id: id, appType: [namespace: 'hubitat', name: 'Rule-5.1'], disabled: false] }
+        script.metaClass._nrHandle = { Long id -> [getAllLocalVars: { -> [apiKey: [type: 'string', value: 'SECRETVAL77'], accessToken: [type: 'string', value: 'TOKVAL1234'], note: [type: 'string', value: 'plain-note']] }] as Expando }
+        model.configPage.sections[0].input << [element: 'input', name: 'editAct', type: 'button', title: 'Send GET to: http://bob:SECRETPASS@example.invalid/api?apikey=SECRETKEY&x=1']
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'Edit value of apiKey: SECRETVAL77']
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'Edit value of hookUrl: http://x/h?token=SECRET9&x=1']
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'Edit value of accessToken: TOKVAL1234']
+        model.configPage.sections[0].input << [element: 'input', name: 'varV', type: 'textarea', title: 'Value of apiKey', defaultValue: 'SECRETVAL77']
+        model.configPage.sections[0].input << [element: 'input', name: 'noteV', type: 'textarea', defaultValue: 'plain-note']
+    }
+
+    def 'a rule form masks URL secrets, credential-named locals and access tokens as hub_get_app_config does'() {
+        given:
+        settingsMap.redactAccessTokens = true
+        rulePageWithSecrets()
+        when:
+        def result = open()
+        String text = JsonOutput.toJson(result)
+        then:
+        result.success
+        ['SECRETPASS', 'SECRETKEY', 'SECRETVAL77', 'SECRET9', 'TOKVAL1234'].every { !text.contains(it) }
+        result.controls.find { it.name == 'editAct' }.title == 'Send GET to: http://bob:***redacted (password)***@example.invalid/api?apikey=***redacted (password)***&x=1'
+        result.messages.contains('Edit value of apiKey: ***redacted (password)***')
+        result.messages.contains('Edit value of hookUrl: http://x/h?token=***redacted (password)***&x=1')
+        result.messages.contains('Edit value of accessToken: ***redacted (access token)***')
+        result.fields.find { it.name == 'varV' }.value == '***redacted (password)***'
+        result.fields.find { it.name == 'varV' }.redacted == true
+        result.fields.find { it.name == 'noteV' }.value == 'plain-note'
+        !result.fields.find { it.name == 'noteV' }.containsKey('redacted')
+        result.controls.find { it.name == 'editAct' }.control_id.startsWith('editAct')
+    }
+
+    def 'a masked form field value sent back is refused before anything is posted'() {
+        given:
+        rulePageWithSecrets()
+        String masked = open().fields.find { it.name == 'varV' }.value
+        calls.clear()
+        when:
+        submit([varV: masked])
+        then:
+        def failure = thrown(IllegalArgumentException)
+        failure.message.contains('varV contains a redaction marker')
+        calls.empty
+    }
+
+    def 'with Hide passwords and credentials off, a rule form still masks an accessToken local under Hide access tokens'() {
+        given:
+        settingsMap.redactCredentials = false
+        settingsMap.redactAccessTokens = true
+        rulePageWithSecrets()
+        when:
+        def result = open()
+        then:
+        result.messages.contains('Edit value of accessToken: ***redacted (access token)***')
+        result.messages.contains('Edit value of apiKey: SECRETVAL77')
+        result.fields.find { it.name == 'varV' }.value == 'SECRETVAL77'
+    }
+
+    def 'a form on an app that is not a rule masks URL secrets without reading local variables'() {
+        given:
+        script.metaClass._nrHandle = { Long id -> throw new AssertionError('locals read for an app that is not a rule') }
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'Endpoint: http://x/h?apikey=SECRETKEY&x=1']
+        when:
+        def result = open()
+        then:
+        result.messages.contains('Endpoint: http://x/h?apikey=***redacted (password)***&x=1')
+    }
+
+    def 'hub_set_rule form via dispatch returns the masked page (useGateways=#useGateways)'() {
+        given:
+        settingsMap.useGateways = useGateways
+        settingsMap.redactAccessTokens = true
+        rulePageWithSecrets()
+        when:
+        def response = mcpDriver.callTool('hub_set_rule', [operation: 'form', ruleId: 42, args: [steps: [[kind: 'open']]], confirm: true])
+        def inner = mcpDriver.parseInner(response)
+        then:
+        response.result.isError != true
+        inner.success == true
+        inner.fields.find { it.name == 'varV' }.redacted == true
+        ['SECRETPASS', 'SECRETKEY', 'SECRETVAL77', 'SECRET9', 'TOKVAL1234'].every { !response.toString().contains(it) }
+        where:
+        useGateways << [true, false]
+    }
+
+    // Live: an integer local holding a URL made the rule's page fail with For input string: "<the URL>", returned in
+    // clear while hub_get_app_config's configPageError masked it.
+    def "a failed step's error text is masked as the page would be"() {
+        given:
+        rulePageWithSecrets()
+        model.configPage.error = 'For input string: "http://u:PW77@h.example/?token=Q123" near SECRETVAL77'
+        when:
+        def result = open()
+        then:
+        !result.success
+        result.error == 'Native form reported an error: For input string: "http://u:***redacted (password)***@h.example/?token=***redacted (password)***" near ***redacted (password)***; inspect the native editor and logs'
+    }
+
+    // Live: the logged message was masked while its stackTrace, which opens with the raw failure message, was not.
+    def "a failed step's log entry is masked in its message and its stack"() {
+        given:
+        rulePageWithSecrets()
+        model.configPage.error = 'For input string: "http://u:PW77@h.example/?token=Q123" near SECRETVAL77'
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+        when:
+        open()
+        Map entry = records.find { it.level == 'error' }
+        then:
+        entry.message.contains('token=***redacted (password)***')
+        entry.extra.stackTrace.contains('token=***redacted (password)***')
+        ['PW77', 'Q123', 'SECRETVAL77'].every { !entry.toString().contains(it) }
+    }
+
+    def "a failure whose text cannot be masked is logged without its message or stack"() {
+        given:
+        rulePageWithSecrets()
+        model.configPage.error = 'For input string: "http://u:PW77@h.example/?token=Q123"'
+        script.metaClass._appConfigStoredSecrets = { Map settings, Map types, Map hidden -> throw new IllegalStateException('mask broke') }
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+        when:
+        def result = open()
+        Map entry = records.find { it.level == 'error' }
+        then:
+        result.error.contains('could not be masked (java.lang.IllegalStateException)') && !result.error.contains('mask broke')
+        entry.extra.stackTrace.startsWith('java.lang.IllegalStateException (message withheld: masking failed)\n')
+        entry.extra.stackTrace.readLines().size() > 1
+        !entry.toString().contains('PW77') && !entry.toString().contains('Q123')
+    }
+
+    def "a stack whose masking fails is withheld, saying so, while the masked message stays"() {
+        given:
+        rulePageWithSecrets()
+        model.configPage.error = 'For input string: "http://u:PW77@h.example/"'
+        script.metaClass._exceptionWithLine = { Throwable t -> throw new IllegalStateException('no line') }
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+        when:
+        open()
+        Map entry = records.find { it.level == 'error' }
+        then:
+        entry.message.contains('http://u:***redacted (password)***@h.example/')
+        entry.extra.stackTrace == 'stack withheld: masking failed'
+    }
+
+    def "a stack is masked whole before it is cut, so a secret across the cut leaves no prefix"() {
+        given:
+        model.settings.credential = 'R18SECRETPW'
+        model.configPage.error = 'For input string: "R18SECRETPW"'
+        String trace = ('x' * 1995) + 'R18SECRETPW tail'
+        script.metaClass.getStackTrace = { Throwable t -> trace }
+        statusRows([[name: 'credential', type: 'password', value: 'R18SECRETPW']])
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+        when:
+        open()
+        Map entry = records.find { it.level == 'error' }
+        then:
+        entry.extra.stackTrace.size() <= 2000
+        !entry.extra.stackTrace.contains('R18S')
+    }
+
+    // App Status as the hub lists it: each setting with its type and stored value.
+    private void statusRows(List rows) {
+        script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30, boolean retry = false ->
+            calls << [path: path, query: query]
+            JsonOutput.toJson(path.startsWith('/installedapp/statusJson/') ? [appSettings: rows, appState: [], eventSubscriptions: [], scheduledJobs: []] :
+                path == '/device/listJson' ? devices : model)
+        }
+    }
+
+    // Live: a page that throws on a stored password (Integer.parseInt of it) quoted the password in its error, and no
+    // rendered input said it was one: a fresh open, a submit in a later call (whose cached context keeps no values),
+    // and the log all carried it in clear.
+    def "a page error quoting a stored password is masked by its App Status type (#label)"() {
+        given:
+        model.settings = [brokerPw: 'R18SECRETPW']
+        model.configPage.sections[0].input << [element: 'input', name: 'boom', type: 'bool', submitOnChange: true]
+        statusRows([[name: 'brokerPw', type: 'password', value: 'R18SECRETPW'], [name: 'lockCodeDevices', type: 'capability.lock', value: null]])
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+        if (later) assert open().success
+        model.configPage.error = 'For input string: "R18SECRETPW"'
+        when:
+        def result = later ? submit([boom: true]) : open()
+        then:
+        !result.success
+        result.error == 'Native form reported an error: For input string: "***redacted (password)***"; inspect the native editor and logs'
+        !records.toString().contains('R18SECRETPW')
+        records.any { it.level == 'error' && it.message.contains('***redacted (password)***') }
+        where:
+        label                   | later
+        'a fresh open'          | false
+        'a submit in a later call' | true
+    }
+
+    def "a page error is still masked as far as it can be when App Status cannot be read, and the log says so"() {
+        given:
+        model.configPage.error = 'For input string: "http://u:PW77@h.example/"'
+        script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30, boolean retry = false ->
+            if (path.startsWith('/installedapp/statusJson/')) throw new IllegalStateException('hub busy')
+            JsonOutput.toJson(model)
+        }
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message] }
+        when:
+        def result = open()
+        then:
+        result.error.contains('http://u:***redacted (password)***@h.example/')
+        result.note.startsWith('Stored secrets could not be checked against this error text (App Status unreadable: hub busy)')
+        records.any { it.level == 'warn' && it.message.contains('stored secrets could not be checked') && it.message.contains('hub busy') }
+    }
+
+    // Live: a password field carries no value in the form, so a paragraph quoting its stored value was returned in clear.
+    def "a page printing a password field's stored value has it masked"() {
+        given:
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'Broker login: private-password']
+        when:
+        def result = open()
+        then:
+        result.success
+        result.messages.contains('Broker login: ***redacted (password)***')
+        !JsonOutput.toJson(result).contains('private-password')
+    }
+
+    // Live: a password temp rewrote the id temperatureSensor, and a 3-character pw1 came back in clear.
+    def "a stored password is masked in display text only, a short one as a whole word (#password)"() {
+        given:
+        model.settings.credential = password
+        model.configPage.sections[0].input << [element: 'input', name: 'temperatureSensor', type: 'button', title: "Read ${password}".toString()]
+        model.configPage.sections[0].input << [element: 'input', name: 'temperatureNote', type: 'text', title: 'Note']
+        model.configPage.sections[0].input << [element: 'paragraph', description: "Broker login: ${password} (saved); ${password}2 and x${password} stay".toString()]
+        when:
+        def result = open()
+        then:
+        result.success
+        result.messages.contains('Broker login: ***redacted (password)*** (saved); ' + kept)
+        result.controls.find { it.name == 'temperatureSensor' }.title == 'Read ***redacted (password)***'
+        result.fields*.name.contains('temperatureNote')
+        where:
+        password | kept
+        'temp'   | '***redacted (password)***2 and x***redacted (password)*** stay'
+        'pw1'    | 'pw12 and xpw1 stay'
+    }
+
+    def "a choice field's value equal to a short secret, and a picked device id equal to one, are kept"() {
+        given: 'the password and the enum value are both pw1; pinCode and the picked device id are both 13'
+        devices = [[id: 13, label: 'Porch'], [id: 8, label: 'Fixture two']]
+        model.settings.credential = 'pw1'
+        model.settings.pinCode = '13'
+        model.settings.selection = ['pw1']
+        model.settings.devices = ['13': 'Porch']
+        model.configPage.sections[0].input.find { it.name == 'selection' }.options = [['pw1': 'Alpha'], ['b': 'Beta']]
+        model.configPage.sections[0].input << [element: 'input', name: 'pinCode', type: 'text', title: 'PIN']
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'PIN 13 and pw1 set']
+        when:
+        def result = open()
+        def fields = result.fields.collectEntries { [(it.name): it] }
+        then:
+        result.success
+        result.messages.contains('PIN ***redacted (password)*** and ***redacted (password)*** set')
+        fields.selection.value == ['pw1'] && !fields.selection.redacted
+        fields.devices.value == ['13'] && !fields.devices.redacted
+        fields.pinCode.value == '***redacted (password)***' && fields.pinCode.redacted
+    }
+
+    def 'a rule whose local variables cannot be read still returns its form, URL secrets masked, with localVariablesError'() {
+        given:
+        rulePageWithSecrets()
+        script.metaClass._nrHandle = { Long id -> [getAllLocalVars: { -> throw new IllegalStateException('locals gone') }] as Expando }
+        when:
+        def result = open()
+        then:
+        result.success
+        result.localVariablesError.contains('locals gone')
+        result.controls.find { it.name == 'editAct' }.title == 'Send GET to: http://bob:***redacted (password)***@example.invalid/api?apikey=***redacted (password)***&x=1'
+    }
+
+    def 'a field named accessToken reads the access-token marker with redacted:true under Hide access tokens'() {
+        given:
+        settingsMap.redactAccessTokens = true
+        model.settings.accessToken = 'FORMTOK123'
+        model.configPage.sections[0].input << [element: 'input', name: 'accessToken', type: 'text']
+        when:
+        def field = open().fields.find { it.name == 'accessToken' }
+        then:
+        field.value == '***redacted (access token)***'
+        field.redacted == true
+    }
+
+    // Live: optionsFor listed a device labelled with an apikey= URL in clear, which hub_get_app_config masks.
+    def "device and option labels, unsupported entries and a credential-named field's value printed elsewhere are masked"() {
+        given:
+        devices = [[id: 7, label: 'cam http://192.0.2.1/?apikey=DEVKEY1'], [id: 8, label: 'Fixture two']]
+        model.settings.apiKey = 'FIELDKEY99'
+        model.configPage.sections[0].input << [element: 'input', name: 'apiKey', type: 'text']
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'Current key: FIELDKEY99']
+        model.configPage.sections[0].input << [element: 'input', name: 'pickUrl', type: 'enum', options: [['u1': 'http://h/?token=OPTKEY1']]]
+        model.configPage.sections[0].input << [element: 'href', name: 'ext', url: 'http://h/', title: 'Open http://h/?apikey=NAVKEY1']
+        when:
+        def result = script.toolCallAppForm([app_id: 42, steps: [[kind: 'open']], options_for: ['devices'], confirm: true])
+        String text = JsonOutput.toJson(result)
+        then:
+        result.success
+        ['DEVKEY1', 'FIELDKEY99', 'OPTKEY1', 'NAVKEY1'].every { !text.contains(it) }
+        result.fields.find { it.name == 'devices' }.options.find { it.value == '7' }.label == 'cam http://192.0.2.1/?apikey=***redacted (password)***'
+        result.fields.find { it.name == 'pickUrl' }.options == [[value: 'u1', label: 'http://h/?token=***redacted (password)***']]
+        result.messages.contains('Current key: ***redacted (password)***')
+        result.unsupported.contains('Navigation requires a browser: Open http://h/?apikey=***redacted (password)***')
+    }
+
+    def 'a form on a page whose settings hold a setCode PIN masks it in titles, paragraphs and its field'() {
+        given:
+        model.settings['cCmd.3'] = 'setCode'
+        model.settings['cpVal2.3'] = '482913'
+        model.configPage.sections[0].input << [element: 'input', name: 'cpVal2.3', type: 'text', title: 'Code']
+        model.configPage.sections[0].input << [element: 'input', name: 'editAct3', type: 'button', title: 'Lock: setCode(1, 482913, Guest)']
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'Action 3 sets code 482913 on the lock']
+        when:
+        def result = open()
+        then:
+        result.success
+        !JsonOutput.toJson(result).contains('482913')
+        result.fields.find { it.name == 'cpVal2.3' }.value == '***redacted (password)***'
+        result.fields.find { it.name == 'cpVal2.3' }.redacted == true
+        result.controls.find { it.name == 'editAct3' }.title == 'Lock: setCode(1, ***redacted (password)***, Guest)'
+        result.messages.contains('Action 3 sets code ***redacted (password)*** on the lock')
+    }
+
     def 'with Hide passwords and credentials off, a stored password reads as stored'() {
         given:
         settingsMap.redactCredentials = false
@@ -1009,7 +1342,8 @@ class NativeFormsSpec extends ToolSpecBase {
         !result.success
         result.partial
         result.error.contains('Native form reported an error')
-        calls*.path == ['/installedapp/update/json']
+        // No navigation follows; the one read after it is App Status, for the stored secrets the error text may quote.
+        calls*.path == ['/installedapp/update/json', '/installedapp/statusJson/42']
     }
 
     def 'engine failures carry the hub own error text, HTTP status and parse failure'() {
@@ -1081,7 +1415,7 @@ class NativeFormsSpec extends ToolSpecBase {
         given:
         script.metaClass.getAppByAppId = { Long id -> [id: id, appType: [namespace: 'someDeveloper', name: 'Community App'], disabled: false] }
         List logged = []
-        script.metaClass.mcpLogError = { String component, String message, Exception error -> logged << message }
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> if (level == 'error') logged << message }
         when:
         def opened = open()
         def failed = script.toolSetNativeApp([operation: 'form', app_id: 42, args: [steps: [[kind: 'submit', expect_page: 'nowhere']]], confirm: true])
@@ -1117,7 +1451,21 @@ class NativeFormsSpec extends ToolSpecBase {
         calls.empty
         where:
         step << [[kind: 'open', page: '../settings'], [kind: 'open', url: '/anything'], [kind: 'submit', fields: [:]], [kind: 'invoke', method: 'updated'],
-                 [kind: 'submit', expect_page: 'edit', fields: [text: '***redacted (password)***']]]
+                 [kind: 'submit', expect_page: 'edit', fields: [text: '***redacted (password)***']],
+                 [kind: 'submit', expect_page: 'edit', fields: [text: 'http://x/api?apikey=***redacted (password)***&mode=on']],
+                 [kind: 'submit', expect_page: 'edit', fields: [text: 'cb?accessToken=***redacted (access token)***']]]
+    }
+
+    @Unroll
+    def 'app_id #appId is refused before rendering, through the id check every rule tool shares'() {
+        when:
+        script.toolCallAppForm([app_id: appId, confirm: true, steps: [[kind: 'open']]])
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message == 'A positive app_id is required'
+        calls.empty
+        where:
+        appId << [4294967338L, '4294967338', 42.5, 0]
     }
 
     def 'sequential explicit opens reuse one caller workflow beyond eight apps'() {
@@ -1257,7 +1605,11 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         definitions*.name == ['hub_set_rule']
         script._ndOperationSchema('form').properties.steps.maxItems == 16
-        script._naOperationSchema('form') == script._ndOperationSchema('form')
+        script._naOperationSchema('form') == script._ndOperationSchema('form', 'hub_set_native_app')
+        script._ndOperationSchema('form').properties.keySet() == ['steps', 'optionsFor'] as Set
+        script._ndOperationSchema('form').properties.steps.items.properties.containsKey('expectPage')
+        script._naOperationSchema('form').properties.keySet() == ['steps', 'options_for'] as Set
+        script._naOperationSchema('form').properties.steps.items.properties.containsKey('expect_page')
         !definitions[0].inputSchema.required?.contains('confirm')
         script._ndGuide().contains('Even open renders execute app code')
     }

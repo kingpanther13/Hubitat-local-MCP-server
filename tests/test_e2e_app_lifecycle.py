@@ -88,6 +88,9 @@ class AppCodeClient:
             self.backups.setdefault(undo, app["source"])
             app.update(source=self.backups[key], version=app["version"] + 1)
             result = {"success": True, "undoAvailable": True, "preRestoreBackup": undo}
+        elif tool == "hub_update_mcp_settings":
+            self.settings = {**getattr(self, "settings", {}), **args["settings"]}
+            result = {"success": True}
         elif tool == "hub_get_backup":
             result = {"source": self.backups[args["backupKey"]]}
         elif tool == "hub_delete_item":
