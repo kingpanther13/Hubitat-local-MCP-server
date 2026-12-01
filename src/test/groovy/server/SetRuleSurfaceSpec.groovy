@@ -143,25 +143,17 @@ class SetRuleSurfaceSpec extends ToolSpecBase {
         refused.message == 'App 42 is a Motion Lighting app; only Rule Machine 5.1 rules and Button Rules can be edited here.'
     }
 
-    def 'form results spell their keys in camelCase while values and input names stay as the hub sends them'() {
+    def 'hub_set_rule returns the form result untouched, hub-named values and input names included'() {
         given:
+        Map formResult = [success: false, ruleId: 42, reopenRequired: true, remainingSteps: 1, navigatedAppId: 43, navigatedPage: 'mainPage',
+                          createdAppId: 44, defaultsPosted: ['use_st'], labelRestored: true, fieldsNotLanded: ['label'],
+                          completed: [[kind: 'submit', navigationEnded: true]],
+                          fields: [[name: 'act_type.1', submitOnChange: true, valueSource: 'stored', hasValue: true, optionsAvailable: true, value: [some_key: 'x']]],
+                          controls: [[controlId: 'N||doAct', kind: 'create_child', submitOnChange: false]]]
         script.metaClass.getAppByAppId = { Long id -> [id: id, appType: [namespace: 'hubitat', name: 'Rule-5.1']] }
-        script.metaClass.toolCallAppForm = { Map args, String toolName ->
-            [success: false, ruleId: 42, reopenRequired: true, remainingSteps: 1, navigatedAppId: 43, navigatedPage: 'mainPage',
-             createdAppId: 44, defaultsPosted: ['use_st'], labelRestored: true, fieldsNotLanded: ['label'],
-             completed: [[kind: 'submit', navigationEnded: true]],
-             fields: [[name: 'act_type.1', submitOnChange: true, valueSource: 'stored', hasValue: true, optionsAvailable: true, value: [some_key: 'x']]],
-             controls: [[controlId: 'N||doAct', kind: 'create_child', submitOnChange: false]]]
-        }
-        when:
-        def result = script.toolSetRule([operation: 'form', ruleId: 42, args: [steps: [[kind: 'open']]], confirm: true])
-        then:
-        result.keySet() == ['success', 'ruleId', 'reopenRequired', 'remainingSteps', 'navigatedAppId', 'navigatedPage', 'createdAppId',
-                            'defaultsPosted', 'labelRestored', 'fieldsNotLanded', 'completed', 'fields', 'controls'] as Set
-        result.defaultsPosted == ['use_st']
-        result.completed == [[kind: 'submit', navigationEnded: true]]
-        result.fields == [[name: 'act_type.1', submitOnChange: true, valueSource: 'stored', hasValue: true, optionsAvailable: true, value: [some_key: 'x']]]
-        result.controls == [[controlId: 'N||doAct', kind: 'create_child', submitOnChange: false]]
+        script.metaClass.toolCallAppForm = { Map args, String toolName -> formResult }
+        expect:
+        script.toolSetRule([operation: 'form', ruleId: 42, args: [steps: [[kind: 'open']]], confirm: true]) == formResult
     }
 
     def 'both form tools name the control id key controlId'() {
@@ -176,20 +168,14 @@ class SetRuleSurfaceSpec extends ToolSpecBase {
         toolName << ['hub_set_rule', 'hub_set_native_app']
     }
 
-    def 'hub_set_native_app form results spell their keys in camelCase as hub_set_rule does'() {
+    def 'hub_set_native_app returns the form result untouched, as hub_set_rule does'() {
         given:
-        script.metaClass.toolCallAppForm = { Map args, String toolName ->
-            [success: false, appId: args.appId, reopenRequired: true, remainingSteps: 1, navigatedAppId: 43, navigatedPage: 'mainPage',
-             createdAppId: 44, completed: [[kind: 'submit', navigationEnded: true]],
-             controls: [[controlId: 'N||doAct', kind: 'create_child', submitOnChange: false]]]
-        }
-        when:
-        def result = script.toolSetNativeApp([operation: 'form', appId: 42, args: [steps: [[kind: 'open']]], confirm: true])
-        then:
-        result.keySet() == ['success', 'appId', 'reopenRequired', 'remainingSteps', 'navigatedAppId', 'navigatedPage', 'createdAppId', 'completed', 'controls'] as Set
-        result.appId == 42
-        result.completed == [[kind: 'submit', navigationEnded: true]]
-        result.controls == [[controlId: 'N||doAct', kind: 'create_child', submitOnChange: false]]
+        Map formResult = [success: false, appId: 42, reopenRequired: true, remainingSteps: 1, navigatedAppId: 43, navigatedPage: 'mainPage',
+                          createdAppId: 44, completed: [[kind: 'submit', navigationEnded: true]],
+                          controls: [[controlId: 'N||doAct', kind: 'create_child', submitOnChange: false]]]
+        script.metaClass.toolCallAppForm = { Map args, String toolName -> args.appId == 42 ? formResult : [:] }
+        expect:
+        script.toolSetNativeApp([operation: 'form', appId: 42, args: [steps: [[kind: 'open']]], confirm: true]) == formResult
     }
 
     def 'form opens the Rule Machine parent app'() {

@@ -24,7 +24,7 @@ import support.ToolSpecBase
  *  - Not-found 404/410 throw (deleted / mid-delete / install shell whose config page
  *    can't render): clean 'app not found (404)' degrade at warn, full + summary modes
  *  - HTML stripping: span tags removed from labels
- *  - controls: the form engine's controls for the page (button titles, control_ids, navigation)
+ *  - controls: the form engine's controls for the page (button titles, control ids as controlId, navigation)
  *  - RM disabled actions: a paragraph with RM's red italic spans reads {text, disabled: [row text, ...]};
  *    the legend, *BROKEN* spans and non-RM apps stay out
  *  - mode inputs read their stored setting as value; pageNote on a page-name mismatch

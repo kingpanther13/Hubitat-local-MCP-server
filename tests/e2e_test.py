@@ -6394,6 +6394,7 @@ class TestRunner:
         # made and returns success:false, so the hub gains no Basic Rule.
         refused = self._native_app("create", {"appType": "basic_rule", "fields": {"nope": 1}}, refused=True)
         assert "removed" in str(refused.get("error")), refused
+        assert _snake_case_keys(refused) == [], f"refused-create result keys must be camelCase: {refused}"
         left = basic_rules() - before
         assert not left, f"a refused Basic Rule create left app(s) {sorted(left)} behind: {refused}"
         # A label passed as name and in fields is an argument error, refused before the parent creates anything.
@@ -6984,6 +6985,7 @@ def updated() {}
             pressed = self._native_app("update", {"page": "pageTwo", "fields": {"second": "two-again"}}, wizard)
             assert pressed.get("success") is True and pressed.get("committed") is False and pressed.get("fieldsApplied") == ["second"] \
                 and "names both a next and a done page" in str(pressed.get("note")), f"update on the done-page page: {pressed}"
+            assert _snake_case_keys(pressed) == [], f"update result keys must be camelCase: {pressed}"
             # The hub stores the posted number input as the string it received.
             assert settings.get("retries") == "3" and "flavor" not in settings, f"only the usable default should be stored: {settings}"
             # A page method that returns another page renders that page, and pageNote names both.
@@ -7201,6 +7203,7 @@ def updated() {}
             assert not refused.get("partial") and "backup" in refused, \
                 f"a button number the picker does not offer should be refused with its backup: {refused}"
             assert "not 99" in str(refused.get("error")) and "left unchanged" in str(refused.get("error")), refused
+            assert _snake_case_keys(refused) == [], f"refused-create result keys must be camelCase: {refused}"
             ctrl_form = self._native_app_form(controller_id, {"kind": "open"})
             assert any(c.get("title") == "Add Button" for c in ctrl_form.get("controls") or []) and \
                 not any(f.get("name") == "newBut" for f in ctrl_form.get("fields") or []), \
@@ -18125,7 +18128,7 @@ def updated() {}
             assert "hub_set_app_disabled" in msg, f"hint should name the SUB-TOOL: {msg}"
 
     @test("best_practice_gating")
-    def test_reactive_bps_gateway_returned_map_carries_bp_warning_field(self) -> None:
+    def test_reactive_bps_gateway_returned_map_carries_bpwarning_field(self) -> None:
         """Gateway-routed RETURNED-[success:false] path: hub_set_app_disabled via its gateway with a
         numeric-but-nonexistent appId RETURNS a success:false Map (no throw; isError on the envelope);
         the bpWarning FIELD rides the result and names the sub-tool's own sub-section
