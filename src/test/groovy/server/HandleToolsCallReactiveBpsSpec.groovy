@@ -6,7 +6,7 @@ import support.ToolSpecBase
  * Reactive best-practice hints on write errors (issue #299, ALWAYS ON — no toggle) at the
  * handleToolsCall envelope chokepoint. On a write-tool error, the response gains a one-line pointer
  * to the FAILING tool's OWN guide section (via _guideSectionForTool), on both the thrown-IAE ->
- * isError validation result path (message augmented) and the returned [success:false]/isError Map path (bp_warning
+ * isError validation result path (message augmented) and the returned [success:false]/isError Map path (bpWarning
  * field). It stays quiet for: tools with no dedicated section (no generic fallback), permission/
  * config refusals, the gate's own missing-key message, success responses, and errors that already
  * point at the guide. A hint failure must never mask the genuine error.
@@ -188,9 +188,9 @@ class HandleToolsCallReactiveBpsSpec extends ToolSpecBase {
         !mcpDriver.parseInner(response).error.contains('reference and best practices')   // the reactive suffix is absent
     }
 
-    // ---- RETURNED-error Map path: bp_warning with the tool's section ------------
+    // ---- RETURNED-error Map path: bpWarning with the tool's section ------------
 
-    def "a returned success:false error gets a bp_warning pointing at the tool's section"() {
+    def "a returned success:false error gets a bpWarning pointing at the tool's section"() {
         given:
         script.metaClass.toolSendCommand = { d, c, p = null, w = null, cmds = null, t0 = null, st = true -> [success: false, error: "Device not found: 42"] }
 
@@ -199,11 +199,11 @@ class HandleToolsCallReactiveBpsSpec extends ToolSpecBase {
 
         then:
         inner.success == false
-        inner.bp_warning != null
-        inner.bp_warning.contains('hub_get_tool_guide(section="hub_admin_write_devices")')
+        inner.bpWarning != null
+        inner.bpWarning.contains('hub_get_tool_guide(section="hub_admin_write_devices")')
     }
 
-    def "a successful result is never scanned (no bp_warning)"() {
+    def "a successful result is never scanned (no bpWarning)"() {
         given:
         script.metaClass.toolSendCommand = { d, c, p = null, w = null, cmds = null, t0 = null, st = true -> [success: true] }
 
@@ -212,18 +212,18 @@ class HandleToolsCallReactiveBpsSpec extends ToolSpecBase {
 
         then:
         inner.success == true
-        !(inner instanceof Map && inner.containsKey('bp_warning'))
+        !(inner instanceof Map && inner.containsKey('bpWarning'))
     }
 
-    def "a pre-existing bp_warning is not overwritten (idempotent)"() {
+    def "a pre-existing bpWarning is not overwritten (idempotent)"() {
         given:
-        script.metaClass.toolSendCommand = { d, c, p = null, w = null, cmds = null, t0 = null, st = true -> [success: false, error: "x", bp_warning: "PRESET"] }
+        script.metaClass.toolSendCommand = { d, c, p = null, w = null, cmds = null, t0 = null, st = true -> [success: false, error: "x", bpWarning: "PRESET"] }
 
         when:
         def inner = mcpDriver.parseInner(mcpDriver.callTool('hub_call_device_command', [deviceId: '1', command: 'on']))
 
         then:
-        inner.bp_warning == "PRESET"
+        inner.bpWarning == "PRESET"
     }
 
     def "a thrown IAE with a null message does not crash and is not augmented"() {
@@ -335,8 +335,8 @@ class HandleToolsCallReactiveBpsSpec extends ToolSpecBase {
         script._applyReactiveBpsWarning('hub_update_driver', [:], plain)
 
         then:
-        !conflict.containsKey('bp_warning')
-        !bulk.containsKey('bp_warning')
-        plain.bp_warning.contains('hub_admin_write_code')
+        !conflict.containsKey('bpWarning')
+        !bulk.containsKey('bpWarning')
+        plain.bpWarning.contains('hub_admin_write_code')
     }
 }

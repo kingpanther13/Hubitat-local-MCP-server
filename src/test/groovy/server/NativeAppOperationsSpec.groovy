@@ -161,7 +161,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.appId == 90L
         result.appType == 'notifier'
         result.label == 'Front door'
-        result.fields_applied == ['logging', 'origLabel']
+        result.fieldsApplied == ['logging', 'origLabel']
         !result.containsKey('backup')
         !result.containsKey('installed')
         result.note.contains("hub_set_native_app(operation:'update', appId:90")
@@ -196,7 +196,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         parentAt(40L, 'notifierChild', 'Notifier')
         childAt(90L, 40L, 'Notifier', [page(90L, notifierInputs()),
             page(90L, notifierInputs(), [label: 'N', installed: true, settings: [origLabel: 'N']])])
-        sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()] = [app_id: 40L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()] = [appId: 40L, page: [name: 'mainPage']]
 
         when:
         def result = create([appType: 'notifier', name: 'N'])
@@ -331,7 +331,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         !result.success
         result.appId == 90L
-        result.orphan_cleanup == 'removed'
+        result.orphanCleanup == 'removed'
         deleted == [90]
         posts.isEmpty()
     }
@@ -364,7 +364,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         !result.success
         result.appId == 90L
-        result.fields_unverified == ['logging', 'origLabel']
+        result.fieldsUnverified == ['logging', 'origLabel']
         result.error.contains('reading it back failed')
         deleted.isEmpty()
     }
@@ -380,8 +380,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         then:
         !result.success
-        result.fields_not_landed == ['logging']
-        result.fields_applied == ['origLabel']
+        result.fieldsNotLanded == ['logging']
+        result.fieldsApplied == ['origLabel']
         result.note.contains('did not store the value written for logging')
     }
 
@@ -405,8 +405,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         posts[1].body._action_update == 'Done'
         posts[1].body['settings[setOnStart]'] == 'true'
         !posts[1].body.containsKey('settings[therm]')
-        result.defaults_posted == ['setOnStart']
-        result.fields_applied == ['therm']
+        result.defaultsPosted == ['setOnStart']
+        result.fieldsApplied == ['therm']
     }
 
     def 'a first page with no Done is saved as the page posts it and reported uninstalled'() {
@@ -457,8 +457,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         result.success
         result.appId == 70L
-        result.fields_applied == ['logging']
-        result.defaults_posted == ['count']
+        result.fieldsApplied == ['logging']
+        result.defaultsPosted == ['count']
         result.backup.skipped == true
         posts.size() == 1
         posts[0].body['settings[logging]'] == 'true'
@@ -487,7 +487,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         result.success
         result.committed == false
-        result.fields_applied == ['second']
+        result.fieldsApplied == ['second']
         posts.size() == 1
         posts[0].body._action_done == 'Done'
         result.note.contains("names both a next and a done page, so the hub answers its Done by saving and rendering the page again")
@@ -509,7 +509,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.success
         !result.containsKey('committed')
         result.page == 'onMeansPage'
-        result.fields_applied == ['motions']
+        result.fieldsApplied == ['motions']
         gets.last() == '/installedapp/configure/json/71/onMeansPage'
         posts.size() == 2
         posts[0].body.currentPage == 'onMeansPage'
@@ -534,7 +534,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         then:
         result.success
-        result.fields_applied == ['subNote']
+        result.fieldsApplied == ['subNote']
         posts.size() == 2
         posts[0].body.currentPage == 'pageSub'
         posts[0].body.pageBreadcrumbs == '%5B%22pageMain%22%5D'
@@ -620,7 +620,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         then:
         result.success
-        result.fields_applied == ['switches']
+        result.fieldsApplied == ['switches']
         posts[0].body['settings[switches]'] == '7,8'
         posts[0].body['switches.multiple'] == 'true'
     }
@@ -697,7 +697,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         !result.success
         !result.containsKey('partial')
-        result.fields_unverified == ['logging']
+        result.fieldsUnverified == ['logging']
         result.error == 'App 70 was updated, but reading it back failed: read timed out'
         result.note.contains('hub_get_app_config(appId=70, includeSettings=true)')
         result.backup.skipped == true
@@ -715,8 +715,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         then:
         !result.success
-        result.fields_not_landed == ['devType', 'logging']
-        result.fields_applied == []
+        result.fieldsNotLanded == ['devType', 'logging']
+        result.fieldsApplied == []
     }
 
     // Thermostat Scheduler's mode table: posting perX adds the row and the page stops rendering perX.
@@ -733,9 +733,9 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         then:
         result.success
-        result.fields_consumed == ['perX']
-        result.fields_applied == []
-        !result.containsKey('fields_not_landed')
+        result.fieldsConsumed == ['perX']
+        result.fieldsApplied == []
+        !result.containsKey('fieldsNotLanded')
         result.note.contains('handled the value written for perX in its own code')
         posts.size() == 2
         posts[0].body['settings[perX]'] == '["1"]'
@@ -754,9 +754,9 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         then:
         !result.success
-        result.fields_not_landed == ['perX']
-        result.fields_applied == []
-        !result.containsKey('fields_consumed')
+        result.fieldsNotLanded == ['perX']
+        result.fieldsApplied == []
+        !result.containsKey('fieldsConsumed')
     }
 
     def 'a password the hub did not keep is reported not landed, and its value never returned'() {
@@ -771,7 +771,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         then:
         !result.success
-        result.fields_not_landed == ['p']
+        result.fieldsNotLanded == ['p']
         !JsonOutput.toJson(result).contains('BAT-secret')
         !JsonOutput.toJson(result).contains('old-secret')
     }
@@ -788,7 +788,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         then:
         result.success
-        result.fields_applied == ['p', 'note']
+        result.fieldsApplied == ['p', 'note']
         posts[0].body['settings[p]'] == 'BAT-secret'
         !JsonOutput.toJson(result).contains('BAT-secret')
     }
@@ -1073,7 +1073,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         result.success
         result.appId == 96L
-        result.fields_applied == ['name']
+        result.fieldsApplied == ['name']
         raws == ['/installedapp/createchild/hubitat/Group-2.1/parent/48']
         posts.size() == 1
         posts[0].body['settings[name]'] == 'Hall group'
@@ -1094,7 +1094,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.success
         result.appId == 97L
         result.label == 'Porch group'
-        result.fields_applied == ['label']
+        result.fieldsApplied == ['label']
         posts.size() == 1
         posts[0].body.label == 'Porch group'
         posts[0].body._action_update == 'Done'
@@ -1182,7 +1182,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         existing(70L)
         pages['/installedapp/configure/json/70'] = [page(70L, notifierInputs(), [settings: [origLabel: 'N']]),
             page(70L, notifierInputs(), [settings: [origLabel: 'N', logging: 'true']])]
-        sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()] = [app_id: 70L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()] = [appId: 70L, page: [name: 'mainPage']]
 
         when:
         def result = update(70L, [fields: [logging: true]])
@@ -1221,7 +1221,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         result.success
         result.committed == false
-        result.fields_applied == ['motions']
+        result.fieldsApplied == ['motions']
         result.note.contains("Page 'mainPage', which the sub-page returned to, renders no Done, so the app's update did not run.")
         posts.size() == 1
         posts[0].body._action_previous == 'Done'
@@ -1240,9 +1240,9 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         !result.success
         result.committed == false
-        result.fields_applied == ['logging']
+        result.fieldsApplied == ['logging']
         result.error.startsWith("The hub rendered page 'mainPage' again instead of accepting its Done, so the app's update did not run")
-        result.note.contains('fields_applied lists the fields the hub stored')
+        result.note.contains('fieldsApplied lists the fields the hub stored')
         !result.containsKey('partial')
         posts*.body*._action_update == ['Done']
     }
@@ -1262,7 +1262,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         !result.success
         result.committed == false
-        result.fields_applied == ['motions']
+        result.fieldsApplied == ['motions']
         result.error.startsWith("The hub rendered page 'mainPage' again instead of accepting its Done, so the app's update did not run")
         posts.size() == 2
         posts[0].body._action_previous == 'Done'
@@ -1444,8 +1444,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         posts[0].body['mode[mode]'] == '["1"]'
         posts[0].body.label == 'G'
         posts[0].body._action_update == 'Done'
-        result.fields_applied == (landed ? ['mode[mode]'] : [])
-        result.fields_not_landed == (landed ? null : ['mode[mode]'])
+        result.fieldsApplied == (landed ? ['mode[mode]'] : [])
+        result.fieldsNotLanded == (landed ? null : ['mode[mode]'])
 
         where:
         label       | stored | landed
@@ -1471,9 +1471,9 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         posts.size() == (restored ? 2 : 3)
         posts[0].body['mode[mode]'] == '["1"]'
         posts.drop(1).every { it.body.label == 'G' && !it.body.containsKey('_action_update') && !it.body.containsKey('mode[mode]') }
-        result.fields_applied == ['mode[mode]']
-        result.label_restored == (restored ? true : null)
-        result.fields_not_landed == (restored ? null : ['label'])
+        result.fieldsApplied == ['mode[mode]']
+        result.labelRestored == (restored ? true : null)
+        result.fieldsNotLanded == (restored ? null : ['label'])
         restored ? result.note.contains("put back an older label, so the label was posted again on its own") :
             result.error == "The hub's mode write put back the label 'Old G', and posting 'G' again on its own did not change it."
 
@@ -1528,8 +1528,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         then:
         result.success
-        result.fields_applied == ['at', 'modes', 'pick']
-        !result.containsKey('fields_not_landed')
+        result.fieldsApplied == ['at', 'modes', 'pick']
+        !result.containsKey('fieldsNotLanded')
         posts[0].body['settings[modes]'] == '["1","2"]'
         posts[0].body['settings[pick]'] == '["b","a"]'
     }
@@ -1545,7 +1545,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         then:
         !result.success
-        result.fields_not_landed == ['at']
+        result.fieldsNotLanded == ['at']
     }
 
     private Map pickerPage(List options) {
@@ -1642,8 +1642,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.backup.backupKey == 'k1'
         result.note.contains("hub_restore_backup(backupKey:'k1')")
         !result.note.contains('Nothing was changed')
-        result.opened_app_id == (other == null ? null : other.id)
-        result.containsKey('opened_app_id') == (other != null)
+        result.openedAppId == (other == null ? null : other.id)
+        result.containsKey('openedAppId') == (other != null)
 
         where:
         label                   | other

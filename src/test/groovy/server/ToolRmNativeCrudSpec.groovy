@@ -3659,7 +3659,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         then:
         help.operations == ['create', 'update', 'form']
         help.usage.contains('set_native_app_reference')
-        schema.confirm_required == true
+        schema.confirmRequired == true
         schema.inputSchema.required == ['operation', 'args', 'confirm', 'appId']
         schema.inputSchema.properties.args.required == ['fields']
         !createSchema.inputSchema.properties.containsKey('appId')

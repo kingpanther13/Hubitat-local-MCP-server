@@ -75,7 +75,7 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
     }
 
     private void cacheForm() {
-        nativeContexts()[script._nfCallerKey()] = [app_id: 42L, expires: script.now() + 300000L,
+        nativeContexts()[script._nfCallerKey()] = [appId: 42L, expires: script.now() + 300000L,
             page: [name: 'mainPage'], envelope: [:], fields: [:], controls: [:]]
     }
 
@@ -596,7 +596,7 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
     def 'restoring invalidates old form descriptors while preserving other rule workflows'() {
         given:
         cacheForm()
-        nativeContexts()['other caller'] = [app_id: 99L, expires: script.now() + 300000L]
+        nativeContexts()['other caller'] = [appId: 99L, expires: script.now() + 300000L]
         when:
         def restored = restore()
         def staleSubmit = script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'submit', expectPage: 'mainPage']]])

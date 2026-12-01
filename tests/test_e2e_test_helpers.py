@@ -3128,11 +3128,11 @@ def test_list_all_file_names_forwards_filter_on_every_page():
 
 
 def test_list_all_file_names_response_too_large_is_non_authoritative():
-    """A response_too_large envelope must NOT read as an authoritative empty listing
+    """A responseTooLarge envelope must NOT read as an authoritative empty listing
     (the false-'absent' verdict that failed test_export_bundle)."""
     (names, authoritative), _ = _list_files_via([
         {"files": [{"name": "a.txt"}], "nextCursor": "1"},
-        {"response_too_large": True, "truncated": True},
+        {"responseTooLarge": True, "truncated": True},
     ])
     assert authoritative is False
     assert names == ["a.txt"]  # partial names kept: presence evidence stays usable
@@ -3987,7 +3987,7 @@ def test_driver_catalog_pages_from_an_empty_cursor_and_joins_every_page():
     assert client.args == [{"include": "all", "cursor": c} for c in ("", "2", "4")]
 
 
-@pytest.mark.parametrize("broken", [{"response_too_large": True, "truncated": True},
+@pytest.mark.parametrize("broken", [{"responseTooLarge": True, "truncated": True},
                                     {"drivers": [], "source": "unavailable"},
                                     {"drivers": [], "source": "hub_api_raw", "rawResponse": "<html>"},
                                     {"drivers": [], "note": "Empty response from hub API"}])
@@ -4036,9 +4036,15 @@ def test_dashboard_ids_returns_every_listed_id():
 
 @pytest.mark.parametrize("listed, needle", [
     ({"dashboards": [{"id": 4}], "partial": True}, "incomplete inventory"),
-    ({"response_too_large": True, "note": "over the cap"}, "incomplete inventory"),
+    ({"responseTooLarge": True, "note": "over the cap"}, "incomplete inventory"),
     ({"success": False, "error": "list down"}, "hub_list_dashboards failed"),
 ])
 def test_dashboard_ids_refuses_a_list_the_no_write_check_cannot_trust(listed, needle):
     with pytest.raises(AssertionError, match=needle):
         _dashboard_ids_runner(listed)._dashboard_ids()
+
+
+def test_snake_case_keys_names_only_snake_keys_of_objects():
+    assert et._snake_case_keys({"fieldsApplied": [], "label_restored": True}, {"control_id": "x", "_private": 1},
+                               "not a row", None) == ["control_id", "label_restored"]
+    assert et._snake_case_keys({"appId": 1, "mode[mode]": "x"}) == []

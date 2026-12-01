@@ -147,11 +147,11 @@ class SetRuleSurfaceSpec extends ToolSpecBase {
         given:
         script.metaClass.getAppByAppId = { Long id -> [id: id, appType: [namespace: 'hubitat', name: 'Rule-5.1']] }
         script.metaClass.toolCallAppForm = { Map args, String toolName ->
-            [success: false, ruleId: 42, reopen_required: true, remaining_steps: 1, navigated_app_id: 43, navigated_page: 'mainPage',
-             created_app_id: 44, defaults_posted: ['use_st'], label_restored: true, fields_not_landed: ['label'],
-             completed: [[kind: 'submit', navigation_ended: true]],
-             fields: [[name: 'act_type.1', submit_on_change: true, value_source: 'stored', has_value: true, options_available: true, value: [some_key: 'x']]],
-             controls: [[control_id: 'N||doAct', kind: 'create_child', submit_on_change: false]]]
+            [success: false, ruleId: 42, reopenRequired: true, remainingSteps: 1, navigatedAppId: 43, navigatedPage: 'mainPage',
+             createdAppId: 44, defaultsPosted: ['use_st'], labelRestored: true, fieldsNotLanded: ['label'],
+             completed: [[kind: 'submit', navigationEnded: true]],
+             fields: [[name: 'act_type.1', submitOnChange: true, valueSource: 'stored', hasValue: true, optionsAvailable: true, value: [some_key: 'x']]],
+             controls: [[controlId: 'N||doAct', kind: 'create_child', submitOnChange: false]]]
         }
         when:
         def result = script.toolSetRule([operation: 'form', ruleId: 42, args: [steps: [[kind: 'open']]], confirm: true])
@@ -179,9 +179,9 @@ class SetRuleSurfaceSpec extends ToolSpecBase {
     def 'hub_set_native_app form results spell their keys in camelCase as hub_set_rule does'() {
         given:
         script.metaClass.toolCallAppForm = { Map args, String toolName ->
-            [success: false, appId: args.appId, reopen_required: true, remaining_steps: 1, navigated_app_id: 43, navigated_page: 'mainPage',
-             created_app_id: 44, completed: [[kind: 'submit', navigation_ended: true]],
-             controls: [[control_id: 'N||doAct', kind: 'create_child', submit_on_change: false]]]
+            [success: false, appId: args.appId, reopenRequired: true, remainingSteps: 1, navigatedAppId: 43, navigatedPage: 'mainPage',
+             createdAppId: 44, completed: [[kind: 'submit', navigationEnded: true]],
+             controls: [[controlId: 'N||doAct', kind: 'create_child', submitOnChange: false]]]
         }
         when:
         def result = script.toolSetNativeApp([operation: 'form', appId: 42, args: [steps: [[kind: 'open']]], confirm: true])

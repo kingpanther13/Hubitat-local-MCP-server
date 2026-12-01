@@ -807,7 +807,7 @@ Map toolUpdateRuleDocument(Map args) {
         if (marked.rows) written.brokenRowsBefore = marked.rows
         written
     } finally {
-        if (attempted) NATIVE_FORM_CONTEXTS.entrySet().findAll { entry -> entry.value.app_id?.toString() == id.toString() }.each { entry -> NATIVE_FORM_CONTEXTS.remove(entry.key, entry.value) }
+        if (attempted) NATIVE_FORM_CONTEXTS.entrySet().findAll { entry -> entry.value.appId?.toString() == id.toString() }.each { entry -> NATIVE_FORM_CONTEXTS.remove(entry.key, entry.value) }
         NATIVE_FORM_BUSY.remove(appKey)
     }
 }
@@ -1005,18 +1005,7 @@ Map toolSetRule(Map request) {
     def target = getAppByAppId(id)
     boolean rmParent = target?.appType?.namespace == 'hubitat' && target?.appType?.name == 'Rule Machine'
     if (target?.id?.toString() != id.toString() || !rmParent) _nrRequireEditableRule(target, id)
-    _ndCamelForm(toolCallAppForm(arguments + [ruleId: request.ruleId, confirm: true], 'hub_set_rule'))
-}
-
-// The form tools spell their keys in camelCase; the shared form code writes snake_case, so the result,
-// its completed steps, fields and controls are renamed here. Values (input names, kinds) stay.
-private Map _ndCamelForm(Map result) {
-    Closure camel = { Map row -> row.collectEntries { k, v -> [(k.toString().replaceAll(/_([a-z])/) { all, c -> c.toUpperCase() }): v] } }
-    Map renamed = camel(result)
-    ['completed', 'fields', 'controls'].each { key ->
-        if (renamed.get(key) instanceof List) renamed.put(key, renamed.get(key).collect { it instanceof Map ? camel(it) : it })
-    }
-    renamed
+    toolCallAppForm(arguments + [ruleId: request.ruleId, confirm: true], 'hub_set_rule')
 }
 
 def _getAllToolDefinitions_partNativeDocuments() {

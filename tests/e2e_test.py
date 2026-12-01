@@ -505,6 +505,12 @@ def _plain_failure_payload(exc: McpError) -> dict | None:
 _SET_RULE_OPERATION_KEYS = {"help": "help", "read": "read", "create": "create", "update": "update", "form": "form"}
 
 
+def _snake_case_keys(*rows: Any) -> list[str]:
+    """The snake_case keys of result objects whose keys the server names (not hub settings or attributes)."""
+    return sorted({key for row in rows if isinstance(row, dict) for key in row
+                   if isinstance(key, str) and re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+", key)})
+
+
 def _op_key(name: str, arguments: dict | None) -> str:
     """Group continuation timing by the public operation, including schema and read calls."""
     args = arguments or {}
@@ -3721,7 +3727,7 @@ class TestRunner:
         assert help_result.get("operations") == ["create", "update", "form"] and help_result.get("usage"), \
             f"hub_set_native_app help is missing its operations: {help_result}"
         schema = call({"operation": "update", "appId": 999999999})
-        assert schema.get("confirm_required") is True and (schema.get("inputSchema") or {}).get("properties", {}).get("args"), \
+        assert schema.get("confirmRequired") is True and (schema.get("inputSchema") or {}).get("properties", {}).get("args"), \
             f"update without confirm should return its schema, not touch app 999999999: {schema}"
 
     @test("native_apps")
@@ -5508,7 +5514,7 @@ class TestRunner:
         listed = self.client.call_tool("hub_manage_dashboards", {"tool": "hub_list_dashboards", "args": {}})
         assert isinstance(listed, dict) and listed.get("success") is not False, \
             f"hub_list_dashboards failed: {listed}"
-        assert listed.get("partial") is not True and not listed.get("response_too_large"), \
+        assert listed.get("partial") is not True and not listed.get("responseTooLarge"), \
             f"hub_list_dashboards returned an incomplete inventory, so the no-write check cannot run: {listed}"
         return {str(d["id"]) for d in (listed.get("dashboards", []) or []) if d.get("id")}
 
@@ -6325,6 +6331,11 @@ class TestRunner:
         opened = self.client.call_tool("hub_set_rule", {"operation": "form", "ruleId": int(app_id),
             "args": {"steps": [{"kind": "open"}]}, "confirm": True})
         assert opened.get("success") is True, opened
+        # Result keys are camelCase on every level the form builds: the result, its steps, fields and controls.
+        snake = _snake_case_keys(opened, *(opened.get("completed") or []), *(opened.get("fields") or []),
+                                 *(opened.get("controls") or []))
+        assert snake == [] and opened.get("controls") and all(c.get("controlId") for c in opened["controls"]), \
+            f"form result keys must be camelCase with a controlId on every control: {snake} {opened}"
         renamed = f"{PREFIX}NativeApp_Renamed"
         edited = self.client.call_tool("hub_set_rule", {"operation": "form", "ruleId": int(app_id),
             "args": {"steps": [{"kind": "submit", "expectPage": opened["page"]["name"],
@@ -6461,7 +6472,7 @@ class TestRunner:
                 print("    basic_rule edit: response-field assertions skipped (relay 504); note verified via read-back")
             else:
                 edited = ew["response"]
-                assert edited.get("success") is True and "comments" in (edited.get("fields_applied") or []), \
+                assert edited.get("success") is True and "comments" in (edited.get("fieldsApplied") or []), \
                     f"Basic Rule edit did not report the note applied: {edited}"
                 # A Basic Rule page renders no Done, so the edit saves the page and says the app's update did not run.
                 assert edited.get("committed") is False and "renders no Done" in str(edited.get("note")), \
@@ -6750,9 +6761,9 @@ def updated() {}
                 assert "short: ***redacted (password)***; pw12 stays" in text, f"{where} did not mask the short password as a word: {payload}"
                 names = {i.get("name") for s in (payload.get("page") or {}).get("sections", []) for i in s.get("inputs", [])}
                 assert "temperatureSensor" in names, f"{where} rewrote an input name holding a password: {sorted(names)}"
-                ids = {c.get("control_id") for c in payload.get("controls") or []}
+                ids = {c.get("controlId") for c in payload.get("controls") or []}
                 assert any(str(i).startswith("temperatureButton|") for i in ids), \
-                    f"{where} rewrote a control_id holding a password: {sorted(map(str, ids))}"
+                    f"{where} rewrote a controlId holding a password: {sorted(map(str, ids))}"
             assert secret not in json.dumps(form), f"the form printed the stored password: {form.get('messages')}"
             assert "short: ***redacted (password)***; pw12 stays" in json.dumps(form.get("messages")), \
                 f"the form did not mask the short password as a word: {form.get('messages')}"
@@ -6971,7 +6982,7 @@ def updated() {}
             assert settings.get("first") == "one" and settings.get("second") == "two", f"the wizard's pages were not saved: {settings}"
             # update presses that page's _action_done too; the hub saves and renders the page again, so committed is false.
             pressed = self._native_app("update", {"page": "pageTwo", "fields": {"second": "two-again"}}, wizard)
-            assert pressed.get("success") is True and pressed.get("committed") is False and pressed.get("fields_applied") == ["second"] \
+            assert pressed.get("success") is True and pressed.get("committed") is False and pressed.get("fieldsApplied") == ["second"] \
                 and "names both a next and a done page" in str(pressed.get("note")), f"update on the done-page page: {pressed}"
             # The hub stores the posted number input as the string it received.
             assert settings.get("retries") == "3" and "flavor" not in settings, f"only the usable default should be stored: {settings}"
@@ -6989,11 +7000,11 @@ def updated() {}
             assert not form.get("unsupported") or all("label" not in str(u) for u in form["unsupported"]), form["unsupported"]
             renamed = "Deadman Test Target Form Defaults Renamed"
             relabel = self._native_app("update", {"fields": {"label": renamed}}, defaults)
-            assert relabel.get("success") is True and relabel.get("fields_applied") == ["label"], f"renaming through the label field failed: {relabel}"
+            assert relabel.get("success") is True and relabel.get("fieldsApplied") == ["label"], f"renaming through the label field failed: {relabel}"
             mode_id = modes["options"][0]["value"]
             restrict = self._native_app("update", {"fields": {"mode[mode]": [mode_id]}}, defaults)
             assert restrict.get("success") is True, f"restricting the modes failed: {restrict}"
-            assert restrict.get("label_restored") in (None, True), f"label_restored is either absent or true: {restrict}"
+            assert restrict.get("labelRestored") in (None, True), f"labelRestored is either absent or true: {restrict}"
             form = self._native_app_form(defaults, {"kind": "open"})
             assert self._native_app_field(form, "label").get("value") == renamed, f"the rename did not hold: {form['fields']}"
             assert self._native_app_field(form, "mode[mode]").get("value") == [mode_id], f"the mode restriction did not hold: {form['fields']}"
@@ -7004,8 +7015,8 @@ def updated() {}
             # on its own, so both land.
             together = "Deadman Test Target Form Defaults Together"
             both = self._native_app("update", {"fields": {"label": together, "mode[mode]": [mode_id]}}, defaults)
-            assert both.get("success") is True and sorted(both.get("fields_applied") or []) == ["label", "mode[mode]"] \
-                and both.get("label_restored") in (None, True), f"a label posted with mode[mode] should land: {both}"
+            assert both.get("success") is True and sorted(both.get("fieldsApplied") or []) == ["label", "mode[mode]"] \
+                and both.get("labelRestored") in (None, True), f"a label posted with mode[mode] should land: {both}"
             form = self._native_app_form(defaults, {"kind": "open"})
             assert self._native_app_field(form, "label").get("value") == together, f"the second rename did not hold: {form['fields']}"
         finally:
@@ -7149,7 +7160,7 @@ def updated() {}
                  "confirm": True},
                 "buttonDev assignment")
             assert assigned.get("success") is not False, f"buttonDev settings write reported failure: {assigned}"
-            assert "buttonDev" in (assigned.get("fields_applied") or []), f"buttonDev was not applied: {assigned}"
+            assert "buttonDev" in (assigned.get("fieldsApplied") or []), f"buttonDev was not applied: {assigned}"
             # Read the assignment back BEFORE the button_rule create. The write used
             # to report success while the trailing mainPage Done re-submitted
             # settings[buttonDev]="" and wiped it (statusJson reports value=null
@@ -7503,7 +7514,7 @@ def updated() {}
             page = self.client.call_tool("hub_read_file", {"fileName": file_name, "offset": offset, "length": length})
             # Escaped characters (quotes, backslashes, newlines, non-ASCII) take several bytes each, so a
             # full chunk can exceed the response cap; repeat at the same offset with a smaller length.
-            if page.get("response_too_large") and length > 10000:
+            if page.get("responseTooLarge") and length > 10000:
                 length //= 2
                 continue
             assert page.get("success") is True and page.get("offset") == offset, page
@@ -9723,7 +9734,7 @@ def updated() {}
         try:
             # update on the sub-page reads back that page, not the default page that would reset it.
             written = self._native_app("update", {"page": "prefPkgInstallUrl", "fields": {"pkgInstall": "https://example.invalid/update-manifest.json"}}, app_id)
-            assert written.get("success") is True and written.get("fields_applied") == ["pkgInstall"] and written.get("committed") is False, \
+            assert written.get("success") is True and written.get("fieldsApplied") == ["pkgInstall"] and written.get("committed") is False, \
                 f"update on the wizard sub-page: {written}"
             form = self._native_app_form(app_id, {"kind": "open"})
             # This test runs with pre-edit backups on: the backup's own config read must not reset the
@@ -10738,10 +10749,10 @@ def updated() {}
             assert_exact_native_conditions(config, document, changes)
             assert_exact_native_actions(config, document, changes, messages)
             # Unpaged, a long rule's document can pass the response cap; hub_get_rule then pages the first part that does
-            # not fit, against the caller's own cap (the relay's is smaller), health first, never response_too_large.
+            # not fit, against the caller's own cap (the relay's is smaller), health first, never responseTooLarge.
             whole = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id)})
-            shape = {key: whole.get(key) for key in ("pagedSection", "omittedSections", "page", "nextCursor", "response_too_large", "status")}
-            assert not whole.get("response_too_large") and whole.get("status") != "response_too_large", shape
+            shape = {key: whole.get(key) for key in ("pagedSection", "omittedSections", "page", "nextCursor", "responseTooLarge", "status")}
+            assert not whole.get("responseTooLarge"), shape
             assert next(iter(whole)) == "health" and isinstance(whole.get("health"), dict), shape
             if whole.get("pagedSection"):
                 assert whole.get("nextCursor"), shape
@@ -12587,7 +12598,7 @@ def updated() {}
                 return {c.get("name"): c for c in (res.get("controls") or []) if c.get("kind") == "button"}
 
             # (a) Nothing disabled yet: no flagged paragraph; the disable buttons follow the action
-            # index (1 and 3), not the row position, and each carries a control_id.
+            # index (1 and 3), not the row position, and each carries a controlId.
             main = read()
             assert not disabled_rows(main), f"live rule paragraph lists disabled rows: {paragraphs_of(main)}"
             summary = next((h.get("description") for h in hrefs_of(main) if h.get("page") == "selectActions"), None)
@@ -12601,7 +12612,7 @@ def updated() {}
             buttons = buttons_of(rows)
             assert buttons.get("disable1", {}).get("title") == "Disable Action", f"disable1 missing/wrong: {buttons}"
             assert buttons.get("disable3", {}).get("title") == "Disable Action", f"disable3 missing/wrong: {buttons}"
-            assert buttons["disable3"].get("control_id"), f"disable3 carries no control_id: {buttons['disable3']}"
+            assert buttons["disable3"].get("controlId"), f"disable3 carries no controlId: {buttons['disable3']}"
             assert "disable2" not in buttons, f"disable2 present after removing action index 2: {sorted(buttons)}"
 
             # (b) RM's own per-row Disable button for action index 3. It is a toggle, so click once.
@@ -12656,7 +12667,7 @@ def updated() {}
         try:
             # Write the type='mode' `modes` restriction on the moreOptions sub-page.
             updated = self._native_app("update", {"page": "moreOptions", "fields": {"modes": want}}, app_id)
-            assert updated.get("success") is True and updated.get("fields_applied") == ["modes"], updated
+            assert updated.get("success") is True and updated.get("fieldsApplied") == ["modes"], updated
             # Read the sub-page back; the input's value must equal the configured list (not null).
             cfg = self.client.call_tool("hub_read_apps_code", {
                 "tool": "hub_get_app_config", "args": {"appId": app_id, "pageName": "moreOptions"}})
@@ -12667,6 +12678,8 @@ def updated() {}
             value = entry.get("value")
             assert isinstance(value, list) and sorted(str(v) for v in value) == sorted(want), \
                 f"the mode input's value must be the configured list {want}, got: {value!r}"
+            assert entry.get("valueSource") == "stored" and "submitOnChange" in entry and _snake_case_keys(entry) == [], \
+                f"a page input carries camelCase keys (valueSource, submitOnChange): {entry}"
             assert "modeInputs" not in cfg, f"modeInputs still returned: {cfg.get('modeInputs')}"
             # A page name the app does not have renders no sections; the note sends the caller to page.hrefs.
             other = self.client.call_tool_failure("hub_read_apps_code", {
@@ -14017,11 +14030,11 @@ def updated() {}
                         wr = self.client.call_tool("hub_write_file", {"fileName": escaped, "content": "\\" * 30000, "confirm": True})
                         assert wr.get("success") is True, f"could not write the backslash fixture: {wr}"
                         big = self.client.call_tool("hub_read_file", {"fileName": escaped, "length": 60000})
-                        assert big.get("response_too_large") is True and "length" in str(big.get("suggestion")), \
+                        assert big.get("responseTooLarge") is True and "length" in str(big.get("suggestion")), \
                             f"a 30000-backslash chunk read at length 60000 was not refused as too large with a length hint: {big}"
                         small = self.client.call_tool("hub_read_file", {"fileName": escaped, "length": 10000})
                         assert small.get("success") is True and small.get("chunkLength") == 10000, \
-                            f"a 10000-character chunk of backslashes did not fit: {({k: small.get(k) for k in ('success', 'chunkLength', 'response_too_large')})}"
+                            f"a 10000-character chunk of backslashes did not fit: {({k: small.get(k) for k in ('success', 'chunkLength', 'responseTooLarge')})}"
                     finally:
                         try:
                             self.client.call_tool("hub_delete_file", {"fileName": escaped, "confirm": True})
@@ -15754,7 +15767,7 @@ def updated() {}
         """Enumerate File Manager names via cursor pagination -> (names, authoritative).
 
         A no-cursor hub_list_files returns the UNBOUNDED list, so on a file-heavy hub the
-        response trips the 120KB size guard and comes back as a response_too_large envelope
+        response trips the 120KB size guard and comes back as a responseTooLarge envelope
         with NO files key -- which naive callers misread as an authoritative empty listing
         (that false 'absent' verdict failed test_export_bundle on a hub whose file list had
         grown past the cap). Cursor pages (size 100) each stay under the guard, so this
@@ -15776,7 +15789,7 @@ def updated() {}
                     "hub_read_files", {"tool": "hub_list_files", "args": args})
             except (McpError, McpToolError, requests.RequestException):
                 return names, False
-            if not isinstance(page, dict) or page.get("response_too_large"):
+            if not isinstance(page, dict) or page.get("responseTooLarge"):
                 return names, False
             page_names = [f.get("name") for f in page.get("files", [])]
             names.extend(n for n in page_names if isinstance(n, str))
@@ -15821,7 +15834,7 @@ def updated() {}
         def _list_files_once() -> tuple[list, bool]:
             # One paginated enumeration -> (names, authoritative). hub_list_files can fail under
             # peak load, a relay 504 is equally inconclusive, and a NO-CURSOR listing on a
-            # file-heavy hub trips the 120KB size guard into a response_too_large envelope that
+            # file-heavy hub trips the 120KB size guard into a responseTooLarge envelope that
             # reads as a false authoritative-empty.
             # The exact export name is unique, so filter on the hub before paginating;
             # _poll_export still compares the exact name because filter is substring-based.
@@ -18085,7 +18098,7 @@ def updated() {}
         """Sub-tool error routed THROUGH a gateway (hub_manage_rule_machine -> hub_delete_visual_rule) ->
         the reactive hint maps to the SUB-TOOL's section (visual_rule_reference). A bogus appId is passed
         so the call clears the gateway required-param pre-check (["appId","confirm"]) and the sub-tool
-        actually runs: it RETURNS [success:false] (bp_warning field, isError envelope) or, with no recent
+        actually runs: it RETURNS [success:false] (bpWarning field, isError envelope) or, with no recent
         backup, THROWS 'BACKUP REQUIRED' -- both clean, both mapped to visual_rule_reference."""
         self._set_bps(enableMandatoryBPS=False)
         try:
@@ -18115,14 +18128,14 @@ def updated() {}
     def test_reactive_bps_gateway_returned_map_carries_bp_warning_field(self) -> None:
         """Gateway-routed RETURNED-[success:false] path: hub_set_app_disabled via its gateway with a
         numeric-but-nonexistent appId RETURNS a success:false Map (no throw; isError on the envelope);
-        the bp_warning FIELD rides the result and names the sub-tool's own sub-section
+        the bpWarning FIELD rides the result and names the sub-tool's own sub-section
         (builtin_app_tools_rules). Proves the returned-Map path."""
         self._set_bps(enableMandatoryBPS=False)
         res = self.client.call_tool_failure("hub_manage_native_rules_and_apps", {
             "tool": "hub_set_app_disabled", "args": {"appId": "999999999", "disabled": True}})
-        assert "bp_warning" in res, f"returned-error result missing the bp_warning field: {res}"
-        assert 'section="builtin_app_tools_rules"' in res["bp_warning"], f"bp_warning wrong section: {res.get('bp_warning')}"
-        assert "hub_set_app_disabled" in res["bp_warning"], f"bp_warning should name the sub-tool: {res.get('bp_warning')}"
+        assert "bpWarning" in res, f"returned-error result missing the bpWarning field: {res}"
+        assert 'section="builtin_app_tools_rules"' in res["bpWarning"], f"bpWarning wrong section: {res.get('bpWarning')}"
+        assert "hub_set_app_disabled" in res["bpWarning"], f"bpWarning should name the sub-tool: {res.get('bpWarning')}"
 
     @test("best_practice_gating")
     def test_reactive_bps_gateway_destructive_links_to_hub_admin_write(self) -> None:
@@ -18320,11 +18333,11 @@ def updated() {}
 
     @test("best_practice_gating")
     def test_guide_full_call_pages_instead_of_hitting_the_size_guard(self) -> None:
-        """Issue #392: the documented no-section call used to return the response_too_large
+        """Issue #392: the documented no-section call used to return the responseTooLarge
         envelope and nothing else -- ~188 KB of guide against a 120 KB cap. It now pages."""
         first = self.client.call_tool("hub_get_tool_guide", {})
         assert isinstance(first, dict), f"unexpected shape: {first!r}"
-        assert not first.get("response_too_large"), f"full-guide call still trips the size guard: {first!r}"
+        assert not first.get("responseTooLarge"), f"full-guide call still trips the size guard: {first!r}"
         assert first.get("success") is True, f"full-guide call failed: {first!r}"
         assert len(first.get("content", "")) > 1000, "first page carried no real content"
         assert len(first["content"]) <= 30000, f"full-guide first page is {len(first['content'])} chars, over 30000"
@@ -19610,7 +19623,7 @@ def updated() {}
         # every non-backup file it deletes ("<base>_backup_<ts>.<ext>"), so BAT file litter
         # COMPOUNDS across runs unless the backups are swept too -- unswept, the hub's file
         # list eventually outgrows the 120KB response guard and every no-cursor
-        # hub_list_files degrades to a response_too_large envelope (the false-'absent'
+        # hub_list_files degrades to a responseTooLarge envelope (the false-'absent'
         # failure mode test_export_bundle hit). Two passes: originals first (each delete
         # spawns a fresh backup), then re-list and sweep the _backup_ files (deleting a
         # _backup_ file spawns no backup-of-backup). Paginated listing keeps this sweep
@@ -19622,7 +19635,7 @@ def updated() {}
         # e2e-deferred-native-rules_backup_<ts>.json. Measured on the test hub 2026-08-10: 459
         # of them going back to 2026-06-08, out of 767 files total -- the single largest
         # population on the hub and the reason a no-cursor hub_list_files there returns
-        # response_too_large. Only the _backup_ siblings are swept; a file without "_backup_"
+        # responseTooLarge. Only the _backup_ siblings are swept; a file without "_backup_"
         # never matches.
         # Two harness-generated populations the PREFIX match never covered, both of which
         # grow by design every run and are dead the moment the run ends:

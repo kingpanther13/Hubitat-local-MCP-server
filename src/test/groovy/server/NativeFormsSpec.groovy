@@ -146,7 +146,7 @@ class NativeFormsSpec extends ToolSpecBase {
         opened.success
         opened.unsupported.every { !it.startsWith('Input type') }
         ['onDate', 'mail', 'phone', 'hubPick', 'pick', 'import'].every { name -> opened.fields.find { it.name == name }.supported }
-        opened.fields.find { it.name == 'pick' }.submit_on_change
+        opened.fields.find { it.name == 'pick' }.submitOnChange
         def exportField = opened.fields.find { it.name == 'export' }
         !exportField.supported
         exportField.filename == 'rule.json'
@@ -332,7 +332,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def href = opened.controls.find { it.kind == 'href' }
         calls.clear()
         when:
-        def result = submit([count: 2], href.control_id)
+        def result = submit([count: 2], href.controlId)
         then:
         result.success
         calls.size() == 1
@@ -349,11 +349,11 @@ class NativeFormsSpec extends ToolSpecBase {
         when:
         def opened = open()
         def controls = opened.controls.findAll { it.name == 'Counter' }
-        def result = submit([:], controls.find { it.title == 'Edit Counter' }.control_id)
+        def result = submit([:], controls.find { it.title == 'Edit Counter' }.controlId)
         then:
         opened.success
         controls.size() == 2
-        controls*.control_id.unique().size() == 2
+        controls*.controlId.unique().size() == 2
         result.success
         calls[-2].body.name == 'Counter'
         calls[-2].body.stateAttribute == 'editGV'
@@ -401,7 +401,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         !result.success
         result.partial
-        result.reopen_required
+        result.reopenRequired
         !retry.success
         !retry.partial
         calls*.path == ['/installedapp/btn']
@@ -418,7 +418,7 @@ class NativeFormsSpec extends ToolSpecBase {
         !result.success
         result.partial
         result.completed.size() == 2
-        result.remaining_steps == 2
+        result.remainingSteps == 2
         calls*.path == ['/installedapp/configure/json/42', '/installedapp/update/json']
     }
 
@@ -433,14 +433,14 @@ class NativeFormsSpec extends ToolSpecBase {
             [id: id, parentAppId: id == 43L ? 42 : null, appType: [namespace: 'hubitat'], disabled: false]
         }
         when:
-        def result = submit([:], link.control_id)
+        def result = submit([:], link.controlId)
         then:
         link.title == 'On: Switch'
         !opened.unsupported.contains('HTML navigation link')
         result.success
         result.closed
-        result.navigated_app_id == 43L
-        result.navigated_page == 'selectActions'
+        result.navigatedAppId == 43L
+        result.navigatedPage == 'selectActions'
         calls.isEmpty()
     }
 
@@ -451,7 +451,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def opened = open()
         calls.clear()
         when:
-        def result = submit([count: 3], opened.controls.find { it.kind == 'local_app' }.control_id)
+        def result = submit([count: 3], opened.controls.find { it.kind == 'local_app' }.controlId)
         then:
         !result.success
         !result.partial
@@ -469,9 +469,9 @@ class NativeFormsSpec extends ToolSpecBase {
         !result.success
         result.partial
         result.closed
-        result.navigated_app_id == 42L
+        result.navigatedAppId == 42L
         result.completed.size() == 1
-        result.remaining_steps == 1
+        result.remainingSteps == 1
         calls*.path == ['/installedapp/configure/json/42']
     }
 
@@ -493,9 +493,9 @@ class NativeFormsSpec extends ToolSpecBase {
         result.success
         result.closed
         result.appId == 42L
-        result.navigated_app_id == target
-        result.navigated_page == 'selectActions'
-        !result.containsKey('created_app_id')
+        result.navigatedAppId == target
+        result.navigatedPage == 'selectActions'
+        !result.containsKey('createdAppId')
         !retry.success
         calls*.path == ['/installedapp/btn', '/installedapp/update/json']
         where:
@@ -518,8 +518,8 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         !result.success
         result.partial
-        result.reopen_required
-        !result.containsKey('navigated_app_id')
+        result.reopenRequired
+        !result.containsKey('navigatedAppId')
         calls*.path == ['/installedapp/btn', '/installedapp/update/json']
         where:
         reason      | target
@@ -538,7 +538,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         result.success
         !result.closed
-        !result.containsKey('navigated_app_id')
+        !result.containsKey('navigatedAppId')
         result.unsupported.contains('Custom browser script')
         calls*.path == ['/installedapp/configure/json/42']
         where:
@@ -580,12 +580,12 @@ class NativeFormsSpec extends ToolSpecBase {
              appType: [namespace: 'hubitat', name: id == 43L ? 'Example Child' : 'Example Parent']]
         }
         when:
-        def result = submit([:], control.control_id)
+        def result = submit([:], control.controlId)
         then:
         result.success
         result.closed
         result.appId == 42L
-        result.created_app_id == 43L
+        result.createdAppId == 43L
         calls*.path == ['/installedapp/createchild/hubitat/Example Child/parent/42']
     }
 
@@ -603,11 +603,11 @@ class NativeFormsSpec extends ToolSpecBase {
             [id: id, parentAppId: id == 43L ? 42 : null, disabled: false, appType: [namespace: 'hubitat', name: 'Other Child']]
         }
         when:
-        def result = submit([:], control.control_id)
+        def result = submit([:], control.controlId)
         then:
         !result.success
         result.partial
-        result.created_app_id == 43L
+        result.createdAppId == 43L
         result.error == 'Created app 43 did not match the native parent and child type'
         calls*.path == ['/installedapp/createchild/hubitat/Example Child/parent/42']
     }
@@ -619,7 +619,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def opened = open()
         calls.clear()
         when:
-        def result = submit([count: 1], opened.controls.find { it.kind == 'create_child' }.control_id)
+        def result = submit([count: 1], opened.controls.find { it.kind == 'create_child' }.controlId)
         then:
         !result.success
         !result.partial
@@ -660,7 +660,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def result = submit([:], '_action_update|Done|')
         def body = calls.find { it.path == '/installedapp/update/json' }.body
         then:
-        opened.fields.find { it.name == 'defaultChoice' }.value_source == 'default'
+        opened.fields.find { it.name == 'defaultChoice' }.valueSource == 'default'
         result.success
         body['settings[defaultChoice]'] == 'a'
         body['defaultChoice.type'] == 'enum'
@@ -672,9 +672,9 @@ class NativeFormsSpec extends ToolSpecBase {
         body['tint.type'] == 'color'
         !body.containsKey('settings[staleChoice]')
         !body.containsKey('settings[flagged]') && !body.containsKey('settings[pickOne]')
-        result.defaults_posted as Set == ['defaultChoice', 'luxOff', 'tint'] as Set
-        result.defaults_not_posted*.name == ['staleChoice']
-        result.defaults_not_posted[0].reason.contains('staleChoice')
+        result.defaultsPosted as Set == ['defaultChoice', 'luxOff', 'tint'] as Set
+        result.defaultsNotPosted*.name == ['staleChoice']
+        result.defaultsNotPosted[0].reason.contains('staleChoice')
         when: 'a supplied value wins over the default'
         calls.clear()
         assert open().success
@@ -695,7 +695,7 @@ class NativeFormsSpec extends ToolSpecBase {
         posts[1]._action_update == 'Done'
         posts[1]['settings[luxOff]'] == '100'
         posts[1]['settings[defaultChoice]'] == 'a'
-        !batch.fields.any { it.containsKey('default_value') }
+        !batch.fields.any { it.containsKey('defaultValue') }
     }
 
     def 'a sub-page opened directly with from offers its Done back to that parent'() {
@@ -709,8 +709,8 @@ class NativeFormsSpec extends ToolSpecBase {
         calls.clear()
         def done = submit([:], '_action_previous|Done|')
         then:
-        !plain.controls*.control_id.contains('_action_previous|Done|')
-        opened.controls*.control_id.contains('_action_previous|Done|')
+        !plain.controls*.controlId.contains('_action_previous|Done|')
+        opened.controls*.controlId.contains('_action_previous|Done|')
         done.success
         def body = calls.find { it.path == '/installedapp/update/json' }.body
         body._action_previous == 'Done'
@@ -734,7 +734,7 @@ class NativeFormsSpec extends ToolSpecBase {
         when:
         def missing = script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'submit', expectPage: 'pageTwo', activate: '_action_done|Done|']]])
         then:
-        opened.controls*.control_id == ['_action_done|Done|']
+        opened.controls*.controlId == ['_action_done|Done|']
         opened.controls[0].kind == 'navigation'
         opened.unsupported.isEmpty()
         !missing.success
@@ -768,7 +768,7 @@ class NativeFormsSpec extends ToolSpecBase {
         label.type == 'text'
         label.title == 'Assign a name'
         label.value == 'Porch'
-        !label.containsKey('app_field') && !label.containsKey('sidecars')
+        !label.containsKey('appField') && !label.containsKey('sidecars')
         modes.type == 'mode'
         modes.multiple
         modes.value == ['2']
@@ -782,7 +782,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         saved.success
         calls.count { it.path == '/installedapp/update/json' } == 1
-        !saved.containsKey('label_restored')
+        !saved.containsKey('labelRestored')
         body.label == 'Back porch'
         body['mode[mode]'] == '["1","2"]'
         body['mode[mode].multiple'] == 'true'
@@ -834,7 +834,7 @@ class NativeFormsSpec extends ToolSpecBase {
         [status: 200, data: JsonOutput.toJson(copy)]
     }
 
-    def 'a mode write whose answer renders an older label posts the label once more on its own and reports label_restored'() {
+    def 'a mode write whose answer renders an older label posts the label once more on its own and reports labelRestored'() {
         given:
         model.defaultFields = true
         model.modeMap = ['1': 'Day', '2': 'Night']
@@ -848,7 +848,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def posts = calls.findAll { it.path == '/installedapp/update/json' }
         then:
         result.success
-        result.label_restored == true
+        result.labelRestored == true
         result.note == "The hub's mode write put back an older label, so the label was posted again on its own."
         posts.size() == 2
         posts[0].body['mode[mode]'] == '["1"]'
@@ -872,7 +872,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def result = submit(['mode[mode]': ['1']])
         then:
         result.success
-        !result.containsKey('label_restored')
+        !result.containsKey('labelRestored')
         calls*.path == ['/installedapp/update/json']
     }
 
@@ -889,8 +889,8 @@ class NativeFormsSpec extends ToolSpecBase {
         def result = submit(['mode[mode]': ['1']])
         then:
         !result.success
-        result.fields_not_landed == ['label']
-        !result.containsKey('label_restored')
+        result.fieldsNotLanded == ['label']
+        !result.containsKey('labelRestored')
         result.error == "The hub's mode write put back the label 'Old porch', and posting 'Porch' again on its own did not change it."
         calls.count { it.path == '/installedapp/update/json' } == 3
         result.fields.find { it.name == 'count' }.value == 9
@@ -957,7 +957,7 @@ class NativeFormsSpec extends ToolSpecBase {
         result.fields.find { it.name == 'varV' }.redacted == true
         result.fields.find { it.name == 'noteV' }.value == 'plain-note'
         !result.fields.find { it.name == 'noteV' }.containsKey('redacted')
-        result.controls.find { it.name == 'editAct' }.control_id.startsWith('editAct')
+        result.controls.find { it.name == 'editAct' }.controlId.startsWith('editAct')
     }
 
     def 'a masked form field value sent back is refused before anything is posted'() {
@@ -1265,7 +1265,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def field = open().fields.find { it.name == 'credential' }
         then:
         field.value == 'private-password'
-        field.value_source == 'stored'
+        field.valueSource == 'stored'
         !field.containsKey('redacted')
     }
 
@@ -1280,7 +1280,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def field = open().fields.find { it.name == 'accessToken' }
         then:
         field.value == (shown == 'redacted' ? '***redacted (access token)***' : '0f8e2c1a-token')
-        field.value_source == 'stored'
+        field.valueSource == 'stored'
         where:
         toggle | caller       | shown
         false  | 'the main'   | 'its value'
@@ -1322,7 +1322,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def href = opened.controls.find { it.kind == 'href' }
         model.configPage = [name: 'next', sections: [[input: [[element: 'input', name: 'reload', type: 'button', submitOnChange: false]]]]]
         model.pageBreadcrumbs = '%5B%22main%22%2C%22edit%22%5D'
-        assert submit([:], href.control_id).success
+        assert submit([:], href.controlId).success
         calls.clear()
         when:
         def result = submit([:], 'reload||', 'next')
@@ -1390,7 +1390,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def cached = field.get(null).values().first()
         then:
         result.success
-        cached.fields.selection.option_keys == ['a', 'b']
+        cached.fields.selection.optionKeys == ['a', 'b']
         !cached.fields.values().any { it.containsKey('value') || it.containsKey('title') || it.containsKey('options') }
         !cached.containsKey('messages')
         cached.bytes <= 24576
@@ -1482,7 +1482,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         outcomes.every { it.success }
         cachedContexts().size() == 1
-        cachedContexts().values().first().app_id == 65L
+        cachedContexts().values().first().appId == 65L
         !stale.success
         !stale.partial
         current.success

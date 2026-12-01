@@ -1728,7 +1728,7 @@ class ToolManageFilesSpec extends ToolSpecBase {
         then:
         response.error == null
         def inner = mcpDriver.parseInner(response)
-        inner.response_too_large == true
+        inner.responseTooLarge == true
         inner.tool == 'hub_read_file'
         inner.suggestion == script._responseTooLargeSuggestion('hub_read_file')
 

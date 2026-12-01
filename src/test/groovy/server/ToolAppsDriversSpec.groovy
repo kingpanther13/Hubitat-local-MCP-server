@@ -560,7 +560,7 @@ class ToolAppsDriversSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "an uncursored include=all over the cloud returns a page instead of response_too_large (useGateways=#useGateways)"() {
+    def "an uncursored include=all over the cloud returns a page instead of responseTooLarge (useGateways=#useGateways)"() {
         given: 'a catalog whose projection is over the cloud relay limit (99,000 bytes)'
         settingsMap.useGateways = useGateways
         enableRead()
@@ -577,7 +577,7 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         then:
         response.error == null
         def inner = mcpDriver.parseInner(response)
-        inner.response_too_large == null
+        inner.responseTooLarge == null
         inner.drivers.size() == 50
         inner.total == 1000
         inner.nextCursor == '50'

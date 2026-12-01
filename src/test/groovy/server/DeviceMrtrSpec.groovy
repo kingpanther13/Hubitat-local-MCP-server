@@ -279,7 +279,7 @@ class DeviceMrtrSpec extends ToolSpecBase {
     }
 
     // Live: over the cloud a long rule read whole in the worker (no request there, so the LAN cap) and the relay's
-    // smaller cap then refused it as response_too_large, with no health and no page.
+    // smaller cap then refused it as responseTooLarge, with no health and no page.
     def "a continued hub_get_rule pages against the requester's cap, not the worker's (#source)"() {
         given:
         boolean inRequest = true
@@ -312,7 +312,7 @@ class DeviceMrtrSpec extends ToolSpecBase {
         done.result.isError != true
         inner.keySet().first() == 'health'
         (inner.pagedSection == 'actions' && inner.nextCursor == 'c2') == paged
-        inner.status != 'response_too_large'
+        !inner.responseTooLarge
 
         where:
         source  | cap                                      | paged

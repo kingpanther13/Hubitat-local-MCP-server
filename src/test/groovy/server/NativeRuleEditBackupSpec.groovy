@@ -77,7 +77,7 @@ class NativeRuleEditBackupSpec extends ToolSpecBase {
 
     private void cacheForms() {
         sharedMap('NATIVE_FORM_CONTEXTS').putAll([
-            target: [app_id: 42L], anotherCaller: [app_id: 42L], otherRule: [app_id: 43L]])
+            target: [appId: 42L], anotherCaller: [appId: 42L], otherRule: [appId: 43L]])
     }
 
     private static Map form() {

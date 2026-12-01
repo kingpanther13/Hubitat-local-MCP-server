@@ -151,7 +151,7 @@ class HandleToolsCallSpec extends ToolSpecBase {
         ].combinations().collect { List pair -> (pair[0] as List) + [pair[1]] }
     }
 
-    // A note that already cites the guide keeps the reactive bp_warning off, so the text compares exactly.
+    // A note that already cites the guide keeps the reactive bpWarning off, so the text compares exactly.
     private static final String GUIDE_NOTE = "See hub_get_tool_guide(section='hub_admin_read')."
 
     def "an oversized result keeps the non-error too-large envelope with a saved publication toggle"() {
@@ -165,7 +165,7 @@ class HandleToolsCallSpec extends ToolSpecBase {
 
         then: 'the model reads the suggestion and retries'
         !response.result.containsKey('isError')
-        response.result.content[0].text.contains('response_too_large')
+        response.result.content[0].text.contains('responseTooLarge')
     }
 
     @spock.lang.Unroll
@@ -183,7 +183,7 @@ class HandleToolsCallSpec extends ToolSpecBase {
         response.result.isError == true
         !response.result.containsKey('structuredContent')
         response.result.content[0].type == 'text'
-        mcpDriver.parseInner(response).response_too_large == true
+        mcpDriver.parseInner(response).responseTooLarge == true
 
         where:
         failure         | flag             | useGateways
