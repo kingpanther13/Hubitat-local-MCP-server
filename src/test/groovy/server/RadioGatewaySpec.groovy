@@ -884,12 +884,21 @@ class RadioGatewaySpec extends ToolSpecBase {
         then: thrown(IllegalArgumentException)
     }
 
-    def "hub_set_zigbee pingDevice requires {deviceId, enabled}"() {
-        when: script.toolSetZigbee([pingDevice: [enabled: true]])   // missing deviceId
-        then: thrown(IllegalArgumentException)
+    @spock.lang.Unroll
+    def "hub_set_zigbee pingDevice requires {deviceId, enabled} and refuses other keys: #label"() {
+        when:
+        script.toolSetZigbee([pingDevice: pingDevice])
 
-        when: script.toolSetZigbee([pingDevice: 'not-a-map'])
-        then: thrown(IllegalArgumentException)
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message == expected
+        hubGet.calls.isEmpty()
+
+        where:
+        label           | pingDevice                                     | expected
+        'no deviceId'   | [enabled: true]                                | 'pingDevice requires {deviceId, enabled} -- toggle keep-alive pinging for one Zigbee device.'
+        'not a map'     | 'not-a-map'                                    | 'pingDevice must be an object with deviceId, enabled.'
+        'old device_id' | [deviceId: '5', enabled: true, device_id: '5'] | 'Unknown pingDevice field(s): device_id. Valid: deviceId, enabled.'
     }
 
     def "hub_set_zigbee settings refuses to fabricate an unspecified flag when current state lacks it"() {

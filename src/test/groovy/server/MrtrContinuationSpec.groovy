@@ -255,7 +255,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         def response = modernCall(leaf, args)
         then:
         response.result.isError != true
-        mcpDriver.parseInner(response).get(leaf == 'hub_set_rule' ? 'confirmRequired' : 'confirmRequired') == true
+        mcpDriver.parseInner(response).confirmRequired == true
         !(atomicStateMap.mrtrRequests instanceof Map) || atomicStateMap.mrtrRequests.isEmpty()
         runInMillisCalls.empty
         where:

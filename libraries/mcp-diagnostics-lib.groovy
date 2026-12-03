@@ -2144,8 +2144,8 @@ def toolSetZigbee(args) {
     }
 
     if (hasPingDevice) {
-        def pd = args.pingDevice
-        if (!(pd instanceof Map) || pd.deviceId == null || pd.enabled == null) {
+        def pd = _zwArgObject(args.pingDevice, "pingDevice", ["deviceId", "enabled"])
+        if (pd.deviceId == null || pd.enabled == null) {
             throw new IllegalArgumentException("pingDevice requires {deviceId, enabled} -- toggle keep-alive pinging for one Zigbee device.")
         }
         _requireDeviceToolAccess(pd.deviceId)
@@ -2389,7 +2389,7 @@ def toolCallZwave(args) {
                 }
                 def lrKeys = args.securityKeys.longRange ?: [:]
                 def mainKeys = args.securityKeys.findAll { k, v -> k != "longRange" }
-                _zwValidateNetworkKeys(mainKeys, ["S0_Legacy", "S2_Unauthenticated", "S2_Authenticated", "S2_AccessControl"], "securityKeys")
+                _zwValidateNetworkKeys(mainKeys, ["S0_Legacy", "S2_Unauthenticated", "S2_Authenticated", "S2_AccessControl"], "securityKeys", ["longRange"])
                 _zwValidateNetworkKeys(lrKeys, ["S2_Authenticated", "S2_AccessControl"], "securityKeys.longRange")
                 def keyBody = [securityKeys: _zwNormalizeKeys(mainKeys), securityKeysLongRange: _zwNormalizeKeys(lrKeys)]
                 resp = _radioPost("/hub/zwave/localBackup/securityKeys/${URLEncoder.encode(args.importId.toString(), 'UTF-8')}", groovy.json.JsonOutput.toJson(keyBody))
@@ -2457,9 +2457,11 @@ private Map _zwArgObject(v, String name, List known) {
     return v
 }
 
-private void _zwValidateNetworkKeys(Map keys, List known, String label) {
+// alsoValid lists keys validated separately (longRange), so a misspelling of one (long_range) is
+// still pointed at its real name.
+private void _zwValidateNetworkKeys(Map keys, List known, String label, List alsoValid = []) {
     def unknown = keys.keySet().findAll { !(it in known) }
-    if (unknown) throw new IllegalArgumentException("Unknown ${label} key(s): ${unknown.join(', ')}. Valid: ${known.join(', ')}.")
+    if (unknown) throw new IllegalArgumentException("Unknown ${label} key(s): ${unknown.join(', ')}. Valid: ${(known + alsoValid).join(', ')}.")
     keys.each { k, v ->
         if (!(v?.toString()?.trim() ==~ /(?i)(0x)?[0-9a-f]{32}/)) throw new IllegalArgumentException("${label}.${k} must be a 32-hex-digit network key.")
     }

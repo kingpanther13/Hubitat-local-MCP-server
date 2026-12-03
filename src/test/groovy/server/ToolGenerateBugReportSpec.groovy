@@ -1867,6 +1867,46 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         '{"Authorization": "e7f3a91c55d2b8f0"}'    | 'e7f3a91c55d2b8f0'   | '{"Authorization": "<redacted>"}'
         '{"Cookie":"JSESSIONID=abc123DEF"}'        | 'JSESSIONID=abc123DEF' | '{"Cookie":"<redacted>"}'
         '"password": "don\'t-tell-anyone-9f8e7d"' | "don\'t-tell-anyone" | '"password": "<redacted>"'
+        'clientSecret=s3cretI'                     | 's3cretI'            | 'clientSecret=<redacted>'
+        '{"clientSecret":"s3cretJ"}'               | 's3cretJ'            | '{"clientSecret":"<redacted>"}'
+        'refreshSecret=s3cretK'                    | 's3cretK'            | 'refreshSecret=<redacted>'
+        '{"refreshSecret": "s3cretL"}'             | 's3cretL'            | '{"refreshSecret": "<redacted>"}'
+        'peerToken=s3cretM'                        | 's3cretM'            | 'peerToken=<redacted>'
+        '{"peerToken":"s3cretN"}'                  | 's3cretN'            | '{"peerToken":"<redacted>"}'
+        'hubMeshToken=s3cretO'                     | 's3cretO'            | 'hubMeshToken=<redacted>'
+        '{"hubMeshToken":"s3cretP"}'               | 's3cretP'            | '{"hubMeshToken":"<redacted>"}'
+        'wifiPassword=s3cretQ'                     | 's3cretQ'            | 'wifiPassword=<redacted>'
+        '{"wifiPassword":"s3cretR"}'               | 's3cretR'            | '{"wifiPassword":"<redacted>"}'
+        'wifiPassword: hunter22'                   | 'hunter22'           | 'wifiPassword: <redacted>'
+        'accessToken=s3cretS'                      | 's3cretS'            | 'accessToken=<redacted>'
+        '{"accessToken":"s3cretT"}'                | 's3cretT'            | '{"accessToken":"<redacted>"}'
+        'accessToken: abc123def4567890'            | 'abc123def4567890'   | 'accessToken: <redacted>'
+        '{"hubApiKey":"s3cretU"}'                  | 's3cretU'            | '{"hubApiKey":"<redacted>"}'
+    }
+
+    @Unroll
+    def "a camelCase key that is not a credential is left alone: #payload"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([verbatimToolCalls: payload]))
+
+        then: 'only a credential suffix redacts; a key, a word ending in one, or prose naming one survives'
+        result.report.contains(payload)
+        !result.report.contains('<redacted>')
+
+        where:
+        payload << [
+            'deviceKey=abc123',
+            '{"sortKey":"label"}',
+            'monkey=banana',
+            'the accessToken was missing from the request',
+            'Unknown argument(s): clientSecret, peerToken',
+            'wifiPassword: short',
+            'tokenizer=fast',
+        ]
     }
 
     def "a cookie header ends at the closing quote, so the command around it survives"() {

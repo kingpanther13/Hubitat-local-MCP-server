@@ -785,11 +785,17 @@ private String _bugReportScrubSecrets(String text) {
     if (text == null) return null
     // Each pattern ends at the credential, never at the end of the line, so evidence sitting
     // next to a secret (the following log line, a closing quote, the URL) survives.
-    String keys = "access_token|refresh_token|id_token|auth_token|authToken|access_key|secret_key|secretkey|api_key|apikey|apiKey|x-api-key|client_secret|secret|signature|sig|password|passwd|pwd|token|bearer|auth|key|authorization|cookie"
+    // Tool arguments and results are camelCase (clientSecret, peerToken, wifiPassword), and the
+    // lookbehinds below stop the plain names from matching inside such a word, so a camelCase
+    // suffix form is listed too. It is case-sensitive -- the capital marks the word boundary --
+    // and leaves out a bare `Key` suffix: deviceKey, sortKey and monkey are not credentials, at
+    // the cost of missing an unusual one such as `hubKey`.
+    String camel = "(?-i:[a-z][a-zA-Z0-9]*(?:Secret|Token|Password|Passwd|Pwd|ApiKey|AccessKey|SecretKey|PrivateKey))"
+    String keys = "access_token|refresh_token|id_token|auth_token|authToken|access_key|secret_key|secretkey|api_key|apikey|apiKey|x-api-key|client_secret|${camel}|secret|signature|sig|password|passwd|pwd|token|bearer|auth|key|authorization|cookie"
     // The two colon-separated forms below drop the three keys that are also ordinary prose words
     // ("Unknown key:", "auth: failed", "The signature:"); `key=` in running prose is not a phrase,
     // so the `=` form keeps them.
-    String narrowKeys = "access_token|refresh_token|id_token|auth_token|authToken|access_key|secret_key|secretkey|api_key|apikey|apiKey|x-api-key|client_secret|secret|signature|password|passwd|pwd|token|bearer|authorization|cookie"
+    String narrowKeys = "access_token|refresh_token|id_token|auth_token|authToken|access_key|secret_key|secretkey|api_key|apikey|apiKey|x-api-key|client_secret|${camel}|secret|signature|password|passwd|pwd|token|bearer|authorization|cookie"
     // An environment variable carries the key as a SUFFIX (MCP_ACCESS_TOKEN=, HUB_API_KEY=), so
     // a prefix ending in a separator is allowed; a plain word ending in the key (monkey=) is not.
     String out = text.replaceAll(/(?i)(?<![\w-])((?:[\w.-]*[_.-])?(?:${keys}))=[^&\s"']+/, '$1=<redacted>')
@@ -801,7 +807,7 @@ private String _bugReportScrubSecrets(String text) {
     out = out.replaceAll(/(?i)(?<![\w-])(${narrowKeys})[ \t]*:[ \t]*(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1: <redacted>')
     // A password is often short and never prose-shaped, so the password family keeps the looser
     // "six or more non-space characters" rule instead of the credential-shape gate above.
-    out = out.replaceAll(/(?i)(?<![\w-])(password|passwd|pwd)[ 	]*:[ 	]*[^\s"']{6,}/, '$1: <redacted>')
+    out = out.replaceAll(/(?i)(?<![\w-])(password|passwd|pwd|(?-i:[a-z][a-zA-Z0-9]*(?:Password|Passwd|Pwd)))[ 	]*:[ 	]*[^\s"']{6,}/, '$1: <redacted>')
     // Keep the scheme word and whatever follows the credential (a closing quote, a URL). Two
     // passes: with a scheme word, then without one, so no replacement depends on an absent group.
     out = out.replaceAll(/(?i)((?:Proxy-)?Authorization:[ \t]*(?:Bearer|Basic|Digest|Token)[ \t]+)[^\s"']+/, '$1<redacted>')

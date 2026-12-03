@@ -414,6 +414,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
                     [element: 'input', name: 'lights', type: 'capability.switch', title: 'Lights', multiple: true, submitOnChange: true, description: 'Kitchen'],
                     [element: 'input', name: 'onDate', type: 'date', title: 'Date'],
                     [element: 'input', name: 'level', type: 'number', title: 'Level', range: '1..100', defaultValue: 50],
+                    [element: 'input', name: 'pick', type: 'menu', title: 'Pick', options: ['a', 'b']],
                     [element: 'input', name: 'export', type: 'download-text', title: 'Export', filename: 'rule.json', filecontent: '{"a":1}'],
                     [element: 'component', name: 'schedule-grid', title: 'Schedule', description: '<i>grid</i>']
                 ]]]]
@@ -427,6 +428,10 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         then:
         result.success
         inputs.lights.value == ['7'] && inputs.lights.submitOnChange && inputs.lights.selected == [[value: '7', label: 'Kitchen']]
+        and: 'computed, not passed through: a menu input submits on pick without the key, a date input does not'
+        inputs.pick.submitOnChange == true
+        !inputs.onDate.submitOnChange
+        and:
         inputs.onDate.value == '2026-11-10' && inputs.onDate.valueSource == 'stored'
         inputs.level.value == 50 && inputs.level.valueSource == 'default' && inputs.level.range == '1..100'
         inputs.export.filename == 'rule.json' && inputs.export.value == '{"a":1}' && inputs.export.supported == false

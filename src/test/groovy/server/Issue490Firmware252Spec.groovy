@@ -536,14 +536,15 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         script.toolSetZwave(args)
 
         then:
-        thrown(IllegalArgumentException)
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains(expected)
         hubGet.calls.isEmpty()
 
         where:
-        label                 | args
-        'no confirm'          | [zwaveJs: false]
-        'combined with region'| [zwaveJs: true, region: 'US', confirm: true]
-        'not a boolean'       | [zwaveJs: 'yes', confirm: true]
+        label                 | args                                         | expected
+        'no confirm'          | [zwaveJs: false]                             | 'You must set confirm=true'
+        'combined with region'| [zwaveJs: true, region: 'US', confirm: true] | 'send it on its own call'
+        'not a boolean'       | [zwaveJs: 'yes', confirm: true]              | 'zwaveJs must be true'
     }
 
     def "hub_set_zwave reports the hub's refusal of the stack switch"() {
@@ -632,17 +633,18 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         script.toolCallZwave([action: 'cc_command', nodeId: node] + extra)
 
         then:
-        thrown(IllegalArgumentException)
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains(expected)
         posts.isEmpty()
 
         where:
-        label               | node  | extra
-        'no confirm'        | '12'  | [cc: [commandClass: 37, methodName: 'get']]
-        'no method'         | '12'  | [cc: [commandClass: 37], confirm: true]
-        'node not a number' | 'abc' | [cc: [commandClass: 37, methodName: 'get'], confirm: true]
-        'node checked first'| 'abc' | [cc: [commandClass: 37, methodName: 'get']]
-        'args not a list'   | '12'  | [cc: [commandClass: 37, methodName: 'get', args: 'x'], confirm: true]
-        'class not a number'| '12'  | [cc: [commandClass: 'zz', methodName: 'get'], confirm: true]
+        label               | node  | extra                                                                   | expected
+        'no confirm'        | '12'  | [cc: [commandClass: 37, methodName: 'get']]                             | 'You must set confirm=true'
+        'no method'         | '12'  | [cc: [commandClass: 37], confirm: true]                                 | 'cc_command requires cc='
+        'node not a number' | 'abc' | [cc: [commandClass: 37, methodName: 'get'], confirm: true]              | "nodeId must be a decimal Z-Wave node number, got 'abc'"
+        'node checked first'| 'abc' | [cc: [commandClass: 37, methodName: 'get']]                             | "nodeId must be a decimal Z-Wave node number, got 'abc'"
+        'args not a list'   | '12'  | [cc: [commandClass: 37, methodName: 'get', args: 'x'], confirm: true]   | 'cc.args must be an array'
+        'class not a number'| '12'  | [cc: [commandClass: 'zz', methodName: 'get'], confirm: true]            | "cc.commandClass must be a whole number of 0 or more (decimal or 0x hex), got 'zz'"
     }
 
     def "local_backup_create starts a job and local_backup_keys normalizes the keys"() {
@@ -677,15 +679,32 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         script.toolCallZwave([nodeId: '12', confirm: true] + args)
 
         then:
-        thrown(IllegalArgumentException)
+        def ex = thrown(IllegalArgumentException)
+        ex.message == expected
         posts.isEmpty()
 
         where:
-        label                      | args
-        'snake_case linkTest key'  | [action: 'link_test_start', linkTest: [interval_ms: 5000]]
-        'negative endpoint'        | [action: 'cc_command', cc: [commandClass: 37, methodName: 'get', endpoint: -1]]
-        'oversized command class'  | [action: 'cc_command', cc: [commandClass: '99999999999', methodName: 'get']]
-        'unknown cc key'           | [action: 'cc_command', cc: [commandClass: 37, methodName: 'get', cmd: 'x']]
+        label                      | args                                                                              | expected
+        'snake_case linkTest key'  | [action: 'link_test_start', linkTest: [interval_ms: 5000]]                       | 'Unknown linkTest field(s): interval_ms. Valid: rounds, intervalMs.'
+        'snake_case cc key'        | [action: 'cc_command', cc: [command_class: 37, methodName: 'get']]               | 'Unknown cc field(s): command_class. Valid: commandClass, methodName, endpoint, args.'
+        'negative endpoint'        | [action: 'cc_command', cc: [commandClass: 37, methodName: 'get', endpoint: -1]]  | "cc.endpoint must be a whole number of 0 or more (decimal or 0x hex), got '-1'."
+        'oversized command class'  | [action: 'cc_command', cc: [commandClass: '99999999999', methodName: 'get']]     | "cc.commandClass must be a whole number of 0 or more (decimal or 0x hex), got '99999999999'."
+        'unknown cc key'           | [action: 'cc_command', cc: [commandClass: 37, methodName: 'get', cmd: 'x']]      | 'Unknown cc field(s): cmd. Valid: commandClass, methodName, endpoint, args.'
+    }
+
+    def "a firmware batch refuses its old snake_case node list before anything is sent"() {
+        given:
+        enableWrite()
+        def posts = jsonPosts()
+
+        when:
+        script.toolCallDestructiveOps([target: 'zwave', action: 'device_firmware_batch_start', nodeId: '4',
+                                       batch: [node_ids: ['5']], fileName: 'fw.otz', confirm: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message == 'Unknown batch field(s): node_ids. Valid: nodeIds, inactivityTimeoutSeconds.'
+        posts.isEmpty()
     }
 
     def "local_backup_download without confirm is refused, and the hub's own error is kept"() {
@@ -734,16 +753,18 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         script.toolCallZwave([action: 'local_backup_keys', importId: 'imp-1', securityKeys: keys])
 
         then:
-        thrown(IllegalArgumentException)
+        def ex = thrown(IllegalArgumentException)
+        ex.message == expected
         posts.isEmpty()
 
         where:
-        label            | keys
-        'grant booleans' | [S2_Authenticated: true]
-        'short hex'      | [S0_Legacy: 'aabb']
-        'unknown name'   | [S2Authenticated: 'a' * 32]
-        'bad long range' | [S0_Legacy: 'a' * 32, longRange: [S0_Legacy: 'a' * 32]]
-        'long range text'| [S0_Legacy: 'a' * 32, longRange: 'b' * 32]
+        label            | keys                                                    | expected
+        'grant booleans' | [S2_Authenticated: true]                                | 'securityKeys.S2_Authenticated must be a 32-hex-digit network key.'
+        'short hex'      | [S0_Legacy: 'aabb']                                     | 'securityKeys.S0_Legacy must be a 32-hex-digit network key.'
+        'unknown name'   | [S2Authenticated: 'a' * 32]                             | 'Unknown securityKeys key(s): S2Authenticated. Valid: S0_Legacy, S2_Unauthenticated, S2_Authenticated, S2_AccessControl, longRange.'
+        'old long range' | [S0_Legacy: 'a' * 32, long_range: [S2_Authenticated: 'b' * 32]] | 'Unknown securityKeys key(s): long_range. Valid: S0_Legacy, S2_Unauthenticated, S2_Authenticated, S2_AccessControl, longRange.'
+        'bad long range' | [S0_Legacy: 'a' * 32, longRange: [S0_Legacy: 'a' * 32]] | 'Unknown securityKeys.longRange key(s): S0_Legacy. Valid: S2_Authenticated, S2_AccessControl.'
+        'long range text'| [S0_Legacy: 'a' * 32, longRange: 'b' * 32]              | 'securityKeys.longRange must be an object: {S2_Authenticated, S2_AccessControl}.'
     }
 
     def "local_backup_download saves the finished archive to File Manager"() {

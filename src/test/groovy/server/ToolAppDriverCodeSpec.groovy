@@ -1927,17 +1927,19 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         hubGet.register('/app/updateOAuth') { params -> throw new AssertionError('unexpected OAuth call') }
 
         when:
-        script.toolUpdateAppCode([appId: '42', oauth: oauth])
+        script.toolUpdateAppCode([appId: '42', oauth: oauth] + extra)
 
         then:
         def failure = thrown(IllegalArgumentException)
         failure.message.contains(named)
         failure.message.contains('Valid: enabled, clientId, clientSecret, refreshSecret')
+        hubGet.calls.isEmpty()
 
         where:
-        oauth                                    || named
-        [enabled: true, refresh_secret: true]    || 'Unknown oauth field: refresh_secret'
-        [client_id: 'a', client_secret: 'b']     || 'Unknown oauth fields: client_id, client_secret'
+        oauth                                    | extra                              || named
+        [enabled: true, refresh_secret: true]    | [:]                                || 'Unknown oauth field: refresh_secret'
+        [client_id: 'a', client_secret: 'b']     | [:]                                || 'Unknown oauth fields: client_id, client_secret'
+        [enabled: true, refresh_secret: true]    | [source: 'new source', confirm: true] || 'Unknown oauth field: refresh_secret'
     }
 
     def "hub_update_app oauth-only enables OAuth and returns the (hub-generated) creds with no source change"() {

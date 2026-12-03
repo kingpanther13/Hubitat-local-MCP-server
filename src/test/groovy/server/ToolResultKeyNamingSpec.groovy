@@ -3,6 +3,7 @@ package server
 import org.codehaus.groovy.ast.ClassCodeVisitorSupport
 import org.codehaus.groovy.ast.expr.BinaryExpression
 import org.codehaus.groovy.ast.expr.ConstantExpression
+import org.codehaus.groovy.ast.expr.GStringExpression
 import org.codehaus.groovy.ast.expr.MapEntryExpression
 import org.codehaus.groovy.ast.expr.MethodCallExpression
 import org.codehaus.groovy.ast.expr.PropertyExpression
@@ -17,13 +18,13 @@ import support.ToolSpecBase
  * Tool result keys are camelCase, like the parameters (ToolParameterNamingSpec). Results are built
  * on many paths no spec reaches (error branches, partial failures), so this reads the source rather
  * than results: it parses the server and every library with Groovy's own parser and collects each
- * non-camelCase key the code writes -- a map literal's key or named argument, `x.key = `, `x['key'] = `
- * and `x.put('key', )`. Parsing (not grepping) keeps text inside strings, switch labels and ternaries out of it.
+ * non-camelCase key the code writes -- a map literal's key or named argument, `x.key = `, `x['key'] = `,
+ * `x.put('key', )` and `x.putIfAbsent('key', )`, with a GString key judged by its constant text. Parsing (not grepping) keeps text inside strings, switch labels and ternaries out of it.
  * The shape is narrower than ToolParameterNamingSpec's: one capitalized word (HTTP headers and methods,
  * size units), a leading underscore (internal markers) and dots or brackets (hub input names) are the
  * source's own non-result keys, so only separators and multi-word PascalCase are flagged.
  * Keys that are not result keys are allowed below by what they are, each list with its reason.
- * Blind spots: a computed key ([(name): value], collectEntries); keys that are only read or listed as
+ * Blind spots: a computed key ([(name): value], collectEntries) other than a GString's constant text; keys that are only read or listed as
  * strings (containsKey/remove arguments, `k in [...]`); the allow list is global, so a result key equal
  * to a tool, section or enum name passes. Not scanned: the legacy rule engine's child app (its
  * snake_case keys are the rule document's own type names, and that engine takes no new work) and the
@@ -31,7 +32,9 @@ import support.ToolSpecBase
  */
 class ToolResultKeyNamingSpec extends ToolSpecBase {
 
-    private static final String NOT_CAMEL = /[a-zA-Z][a-zA-Z0-9]*(?:[_-][a-zA-Z0-9]+)+|[A-Z][a-z0-9]+[A-Z][a-zA-Z0-9]*/
+    // Separated words (any run of separators, so device__id too), multi-word PascalCase, and an
+    // acronym that leads a longer word (URLInfo).
+    private static final String NOT_CAMEL = /[a-zA-Z][a-zA-Z0-9]*(?:[_-]+[a-zA-Z0-9]+)+[_-]*|[A-Z][a-z0-9]+[A-Z][a-zA-Z0-9]*|[A-Z]{2,}[a-z][a-zA-Z0-9]*/
 
     // Maps keyed by these hold this app's own persisted data, never a result.
     private static final Set<String> STORES = ['state', 'atomicState', 'settings'] as Set
@@ -49,7 +52,8 @@ class ToolResultKeyNamingSpec extends ToolSpecBase {
             protected SourceUnit getSourceUnit() { su }
 
             void visitMapEntryExpression(MapEntryExpression entry) {
-                if (entry.keyExpression instanceof ConstantExpression) note(entry.keyExpression.value?.toString(), entry.lineNumber, 'map key')
+                String key = keyText(entry.keyExpression)
+                if (key != null) note(key, entry.lineNumber, 'map key')
                 super.visitMapEntryExpression(entry)
             }
 
@@ -58,8 +62,8 @@ class ToolResultKeyNamingSpec extends ToolSpecBase {
                     def left = expr.leftExpression
                     if (left instanceof PropertyExpression && left.property instanceof ConstantExpression && !store(left.objectExpression)) {
                         note(left.propertyAsString, expr.lineNumber, 'assigned property')
-                    } else if (left instanceof BinaryExpression && left.operation.text == '[' && left.rightExpression instanceof ConstantExpression && !store(left.leftExpression)) {
-                        note(left.rightExpression.value?.toString(), expr.lineNumber, 'assigned subscript')
+                    } else if (left instanceof BinaryExpression && left.operation.text == '[' && keyText(left.rightExpression) != null && !store(left.leftExpression)) {
+                        note(keyText(left.rightExpression), expr.lineNumber, 'assigned subscript')
                     }
                 }
                 super.visitBinaryExpression(expr)
@@ -67,17 +71,38 @@ class ToolResultKeyNamingSpec extends ToolSpecBase {
 
             void visitMethodCallExpression(MethodCallExpression call) {
                 def args = call.arguments instanceof TupleExpression ? call.arguments.expressions : []
-                if (call.methodAsString == 'put' && args && args[0] instanceof ConstantExpression && !store(call.objectExpression)) {
-                    note(args[0].value?.toString(), call.lineNumber, 'put')
+                if (call.methodAsString in ['put', 'putIfAbsent'] && args && keyText(args[0]) != null && !store(call.objectExpression)) {
+                    note(keyText(args[0]), call.lineNumber, call.methodAsString)
                 }
                 super.visitMethodCallExpression(call)
             }
 
-            private boolean store(def target) { target instanceof VariableExpression && target.name in STORES }
+            // A nested path (atomicState.x.y_z, state.a['b_c']) is still the store's own data.
+            private boolean store(def target) {
+                while (target instanceof PropertyExpression || (target instanceof BinaryExpression && target.operation.text == '[')) {
+                    target = target instanceof PropertyExpression ? target.objectExpression : target.leftExpression
+                }
+                target instanceof VariableExpression && target.name in STORES
+            }
         }
         su.AST.classes.each { visitor.visitClass(it) }
         su.AST.statementBlock.visit(visitor)
         found
+    }
+
+    // A GString key is judged by its text with each placeholder read as one lowercase word, so
+    // "${base}_count" is flagged and "${key}Total" is not.
+    private static String keyText(def expr) {
+        if (expr instanceof ConstantExpression) return expr.value?.toString()
+        if (expr instanceof GStringExpression) {
+            StringBuilder text = new StringBuilder()
+            expr.strings.eachWithIndex { part, i ->
+                text.append(part.value?.toString() ?: '')
+                if (i < expr.values.size()) text.append('x')
+            }
+            return text.toString()
+        }
+        null
     }
 
     // Checked against the #include lines so a wrong working directory cannot shrink the scan to the server file.
@@ -146,6 +171,12 @@ class ToolResultKeyNamingSpec extends ToolSpecBase {
                 def pick = args.flag ? 'ternary_value' : 'other_value'
                 state.state_key = 6
                 atomicState['atomic_key'] = 7
+                atomicState.held.nested_key = 16
+                state.cache['nested_sub'] = 17
+                result.putIfAbsent('absent_key', 18)
+                def n = args.name
+                result << ["${n}_count": 19, "${n}Total": 20, URLInfo: 21, device__id: 22, HTTP: 23]
+                result["${n}_sub"] = 24
                 return result + [nested: [[deep_key: 8]]]
             }
         '''
@@ -153,7 +184,9 @@ class ToolResultKeyNamingSpec extends ToolSpecBase {
         expect: 'guards the guard: a scanner that silently missed a form would pass everything'
         nonCamelKeys('planted.groovy', planted).collect { "${it.key}:${it.how}" } ==
             ['map_key:map key', 'quoted_key:map key', 'assigned_prop:assigned property', 'assigned_sub:assigned subscript',
-             'put_key:put', 'named_arg:map key', 'rule_Id:map key', 'kebab-key:map key', 'PascalKey:map key', 'deep_key:map key']
+             'put_key:put', 'named_arg:map key', 'rule_Id:map key', 'kebab-key:map key', 'PascalKey:map key',
+             'absent_key:putIfAbsent', 'x_count:map key', 'URLInfo:map key', 'device__id:map key', 'x_sub:assigned subscript',
+             'deep_key:map key']
     }
 
     def "the allow lists are populated, so a rename cannot hide behind an empty list"() {

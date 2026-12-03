@@ -1447,13 +1447,19 @@ class NativeFormsSpec extends ToolSpecBase {
         when:
         script.toolCallAppForm([appId: 42, confirm: true, steps: [step]])
         then:
-        thrown(IllegalArgumentException)
+        def refused = thrown(IllegalArgumentException)
+        refused.message.startsWith(expected)
         calls.empty
         where:
-        step << [[kind: 'open', page: '../settings'], [kind: 'open', url: '/anything'], [kind: 'submit', fields: [:]], [kind: 'invoke', method: 'updated'],
-                 [kind: 'submit', expectPage: 'edit', fields: [text: '***redacted (password)***']],
-                 [kind: 'submit', expectPage: 'edit', fields: [text: 'http://x/api?apikey=***redacted (password)***&mode=on']],
-                 [kind: 'submit', expectPage: 'edit', fields: [text: 'cb?accessToken=***redacted (access token)***']]]
+        step                                                                                                   | expected
+        [kind: 'open', page: '../settings']                                                                    | 'A registered native page name is required'
+        [kind: 'open', url: '/anything']                                                                       | 'Unknown form step property: url. Valid for open: kind, page, from.'
+        [kind: 'submit', fields: [:]]                                                                          | 'Submit requires expectPage and an optional fields object'
+        [kind: 'submit', expect_page: 'edit', fields: [:]]                                                     | 'Unknown form step property: expect_page. Valid for submit: kind, expectPage, fields, activate.'
+        [kind: 'invoke', method: 'updated']                                                                    | 'Unknown form step'
+        [kind: 'submit', expectPage: 'edit', fields: [text: '***redacted (password)***']]                      | 'text contains a redaction marker'
+        [kind: 'submit', expectPage: 'edit', fields: [text: 'http://x/api?apikey=***redacted (password)***&mode=on']] | 'text contains a redaction marker'
+        [kind: 'submit', expectPage: 'edit', fields: [text: 'cb?accessToken=***redacted (access token)***']]   | 'text contains a redaction marker'
     }
 
     @Unroll

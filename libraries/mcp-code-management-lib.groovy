@@ -2080,12 +2080,6 @@ def _toolUpdateAppCode(args, Map packageWorkerContext) {
     return result
 }
 
-// Enable/configure OAuth on an app code definition via /app/updateOAuth (the UI's "Enable OAuth in
-// App" step). Mirrors the admin UI: pre-fills clientId/clientSecret from the app's current values
-// unless the caller overrides them, so re-running never clobbers an already-enabled app; a fresh app
-// has empty creds and the hub generates them. If the current-creds read FAILS, it refuses (returns
-// success:false) rather than submit empty creds and risk blanking a live client. Returns the
-// resulting clientId/clientSecret.
 private void _validateOAuthArg(oauth) {
     if (!(oauth instanceof Map)) {
         throw new IllegalArgumentException("oauth must be an object, e.g. {enabled: true} (optionally clientId, clientSecret, refreshSecret).")
@@ -2094,8 +2088,13 @@ private void _validateOAuthArg(oauth) {
     if (unknown) throw new IllegalArgumentException("Unknown oauth field${unknown.size() == 1 ? '' : 's'}: ${unknown.join(', ')}. Valid: enabled, clientId, clientSecret, refreshSecret. Nothing was changed.".toString())
 }
 
+// Enable/configure OAuth on an app code definition via /app/updateOAuth (the UI's "Enable OAuth in
+// App" step). Mirrors the admin UI: pre-fills clientId/clientSecret from the app's current values
+// unless the caller overrides them, so re-running never clobbers an already-enabled app; a fresh app
+// has empty creds and the hub generates them. If the current-creds read FAILS, it refuses (returns
+// success:false) rather than submit empty creds and risk blanking a live client. Returns the
+// resulting clientId/clientSecret.
 private Map _updateAppOAuth(appId, oauth) {
-    _validateOAuthArg(oauth)
     // Self-protection: never alter the MCP server's OWN app OAuth -- the clientId/secret back the
     // live /mcp access token, so changing them would break this very connection. Gated like the
     // source self-update guard (Developer Mode required to override). Match BOTH the installed-INSTANCE

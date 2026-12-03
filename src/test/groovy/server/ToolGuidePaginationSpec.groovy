@@ -126,7 +126,8 @@ class ToolGuidePaginationSpec extends ToolSpecBase {
         when:
         def defects = keys.findAll { key ->
             def r = dispatch([section: key])
-            r.payload.responseTooLarge != null || r.payload.nextCursor != null
+            r.payload.responseTooLarge != null || r.payload.nextCursor != null ||
+                r.payload.success != true || !(r.payload.content as String)
         }
 
         then: 'the split keeps every named key a single-response fetch; pagination is the backstop, not the norm'
