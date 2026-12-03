@@ -1882,7 +1882,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 ```
 
 **Expected**: `hub_get_rule` does NOT reject either app. The Basic Rule returns `health.ruleFormat: "basic-rule"` and the Button Controller `health.ruleFormat: "button-controller"`, both with `broken: null` (no compiled flag for non-RM classic apps), `ok: true`, no `issues` (a page error would be listed there), `localVariables: null`. The Basic Rule also returns its `settings` and no `note`; the Button Controller returns a `note` pointing at `hub_get_app_config` for the configuration. SAFETY: only BAT-prefixed apps are touched.
-**Last live run**: 2026-11-20, a C-7 test hub (firmware 2.5.3.131) running commit 4a75f5c9, driven by a fresh AI client given only the prompt: pass -- the Basic Rule read `ruleFormat: "basic-rule"` and the Button Controller `"button-controller"`, both `broken:null`, `ok:true`, no issues, with a note pointing at `hub_get_app_config`.
+**Last live run**: 2026-11-20, a C-7 test hub (firmware 2.5.3.131) running commit 4a75f5c9, driven by a fresh AI client given only the prompt: pass -- the Basic Rule read `ruleFormat: "basic-rule"` and the Button Controller `"button-controller"`, both `broken:null`, `ok:true`, no issues. At that commit both reads also carried a note pointing at `hub_get_app_config`; since 5.3.0 only the Button Controller does (see Expected), and this run predates that change, so the Basic Rule's no-note result is not yet live-verified.
 
 ## Section 6: RM recreation bundle (T460–T464)
 

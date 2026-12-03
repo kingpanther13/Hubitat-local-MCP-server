@@ -505,10 +505,34 @@ def _plain_failure_payload(exc: McpError) -> dict | None:
 _SET_RULE_OPERATION_KEYS = {"help": "help", "read": "read", "create": "create", "update": "update", "form": "form"}
 
 
+# Separated words (snake, kebab, UPPER_SNAKE, device__id), multi-word PascalCase, and an acronym
+# leading a longer word (URLInfo); one capitalized word is a hub header or unit, not a result key.
+_NOT_CAMEL_KEY = re.compile(r"[a-zA-Z][a-zA-Z0-9]*(?:[_-]+[a-zA-Z0-9]+)+[_-]*|[A-Z][a-z0-9]+[A-Z][a-zA-Z0-9]*|[A-Z]{2,}[a-z][a-zA-Z0-9]*")
+# Containers keyed by the hub or the app (settings, input values and options, raw hub answers), so
+# their keys are not the server's to name.
+_HUB_KEYED_CONTAINERS = frozenset({"settings", "value", "values", "options", "defaultValue", "selected", "response",
+                                   "hubResponse", "state", "appState", "attributes", "preferences", "data"})
+
+
 def _snake_case_keys(*rows: Any) -> list[str]:
-    """The snake_case keys of result objects whose keys the server names (not hub settings or attributes)."""
-    return sorted({key for row in rows if isinstance(row, dict) for key in row
-                   if isinstance(key, str) and re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+", key)})
+    """The non-camelCase keys of result objects whose keys the server names, at every depth, skipping
+    containers the hub or the app keys."""
+    found: set[str] = set()
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if isinstance(key, str) and _NOT_CAMEL_KEY.fullmatch(key):
+                    found.add(key)
+                if key not in _HUB_KEYED_CONTAINERS:
+                    walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    for row in rows:
+        walk(row)
+    return sorted(found)
 
 
 def _op_key(name: str, arguments: dict | None) -> str:
@@ -3729,6 +3753,10 @@ class TestRunner:
         schema = call({"operation": "update", "appId": 999999999})
         assert schema.get("confirmRequired") is True and (schema.get("inputSchema") or {}).get("properties", {}).get("args"), \
             f"update without confirm should return its schema, not touch app 999999999: {schema}"
+        # An old snake_case key inside args is refused, before anything runs, with the valid keys listed.
+        refusal = self._expect_tool_refusal("hub_set_native_app", {"operation": "create", "args": {"app_type": "notifier"}},
+                                            "Unknown args property: app_type")
+        assert "appType" in refusal, f"nested old-name refusal does not list appType: {refusal[:300]}"
 
     @test("native_apps")
     def test_set_app_disabled_roundtrip(self) -> None:
@@ -11956,6 +11984,11 @@ def updated() {}
             # content -- the exact route /app/updateOAuth then never matched. The tool now
             # passes a query map, so a failure here is a real regression in that conversion
             # (or the hub stopped serving the endpoint).
+            # An old snake_case oauth key is refused by name, before the confirm gate and any hub call.
+            refusal = self._expect_tool_refusal("hub_manage_code", {"tool": "hub_update_app", "args": {
+                "appId": code_app_id, "oauth": {"refresh_secret": True}, "confirm": True}},
+                "Unknown oauth field: refresh_secret")
+            assert "refreshSecret" in refusal, f"oauth old-name refusal does not list refreshSecret: {refusal[:300]}"
             oauth_res = self.client.call_tool("hub_manage_code", {
                 "tool": "hub_update_app",
                 "args": {"appId": code_app_id, "oauth": {"enabled": True}, "confirm": True},
@@ -12835,10 +12868,12 @@ def updated() {}
             assert not any(t in json.dumps(status) for t in tokens), \
                 "redactAccessTokens on: the access token is still in the includeStatus read"
             rows = [r for r in (status.get("appState") or []) if isinstance(r, dict) and r.get("name") == "accessToken"]
-            # A truncated status read may drop appState entirely, so the row checks need a complete read.
-            if not status.get("statusTruncated"):
+            # A truncated read keeps appState's names until its last step drops the list, and keeps no
+            # values, so the row count needs appState present and the value check a complete read.
+            if "appState" in status:
                 assert len(rows) == 1, "includeStatus read lists no accessToken state row for the server app"
-                assert rows[0].get("value") == marker, "redactAccessTokens on: the accessToken state row is not marked as redacted"
+            if not status.get("statusTruncated"):
+                assert rows and rows[0].get("value") == marker, "redactAccessTokens on: the accessToken state row is not marked as redacted"
         finally:
             unwinding = sys.exc_info()[0] is not None
             try:
@@ -14543,6 +14578,12 @@ def updated() {}
         # NOT the Z-Wave/Zigbee radio mesh (that is hub_get_radio_details). READ-ONLY coverage: the
         # e2e hub is shared CI infrastructure, so nothing in this file ever enables/disables mesh,
         # retargets mode-following, or stores a peer token (see test_hub_mesh_update_validation).
+        # Parameters were renamed to camelCase with no aliases: a client still sending the old
+        # snake_case name must be refused and pointed at the new one, not silently ignored. The
+        # refusal fires before the hub is read, so it runs on a hub without Hub Mesh too.
+        refusal = self._expect_tool_refusal("hub_get_hub_mesh", {"include_token": True}, "include_token")
+        assert "includeToken" in refusal, f"old-name refusal does not name includeToken: {refusal[:300]}"
+
         res = self.client.call_tool_result("hub_get_hub_mesh")
         assert isinstance(res, dict), f"hub_get_hub_mesh returned {type(res).__name__}"
         assert isinstance(res.get("success"), bool), \
@@ -14587,21 +14628,6 @@ def updated() {}
         assert "hubMeshToken" in with_token, \
             "hub_get_hub_mesh(includeToken=true) did not surface the hubMeshToken key"
 
-        # Parameters were renamed to camelCase with no aliases: a client still sending the old
-        # snake_case name must be refused and pointed at the new one, not silently ignored.
-        refusal = self._expect_tool_refusal("hub_get_hub_mesh", {"include_token": True}, "include_token")
-        assert "includeToken" in refusal, f"old-name refusal does not name includeToken: {refusal[:300]}"
-        # Old names inside object arguments are refused too, and the refusal lists the valid keys.
-        # The native-app call carries no confirm. hub_update_app needs confirm to reach its own checks
-        # (the generic required-parameter check runs first and cannot see inside oauth); the oauth
-        # check fires before any hub call, and the app id names no app, so nothing can be written.
-        refusal = self._expect_tool_refusal("hub_set_native_app", {"operation": "create", "args": {"app_type": "notifier"}},
-                                            "Unknown args property: app_type")
-        assert "appType" in refusal, f"nested old-name refusal does not list appType: {refusal[:300]}"
-        refusal = self._expect_tool_refusal("hub_update_app", {"appId": "999999", "oauth": {"refresh_secret": True},
-                                                               "confirm": True},
-                                            "Unknown oauth field: refresh_secret")
-        assert "refreshSecret" in refusal, f"oauth old-name refusal does not list refreshSecret: {refusal[:300]}"
 
     @test("system_tools")
     def test_hub_mesh_update_validation(self) -> None:
@@ -14614,11 +14640,13 @@ def updated() {}
               "follow-modes, peer token) are intentionally NOT e2e-tested -- they mutate shared hub "
               "state and enable/disable needs a reboot; ToolHubMeshSpec covers them against a mocked hub.")
         for args, needle, label in (
+            # Each needle is the value check's own wording, which an unknown-argument refusal
+            # naming the parameter would not carry.
             ({}, "at least one field", "no settable field"),
-            ({"fullRefreshInterval": 42}, "fullRefreshInterval", "out-of-set interval"),
-            ({"fullRefreshInterval": 300.5}, "fullRefreshInterval", "fractional interval"),
-            ({"peerHubId": "12"}, "peerHubId and peerToken", "peerHubId without peerToken"),
-            ({"enabled": "true"}, "enabled", "non-boolean enabled"),
+            ({"fullRefreshInterval": 42}, "fullRefreshInterval must be one of", "out-of-set interval"),
+            ({"fullRefreshInterval": 300.5}, "fullRefreshInterval must be one of", "fractional interval"),
+            ({"peerHubId": "12"}, "must be provided TOGETHER", "peerHubId without peerToken"),
+            ({"enabled": "true"}, "enabled must be a boolean", "non-boolean enabled"),
         ):
             try:
                 detail = self.client.call_tool("hub_update_hub_mesh", args)

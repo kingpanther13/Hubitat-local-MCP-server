@@ -4048,3 +4048,17 @@ def test_snake_case_keys_names_only_snake_keys_of_objects():
     assert et._snake_case_keys({"fieldsApplied": [], "label_restored": True}, {"control_id": "x", "_private": 1},
                                "not a row", None) == ["control_id", "label_restored"]
     assert et._snake_case_keys({"appId": 1, "mode[mode]": "x"}) == []
+
+
+def test_snake_case_keys_catches_every_non_camel_shape_at_any_depth():
+    row = {"page": {"sections": [{"inputs": [{"name": "a", "deep_key": 1}]}]},
+           "controls": [{"ControlId": "x", "URLInfo": 2, "UPPER_SNAKE": 3, "device__id": 4, "kebab-key": 5}],
+           "Cookie": "one capitalized word is allowed"}
+    assert et._snake_case_keys(row) == ["ControlId", "UPPER_SNAKE", "URLInfo", "deep_key", "device__id", "kebab-key"]
+
+
+def test_snake_case_keys_skips_containers_the_hub_keys():
+    row = {"settings": {"switch_b": "on"}, "fields": [{"name": "x", "value": {"dev_1": "Lamp"},
+                                                       "options": {"opt_a": "A"}}],
+           "response": {"hub_said": True}}
+    assert et._snake_case_keys(row) == []

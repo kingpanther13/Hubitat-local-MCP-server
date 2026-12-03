@@ -4318,7 +4318,7 @@ Tools in this section require **the Read master** and HPM itself must be install
 }
 ```
 
-**Expected** (real paired hardware): AI calls `hub_call_device_replace(listOptions=true)` first to read the compatible candidates, then `hub_call_device_replace` with `oldDeviceId`/`newDeviceId`/`confirm=true`. The response is `success=true` with `replaced={oldDeviceId, newDeviceId}` and `preservedDeviceId=<old id>`. The KEY invariant: the OLD device id survives and keeps all its app/rule references — `hub_list_device_dependents` on the old id still lists 'BAT Replace Rule' (replace re-points hardware and consumes the donor; swap instead keeps both devices and exchanges their identities -- neither moves references).
+**Expected** (real paired hardware): AI calls `hub_call_device_replace(oldDeviceId=<Keep id>, listOptions=true)` first to read the compatible candidates, then `hub_call_device_replace` with `oldDeviceId`/`newDeviceId`/`confirm=true`. The response is `success=true` with `replaced={oldDeviceId, newDeviceId}` and `preservedDeviceId=<old id>`. The KEY invariant: the OLD device id survives and keeps all its app/rule references — `hub_list_device_dependents` on the old id still lists 'BAT Replace Rule' (replace re-points hardware and consumes the donor; swap instead keeps both devices and exchanges their identities -- neither moves references).
 
 **Expected** (two UI virtual switches): `listOptions` lists the donor, and the confirmed replace returns `success=false` with the hub's `Failed to replace device` (its answer when its own device swap fails); both devices and the rule's reference are unchanged. On the hubs tested, the hub refuses every replace between two virtual switches, so the success path needs real paired hardware.
 
