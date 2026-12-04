@@ -899,6 +899,22 @@ class RadioGatewaySpec extends ToolSpecBase {
         'no deviceId'   | [enabled: true]                                | 'pingDevice requires {deviceId, enabled} -- toggle keep-alive pinging for one Zigbee device.'
         'not a map'     | 'not-a-map'                                    | 'pingDevice must be an object with deviceId, enabled.'
         'old device_id' | [deviceId: '5', enabled: true, device_id: '5'] | 'Unknown pingDevice field(s): device_id. Valid: deviceId, enabled.'
+        'string enabled'| [deviceId: '5', enabled: 'true']               | 'pingDevice.enabled must be a boolean (true or false), got: true'
+        'numeric enabled'| [deviceId: '5', enabled: 1]                   | 'pingDevice.enabled must be a boolean (true or false), got: 1'
+    }
+
+    @spock.lang.Unroll
+    def "hub_set_zigbee refuses enabled sent with pingDevice before switching the radio: enabled=#enabled"() {
+        when:
+        script.toolSetZigbee([enabled: enabled, confirm: true, pingDevice: [deviceId: '5', enabled: true]])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message == 'enabled switches the whole Zigbee radio; send it on its own call, not with pingDevice.'
+        hubGet.calls.isEmpty()
+
+        where:
+        enabled << [true, false]
     }
 
     def "hub_set_zigbee settings refuses to fabricate an unspecified flag when current state lacks it"() {

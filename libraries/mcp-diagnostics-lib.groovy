@@ -2127,6 +2127,11 @@ def toolSetZigbee(args) {
     if (!hasEnabled && !hasChannel && !hasSettings && !hasPingDevice) {
         throw new IllegalArgumentException("Specify enabled, channel + powerLevel, rebuildOnReboot/pingInactive, or pingDevice.")
     }
+    // The enabled branch runs first and returns, so a pingDevice sent with it would be dropped
+    // unread -- and a radio switch is not what a per-device ping call meant.
+    if (hasEnabled && hasPingDevice) {
+        throw new IllegalArgumentException("enabled switches the whole Zigbee radio; send it on its own call, not with pingDevice.")
+    }
 
     if (hasEnabled) {
         boolean enabled = (args.enabled == true)
@@ -2147,6 +2152,10 @@ def toolSetZigbee(args) {
         def pd = _zwArgObject(args.pingDevice, "pingDevice", ["deviceId", "enabled"])
         if (pd.deviceId == null || pd.enabled == null) {
             throw new IllegalArgumentException("pingDevice requires {deviceId, enabled} -- toggle keep-alive pinging for one Zigbee device.")
+        }
+        // A string "true" would otherwise read as false and turn pinging off.
+        if (!(pd.enabled instanceof Boolean)) {
+            throw new IllegalArgumentException("pingDevice.enabled must be a boolean (true or false), got: ${pd.enabled}")
         }
         _requireDeviceToolAccess(pd.deviceId)
         if (!(_fetchDeviceFullJson(pd.deviceId)?.device instanceof Map)) {

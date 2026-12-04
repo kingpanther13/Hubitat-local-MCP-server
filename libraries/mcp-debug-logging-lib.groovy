@@ -786,28 +786,42 @@ private String _bugReportScrubSecrets(String text) {
     // Each pattern ends at the credential, never at the end of the line, so evidence sitting
     // next to a secret (the following log line, a closing quote, the URL) survives.
     // Tool arguments and results are camelCase (clientSecret, peerToken, wifiPassword), and the
-    // lookbehinds below stop the plain names from matching inside such a word, so a camelCase
-    // suffix form is listed too. It is case-sensitive -- the capital marks the word boundary --
-    // and leaves out a bare `Key` suffix: deviceKey, sortKey and monkey are not credentials, at
-    // the cost of missing an unusual one such as `hubKey`.
-    String camel = "(?-i:[a-z][a-zA-Z0-9]*(?:Secret|Token|Password|Passwd|Pwd|ApiKey|AccessKey|SecretKey|PrivateKey))"
-    String keys = "access_token|refresh_token|id_token|auth_token|authToken|access_key|secret_key|secretkey|api_key|apikey|apiKey|x-api-key|client_secret|${camel}|secret|signature|sig|password|passwd|pwd|token|bearer|auth|key|authorization|cookie"
-    // The two colon-separated forms below drop the three keys that are also ordinary prose words
+    // lookbehinds below stop the plain names from matching inside such a word, so a compound
+    // suffix form is listed too. It is case-sensitive -- the capital marks the word boundary, and
+    // the head may be capitalised too (ClientSecret, SessionToken) -- and leaves out a bare `Key`
+    // suffix: deviceKey, sortKey and monkey are not credentials, at the cost of missing an
+    // unusual one such as `hubKey`.
+    String compoundHead = "(?-i:[a-zA-Z][a-zA-Z0-9]*(?:"
+    String pwSuffixes = "Password|Passwd|Pwd"
+    String camel = "${compoundHead}Secret|Token|${pwSuffixes}|ApiKey|AccessKey|SecretKey|PrivateKey))"
+    String pwKeys = "password|passwd|pwd|${compoundHead}${pwSuffixes}))"
+    String named = "access_token|refresh_token|id_token|auth_token|authtoken|access_key|accesskey|secret_key|secretkey|private_key|privatekey|api_key|apikey|x-api-key|client_secret|${camel}|secret|${pwKeys}|token|bearer"
+    String keys = "${named}|signature|sig|auth|key|authorization|cookie"
+    // The colon-separated forms below drop the three keys that are also ordinary prose words
     // ("Unknown key:", "auth: failed", "The signature:"); `key=` in running prose is not a phrase,
     // so the `=` form keeps them.
-    String narrowKeys = "access_token|refresh_token|id_token|auth_token|authToken|access_key|secret_key|secretkey|api_key|apikey|apiKey|x-api-key|client_secret|${camel}|secret|signature|password|passwd|pwd|token|bearer|authorization|cookie"
-    // An environment variable carries the key as a SUFFIX (MCP_ACCESS_TOKEN=, HUB_API_KEY=), so
-    // a prefix ending in a separator is allowed; a plain word ending in the key (monkey=) is not.
-    String out = text.replaceAll(/(?i)(?<![\w-])((?:[\w.-]*[_.-])?(?:${keys}))=[^&\s"']+/, '$1=<redacted>')
-    // A quoted value is a credential whatever it looks like. It runs to the MATCHING quote, so an
-    // apostrophe inside a double-quoted value cannot cut it short.
-    out = out.replaceAll(/(?i)(?<![\w-])(["']?(?:${narrowKeys})["']?[ \t]*[:=][ \t]*)(["'])(?:(?!\2)[^\r\n])*\2/, '$1$2<redacted>$2')
+    String narrowKeys = "${named}|signature|authorization|cookie"
+    // An environment variable or header carries the key as a SUFFIX (MCP_ACCESS_TOKEN=,
+    // X-Client-Secret:), so a prefix ending in a separator is allowed; a plain word ending in the
+    // key (monkey=) is not.
+    String prefix = /(?:[\w.-]*[_.-])?/
+    // A flag or an empty field (includeToken=true, hasStoredPassword:false) holds no credential,
+    // and redacting it only hides what the call asked for.
+    String notFlag = /(?!(?:true|false|null)(?![^\s,;&}\])"']))/
+    String out = text.replaceAll(/(?i)(?<![\w-])(${prefix}(?:${keys}))=${notFlag}[^&\s"']+/, '$1=<redacted>')
+    // A quoted value is a credential whatever it looks like. It runs to the MATCHING quote, steps
+    // over a backslash escape inside it, and takes an escaped quote too, so a tool call logged as a
+    // JSON string ({\"clientSecret\":\"...\"}) is covered.
+    out = out.replaceAll(/(?i)(?<![\w-])(\\?["']?${prefix}(?:${narrowKeys})\\?["']?[ \t]*[:=][ \t]*)(\\?["'])(?:(?!\2)(?:\\[^\r\n]|[^\\\r\n]))*\2/, '$1$2<redacted>$2')
+    // A header name (X-Client-Secret:, X-Auth-Token:) is not prose, so any value after it goes.
+    // Authorization and Cookie headers have their own rules below; a scheme word is kept here too.
+    out = out.replaceAll(/(?i)(?<![\w-])((?:[A-Za-z0-9]+-)+(?:${named}))[ \t]*:[ \t]*((?:(?:Bearer|Basic|Digest|Token)[ \t]+)?)${notFlag}(?!<redacted>)[^\s"']+/, '$1: $2<redacted>')
     // Unquoted after a colon, only a credential-SHAPED value goes: 16+ token characters carrying
     // a digit or a base64 marker. Prose ("secret: rotated at midnight") survives.
-    out = out.replaceAll(/(?i)(?<![\w-])(${narrowKeys})[ \t]*:[ \t]*(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1: <redacted>')
+    out = out.replaceAll(/(?i)(?<![\w-])(${prefix}(?:${narrowKeys}))[ \t]*:[ \t]*(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1: <redacted>')
     // A password is often short and never prose-shaped, so the password family keeps the looser
     // "six or more non-space characters" rule instead of the credential-shape gate above.
-    out = out.replaceAll(/(?i)(?<![\w-])(password|passwd|pwd|(?-i:[a-z][a-zA-Z0-9]*(?:Password|Passwd|Pwd)))[ 	]*:[ 	]*[^\s"']{6,}/, '$1: <redacted>')
+    out = out.replaceAll(/(?i)(?<![\w-])(${prefix}(?:${pwKeys}))[ \t]*:[ \t]*${notFlag}(?!<redacted>)[^\s"']{6,}/, '$1: <redacted>')
     // Keep the scheme word and whatever follows the credential (a closing quote, a URL). Two
     // passes: with a scheme word, then without one, so no replacement depends on an absent group.
     out = out.replaceAll(/(?i)((?:Proxy-)?Authorization:[ \t]*(?:Bearer|Basic|Digest|Token)[ \t]+)[^\s"']+/, '$1<redacted>')

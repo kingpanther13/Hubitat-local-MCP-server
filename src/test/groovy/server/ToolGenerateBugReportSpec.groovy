@@ -1882,6 +1882,19 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         '{"accessToken":"s3cretT"}'                | 's3cretT'            | '{"accessToken":"<redacted>"}'
         'accessToken: abc123def4567890'            | 'abc123def4567890'   | 'accessToken: <redacted>'
         '{"hubApiKey":"s3cretU"}'                  | 's3cretU'            | '{"hubApiKey":"<redacted>"}'
+        'ClientSecret=s3cretV'                     | 's3cretV'            | 'ClientSecret=<redacted>'
+        '{"ClientSecret":"s3cretW"}'               | 's3cretW'            | '{"ClientSecret":"<redacted>"}'
+        '{"SecretAccessKey":"s3cretX","x":1}'      | 's3cretX'            | '{"SecretAccessKey":"<redacted>","x":1}'
+        '{"SessionToken":"s3cretY","x":1}'         | 's3cretY'            | '{"SessionToken":"<redacted>","x":1}'
+        'WifiPassword: hunter23'                   | 'hunter23'           | 'WifiPassword: <redacted>'
+        'privateKey=s3cretZ'                       | 's3cretZ'            | 'privateKey=<redacted>'
+        '{"accessKey":"AKIA0123456789"}'           | 'AKIA0123456789'     | '{"accessKey":"<redacted>"}'
+        '{\\"clientSecret\\":\\"s3cretA1\\"}'      | 's3cretA1'           | '{\\"clientSecret\\":\\"<redacted>\\"}'
+        '{"clientSecret":"ab\\"cdLEAK"}'           | 'cdLEAK'             | '{"clientSecret":"<redacted>"}'
+        'x-client-secret: s3cretB1'                | 's3cretB1'           | 'x-client-secret: <redacted>'
+        'curl -H "X-Client-Secret: s3cretC1" http://h/x' | 's3cretC1'     | 'curl -H "X-Client-Secret: <redacted>" http://h/x'
+        'X-Auth-Token: Bearer s3cretD1'            | 's3cretD1'           | 'X-Auth-Token: Bearer <redacted>'
+        '"x-client-secret": "s3cretE1"'            | 's3cretE1'           | '"x-client-secret": "<redacted>"'
     }
 
     @Unroll
@@ -1904,8 +1917,11 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'monkey=banana',
             'the accessToken was missing from the request',
             'Unknown argument(s): clientSecret, peerToken',
-            'wifiPassword: short',
             'tokenizer=fast',
+            'includeToken=true',
+            'refreshSecret=true&x=1',
+            'hasStoredPassword:false, wifiPassword: null',
+            'X-Client-Secret: false',
         ]
     }
 
