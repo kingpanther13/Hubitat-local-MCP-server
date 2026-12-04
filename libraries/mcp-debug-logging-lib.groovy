@@ -809,6 +809,11 @@ private String _bugReportScrubSecrets(String text) {
     // and redacting it only hides what the call asked for.
     String notFlag = /(?!(?:true|false|null)(?![^\s,;&}\])"']))/
     String out = text.replaceAll(/(?i)(?<![\w-])(${prefix}(?:${keys}))=${notFlag}[^&\s"']+/, '$1=<redacted>')
+    // Escaped JSON ({\"clientSecret\":\"...\"}) gets its own pass: a quote inside such a value is
+    // escaped twice (\\\"), and the generic rule below would read its last \" as the close and leave
+    // the rest of the value behind. Here a doubled backslash escapes the next token, so only a single
+    // \" closes the value.
+    out = out.replaceAll(/(?i)(?<![\w-])(\\"${prefix}(?:${narrowKeys})\\"[ \t]*:[ \t]*\\")(?:\\\\(?:\\.|[^\\\r\n])|\\[^"\\\r\n]|[^\\"\r\n])*+(\\")/, '$1<redacted>$2')
     // A quoted value is a credential whatever it looks like. It runs to the MATCHING quote, steps
     // over a backslash escape inside it, and takes an escaped quote too, so a tool call logged as a
     // JSON string ({\"clientSecret\":\"...\"}) is covered.
