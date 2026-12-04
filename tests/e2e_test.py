@@ -14473,7 +14473,9 @@ def updated() {}
             # A JSON string logged inside JSON: the value holds an escaped quote, \\\".
             r'logged args: {\"clientSecret\":\"fakeEsc\\\"apedLEAK\"}' "\n"
             "password: true,fakeFlagLeak1\n"
-            "X-API-Key: sk-fake12"
+            "X-API-Key: sk-fake12\n"
+            'password="fakeUnclosed1 next\n'
+            "the one-time-token: expired yesterday"
         )
         result = _report({
             "issueType": "bug",
@@ -14547,12 +14549,15 @@ def updated() {}
             f"a camelCase credential key was not redacted: {report!r}")
         assert "fakeClientSecret789" not in report and "fakePeerToken321" not in report, (
             f"a camelCase credential survived into the private-mode report: {report!r}")
-        # A capitalised key, an escaped quote inside an escaped-JSON value, a value that merely
-        # starts with a flag word, and a short API-key header value.
+        # A capitalised camelCase key, an escaped quote inside an escaped-JSON value, a value that
+        # merely starts with a flag word, a short API-key header value and an unclosed quote.
         for redacted in ("ClientSecret=<redacted>", r'{\"clientSecret\":\"<redacted>\"}',
-                         "password: <redacted>", "X-API-Key: <redacted>"):
+                         "password: <redacted>", "X-API-Key: <redacted>",
+                         'password="<redacted> next'):
             assert redacted in report, f"{redacted!r} missing from the report: {report!r}"
-        for leaked in ("fakeCapSecret654", "apedLEAK", "fakeFlagLeak1", "sk-fake12"):
+        assert "the one-time-token: expired yesterday" in report, (
+            f"a hyphenated word in prose was redacted as a header: {report!r}")
+        for leaked in ("fakeCapSecret654", "apedLEAK", "fakeFlagLeak1", "sk-fake12", "fakeUnclosed1"):
             assert leaked not in report, (
                 f"credential {leaked!r} survived into the private-mode report: {report!r}")
 

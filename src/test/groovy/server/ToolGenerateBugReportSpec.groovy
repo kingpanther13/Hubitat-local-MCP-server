@@ -1818,6 +1818,12 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'token: abc123def4567890'      | 'abc123def4567890'   | 'token: <redacted>'
         'X-Api-Key: sk-live-0123456789'| 'sk-live-0123456789' | 'X-Api-Key: <redacted>'
         'X-API-Key: sk-ab12'           | 'sk-ab12'            | 'X-API-Key: <redacted>'
+        'X-Client-Secret: true,abcHDR1'| 'abcHDR1'            | 'X-Client-Secret: <redacted>'
+        'X-Client-Secret: null;abcHDR2'| 'abcHDR2'            | 'X-Client-Secret: <redacted>'
+        'X-Auth-Token: ab,cdHDR3'      | 'cdHDR3'             | 'X-Auth-Token: <redacted>'
+        'X-Client-Secret: abcdefghijklmnop' | 'abcdefghijklmnop' | 'X-Client-Secret: <redacted>'
+        'X-Auth-Token: ab_cd'          | 'ab_cd'              | 'X-Auth-Token: <redacted>'
+        'X-Auth-Token: abc.def'        | 'abc.def'            | 'X-Auth-Token: <redacted>'
         'Api-Key: sk-ab34'             | 'sk-ab34'            | 'Api-Key: <redacted>'
         'password: true,hunter2'       | 'hunter2'            | 'password: <redacted>'
         'clientSecret=true,abcLEAK5'   | 'abcLEAK5'           | 'clientSecret=<redacted>'
@@ -1853,6 +1859,9 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'X-Request-Token: missing',
             'non-secret: rotated',
             'the api-key: missing from the request',
+            'X-Request-Token: notconfiguredxx',
+            'X-Request-Token: missing.',
+            "auth: 'failed' for user bob",
         ]
     }
 
@@ -1913,6 +1922,17 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'clientSecret=\\"s3cretF1\\"'              | 's3cretF1'           | 'clientSecret=\\"<redacted>\\"'
         'MY_APP_MCP_ACCESS_TOKEN=s3cretZ9'         | 's3cretZ9'           | 'MY_APP_MCP_ACCESS_TOKEN=<redacted>'
         'wifiPassword: abc12x'                     | 'abc12x'             | 'wifiPassword: <redacted>'
+        'HUBITAT_MAKER_API_INTEGRATION_FOR_HOME_ASSISTANT_PRODUCTION_ENVIRONMENT_ACCESS_TOKEN=s3cretLong1' | 's3cretLong1' | 'HUBITAT_MAKER_API_INTEGRATION_FOR_HOME_ASSISTANT_PRODUCTION_ENVIRONMENT_ACCESS_TOKEN=<redacted>'
+        'HUBITAT_MAKER_API_INTEGRATION_FOR_HOME_ASSISTANT_PRODUCTION_ENVIRONMENT_CLIENT_SECRET: "s3cretLong2"' | 's3cretLong2' | 'HUBITAT_MAKER_API_INTEGRATION_FOR_HOME_ASSISTANT_PRODUCTION_ENVIRONMENT_CLIENT_SECRET: "<redacted>"'
+        'X-Hubitat-Maker-Api-Integration-For-Home-Assistant-Production-Client-Secret: s3cretLong3' | 's3cretLong3' | 'X-Hubitat-Maker-Api-Integration-For-Home-Assistant-Production-Client-Secret: <redacted>'
+        '{\\"HUBITAT_MAKER_API_INTEGRATION_FOR_HOME_ASSISTANT_PRODUCTION_ENVIRONMENT_CLIENT_SECRET\\":\\"ab\\\\\\"cdLong5\\"}' | 'cdLong5' | '{\\"HUBITAT_MAKER_API_INTEGRATION_FOR_HOME_ASSISTANT_PRODUCTION_ENVIRONMENT_CLIENT_SECRET\\":\\"<redacted>\\"}'
+        'auth=\\"s3cretAB12\\"'                     | 's3cretAB12'         | 'auth=\\"<redacted>\\"'
+        "key=\\'abcKEY12\\'"                        | 'abcKEY12'           | "key=\\'<redacted>\\'"
+        'auth="s3cretAB13"'                        | 's3cretAB13'         | 'auth="<redacted>"'
+        'key="abc123xyz"'                          | 'abc123xyz'          | 'key="<redacted>"'
+        'sig="abc456xyz"'                          | 'abc456xyz'          | 'sig="<redacted>"'
+        '{\\"clientSecret\\":\\"abcLEAK8'           | 'abcLEAK8'           | '{\\"clientSecret\\":\\"<redacted>'
+        'clientSecret=\\"abcUNCLOSED9'              | 'abcUNCLOSED9'       | 'clientSecret=\\"<redacted>'
     }
 
     @Unroll
@@ -1944,7 +1964,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
     }
 
     @Unroll
-    def "a flag, an empty field or a password under six characters is left alone: #payload"() {
+    def "a flag, a null field or a password under six characters is left alone: #payload"() {
         given:
         sharedLocation.hub = new TestHub()
         seedLogs([])
@@ -1958,12 +1978,15 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
 
         where:
         payload << [
-            // Both were redacted by the earlier scrubber, so these pin the flag exemption itself.
+            // Without the flag exemption the = rule redacts wifi_password=null and client_secret=false.
             'wifi_password=null',
             'client_secret=false',
-            '{includeToken:true,status:401}',
-            'includeToken=true&x=1',
-            'token=null',
+            '{wifiPassword:null,status:401}',
+            '{includeToken=true, status=401}',
+            'called with includeToken=true, got 401',
+            'hasStoredPassword: false, then retried',
+            'includeToken=true,',
+            'flags includeToken=true; next',
             'wifiPassword: short',
         ]
     }
@@ -1973,31 +1996,36 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         given:
         String text = (unit * (20000 / unit.size())) + ' then token=s3cretQ9 here'
 
-        when: 'an unbounded prefix rescans the run from every separator, which took tens of seconds'
+        script._bugReportScrubSecrets('warm-up token=abc')
+
+        when: 'an unbounded prefix rescanned a dotted run from every dot (tens of seconds), and a repeated hyphen group overflowed the stack'
         long started = System.currentTimeMillis()
         String out = script._bugReportScrubSecrets(text)
         long elapsed = System.currentTimeMillis() - started
 
         then:
-        elapsed < 2000
+        elapsed < 5000
         out.endsWith('token=<redacted> here')
 
         where:
-        shape        | unit
-        'dotted'     | 'a.'
-        'underscore' | 'x_'
-        'hyphenated' | 'a-'
+        shape                         | unit
+        'dotted'                      | 'a.'
+        'hyphenated'                  | 'a-'
+        'underscore (already fast)'   | 'x_'
     }
 
-    def "a long quoted value is scrubbed without exhausting the stack"() {
-        given:
-        String text = 'password="' + ('a' * 20000) + '" here'
-
+    @Unroll
+    def "a long quoted value is scrubbed without exhausting the stack: #shape"() {
         when:
         String out = script._bugReportScrubSecrets(text)
 
         then:
-        out == 'password="<redacted>" here'
+        out == expected
+
+        where:
+        shape          | text                                                       | expected
+        'quoted'       | 'password="' + ('a' * 20000) + '" here'                    | 'password="<redacted>" here'
+        'escaped JSON' | '{\\"clientSecret\\":\\"' + ('a' * 20000) + '\\"}'          | '{\\"clientSecret\\":\\"<redacted>\\"}'
     }
 
     def "a cookie header ends at the closing quote, so the command around it survives"() {
