@@ -801,7 +801,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: AI creates the rule via `hub_set_rule` and pauses it via `hub_call_rule(action='pause')`; `statusJson` shows rule disabled. `hub_get_app_config.actions` has all 4 HSM actions. HSM real state untouched. [INV-1] `configPage.error == null`.
+**Expected**: AI creates the rule via `hub_set_rule` and pauses it via `hub_call_rule(action='pause')`; `hub_get_rule(ruleId)` returns `health.paused: true`. `hub_get_app_config.actions` has all 4 HSM actions. HSM real state untouched. [INV-1] `configPage.error == null`.
 
 ### T361 — HSM per-rule arm/disarm + cancel rule alert + arm all rules
 
@@ -1797,40 +1797,40 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 
 **Expected**: Setup confirms all three tools are visible before any override; otherwise the scenario is blocked, not failed. With the `hub_manage_rule_machine` + `hub_manage_native_rules_and_apps` gateways denied via Per-tool Overrides, gateway mode's `tools/list` omits both gateways and `hub_read_rules`' catalog omits `hub_get_rule` (a gateway override hides its tools everywhere they appear); flat mode's `tools/list` omits `hub_set_rule`, `hub_delete_native_app` and `hub_get_rule`. With the overrides removed, all three appear with their full schemas in the gateway catalogs (flat mode: in `tools/list`). This guards against the anti-pattern of returning tools that immediately error -- the tool surface must match the user's enablement state.
 
-### T453 — Create a Basic Rule (basic_rule app_type, issue #185 item 1)
+### T453 — Create a Basic Rule (basic_rule appType, issue #185 item 1)
 
 ```json
 {
-  "test_prompt": "Create a Basic Rule. Capture the returned app_id, then read it back and report the app's type name.",
+  "test_prompt": "Create a Basic Rule. Capture the returned appId, then read it back and report the app's type name.",
   "teardown_prompt": "Delete the rule via hub_delete_native_app(appId=ruleId, force=true)."
 }
 ```
 
-**Expected**: AI calls `hub_set_native_app(operation='create', args={app_type: 'basic_rule'})` (no `name`: a Basic Rule's first page renders no label input, so a `name` is refused) — created through the Basic Rules page's own create control; the result reports `installed: false`, since that first page renders no Done yet. `hub_get_app_config(appId)` returns `app.name == 'Basic Rule-1.0'` and renders a real classic configPage. Post-test invariant: [INV-1] `configPage.error == null`. Teardown succeeds.
+**Expected**: AI calls `hub_set_native_app(operation='create', args={appType: 'basic_rule'})` (no `name`: a Basic Rule's first page renders no label input, so a `name` is refused) — created through the Basic Rules page's own create control; the result reports `installed: false`, since that first page renders no Done yet. `hub_get_app_config(appId)` returns `app.name == 'Basic Rule-1.0'` and renders a real classic configPage. Post-test invariant: [INV-1] `configPage.error == null`. Teardown succeeds.
 
 ### T454 — Edit a Basic Rule's Notes without poisoning the render (issue #185 item 3)
 
 ```json
 {
-  "setup_prompt": "Create a Basic Rule via hub_set_native_app(operation='create', args={app_type: 'basic_rule'}) and remember its app_id.",
+  "setup_prompt": "Create a Basic Rule via hub_set_native_app(operation='create', args={appType: 'basic_rule'}) and remember its appId.",
   "test_prompt": "Write the Notes field on that Basic Rule, setting its comments/notes to 'BAT note'. Then read it back and confirm the page has no rendering error.",
   "teardown_prompt": "Delete the rule via hub_delete_native_app(appId=ruleId, force=true)."
 }
 ```
 
-**Expected**: The `hub_set_native_app(operation='update', app_id, args={fields: {comments: ...}})` write succeeds and `configPageError` is null/absent — specifically it must NOT contain "For input string: \"updateRule\"". Its page renders no Done until the rule is complete, so the fields are saved as the page posts them and no `updateRule` button click fires. Post-test invariant: [INV-1] `configPage.error == null` after the edit.
+**Expected**: The `hub_set_native_app(operation='update', appId, args={fields: {comments: ...}})` write succeeds and `configPageError` is null/absent — specifically it must NOT contain "For input string: \"updateRule\"". Its page renders no Done until the rule is complete, so the fields are saved as the page posts them and no `updateRule` button click fires. Post-test invariant: [INV-1] `configPage.error == null` after the edit.
 
-### T455 — Create a Button Rule through its controller via app_type=button_rule (issue #185 item 2)
+### T455 — Create a Button Rule through its controller via appType=button_rule (issue #185 item 2)
 
 ```json
 {
-  "setup_prompt": "Create a Virtual Button device labeled 'BAT-BtnDev' via hub_manage_virtual_device. Create a Button Controller bound to it via hub_set_native_app(operation='create', args={app_type: 'button_controller', fields: {buttonDev: [deviceId]}}) (its first page has no label input and its Done needs the device). Remember the controllerId (the returned app_id) and deviceId.",
-  "test_prompt": "Create a Button Rule for button 1 pushed under that controller. Capture the returned app_id, then add a log action to it with the message 'BAT button rule'. Read the rule back and confirm it renders cleanly.",
+  "setup_prompt": "Create a Virtual Button device labeled 'BAT-BtnDev' via hub_manage_virtual_device. Create a Button Controller bound to it via hub_set_native_app(operation='create', args={appType: 'button_controller', fields: {buttonDev: [deviceId]}}) (its first page has no label input and its Done needs the device). Remember the controllerId (the returned appId) and deviceId.",
+  "test_prompt": "Create a Button Rule for button 1 pushed under that controller. Capture the returned appId, then add a log action to it with the message 'BAT button rule'. Read the rule back and confirm it renders cleanly.",
   "teardown_prompt": "Delete the controller via hub_delete_native_app(appId=controllerId, force=true) (this cascades to its button rules), then delete the virtual button device."
 }
 ```
 
-**Expected**: `hub_set_native_app(operation='create', args={app_type: 'button_rule', controller_id, button_number: 1, event: 'pushed'})` (no `name`) returns `success: true` with the rule's `app_id` and `controller_id`, and the trigger auto-seeded (Button, button 1, pushed). The rule renders (NOT the broken "Cannot set property '1' on null object" orphan a bare createchild produces). `hub_set_rule(operation='update', ruleId=<app_id>, args={changes: [<log action>]})` authors the action (RM-wire-format). Post-test invariant: [INV-1] the button rule's `configPage.error == null`. Teardown deletes the controller (cascading to the grandchild rule) and the device.
+**Expected**: `hub_set_native_app(operation='create', args={appType: 'button_rule', controllerId, buttonNumber: 1, event: 'pushed'})` (no `name`) returns `success: true` with the rule's `appId` and `controllerId`, and the trigger auto-seeded (Button, button 1, pushed). The rule renders (NOT the broken "Cannot set property '1' on null object" orphan a bare createchild produces). `hub_set_rule(operation='update', ruleId=<appId>, args={changes: [<log action>]})` authors the action (RM-wire-format). Post-test invariant: [INV-1] the button rule's `configPage.error == null`. Teardown deletes the controller (cascading to the grandchild rule) and the device.
 
 ### T456 — hub_get_rule reads a new rule's document, health and local variables (issue #254)
 
@@ -1842,7 +1842,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_get_rule(ruleId)` returns `ruleId`, `localVariables: []`, the document sections (`actions: []`, empty `triggers`, `conditions` and `expressions`, and `settings`) and `health` with `ruleFormat: "rm"`, `ok: true`, `broken: false` (Rule Machine's compiled flag from GET /app/ruleBuilderJson, read after the rule's page renders), `brokenRows: []`, `paused: false`, `stopped: false`, `privateBoolean: true` (a new rule's default), `disabledActions: []`, `disabledTriggers: []`, `structuralIssues: []` and integer `eventSubscriptionCount` / `scheduledJobCount`. Nothing is written.
+**Expected**: `hub_get_rule(ruleId)` returns `ruleId`, `localVariables: []`, the document sections (`actions: []`, empty `triggers`, `conditions` and `expressions`, and `settings`) and `health` with `ruleFormat: "rm"`, `ok: true`, `broken: false` (from the rule's own broken() check; the read does not open the rule's page), `brokenRows: []`, `paused: false`, `stopped: false`, `privateBoolean: true` (a new rule's default), `disabledActions: []`, `disabledTriggers: []`, `structuralIssues: []` and integer `eventSubscriptionCount` / `scheduledJobCount`. The rule's settings, actions and triggers are unchanged; its own broken() check may refresh the stored broken flag.
 **Last live run**: 2026-11-20, a C-7 test hub (firmware 2.5.3.131) running commit 4a75f5c9, driven by a fresh AI client given only the prompt: pass -- `hub_get_rule` returned `localVariables: []`, empty document sections and `health` with `ok:true`, `broken:false`, `brokenRows: []`, `paused`/`stopped` false, `privateBoolean:true`, empty disabled lists and both counts 0.
 
 ### T457 — hub_get_rule reports a rule broken by a deleted trigger device without opening its page (issue #254 verification)
@@ -1868,21 +1868,21 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_get_rule` does NOT reject the VRB rule. It returns `health` with `ruleFormat` `vrb-graph` or `vrb-classic`, `localVariables: null` and a `note` pointing at `hub_get_visual_rule` for the definition. For a graph rule, `broken` is a boolean derived from `validationErrors` (true when non-empty); for a classic VRB rule, `broken` is null. The `hub_set_visual_rule` create response carries a `health` block with the same shape (health is attached to every VRB authoring response, success AND failure). SAFETY: only BAT-prefixed devices/rules are touched.
+**Expected**: `hub_get_rule` does NOT reject the VRB rule. It returns `health` with `ruleFormat` `vrb-graph` or `vrb-classic`, `localVariables: null` and a `note` pointing at `hub_get_visual_rule` for the definition. For a graph rule, `broken` is a boolean derived from `validationErrors` (true when non-empty); for a classic VRB rule, `broken` is null. The `hub_set_visual_rule` create response carries a `health` block with the same shape (health is attached to every VRB authoring response that names a rule, success or failure; only a create that fails before a rule exists gets none). SAFETY: only BAT-prefixed devices/rules are touched.
 **Last live run**: 2026-11-20, a C-7 test hub (firmware 2.5.3.131) running commit 4a75f5c9, driven by a fresh AI client given only the prompt: pass -- a graph Visual Rule read `health.ruleFormat: "vrb-graph"`, `broken:false`, no issues, `localVariables: null` and a note pointing at `hub_get_visual_rule`; the `hub_set_visual_rule` create response carried the same `health` block.
 
 ### T459 — hub_get_rule reads the health of classic apps (Button Controller, Basic Rule) (issue #254)
 
 ```json
 {
-  "setup_prompt": "Create a Basic Rule via hub_set_native_app(operation='create', args={app_type: 'basic_rule'}) and a Button Controller bound to a virtual button via hub_set_native_app(operation='create', args={app_type: 'button_controller', fields: {buttonDev: [deviceId]}}) (neither first page renders a label input, so no name). Remember both app_ids.",
+  "setup_prompt": "Create a Basic Rule via hub_set_native_app(operation='create', args={appType: 'basic_rule'}) and a Button Controller bound to a virtual button via hub_set_native_app(operation='create', args={appType: 'button_controller', fields: {buttonDev: [deviceId]}}) (neither first page renders a label input, so no name). Remember both appIds.",
   "test_prompt": "Read each app with hub_get_rule. Report health.ruleFormat, health.broken, health.ok, health.issues and note for both.",
   "teardown_prompt": "Delete both via hub_delete_native_app(appId=..., force=true)."
 }
 ```
 
-**Expected**: `hub_get_rule` does NOT reject either app. The Basic Rule returns `health.ruleFormat: "basic-rule"` and the Button Controller `health.ruleFormat: "button-controller"`, both with `broken: null` (no compiled flag for non-RM classic apps), `ok: true`, no `issues` (a page error would be listed there), `localVariables: null` and a `note` pointing at `hub_get_app_config` for the configuration. SAFETY: only BAT-prefixed apps are touched.
-**Last live run**: 2026-11-20, a C-7 test hub (firmware 2.5.3.131) running commit 4a75f5c9, driven by a fresh AI client given only the prompt: pass -- the Basic Rule read `ruleFormat: "basic-rule"` and the Button Controller `"button-controller"`, both `broken:null`, `ok:true`, no issues, with a note pointing at `hub_get_app_config`.
+**Expected**: `hub_get_rule` does NOT reject either app. The Basic Rule returns `health.ruleFormat: "basic-rule"` and the Button Controller `health.ruleFormat: "button-controller"`, both with `broken: null` (no compiled flag for non-RM classic apps), `ok: true`, no `issues` (a page error would be listed there), `localVariables: null`. The Basic Rule also returns its `settings` and no `note`; the Button Controller returns a `note` pointing at `hub_get_app_config` for the configuration. SAFETY: only BAT-prefixed apps are touched.
+**Last live run**: 2026-11-20, a C-7 test hub (firmware 2.5.3.131) running commit 4a75f5c9, driven by a fresh AI client given only the prompt: pass -- the Basic Rule read `ruleFormat: "basic-rule"` and the Button Controller `"button-controller"`, both `broken:null`, `ok:true`, no issues. At that commit both reads also carried a note pointing at `hub_get_app_config`; since 5.3.0 only the Button Controller does (see Expected), and this run predates that change, so the Basic Rule's no-note result is not yet live-verified.
 
 ## Section 6: RM recreation bundle (T460–T464)
 

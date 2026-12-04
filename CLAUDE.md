@@ -71,7 +71,9 @@ Rule-engine action subtypes (`cancelTimers`, `cancelDelay`, etc. inside native r
 
 ### Parameter naming
 
-Name parameters unambiguously. `device_id`, not `id`. `user_id`, not `user`. Where the parameter takes a complex value, name the parameter after what it semantically IS, not how it's wired. Anthropic's verified guidance: *"instead of a parameter named user, try a parameter named user_id"* — *writing-tools-for-agents*.
+Parameters are camelCase, matching the hub's own MCP tools (`ruleId`, `appId`, `deviceId`); acronyms count as words (`importUrl`, `nodeDsk`). This covers keys inside an object argument that this server defines (a form step's `expectPage`, `hub_set_native_app`'s `args.appType`), but not hub wire names passed through verbatim. `ToolParameterNamingSpec` fails on a snake_case property in any tool's input schema or in the `args` schemas of `hub_set_rule` / `hub_set_native_app`. It cannot see the keys of an object argument declared without `properties` and checked by a key list in code (`oauth`, `pingDevice`, `local_backup_keys`'s `securityKeys`, `linkTest`, `cc`, `batch`), so name those by hand and refuse unknown keys there. Tool result keys are camelCase too, with no aliases; `ToolResultKeyNamingSpec` fails on a snake_case (or kebab or PascalCase) key the server or a library writes (hub wire names, tool and section names, and enum values excepted).
+
+Name parameters unambiguously. `deviceId`, not `id`. `userId`, not `user`. Where the parameter takes a complex value, name the parameter after what it semantically IS, not how it's wired. Anthropic's verified guidance: *"instead of a parameter named user, try a parameter named user_id"* — *writing-tools-for-agents* (the guidance is about unambiguous names, not case).
 
 ### Tool consolidation guidelines
 
@@ -152,7 +154,7 @@ Every MCP tool is gated. The layers, from broadest to narrowest:
 ### Pagination & response-size discipline
 
 - Tools that can return long lists MUST support the project's universal cursor convention (`cursor` / `nextCursor`), unless the response naturally fits within the 120KB `tools/call` cap. Current cursor-paginated tools are listed in `TOOL_GUIDE.md`.
-- For tools where a "concise" vs "detailed" payload distinction is useful, support a `response_format` enum or equivalent. Anthropic's worked example reduced a response from 206 tokens to 72 just by adding the enum.
+- For tools where a "concise" vs "detailed" payload distinction is useful, support a `responseFormat` enum or equivalent. Anthropic's worked example reduced a response from 206 tokens to 72 just by adding the enum.
 - The universal 120KB response-size guard at `handleMcpRequest` remains the backstop — it is NOT a substitute for in-tool filtering, pagination, or projection.
 
 ### Testing & eval

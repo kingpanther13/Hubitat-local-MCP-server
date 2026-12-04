@@ -50,7 +50,7 @@ class SetRuleSurfaceSpec extends ToolSpecBase {
         thrown(IllegalArgumentException)
         where:
         request << [[operation: 'delete'], [operation: 'read', ruleId: 42, args: [ruleId: 99]],
-                    [operation: 'update', args: [confirm: true]], [operation: 'form', args: [app_id: 99]],
+                    [operation: 'update', args: [confirm: true]], [operation: 'form', args: [appId: 99]],
                     [operation: 'read', extra: true], [operation: 'form', args: [unknown: true]],
                     [operation: 'update', confirm: 'true'], [operation: 'read', ruleId: 0],
                     [operation: 'read', ruleId: true], [operation: 'read', ruleId: 1.5],
@@ -78,6 +78,26 @@ class SetRuleSurfaceSpec extends ToolSpecBase {
         [operation: 'form', ruleId: 42, args: [steps: [[kind: 'submit', expect_page: 'mainPage']]]]      || 'Unknown args.steps[0] property: expect_page'
     }
 
+    def 'hub_set_native_app refuses its old snake_case keys by name and lists the valid ones, before anything runs'() {
+        given:
+        settingsMap.enableMandatoryBPS = false
+        script.metaClass.getAppByAppId = { Long id -> throw new AssertionError('unexpected native access') }
+        when:
+        script.executeTool('hub_set_native_app', request)
+        then:
+        def failure = thrown(IllegalArgumentException)
+        failure.message.contains(named)
+        failure.message.contains(valid)
+        where:
+        request                                                                                           || named                                         | valid
+        [operation: 'form', app_id: 42, args: [steps: [[kind: 'open']]]]                                  || 'Unknown hub_set_native_app argument: app_id' | 'appId'
+        [operation: 'create', args: [app_type: 'notifier']]                                               || 'Unknown args property: app_type'             | 'Valid: appType'
+        [operation: 'create', args: [appType: 'button_rule', controller_id: 7, buttonNumber: 1]]          || 'Unknown args property: controller_id'        | 'controllerId'
+        [operation: 'create', args: [appType: 'button_rule', controllerId: 7, button_number: 1]]          || 'Unknown args property: button_number'        | 'buttonNumber'
+        [operation: 'form', appId: 42, args: [steps: [[kind: 'open']], options_for: ['devices']]]         || 'Unknown args property: options_for'          | 'optionsFor'
+        [operation: 'form', appId: 42, args: [steps: [[kind: 'submit', expect_page: 'mainPage']]]]        || 'Unknown args.steps[0] property: expect_page' | 'expectPage'
+    }
+
     def 'a confirmed write missing a required property names it, after any unknown key, before anything runs'() {
         given:
         settingsMap.enableMandatoryBPS = false
@@ -86,7 +106,7 @@ class SetRuleSurfaceSpec extends ToolSpecBase {
         script.executeTool('hub_set_rule', request + [confirm: true])
         then:
         def failure = thrown(IllegalArgumentException)
-        failure.message == message
+        failure.message == message || failure.message ==~ /${java.util.regex.Pattern.quote(message)}\. Valid: \w+(, \w+)*\.?/
         where:
         request                                                                                                  || message
         [operation: 'create', args: [parentId: 28, name: 'Example']]                                             || 'Missing required args.changes property'
@@ -110,7 +130,7 @@ class SetRuleSurfaceSpec extends ToolSpecBase {
 
         and: 'hub_set_native_app is a write tool in every call shape; its help lives in the read-only guide'
         !script._isRuleReadCall('hub_set_native_app', [:])
-        !script._isRuleReadCall('hub_set_native_app', [operation: 'update', app_id: 5])
+        !script._isRuleReadCall('hub_set_native_app', [operation: 'update', appId: 5])
     }
 
     def 'form rejects unrelated native apps before executing helper'() {
@@ -124,39 +144,39 @@ class SetRuleSurfaceSpec extends ToolSpecBase {
         refused.message == 'App 42 is a Motion Lighting app; only Rule Machine 5.1 rules and Button Rules can be edited here.'
     }
 
-    def 'form results spell their keys in camelCase while values and input names stay as the hub sends them'() {
+    def 'hub_set_rule returns the form result untouched, hub-named values and input names included'() {
         given:
+        Map formResult = [success: false, ruleId: 42, reopenRequired: true, remainingSteps: 1, navigatedAppId: 43, navigatedPage: 'mainPage',
+                          createdAppId: 44, defaultsPosted: ['use_st'], labelRestored: true, fieldsNotLanded: ['label'],
+                          completed: [[kind: 'submit', navigationEnded: true]],
+                          fields: [[name: 'act_type.1', submitOnChange: true, valueSource: 'stored', hasValue: true, optionsAvailable: true, value: [some_key: 'x']]],
+                          controls: [[controlId: 'N||doAct', kind: 'create_child', submitOnChange: false]]]
         script.metaClass.getAppByAppId = { Long id -> [id: id, appType: [namespace: 'hubitat', name: 'Rule-5.1']] }
-        script.metaClass.toolCallAppForm = { Map args, String toolName ->
-            [success: false, ruleId: 42, reopen_required: true, remaining_steps: 1, navigated_app_id: 43, navigated_page: 'mainPage',
-             created_app_id: 44, defaults_posted: ['use_st'], label_restored: true, fields_not_landed: ['label'],
-             completed: [[kind: 'submit', navigation_ended: true]],
-             fields: [[name: 'act_type.1', submit_on_change: true, value_source: 'stored', has_value: true, options_available: true, value: [some_key: 'x']]],
-             controls: [[control_id: 'N||doAct', kind: 'create_child', submit_on_change: false]]]
-        }
-        when:
-        def result = script.toolSetRule([operation: 'form', ruleId: 42, args: [steps: [[kind: 'open']]], confirm: true])
-        then:
-        result.keySet() == ['success', 'ruleId', 'reopenRequired', 'remainingSteps', 'navigatedAppId', 'navigatedPage', 'createdAppId',
-                            'defaultsPosted', 'labelRestored', 'fieldsNotLanded', 'completed', 'fields', 'controls'] as Set
-        result.defaultsPosted == ['use_st']
-        result.completed == [[kind: 'submit', navigationEnded: true]]
-        result.fields == [[name: 'act_type.1', submitOnChange: true, valueSource: 'stored', hasValue: true, optionsAvailable: true, value: [some_key: 'x']]]
-        result.controls == [[controlId: 'N||doAct', kind: 'create_child', submitOnChange: false]]
+        script.metaClass.toolCallAppForm = { Map args, String toolName -> formResult }
+        expect:
+        script.toolSetRule([operation: 'form', ruleId: 42, args: [steps: [[kind: 'open']]], confirm: true]) == formResult
     }
 
-    def 'form names the control id key of the tool that was called'() {
+    def 'both form tools name the control id key controlId'() {
         given:
         Map context = [envelope: [:], fields: [:], controls: [:]]
         when:
         script._nfPrepare(42L, context, [:], 'missing', toolName)
         then:
         def refused = thrown(IllegalArgumentException)
-        refused.message == "Choose one exact returned native ${key}".toString()
+        refused.message == 'Choose one exact returned native controlId'
         where:
-        toolName             | key
-        'hub_set_rule'       | 'controlId'
-        'hub_set_native_app' | 'control_id'
+        toolName << ['hub_set_rule', 'hub_set_native_app']
+    }
+
+    def 'hub_set_native_app returns the form result untouched, as hub_set_rule does'() {
+        given:
+        Map formResult = [success: false, appId: 42, reopenRequired: true, remainingSteps: 1, navigatedAppId: 43, navigatedPage: 'mainPage',
+                          createdAppId: 44, completed: [[kind: 'submit', navigationEnded: true]],
+                          controls: [[controlId: 'N||doAct', kind: 'create_child', submitOnChange: false]]]
+        script.metaClass.toolCallAppForm = { Map args, String toolName -> args.appId == 42 ? formResult : [:] }
+        expect:
+        script.toolSetNativeApp([operation: 'form', appId: 42, args: [steps: [[kind: 'open']]], confirm: true]) == formResult
     }
 
     def 'form opens the Rule Machine parent app'() {

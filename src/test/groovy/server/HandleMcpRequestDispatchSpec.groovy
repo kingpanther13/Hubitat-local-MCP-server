@@ -22,7 +22,7 @@ import support.ToolSpecBase
  *   - JSON-RPC -32601 (method-not-found); -32603 (response-too-large) is now
  *     superseded for tools/call by the universal fail-soft size guard at
  *     handleToolsCall (#174) -- tools/call returns a structured
- *     response_too_large envelope on success, not a JSON-RPC error. The outer
+ *     responseTooLarge envelope on success, not a JSON-RPC error. The outer
  *     handleMcpRequest guard remains as a backstop for other RPC methods.
  *   - Notification short-circuit (id-less request → 202 Accepted, empty body)
  *   - Batch per-item error isolation (a failing item must not poison a
@@ -294,7 +294,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         cursorValue << ['not-a-number', '999999', '-5', '', '50']
     }
 
-    def "tools/call returns response_too_large envelope when wire-encoded response exceeds the universal-guard threshold"() {
+    def "tools/call returns responseTooLarge envelope when wire-encoded response exceeds the universal-guard threshold"() {
         given: 'a tool whose wire-encoded response will exceed the 120KB universal-guard threshold'
         // 2000 padded rooms ~> >120KB once wire-serialized.
         def padding = 'x' * 80
@@ -323,7 +323,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         and: 'inner content carries the structured envelope (no isError -- fail-soft is not a tool error)'
         response.result.isError != true
         def inner = new groovy.json.JsonSlurper().parseText(response.result.content[0].text)
-        inner.response_too_large == true
+        inner.responseTooLarge == true
         inner.truncated == true
         inner.tool == 'hub_list_rooms'
         inner.sizeLimitBytes == 120000
@@ -357,7 +357,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         def response = mcpDriver.parseResponseJson()
         response.error == null
         def inner = new groovy.json.JsonSlurper().parseText(response.result.content[0].text)
-        (inner.response_too_large == true) == cloud
+        (inner.responseTooLarge == true) == cloud
         cloud ? inner.sizeLimitBytes == 99000 : inner.rooms.size() == 720
 
         where:
@@ -439,7 +439,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         def response = mcpDriver.parseResponseJson()
         response.error == null
         def inner = new groovy.json.JsonSlurper().parseText(response.result.content[0].text)
-        inner.response_too_large == true
+        inner.responseTooLarge == true
         inner.tool == 'hub_get_app_config'
         inner.suggestion.contains('includeSettings')
 
@@ -557,7 +557,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         def response = mcpDriver.parseResponseJson()
         response.error == null
         def inner = new groovy.json.JsonSlurper().parseText(response.result.content[0].text)
-        inner.response_too_large == null
+        inner.responseTooLarge == null
         inner.rooms*.name == ['Den']
     }
 
@@ -2456,7 +2456,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
 
     def "every gateway catalog disclosure stays under the 120,000-byte tools/call cap"() {
         // The gateway catalog is bounded by the 120,000-byte tools/call cap. Over it, the caller gets a
-        // response_too_large envelope instead of the catalog and can no longer discover
+        // responseTooLarge envelope instead of the catalog and can no longer discover
         // any tool in that gateway.
         given:
         settingsMap.enableCustomRuleEngine = true

@@ -395,7 +395,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         first.omittedSections == ['settings']
         !first.containsKey('settings')
         first.actions*.id == ['3', '1']
-        !first.containsKey('response_too_large')
+        !first.containsKey('responseTooLarge')
         where:
         useGateways << [false, true]
     }

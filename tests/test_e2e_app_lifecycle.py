@@ -1,6 +1,7 @@
 """Exercise the app-code E2E assertions and fixture cleanup without a hub."""
 
 import json
+import re
 from copy import deepcopy
 
 import pytest
@@ -12,7 +13,7 @@ import e2e_test as et
 UPDATE_APP_ARGS = {"appId", "source", "sourceFile", "importUrl", "resave", "backup",
                    "expectedVersion", "triggerUpdated", "oauth", "confirm"}
 CREATE_APP_ARGS = {"source", "sourceFile", "importUrl", "codeAppId", "confirm"}
-DELETE_ITEM_ARGS = {"type", "item_id", "confirm"}
+DELETE_ITEM_ARGS = {"type", "itemId", "confirm"}
 
 
 class AppCodeClient:
@@ -66,6 +67,11 @@ class AppCodeClient:
             if unknown:
                 # The server refuses arguments outside the strict schema as a validation error.
                 raise et.McpToolError(tool, f"Unknown hub_update_app argument: {', '.join(unknown)}")
+            unknown_oauth = sorted(set(args.get("oauth") or {}) - {"enabled", "clientId", "clientSecret", "refreshSecret"})
+            if unknown_oauth:
+                # The server refuses an unknown oauth field before its confirm gate and any hub call.
+                raise et.McpToolError(tool, f"Unknown oauth field{'' if len(unknown_oauth) == 1 else 's'}: {', '.join(unknown_oauth)}. "
+                                            "Valid: enabled, clientId, clientSecret, refreshSecret. Nothing was changed.")
             if "oauth" in args:
                 result = {"oauth": {"success": True, "enabled": True, "clientId": "fixture"}}
             elif "expectedVersion" in args and args["expectedVersion"] != app["version"]:
@@ -97,12 +103,13 @@ class AppCodeClient:
             unknown = sorted(set(args) - DELETE_ITEM_ARGS)
             if unknown:
                 raise et.McpToolError(tool, f"Unknown hub_delete_item argument: {', '.join(unknown)}. Nothing was changed. "
-                                            "Valid arguments: type, item_id, confirm.")
+                                            "Valid arguments: type, itemId, confirm.")
             if args.get("type") != "app":
                 raise et.McpToolError(tool, f"this fake deletes app code only (got type={args.get('type')!r})")
-            app_id = str(args.get("item_id", ""))
-            if not app_id.isdigit():
-                raise et.McpToolError(tool, f"item_id is required and must be a positive integer (got: '{app_id}')")
+            app_id = str(args.get("itemId", ""))
+            # The server's rule: 1-10 plain digits naming a positive int.
+            if not (re.fullmatch(r"[0-9]{1,10}", app_id) and 0 < int(app_id) <= 2**31 - 1):
+                raise et.McpToolError(tool, f"itemId is required and must be a positive integer (got: '{app_id}')")
             if app_id not in self.apps:
                 result = {"success": False, "error": f"App {app_id} does not exist"}
             else:
@@ -125,7 +132,7 @@ def runner_for(client):
 
 
 @pytest.mark.parametrize("method,restore_count,update_count", [
-    ("test_update_app_code_lifecycle", 0, 5),
+    ("test_update_app_code_lifecycle", 0, 6),
     ("test_app_code_backup_restore_lifecycle", 4, 1),
 ])
 def test_app_lifecycle_scenarios_are_independent_and_clean_up(method, restore_count, update_count):
@@ -146,14 +153,24 @@ def test_update_scenario_refuses_unknown_code_id_missing_file_and_unknown_delete
     assert {"codeAppId": 2147483000, "confirm": True} in creates
     assert any(a.get("sourceFile", "").startswith("BAT_E2E_missing_") for a in creates)
     deletes = [args for tool, args in client.calls if tool == "hub_delete_item"]
-    assert any("id" in a and "item_id" in a for a in deletes)
-    assert all("item_id" in a for a in deletes)
+    assert any("id" in a and "itemId" in a for a in deletes)
+    assert all("itemId" in a for a in deletes)
 
 
-def test_fake_delete_refuses_a_missing_item_id_like_the_server():
-    with pytest.raises(et.McpToolError, match="item_id is required"):
-        AppCodeClient().call_tool("hub_manage_code", {"tool": "hub_delete_item",
-                                                      "args": {"type": "app", "confirm": True}})
+@pytest.mark.parametrize("item_id", [None, "0", "00", "12345678901", "2147483648"])
+def test_fake_delete_refuses_an_item_id_the_server_refuses(item_id):
+    args = {"type": "app", "confirm": True}
+    if item_id is not None:
+        args["itemId"] = item_id
+    with pytest.raises(et.McpToolError, match="itemId is required"):
+        AppCodeClient().call_tool("hub_manage_code", {"tool": "hub_delete_item", "args": args})
+
+
+def test_update_scenario_checks_the_old_oauth_key_is_refused():
+    client = AppCodeClient()
+    runner_for(client).test_update_app_code_lifecycle()
+    oauth_calls = [args.get("oauth") for tool, args in client.calls if tool == "hub_update_app" and "oauth" in args]
+    assert {"refresh_secret": True} in oauth_calls and {"enabled": True} in oauth_calls
 
 
 def test_update_scenario_fails_when_unknown_code_id_is_accepted():

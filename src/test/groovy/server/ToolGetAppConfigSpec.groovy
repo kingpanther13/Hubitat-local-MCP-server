@@ -24,7 +24,7 @@ import support.ToolSpecBase
  *  - Not-found 404/410 throw (deleted / mid-delete / install shell whose config page
  *    can't render): clean 'app not found (404)' degrade at warn, full + summary modes
  *  - HTML stripping: span tags removed from labels
- *  - controls: the form engine's controls for the page (button titles, control_ids, navigation)
+ *  - controls: the form engine's controls for the page (button titles, control ids as controlId, navigation)
  *  - RM disabled actions: a paragraph with RM's red italic spans reads {text, disabled: [row text, ...]};
  *    the legend, *BROKEN* spans and non-RM apps stay out
  *  - mode inputs read their stored setting as value; pageNote on a page-name mismatch
@@ -414,6 +414,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
                     [element: 'input', name: 'lights', type: 'capability.switch', title: 'Lights', multiple: true, submitOnChange: true, description: 'Kitchen'],
                     [element: 'input', name: 'onDate', type: 'date', title: 'Date'],
                     [element: 'input', name: 'level', type: 'number', title: 'Level', range: '1..100', defaultValue: 50],
+                    [element: 'input', name: 'pick', type: 'menu', title: 'Pick', options: ['a', 'b']],
                     [element: 'input', name: 'export', type: 'download-text', title: 'Export', filename: 'rule.json', filecontent: '{"a":1}'],
                     [element: 'component', name: 'schedule-grid', title: 'Schedule', description: '<i>grid</i>']
                 ]]]]
@@ -426,9 +427,13 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
 
         then:
         result.success
-        inputs.lights.value == ['7'] && inputs.lights.submit_on_change && inputs.lights.selected == [[value: '7', label: 'Kitchen']]
-        inputs.onDate.value == '2026-11-10' && inputs.onDate.value_source == 'stored'
-        inputs.level.value == 50 && inputs.level.value_source == 'default' && inputs.level.range == '1..100'
+        inputs.lights.value == ['7'] && inputs.lights.submitOnChange && inputs.lights.selected == [[value: '7', label: 'Kitchen']]
+        and: 'computed, not passed through: a menu input submits on pick without the key, a date input does not'
+        inputs.pick.submitOnChange == true
+        !inputs.onDate.submitOnChange
+        and:
+        inputs.onDate.value == '2026-11-10' && inputs.onDate.valueSource == 'stored'
+        inputs.level.value == 50 && inputs.level.valueSource == 'default' && inputs.level.range == '1..100'
         inputs.export.filename == 'rule.json' && inputs.export.value == '{"a":1}' && inputs.export.supported == false
         result.page.sections[0].components == [[name: 'schedule-grid', title: 'Schedule', description: 'grid']]
         result.childDevices == [[id: 7, name: 'Child one']]
@@ -478,7 +483,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         inputs[0].value == 'kept'
         inputs[1].value == 'My App' && inputs[1].type == 'text'
         inputs[2].value == ['2'] && inputs[2].options == [[value: '1', label: 'Day'], [value: '2', label: 'Night']]
-        inputs.every { !it.containsKey('app_field') && !it.containsKey('sidecars') }
+        inputs.every { !it.containsKey('appField') && !it.containsKey('sidecars') }
     }
 
     def "a community parent's create button is listed in unsupported, not dropped"() {
@@ -555,7 +560,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         inputs.find { it.name == 'mode1Override' }.value == ['1', '3']
         def unsetMode = inputs.find { it.name == 'mode2Override' }
         unsetMode.value == null
-        unsetMode.value_source == 'default'
+        unsetMode.valueSource == 'default'
         !result.containsKey('modeInputs')
         !result.containsKey('modeInputsNote')
     }
@@ -1282,8 +1287,8 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         flags << [[:], [includeStatus: true], [includeSettings: true]]
     }
 
-    // Live: a button named temperatureSensor kept its name but its control_id read ***redacted (password)***eratureSensor||.
-    def "a button whose name holds a stored password keeps its control_id and name; its title is masked"() {
+    // Live: a button named temperatureSensor kept its name but its controlId read ***redacted (password)***eratureSensor||.
+    def "a button whose name holds a stored password keeps its controlId and name; its title is masked"() {
         given:
         settingsMap.enableRead = true
         def sections = [[title: '', input: [], body: [[element: 'input', name: 'pw', type: 'password', title: 'Password'],
@@ -1296,7 +1301,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         def control = script.toolGetAppConfig([appId: 35]).controls.find { it.name == 'temperatureSensor' }
 
         then:
-        control.control_id == 'temperatureSensor||'
+        control.controlId == 'temperatureSensor||'
         control.title == 'Read ***redacted (password)***'
     }
 
@@ -2200,7 +2205,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         then: 'the password input is still listed (so the AI knows it is set) but carries no value, as the form engine reads it'
         def pw = result.page.sections[0].inputs.find { it.name == 'apiKey' }
         pw != null
-        pw.redacted == true && pw.has_value == true && !pw.containsKey('value')
+        pw.redacted == true && pw.hasValue == true && !pw.containsKey('value')
 
         and: 'non-password inputs keep their real values'
         result.page.sections[0].inputs.find { it.name == 'username' }.value == 'alice'
@@ -2313,7 +2318,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         and: 'the structured input reports a stored value without reading it'
         def apiKeyInput = result.page.sections[0].inputs.find { it.name == 'apiKey' }
         apiKeyInput.redacted == true
-        apiKeyInput.has_value == true
+        apiKeyInput.hasValue == true
         !apiKeyInput.containsKey('value')
 
         and: 'no secret anywhere in the result'
@@ -3552,7 +3557,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         given:
         settingsMap.enableRead = true
         // capability.* inputs use defaultValue=true as a "has configured value" sentinel -- NOT as the
-        // selection: with nothing stored the picker reads null (value_source 'default'), never true.
+        // selection: with nothing stored the picker reads null (valueSource 'default'), never true.
         def json = JsonOutput.toJson(withElements([
             app       : [id: 35, trueLabel: 'My Rule', label: 'My Rule',
                          name: 'Rule-5.1', disabled: false, installed: true,
@@ -3588,7 +3593,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         def sensorInput = result.page.sections[0].inputs.find { it.name == 'mySensor' }
         sensorInput != null
         // Sentinel: a device picker's defaultValue true is never its value; the page fills a picker only from settings
-        sensorInput.value == null && sensorInput.value_source == 'default'
+        sensorInput.value == null && sensorInput.valueSource == 'default'
     }
 
     @spock.lang.Unroll
@@ -3633,7 +3638,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         inner.success == true
         def sensorInput = inner.page.sections[0].inputs.find { it.name == 'mySensor' }
         sensorInput != null
-        sensorInput.value == null && sensorInput.value_source == 'default'
+        sensorInput.value == null && sensorInput.valueSource == 'default'
 
         where:
         useGateways << [true, false]
@@ -3806,8 +3811,8 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
 
         then: 'the form engine read the row buttons, keyed by action index (no disable2)'
         buttons*.name == ['chkBox1', '1.0.false', 'disable1', 'chkBox3', '3.0.false', 'disable3']
-        buttons.every { it.control_id && it.disabled == false && it.submit_on_change == true }
-        named('1.0.false').control_id == '1.0.false||doAct'
+        buttons.every { it.controlId && it.disabled == false && it.submitOnChange == true }
+        named('1.0.false').controlId == '1.0.false||doAct'
 
         and: 'which action is disabled, and the control that re-enables it'
         named('disable3').title == 'Enable Action'
@@ -3837,7 +3842,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         result.controls.find { it.name == 'disable1' }.title == 'Disable Action'
     }
 
-    def "controls carry an HTML button's title, stateAttribute-keyed control_id and the page's navigation"() {
+    def "controls carry an HTML button's title, stateAttribute-keyed controlId and the page's navigation"() {
         given:
         settingsMap.enableRead = true
         def html = "<div class='form-group'><input type='hidden' name='928.type' value='button'></div>" +
@@ -3857,8 +3862,8 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
 
         then:
         result.controls.find { it.name == '928' } == [name: '928', kind: 'button', title: 'Set Heating Setpoint', disabled: false,
-                                                      submit_on_change: true, control_id: '928||setManHeat']
-        result.controls.find { it.kind == 'navigation' }.control_id == '_action_update|Done|'
+                                                      submitOnChange: true, controlId: '928||setManHeat']
+        result.controls.find { it.kind == 'navigation' }.controlId == '_action_update|Done|'
     }
 
     @spock.lang.Unroll

@@ -81,13 +81,13 @@ class NativeFormsSpec extends ToolSpecBase {
     }
 
     private Map open() {
-        script.toolCallAppForm([app_id: 42, steps: [[kind: 'open']], confirm: true])
+        script.toolCallAppForm([appId: 42, steps: [[kind: 'open']], confirm: true])
     }
 
     private Map submit(Map fields = [:], String activate = null, String page = 'edit') {
-        Map step = [kind: 'submit', expect_page: page, fields: fields]
+        Map step = [kind: 'submit', expectPage: page, fields: fields]
         if (activate != null) step.activate = activate
-        script.toolCallAppForm([app_id: 42, steps: [step], confirm: true])
+        script.toolCallAppForm([appId: 42, steps: [step], confirm: true])
     }
 
     def 'open returns native metadata and false zero values without exposing passwords or fetching devices'() {
@@ -108,9 +108,9 @@ class NativeFormsSpec extends ToolSpecBase {
 
     def 'batched field submission uses native wire encoding and keeps navigation parameters'() {
         when:
-        def result = script.toolCallAppForm([app_id: 42, confirm: true, steps: [
+        def result = script.toolCallAppForm([appId: 42, confirm: true, steps: [
             [kind: 'open'],
-            [kind: 'submit', expect_page: 'edit', fields: [enabled: false, count: 0, selection: ['a', 'b'], devices: ['7'], text: 'a+b & <b>text</b>']]
+            [kind: 'submit', expectPage: 'edit', fields: [enabled: false, count: 0, selection: ['a', 'b'], devices: ['7'], text: 'a+b & <b>text</b>']]
         ]])
         then:
         result.success
@@ -146,7 +146,7 @@ class NativeFormsSpec extends ToolSpecBase {
         opened.success
         opened.unsupported.every { !it.startsWith('Input type') }
         ['onDate', 'mail', 'phone', 'hubPick', 'pick', 'import'].every { name -> opened.fields.find { it.name == name }.supported }
-        opened.fields.find { it.name == 'pick' }.submit_on_change
+        opened.fields.find { it.name == 'pick' }.submitOnChange
         def exportField = opened.fields.find { it.name == 'export' }
         !exportField.supported
         exportField.filename == 'rule.json'
@@ -332,7 +332,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def href = opened.controls.find { it.kind == 'href' }
         calls.clear()
         when:
-        def result = submit([count: 2], href.control_id)
+        def result = submit([count: 2], href.controlId)
         then:
         result.success
         calls.size() == 1
@@ -349,11 +349,11 @@ class NativeFormsSpec extends ToolSpecBase {
         when:
         def opened = open()
         def controls = opened.controls.findAll { it.name == 'Counter' }
-        def result = submit([:], controls.find { it.title == 'Edit Counter' }.control_id)
+        def result = submit([:], controls.find { it.title == 'Edit Counter' }.controlId)
         then:
         opened.success
         controls.size() == 2
-        controls*.control_id.unique().size() == 2
+        controls*.controlId.unique().size() == 2
         result.success
         calls[-2].body.name == 'Counter'
         calls[-2].body.stateAttribute == 'editGV'
@@ -361,7 +361,7 @@ class NativeFormsSpec extends ToolSpecBase {
 
     def 'device options expand only on request with native capability and ignored IDs'() {
         when:
-        def result = script.toolCallAppForm([app_id: 42, steps: [[kind: 'open']], options_for: ['devices'], confirm: true])
+        def result = script.toolCallAppForm([appId: 42, steps: [[kind: 'open']], optionsFor: ['devices'], confirm: true])
         then:
         result.success
         result.fields.find { it.name == 'devices' }.options == [[value: '7', label: 'Fixture one']]
@@ -401,7 +401,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         !result.success
         result.partial
-        result.reopen_required
+        result.reopenRequired
         !retry.success
         !retry.partial
         calls*.path == ['/installedapp/btn']
@@ -409,16 +409,16 @@ class NativeFormsSpec extends ToolSpecBase {
 
     def 'batch stops at unavailable future fields and reports completed steps truthfully'() {
         when:
-        def result = script.toolCallAppForm([app_id: 42, confirm: true, steps: [
-            [kind: 'open'], [kind: 'submit', expect_page: 'edit', fields: [count: 2]],
-            [kind: 'submit', expect_page: 'edit', fields: [future: 'unknown']],
-            [kind: 'submit', expect_page: 'edit', activate: 'apply||clicked']
+        def result = script.toolCallAppForm([appId: 42, confirm: true, steps: [
+            [kind: 'open'], [kind: 'submit', expectPage: 'edit', fields: [count: 2]],
+            [kind: 'submit', expectPage: 'edit', fields: [future: 'unknown']],
+            [kind: 'submit', expectPage: 'edit', activate: 'apply||clicked']
         ]])
         then:
         !result.success
         result.partial
         result.completed.size() == 2
-        result.remaining_steps == 2
+        result.remainingSteps == 2
         calls*.path == ['/installedapp/configure/json/42', '/installedapp/update/json']
     }
 
@@ -433,14 +433,14 @@ class NativeFormsSpec extends ToolSpecBase {
             [id: id, parentAppId: id == 43L ? 42 : null, appType: [namespace: 'hubitat'], disabled: false]
         }
         when:
-        def result = submit([:], link.control_id)
+        def result = submit([:], link.controlId)
         then:
         link.title == 'On: Switch'
         !opened.unsupported.contains('HTML navigation link')
         result.success
         result.closed
-        result.navigated_app_id == 43L
-        result.navigated_page == 'selectActions'
+        result.navigatedAppId == 43L
+        result.navigatedPage == 'selectActions'
         calls.isEmpty()
     }
 
@@ -451,7 +451,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def opened = open()
         calls.clear()
         when:
-        def result = submit([count: 3], opened.controls.find { it.kind == 'local_app' }.control_id)
+        def result = submit([count: 3], opened.controls.find { it.kind == 'local_app' }.controlId)
         then:
         !result.success
         !result.partial
@@ -463,15 +463,15 @@ class NativeFormsSpec extends ToolSpecBase {
         model.configPage.sections[0].input << [element: 'paragraph', description:
             "<script>{window.open('/installedapp/configure/42/selectActions?resetScroll=true', '_self')}</script>"]
         when:
-        def result = script.toolCallAppForm([app_id: 42, confirm: true,
-            steps: [[kind: 'open'], [kind: 'submit', expect_page: 'edit', fields: [count: 3]]]])
+        def result = script.toolCallAppForm([appId: 42, confirm: true,
+            steps: [[kind: 'open'], [kind: 'submit', expectPage: 'edit', fields: [count: 3]]]])
         then:
         !result.success
         result.partial
         result.closed
-        result.navigated_app_id == 42L
+        result.navigatedAppId == 42L
         result.completed.size() == 1
-        result.remaining_steps == 1
+        result.remainingSteps == 1
         calls*.path == ['/installedapp/configure/json/42']
     }
 
@@ -492,10 +492,10 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         result.success
         result.closed
-        result.app_id == 42L
-        result.navigated_app_id == target
-        result.navigated_page == 'selectActions'
-        !result.containsKey('created_app_id')
+        result.appId == 42L
+        result.navigatedAppId == target
+        result.navigatedPage == 'selectActions'
+        !result.containsKey('createdAppId')
         !retry.success
         calls*.path == ['/installedapp/btn', '/installedapp/update/json']
         where:
@@ -518,8 +518,8 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         !result.success
         result.partial
-        result.reopen_required
-        !result.containsKey('navigated_app_id')
+        result.reopenRequired
+        !result.containsKey('navigatedAppId')
         calls*.path == ['/installedapp/btn', '/installedapp/update/json']
         where:
         reason      | target
@@ -538,7 +538,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         result.success
         !result.closed
-        !result.containsKey('navigated_app_id')
+        !result.containsKey('navigatedAppId')
         result.unsupported.contains('Custom browser script')
         calls*.path == ['/installedapp/configure/json/42']
         where:
@@ -580,12 +580,12 @@ class NativeFormsSpec extends ToolSpecBase {
              appType: [namespace: 'hubitat', name: id == 43L ? 'Example Child' : 'Example Parent']]
         }
         when:
-        def result = submit([:], control.control_id)
+        def result = submit([:], control.controlId)
         then:
         result.success
         result.closed
-        result.app_id == 42L
-        result.created_app_id == 43L
+        result.appId == 42L
+        result.createdAppId == 43L
         calls*.path == ['/installedapp/createchild/hubitat/Example Child/parent/42']
     }
 
@@ -603,11 +603,11 @@ class NativeFormsSpec extends ToolSpecBase {
             [id: id, parentAppId: id == 43L ? 42 : null, disabled: false, appType: [namespace: 'hubitat', name: 'Other Child']]
         }
         when:
-        def result = submit([:], control.control_id)
+        def result = submit([:], control.controlId)
         then:
         !result.success
         result.partial
-        result.created_app_id == 43L
+        result.createdAppId == 43L
         result.error == 'Created app 43 did not match the native parent and child type'
         calls*.path == ['/installedapp/createchild/hubitat/Example Child/parent/42']
     }
@@ -619,7 +619,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def opened = open()
         calls.clear()
         when:
-        def result = submit([count: 1], opened.controls.find { it.kind == 'create_child' }.control_id)
+        def result = submit([count: 1], opened.controls.find { it.kind == 'create_child' }.controlId)
         then:
         !result.success
         !result.partial
@@ -660,7 +660,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def result = submit([:], '_action_update|Done|')
         def body = calls.find { it.path == '/installedapp/update/json' }.body
         then:
-        opened.fields.find { it.name == 'defaultChoice' }.value_source == 'default'
+        opened.fields.find { it.name == 'defaultChoice' }.valueSource == 'default'
         result.success
         body['settings[defaultChoice]'] == 'a'
         body['defaultChoice.type'] == 'enum'
@@ -672,9 +672,9 @@ class NativeFormsSpec extends ToolSpecBase {
         body['tint.type'] == 'color'
         !body.containsKey('settings[staleChoice]')
         !body.containsKey('settings[flagged]') && !body.containsKey('settings[pickOne]')
-        result.defaults_posted as Set == ['defaultChoice', 'luxOff', 'tint'] as Set
-        result.defaults_not_posted*.name == ['staleChoice']
-        result.defaults_not_posted[0].reason.contains('staleChoice')
+        result.defaultsPosted as Set == ['defaultChoice', 'luxOff', 'tint'] as Set
+        result.defaultsNotPosted*.name == ['staleChoice']
+        result.defaultsNotPosted[0].reason.contains('staleChoice')
         when: 'a supplied value wins over the default'
         calls.clear()
         assert open().success
@@ -685,9 +685,9 @@ class NativeFormsSpec extends ToolSpecBase {
         when: 'a later step of the same batch still posts the default'
         assert open().success
         calls.clear()
-        def batch = script.toolCallAppForm([app_id: 42, confirm: true, steps: [
-            [kind: 'submit', expect_page: 'edit', fields: [text: 'typed']],
-            [kind: 'submit', expect_page: 'edit', activate: '_action_update|Done|']]])
+        def batch = script.toolCallAppForm([appId: 42, confirm: true, steps: [
+            [kind: 'submit', expectPage: 'edit', fields: [text: 'typed']],
+            [kind: 'submit', expectPage: 'edit', activate: '_action_update|Done|']]])
         def posts = calls.findAll { it.path == '/installedapp/update/json' }*.body
         then:
         batch.success
@@ -695,7 +695,7 @@ class NativeFormsSpec extends ToolSpecBase {
         posts[1]._action_update == 'Done'
         posts[1]['settings[luxOff]'] == '100'
         posts[1]['settings[defaultChoice]'] == 'a'
-        !batch.fields.any { it.containsKey('default_value') }
+        !batch.fields.any { it.containsKey('defaultValue') }
     }
 
     def 'a sub-page opened directly with from offers its Done back to that parent'() {
@@ -704,19 +704,19 @@ class NativeFormsSpec extends ToolSpecBase {
         model.doneButton = false
         model.cancelButton = false
         when:
-        def plain = script.toolCallAppForm([app_id: 42, steps: [[kind: 'open', page: 'onMeansPage']], confirm: true])
-        def opened = script.toolCallAppForm([app_id: 42, steps: [[kind: 'open', page: 'onMeansPage', from: 'mainPage']], confirm: true])
+        def plain = script.toolCallAppForm([appId: 42, steps: [[kind: 'open', page: 'onMeansPage']], confirm: true])
+        def opened = script.toolCallAppForm([appId: 42, steps: [[kind: 'open', page: 'onMeansPage', from: 'mainPage']], confirm: true])
         calls.clear()
         def done = submit([:], '_action_previous|Done|')
         then:
-        !plain.controls*.control_id.contains('_action_previous|Done|')
-        opened.controls*.control_id.contains('_action_previous|Done|')
+        !plain.controls*.controlId.contains('_action_previous|Done|')
+        opened.controls*.controlId.contains('_action_previous|Done|')
         done.success
         def body = calls.find { it.path == '/installedapp/update/json' }.body
         body._action_previous == 'Done'
         body.pageBreadcrumbs == '%5B%22mainPage%22%5D'
         when:
-        script.toolCallAppForm([app_id: 42, steps: [[kind: 'open', from: 'mainPage']], confirm: true])
+        script.toolCallAppForm([appId: 42, steps: [[kind: 'open', from: 'mainPage']], confirm: true])
         then:
         def refused = thrown(IllegalArgumentException)
         refused.message.contains('requires page')
@@ -729,12 +729,12 @@ class NativeFormsSpec extends ToolSpecBase {
         model.configPage = [name: 'pageTwo', title: 'Step two', nextPage: 'pageThree', donePage: 'pageThree',
                             sections: [[input: [[element: 'input', name: 'second', type: 'text', required: true]]]]]
         model.settings = [:]
-        def opened = script.toolCallAppForm([app_id: 42, steps: [[kind: 'open']], confirm: true])
+        def opened = script.toolCallAppForm([appId: 42, steps: [[kind: 'open']], confirm: true])
         calls.clear()
         when:
-        def missing = script.toolCallAppForm([app_id: 42, confirm: true, steps: [[kind: 'submit', expect_page: 'pageTwo', activate: '_action_done|Done|']]])
+        def missing = script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'submit', expectPage: 'pageTwo', activate: '_action_done|Done|']]])
         then:
-        opened.controls*.control_id == ['_action_done|Done|']
+        opened.controls*.controlId == ['_action_done|Done|']
         opened.controls[0].kind == 'navigation'
         opened.unsupported.isEmpty()
         !missing.success
@@ -743,7 +743,7 @@ class NativeFormsSpec extends ToolSpecBase {
         when:
         assert open().success
         calls.clear()
-        def done = script.toolCallAppForm([app_id: 42, confirm: true, steps: [[kind: 'submit', expect_page: 'pageTwo', fields: [second: 'two'], activate: '_action_done|Done|']]])
+        def done = script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'submit', expectPage: 'pageTwo', fields: [second: 'two'], activate: '_action_done|Done|']]])
         then:
         done.success
         calls*.path == ['/installedapp/update/json']
@@ -768,7 +768,7 @@ class NativeFormsSpec extends ToolSpecBase {
         label.type == 'text'
         label.title == 'Assign a name'
         label.value == 'Porch'
-        !label.containsKey('app_field') && !label.containsKey('sidecars')
+        !label.containsKey('appField') && !label.containsKey('sidecars')
         modes.type == 'mode'
         modes.multiple
         modes.value == ['2']
@@ -782,7 +782,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         saved.success
         calls.count { it.path == '/installedapp/update/json' } == 1
-        !saved.containsKey('label_restored')
+        !saved.containsKey('labelRestored')
         body.label == 'Back porch'
         body['mode[mode]'] == '["1","2"]'
         body['mode[mode].multiple'] == 'true'
@@ -834,7 +834,7 @@ class NativeFormsSpec extends ToolSpecBase {
         [status: 200, data: JsonOutput.toJson(copy)]
     }
 
-    def 'a mode write whose answer renders an older label posts the label once more on its own and reports label_restored'() {
+    def 'a mode write whose answer renders an older label posts the label once more on its own and reports labelRestored'() {
         given:
         model.defaultFields = true
         model.modeMap = ['1': 'Day', '2': 'Night']
@@ -848,7 +848,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def posts = calls.findAll { it.path == '/installedapp/update/json' }
         then:
         result.success
-        result.label_restored == true
+        result.labelRestored == true
         result.note == "The hub's mode write put back an older label, so the label was posted again on its own."
         posts.size() == 2
         posts[0].body['mode[mode]'] == '["1"]'
@@ -872,7 +872,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def result = submit(['mode[mode]': ['1']])
         then:
         result.success
-        !result.containsKey('label_restored')
+        !result.containsKey('labelRestored')
         calls*.path == ['/installedapp/update/json']
     }
 
@@ -889,8 +889,8 @@ class NativeFormsSpec extends ToolSpecBase {
         def result = submit(['mode[mode]': ['1']])
         then:
         !result.success
-        result.fields_not_landed == ['label']
-        !result.containsKey('label_restored')
+        result.fieldsNotLanded == ['label']
+        !result.containsKey('labelRestored')
         result.error == "The hub's mode write put back the label 'Old porch', and posting 'Porch' again on its own did not change it."
         calls.count { it.path == '/installedapp/update/json' } == 3
         result.fields.find { it.name == 'count' }.value == 9
@@ -957,7 +957,7 @@ class NativeFormsSpec extends ToolSpecBase {
         result.fields.find { it.name == 'varV' }.redacted == true
         result.fields.find { it.name == 'noteV' }.value == 'plain-note'
         !result.fields.find { it.name == 'noteV' }.containsKey('redacted')
-        result.controls.find { it.name == 'editAct' }.control_id.startsWith('editAct')
+        result.controls.find { it.name == 'editAct' }.controlId.startsWith('editAct')
     }
 
     def 'a masked form field value sent back is refused before anything is posted'() {
@@ -1229,7 +1229,7 @@ class NativeFormsSpec extends ToolSpecBase {
         model.configPage.sections[0].input << [element: 'input', name: 'pickUrl', type: 'enum', options: [['u1': 'http://h/?token=OPTKEY1']]]
         model.configPage.sections[0].input << [element: 'href', name: 'ext', url: 'http://h/', title: 'Open http://h/?apikey=NAVKEY1']
         when:
-        def result = script.toolCallAppForm([app_id: 42, steps: [[kind: 'open']], options_for: ['devices'], confirm: true])
+        def result = script.toolCallAppForm([appId: 42, steps: [[kind: 'open']], optionsFor: ['devices'], confirm: true])
         String text = JsonOutput.toJson(result)
         then:
         result.success
@@ -1265,7 +1265,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def field = open().fields.find { it.name == 'credential' }
         then:
         field.value == 'private-password'
-        field.value_source == 'stored'
+        field.valueSource == 'stored'
         !field.containsKey('redacted')
     }
 
@@ -1280,7 +1280,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def field = open().fields.find { it.name == 'accessToken' }
         then:
         field.value == (shown == 'redacted' ? '***redacted (access token)***' : '0f8e2c1a-token')
-        field.value_source == 'stored'
+        field.valueSource == 'stored'
         where:
         toggle | caller       | shown
         false  | 'the main'   | 'its value'
@@ -1322,7 +1322,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def href = opened.controls.find { it.kind == 'href' }
         model.configPage = [name: 'next', sections: [[input: [[element: 'input', name: 'reload', type: 'button', submitOnChange: false]]]]]
         model.pageBreadcrumbs = '%5B%22main%22%2C%22edit%22%5D'
-        assert submit([:], href.control_id).success
+        assert submit([:], href.controlId).success
         calls.clear()
         when:
         def result = submit([:], 'reload||', 'next')
@@ -1390,7 +1390,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def cached = field.get(null).values().first()
         then:
         result.success
-        cached.fields.selection.option_keys == ['a', 'b']
+        cached.fields.selection.optionKeys == ['a', 'b']
         !cached.fields.values().any { it.containsKey('value') || it.containsKey('title') || it.containsKey('options') }
         !cached.containsKey('messages')
         cached.bytes <= 24576
@@ -1418,13 +1418,13 @@ class NativeFormsSpec extends ToolSpecBase {
         script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> if (level == 'error') logged << message }
         when:
         def opened = open()
-        def failed = script.toolSetNativeApp([operation: 'form', app_id: 42, args: [steps: [[kind: 'submit', expect_page: 'nowhere']]], confirm: true])
+        def failed = script.toolSetNativeApp([operation: 'form', appId: 42, args: [steps: [[kind: 'submit', expectPage: 'nowhere']]], confirm: true])
         then:
         opened.success
         opened.page.name == 'edit'
         opened.backup.skipped
         !failed.success
-        logged.any { it.contains('hub_set_native_app form failed for app 42') && it.contains('expect_page does not match') }
+        logged.any { it.contains('hub_set_native_app form failed for app 42') && it.contains('expectPage does not match') }
     }
 
     def 'native Remove is reported unsupported and is never a form control'() {
@@ -1445,24 +1445,30 @@ class NativeFormsSpec extends ToolSpecBase {
     @Unroll
     def 'invalid public step #step fails before rendering'() {
         when:
-        script.toolCallAppForm([app_id: 42, confirm: true, steps: [step]])
+        script.toolCallAppForm([appId: 42, confirm: true, steps: [step]])
         then:
-        thrown(IllegalArgumentException)
+        def refused = thrown(IllegalArgumentException)
+        refused.message.startsWith(expected)
         calls.empty
         where:
-        step << [[kind: 'open', page: '../settings'], [kind: 'open', url: '/anything'], [kind: 'submit', fields: [:]], [kind: 'invoke', method: 'updated'],
-                 [kind: 'submit', expect_page: 'edit', fields: [text: '***redacted (password)***']],
-                 [kind: 'submit', expect_page: 'edit', fields: [text: 'http://x/api?apikey=***redacted (password)***&mode=on']],
-                 [kind: 'submit', expect_page: 'edit', fields: [text: 'cb?accessToken=***redacted (access token)***']]]
+        step                                                                                                   | expected
+        [kind: 'open', page: '../settings']                                                                    | 'A registered native page name is required'
+        [kind: 'open', url: '/anything']                                                                       | 'Unknown form step property: url. Valid for open: kind, page, from.'
+        [kind: 'submit', fields: [:]]                                                                          | 'Submit requires expectPage and an optional fields object'
+        [kind: 'submit', expect_page: 'edit', fields: [:]]                                                     | 'Unknown form step property: expect_page. Valid for submit: kind, expectPage, fields, activate.'
+        [kind: 'invoke', method: 'updated']                                                                    | 'Unknown form step'
+        [kind: 'submit', expectPage: 'edit', fields: [text: '***redacted (password)***']]                      | 'text contains a redaction marker'
+        [kind: 'submit', expectPage: 'edit', fields: [text: 'http://x/api?apikey=***redacted (password)***&mode=on']] | 'text contains a redaction marker'
+        [kind: 'submit', expectPage: 'edit', fields: [text: 'cb?accessToken=***redacted (access token)***']]   | 'text contains a redaction marker'
     }
 
     @Unroll
-    def 'app_id #appId is refused before rendering, through the id check every rule tool shares'() {
+    def 'appId #appId is refused before rendering, through the id check every rule tool shares'() {
         when:
-        script.toolCallAppForm([app_id: appId, confirm: true, steps: [[kind: 'open']]])
+        script.toolCallAppForm([appId: appId, confirm: true, steps: [[kind: 'open']]])
         then:
         def refused = thrown(IllegalArgumentException)
-        refused.message == 'A positive app_id is required'
+        refused.message == 'A positive appId is required'
         calls.empty
         where:
         appId << [4294967338L, '4294967338', 42.5, 0]
@@ -1474,15 +1480,15 @@ class NativeFormsSpec extends ToolSpecBase {
         when:
         (42L..65L).each { id ->
             model.app.id = id
-            outcomes << script.toolCallAppForm([app_id: id, steps: [[kind: 'open']], confirm: true])
+            outcomes << script.toolCallAppForm([appId: id, steps: [[kind: 'open']], confirm: true])
         }
         calls.clear()
-        def stale = script.toolCallAppForm([app_id: 42, steps: [[kind: 'submit', expect_page: 'edit', fields: [count: 3]]], confirm: true])
-        def current = script.toolCallAppForm([app_id: 65, steps: [[kind: 'submit', expect_page: 'edit', fields: [count: 3]]], confirm: true])
+        def stale = script.toolCallAppForm([appId: 42, steps: [[kind: 'submit', expectPage: 'edit', fields: [count: 3]]], confirm: true])
+        def current = script.toolCallAppForm([appId: 65, steps: [[kind: 'submit', expectPage: 'edit', fields: [count: 3]]], confirm: true])
         then:
         outcomes.every { it.success }
         cachedContexts().size() == 1
-        cachedContexts().values().first().app_id == 65L
+        cachedContexts().values().first().appId == 65L
         !stale.success
         !stale.partial
         current.success
@@ -1494,14 +1500,14 @@ class NativeFormsSpec extends ToolSpecBase {
         assert open().success
         script.callerClient = [id: 'a']
         model.app.id = 43
-        assert script.toolCallAppForm([app_id: 43, steps: [[kind: 'open']], confirm: true]).success
+        assert script.toolCallAppForm([appId: 43, steps: [[kind: 'open']], confirm: true]).success
         calls.clear()
         when:
         script.callerClient = [id: 'b']
-        def unbound = script.toolCallAppForm([app_id: 43, steps: [[kind: 'submit', expect_page: 'edit']], confirm: true])
+        def unbound = script.toolCallAppForm([appId: 43, steps: [[kind: 'submit', expectPage: 'edit']], confirm: true])
         script.callerClient = [id: 'a']
         def wrongApp = submit()
-        def bound = script.toolCallAppForm([app_id: 43, steps: [[kind: 'submit', expect_page: 'edit']], confirm: true])
+        def bound = script.toolCallAppForm([appId: 43, steps: [[kind: 'submit', expectPage: 'edit']], confirm: true])
         script.callerClient = null
         model.app.id = 42
         def original = submit()
@@ -1538,7 +1544,7 @@ class NativeFormsSpec extends ToolSpecBase {
         List errors = []
         script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30, boolean retry = false ->
             calls << [path: path]
-            def nestedResult = script.toolCallAppForm([app_id: 43, steps: [[kind: 'open']], confirm: true])
+            def nestedResult = script.toolCallAppForm([appId: 43, steps: [[kind: 'open']], confirm: true])
             if (nestedResult.success == false) errors << nestedResult.error
             JsonOutput.toJson(model)
         }
@@ -1562,7 +1568,7 @@ class NativeFormsSpec extends ToolSpecBase {
                 nested = true
                 script.callerClient = [id: 'other']
                 try {
-                    def nestedResult = script.toolCallAppForm([app_id: 42, steps: [[kind: 'open']], confirm: true])
+                    def nestedResult = script.toolCallAppForm([appId: 42, steps: [[kind: 'open']], confirm: true])
                     if (nestedResult.success == false) errors << nestedResult.error
                 } finally { script.callerClient = null }
             }
@@ -1572,7 +1578,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def owner = open()
         script.callerClient = [id: 'other']
         model.app.id = 43
-        def later = script.toolCallAppForm([app_id: 43, steps: [[kind: 'open']], confirm: true])
+        def later = script.toolCallAppForm([appId: 43, steps: [[kind: 'open']], confirm: true])
         then:
         owner.success
         errors == ['This app already has an active form operation']
@@ -1588,7 +1594,7 @@ class NativeFormsSpec extends ToolSpecBase {
             throw new IOException('native render unavailable')
         }
         when:
-        def failure = script.toolCallAppForm([app_id: 43, steps: [[kind: 'open']], confirm: true])
+        def failure = script.toolCallAppForm([appId: 43, steps: [[kind: 'open']], confirm: true])
         def stale = submit()
         then:
         !failure.success
@@ -1605,11 +1611,9 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         definitions*.name == ['hub_set_rule']
         script._ndOperationSchema('form').properties.steps.maxItems == 16
-        script._naOperationSchema('form') == script._ndOperationSchema('form', 'hub_set_native_app')
+        script._naOperationSchema('form') == script._ndOperationSchema('form')
         script._ndOperationSchema('form').properties.keySet() == ['steps', 'optionsFor'] as Set
         script._ndOperationSchema('form').properties.steps.items.properties.containsKey('expectPage')
-        script._naOperationSchema('form').properties.keySet() == ['steps', 'options_for'] as Set
-        script._naOperationSchema('form').properties.steps.items.properties.containsKey('expect_page')
         !definitions[0].inputSchema.required?.contains('confirm')
         script._ndGuide().contains('Even open renders execute app code')
     }

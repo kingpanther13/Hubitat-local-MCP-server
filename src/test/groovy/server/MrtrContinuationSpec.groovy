@@ -255,15 +255,15 @@ class MrtrContinuationSpec extends ToolSpecBase {
         def response = modernCall(leaf, args)
         then:
         response.result.isError != true
-        mcpDriver.parseInner(response).get(leaf == 'hub_set_rule' ? 'confirmRequired' : 'confirm_required') == true
+        mcpDriver.parseInner(response).confirmRequired == true
         !(atomicStateMap.mrtrRequests instanceof Map) || atomicStateMap.mrtrRequests.isEmpty()
         runInMillisCalls.empty
         where:
         leaf                       | args
         'hub_set_rule' | [operation: 'create', args: [parentId: 28, name: 'Unconfirmed', changes: [[part: 'variable', value: [operation: 'create', name: 'Counter', type: 'integer', value: 0]]]], confirm: false]
         'hub_set_rule'         | [operation: 'form', ruleId: 42, args: [steps: [[kind: 'open']]], confirm: false]
-        'hub_set_native_app'   | [operation: 'update', app_id: 42, args: [fields: [comments: 'x']]]
-        'hub_set_native_app'   | [operation: 'form', app_id: 42, args: [steps: [[kind: 'open']]], confirm: false]
+        'hub_set_native_app'   | [operation: 'update', appId: 42, args: [fields: [comments: 'x']]]
+        'hub_set_native_app'   | [operation: 'form', appId: 42, args: [steps: [[kind: 'open']]], confirm: false]
     }
 
     def "hub_set_native_app help is answered inline without a request record or worker"() {
@@ -288,7 +288,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
         when:
         def response = modernCall('hub_manage_native_rules_and_apps', [tool: 'hub_set_native_app',
-            args: [operation: 'update', app_id: 779, args: [fields: [comments: 'worker']], confirm: true]])
+            args: [operation: 'update', appId: 779, args: [fields: [comments: 'worker']], confirm: true]])
         String requestState = response.result.requestState
 
         then:
@@ -1328,7 +1328,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         leaf                | leafArgs
         'hub_create_driver' | [source: 'metadata { }', confirm: true]
         'hub_update_driver' | [driverId: '55', source: 'metadata { }', confirm: true]
-        'hub_delete_item'   | [type: 'driver', item_id: '55', confirm: true]
+        'hub_delete_item'   | [type: 'driver', itemId: '55', confirm: true]
     }
 
     def "modern hub_delete_item keeps unproven #itemType deletion on the synchronous path"() {
@@ -1341,7 +1341,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
             [success: true, itemType: actual.type]
         }
         def args = [tool: 'hub_delete_item', args: [
-            type: itemType, item_id: '55', confirm: true
+            type: itemType, itemId: '55', confirm: true
         ]]
 
         when:

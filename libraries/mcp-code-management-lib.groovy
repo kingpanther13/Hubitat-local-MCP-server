@@ -753,7 +753,7 @@ def toolGetAppConfig(args) {
 // mode or a control, is sent back to the hub or names something there, and a short value can sit inside one (temp
 // in temperatureSensor). An external link's URL is never sent back, so it is masked like text.
 private Object _appConfigDisplayMasked(Object node, Map mask, String key, boolean choice = false) {
-    if (!(node instanceof Map) && (key in ['id', 'control_id', 'name', 'type', 'kind', 'page', 'stateAttribute', 'endpoint', 'namespace'] || (choice && key == 'value'))) return node
+    if (!(node instanceof Map) && (key in ['id', 'controlId', 'name', 'type', 'kind', 'page', 'stateAttribute', 'endpoint', 'namespace'] || (choice && key == 'value'))) return node
     if (node instanceof Map) {
         boolean picks = key in ['options', 'selected', 'restrictedModes', 'controls'] || _appConfigChoiceInput(node)
         return node.collectEntries { k, v -> [(k): _appConfigDisplayMasked(v, mask, k?.toString(), picks)] }
@@ -1045,7 +1045,7 @@ private Map _createUserAppInstance(Integer codeAppId) {
         // Deleting and retrying would meet the same refusal: keep the shell and fill it in.
         return [
             success: false,
-            error: "Instance ${newId} was created but not installed: ${commit.error} Keep it -- write the listed settings with hub_set_native_app(operation:'update', app_id:${newId}, args:{fields:{...}}, confirm:true), which presses the first page's Done and so installs it; a page that needs more than one step is finished with operation:'form'.".toString(),
+            error: "Instance ${newId} was created but not installed: ${commit.error} Keep it -- write the listed settings with hub_set_native_app(operation:'update', appId:${newId}, args:{fields:{...}}, confirm:true), which presses the first page's Done and so installs it; a page that needs more than one step is finished with operation:'form'.".toString(),
             codeAppId: codeAppId,
             instanceAppId: newId,
             committed: false
@@ -1228,7 +1228,7 @@ private Map _commitUserAppInstall(Integer instanceId, String pageName) {
             success: false,
             uiBlocked: true,
             error: submit.uiReason,
-            note: "No Done was submitted, so the instance is not installed yet. Write the listed settings with hub_set_native_app(operation:'update', app_id:${instanceId}, args:{fields:{...}}, confirm:true), which presses the first page's Done and so installs it; a page that needs more than one step is finished with operation:'form'.".toString(),
+            note: "No Done was submitted, so the instance is not installed yet. Write the listed settings with hub_set_native_app(operation:'update', appId:${instanceId}, args:{fields:{...}}, confirm:true), which presses the first page's Done and so installs it; a page that needs more than one step is finished with operation:'form'.".toString(),
             scheduledJobCount: 0,
             eventSubscriptionCount: 0
         ]
@@ -2049,6 +2049,8 @@ def _toolUpdateAppCode(args, Map packageWorkerContext) {
     if (args.updates != null) {
         throw new IllegalArgumentException("Bulk mode ('updates' array) is not supported for hub_update_app. Apps do not cluster the way drivers do; update each app individually.")
     }
+    // Checked before the confirm gate and any write: the OAuth leg runs only after a source save.
+    if (args.oauth != null) _validateOAuthArg(args.oauth)
     if (args.oauth == null) {
         requireDestructiveConfirm(args.confirm)
         return toolUpdateItemCodeInner("app", "appId", args, packageWorkerContext)
@@ -2078,6 +2080,14 @@ def _toolUpdateAppCode(args, Map packageWorkerContext) {
     return result
 }
 
+private void _validateOAuthArg(oauth) {
+    if (!(oauth instanceof Map)) {
+        throw new IllegalArgumentException("oauth must be an object, e.g. {enabled: true} (optionally clientId, clientSecret, refreshSecret).")
+    }
+    List unknown = ((oauth as Map).keySet().collect { it.toString() } - ['enabled', 'clientId', 'clientSecret', 'refreshSecret']).sort()
+    if (unknown) throw new IllegalArgumentException("Unknown oauth field${unknown.size() == 1 ? '' : 's'}: ${unknown.join(', ')}. Valid: enabled, clientId, clientSecret, refreshSecret. Nothing was changed.".toString())
+}
+
 // Enable/configure OAuth on an app code definition via /app/updateOAuth (the UI's "Enable OAuth in
 // App" step). Mirrors the admin UI: pre-fills clientId/clientSecret from the app's current values
 // unless the caller overrides them, so re-running never clobbers an already-enabled app; a fresh app
@@ -2085,9 +2095,6 @@ def _toolUpdateAppCode(args, Map packageWorkerContext) {
 // success:false) rather than submit empty creds and risk blanking a live client. Returns the
 // resulting clientId/clientSecret.
 private Map _updateAppOAuth(appId, oauth) {
-    if (!(oauth instanceof Map)) {
-        throw new IllegalArgumentException("oauth must be an object, e.g. {enabled: true} (optionally client_id, client_secret, refresh_secret).")
-    }
     // Self-protection: never alter the MCP server's OWN app OAuth -- the clientId/secret back the
     // live /mcp access token, so changing them would break this very connection. Gated like the
     // source self-update guard (Developer Mode required to override). Match BOTH the installed-INSTANCE
@@ -2107,16 +2114,16 @@ private Map _updateAppOAuth(appId, oauth) {
     }
 
     boolean enabled = (oauth.enabled != null) ? (oauth.enabled == true) : true
-    boolean refreshSecret = (oauth.refresh_secret == true)
-    String clientId = (oauth.client_id != null) ? oauth.client_id.toString() : null
-    String clientSecret = (oauth.client_secret != null) ? oauth.client_secret.toString() : null
+    boolean refreshSecret = (oauth.refreshSecret == true)
+    String clientId = (oauth.clientId != null) ? oauth.clientId.toString() : null
+    String clientSecret = (oauth.clientSecret != null) ? oauth.clientSecret.toString() : null
     if (clientId == null || clientSecret == null) {
         def cur = _readAppOAuthCreds(appId)
         if (cur == null) {
             // Read FAILED -- can't tell whether the app already has creds. Submitting empty would
             // clobber existing ones, so refuse rather than risk blanking a live OAuth client.
             return [success: false, error: "Could not read the app's current OAuth credentials to preserve them.",
-                    note: "Refusing to submit empty credentials (would clobber an already-enabled app's live creds). Pass client_id + client_secret explicitly, or retry."]
+                    note: "Refusing to submit empty credentials (would clobber an already-enabled app's live creds). Pass clientId + clientSecret explicitly, or retry."]
         }
         if (clientId == null) clientId = cur.clientId?.toString() ?: ""
         if (clientSecret == null) clientSecret = cur.clientSecret?.toString() ?: ""
@@ -2325,7 +2332,7 @@ private Integer _deleteIdArg(rawId) {
         Long value = raw as Long
         if (value > 0 && value <= Integer.MAX_VALUE) return value as Integer
     }
-    throw new IllegalArgumentException("item_id is required and must be a positive integer (got: '${rawId}')")
+    throw new IllegalArgumentException("itemId is required and must be a positive integer (got: '${rawId}')")
 }
 
 def toolDeleteItem(args) {
@@ -2334,8 +2341,8 @@ def toolDeleteItem(args) {
         throw new IllegalArgumentException("type is required and must be one of: app, driver, library")
     }
     requireDestructiveConfirm(args.confirm)
-    Integer idInt = _deleteIdArg(args.item_id)
-    // The result carries the canonical digits as a String, the schema type of item_id.
+    Integer idInt = _deleteIdArg(args.itemId)
+    // The result carries the canonical digits as a String, the schema type of itemId.
     String id = idInt.toString()
     String label = type.capitalize()
 
@@ -3056,10 +3063,10 @@ For type=driver, MCP 2026-07-28 clients automatically continue this slow write a
                 type: "object",
                 properties: [
                     type: [type: "string", enum: ["app", "driver", "library"], description: "What to delete."],
-                    item_id: [type: "string", description: "App/driver/library code ID (positive integer), from hub_list_apps(scope='types') / hub_list_drivers / hub_list_libraries respectively."],
+                    itemId: [type: "string", description: "App/driver/library code ID (positive integer), from hub_list_apps(scope='types') / hub_list_drivers / hub_list_libraries respectively."],
                     confirm: [type: "boolean", description: "REQUIRED: Must be true. Confirms backup was created and user approved."]
                 ],
-                required: ["type", "item_id", "confirm"]
+                required: ["type", "itemId", "confirm"]
             ]
         ],
         // Hub Admin Library Management Tools
@@ -3116,7 +3123,7 @@ A transport drop can lose the response while the hub still commits this write; v
         // Hub Admin App Configuration Read (grouped with installed-apps peers)
         [
             name: "hub_get_app_config",
-            description: """Read an installed classic app's page as the Hubitat UI renders it: the app's identity, the page's sections with each input as hub_set_native_app(operation:'form') returns it, and its child apps and devices. The pages it links to are listed in page.hrefs. controls lists the page's buttons and links with the control_id that hub_set_native_app or hub_set_rule(operation:'form') activates, and pageNote says when the hub rendered another page than pageName. Secret values are redacted unless Hide passwords and credentials is off (always for a per-client token).""",
+            description: """Read an installed classic app's page as the Hubitat UI renders it: the app's identity, the page's sections with each input in the shape hub_set_native_app(operation:'form') returns it, and its child apps and devices. The pages it links to are listed in page.hrefs. controls lists the page's buttons and links with the controlId that hub_set_native_app or hub_set_rule(operation:'form') takes as a step's activate value, and pageNote says when the hub rendered another page than pageName. Secret values are redacted unless Hide passwords and credentials is off (always for a per-client token).""",
             inputSchema: [
                 type: "object",
                 properties: [

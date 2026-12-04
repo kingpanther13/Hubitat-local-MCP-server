@@ -30,7 +30,7 @@ class ToolGuidePaginationSpec extends ToolSpecBase {
         def first = dispatch([:])
 
         then: 'the size guard did not fire -- this is the whole point of the change'
-        first.payload.response_too_large == null
+        first.payload.responseTooLarge == null
         first.payload.success == true
         first.payload.section == 'full'
         (first.payload.content as String).length() > 0
@@ -57,7 +57,7 @@ class ToolGuidePaginationSpec extends ToolSpecBase {
         when: 'iterate until the tool stops handing back a cursor'
         while (guard++ < 50) {
             def page = dispatch(cursor == null ? [:] : [cursor: cursor])
-            assert page.payload.response_too_large == null :
+            assert page.payload.responseTooLarge == null :
                 "page at offset ${page.payload.offset} tripped the response-size guard: ${page.payload}"
             assert page.payload.success == true
             pages << (page.payload.content as String)
@@ -115,7 +115,7 @@ class ToolGuidePaginationSpec extends ToolSpecBase {
         !(result.payload as Map).containsKey('nextCursor')
         !(result.payload as Map).containsKey('offset')
         !(result.payload as Map).containsKey('totalChars')
-        result.payload.response_too_large == null
+        result.payload.responseTooLarge == null
     }
 
     def "every section and sub-section returns whole in one response, under the real guard"() {
@@ -126,7 +126,8 @@ class ToolGuidePaginationSpec extends ToolSpecBase {
         when:
         def defects = keys.findAll { key ->
             def r = dispatch([section: key])
-            r.payload.response_too_large != null || r.payload.nextCursor != null
+            r.payload.responseTooLarge != null || r.payload.nextCursor != null ||
+                r.payload.success != true || !(r.payload.content as String)
         }
 
         then: 'the split keeps every named key a single-response fetch; pagination is the backstop, not the norm'

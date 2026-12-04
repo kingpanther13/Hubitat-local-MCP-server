@@ -89,7 +89,7 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
     def "action=#action on a rule with an open form session clicks but leaves the page unrendered, saying so"() {
         given:
         rule(900, action == 'start', action == 'resume')
-        formContexts()['caller:main'] = [app_id: 900L, expires: script.now() + 60000L]
+        formContexts()['caller:main'] = [appId: 900L, expires: script.now() + 60000L]
 
         when:
         def result = script.toolRunRmRule([ruleId: 900, action: action])
@@ -124,8 +124,8 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
 
         where:
         label                  | context
-        'expired'              | [app_id: 901L, expires: script.now() - 1000L]
-        "another app's"        | [app_id: 902L, expires: script.now() + 60000L]
+        'expired'              | [appId: 901L, expires: script.now() - 1000L]
+        "another app's"        | [appId: 902L, expires: script.now() + 60000L]
     }
 
     @spock.lang.Unroll
@@ -133,7 +133,7 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
         given:
         settingsMap.useGateways = useGateways
         rule(903, false, false)
-        formContexts()['caller:main'] = [app_id: 903L, expires: script.now() + 60000L]
+        formContexts()['caller:main'] = [appId: 903L, expires: script.now() + 60000L]
 
         when:
         def response = mcpDriver.callTool('hub_call_rule', [ruleId: 903, action: 'pause'])

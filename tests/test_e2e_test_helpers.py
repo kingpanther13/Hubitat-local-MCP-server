@@ -253,7 +253,7 @@ def test_device_replace_boundary_requires_access_denial_for_both_positions(denia
 
     def call_tool(name, args):
         assert name == "hub_call_device_replace"
-        assert args.get("list_options") is True or args.get("confirm") is False
+        assert args.get("listOptions") is True or args.get("confirm") is False
         calls.append(args)
         if denial == "accepted":
             return {"success": True}
@@ -264,9 +264,9 @@ def test_device_replace_boundary_requires_access_denial_for_both_positions(denia
     if denial == "access":
         runner._device_replace_boundary_checks("10", "20")
         assert calls == [
-            {"old_device_id": "10", "list_options": True},
-            {"old_device_id": "10", "new_device_id": "20", "confirm": False},
-            {"old_device_id": "20", "new_device_id": "10", "confirm": False},
+            {"oldDeviceId": "10", "listOptions": True},
+            {"oldDeviceId": "10", "newDeviceId": "20", "confirm": False},
+            {"oldDeviceId": "20", "newDeviceId": "10", "confirm": False},
         ]
     else:
         with pytest.raises(AssertionError, match=r"unselected device|reject device access"):
@@ -1540,7 +1540,7 @@ def test_tool_error_payload_recovers_a_structured_refusal_and_tolerates_prose():
 
 def test_plain_failure_helpers_return_only_a_success_false_payload_without_its_own_iserror():
     plain = {"success": False, "error": "App 9 does not exist"}
-    validation = {"success": False, "isError": True, "tool": "hub_delete_item", "error": "item_id is required"}
+    validation = {"success": False, "isError": True, "tool": "hub_delete_item", "error": "itemId is required"}
     # A runtime failure whose tool sets isError itself always raised, and still does.
     self_flagged = {"success": False, "isError": True, "error": "Device metadata fetch failed (/device/fullJson/9)"}
     replies = {"runtime": et.McpToolError("t", json.dumps(plain)),
@@ -1635,7 +1635,7 @@ def test_send_retains_structured_rpc_error_with_mixed_quotes(send_client):
 
 @pytest.mark.parametrize("name,args", [
     ("hub_manage_native_rules_and_apps", {"tool": "hub_set_native_app", "args": {
-        "operation": "create", "args": {"app_type": "basic_rule", "name": "BAT"}, "confirm": True,
+        "operation": "create", "args": {"appType": "basic_rule", "name": "BAT"}, "confirm": True,
     }}),
     ("hub_manage_virtual_device", {"action": "create", "deviceType": "Virtual Switch", "confirm": True}),
     ("hub_manage_virtual_device", {"action": "delete", "deviceNetworkId": "test-dni", "confirm": True}),
@@ -2697,7 +2697,7 @@ def test_driver_lifecycle_uses_logical_write_helper_for_create():
                     "error": "unable to resolve class ClassThatDoesNotExistBatE2eDrv",
                 })
             if (name, tool) == ("hub_manage_code", "hub_delete_item"):
-                assert set(arguments["args"]) == {"type", "item_id", "confirm"}, arguments
+                assert set(arguments["args"]) == {"type", "itemId", "confirm"}, arguments
                 return {"success": True}
             raise AssertionError(f"unexpected direct call: {name} {arguments}")
 
@@ -3128,11 +3128,11 @@ def test_list_all_file_names_forwards_filter_on_every_page():
 
 
 def test_list_all_file_names_response_too_large_is_non_authoritative():
-    """A response_too_large envelope must NOT read as an authoritative empty listing
+    """A responseTooLarge envelope must NOT read as an authoritative empty listing
     (the false-'absent' verdict that failed test_export_bundle)."""
     (names, authoritative), _ = _list_files_via([
         {"files": [{"name": "a.txt"}], "nextCursor": "1"},
-        {"response_too_large": True, "truncated": True},
+        {"responseTooLarge": True, "truncated": True},
     ])
     assert authoritative is False
     assert names == ["a.txt"]  # partial names kept: presence evidence stays usable
@@ -3362,10 +3362,10 @@ class _BundleHub:
     def write_once(self, gateway, tool, args, label):
         self.write_calls.append((tool, dict(args)))
         if tool == "hub_delete_item":
-            self.app_codes.discard(args["item_id"])
+            self.app_codes.discard(args["itemId"])
             if self.drops_deleted_id:
                 for b in self.bundles.values():
-                    b["codeIds"]["apps"] = [a for a in b["codeIds"]["apps"] if a != args["item_id"]]
+                    b["codeIds"]["apps"] = [a for a in b["codeIds"]["apps"] if a != args["itemId"]]
             return {"success": True}
         assert tool == "hub_delete_bundle", tool
         bundle = self.bundles.pop(args["bundleId"])
@@ -3399,7 +3399,7 @@ def test_delete_bundle_uses_logical_write_helper(monkeypatch):
 
     assert hub.write_calls == [
         ("hub_delete_bundle", {"bundleId": "1", "deleteCode": True, "confirm": True}),
-        ("hub_delete_item", {"type": "app", "item_id": "102", "confirm": True}),
+        ("hub_delete_item", {"type": "app", "itemId": "102", "confirm": True}),
         ("hub_delete_bundle", {"bundleId": "2", "confirm": True}),
     ]
     assert {name for name, _ in hub.refusals} == {"hub_delete_bundle", "hub_export_bundle", "hub_install_bundle"}
@@ -3987,7 +3987,7 @@ def test_driver_catalog_pages_from_an_empty_cursor_and_joins_every_page():
     assert client.args == [{"include": "all", "cursor": c} for c in ("", "2", "4")]
 
 
-@pytest.mark.parametrize("broken", [{"response_too_large": True, "truncated": True},
+@pytest.mark.parametrize("broken", [{"responseTooLarge": True, "truncated": True},
                                     {"drivers": [], "source": "unavailable"},
                                     {"drivers": [], "source": "hub_api_raw", "rawResponse": "<html>"},
                                     {"drivers": [], "note": "Empty response from hub API"}])
@@ -4036,9 +4036,29 @@ def test_dashboard_ids_returns_every_listed_id():
 
 @pytest.mark.parametrize("listed, needle", [
     ({"dashboards": [{"id": 4}], "partial": True}, "incomplete inventory"),
-    ({"response_too_large": True, "note": "over the cap"}, "incomplete inventory"),
+    ({"responseTooLarge": True, "note": "over the cap"}, "incomplete inventory"),
     ({"success": False, "error": "list down"}, "hub_list_dashboards failed"),
 ])
 def test_dashboard_ids_refuses_a_list_the_no_write_check_cannot_trust(listed, needle):
     with pytest.raises(AssertionError, match=needle):
         _dashboard_ids_runner(listed)._dashboard_ids()
+
+
+def test_snake_case_keys_names_only_snake_keys_of_objects():
+    assert et._snake_case_keys({"fieldsApplied": [], "label_restored": True}, {"control_id": "x", "_private": 1},
+                               "not a row", None) == ["control_id", "label_restored"]
+    assert et._snake_case_keys({"appId": 1, "mode[mode]": "x"}) == []
+
+
+def test_snake_case_keys_catches_every_non_camel_shape_at_any_depth():
+    row = {"page": {"sections": [{"inputs": [{"name": "a", "deep_key": 1}]}]},
+           "controls": [{"ControlId": "x", "URLInfo": 2, "UPPER_SNAKE": 3, "device__id": 4, "kebab-key": 5}],
+           "Cookie": "one capitalized word is allowed"}
+    assert et._snake_case_keys(row) == ["ControlId", "UPPER_SNAKE", "URLInfo", "deep_key", "device__id", "kebab-key"]
+
+
+def test_snake_case_keys_skips_containers_the_hub_keys():
+    row = {"settings": {"switch_b": "on"}, "fields": [{"name": "x", "value": {"dev_1": "Lamp"},
+                                                       "options": {"opt_a": "A"}}],
+           "response": {"hub_said": True}}
+    assert et._snake_case_keys(row) == []

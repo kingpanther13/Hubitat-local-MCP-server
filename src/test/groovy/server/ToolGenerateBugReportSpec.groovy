@@ -1867,6 +1867,62 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         '{"Authorization": "e7f3a91c55d2b8f0"}'    | 'e7f3a91c55d2b8f0'   | '{"Authorization": "<redacted>"}'
         '{"Cookie":"JSESSIONID=abc123DEF"}'        | 'JSESSIONID=abc123DEF' | '{"Cookie":"<redacted>"}'
         '"password": "don\'t-tell-anyone-9f8e7d"' | "don\'t-tell-anyone" | '"password": "<redacted>"'
+        'clientSecret=s3cretI'                     | 's3cretI'            | 'clientSecret=<redacted>'
+        '{"clientSecret":"s3cretJ"}'               | 's3cretJ'            | '{"clientSecret":"<redacted>"}'
+        'refreshSecret=s3cretK'                    | 's3cretK'            | 'refreshSecret=<redacted>'
+        '{"refreshSecret": "s3cretL"}'             | 's3cretL'            | '{"refreshSecret": "<redacted>"}'
+        'peerToken=s3cretM'                        | 's3cretM'            | 'peerToken=<redacted>'
+        '{"peerToken":"s3cretN"}'                  | 's3cretN'            | '{"peerToken":"<redacted>"}'
+        'hubMeshToken=s3cretO'                     | 's3cretO'            | 'hubMeshToken=<redacted>'
+        '{"hubMeshToken":"s3cretP"}'               | 's3cretP'            | '{"hubMeshToken":"<redacted>"}'
+        'wifiPassword=s3cretQ'                     | 's3cretQ'            | 'wifiPassword=<redacted>'
+        '{"wifiPassword":"s3cretR"}'               | 's3cretR'            | '{"wifiPassword":"<redacted>"}'
+        'wifiPassword: hunter22'                   | 'hunter22'           | 'wifiPassword: <redacted>'
+        'accessToken=s3cretS'                      | 's3cretS'            | 'accessToken=<redacted>'
+        '{"accessToken":"s3cretT"}'                | 's3cretT'            | '{"accessToken":"<redacted>"}'
+        'accessToken: abc123def4567890'            | 'abc123def4567890'   | 'accessToken: <redacted>'
+        '{"hubApiKey":"s3cretU"}'                  | 's3cretU'            | '{"hubApiKey":"<redacted>"}'
+        'ClientSecret=s3cretV'                     | 's3cretV'            | 'ClientSecret=<redacted>'
+        '{"ClientSecret":"s3cretW"}'               | 's3cretW'            | '{"ClientSecret":"<redacted>"}'
+        '{"SecretAccessKey":"s3cretX","x":1}'      | 's3cretX'            | '{"SecretAccessKey":"<redacted>","x":1}'
+        '{"SessionToken":"s3cretY","x":1}'         | 's3cretY'            | '{"SessionToken":"<redacted>","x":1}'
+        'WifiPassword: hunter23'                   | 'hunter23'           | 'WifiPassword: <redacted>'
+        'privateKey=s3cretZ'                       | 's3cretZ'            | 'privateKey=<redacted>'
+        '{"accessKey":"AKIA0123456789"}'           | 'AKIA0123456789'     | '{"accessKey":"<redacted>"}'
+        '{\\"clientSecret\\":\\"s3cretA1\\"}'      | 's3cretA1'           | '{\\"clientSecret\\":\\"<redacted>\\"}'
+        '{"clientSecret":"ab\\"cdLEAK"}'           | 'cdLEAK'             | '{"clientSecret":"<redacted>"}'
+        'x-client-secret: s3cretB1'                | 's3cretB1'           | 'x-client-secret: <redacted>'
+        'curl -H "X-Client-Secret: s3cretC1" http://h/x' | 's3cretC1'     | 'curl -H "X-Client-Secret: <redacted>" http://h/x'
+        'X-Auth-Token: Bearer s3cretD1'            | 's3cretD1'           | 'X-Auth-Token: Bearer <redacted>'
+        '"x-client-secret": "s3cretE1"'            | 's3cretE1'           | '"x-client-secret": "<redacted>"'
+    }
+
+    @Unroll
+    def "a camelCase key that is not a credential is left alone: #payload"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([verbatimToolCalls: payload]))
+
+        then: 'only a credential suffix redacts; a key, a word ending in one, or prose naming one survives'
+        result.report.contains(payload)
+        !result.report.contains('<redacted>')
+
+        where:
+        payload << [
+            'deviceKey=abc123',
+            '{"sortKey":"label"}',
+            'monkey=banana',
+            'the accessToken was missing from the request',
+            'Unknown argument(s): clientSecret, peerToken',
+            'tokenizer=fast',
+            'includeToken=true',
+            'refreshSecret=true&x=1',
+            'hasStoredPassword:false, wifiPassword: null',
+            'X-Client-Secret: false',
+        ]
     }
 
     def "a cookie header ends at the closing quote, so the command around it survives"() {
