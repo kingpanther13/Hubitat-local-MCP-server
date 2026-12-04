@@ -795,7 +795,7 @@ private String _bugReportScrubSecrets(String text) {
     String pwSuffixes = "Password|Passwd|Pwd"
     String camel = "${compoundHead}Secret|Token|${pwSuffixes}|ApiKey|AccessKey|SecretKey|PrivateKey))"
     String pwKeys = "password|passwd|pwd|${compoundHead}${pwSuffixes}))"
-    String named = "access_token|refresh_token|id_token|auth_token|authtoken|access_key|accesskey|secret_key|secretkey|private_key|privatekey|api_key|apikey|x-api-key|client_secret|${camel}|secret|${pwKeys}|token|bearer"
+    String named = "access_token|refresh_token|id_token|auth_token|authtoken|access_key|accesskey|secret_key|secretkey|private_key|privatekey|api_key|apikey|api-key|client_secret|${camel}|secret|${pwKeys}|token|bearer"
     String keys = "${named}|signature|sig|auth|key|authorization|cookie"
     // The colon-separated forms below drop the three keys that are also ordinary prose words
     // ("Unknown key:", "auth: failed", "The signature:"); `key=` in running prose is not a phrase,
@@ -803,12 +803,14 @@ private String _bugReportScrubSecrets(String text) {
     String narrowKeys = "${named}|signature|authorization|cookie"
     // An environment variable or header carries the key as a SUFFIX (MCP_ACCESS_TOKEN=,
     // X-Client-Secret:), so a prefix ending in a separator is allowed; a plain word ending in the
-    // key (monkey=) is not.
-    String prefix = /(?:[\w.-]*[_.-])?/
+    // key (monkey=) is not. The bound keeps a long dotted run from being rescanned from every dot.
+    String prefix = /(?:[\w.-]{0,64}[_.-])?/
     // A flag or an empty field (includeToken=true, hasStoredPassword:false) holds no credential,
-    // and redacting it only hides what the call asked for.
-    String notFlag = /(?!(?:true|false|null)(?![^\s,;&}\])"']))/
-    String out = text.replaceAll(/(?i)(?<![\w-])(${prefix}(?:${keys}))=${notFlag}[^&\s"']+/, '$1=<redacted>')
+    // and redacting it only hides what the call asked for. It counts as a flag only where the value
+    // ends, a structure closes or the next field starts; `true,hunter2` is a credential that happens to begin with one.
+    String notFlag = /(?!(?:true|false|null)(?:(?![^\s"'&}\])])|[,;][ \t]*["']?[\w.-]+["']?[ \t]*[:=]))/
+    // A value opening with an escaped quote is left to the quoted rule, which finds its close.
+    String out = text.replaceAll(/(?i)(?<![\w-])(${prefix}(?:${keys}))=${notFlag}(?!\\["'])[^&\s"']+/, '$1=<redacted>')
     // Escaped JSON ({\"clientSecret\":\"...\"}) gets its own pass: a quote inside such a value is
     // escaped twice (\\\"), and the generic rule below would read its last \" as the close and leave
     // the rest of the value behind. Here a doubled backslash escapes the next token, so only a single
@@ -816,11 +818,21 @@ private String _bugReportScrubSecrets(String text) {
     out = out.replaceAll(/(?i)(?<![\w-])(\\"${prefix}(?:${narrowKeys})\\"[ \t]*:[ \t]*\\")(?:\\\\(?:\\.|[^\\\r\n])|\\[^"\\\r\n]|[^\\"\r\n])*+(\\")/, '$1<redacted>$2')
     // A quoted value is a credential whatever it looks like. It runs to the MATCHING quote, steps
     // over a backslash escape inside it, and takes an escaped quote too, so a tool call logged as a
-    // JSON string ({\"clientSecret\":\"...\"}) is covered.
-    out = out.replaceAll(/(?i)(?<![\w-])(\\?["']?${prefix}(?:${narrowKeys})\\?["']?[ \t]*[:=][ \t]*)(\\?["'])(?:(?!\2)(?:\\[^\r\n]|[^\\\r\n]))*\2/, '$1$2<redacted>$2')
-    // A header name (X-Client-Secret:, X-Auth-Token:) is not prose, so any value after it goes.
-    // Authorization and Cookie headers have their own rules below; a scheme word is kept here too.
-    out = out.replaceAll(/(?i)(?<![\w-])((?:[A-Za-z0-9]+-)+(?:${named}))[ \t]*:[ \t]*((?:(?:Bearer|Basic|Digest|Token)[ \t]+)?)${notFlag}(?!<redacted>)[^\s"']+/, '$1: $2<redacted>')
+    // JSON string ({\"clientSecret\":\"...\"}) is covered. The loop is possessive: the scan is
+    // deterministic anyway, and a backtracking loop overflows the stack on a value of a few KB.
+    out = out.replaceAll(/(?i)(?<![\w-])(\\?["']?${prefix}(?:${narrowKeys})\\?["']?[ \t]*[:=][ \t]*)(\\?["'])(?:(?!\2)(?:\\[^\r\n]|[^\\\r\n]))*+\2/, '$1$2<redacted>$2')
+    // A quoted value with no closing quote (a truncated line, or a trailing backslash that escaped
+    // it) is still a credential. It is redacted to the next whitespace: running to the line end
+    // would take the evidence after it, and a secret rarely holds a space.
+    out = out.replaceAll(/(?i)(?<![\w-])(\\?["']?${prefix}(?:${narrowKeys})\\?["']?[ \t]*[:=][ \t]*\\?["'])(?!<redacted>)\S+/, '$1<redacted>')
+    // A header name (X-Client-Secret:, X-Auth-Token:) is not prose, but a hyphenated word in a
+    // sentence ("the one-time-token: expired") looks the same. So the value must look like a
+    // credential: a digit or a marker (= + / _ ~, or an inner dot), or 16+ characters. A short
+    // all-letter header secret is missed; that is the price of leaving such prose readable. The
+    // value ends at a field separator, so the rest of an inline object survives. Authorization and
+    // Cookie headers have their own rules below; a scheme word is kept here too.
+    String hv = /[^\s"',;})\]]/
+    out = out.replaceAll(/(?i)(?<![\w-])([A-Za-z0-9][A-Za-z0-9-]{0,63}-(?:${named})|api-key)[ \t]*:[ \t]*((?:(?:Bearer|Basic|Digest|Token)[ \t]+)?)${notFlag}(?!<redacted>)(?=${hv}*(?:[0-9=+\/_~]|\.${hv})|${hv}{16})${hv}+/, '$1: $2<redacted>')
     // Unquoted after a colon, only a credential-SHAPED value goes: 16+ token characters carrying
     // a digit or a base64 marker. Prose ("secret: rotated at midnight") survives.
     out = out.replaceAll(/(?i)(?<![\w-])(${prefix}(?:${narrowKeys}))[ \t]*:[ \t]*(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1: <redacted>')

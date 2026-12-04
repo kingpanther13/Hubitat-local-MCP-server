@@ -14468,7 +14468,12 @@ def updated() {}
             "2026-01-01T00:00:02 INFO mcp-server-hubitat: reconnected on attempt 2\n"
             "curl -H 'Authorization: Bearer AAAAAAAAAAAAAAAA1' http://h/x\n"
             "hub_update_app oauth args: clientSecret=fakeClientSecret789\n"
-            'hub mesh result: {"peerToken":"fakePeerToken321"}'
+            'hub mesh result: {"peerToken":"fakePeerToken321"}\n'
+            "ClientSecret=fakeCapSecret654\n"
+            # A JSON string logged inside JSON: the value holds an escaped quote, \\\".
+            r'logged args: {\"clientSecret\":\"fakeEsc\\\"apedLEAK\"}' "\n"
+            "password: true,fakeFlagLeak1\n"
+            "X-API-Key: sk-fake12"
         )
         result = _report({
             "issueType": "bug",
@@ -14542,6 +14547,14 @@ def updated() {}
             f"a camelCase credential key was not redacted: {report!r}")
         assert "fakeClientSecret789" not in report and "fakePeerToken321" not in report, (
             f"a camelCase credential survived into the private-mode report: {report!r}")
+        # A capitalised key, an escaped quote inside an escaped-JSON value, a value that merely
+        # starts with a flag word, and a short API-key header value.
+        for redacted in ("ClientSecret=<redacted>", r'{\"clientSecret\":\"<redacted>\"}',
+                         "password: <redacted>", "X-API-Key: <redacted>"):
+            assert redacted in report, f"{redacted!r} missing from the report: {report!r}"
+        for leaked in ("fakeCapSecret654", "apedLEAK", "fakeFlagLeak1", "sk-fake12"):
+            assert leaked not in report, (
+                f"credential {leaked!r} survived into the private-mode report: {report!r}")
 
         # Public mode withholds both pasted sections outright, credentials or not, and
         # includeRawLogs=true cannot opt them back in.

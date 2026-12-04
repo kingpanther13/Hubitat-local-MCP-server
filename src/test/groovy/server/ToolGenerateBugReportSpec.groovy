@@ -1817,6 +1817,11 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         payload                        | secret               | expected
         'token: abc123def4567890'      | 'abc123def4567890'   | 'token: <redacted>'
         'X-Api-Key: sk-live-0123456789'| 'sk-live-0123456789' | 'X-Api-Key: <redacted>'
+        'X-API-Key: sk-ab12'           | 'sk-ab12'            | 'X-API-Key: <redacted>'
+        'Api-Key: sk-ab34'             | 'sk-ab34'            | 'Api-Key: <redacted>'
+        'password: true,hunter2'       | 'hunter2'            | 'password: <redacted>'
+        'clientSecret=true,abcLEAK5'   | 'abcLEAK5'           | 'clientSecret=<redacted>'
+        'token=null;abcLEAK6'          | 'abcLEAK6'           | 'token=<redacted>'
     }
 
     @Unroll
@@ -1844,6 +1849,10 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'password reset requested by the user',
             'the api_key was missing from the request',
             'Bearer token missing',
+            'the one-time-token: expired yesterday',
+            'X-Request-Token: missing',
+            'non-secret: rotated',
+            'the api-key: missing from the request',
         ]
     }
 
@@ -1898,6 +1907,12 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'curl -H "X-Client-Secret: s3cretC1" http://h/x' | 's3cretC1'     | 'curl -H "X-Client-Secret: <redacted>" http://h/x'
         'X-Auth-Token: Bearer s3cretD1'            | 's3cretD1'           | 'X-Auth-Token: Bearer <redacted>'
         '"x-client-secret": "s3cretE1"'            | 's3cretE1'           | '"x-client-secret": "<redacted>"'
+        '{X-Client-Secret: abc123,status:401}'     | 'abc123'             | '{X-Client-Secret: <redacted>,status:401}'
+        'password="abcLEAK4\\"  next'              | 'abcLEAK4'           | 'password="<redacted>  next'
+        'password="abcLEAK7 next'                  | 'abcLEAK7'           | 'password="<redacted> next'
+        'clientSecret=\\"s3cretF1\\"'              | 's3cretF1'           | 'clientSecret=\\"<redacted>\\"'
+        'MY_APP_MCP_ACCESS_TOKEN=s3cretZ9'         | 's3cretZ9'           | 'MY_APP_MCP_ACCESS_TOKEN=<redacted>'
+        'wifiPassword: abc12x'                     | 'abc12x'             | 'wifiPassword: <redacted>'
     }
 
     @Unroll
@@ -1926,6 +1941,63 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'hasStoredPassword:false, wifiPassword: null',
             'X-Client-Secret: false',
         ]
+    }
+
+    @Unroll
+    def "a flag, an empty field or a password under six characters is left alone: #payload"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([verbatimToolCalls: payload]))
+
+        then: 'a flag or empty field holds no credential, and hiding it hides what the call asked for'
+        result.report.contains(payload)
+        !result.report.contains('<redacted>')
+
+        where:
+        payload << [
+            // Both were redacted by the earlier scrubber, so these pin the flag exemption itself.
+            'wifi_password=null',
+            'client_secret=false',
+            '{includeToken:true,status:401}',
+            'includeToken=true&x=1',
+            'token=null',
+            'wifiPassword: short',
+        ]
+    }
+
+    @Unroll
+    def "a long run of key-like characters is scrubbed in linear time: #shape"() {
+        given:
+        String text = (unit * (20000 / unit.size())) + ' then token=s3cretQ9 here'
+
+        when: 'an unbounded prefix rescans the run from every separator, which took tens of seconds'
+        long started = System.currentTimeMillis()
+        String out = script._bugReportScrubSecrets(text)
+        long elapsed = System.currentTimeMillis() - started
+
+        then:
+        elapsed < 2000
+        out.endsWith('token=<redacted> here')
+
+        where:
+        shape        | unit
+        'dotted'     | 'a.'
+        'underscore' | 'x_'
+        'hyphenated' | 'a-'
+    }
+
+    def "a long quoted value is scrubbed without exhausting the stack"() {
+        given:
+        String text = 'password="' + ('a' * 20000) + '" here'
+
+        when:
+        String out = script._bugReportScrubSecrets(text)
+
+        then:
+        out == 'password="<redacted>" here'
     }
 
     def "a cookie header ends at the closing quote, so the command around it survives"() {
