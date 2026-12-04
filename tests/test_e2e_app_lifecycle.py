@@ -1,6 +1,7 @@
 """Exercise the app-code E2E assertions and fixture cleanup without a hub."""
 
 import json
+import re
 from copy import deepcopy
 
 import pytest
@@ -107,7 +108,7 @@ class AppCodeClient:
                 raise et.McpToolError(tool, f"this fake deletes app code only (got type={args.get('type')!r})")
             app_id = str(args.get("itemId", ""))
             # The server's rule: 1-10 plain digits naming a positive int.
-            if not (app_id.isdigit() and len(app_id) <= 10 and 0 < int(app_id) <= 2**31 - 1):
+            if not (re.fullmatch(r"[0-9]{1,10}", app_id) and 0 < int(app_id) <= 2**31 - 1):
                 raise et.McpToolError(tool, f"itemId is required and must be a positive integer (got: '{app_id}')")
             if app_id not in self.apps:
                 result = {"success": False, "error": f"App {app_id} does not exist"}

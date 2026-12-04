@@ -3693,6 +3693,16 @@ class TestRunner:
         # device's keep-alive setting. Positive endpoint routing is covered in Spock.
         # The refusal itself is asserted (not just that the dispatch fired): with bypass ON the
         # gate passes and the native identity read must refuse; with bypass OFF the gate refuses.
+        # Bad shapes are refused before the device check and any radio call. enabled=True rides the
+        # combined call, so a regression that ran the enable branch would leave the radio as found.
+        refusal = self._expect_tool_refusal(
+            "hub_set_zigbee", {"pingDevice": {"deviceId": "0", "enabled": False, "device_id": "0"}},
+            "Unknown pingDevice field(s): device_id")
+        assert "Valid: deviceId, enabled" in refusal, f"pingDevice old-name refusal does not list the valid keys: {refusal[:300]}"
+        self._expect_tool_refusal("hub_set_zigbee", {"pingDevice": {"deviceId": "0", "enabled": "true"}},
+                                  "pingDevice.enabled must be a boolean")
+        self._expect_tool_refusal("hub_set_zigbee", {"enabled": True, "pingDevice": {"deviceId": "0", "enabled": False}},
+                                  "send it on its own call, not with pingDevice")
         args = {"pingDevice": {"deviceId": "0", "enabled": False}}
         try:
             result = self.client.call_tool("hub_set_zigbee", args)
@@ -11977,18 +11987,17 @@ def updated() {}
             # Leg 4 (#259): enable OAuth on the (oauth:true-declaring) code class via the
             # hub_update_app oauth fold -- the programmatic "Enable OAuth in App".
             # (Throwaway app, never the MCP server -- the self-OAuth guard protects that.)
-            #
+            # An old snake_case oauth key is refused by name, before the confirm gate and any hub call.
+            refusal = self._expect_tool_refusal("hub_manage_code", {"tool": "hub_update_app", "args": {
+                "appId": code_app_id, "oauth": {"refresh_secret": True}, "confirm": True}},
+                "Unknown oauth field: refresh_secret")
+            assert "refreshSecret" in refusal, f"oauth old-name refusal does not list refreshSecret: {refusal[:300]}"
             # This asserts SUCCESS outright. It used to accept a structured failure as a pass,
             # which is exactly how a live 404 hid for months: the tool embedded the querystring
             # in the request PATH, which the platform's http client treats as literal path
             # content -- the exact route /app/updateOAuth then never matched. The tool now
             # passes a query map, so a failure here is a real regression in that conversion
             # (or the hub stopped serving the endpoint).
-            # An old snake_case oauth key is refused by name, before the confirm gate and any hub call.
-            refusal = self._expect_tool_refusal("hub_manage_code", {"tool": "hub_update_app", "args": {
-                "appId": code_app_id, "oauth": {"refresh_secret": True}, "confirm": True}},
-                "Unknown oauth field: refresh_secret")
-            assert "refreshSecret" in refusal, f"oauth old-name refusal does not list refreshSecret: {refusal[:300]}"
             oauth_res = self.client.call_tool("hub_manage_code", {
                 "tool": "hub_update_app",
                 "args": {"appId": code_app_id, "oauth": {"enabled": True}, "confirm": True},
@@ -14457,7 +14466,9 @@ def updated() {}
             "Authorization: Bearer tok456\n"
             "2026-01-01T00:00:01 WARN mcp-server-hubitat: retry scheduled with token\n"
             "2026-01-01T00:00:02 INFO mcp-server-hubitat: reconnected on attempt 2\n"
-            "curl -H 'Authorization: Bearer AAAAAAAAAAAAAAAA1' http://h/x"
+            "curl -H 'Authorization: Bearer AAAAAAAAAAAAAAAA1' http://h/x\n"
+            "hub_update_app oauth args: clientSecret=fakeClientSecret789\n"
+            'hub mesh result: {"peerToken":"fakePeerToken321"}'
         )
         result = _report({
             "issueType": "bug",
@@ -14526,6 +14537,11 @@ def updated() {}
             f"the redaction ate the closing quote or the URL after the credential: {report!r}")
         assert "AAAAAAAAAAAAAAAA1" not in report, (
             f"a bearer credential survived into the private-mode report: {report!r}")
+        # Tool arguments and results name credentials in camelCase.
+        assert "clientSecret=<redacted>" in report and '"peerToken":"<redacted>"' in report, (
+            f"a camelCase credential key was not redacted: {report!r}")
+        assert "fakeClientSecret789" not in report and "fakePeerToken321" not in report, (
+            f"a camelCase credential survived into the private-mode report: {report!r}")
 
         # Public mode withholds both pasted sections outright, credentials or not, and
         # includeRawLogs=true cannot opt them back in.
