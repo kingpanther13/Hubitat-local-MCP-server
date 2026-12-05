@@ -577,6 +577,53 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         !result.submitUrl.contains('failing_tool=')
     }
 
+    def "agent-supplied fields are scrubbed where they are rendered and still scope the logs raw"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        String tool = 'hub_set_rule token=fakeTool9x1'
+        seedLogs([
+            logEntry(level: 'error', details: [tool: tool], nativeAppId: 'clientSecret=fakeApp99', message: 'the_real_failure'),
+            logEntry(level: 'error', details: [tool: 'other_tool'], message: 'unrelated_failure'),
+        ])
+        seedClientReadFailure('boom')
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([
+            failingTool : tool,
+            nativeAppId : 'clientSecret=fakeApp99',
+            llmClient   : 'Claude password=fakeClient77',
+            llmModel    : 'opus token=fakeModel88',
+        ]))
+        String url = URLDecoder.decode(result.submitUrl as String, 'UTF-8')
+
+        then: 'the raw values still pick out the matching log line'
+        result.report.contains('the_real_failure')
+        !result.report.contains('unrelated_failure')
+
+        and: 'the tag keeps its bracket and colon around the scrubbed tool name'
+        result.report.contains('[tool=hub_set_rule token=<redacted>]: the_real_failure')
+
+        and: 'no rendered copy carries the credential'
+        [result.report, result.suggestedTitle, url, result.failingTool, result.missingContext.toString()].every { !it.contains('fake') }
+        result.failingTool == 'hub_set_rule token=<redacted>'
+        result.missingContext.find { it.field == 'llmClient' }.ask.contains("'Claude password=<redacted>'")
+    }
+
+    def "a credential in the client's self-reported name is redacted"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+        seedClient(clientRecord(name: 'claude-ai token=fakeSelf55'))
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs())
+
+        then:
+        result.report.contains('token=<redacted>')
+        !result.report.contains('fakeSelf55')
+        !URLDecoder.decode(result.submitUrl as String, 'UTF-8').contains('fakeSelf55')
+    }
+
     // ---------- title truncation ----------
 
     def "suggested title truncates to 140 chars with ellipsis when prefix+tool+title overflows"() {
@@ -1817,6 +1864,28 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         payload                        | secret               | expected
         'token: abc123def4567890'      | 'abc123def4567890'   | 'token: <redacted>'
         'X-Api-Key: sk-live-0123456789'| 'sk-live-0123456789' | 'X-Api-Key: <redacted>'
+        'X-API-Key: sk-ab12'           | 'sk-ab12'            | 'X-API-Key: <redacted>'
+        'X-Client-Secret: true,abcHDR1'| 'abcHDR1'            | 'X-Client-Secret: <redacted>'
+        'X-Client-Secret: null;abcHDR2'| 'abcHDR2'            | 'X-Client-Secret: <redacted>'
+        'X-Auth-Token: ab,cdHDR3'      | 'cdHDR3'             | 'X-Auth-Token: <redacted>'
+        'X-Client-Secret: abcdefghijklmnop' | 'abcdefghijklmnop' | 'X-Client-Secret: <redacted>'
+        'X-Auth-Token: ab_cd'          | 'ab_cd'              | 'X-Auth-Token: <redacted>'
+        'X-Auth-Token: abc.def'        | 'abc.def'            | 'X-Auth-Token: <redacted>'
+        'Api-Key: sk-ab34'             | 'sk-ab34'            | 'Api-Key: <redacted>'
+        'password: true,hunter2'       | 'hunter2'            | 'password: <redacted>'
+        'clientSecret=true,abcLEAK5'   | 'abcLEAK5'           | 'clientSecret=<redacted>'
+        'token=null;abcLEAK6'          | 'abcLEAK6'           | 'token=<redacted>'
+        'token: true,abcdefghij0123456789'        | 'abcdefghij0123456789' | 'token: <redacted>'
+        'clientSecret: true,abcdef0123456789'     | 'abcdef0123456789'     | 'clientSecret: <redacted>'
+        '"clientSecret": true,s3cretVALUE12345'   | 's3cretVALUE12345'     | '"clientSecret": <redacted>'
+        'access_token: true;eyJhbGciOiJIUzI1NiJ9xx' | 'eyJhbGciOiJIUzI1NiJ9xx' | 'access_token: <redacted>'
+        // Base64 padding after a flag lead-in is the value's end, not the next field's `=`.
+        'clientSecret: true,YWJjZGVmZ2hpamtsbW5vcA=='  | 'YWJjZGVmZ2hpamtsbW5vcA' | 'clientSecret: <redacted>'
+        'clientSecret=true,YWJjZGVmZ2hpamtsbW5vcA=='   | 'YWJjZGVmZ2hpamtsbW5vcA' | 'clientSecret=<redacted>'
+        'password: true,aGVsbG8x='                     | 'aGVsbG8x'               | 'password: <redacted>'
+        'X-Client-Secret: true,YWJjZGVm=='             | 'YWJjZGVm'               | 'X-Client-Secret: <redacted>'
+        'X-Client-Secret: ab1,YWJjZGVm=='              | 'YWJjZGVm'               | 'X-Client-Secret: <redacted>'
+        'X-Auth-Token: Bearer abc'     | 'Bearer abc'         | 'X-Auth-Token: Bearer <redacted>'
     }
 
     @Unroll
@@ -1844,6 +1913,20 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'password reset requested by the user',
             'the api_key was missing from the request',
             'Bearer token missing',
+            'the one-time-token: expired yesterday',
+            'X-Request-Token: missing',
+            'non-secret: rotated',
+            'the api-key: missing from the request',
+            'X-Request-Token: notconfiguredxx',
+            'X-Request-Token: missing.',
+            "auth: 'failed' for user bob",
+            'def key = "deviceId"',
+            'map.put(key = "name")',
+            'auth = "none"',
+            'sort_key="label"',
+            'primary.key="id"',
+            'data-key="row1"',
+            '<div data-auth="admin">',
         ]
     }
 
@@ -1891,10 +1974,33 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         '{"accessKey":"AKIA0123456789"}'           | 'AKIA0123456789'     | '{"accessKey":"<redacted>"}'
         '{\\"clientSecret\\":\\"s3cretA1\\"}'      | 's3cretA1'           | '{\\"clientSecret\\":\\"<redacted>\\"}'
         '{"clientSecret":"ab\\"cdLEAK"}'           | 'cdLEAK'             | '{"clientSecret":"<redacted>"}'
+        '{\\"clientSecret\\":\\"ab\\\\\\"cdLEAK\\",\\"next\\":\\"keep\\"}' | 'cdLEAK' | '{\\"clientSecret\\":\\"<redacted>\\",\\"next\\":\\"keep\\"}'
+        '{\\"peerToken\\":\\"a\\\\\\\\b\\\\nLEAK2\\",\\"n\\":1}' | 'LEAK2' | '{\\"peerToken\\":\\"<redacted>\\",\\"n\\":1}'
+        '{\\"peerToken\\":\\"ab\\ncdLEAK3\\"}'      | 'LEAK3'              | '{\\"peerToken\\":\\"<redacted>\\"}'
         'x-client-secret: s3cretB1'                | 's3cretB1'           | 'x-client-secret: <redacted>'
         'curl -H "X-Client-Secret: s3cretC1" http://h/x' | 's3cretC1'     | 'curl -H "X-Client-Secret: <redacted>" http://h/x'
         'X-Auth-Token: Bearer s3cretD1'            | 's3cretD1'           | 'X-Auth-Token: Bearer <redacted>'
         '"x-client-secret": "s3cretE1"'            | 's3cretE1'           | '"x-client-secret": "<redacted>"'
+        '{X-Client-Secret: abc123,status:401}'     | 'abc123'             | '{X-Client-Secret: <redacted>,status:401}'
+        '{X-Client-Secret: abc123,status=401}'     | 'abc123'             | '{X-Client-Secret: <redacted>,status=401}'
+        'password="abcLEAK4\\"  next'              | 'abcLEAK4'           | 'password="<redacted>  next'
+        'password="abcLEAK7 next'                  | 'abcLEAK7'           | 'password="<redacted> next'
+        'clientSecret=\\"s3cretF1\\"'              | 's3cretF1'           | 'clientSecret=\\"<redacted>\\"'
+        'MY_APP_MCP_ACCESS_TOKEN=s3cretZ9'         | 's3cretZ9'           | 'MY_APP_MCP_ACCESS_TOKEN=<redacted>'
+        'wifiPassword: abc12x'                     | 'abc12x'             | 'wifiPassword: <redacted>'
+        'HUBITAT_MAKER_API_INTEGRATION_FOR_HOME_ASSISTANT_PRODUCTION_ENVIRONMENT_ACCESS_TOKEN=s3cretLong1' | 's3cretLong1' | 'HUBITAT_MAKER_API_INTEGRATION_FOR_HOME_ASSISTANT_PRODUCTION_ENVIRONMENT_ACCESS_TOKEN=<redacted>'
+        'HUBITAT_MAKER_API_INTEGRATION_FOR_HOME_ASSISTANT_PRODUCTION_ENVIRONMENT_CLIENT_SECRET: "s3cretLong2"' | 's3cretLong2' | 'HUBITAT_MAKER_API_INTEGRATION_FOR_HOME_ASSISTANT_PRODUCTION_ENVIRONMENT_CLIENT_SECRET: "<redacted>"'
+        'X-Hubitat-Maker-Api-Integration-For-Home-Assistant-Production-Client-Secret: s3cretLong3' | 's3cretLong3' | 'X-Hubitat-Maker-Api-Integration-For-Home-Assistant-Production-Client-Secret: <redacted>'
+        '{\\"HUBITAT_MAKER_API_INTEGRATION_FOR_HOME_ASSISTANT_PRODUCTION_ENVIRONMENT_CLIENT_SECRET\\":\\"ab\\\\\\"cdLong5\\"}' | 'cdLong5' | '{\\"HUBITAT_MAKER_API_INTEGRATION_FOR_HOME_ASSISTANT_PRODUCTION_ENVIRONMENT_CLIENT_SECRET\\":\\"<redacted>\\"}'
+        'auth=\\"s3cretAB12\\"'                     | 's3cretAB12'         | 'auth=\\"<redacted>\\"'
+        "key=\\'abcKEY12\\'"                        | 'abcKEY12'           | "key=\\'<redacted>\\'"
+        'auth="s3cretAB13"'                        | 's3cretAB13'         | 'auth="<redacted>"'
+        'key="abc123xyz"'                          | 'abc123xyz'          | 'key="<redacted>"'
+        'sig="abc456xyz"'                          | 'abc456xyz'          | 'sig="<redacted>"'
+        '{\\"clientSecret\\":\\"abcLEAK8'           | 'abcLEAK8'           | '{\\"clientSecret\\":\\"<redacted>'
+        'clientSecret=\\"abcUNCLOSED9'              | 'abcUNCLOSED9'       | 'clientSecret=\\"<redacted>'
+        '{\\"clientSecret\\":\\"ab\\\\\\"cdLEAKT'      | 'cdLEAKT'            | '{\\"clientSecret\\":\\"<redacted>'
+        '"api-key": "s3cretAK1"'                   | 's3cretAK1'          | '"api-key": "<redacted>"'
     }
 
     @Unroll
@@ -1923,6 +2029,76 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'hasStoredPassword:false, wifiPassword: null',
             'X-Client-Secret: false',
         ]
+    }
+
+    @Unroll
+    def "a flag, a null field or a password under six characters is left alone: #payload"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([verbatimToolCalls: payload]))
+
+        then: 'a flag or null field holds no credential, and hiding it hides what the call asked for'
+        result.report.contains(payload)
+        !result.report.contains('<redacted>')
+
+        where:
+        payload << [
+            // Every row but the last is kept only by the flag exemption.
+            'wifi_password=null',
+            'client_secret=false',
+            '{wifiPassword:null,status:401}',
+            '{includeToken=true, status=401}',
+            'called with includeToken=true, got 401',
+            // Its counterpart `password: true, hunter2` (comma then space) leaks hunter2 by the same
+            // rule; that is accepted, so do not "fix" one side without the other.
+            'hasStoredPassword: false, then retried',
+            'includeToken=true,',
+            'flags includeToken=true; next',
+            '{includeToken: true,responseStatusCode=401}',
+            '{includeToken: true,status:401}',
+            'wifiPassword: short',
+        ]
+    }
+
+    @Unroll
+    def "a long run of key-like characters is scrubbed in linear time: #shape"() {
+        given:
+        String text = (unit * (20000 / unit.size())) + ' then token=s3cretQ9 here'
+
+        // Compile the patterns first, so elapsed measures the scan alone.
+        script._bugReportScrubSecrets('warm-up token=abc')
+
+        when: 'an unbounded prefix rescanned a dotted run from every dot (tens of seconds), and a repeated hyphen group overflowed the stack'
+        long started = System.currentTimeMillis()
+        String out = script._bugReportScrubSecrets(text)
+        long elapsed = System.currentTimeMillis() - started
+
+        then:
+        elapsed < 5000
+        out.endsWith('token=<redacted> here')
+
+        where:
+        shape                         | unit
+        'dotted'                      | 'a.'
+        'hyphenated'                  | 'a-'
+        'underscore (already fast)'   | 'x_'
+    }
+
+    @Unroll
+    def "a long quoted value is scrubbed without exhausting the stack: #shape"() {
+        when:
+        String out = script._bugReportScrubSecrets(text)
+
+        then:
+        out == expected
+
+        where:
+        shape          | text                                                       | expected
+        'quoted'       | 'password="' + ('a' * 20000) + '" here'                    | 'password="<redacted>" here'
+        'escaped JSON' | '{\\"clientSecret\\":\\"' + ('a' * 20000) + '\\"}'          | '{\\"clientSecret\\":\\"<redacted>\\"}'
     }
 
     def "a cookie header ends at the closing quote, so the command around it survives"() {
