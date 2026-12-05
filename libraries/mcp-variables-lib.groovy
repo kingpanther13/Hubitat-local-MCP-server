@@ -686,7 +686,7 @@ private Map _createOneVariable(String name, String type, value) {
     def expectedType = [Number: "integer", Decimal: "bigdecimal", String: "string", Boolean: "boolean", DateTime: "datetime"][type]
     Map dt = (expectedType == "datetime") ? _dateTimeInput(name, value) : null
     def typed = (dt != null) ? dt.stored : _hubVariableValueFor(name, expectedType, value)
-    def body = [name: name, type: expectedType, value: (typed instanceof BigDecimal) ? typed.toPlainString() : typed.toString()]
+    def body = [name: name, type: expectedType, value: (typed instanceof BigDecimal && typed.scale() >= 0) ? typed.toPlainString() : typed.toString()]
     // The hub's page posts the kind as mode, with the date and/or time; a date-only or time-only value is that part alone.
     if (dt != null) {
         body.mode = dt.kind
@@ -1072,11 +1072,12 @@ private _hubVariableValueFor(String name, String type, value, current = null) {
             catch (NumberFormatException ignored) { }
             throw new IllegalArgumentException("Hub variable '${name}' is a Number (integer): value must be a whole number in the Java Long range (-9223372036854775808..9223372036854775807) such as 42, got: ${value}")
         case "bigdecimal":
-            // The hub stores the value's text: a negative scale would store 1e3 as 1E+3.
+            // The hub stores the value's text: a negative scale would store 1e3 as 1E+3. Past the hub's
+            // 1024-character limit the value is left as is for the hub to refuse, rather than expanded.
             try {
                 if (text) {
                     BigDecimal decimal = new BigDecimal(text)
-                    return decimal.scale() < 0 ? decimal.setScale(0) : decimal
+                    return (decimal.scale() < 0 && decimal.scale() >= -1024) ? decimal.setScale(0) : decimal
                 }
             } catch (NumberFormatException ignored) { }
             throw new IllegalArgumentException("Hub variable '${name}' is a Decimal (bigdecimal): value must be a number such as 1.5, got: ${value}")

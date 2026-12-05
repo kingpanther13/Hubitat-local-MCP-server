@@ -651,6 +651,8 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         'bigdecimal' | 3        | new BigDecimal('3')
         'bigdecimal' | '1e3'    | new BigDecimal('1000')
         'bigdecimal' | '1.5e1'  | new BigDecimal('15')
+        // Past the hub's 1024-character limit the value is not expanded; the hub refuses it.
+        'bigdecimal' | '1e2000' | new BigDecimal('1e2000')
         'boolean'    | 'TRUE'   | true
         'boolean'    | false    | false
         'string'     | 5        | '5'
@@ -1631,6 +1633,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         'Number'  | 5.0     | '5'
         'Number'  | '5.0'   | '5'
         'Decimal' | '1e3'   | '1000'
+        'Decimal' | '1e2000' | '1E+2000'
         'Decimal' | '1.50'  | '1.50'
         'String'  | 'x y'   | 'x y'
     }
