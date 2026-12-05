@@ -13408,7 +13408,8 @@ def updated() {}
             self._delete_variable_safe(bad_dt_name)
 
         # A date-and-time create stores the full value; date-only and time-only are separate kinds, below.
-        dt_name = f"{PREFIX}HubVar_DT"
+        # A per-run name, so the history check below cannot match an earlier run's event.
+        dt_name = f"{PREFIX}HubVar_DT_{_run_artifact_suffix()}"
         self.created_variable_names.append(dt_name)
         try:
             dw = self._soft_write(
@@ -16605,6 +16606,9 @@ def updated() {}
                         if blocker is None:
                             print("    WRITE_CAP probe won the race; absent holder fixtures verified before retry")
                             too_early = head_start
+                            # A bound at or below this one came from scheduling jitter; drop it and grow again.
+                            if too_late is not None and too_late <= too_early:
+                                too_late = None
                             head_start = (too_early + too_late) / 2 if too_late is not None else too_early + 0.4
                             continue
                         print(f"    WRITE_CAP probe won the race; retry declined: {blocker}")
