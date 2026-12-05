@@ -863,8 +863,8 @@ private String _bugReportScrubSecrets(String text) {
     out = out.replaceAll(/(?i)(?:(?<![\w-])|(?<=-))([A-Za-z0-9][A-Za-z0-9-]{0,63}-(?:${named})|api-key)[ \t]*:[ \t]*((?:Bearer|Basic|Digest|Token)[ \t]+(?!<redacted>)|${notFlag}(?!<redacted>)${shaped})${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')
     // Unquoted after a colon, only a credential-SHAPED value goes: 16+ token characters carrying
     // a digit or a base64 marker. Prose ("secret: rotated at midnight") survives. A flag lead-in
-    // with no space after it (true,abc...) is taken too, so a flag survives only by the exemption.
-    out = out.replaceAll(/(?i)${start}(${narrowKeys})(\\?["']?)[ \t]*:[ \t]*(?:(?:true|false|null)[,;](?=\S))?(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1$2: <redacted>')
+    // with no space after it (true,abc...) is taken too, unless the next field follows it.
+    out = out.replaceAll(/(?i)${start}(${narrowKeys})(\\?["']?)[ \t]*:[ \t]*${notFlag}(?:(?:true|false|null)[,;](?=\S))?(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1$2: <redacted>')
     // A password is often short and never prose-shaped, so the password family keeps the looser
     // "six or more non-space characters" rule instead of the credential-shape gate above.
     out = out.replaceAll(/(?i)${start}(${pwKeys})[ \t]*:[ \t]*${notFlag}(?!<redacted>)[^\s"']{6,}/, '$1: <redacted>')

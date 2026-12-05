@@ -2050,6 +2050,8 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'hasStoredPassword: false, then retried',
             'includeToken=true,',
             'flags includeToken=true; next',
+            '{includeToken: true,responseStatusCode=401}',
+            '{includeToken: true,status:401}',
             'wifiPassword: short',
         ]
     }
