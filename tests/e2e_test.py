@@ -2492,19 +2492,29 @@ class TestRunner:
         except (McpToolError, McpError) as exc:
             return "not found" in str(exc).lower()
 
-    def _hub_variable_visible_in_bulk(self, name: str) -> bool:
+    def _hub_variable_visible_in_bulk(self, name: str, *, strict: bool = False) -> bool:
         """True if `name` appears in hub_list_variables' bulk read.
 
         hub_list_variables is backed by getAllGlobalVars() -- the SAME surface the setVariable
         target validator consults -- so its hubVariables list is an exact proxy for what the
         validator sees (hub_get_variable uses a different single-name lookup that can lag the
-        bulk read differently). Returns False on any read error so the caller keeps polling."""
+        bulk read differently). By default a read error returns False so a polling caller keeps
+        polling. strict=True raises instead, for a "not left behind" assertion, which a failed
+        read would otherwise pass. Without a cursor the tool returns every hub variable."""
         try:
             result = self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_list_variables", "args": {}})
         except (McpToolError, McpError, requests.HTTPError):
+            if strict:
+                raise
             return False
-        hub_vars = (result or {}).get("hubVariables") or []
+        result = result or {}
+        hub_vars = result.get("hubVariables") or []
+        if strict:
+            assert result.get("success") is not False and "hubVariablesError" not in result, \
+                f"hub_list_variables could not read the hub variables: {str(result)[:400]}"
+            assert len(hub_vars) == result.get("totalHubVariables"), \
+                f"hub_list_variables returned {len(hub_vars)} of {result.get('totalHubVariables')} hub variables"
         return any((v or {}).get("name") == name for v in hub_vars)
 
     def _poll_mesh_shared(self, name: str, want: bool, timeout: float = 20.0) -> bool:
@@ -13242,7 +13252,7 @@ def updated() {}
         try:
             self._expect_tool_refusal("hub_create_variable", {
                 "name": bad_value_name, "type": "Number", "value": "abc", "confirm": True}, "whole number")
-            assert not self._hub_variable_visible_in_bulk(bad_value_name), "a refused create left a variable behind"
+            assert not self._hub_variable_visible_in_bulk(bad_value_name, strict=True), "a refused create left a variable behind"
         finally:
             self._delete_variable_safe(bad_value_name)
 
@@ -13330,7 +13340,7 @@ def updated() {}
                 f"the hub's name refusal did not reach the caller: {exc}"
         else:
             raise AssertionError(f"a name with [ ] was not refused: {refused_name}")
-        assert not self._hub_variable_visible_in_bulk(bad_name), "a refused name left a variable behind"
+        assert not self._hub_variable_visible_in_bulk(bad_name, strict=True), "a refused name left a variable behind"
 
         # A misspelt key in a bulk item fails that item by name, before anything is sent.
         try:
@@ -13358,12 +13368,12 @@ def updated() {}
                 assert "requires a valid date and time" in str(exc), f"unexpected DateTime error: {exc}"
             else:
                 raise AssertionError(f"malformed DateTime was not refused with isError: {bad_dt}")
-            assert not self._hub_variable_visible_in_bulk(bad_dt_name), "invalid DateTime created a variable"
+            assert not self._hub_variable_visible_in_bulk(bad_dt_name, strict=True), "invalid DateTime created a variable"
             # A misspelt key in the {date, time} map is named, not dropped into a different kind.
             self._expect_tool_refusal("hub_create_variable", {
                 "name": bad_dt_name, "type": "DateTime", "value": {"date": "2026-01-01", "tim": "12:30"},
                 "confirm": True}, "DateTime value accepts only the keys date and time; unknown: tim")
-            assert not self._hub_variable_visible_in_bulk(bad_dt_name), "a DateTime map with an unknown key created a variable"
+            assert not self._hub_variable_visible_in_bulk(bad_dt_name, strict=True), "a DateTime map with an unknown key created a variable"
         finally:
             self._delete_variable_safe(bad_dt_name)
 
@@ -13590,8 +13600,8 @@ def updated() {}
                 f"the hub's naming message did not reach the refused item: {mixed}"
             assert str(refused_item.get("note") or "").startswith("Nothing was changed"), \
                 f"the refused item does not say nothing was changed: {mixed}"
-            assert self._hub_variable_visible_in_bulk(good_name), f"the good item {good_name} was not created: {mixed}"
-            assert not self._hub_variable_visible_in_bulk(bad_name), "a refused bulk name left a variable behind"
+            assert self._hub_variable_visible_in_bulk(good_name, strict=True), f"the good item {good_name} was not created: {mixed}"
+            assert not self._hub_variable_visible_in_bulk(bad_name, strict=True), "a refused bulk name left a variable behind"
         finally:
             for n in names:
                 self._delete_variable_safe(n)
