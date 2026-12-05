@@ -4337,7 +4337,7 @@ If no exact device match: suggest similar devices and get user confirmation befo
                     hoursBack: [type: "integer", description: "Max 168; ignored with since"],
                     since: [type: ["string", "integer"], description: "Window start (exclusive): ISO-8601 with offset or epoch ms"],
                     until: [type: ["string", "integer"], description: "Window end (inclusive), same formats"],
-                    attribute: [type: "string", description: "Device attribute, e.g. switch; location: mode, hsmStatus, hsmAlert or a hub-variable name"],
+                    attribute: [type: "string", description: "Device attribute, e.g. switch; location: mode, hsmStatus, hsmAlert or variable:<name> for a hub variable"],
                     limit: [type: "integer", description: "Default 10 recent, 100 for a window; max 500", default: 10]
                 ]
             ]

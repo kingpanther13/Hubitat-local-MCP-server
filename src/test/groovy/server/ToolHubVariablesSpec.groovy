@@ -602,21 +602,22 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         !hubGet.calls.any { it.path.startsWith('/hub2/addVarToMesh/') }
     }
 
-    // A name holding regex characters, such as X(1), matches only when quoted with \Q...\E.
-    def "every served change-history pattern quotes the name with \\Q...\\E"() {
+    // hub_get_logs matches its pattern against a row's value too, so another variable holding the text
+    // variable:<name> would match; the exact attribute filter has no such false hit and no length cap.
+    def "every served change-history pointer uses the exact variable:<name> event filter"() {
         given:
-        String quoted = "pattern='^variable:\\Q<name>\\E\$'"
+        String pointer = "hub_list_device_events(attribute='variable:<name>')"
         def getVariableDef = script.getAllToolDefinitions().find { it.name == 'hub_get_variable' }
         def gateways = script.getGatewayConfig()
         String guide = script.getToolGuideSections().variables
 
         expect:
-        getVariableDef.description.contains(quoted)
-        gateways.hub_manage_variables.summaries.hub_get_variable.contains(quoted)
-        gateways.hub_read_variables.summaries.hub_get_variable.contains(quoted)
-        guide.contains("pattern='^variable:\\Q<name>\\E\$'")
-        guide.contains('caps a pattern at 100 characters')
-        !guide.contains("pattern='^variable:<name>\$'")
+        getVariableDef.description.contains(pointer)
+        gateways.hub_manage_variables.summaries.hub_get_variable.contains(pointer)
+        gateways.hub_read_variables.summaries.hub_get_variable.contains(pointer)
+        guide.contains(pointer)
+        [getVariableDef.description, gateways.hub_manage_variables.summaries.hub_get_variable,
+         gateways.hub_read_variables.summaries.hub_get_variable, guide].every { !it.contains('locationEvents') }
     }
 
     // -------- toolSetVariable typed hub-variable writes --------

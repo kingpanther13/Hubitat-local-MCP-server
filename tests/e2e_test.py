@@ -13428,18 +13428,21 @@ def updated() {}
             kept_key = str(self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_get_variable", "args": {"name": dt_name}}).get("value"))
             assert kept_key == reread, f"a refused unknown-key map changed the date-and-time variable: {reread} -> {kept_key}"
-            # The guide points change history at the hub's location events, named variable:<name>, with the
-            # name quoted by \Q...\E so regex characters in it match literally.
+            # The guide points change history at hub_list_device_events with the exact event name
+            # variable:<name>; hub_get_logs' pattern also matches other rows whose value holds that text.
+            event_name = f"variable:{dt_name}"
             deadline = time.time() + 10.0
             changes: list = []
-            while not changes and time.time() < deadline:
-                changes = self.client.call_tool("hub_read_diagnostics", {
-                    "tool": "hub_get_logs",
-                    "args": {"mode": "locationEvents", "pattern": f"^variable:\\Q{dt_name}\\E$", "pageSize": 5}}).get("entries") or []
-                if not changes:
-                    time.sleep(1.0)
-            assert changes and all(r.get("name") == f"variable:{dt_name}" for r in changes), \
-                f"hub_get_logs(locationEvents, pattern='^variable:\\Q{dt_name}\\E$') did not return exactly that variable's events: {changes}"
+            while time.time() < deadline:
+                changes = self.client.call_tool("hub_list_device_events", {
+                    "attribute": event_name, "hoursBack": 1, "limit": 20}).get("events") or []
+                if any("2026-03-05T08:15" in str(r.get("value")) for r in changes):
+                    break
+                time.sleep(1.0)
+            assert changes and all(r.get("name") == event_name for r in changes), \
+                f"hub_list_device_events(attribute={event_name!r}) returned other events: {changes}"
+            assert any("2026-03-05T08:15" in str(r.get("value")) for r in changes), \
+                f"hub_list_device_events(attribute={event_name!r}) lacks the change to 2026-03-05T08:15: {changes}"
         finally:
             self._delete_variable_safe(dt_name)
 
@@ -14675,7 +14678,7 @@ def updated() {}
         # Both reads behind the listing answered: the variable inventory and the Hub Variables page.
         assert "hubVariablesError" not in result and "detailsError" not in result, \
             f"hub_list_variables reported a failed read: {result.get('hubVariablesError') or result.get('detailsError')}"
-        # hub_list_variable_changes was removed; variable history is hub_get_logs(mode='locationEvents').
+        # hub_list_variable_changes was removed; variable history is hub_list_device_events(attribute='variable:<name>').
         try:
             gone = self.client.call_tool("hub_list_variable_changes", {}, flat=True)
         except McpError as exc:
