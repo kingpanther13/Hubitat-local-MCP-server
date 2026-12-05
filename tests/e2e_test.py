@@ -13289,6 +13289,18 @@ def updated() {}
             finally:
                 self._delete_variable_safe(extra_name)
 
+        # A Decimal whose digits would pass the hub's 1024-character limit is sent in exponent form, so the hub takes it.
+        tiny_name = f"{PREFIX}HubVar_TinyDec"
+        self.created_variable_names.append(tiny_name)
+        try:
+            made_tiny = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_create_variable",
+                "args": {"name": tiny_name, "type": "Decimal", "value": "1e-2000", "confirm": True}})
+            assert made_tiny.get("success") is True and made_tiny.get("source") == "hub", \
+                f"a Decimal create of 1e-2000 failed: {made_tiny}"
+        finally:
+            self._delete_variable_safe(tiny_name)
+
         # A value that does not fit an existing hub variable's type is refused before any write: the hub
         # value stays, and no rule-engine variable of that name appears.
         num_name = f"{PREFIX}HubVar_Num"
