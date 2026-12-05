@@ -5758,7 +5758,7 @@ def getGatewayConfig() {
             tools: ["hub_list_variables", "hub_get_variable", "hub_set_variable", "hub_create_variable", "hub_delete_variable", "hub_create_connector", "hub_delete_connector"],
             summaries: [
                 hub_list_variables: "List all hub variables (with type, connector and Hub Mesh sharing) and rule-engine variables. Args: type, cursor",
-                hub_get_variable: "Get a variable's value + metadata (type, deviceId, attribute). includeDependents=true also lists the apps that reference a hub variable plus its connector and Hub Mesh details. Change history: hub_get_logs(mode='locationEvents'). Args: name, includeDependents?",
+                hub_get_variable: "Get a variable's value + metadata (type, deviceId, attribute). includeDependents=true also lists the apps that reference a hub variable plus its connector and Hub Mesh details. Change history: hub_get_logs(mode='locationEvents', pattern='^variable:\\Q<name>\\E\$'). Args: name, includeDependents?",
                 hub_set_variable: "Set an existing variable's value, or add to a Number/Decimal hub variable atomically. Falls back to rule_engine namespace when no hub var matches. meshShared shares a hub variable over Hub Mesh. Args: name, value | increment, meshShared?",
                 hub_create_variable: "Create a new hub variable, or several at once. Single: name, type (Number|Decimal|String|Boolean|DateTime), value, confirm=true. Bulk: variables=[{name,type,value},...], confirm=true (mutually exclusive with the single form)",
                 hub_delete_variable: "Permanently delete a variable (DESTRUCTIVE — also removes its connector if any). Args: name, confirm=true, [force=true if apps or rules use it]",
@@ -6086,7 +6086,7 @@ def getGatewayConfig() {
             tools: ["hub_list_variables", "hub_get_variable"],
             summaries: [
                 hub_list_variables: "List all hub variables (with type, connector and Hub Mesh sharing) and rule-engine variables. Args: type, cursor",
-                hub_get_variable: "Get a variable's value + metadata (type, deviceId, attribute). includeDependents=true also lists the apps that reference a hub variable plus its connector and Hub Mesh details. Change history: hub_get_logs(mode='locationEvents'). Args: name, includeDependents?"
+                hub_get_variable: "Get a variable's value + metadata (type, deviceId, attribute). includeDependents=true also lists the apps that reference a hub variable plus its connector and Hub Mesh details. Change history: hub_get_logs(mode='locationEvents', pattern='^variable:\\Q<name>\\E\$'). Args: name, includeDependents?"
             ],
             searchHints: [
                 hub_list_variables: "show all global state connector variables",
@@ -6433,7 +6433,7 @@ def getToolDisplayMeta() {
         hub_read_files: [title: "Read Files", summary: "Read-only File Manager access: list and read files."],
         hub_read_rooms: [title: "Read Rooms", summary: "Read-only room queries: list rooms and room details."],
         hub_read_rules: [title: "Read Rules", summary: "Read-only rule introspection: custom rules, Rule Machine rules, Visual Rules, rule health."],
-        hub_read_variables: [title: "Read Variables", summary: "Read-only hub-variable queries: list, get, recent changes."],
+        hub_read_variables: [title: "Read Variables", summary: "Read-only hub-variable queries: list variables and get one."],
         hub_read_dashboards: [title: "Read Dashboards", summary: "Read-only queries for Easy and legacy Hubitat® Dashboards: list and view config."],
         hub_manage_custom_rules: [title: "Manage Custom Rules", summary: "Create, update, delete, test, export, import, and clone custom-engine rules."],
         hub_manage_devices: [title: "Manage Devices", summary: "Control devices and update device properties, plus device queries."],
@@ -12929,7 +12929,7 @@ The returned `source` field says which one matched (the hub-variable namespace i
 
 ### When a hub variable changed
 
-The hub records each hub-variable change as a location event named `variable:<name>`. Read them with `hub_get_logs(mode='locationEvents', pattern='^variable:<name>$')`. The pattern is a case-insensitive regex found anywhere in each row's name, description or value, so anchor it as shown and escape regex characters in the name (for example `\\Q<name>\\E`); otherwise `variable:temp` also matches `variable:temperature`. Rows come newest first, with `since` (strictly after) and `until`, and a cursor for paging. Rows carry the hub's event time, a renamed variable's earlier rows keep its old name, and retention is the hub's own location-event history.
+The hub records each hub-variable change as a location event named `variable:<name>`. Read them with `hub_get_logs(mode='locationEvents', pattern='^variable:\\Q<name>\\E$')`. The pattern is a case-insensitive regex found anywhere in each row's name, description or value, so anchor it as shown: without the anchors `variable:temp` also matches `variable:temperature`, and without `\\Q...\\E` a name holding regex characters, such as `X(1)` or `P+T`, matches nothing. hub_get_logs caps a pattern at 100 characters, so for a very long name with no regex characters use the plain form `^variable:<name>$`. Rows come newest first, with `since` (strictly after) and `until`, and a cursor for paging. Rows carry the hub's event time, a renamed variable's earlier rows keep its old name, and retention is the hub's own location-event history.
 
 ### hub_set_variable: value
 

@@ -1417,7 +1417,7 @@ The returned `source` field says which one matched (the hub-variable namespace i
 
 ### When a hub variable changed
 
-The hub records each hub-variable change as a location event named `variable:<name>`. Read them with `hub_get_logs(mode='locationEvents', pattern='^variable:<name>$')`. The pattern is a case-insensitive regex found anywhere in each row's name, description or value, so anchor it as shown and escape regex characters in the name (for example `\Q<name>\E`); otherwise `variable:temp` also matches `variable:temperature`. Rows come newest first, with `since` (strictly after) and `until`, and a cursor for paging. Rows carry the hub's event time, a renamed variable's earlier rows keep its old name, and retention is the hub's own location-event history.
+The hub records each hub-variable change as a location event named `variable:<name>`. Read them with `hub_get_logs(mode='locationEvents', pattern='^variable:\Q<name>\E$')`. The pattern is a case-insensitive regex found anywhere in each row's name, description or value, so anchor it as shown: without the anchors `variable:temp` also matches `variable:temperature`, and without `\Q...\E` a name holding regex characters, such as `X(1)` or `P+T`, matches nothing. hub_get_logs caps a pattern at 100 characters, so for a very long name with no regex characters use the plain form `^variable:<name>$`. Rows come newest first, with `since` (strictly after) and `until`, and a cursor for paging. Rows carry the hub's event time, a renamed variable's earlier rows keep its old name, and retention is the hub's own location-event history.
 
 ### hub_set_variable: value
 

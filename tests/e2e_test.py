@@ -13417,17 +13417,18 @@ def updated() {}
             kept_key = str(self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_get_variable", "args": {"name": dt_name}}).get("value"))
             assert kept_key == reread, f"a refused unknown-key map changed the date-and-time variable: {reread} -> {kept_key}"
-            # The guide points change history at the hub's location events, named variable:<name>.
+            # The guide points change history at the hub's location events, named variable:<name>, with the
+            # name quoted by \Q...\E so regex characters in it match literally.
             deadline = time.time() + 10.0
             changes: list = []
             while not changes and time.time() < deadline:
                 changes = self.client.call_tool("hub_read_diagnostics", {
                     "tool": "hub_get_logs",
-                    "args": {"mode": "locationEvents", "pattern": f"^variable:{re.escape(dt_name)}$", "pageSize": 5}}).get("entries") or []
+                    "args": {"mode": "locationEvents", "pattern": f"^variable:\\Q{dt_name}\\E$", "pageSize": 5}}).get("entries") or []
                 if not changes:
                     time.sleep(1.0)
             assert changes and all(r.get("name") == f"variable:{dt_name}" for r in changes), \
-                f"hub_get_logs(locationEvents, pattern='^variable:{dt_name}$') did not return exactly that variable's events: {changes}"
+                f"hub_get_logs(locationEvents, pattern='^variable:\\Q{dt_name}\\E$') did not return exactly that variable's events: {changes}"
         finally:
             self._delete_variable_safe(dt_name)
 
