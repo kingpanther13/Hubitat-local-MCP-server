@@ -13228,6 +13228,7 @@ def updated() {}
         copy_name = f"{PREFIX}HubVar_RuleCopy"
         self.created_variable_names.append(copy_name)
         self.rule_engine_variable_names.add(copy_name)
+        copy_gone = False
         try:
             seeded = self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_set_variable", "args": {"name": copy_name, "value": "rule-copy"}})
@@ -13243,8 +13244,13 @@ def updated() {}
                 f"the delete did not report removing the same-name rule-engine variable: {removed}"
             assert self._hub_variable_absent(copy_name), \
                 f"{copy_name} is still readable after its delete (rule-engine copy left behind)"
+            copy_gone = True
         finally:
-            self._delete_variable_safe(copy_name)
+            # Only a delete verified absent in both namespaces skips the cleanup; anything else retries it.
+            if copy_gone:
+                self.created_variable_names.remove(copy_name)
+            else:
+                self._delete_variable_safe(copy_name)
 
         # A value that does not fit the type is refused before anything is sent, with hub_set_variable's message.
         bad_value_name = f"{PREFIX}HubVar_BadValue"
