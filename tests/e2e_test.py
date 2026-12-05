@@ -13246,8 +13246,7 @@ def updated() {}
         finally:
             self._delete_variable_safe(bad_value_name)
 
-        # The hub stores value text as sent, so the tool sends canonical text: "TRUE" reads back as true.
-        # An empty String is a valid value.
+        # Boolean text in any case is accepted and reads back as the boolean; an empty String is a valid value.
         for extra_name, extra_type, extra_value, expected in ((f"{PREFIX}HubVar_BoolText", "Boolean", "TRUE", True),
                                                               (f"{PREFIX}HubVar_EmptyStr", "String", "", "")):
             self.created_variable_names.append(extra_name)
@@ -13297,9 +13296,13 @@ def updated() {}
             made_dec = self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_create_variable", "args": {"name": dec_name, "type": "Decimal", "value": 1.5, "confirm": True}})
             assert made_dec.get("success") is True, f"Decimal fixture create failed: {made_dec}"
-            perm = self._ensure_perm_variables("sv_bool", "sv_string")
-            bool_name, str_name = perm["sv_bool"], perm["sv_string"]
+            bool_name = self._ensure_perm_variables("sv_bool")["sv_bool"]
             # A null value on a String hub variable is refused too, rather than stored as empty or "null".
+            str_name = f"{PREFIX}HubVar_Str"
+            self.created_variable_names.append(str_name)
+            made_str = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_create_variable", "args": {"name": str_name, "type": "String", "value": "kept", "confirm": True}})
+            assert made_str.get("success") is True, f"String fixture create failed: {made_str}"
             for target, wrong, needle in ((dec_name, "abc", "must be a number"), (bool_name, "maybe", "true or false"),
                                           (str_name, None, "is a String: value must be text, got: null")):
                 before_wrong = self.client.call_tool("hub_manage_variables", {
@@ -13314,6 +13317,7 @@ def updated() {}
         finally:
             self._delete_variable_safe(num_name)
             self._delete_variable_safe(f"{PREFIX}HubVar_Dec")
+            self._delete_variable_safe(f"{PREFIX}HubVar_Str")
 
         # The hub checks names itself; its refusal (and its naming rules) reaches the caller.
         bad_name = f"{PREFIX}HubVar[Bad]"
@@ -13563,9 +13567,32 @@ def updated() {}
             assert inc.get("success") is True and inc.get("previousValue") == 1 and inc.get("value") == 6, \
                 f"increment did not add 5 to 1: {inc}"
             self._expect_tool_refusal("hub_set_variable", {"name": names[1], "increment": 1}, "Number or Decimal hub variable")
+
+            # A name the hub refuses fails only its own item, with the hub's naming message; the good
+            # item is still created.
+            good_name, bad_name = f"{PREFIX}BulkVar_E", f"{PREFIX}BulkVar[Bad]"
+            self.created_variable_names.append(good_name)
+            try:
+                mixed_result = self.client.call_tool("hub_manage_variables", {
+                    "tool": "hub_create_variable", "args": {"confirm": True, "variables": [
+                        {"name": good_name, "type": "String", "value": "ok"},
+                        {"name": bad_name, "type": "String", "value": "x"}]}})
+            except McpToolError as exc:
+                mixed = _tool_error_payload(exc)
+            else:
+                raise AssertionError(f"a bulk create with a refused item did not set isError: {mixed_result}")
+            assert mixed.get("createdCount") == 1 and mixed.get("failedCount") == 1, f"bulk counts are wrong: {mixed}"
+            refused_item = next((r for r in mixed.get("results") or [] if r.get("name") == bad_name), {})
+            assert "Use a name of 1-255 characters" in str(refused_item.get("error")), \
+                f"the hub's naming message did not reach the refused item: {mixed}"
+            assert str(refused_item.get("note") or "").startswith("Nothing was changed"), \
+                f"the refused item does not say nothing was changed: {mixed}"
+            assert self._hub_variable_visible_in_bulk(good_name), f"the good item {good_name} was not created: {mixed}"
+            assert not self._hub_variable_visible_in_bulk(bad_name), "a refused bulk name left a variable behind"
         finally:
             for n in names:
                 self._delete_variable_safe(n)
+            self._delete_variable_safe(f"{PREFIX}BulkVar_E")
 
     @test("hub_variables")
     def test_hub_variable_delete_refuses_rule_machine_consumer(self) -> None:
@@ -13594,8 +13621,9 @@ def updated() {}
     @test("hub_variables")
     def test_hub_get_variable_dependents_round_trip(self) -> None:
         # hub_get_variable(includeDependents=true) answers "which apps reference this hub variable" from
-        # the Hub Variables page's in-use registry (the same registry that gates hub_delete_variable). An RM rule that references the variable registers as a consumer;
-        # an unreferenced variable has none; an unknown name is a validation error.
+        # the Hub Variables page's in-use registry (the same registry that gates hub_delete_variable).
+        # An RM rule that references the variable registers as a consumer; an unreferenced variable has
+        # none; an unknown name is a validation error.
         # The reference is a Variable TRIGGER (a single-page trigger reveal), NOT a setVariable action:
         # multi-step ACTION-editor reveals are the path issue #479 tears down on 4.4.5+, so a trigger
         # keeps this fixture robust regardless of the e2e client's protocol era.
