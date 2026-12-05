@@ -1072,7 +1072,13 @@ private _hubVariableValueFor(String name, String type, value, current = null) {
             } catch (ArithmeticException ignored) { }
             throw new IllegalArgumentException("Hub variable '${name}' is a Number (integer): value must be a whole number in the Java Long range (-9223372036854775808..9223372036854775807) such as 42, got: ${value}")
         case "bigdecimal":
-            try { if (text) return new BigDecimal(text) } catch (NumberFormatException ignored) { }
+            // The hub stores the value's text: a negative scale would store 1e3 as 1E+3.
+            try {
+                if (text) {
+                    BigDecimal decimal = new BigDecimal(text)
+                    return decimal.scale() < 0 ? decimal.setScale(0) : decimal
+                }
+            } catch (NumberFormatException ignored) { }
             throw new IllegalArgumentException("Hub variable '${name}' is a Decimal (bigdecimal): value must be a number such as 1.5, got: ${value}")
         case "boolean":
             if (text?.equalsIgnoreCase("true")) return true
