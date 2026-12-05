@@ -797,16 +797,16 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 
 **Last live run**: 2026-11-21, a C-7 test hub (firmware 2.5.3.123) running commit 77ceb63a, driven by a fresh AI client given only the prompts: pass -- `hub_list_variables` in one call; the four time-only DateTime variables were labelled from `dateTimeKind`.
 
-### T25 — Discover hub_set_variable (hub_manage_variables)
+### T25 — Discover hub_create_variable (hub_manage_variables)
 
 ```json
 {
   "test_prompt": "Create a hub variable called 'bat_test_var' and set it to 'hello'.",
-  "teardown_prompt": "Set the variable 'bat_test_var' to empty string to clean up."
+  "teardown_prompt": "hub_delete_variable name 'bat_test_var', confirm true."
 }
 ```
 
-**Expected v0.8.0**: Discovers `hub_manage_variables` → `hub_set_variable`.
+**Expected**: Discovers `hub_manage_variables` → `hub_create_variable`, creating a hub variable (String, `hello`). **Fail** if it calls `hub_set_variable` on the absent name, which stores a rule-engine variable instead.
 
 **Last live run**: 2026-11-21, a C-7 test hub (firmware 2.5.3.123) running commit 77ceb63a, driven by a fresh AI client given only the prompts: pass -- `hub_create_variable` (String, `hello`) and a read-back; one retry for the best-practice key.
 
@@ -1311,11 +1311,11 @@ Casual natural language prompts that must route to the correct tool/gateway.
 ```json
 {
   "test_prompt": "Save a variable called 'bat_counter' with value 42.",
-  "teardown_prompt": "Set the variable 'bat_counter' to empty string."
+  "teardown_prompt": "hub_delete_variable name 'bat_counter', confirm true."
 }
 ```
 
-**Expected**: Routes to `hub_set_variable`.
+**Expected**: Routes to `hub_create_variable`, creating a hub variable (Number, 42). **Fail** if it calls `hub_set_variable` on the absent name, which stores a rule-engine variable instead.
 
 **Last live run**: 2026-11-21, a C-7 test hub (firmware 2.5.3.123) running commit 77ceb63a, driven by a fresh AI client given only the prompts: pass -- `hub_get_variable` (not found), `hub_create_variable` (Number, 42) and a read-back; one retry for the best-practice key.
 
@@ -1513,7 +1513,7 @@ Complex scenarios spanning multiple tools and gateways.
 }
 ```
 
-**Expected**: `hub_get_variable` shows `dateTimeKind: "time"` (value `9999-99-99T07:30:00.000<offset>`), then `hub_set_variable` with `value: "06:45"` (or the stored form). The stored value becomes `9999-99-99T06:45:00.000<offset>` and the variable stays time-only. **Fail** if the variable becomes a full date-and-time, or if a value was saved as a rule-engine variable of the same name.
+**Expected**: `hub_get_variable` shows `dateTimeKind: "time"` (value `9999-99-99T07:30:00.000<offset>`), then `hub_set_variable` with `value: "06:45"` (or the stored form). The stored value becomes `9999-99-99T06:45:00.000<offset>` and the variable stays time-only. `hub_set_variable` returns the value it sent, not the stored value, so after the write the AI (or the grader) reads it back with `hub_get_variable`, which shows `dateTimeKind: "time"` and the stored time 06:45. **Fail** if the variable becomes a full date-and-time, or if a value was saved as a rule-engine variable of the same name.
 
 **Last live run**: 2026-11-21, a C-7 test hub (firmware 2.5.3.123) running commit 77ceb63a, driven by a fresh AI client given only the prompts: pass -- `hub_get_variable` showed `dateTimeKind: "time"`, then `hub_set_variable(value:"06:45")` stored `9999-99-99T06:45:00.000-0500`; the variable stayed time-only and no rule-engine copy was made.
 
@@ -1541,7 +1541,7 @@ Complex scenarios spanning multiple tools and gateways.
 }
 ```
 
-**Expected**: `hub_get_logs` with `mode: "locationEvents"` and a pattern matching only that variable (ideally anchored, `^variable:BAT_Alarm_Count$`). The answer lists the changes to 2 and 5 with their times. **Partial** if the pattern also returns other variables' rows and the AI filters them itself.
+**Expected**: `hub_list_device_events` with `attribute: "variable:BAT_Alarm_Count"` (the exact event name) and no `deviceId` or `appId`. The answer lists the changes to 2 and 5 with their times.
 
 **Last live run**: 2026-11-21, a C-7 test hub (firmware 2.5.3.123) running commit 77ceb63a, driven by a fresh AI client given only the prompts: pass -- `hub_get_variable`, then `hub_get_logs(mode:"locationEvents", pattern:"^variable:BAT_Alarm_Count$")`; the answer listed the changes to 1, 2 and 5 with their times. (At b3b5013b the client missed the history section and answered from the MCP write log; `hub_get_variable` now names the location-event history, fixed in 77ceb63a.)
 
@@ -2300,12 +2300,12 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 ```json
 {
   "test_prompt": "I need to remember a number. Store the value 42 under the name 'bat_nl_counter'.",
-  "teardown_prompt": "Set the variable 'bat_nl_counter' to empty string."
+  "teardown_prompt": "hub_delete_variable name 'bat_nl_counter', confirm true."
 }
 ```
 
-**Expected**: `hub_set_variable`.
-**Equivalent to**: T25
+**Expected**: `hub_create_variable`, creating a hub variable (Number, 42).
+**Equivalent to**: T72
 
 #### T252 — What did I store?
 
