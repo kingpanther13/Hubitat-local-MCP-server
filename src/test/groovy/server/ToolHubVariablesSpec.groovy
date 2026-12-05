@@ -643,6 +643,8 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         'integer'    | '42'     | 42L
         'integer'    | -7       | -7L
         'integer'    | 5.0      | 5L
+        'integer'    | '5.0'    | 5L
+        'integer'    | '1e3'    | 1000L
         'integer'    | '3000000000' | 3000000000L
         'integer'    | '-9223372036854775808' | Long.MIN_VALUE
         'bigdecimal' | '1.50'   | new BigDecimal('1.50')
@@ -674,6 +676,8 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         type         | input                 | phrase
         'integer'    | 'abc'                 | 'is a Number (integer): value must be a whole number'
         'integer'    | '1.5'                 | 'whole number'
+        'integer'    | '5.5'                 | 'whole number'
+        'integer'    | ''                    | 'whole number'
         'integer'    | '9223372036854775808' | 'whole number in the Java Long range (-9223372036854775808..9223372036854775807)'
         'bigdecimal' | 'x'                   | 'is a Decimal (bigdecimal): value must be a number'
         'boolean'    | 'yes'                 | 'is a Boolean: value must be true or false'
@@ -1594,6 +1598,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         'Boolean' | 'False' | 'false'
         'Number'  | '+7'    | '7'
         'Number'  | 5.0     | '5'
+        'Number'  | '5.0'   | '5'
         'Decimal' | '1e3'   | '1000'
         'Decimal' | '1.50'  | '1.50'
         'String'  | 'x y'   | 'x y'
@@ -1616,7 +1621,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         where:
         type      | input                  | phrase
         'Boolean' | 'yes'                  | 'is a Boolean: value must be true or false'
-        'Number'  | '5.0'                  | 'is a Number (integer): value must be a whole number in the Java Long range'
+        'Number'  | '5.5'                  | 'is a Number (integer): value must be a whole number in the Java Long range'
         'Number'  | 1.5                    | 'whole number'
         'Number'  | '9223372036854775808'  | 'whole number'
         'Decimal' | 'abc'                  | 'is a Decimal (bigdecimal): value must be a number'
