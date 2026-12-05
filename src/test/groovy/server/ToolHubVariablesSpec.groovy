@@ -1390,8 +1390,8 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     // -------- hub_create_variable through the Hub Variables page --------
 
-    // A DateTime create whose read-back holds what the create POST committed; setGlobalVar records
-    // each correction.
+    // A DateTime create whose read-back holds what the create POST committed. setGlobalVar records every
+    // call, so a case can prove the create made no follow-up write.
     private Map stubDateTimeCreate(Map opts) {
         def rec = [sets: [], stored: null, getCalls: 0]
         script.metaClass.getGlobalVar = { String n ->
@@ -1399,7 +1399,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
             if (rec.getCalls == 1) return null   // pre-flight: the name is free
             return rec.stored == null ? null : [name: n, type: 'datetime', value: rec.stored]
         }
-        script.metaClass.setGlobalVar = { String n, v -> rec.sets << v; if (opts.setterWorks != false) rec.stored = v; true }
+        script.metaClass.setGlobalVar = { String n, v -> rec.sets << v; rec.stored = v; true }
         stubHubVarsPage { path, body -> rec.stored = opts.postCommits }
         return rec
     }
@@ -1503,6 +1503,37 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         ex.message == 'DateTime value accepts only the keys date and time; unknown: tim'
         varPosts.isEmpty()
         rec.sets.isEmpty()
+    }
+
+    // 02:00-03:00 on 2026-03-08 does not exist in America/New_York: the clocks spring forward.
+    @spock.lang.Unroll
+    def "a DateTime #input in the hub zone's DST gap is refused by create and set, and nothing is written"() {
+        given:
+        enableWrite()
+        sharedLocation.timeZone = TimeZone.getTimeZone('America/New_York')
+        def rec = stubDateTimeCreate([:])
+
+        when:
+        script.toolCreateVariable([name: 'dtVar', type: 'DateTime', value: input, confirm: true])
+
+        then:
+        def createRefusal = thrown(IllegalArgumentException)
+        createRefusal.message.contains('requires a valid date and time')
+        varPosts.isEmpty()
+        rec.sets.isEmpty()
+
+        when:
+        script.metaClass.getGlobalVar = { String n -> [name: n, type: 'datetime', value: '2026-01-01T00:00:00.000-0500'] }
+        script.toolSetVariable([name: 'dtVar', value: input])
+
+        then:
+        def setRefusal = thrown(IllegalArgumentException)
+        setRefusal.message.contains('is a DateTime with date and time')
+        rec.sets.isEmpty()
+        stateMap.ruleVariables == null
+
+        where:
+        input << ['2026-03-08T02:30', [date: '2026-03-08', time: '02:30']]
     }
 
     def "hub_create_variable bulk form: a DateTime map with an unknown key fails only its own item, before its POST"() {
