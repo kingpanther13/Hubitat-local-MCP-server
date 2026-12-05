@@ -1879,6 +1879,12 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'clientSecret: true,abcdef0123456789'     | 'abcdef0123456789'     | 'clientSecret: <redacted>'
         '"clientSecret": true,s3cretVALUE12345'   | 's3cretVALUE12345'     | '"clientSecret": <redacted>'
         'access_token: true;eyJhbGciOiJIUzI1NiJ9xx' | 'eyJhbGciOiJIUzI1NiJ9xx' | 'access_token: <redacted>'
+        // Base64 padding after a flag lead-in is the value's end, not the next field's `=`.
+        'clientSecret: true,YWJjZGVmZ2hpamtsbW5vcA=='  | 'YWJjZGVmZ2hpamtsbW5vcA' | 'clientSecret: <redacted>'
+        'clientSecret=true,YWJjZGVmZ2hpamtsbW5vcA=='   | 'YWJjZGVmZ2hpamtsbW5vcA' | 'clientSecret=<redacted>'
+        'password: true,aGVsbG8x='                     | 'aGVsbG8x'               | 'password: <redacted>'
+        'X-Client-Secret: true,YWJjZGVm=='             | 'YWJjZGVm'               | 'X-Client-Secret: <redacted>'
+        'X-Client-Secret: ab1,YWJjZGVm=='              | 'YWJjZGVm'               | 'X-Client-Secret: <redacted>'
         'X-Auth-Token: Bearer abc'     | 'Bearer abc'         | 'X-Auth-Token: Bearer <redacted>'
     }
 
@@ -1976,6 +1982,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'X-Auth-Token: Bearer s3cretD1'            | 's3cretD1'           | 'X-Auth-Token: Bearer <redacted>'
         '"x-client-secret": "s3cretE1"'            | 's3cretE1'           | '"x-client-secret": "<redacted>"'
         '{X-Client-Secret: abc123,status:401}'     | 'abc123'             | '{X-Client-Secret: <redacted>,status:401}'
+        '{X-Client-Secret: abc123,status=401}'     | 'abc123'             | '{X-Client-Secret: <redacted>,status=401}'
         'password="abcLEAK4\\"  next'              | 'abcLEAK4'           | 'password="<redacted>  next'
         'password="abcLEAK7 next'                  | 'abcLEAK7'           | 'password="<redacted> next'
         'clientSecret=\\"s3cretF1\\"'              | 's3cretF1'           | 'clientSecret=\\"<redacted>\\"'

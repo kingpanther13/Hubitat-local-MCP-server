@@ -817,7 +817,9 @@ private String _bugReportScrubSecrets(String text) {
     // and redacting it only hides what the call asked for. It counts as a flag only where the
     // value ends (a comma or semicolon then a space or the end of the text counts), a structure
     // closes or the next field starts; `true,hunter2` is a credential that begins with a flag.
-    String notFlag = /(?!(?:true|false|null)(?:(?![^\s"'&}\])])|[,;](?:(?!\S)|[ \t]*["']?[\w.-]+["']?[ \t]*[:=])))/
+    // A next field's `=` has a value after it: base64 padding (YWJj==, aGk=) ends a credential.
+    String nextField = /["']?[\w.-]+["']?[ \t]*(?::|=(?=[^=\s"',;&}\])]))/
+    String notFlag = /(?!(?:true|false|null)(?:(?![^\s"'&}\])])|[,;](?:(?!\S)|[ \t]*${nextField})))/
     // A value opening with an escaped quote is left to the quoted rule, which finds its close.
     String out = text.replaceAll(/(?i)${start}(${keys})=${notFlag}(?!\\["'])[^&\s"']+/, '$1=<redacted>')
     // Escaped JSON ({\"clientSecret\":\"...\"}) gets its own pass: a quote inside such a value is
@@ -854,7 +856,7 @@ private String _bugReportScrubSecrets(String text) {
     String hv = /[^\s"',;})\]]/
     // A comma or semicolon inside the value is crossed, unless a space, the end of the text or the
     // next field follows it, so the rest of an inline object survives.
-    String sep = /[,;](?=\S)(?!["']?[\w.-]+["']?[ \t]*[:=])/
+    String sep = /[,;](?=\S)(?!${nextField})/
     // `plain` is a value with no credential marker, so `shaped` asks for anything else, or length.
     String plain = /[^\s"',;})\]0-9=+\/_~.]*+(?:\.(?!${hv}))?+/
     String shaped = /(?:(?!${plain}(?:${sep}${plain})*+(?!${hv}|${sep}))|(?=(?:${hv}|${sep}){16}))/
