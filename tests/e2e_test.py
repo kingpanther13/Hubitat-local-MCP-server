@@ -14477,6 +14477,7 @@ def updated() {}
             'password="fakeUnclosed1 next\n'
             "the one-time-token: expired yesterday\n"
             "{includeToken: true,responseStatusCode=401}\n"
+            'includeToken=true,status="401"\n'
             # Base64 padding after a flag lead-in ends the credential; it is not the next field.
             "clientSecret: true,fakeB64PadValue19==\n"
             "clientSecret=true,fakeEqFlag2\n"
@@ -14567,8 +14568,8 @@ def updated() {}
             assert redacted in report, f"{redacted!r} missing from the report: {report!r}"
         assert "the one-time-token: expired yesterday" in report, (
             f"a hyphenated word in prose was redacted as a header: {report!r}")
-        assert "{includeToken: true,responseStatusCode=401}" in report, (
-            f"a flag and the field after it were redacted as a credential: {report!r}")
+        for kept in ("{includeToken: true,responseStatusCode=401}", 'includeToken=true,status="401"'):
+            assert kept in report, f"a flag and the field after it were redacted as a credential: {report!r}"
         # Also a short quoted value after a prose key, an escaped-quote value after `=`, a header
         # value inside an inline object (the rest of the object survives) and a bare Api-Key.
         for redacted in ('auth="<redacted>"', r'clientSecret=\"<redacted>\"',

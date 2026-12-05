@@ -817,8 +817,10 @@ private String _bugReportScrubSecrets(String text) {
     // and redacting it only hides what the call asked for. It counts as a flag only where the
     // value ends (a comma or semicolon then a space or the end of the text counts), a structure
     // closes or the next field starts; `true,hunter2` is a credential that begins with a flag.
-    // A next field's `=` has a value after it: base64 padding (YWJj==, aGk=) ends a credential.
-    String nextField = /["']?[\w.-]+["']?[ \t]*(?::|=(?=[^=\s"',;&}\])]))/
+    // A next field's `=` has a value after it: a character, a quote, or a space then a digit or
+    // quote. Base64 padding (YWJj==, aGk=) is none of these, so it ends a credential. `= word` is
+    // not taken as a field either, because `<base64>= then retried` would then leak the secret.
+    String nextField = /["']?[\w.-]+["']?[ \t]*(?::|=(?=[^=\s,;&}\])]|[ \t]*["']|[ \t]+[0-9]))/
     String notFlag = /(?!(?:true|false|null)(?:(?![^\s"'&}\])])|[,;](?:(?!\S)|[ \t]*${nextField})))/
     // A value opening with an escaped quote is left to the quoted rule, which finds its close.
     String out = text.replaceAll(/(?i)${start}(${keys})=${notFlag}(?!\\["'])[^&\s"']+/, '$1=<redacted>')

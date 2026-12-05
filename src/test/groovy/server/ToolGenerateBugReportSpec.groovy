@@ -1885,6 +1885,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'password: true,aGVsbG8x='                     | 'aGVsbG8x'               | 'password: <redacted>'
         'X-Client-Secret: true,YWJjZGVm=='             | 'YWJjZGVm'               | 'X-Client-Secret: <redacted>'
         'X-Client-Secret: ab1,YWJjZGVm=='              | 'YWJjZGVm'               | 'X-Client-Secret: <redacted>'
+        'password: true,aGVsbG8x= then retried'        | 'aGVsbG8x'               | 'password: <redacted> then retried'
         'X-Auth-Token: Bearer abc'     | 'Bearer abc'         | 'X-Auth-Token: Bearer <redacted>'
     }
 
@@ -2059,6 +2060,10 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'flags includeToken=true; next',
             '{includeToken: true,responseStatusCode=401}',
             '{includeToken: true,status:401}',
+            // A next field's value may be quoted or follow a space; only bare padding ends a credential.
+            'includeToken=true,status="401"',
+            "includeToken=true,status='ok'",
+            '{includeToken:true,responseStatusCode= 401}',
             'wifiPassword: short',
         ]
     }
