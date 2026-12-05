@@ -14584,8 +14584,12 @@ def updated() {}
             "title": "E2E long-paste probe",
             "expected": "a long paste is scrubbed",
             "actual": "the call failed",
-            "llmClient": "hubitat-e2e-suite",
-            "llmModel": "n/a (automated suite)",
+            # Agent-supplied fields reach the report, title, submit URL and result, so a
+            # credential in one is scrubbed there too.
+            "llmClient": "hubitat-e2e-suite password=fakeField1",
+            "llmModel": "n/a token=fakeField2",
+            "failingTool": "hub_set_rule token=fakeField3",
+            "nativeAppId": "clientSecret=fakeField4",
             "verbatimToolCalls": "hub_get_logs({}) -> long output",
             "clientLogs": long_paste,
         })
@@ -14595,6 +14599,12 @@ def updated() {}
             f"the long quoted value was not redacted: {long_report[-600:]!r}")
         assert "fakeLong1" not in long_report, (
             f"a credential after a long dotted run survived: {long_report[-600:]!r}")
+        from urllib.parse import unquote_plus
+        field_blob = json.dumps(long_result) + unquote_plus(long_result.get("submitUrl") or "")
+        leaked_fields = [f"fakeField{i}" for i in range(1, 5) if f"fakeField{i}" in field_blob]
+        assert not leaked_fields, f"agent-supplied fields leaked {leaked_fields}: {field_blob[:800]!r}"
+        assert long_result.get("failingTool") == "hub_set_rule token=<redacted>", (
+            f"failingTool was not scrubbed: {long_result.get('failingTool')!r}")
 
         # Public mode withholds both pasted sections outright, credentials or not, and
         # includeRawLogs=true cannot opt them back in.
