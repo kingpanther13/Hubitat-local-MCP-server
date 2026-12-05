@@ -244,7 +244,7 @@ def toolGenerateBugReport(args) {
         preflight: _bugReportPreflight(issueType, includeRawLogs, privacyMode),
         instructions: "1. Work through preflight and missingContext: gather what is missing; where an item asks you to confirm llmClient or llmModel with the user, ask them rather than guessing. 2. Open submitUrl; the GitHub issue title is pre-filled. 3. Type a short description of what you were doing in the free-text field at the top of the form ('What happened' on the bug template). 4. Paste the 'report' content into the 'Agent report output' field. Privacy: if you are an LLM, attempt to replace any identifiable hub names, rule names, device names, app IDs, hub variable names, IPs, filenames, access tokens, MCP endpoint URLs and any credentials with placeholders before sharing this report. Either way, the user MUST review the final report for sensitive details before submitting -- public mode is a best-effort assist, not a guarantee."
     ]
-    if (labelArgs.failingTool) result.failingTool = labelArgs.failingTool
+    if (labelArgs.failingTool) result.failingTool = _bugReportField(labelArgs.failingTool)
     if (inferredTool) result.failingToolSource = "retained_error"
     if (history.error) {
         result.logs.error = history.error
@@ -368,10 +368,10 @@ private Map _bugReportEnvironmentSummary(args, String privacyMode, Map identity)
         nativeRm: _bugReportNativeRmStatus(),
         deviceCount: selectedDevices?.size() ?: 0,
         connection: _isCloudRequest() ? "cloud" : "local",
-        clientSelfReport: identityError ? "unavailable (server-side identity read failed: ${identityError})".toString() : _bugReportClientLine(client as Map),
+        clientSelfReport: identityError ? "unavailable (server-side identity read failed: ${identityError})".toString() : _bugReportScrubSecrets(_bugReportClientLine(client as Map)),
         protocolVersion: identityError ? "unavailable (server-side identity read failed: ${identityError})".toString() : (client?.protocolVersion ? "${client.protocolVersion} (${client.era ?: 'unknown'})" : "not reported by client"),
-        llmClient: _mcpClientString(args.llmClient) ?: "Not provided",
-        llmModel: _mcpClientString(args.llmModel) ?: "Not provided",
+        llmClient: _bugReportField(args.llmClient) ?: "Not provided",
+        llmModel: _bugReportField(args.llmModel) ?: "Not provided",
         settingsLines: _bugReportSettingsLines(privacyMode)
     ]
 }
@@ -511,7 +511,7 @@ private List _bugReportMissingContext(args, String issueType, Map client, String
         if (unidentified) ask = "${ask} The server could not identify the client (${why}): do NOT guess or infer it -- ask the user.".toString()
         missing << [field: "llmClient", ask: ask]
     } else if (unidentified) {
-        missing << [field: "llmClient", ask: "Confirm with the user that '${_mcpClientString(args.llmClient)}' is the host app they run: the server could not identify the client (${why}), so an inferred value must not stand.".toString()]
+        missing << [field: "llmClient", ask: "Confirm with the user that '${_bugReportField(args.llmClient)}' is the host app they run: the server could not identify the client (${why}), so an inferred value must not stand.".toString()]
     }
     if (blank(args.llmModel)) {
         missing << [field: "llmModel", ask: "Ask the user which model is in use (Claude Opus 5, Sonnet 5, GPT-5, ...) and pass it as llmModel -- do not guess."]
@@ -604,7 +604,7 @@ private Map _bugReportRuleInfo(args) {
 
 private String _bugReportSuggestedTitle(args, String issueType) {
     def prefix = ["bug": "[bug]", "enhancement": "[feature]", "agent_behavior": "[agent-behavior]"][issueType]
-    def toolCtx = _mcpClientString(args.failingTool)
+    def toolCtx = _bugReportField(args.failingTool)
     def userTitle = _bugReportScrubSecrets(args.title?.toString()?.trim()) ?: "Issue report"
     def body = toolCtx ? "${toolCtx}: ${userTitle}" : userTitle
     def full = "${prefix} ${body}"
@@ -624,17 +624,23 @@ private String _bugReportSubmitUrl(String issueType, String suggestedTitle, Map 
         "&mcp_version=${encField(env?.version)}" +
         "&hub_firmware=${encField(env?.hubFirmware)}" +
         "&mcp_client=${encField("${env?.llmClient} / ${env?.clientSelfReport}")}"
-    def failingTool = _mcpClientString(args?.failingTool)
+    def failingTool = _bugReportField(args?.failingTool)
     if (failingTool && issueType != "enhancement") {
         url += "&failing_tool=${encField(failingTool)}"
     }
     return url.toString()
 }
 
+// Agent-supplied values are matched raw when scoping logs, so they are scrubbed only where they
+// are rendered.
+private String _bugReportField(value) {
+    return _bugReportScrubSecrets(_mcpClientString(value))
+}
+
 private String _bugReportFormatLogEntry(entry) {
     def ts = formatTimestamp(entry.timestamp)
     def lvl = entry.level?.toString()?.toUpperCase()
-    def tool = entry.details?.tool ? " [tool=${entry.details.tool}]" : ""
+    def tool = entry.details?.tool ? " [tool=${_bugReportField(entry.details.tool)}]" : ""
     def ruleRef = entry.ruleId ? " (Rule: ${entry.ruleId})" : ""
     // Tag known-benign RM-internal noise so a maintainer reading this report
     // doesn't chase it as a real failure (see _isBenignRmInternalNoise).
@@ -661,10 +667,10 @@ private String _bugReportBuildMarkdown(Map params) {
     def expectedActualHeader = issueType == "enhancement" ? "## Request" : (issueType == "agent_behavior" ? "## Agent Behavior" : "## Bug Description")
     def relevantLines = scopedLogs.relevant.collect { _bugReportFormatLogEntry(it) }
     def otherLines = scopedLogs.includedUnrelated ? scopedLogs.other.collect { _bugReportFormatLogEntry(it) } : []
-    // Agent-supplied identifiers land in a markdown bullet, so they are flattened and capped
-    // the same way a client's self-reported name is.
-    def failingTool = _mcpClientString(args.failingTool)
-    def nativeAppId = _mcpClientString(args.nativeAppId)
+    // Agent-supplied identifiers land in a markdown bullet, so they are flattened and capped the
+    // same way a client's self-reported name is, and scrubbed like any other agent text.
+    def failingTool = _bugReportField(args.failingTool)
+    def nativeAppId = _bugReportField(args.nativeAppId)
     def failingToolLine = failingTool ? "- **Failing tool:** ${failingTool}${params.inferredTool ? ' (inferred from the newest retained error; not stated by the reporter)' : ''}\n" : ""
     def nativeAppLine = nativeAppId ? "- **Native RM app id:** ${nativeAppId}\n" : ""
     def reproSection = args.stepsToReproduce ? "\n### Steps to Reproduce\n${_bugReportWrap(_bugReportScrubSecrets(args.stepsToReproduce.toString()))}\n" : ""

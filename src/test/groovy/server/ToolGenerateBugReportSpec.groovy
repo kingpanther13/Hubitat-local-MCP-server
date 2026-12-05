@@ -577,6 +577,53 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         !result.submitUrl.contains('failing_tool=')
     }
 
+    def "agent-supplied fields are scrubbed where they are rendered and still scope the logs raw"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        String tool = 'hub_set_rule token=fakeTool9x1'
+        seedLogs([
+            logEntry(level: 'error', details: [tool: tool], nativeAppId: 'clientSecret=fakeApp99', message: 'the_real_failure'),
+            logEntry(level: 'error', details: [tool: 'other_tool'], message: 'unrelated_failure'),
+        ])
+        seedClientReadFailure('boom')
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([
+            failingTool : tool,
+            nativeAppId : 'clientSecret=fakeApp99',
+            llmClient   : 'Claude password=fakeClient77',
+            llmModel    : 'opus token=fakeModel88',
+        ]))
+        String url = URLDecoder.decode(result.submitUrl as String, 'UTF-8')
+
+        then: 'the raw values still pick out the matching log line'
+        result.report.contains('the_real_failure')
+        !result.report.contains('unrelated_failure')
+
+        and: 'the tag keeps its bracket and colon around the scrubbed tool name'
+        result.report.contains('[tool=hub_set_rule token=<redacted>]: the_real_failure')
+
+        and: 'no rendered copy carries the credential'
+        [result.report, result.suggestedTitle, url, result.failingTool, result.missingContext.toString()].every { !it.contains('fake') }
+        result.failingTool == 'hub_set_rule token=<redacted>'
+        result.missingContext.find { it.field == 'llmClient' }.ask.contains("'Claude password=<redacted>'")
+    }
+
+    def "a credential in the client's self-reported name is redacted"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+        seedClient(clientRecord(name: 'claude-ai token=fakeSelf55'))
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs())
+
+        then:
+        result.report.contains('token=<redacted>')
+        !result.report.contains('fakeSelf55')
+        !URLDecoder.decode(result.submitUrl as String, 'UTF-8').contains('fakeSelf55')
+    }
+
     // ---------- title truncation ----------
 
     def "suggested title truncates to 140 chars with ellipsis when prefix+tool+title overflows"() {
