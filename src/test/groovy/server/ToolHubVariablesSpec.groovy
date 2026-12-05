@@ -602,6 +602,23 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         !hubGet.calls.any { it.path.startsWith('/hub2/addVarToMesh/') }
     }
 
+    // A name holding regex characters, such as X(1), matches only when quoted with \Q...\E.
+    def "every served change-history pattern quotes the name with \\Q...\\E"() {
+        given:
+        String quoted = "pattern='^variable:\\Q<name>\\E\$'"
+        def getVariableDef = script.getAllToolDefinitions().find { it.name == 'hub_get_variable' }
+        def gateways = script.getGatewayConfig()
+        String guide = script.getToolGuideSections().variables
+
+        expect:
+        getVariableDef.description.contains(quoted)
+        gateways.hub_manage_variables.summaries.hub_get_variable.contains(quoted)
+        gateways.hub_read_variables.summaries.hub_get_variable.contains(quoted)
+        guide.contains("pattern='^variable:\\Q<name>\\E\$'")
+        guide.contains('caps a pattern at 100 characters')
+        !guide.contains("pattern='^variable:<name>\$'")
+    }
+
     // -------- toolSetVariable typed hub-variable writes --------
 
     @spock.lang.Unroll
