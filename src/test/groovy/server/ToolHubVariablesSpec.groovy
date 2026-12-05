@@ -634,6 +634,8 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         then:
         captured == [expected]
         captured[0].getClass() == expected.getClass()
+        // The hub stores the value's text, so the text is checked too: 1E+3 equals 1000 by compareTo.
+        captured[0].toString() == expected.toString()
         result == [success: true, name: 'v', value: expected, source: 'hub']
 
         where:
@@ -645,6 +647,8 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         'integer'    | '-9223372036854775808' | Long.MIN_VALUE
         'bigdecimal' | '1.50'   | new BigDecimal('1.50')
         'bigdecimal' | 3        | new BigDecimal('3')
+        'bigdecimal' | '1e3'    | new BigDecimal('1000')
+        'bigdecimal' | '1.5e1'  | new BigDecimal('15')
         'boolean'    | 'TRUE'   | true
         'boolean'    | false    | false
         'string'     | 5        | '5'
