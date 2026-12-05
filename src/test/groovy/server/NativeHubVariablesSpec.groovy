@@ -406,6 +406,50 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         posts() == [[method: 'POST', path: '/hub2/variables/remove', body: [name: 'Counter', acknowledgeUse: false]]]
     }
 
+    def 'deleting a hub variable also deletes a same-name rule-engine variable and keeps the others'() {
+        given:
+        seed('Counter')
+        stateMap.ruleVariables = [Counter: 'old rule value', other: 'kept']
+        when:
+        def result = script.toolDeleteHubVariable([confirm: true, name: 'Counter'])
+        then:
+        result.success
+        result.source == 'hub'
+        result.ruleEngineCopyDeleted == true
+        !variables.containsKey('Counter')
+        stateMap.ruleVariables == [other: 'kept']
+        when: 'the name is gone from both stores'
+        script.toolGetVariable([name: 'Counter'])
+        then:
+        def notFound = thrown(IllegalArgumentException)
+        notFound.message.contains('Variable not found: Counter')
+    }
+
+    def 'deleting a hub variable without a same-name rule-engine variable reports ruleEngineCopyDeleted false'() {
+        given:
+        seed('Counter')
+        stateMap.ruleVariables = [other: 'kept']
+        when:
+        def result = script.toolDeleteHubVariable([confirm: true, name: 'Counter'])
+        then:
+        result.success
+        result.ruleEngineCopyDeleted == false
+        stateMap.ruleVariables == [other: 'kept']
+    }
+
+    def 'a hub delete that does not land leaves the same-name rule-engine variable alone'() {
+        given:
+        seed('Counter')
+        persistWrites = false
+        stateMap.ruleVariables = [Counter: 'old rule value']
+        when:
+        def result = script.toolDeleteHubVariable([confirm: true, name: 'Counter'])
+        then:
+        !result.success
+        !result.containsKey('ruleEngineCopyDeleted')
+        stateMap.ruleVariables == [Counter: 'old rule value']
+    }
+
     def 'in use deletion refuses without force then sends explicit acknowledgeUse'() {
         given:
         seed('Counter', 'Number', 1, [[id: 81, label: 'Heating']])
