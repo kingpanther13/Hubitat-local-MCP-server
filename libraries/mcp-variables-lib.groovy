@@ -1072,8 +1072,8 @@ private _hubVariableValueFor(String name, String type, value, current = null) {
             catch (NumberFormatException ignored) { }
             throw new IllegalArgumentException("Hub variable '${name}' is a Number (integer): value must be a whole number in the Java Long range (-9223372036854775808..9223372036854775807) such as 42, got: ${value}")
         case "bigdecimal":
-            // The hub stores the value's text: a negative scale would store 1e3 as 1E+3. Past the hub's
-            // 1024-character limit the value is left as is for the hub to refuse, rather than expanded.
+            // The hub stores the value's text: a negative scale would store 1e3 as 1E+3. An exponent past
+            // 1024 digits is sent as is, since expanding 1e5000000 took the hub about 15 seconds.
             try {
                 if (text) {
                     BigDecimal decimal = new BigDecimal(text)

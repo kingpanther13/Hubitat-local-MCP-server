@@ -651,7 +651,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         'bigdecimal' | 3        | new BigDecimal('3')
         'bigdecimal' | '1e3'    | new BigDecimal('1000')
         'bigdecimal' | '1.5e1'  | new BigDecimal('15')
-        // Past the hub's 1024-character limit the value is not expanded; the hub refuses it.
+        // An exponent past 1024 digits is sent as is rather than expanded.
         'bigdecimal' | '1e2000' | new BigDecimal('1e2000')
         'boolean'    | 'TRUE'   | true
         'boolean'    | false    | false
