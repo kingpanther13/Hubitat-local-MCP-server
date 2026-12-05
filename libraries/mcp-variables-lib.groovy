@@ -1065,11 +1065,11 @@ private _hubVariableValueFor(String name, String type, value, current = null) {
     String text = value?.toString()?.trim()
     switch (type) {
         case "integer":
-            try {
-                // A Number hub variable holds a Java Long.
-                if (text ==~ /[+-]?\d+/) return new BigDecimal(text).longValueExact()
-                if (value instanceof Number) return new BigDecimal(value.toString()).longValueExact()
-            } catch (ArithmeticException ignored) { }
+            // A Number hub variable holds a Java Long. Text and JSON numbers are read alike, so "5.0" and 5.0
+            // are both 5 and a fraction is refused.
+            try { if (text) return new BigDecimal(text).longValueExact() }
+            catch (ArithmeticException ignored) { }
+            catch (NumberFormatException ignored) { }
             throw new IllegalArgumentException("Hub variable '${name}' is a Number (integer): value must be a whole number in the Java Long range (-9223372036854775808..9223372036854775807) such as 42, got: ${value}")
         case "bigdecimal":
             // The hub stores the value's text: a negative scale would store 1e3 as 1E+3.
