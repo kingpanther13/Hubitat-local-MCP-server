@@ -16460,25 +16460,22 @@ def updated() {}
         ONLY place it is exercised live. Cap 1 + one slow bulk variable create saturates it,
         and the second write must be refused BEFORE dispatch -- the refusal is what proves
         the lease was taken, since nothing else on the wire reports an in-flight write.
-        Probes start as soon as the holder thread starts and then fire on a fixed interval, each
-        from its own client instance, so one slow relay round trip cannot leave the holder's
-        window unprobed. A probe refused by another probe (the refusal names hub_set_variable)
-        is ignored; only a refusal naming hub_create_variable counts. If a probe reaches the hub
-        first (the holder is refused instead), the holder is retried, up to three attempts, once
-        its fixtures are verified absent."""
+        Probes start as soon as the holder thread starts and then fire every 0.2 s, each from
+        its own client instance, so one slow relay round trip cannot leave the holder's window
+        unprobed. A probe refused by another probe (the refusal names hub_set_variable) is
+        ignored; only a refusal naming hub_create_variable counts. The race can be lost two ways,
+        and each is retried, up to three attempts: a probe reaches the hub first (the holder is
+        refused; retried once its fixtures are verified absent, with a longer head start), or a
+        fast hub finishes the holder before any probe lands. Each attempt creates fresh names, so
+        a retry never collides with variables an earlier attempt created."""
         suffix = _run_artifact_suffix()
-        items = write_cap_variable_items(f"{PREFIX}WriteCap_{suffix}")
-        slow_names = [item["name"] for item in items]
         probe_name = f"{PREFIX}WriteCapProbe_{suffix}"
-        print(f"    WRITE_CAP workload: {len(items)} real variable creates")
+        all_slow_names: list[str] = []
 
         bg = self._thread_client()
 
-        # Track before creating -- only the CI purge prefix-sweeps variables, so a crash between
-        # a create landing and a later append would strand them on the hub.
-        self.created_variable_names.extend(slow_names)
-
         slow: dict[str, Any] = {}
+        items: list[dict[str, str]] = []
         started = threading.Event()
 
         def _hold_the_slot() -> None:
@@ -16529,10 +16526,19 @@ def updated() {}
 
         refusal = None
         probes = 0
+        head_start = 0.0
+        slow_names: list[str] = []
         try:
             self._create_variable(probe_name, "String", "idle")
             self._set_write_cap(1)
             for attempt in range(1, 4):
+                items = write_cap_variable_items(f"{PREFIX}WriteCap_{suffix}_{attempt}")
+                slow_names = [item["name"] for item in items]
+                print(f"    WRITE_CAP attempt {attempt} workload: {len(items)} real variable creates")
+                # Track before creating -- only the CI purge prefix-sweeps variables, so a crash between
+                # a create landing and a later append would strand them on the hub.
+                self.created_variable_names.extend(slow_names)
+                all_slow_names.extend(slow_names)
                 slow.clear()
                 started.clear()
                 bg.op_timings.clear()
@@ -16542,9 +16548,9 @@ def updated() {}
                 worker.start()
                 try:
                     assert started.wait(timeout=10), "the background write did not start"
-                    # Attempt 1 probes at once (a fast hub finishes the holder in under a second);
-                    # each retry gives the holder a longer head start for the relay-latency case.
-                    time.sleep(0.4 * (attempt - 1))
+                    # Probe at once (a fast hub finishes the holder in under a second); only a
+                    # retry after a probe won the race gives the holder a head start.
+                    time.sleep(head_start)
                     deadline = time.monotonic() + 60
                     while worker.is_alive() and not refused.is_set() and time.monotonic() < deadline:
                         probes += 1
@@ -16552,7 +16558,7 @@ def updated() {}
                                                  name=f"e2e-write-cap-probe-{probes}", daemon=True)
                         probe.start()
                         probe_threads.append(probe)
-                        refused.wait(0.5)
+                        refused.wait(0.2)
                 finally:
                     # Restore is a capped write, so the holder and every probe must finish first.
                     worker.join(timeout=180)
@@ -16578,8 +16584,13 @@ def updated() {}
                         blocker = write_cap_holder_retry_blocker(payload, inventory, slow_names)
                         if blocker is None:
                             print("    WRITE_CAP probe won the race; absent holder fixtures verified before retry")
+                            head_start += 0.4
                             continue
                         print(f"    WRITE_CAP probe won the race; retry declined: {blocker}")
+                if refusal is None and "error" not in slow and (slow.get("response") or {}).get("success") is True \
+                        and attempt < 3:
+                    print("    WRITE_CAP holder finished before any probe was refused; retrying with fresh names")
+                    continue
                 break
             assert not worker.is_alive(), \
                 "the in-flight write never finished; the cap state is unknown"
@@ -16621,7 +16632,7 @@ def updated() {}
                   "while hub_create_variable held the slot")
         finally:
             self._set_write_cap(0)
-            for name in [probe_name, *slow_names]:
+            for name in [probe_name, *all_slow_names]:
                 self._delete_variable_safe(name)
 
     # -----------------------------------------------------------------------
