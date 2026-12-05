@@ -217,9 +217,7 @@ definition(
 // Virtual-device tools (issue #209 modularization).
 #include mcp.McpVirtualDevicesLib
 
-// Hub variable + connector tools (issue #209 modularization). The subscription
-// handlers move too: string-literal subscribe()/schedule() handler names resolve
-// on the compiled class after the #include paste (AGENTS.md library notes).
+// Hub variable + connector tools (issue #209 modularization).
 #include mcp.McpVariablesLib
 
 // Legacy custom-rule engine tools (issue #209 modularization). The child app
@@ -7309,7 +7307,7 @@ def executeTool(toolName, args, boolean bpsChecked = false) {
 // toolEnableRule/toolDisableRule/toolToggleRule removed in v0.8.1 (dead code since v0.8.0 merged into hub_update_custom_rule)
 
 
-// ===== /hub2/hubData diagnostics: pending platform update + hub health alerts =====
+// ===== Variable access for the legacy custom-rule child app =====
 
 
 // Helper method for child apps to get variable values. Issue #92: switched
@@ -12933,7 +12931,7 @@ The hub records each hub-variable change as a location event named `variable:<na
 
 ### hub_set_variable: value
 
-For an existing hub variable the value must fit its declared type, and is refused before anything is written otherwise: Number takes a whole number in the 64-bit (Java Long) range (`42`, `"3000000000"`; `5.0` or `"5.0"` is read as 5, a fraction is refused), Decimal a number (`1.5`; sent as plain text, so `1e3` is stored as `1000`, as `hub_create_variable` does), Boolean `true`/`false`, String any text. A DateTime keeps its kind (see "DateTime kinds"), hub-local with offsets ignored and seconds dropped: a date-and-time variable takes `2026-03-05T08:15` or `{date, time}`, a date-only one `2026-03-05` or `{date}` (stored as `2026-03-05T99:99:99.999-9999`), a time-only one `08:15` or `{time}` (stored as `9999-99-99T08:15:00.000` plus the hub zone's current offset). Each also takes its own stored form, so a value read with `hub_get_variable` can be written back unchanged. A value of another kind is refused rather than changing the kind. The result's `value` is what was stored. If the hub does not take a valid value (for example a variable linked from another hub over Hub Mesh, which is changed on its source hub), the result is `success:false` and nothing is written elsewhere. A name that is not a hub variable is stored as a rule-engine variable.
+For an existing hub variable the value must fit its declared type, and is refused before anything is written otherwise: Number takes a whole number in the 64-bit (Java Long) range (`42`, `"3000000000"`; `5.0` or `"5.0"` is read as 5, a fraction is refused), Decimal a number (`1.5`; sent as plain text, so `1e3` is stored as `1000`, as `hub_create_variable` does), Boolean `true`/`false`, String any text. A DateTime keeps its kind (see "DateTime kinds"), hub-local with offsets ignored and seconds dropped: a date-and-time variable takes `2026-03-05T08:15` or `{date, time}`, a date-only one `2026-03-05` or `{date}` (stored as `2026-03-05T99:99:99.999-9999`), a time-only one `08:15` or `{time}` (stored as `9999-99-99T08:15:00.000` plus the hub zone's current offset). Each also takes its own stored form, so a value read with `hub_get_variable` can be written back unchanged. A value of another kind is refused rather than changing the kind. The result's `value` is the value sent to the hub; read it back with `hub_get_variable` to see what the hub stored. If the hub does not take a valid value (for example a variable linked from another hub over Hub Mesh, which is changed on its source hub), the result is `success:false` and nothing is written elsewhere. A name that is not a hub variable is stored as a rule-engine variable.
 
 ### hub_set_variable: increment
 
@@ -12984,7 +12982,7 @@ The read-back must show the requested kind. "DateTime kinds" above shows how the
 
 **Constraints:**
 - The hub checks names itself and refuses a bad or duplicate name before writing; its message, which states the naming rules, comes back in `error` (for a bulk item, in that item's `error`).
-- The value goes through the same check as `hub_set_variable` (see "hub_set_variable: value"), so a value that does not fit the type is refused, with the same message, before anything is sent. The hub stores the value text as sent, so the tool sends the canonical text (`TRUE` becomes `true`, `+7` becomes `7`, `1e3` becomes `1000`). An empty String is a valid value.
+- The value goes through the same check as `hub_set_variable` (see "hub_set_variable: value"), so a value that does not fit the type is refused before anything is sent. The hub stores the value text as sent, so the tool sends the canonical text (`TRUE` becomes `true`, `+7` becomes `7`, `1e3` becomes `1000`). An empty String is a valid value.
 
 **Expose to device-only apps:**
 - To also expose the variable to device-only apps, follow up with `hub_create_connector`.

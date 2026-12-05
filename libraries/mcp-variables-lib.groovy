@@ -679,8 +679,8 @@ private void _refuseUnknownDateTimeKeys(value) {
 }
 
 // One create POST, then one read-back that must match the requested type, value and DateTime kind.
-// Values go through hub_set_variable's conversion, so both refuse the same input with the same message
-// before any write, and the hub receives canonical text (it stores the text as given).
+// Values go through the same check as hub_set_variable, so both refuse the same input before any write,
+// and the hub receives canonical text (it stores the text as given).
 // Throws on validation, a refused POST, or a read-back that disagrees.
 private Map _createOneVariable(String name, String type, value) {
     def expectedType = [Number: "integer", Decimal: "bigdecimal", String: "string", Boolean: "boolean", DateTime: "datetime"][type]
@@ -1364,7 +1364,7 @@ def _getAllToolDefinitions_partVariables() {
                 type: "object",
                 properties: [
                     name: [type: "string", description: "Variable name"],
-                    value: [type: "string", description: "Variable value (string, number, or boolean as string).[[FLAT_TRIM]] Optional when meshShared is given.[[/FLAT_TRIM]]"],
+                    value: [description: "New value: text, a number, true/false, or a DateTime value.[[FLAT_TRIM]] A DateTime takes text such as 2026-02-04T14:00 or a {date, time} map. Optional when meshShared is given.[[/FLAT_TRIM]]"],
                     increment: [type: "number", description: "[[FLAT_TRIM]]Add this amount atomically to a Number/Decimal hub variable (instead of value; send alone).[[/FLAT_TRIM]]"],
                     meshShared: [type: "boolean", description: "Hub Mesh: share/unshare this hub variable.[[FLAT_TRIM]] true shares into the mesh, false unshares; hub variables only; may accompany value or stand alone.[[/FLAT_TRIM]]"]
                 ],
