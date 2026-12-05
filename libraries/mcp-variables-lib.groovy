@@ -686,7 +686,10 @@ private Map _createOneVariable(String name, String type, value) {
     def expectedType = [Number: "integer", Decimal: "bigdecimal", String: "string", Boolean: "boolean", DateTime: "datetime"][type]
     Map dt = (expectedType == "datetime") ? _dateTimeInput(name, value) : null
     def typed = (dt != null) ? dt.stored : _hubVariableValueFor(name, expectedType, value)
-    def body = [name: name, type: expectedType, value: (typed instanceof BigDecimal && typed.scale() >= 0) ? typed.toPlainString() : typed.toString()]
+    // Plain text keeps 0.0000001 from reaching the hub as 1E-7, but only while the digits fit the hub's
+    // 1024-character limit: expanding 1e-2000 or 1e-100000 made a create the hub refused.
+    boolean plain = typed instanceof BigDecimal && typed.scale() >= 0 && typed.scale() <= 1000
+    def body = [name: name, type: expectedType, value: plain ? typed.toPlainString() : typed.toString()]
     // The hub's page posts the kind as mode, with the date and/or time; a date-only or time-only value is that part alone.
     if (dt != null) {
         body.mode = dt.kind

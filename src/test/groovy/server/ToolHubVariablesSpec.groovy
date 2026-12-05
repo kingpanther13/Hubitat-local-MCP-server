@@ -1635,6 +1635,8 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         'Number'  | '5.0'   | '5'
         'Decimal' | '1e3'   | '1000'
         'Decimal' | '1e2000' | '1E+2000'
+        'Decimal' | '1e-2000' | '1E-2000'
+        'Decimal' | '0.0000001' | '0.0000001'
         'Decimal' | '1.50'  | '1.50'
         'String'  | 'x y'   | 'x y'
     }
