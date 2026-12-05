@@ -13281,6 +13281,13 @@ def updated() {}
             big_read = self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_get_variable", "args": {"name": num_name}})
             assert big_read.get("value") == 3000000000, f"the Long-range value did not read back: {big_read}"
+            # A whole number written with a fraction is that number, as hub_create_variable takes it.
+            whole = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_set_variable", "args": {"name": num_name, "value": "5.0"}})
+            assert whole.get("success") is True and whole.get("value") == 5, f"a set of \"5.0\" on a Number failed: {whole}"
+            whole_read = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_get_variable", "args": {"name": num_name}})
+            assert whole_read.get("value") == 5, f"\"5.0\" did not read back as 5: {whole_read}"
             restored = self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_set_variable", "args": {"name": num_name, "value": 3}})
             assert restored.get("success") is True and restored.get("value") == 3, f"setting the Number back failed: {restored}"
