@@ -804,52 +804,61 @@ private String _bugReportScrubSecrets(String text) {
     String narrowKeys = "${named}|signature|authorization|cookie"
     // An environment variable or header carries the key as a SUFFIX (MCP_ACCESS_TOKEN=,
     // X-Client-Secret:), so a key may start right after a separator; a plain word ending in the
-    // key (monkey=) is not matched. Starting there, rather than scanning a prefix up to the key,
-    // keeps a long dotted run from being rescanned from every dot and has no length limit.
+    // key (monkey=) is not matched. Starting at a separator, instead of matching the whole name
+    // before the key, keeps a long dotted run linear, and a name of any length still works.
     String start = /(?:(?<![\w-])|(?<=[_.-]))/
     // A flag or a null field (includeToken=true, hasStoredPassword:false) holds no credential,
     // and redacting it only hides what the call asked for. It counts as a flag only where the
-    // value ends (a comma or semicolon then a space counts), a structure closes or the next field
-    // starts; `true,hunter2` is a credential that happens to begin with one.
+    // value ends (a comma or semicolon then a space or the end of the text counts), a structure
+    // closes or the next field starts; `true,hunter2` is a credential that begins with a flag.
     String notFlag = /(?!(?:true|false|null)(?:(?![^\s"'&}\])])|[,;](?:(?!\S)|[ \t]*["']?[\w.-]+["']?[ \t]*[:=])))/
     // A value opening with an escaped quote is left to the quoted rule, which finds its close.
     String out = text.replaceAll(/(?i)${start}(${keys})=${notFlag}(?!\\["'])[^&\s"']+/, '$1=<redacted>')
     // Escaped JSON ({\"clientSecret\":\"...\"}) gets its own pass: a quote inside such a value is
     // escaped twice (\\\"). The generic rule below pairs that doubled backslash as one escape and
     // takes the \" ending \\\" as the close, leaving the rest of the value behind. Here a doubled
-    // backslash escapes the next token, so only a single \" closes the value.
-    out = out.replaceAll(/(?i)${start}((?:\\")?(?:${narrowKeys})\\"[ \t]*:[ \t]*\\")(?:\\\\(?:\\.|[^\\\r\n])|\\[^"\\\r\n]|[^\\"\r\n])*+(\\")/, '$1<redacted>$2')
-    // The quoted forms take every key after `=`, but only the narrow keys after a colon, so prose
-    // such as "auth: 'failed'" is left alone.
-    String keyed = /(?:(?:${keys})\\?["']?[ \t]*=|(?:${narrowKeys})\\?["']?[ \t]*:)/
+    // backslash escapes the next token, so only a single \" closes the value; with no close (a
+    // truncated line) it runs to the line end, so the generic rule never sees it. The loop is
+    // possessive for the stack reason given on the quoted rule.
+    out = out.replaceAll(/(?i)${start}((?:\\")?(?:${narrowKeys})\\"[ \t]*:[ \t]*\\")(?:\\\\(?:\\.|[^\\\r\n])|\\[^"\\\r\n]|[^\\"\r\n])*+(\\"|(?![^\r\n]))/, '$1<redacted>$2')
+    // The quoted forms take the narrow keys after `=` or a colon. sig, auth and key are also
+    // ordinary words (auth: 'failed', key = "deviceId", data-key="row1"), so they count only
+    // written tight against `=` and not as the tail of a longer name.
+    String keyed = /(?:${start}\\?["']?(?:${narrowKeys})\\?["']?[ \t]*[:=][ \t]*|(?<![\w.-])\\?["']?(?:sig|auth|key)\\?["']?=)/
     // A quoted value is a credential whatever it looks like. It runs to the MATCHING quote, steps
     // over a backslash escape inside it, and takes an escaped quote too, so clientSecret=\"...\"
-    // and "x": "y" are covered; double-escaped JSON is the pass above. The loop is possessive:
-    // the scan is deterministic anyway, and a backtracking loop overflows the stack on a value of
-    // a few KB.
-    out = out.replaceAll(/(?i)${start}(\\?["']?${keyed}[ \t]*)(\\?["'])(?:(?!\2)(?:\\[^\r\n]|[^\\\r\n]))*+\2/, '$1$2<redacted>$2')
+    // and "clientSecret": "..." are covered; double-escaped JSON is the pass above. The loop is
+    // possessive: the scan is deterministic anyway, and a backtracking loop overflows the stack on
+    // a value of several thousand characters.
+    out = out.replaceAll(/(?i)(${keyed})(\\?["'])(?:(?!\2)(?:\\[^\r\n]|[^\\\r\n]))*+\2/, '$1$2<redacted>$2')
     // A quoted value with no closing quote (a truncated line, or a trailing backslash that escaped
     // it) is still a credential. It is redacted to the next whitespace: running to the line end
-    // would take the evidence after it, and a secret rarely holds a space.
-    out = out.replaceAll(/(?i)${start}(\\?["']?${keyed}[ \t]*\\?["'])(?!<redacted>)\S+/, '$1<redacted>')
+    // would take the evidence after it, and a secret rarely holds a space. The cost: prose such as
+    // secret: 'twas fine loses its next word.
+    out = out.replaceAll(/(?i)(${keyed}\\?["'])(?!<redacted>)\S+/, '$1<redacted>')
     // A header name (X-Client-Secret:, X-Auth-Token:, a bare Api-Key:) is not prose, but a
     // hyphenated word in a sentence ("the one-time-token: expired") looks the same. So the value
     // must look like a credential: a digit or a marker (= + / _ ~, or an inner dot), or 16+
-    // characters. A header secret of up to 15 letters and no digit or marker is missed; that is
-    // the price of leaving such prose readable. The value runs through a comma or semicolon inside
-    // it and ends at whitespace, a closing bracket, or a separator before the next field, so the
-    // rest of an inline object survives. The name is bounded, and may start after a hyphen, so
-    // a long hyphenated run neither backtracks nor overflows the stack. Authorization and Cookie
-    // headers have their own rules below; a scheme word is kept here too.
+    // characters -- looser than the 16+-with-a-digit gate the bare-key colon rule uses below. A
+    // value of up to 15 characters with no digit or marker (letters, `-`, and punctuation such as
+    // @ ! #) is missed; that is the price of leaving such prose readable. After a scheme word
+    // (Bearer, Basic, Digest, Token) any value goes: the scheme shows it is a header value.
+    // Authorization and Cookie headers have their own rules below.
+    // The value ends at whitespace, a quote or a closing bracket.
     String hv = /[^\s"',;})\]]/
+    // A comma or semicolon inside the value is crossed, unless a space, the end of the text or the
+    // next field follows it, so the rest of an inline object survives.
     String sep = /[,;](?=\S)(?!["']?[\w.-]+["']?[ \t]*[:=])/
     // `plain` is a value with no credential marker, so `shaped` asks for anything else, or length.
     String plain = /[^\s"',;})\]0-9=+\/_~.]*+(?:\.(?!${hv}))?+/
     String shaped = /(?:(?!${plain}(?:${sep}${plain})*+(?!${hv}|${sep}))|(?=(?:${hv}|${sep}){16}))/
-    out = out.replaceAll(/(?i)(?:(?<![\w-])|(?<=-))([A-Za-z0-9][A-Za-z0-9-]{0,63}-(?:${named})|api-key)[ \t]*:[ \t]*((?:(?:Bearer|Basic|Digest|Token)[ \t]+)?)${notFlag}(?!<redacted>)${shaped}${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')
+    // The name is bounded (64 characters) and may start after a hyphen, so a long hyphenated run
+    // costs linear time and cannot overflow the stack.
+    out = out.replaceAll(/(?i)(?:(?<![\w-])|(?<=-))([A-Za-z0-9][A-Za-z0-9-]{0,63}-(?:${named})|api-key)[ \t]*:[ \t]*((?:Bearer|Basic|Digest|Token)[ \t]+(?!<redacted>)|${notFlag}(?!<redacted>)${shaped})${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')
     // Unquoted after a colon, only a credential-SHAPED value goes: 16+ token characters carrying
-    // a digit or a base64 marker. Prose ("secret: rotated at midnight") survives.
-    out = out.replaceAll(/(?i)${start}(${narrowKeys})[ \t]*:[ \t]*(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1: <redacted>')
+    // a digit or a base64 marker. Prose ("secret: rotated at midnight") survives. A flag lead-in
+    // with no space after it (true,abc...) is taken too, so a flag survives only by the exemption.
+    out = out.replaceAll(/(?i)${start}(${narrowKeys})(\\?["']?)[ \t]*:[ \t]*(?:(?:true|false|null)[,;](?=\S))?(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1$2: <redacted>')
     // A password is often short and never prose-shaped, so the password family keeps the looser
     // "six or more non-space characters" rule instead of the credential-shape gate above.
     out = out.replaceAll(/(?i)${start}(${pwKeys})[ \t]*:[ \t]*${notFlag}(?!<redacted>)[^\s"']{6,}/, '$1: <redacted>')

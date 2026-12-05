@@ -1828,6 +1828,11 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'password: true,hunter2'       | 'hunter2'            | 'password: <redacted>'
         'clientSecret=true,abcLEAK5'   | 'abcLEAK5'           | 'clientSecret=<redacted>'
         'token=null;abcLEAK6'          | 'abcLEAK6'           | 'token=<redacted>'
+        'token: true,abcdefghij0123456789'        | 'abcdefghij0123456789' | 'token: <redacted>'
+        'clientSecret: true,abcdef0123456789'     | 'abcdef0123456789'     | 'clientSecret: <redacted>'
+        '"clientSecret": true,s3cretVALUE12345'   | 's3cretVALUE12345'     | '"clientSecret": <redacted>'
+        'access_token: true;eyJhbGciOiJIUzI1NiJ9xx' | 'eyJhbGciOiJIUzI1NiJ9xx' | 'access_token: <redacted>'
+        'X-Auth-Token: Bearer abc'     | 'Bearer abc'         | 'X-Auth-Token: Bearer <redacted>'
     }
 
     @Unroll
@@ -1862,6 +1867,13 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'X-Request-Token: notconfiguredxx',
             'X-Request-Token: missing.',
             "auth: 'failed' for user bob",
+            'def key = "deviceId"',
+            'map.put(key = "name")',
+            'auth = "none"',
+            'sort_key="label"',
+            'primary.key="id"',
+            'data-key="row1"',
+            '<div data-auth="admin">',
         ]
     }
 
@@ -1933,6 +1945,8 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'sig="abc456xyz"'                          | 'abc456xyz'          | 'sig="<redacted>"'
         '{\\"clientSecret\\":\\"abcLEAK8'           | 'abcLEAK8'           | '{\\"clientSecret\\":\\"<redacted>'
         'clientSecret=\\"abcUNCLOSED9'              | 'abcUNCLOSED9'       | 'clientSecret=\\"<redacted>'
+        '{\\"clientSecret\\":\\"ab\\\\\\"cdLEAKT'      | 'cdLEAKT'            | '{\\"clientSecret\\":\\"<redacted>'
+        '"api-key": "s3cretAK1"'                   | 's3cretAK1'          | '"api-key": "<redacted>"'
     }
 
     @Unroll
@@ -1972,18 +1986,20 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         when:
         def result = script.toolGenerateBugReport(baseArgs([verbatimToolCalls: payload]))
 
-        then: 'a flag or empty field holds no credential, and hiding it hides what the call asked for'
+        then: 'a flag or null field holds no credential, and hiding it hides what the call asked for'
         result.report.contains(payload)
         !result.report.contains('<redacted>')
 
         where:
         payload << [
-            // Without the flag exemption the = rule redacts wifi_password=null and client_secret=false.
+            // Every row but the last is kept only by the flag exemption.
             'wifi_password=null',
             'client_secret=false',
             '{wifiPassword:null,status:401}',
             '{includeToken=true, status=401}',
             'called with includeToken=true, got 401',
+            // Its counterpart `password: true, hunter2` (comma then space) leaks hunter2 by the same
+            // rule; that is accepted, so do not "fix" one side without the other.
             'hasStoredPassword: false, then retried',
             'includeToken=true,',
             'flags includeToken=true; next',
@@ -1996,6 +2012,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         given:
         String text = (unit * (20000 / unit.size())) + ' then token=s3cretQ9 here'
 
+        // Compile the patterns first, so elapsed measures the scan alone.
         script._bugReportScrubSecrets('warm-up token=abc')
 
         when: 'an unbounded prefix rescanned a dotted run from every dot (tens of seconds), and a repeated hyphen group overflowed the stack'

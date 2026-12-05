@@ -14475,7 +14475,14 @@ def updated() {}
             "password: true,fakeFlagLeak1\n"
             "X-API-Key: sk-fake12\n"
             'password="fakeUnclosed1 next\n'
-            "the one-time-token: expired yesterday"
+            "the one-time-token: expired yesterday\n"
+            "clientSecret=true,fakeEqFlag2\n"
+            'auth="fakeAuthQ3"\n'
+            r'clientSecret=\"fakeEscEq4\"' "\n"
+            "{X-Client-Secret: fakeHdr5x9,status:401}\n"
+            "Api-Key: sk-fake6\n"
+            # Truncated escaped JSON whose value holds an escaped quote, at the end of the text.
+            r'{\"clientSecret\":\"ab\\\"fakeTrunc7'
         )
         result = _report({
             "issueType": "bug",
@@ -14557,9 +14564,37 @@ def updated() {}
             assert redacted in report, f"{redacted!r} missing from the report: {report!r}"
         assert "the one-time-token: expired yesterday" in report, (
             f"a hyphenated word in prose was redacted as a header: {report!r}")
-        for leaked in ("fakeCapSecret654", "apedLEAK", "fakeFlagLeak1", "sk-fake12", "fakeUnclosed1"):
+        # Also a short quoted value after a prose key, an escaped-quote value after `=`, a header
+        # value inside an inline object (the rest of the object survives) and a bare Api-Key.
+        for redacted in ('auth="<redacted>"', r'clientSecret=\"<redacted>\"',
+                         "{X-Client-Secret: <redacted>,status:401}", "Api-Key: <redacted>"):
+            assert redacted in report, f"{redacted!r} missing from the report: {report!r}"
+        for leaked in ("fakeCapSecret654", "apedLEAK", "fakeFlagLeak1", "sk-fake12", "fakeUnclosed1",
+                       "fakeEqFlag2", "fakeAuthQ3", "fakeEscEq4", "fakeHdr5x9", "sk-fake6",
+                       "fakeTrunc7"):
             assert leaked not in report, (
                 f"credential {leaked!r} survived into the private-mode report: {report!r}")
+
+        # A long paste once overflowed the hub's stack inside the scrubber, so the call failed;
+        # a long dotted run was rescanned from every dot. Each is about 10-20 KB here.
+        long_paste = ('password="' + "a" * 20000 + '" here\n'
+                      + "a." * 5000 + " token=fakeLong1")
+        long_result = _report({
+            "issueType": "bug",
+            "title": "E2E long-paste probe",
+            "expected": "a long paste is scrubbed",
+            "actual": "the call failed",
+            "llmClient": "hubitat-e2e-suite",
+            "llmModel": "n/a (automated suite)",
+            "verbatimToolCalls": "hub_get_logs({}) -> long output",
+            "clientLogs": long_paste,
+        })
+        assert long_result.get("success") is True, f"long-paste hub_report_issue failed: {long_result}"
+        long_report = long_result.get("report") or ""
+        assert 'password="<redacted>" here' in long_report, (
+            f"the long quoted value was not redacted: {long_report[-600:]!r}")
+        assert "fakeLong1" not in long_report, (
+            f"a credential after a long dotted run survived: {long_report[-600:]!r}")
 
         # Public mode withholds both pasted sections outright, credentials or not, and
         # includeRawLogs=true cannot opt them back in.
