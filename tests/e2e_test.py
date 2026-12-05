@@ -16478,14 +16478,15 @@ def updated() {}
         ONLY place it is exercised live. Cap 1 + one slow bulk variable create saturates it,
         and the second write must be refused BEFORE dispatch -- the refusal is what proves
         the lease was taken, since nothing else on the wire reports an in-flight write.
-        Probes start as soon as the holder thread starts and then fire every 0.2 s, each from
-        its own client instance, so one slow relay round trip cannot leave the holder's window
-        unprobed. A probe refused by another probe (the refusal names hub_set_variable) is
-        ignored; only a refusal naming hub_create_variable counts. The race can be lost two ways,
-        and each is retried, up to three attempts: a probe reaches the hub first (the holder is
-        refused; retried once its fixtures are verified absent, with a longer head start), or a
-        fast hub finishes the holder before any probe lands. Each attempt creates fresh names, so
-        a retry never collides with variables an earlier attempt created."""
+        Probes start after a head start and then fire every 0.1 s, each from its own client
+        instance, so one slow relay round trip cannot leave the holder's window unprobed. A probe
+        refused by another probe (the refusal names hub_set_variable) is ignored; only a refusal
+        naming hub_create_variable counts. The race can be lost two ways, and each is retried, up
+        to five attempts: a probe reaches the hub first (the holder is refused; retried once its
+        fixtures are verified absent), or the holder finishes before any probe lands. A fast hub
+        creates 120 variables in under 0.4 s, so the head start is searched between the two:
+        a longer one after a probe wins, a shorter one after the holder finishes unprobed. Each
+        attempt creates fresh names, so a retry never collides with an earlier attempt's variables."""
         suffix = _run_artifact_suffix()
         probe_name = f"{PREFIX}WriteCapProbe_{suffix}"
         all_slow_names: list[str] = []
@@ -16545,11 +16546,14 @@ def updated() {}
         refusal = None
         probes = 0
         head_start = 0.0
+        too_early = 0.0            # longest head start at which a probe still beat the holder
+        too_late: float | None = None  # shortest head start at which the holder finished unprobed
+        attempts = 5
         slow_names: list[str] = []
         try:
             self._create_variable(probe_name, "String", "idle")
             self._set_write_cap(1)
-            for attempt in range(1, 4):
+            for attempt in range(1, attempts + 1):
                 items = write_cap_variable_items(f"{PREFIX}WriteCap_{suffix}_{attempt}")
                 slow_names = [item["name"] for item in items]
                 print(f"    WRITE_CAP attempt {attempt} workload: {len(items)} real variable creates")
@@ -16566,8 +16570,6 @@ def updated() {}
                 worker.start()
                 try:
                     assert started.wait(timeout=10), "the background write did not start"
-                    # Probe at once (a fast hub finishes the holder in under a second); only a
-                    # retry after a probe won the race gives the holder a head start.
                     time.sleep(head_start)
                     deadline = time.monotonic() + 60
                     while worker.is_alive() and not refused.is_set() and time.monotonic() < deadline:
@@ -16576,7 +16578,7 @@ def updated() {}
                                                  name=f"e2e-write-cap-probe-{probes}", daemon=True)
                         probe.start()
                         probe_threads.append(probe)
-                        refused.wait(0.2)
+                        refused.wait(0.1)
                 finally:
                     # Restore is a capped write, so the holder and every probe must finish first.
                     worker.join(timeout=180)
@@ -16584,7 +16586,7 @@ def updated() {}
                         probe.join(timeout=60)
                     with probe_lock:
                         self.client.op_timings.extend(bg.op_timings)
-                    print(f"    WRITE_CAP attempt={attempt} holder_elapsed={time.monotonic() - holder_started:.3f}s "
+                    print(f"    WRITE_CAP attempt={attempt} head_start={head_start:.3f}s holder_elapsed={time.monotonic() - holder_started:.3f}s "
                           f"probes={probes} holder_error={slow.get('error')!r}")
                 assert not worker.is_alive(), "the in-flight write never finished; the cap state is unknown"
                 assert not any(probe.is_alive() for probe in probe_threads), \
@@ -16594,7 +16596,7 @@ def updated() {}
                 if holder_refusals:
                     refusal = holder_refusals[0]
                 holder_error = slow.get("error")
-                if refusal is None and isinstance(holder_error, McpToolError) and attempt < 3:
+                if refusal is None and isinstance(holder_error, McpToolError) and attempt < attempts:
                     payload = _tool_error_payload(holder_error)
                     if payload.get("status") == "too_many_writes_in_flight":
                         inventory = self.client.call_tool_result("hub_read_variables", {
@@ -16602,12 +16604,15 @@ def updated() {}
                         blocker = write_cap_holder_retry_blocker(payload, inventory, slow_names)
                         if blocker is None:
                             print("    WRITE_CAP probe won the race; absent holder fixtures verified before retry")
-                            head_start += 0.4
+                            too_early = head_start
+                            head_start = (too_early + too_late) / 2 if too_late is not None else too_early + 0.4
                             continue
                         print(f"    WRITE_CAP probe won the race; retry declined: {blocker}")
                 if refusal is None and "error" not in slow and (slow.get("response") or {}).get("success") is True \
-                        and attempt < 3:
+                        and attempt < attempts:
                     print("    WRITE_CAP holder finished before any probe was refused; retrying with fresh names")
+                    too_late = head_start
+                    head_start = (too_early + too_late) / 2
                     continue
                 break
             assert not worker.is_alive(), \
