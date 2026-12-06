@@ -14475,6 +14475,7 @@ def updated() {}
             "password: true,fakeFlagLeak1\n"
             "X-API-Key: sk-fake12\n"
             'password="fakeUnclosed1 next\n'
+            'password=" fakeUnclosed8 next\n'
             "the one-time-token: expired yesterday\n"
             "{includeToken: true,responseStatusCode=401}\n"
             'includeToken=true,status="401"\n'
@@ -14572,13 +14573,15 @@ def updated() {}
         for kept in ("{includeToken: true,responseStatusCode=401}", 'includeToken=true,status="401"'):
             assert kept in report, f"a flag and the field after it were redacted as a credential: {report!r}"
         # Also a short quoted value after a prose key, an escaped-quote value after `=`, a header
-        # value inside an inline object (the rest of the object survives) and a bare Api-Key.
+        # value inside an inline object (the rest of the object survives), a bare Api-Key, and a
+        # padded password whose status code survives.
         for redacted in ('auth="<redacted>"', r'clientSecret=\"<redacted>\"',
-                         "{X-Client-Secret: <redacted>,status:401}", "Api-Key: <redacted>"):
+                         "{X-Client-Secret: <redacted>,status:401}", "Api-Key: <redacted>",
+                         "password: <redacted> 401 Unauthorized"):
             assert redacted in report, f"{redacted!r} missing from the report: {report!r}"
         for leaked in ("fakeCapSecret654", "apedLEAK", "fakeFlagLeak1", "sk-fake12", "fakeUnclosed1",
                        "fakeEqFlag2", "fakeAuthQ3", "fakeEscEq4", "fakeHdr5x9", "sk-fake6",
-                       "fakeTrunc7", "fakeB64PadValue19", "fakePad401x"):
+                       "fakeTrunc7", "fakeB64PadValue19", "fakePad401x", "fakeUnclosed8"):
             assert leaked not in report, (
                 f"credential {leaked!r} survived into the private-mode report: {report!r}")
 

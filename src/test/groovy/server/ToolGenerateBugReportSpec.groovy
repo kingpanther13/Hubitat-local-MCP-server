@@ -1992,6 +1992,8 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         '{X-Client-Secret: abc123,status=401}'     | 'abc123'             | '{X-Client-Secret: <redacted>,status=401}'
         'password="abcLEAK4\\"  next'              | 'abcLEAK4'           | 'password="<redacted>  next'
         'password="abcLEAK7 next'                  | 'abcLEAK7'           | 'password="<redacted> next'
+        'password=" abcLEAK8 next'                 | 'abcLEAK8'           | 'password="<redacted> next'
+        "secret: '\tabcLEAK9 next"                 | 'abcLEAK9'           | "secret: '<redacted> next"
         'clientSecret=\\"s3cretF1\\"'              | 's3cretF1'           | 'clientSecret=\\"<redacted>\\"'
         'MY_APP_MCP_ACCESS_TOKEN=s3cretZ9'         | 's3cretZ9'           | 'MY_APP_MCP_ACCESS_TOKEN=<redacted>'
         'wifiPassword: abc12x'                     | 'abc12x'             | 'wifiPassword: <redacted>'

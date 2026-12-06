@@ -846,8 +846,9 @@ private String _bugReportScrubSecrets(String text) {
     // A quoted value with no closing quote (a truncated line, or a trailing backslash that escaped
     // it) is still a credential. It is redacted to the next whitespace: running to the line end
     // would take the evidence after it, and a secret rarely holds a space. The cost: prose such as
-    // secret: 'twas fine loses its next word.
-    out = out.replaceAll(/(?i)(${keyed}\\?["'])(?!<redacted>)\S+/, '$1<redacted>')
+    // secret: 'twas fine loses its next word. Spaces right after the quote are skipped, so
+    // password=" hunter2 is not left whole.
+    out = out.replaceAll(/(?i)(${keyed}\\?["'])(?![ \t]*<redacted>)[ \t]*\S+/, '$1<redacted>')
     // A header name (X-Client-Secret:, X-Auth-Token:, a bare Api-Key:) is not prose, but a
     // hyphenated word in a sentence ("the one-time-token: expired") looks the same. So the value
     // must look like a credential: a digit or a marker (= + / _ ~, or an inner dot), or 16+
