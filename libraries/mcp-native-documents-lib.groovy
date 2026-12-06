@@ -141,9 +141,10 @@ private List _ndLocalVariables(Long id) {
     all.collect { name, row -> _rmPublicLocalVariable(name?.toString(), row instanceof Map ? [type: row.type?.toString(), value: row.value] : [value: row]) }.sort { it.name }
 }
 
-// A document's size as tools/call sends it: the JSON-within-text envelope, measured before it is sent.
+// A document's size as tools/call sends it: the JSON-within-text envelope, measured before it is sent, against both
+// the result cap and the relay's (see _resultFitBytes()).
 private int _ndEnvelopeBytes(Map document) {
-    groovy.json.JsonOutput.toJson(jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(document)]]])).getBytes('UTF-8').length
+    _resultFitBytes(groovy.json.JsonOutput.toJson(jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(document)]]])))
 }
 
 // localVariables:true is hub_get_rule's read: the local variables ride as their own list instead of the variables

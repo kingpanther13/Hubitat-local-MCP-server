@@ -892,7 +892,7 @@ private void _appConfigFitStatus(Map result) {
 // The tools/call response this result would make: JSON inside the text content, so quotes are escaped twice.
 private int _appConfigResultBytes(Map result) {
     def envelope = jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(result)]]])
-    groovy.json.JsonOutput.toJson(envelope).getBytes('UTF-8').length
+    _resultFitBytes(groovy.json.JsonOutput.toJson(envelope))
 }
 
 // Rule Machine wraps each disabled action or trigger row, and its "Disabled Action" / "Disabled Trigger" legend,

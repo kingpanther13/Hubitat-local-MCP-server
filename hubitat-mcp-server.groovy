@@ -1563,6 +1563,16 @@ def _responseSizeLimitBytes() { 99000 }
 // can still fail this; like that cap, it holds on every transport.
 def _relayMessageLimitBytes() { 128000 }
 
+// A serialized tools/call response's size against _responseSizeLimitBytes(), counting both limits: the bytes as sent,
+// and the bytes escaped once more as the relay carries them, scaled onto the same cap. Page sizers measure with this,
+// so a page that fits never trips the relay check and loses its cursor.
+int _resultFitBytes(String responseJson) {
+    int wire = responseJson.getBytes("UTF-8").length
+    if (wire * 2 <= _relayMessageLimitBytes()) return wire
+    long relay = groovy.json.JsonOutput.toJson(responseJson).getBytes("UTF-8").length
+    return Math.max(wire, (int) ((relay * _responseSizeLimitBytes() + _relayMessageLimitBytes() - 1) / _relayMessageLimitBytes()))
+}
+
 def handleHealth() {
     if (!_transportEnabled()) {
         return render(status: 403, contentType: "application/json",

@@ -324,9 +324,9 @@ class NativeDocumentsSpec extends ToolSpecBase {
         !locals.containsKey('actions')
     }
 
-    def 'hub_get_rule over the response cap keeps health first, pages the first part that does not fit and returns the rest whole'() {
+    def 'hub_get_rule over the response cap keeps health first, pages the first part that does not fit and returns the rest whole (#pad)'() {
         given: "twelve 10 KB string locals, more than one response holds"
-        nativeState.allLocalVars = (1..12).collectEntries { n -> [(String.format('big%02d', n)): [type: 'string', value: 'x' * 10000]] }
+        nativeState.allLocalVars = (1..12).collectEntries { n -> [(String.format('big%02d', n)): [type: 'string', value: pad * 10000]] }
         when:
         def first = script.toolGetNativeRule([ruleId: 42])
         List pages = [first]
@@ -344,6 +344,13 @@ class NativeDocumentsSpec extends ToolSpecBase {
         pages.size() > 1
         pages.every { it.health != null && script._ndEnvelopeBytes(it) <= script._responseSizeLimitBytes() - 1024 }
         pages.collectMany { it.localVariables*.name } == (1..12).collect { n -> String.format('big%02d', n) }
+        and: 'escaped once more, as the cloud relay carries it, every page stays under the relay limit too'
+        pages.every { page ->
+            String sent = groovy.json.JsonOutput.toJson(script.jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(page)]]]))
+            groovy.json.JsonOutput.toJson(sent).getBytes('UTF-8').length <= script._relayMessageLimitBytes()
+        }
+        where:
+        pad << ['x', '\\']
     }
 
     def 'over the cap, a row that does not fit beside the parts kept whole leaves those out too, and the health still comes first'() {
