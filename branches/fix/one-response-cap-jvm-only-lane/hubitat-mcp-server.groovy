@@ -11621,7 +11621,7 @@ private Map _deviceExpandedResult(deviceId, Map identity, Map fj, String mode, s
 }
 private Map _deviceReadFragment(Map snapshot, String token, int start) {
     String serialized = snapshot.content
-    int end = Math.min(start + 18000, serialized.length())
+    int end = Math.min(start + 15000, serialized.length())
     return [id: snapshot.id, mode: snapshot.mode, contentFormat: 'json-fragment',
             content: serialized.substring(start, end), offset: start, totalCharacters: serialized.length(),
             nextCursor: end < serialized.length() ? "v2:${token}:${end}".toString() : null,
@@ -11674,7 +11674,7 @@ private Map _deviceReadPage(Map result, String selection) {
     if (serialized.length() > 2097152) throw new IllegalArgumentException('Device information exceeds the snapshot budget. Select fewer sections or fields, then read each selection separately.')
     if (serialized.length() < 95000) {
         def envelope = [jsonrpc: '2.0', id: 1, result: [content: [[type: 'text', text: serialized]]]]
-        if (groovy.json.JsonOutput.toJson(envelope).getBytes('UTF-8').length < 95000) return result
+        if (_resultFitBytes(groovy.json.JsonOutput.toJson(envelope)) < 95000) return result
     }
     String token = java.util.UUID.randomUUID().toString()
     Map snapshot = [id: result.id, mode: result.mode, content: serialized, selection: selection, at: now()]
@@ -17220,7 +17220,7 @@ private void _appConfigFitStatus(Map result) {
 }
 private int _appConfigResultBytes(Map result) {
     def envelope = jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(result)]]])
-    groovy.json.JsonOutput.toJson(envelope).getBytes('UTF-8').length
+    _resultFitBytes(groovy.json.JsonOutput.toJson(envelope))
 }
 private List _appConfigDisabledRows(Object html) {
     List disabled = []
@@ -26058,7 +26058,7 @@ private List _ndLocalVariables(Long id) {
     all.collect { name, row -> _rmPublicLocalVariable(name?.toString(), row instanceof Map ? [type: row.type?.toString(), value: row.value] : [value: row]) }.sort { it.name }
 }
 private int _ndEnvelopeBytes(Map document) {
-    groovy.json.JsonOutput.toJson(jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(document)]]])).getBytes('UTF-8').length
+    _resultFitBytes(groovy.json.JsonOutput.toJson(jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(document)]]])))
 }
 Map toolGetRuleDocument(Map args, Object health = null, Map lock = null) {
     Long id = _ndId(args.ruleId)
@@ -28525,6 +28525,12 @@ mappings {
 def hubResponseCapBytes() { 131072 }
 def _responseSizeLimitBytes() { 99000 }
 def _relayMessageLimitBytes() { 128000 }
+int _resultFitBytes(String responseJson) {
+    int wire = responseJson.getBytes("UTF-8").length
+    if (wire * 2 <= _relayMessageLimitBytes()) return wire
+    long relay = groovy.json.JsonOutput.toJson(responseJson).getBytes("UTF-8").length
+    return Math.max(wire, (int) ((relay * _responseSizeLimitBytes() + _relayMessageLimitBytes() - 1) / _relayMessageLimitBytes()))
+}
 def handleHealth() {
     if (!_transportEnabled()) {
         return render(status: 403, contentType: "application/json",
