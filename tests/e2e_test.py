@@ -10797,12 +10797,18 @@ def updated() {}
             assert not whole.get("responseTooLarge"), shape
             assert next(iter(whole)) == "health" and isinstance(whole.get("health"), dict), shape
             assert len(json.dumps(whole, separators=(",", ":")).encode("utf-8")) <= 99000, shape
-            document_bytes = len(json.dumps(document, separators=(",", ":")).encode("utf-8"))
-            print(f"    unpaged hub_get_rule: document {document_bytes} bytes, paged={bool(whole.get('pagedSection'))}")
-            if document_bytes > 99000:
-                assert whole.get("pagedSection") and whole.get("nextCursor"), shape
+            print(f"    unpaged hub_get_rule: paged={bool(whole.get('pagedSection'))}")
+            # The ephemeral lanes' workloads (48 and 72 actions) build a rule too large for one response, so they
+            # always reach the paged branch; the physical hub's smaller workload reads whole.
+            if int(os.environ.get("E2E_MRTR_ACTION_COUNT") or 0) >= 48:
+                assert whole.get("pagedSection"), shape
             if whole.get("pagedSection"):
                 assert whole.get("nextCursor"), shape
+                following = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": [whole["pagedSection"]],
+                                                                   "cursor": whole["nextCursor"]})
+                follow_shape = {key: following.get(key) for key in ("page", "nextCursor", "responseTooLarge", "success")}
+                assert not following.get("responseTooLarge") and following.get("success") is not False, follow_shape
+                assert isinstance(following.get("health"), dict) and following.get("page"), follow_shape
             else:
                 assert len(whole.get("actions") or []) == len(document["actions"]), shape
             self._assert_rule_healthy(app_id)
