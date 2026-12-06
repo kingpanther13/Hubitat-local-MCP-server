@@ -28524,6 +28524,7 @@ mappings {
 }
 def hubResponseCapBytes() { 131072 }
 def _responseSizeLimitBytes() { 99000 }
+def _relayMessageLimitBytes() { 128000 }
 def handleHealth() {
     if (!_transportEnabled()) {
         return render(status: 403, contentType: "application/json",
@@ -28851,8 +28852,16 @@ def _handleMcpRequestBody() {
     } else {
         jsonResponse = groovy.json.JsonOutput.toJson(response)
     }
-    def maxResponseSize = _isCloudRequest() ? 99500 : hubResponseCapBytes() - 7072
+    boolean cloudResponse = _isCloudRequest()
+    def maxResponseSize = cloudResponse ? 99500 : hubResponseCapBytes() - 7072
     def responseBytes = jsonResponse.length() > (maxResponseSize - 8000) ? jsonResponse.getBytes("UTF-8").length : jsonResponse.length()
+    if (cloudResponse && responseBytes <= maxResponseSize && responseBytes * 2 > _relayMessageLimitBytes()) {
+        int relayBytes = groovy.json.JsonOutput.toJson(jsonResponse).getBytes("UTF-8").length
+        if (relayBytes > _relayMessageLimitBytes()) {
+            responseBytes = relayBytes
+            maxResponseSize = _relayMessageLimitBytes()
+        }
+    }
     if (responseBytes > maxResponseSize) {
         mcpLog("error", "server", "MCP response too large: ${responseBytes} bytes (limit ${maxResponseSize}). Returning error instead.")
         def echoId = (response instanceof Map && !response.containsKey("__preserialized")) ? response.id : null
@@ -31294,7 +31303,14 @@ private def _renderToolResult(id, toolName, reactiveToolName, args, result, bool
     def candidateResponse = jsonRpcResult(id, envelopeBody)
     String candidateJson = groovy.json.JsonOutput.toJson(candidateResponse)
     int wireBytes = candidateJson.getBytes("UTF-8").length
-    final int responseSizeLimit = _responseSizeLimitBytes()
+    int responseSizeLimit = _responseSizeLimitBytes()
+    if (wireBytes <= responseSizeLimit && wireBytes * 2 > _relayMessageLimitBytes()) {
+        int relayBytes = groovy.json.JsonOutput.toJson(candidateJson).getBytes("UTF-8").length
+        if (relayBytes > _relayMessageLimitBytes()) {
+            wireBytes = relayBytes
+            responseSizeLimit = _relayMessageLimitBytes()
+        }
+    }
     if (wireBytes > responseSizeLimit) {
         mcpLog("warn", "server", "Tool ${reactiveToolName} response too large (${wireBytes} > ${responseSizeLimit} bytes) -- returning responseTooLarge envelope", null, [
             details: _toolLogDetails(reactiveToolName, toolName, args, [bytes: wireBytes, limit: responseSizeLimit])
@@ -36513,7 +36529,7 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 
 - Use the attribute filter to reduce data volume
 
-**Response-size guard.** Every tool result is measured before sending. A result over 99,000 bytes, on the LAN and through the cloud relay alike (the relay drops larger responses), has its content replaced with `{responseTooLarge: true, truncated: true, estimatedBytes, sizeLimitBytes, tool, suggestion}`. The call itself still succeeds. On gateway calls, `tool` names the actual sub-tool. `suggestion` names the knob to narrow with (filters, limit, fields, `saveAs`, or `cursor`). Re-issue a narrower call; do not repeat the same one.
+**Response-size guard.** Every tool result is measured before sending. A result over 99,000 bytes, on the LAN and through the cloud relay alike (the relay drops larger responses), or one whose JSON, escaped once more as the relay carries it, would pass 128,000 bytes (every backslash and quote counts twice), has its content replaced with `{responseTooLarge: true, truncated: true, estimatedBytes, sizeLimitBytes, tool, suggestion}`. The call itself still succeeds. On gateway calls, `tool` names the actual sub-tool. `suggestion` names the knob to narrow with (filters, limit, fields, `saveAs`, or `cursor`). Re-issue a narrower call; do not repeat the same one.
 
 **Cursor pagination.** List tools that take `cursor` return the whole list when it is omitted, subject to the guard. These always return one page: `hub_list_backups` (scope=source), with `hasMore: true` and `nextCursor` when more backups follow; `hub_list_drivers(include='all')`, whose full catalog is too large for one response; and `hub_list_devices` in `format='context'` when `limit` is unset. Pass `cursor: ""` for the first page, then pass each returned `nextCursor` until it is absent. A malformed or out-of-range cursor is rejected as a validation error. Page sizes:
 - 25: `hub_list_hpm_packages`.
