@@ -14478,8 +14478,9 @@ def updated() {}
             "the one-time-token: expired yesterday\n"
             "{includeToken: true,responseStatusCode=401}\n"
             'includeToken=true,status="401"\n'
-            # Base64 padding after a flag lead-in ends the credential; it is not the next field.
+            # Base64 padding after a flag lead-in ends the credential, even with a status code after it.
             "clientSecret: true,fakeB64PadValue19==\n"
+            "password: true,fakePad401x= 401 Unauthorized\n"
             "clientSecret=true,fakeEqFlag2\n"
             'auth="fakeAuthQ3"\n'
             r'clientSecret=\"fakeEscEq4\"' "\n"
@@ -14577,7 +14578,7 @@ def updated() {}
             assert redacted in report, f"{redacted!r} missing from the report: {report!r}"
         for leaked in ("fakeCapSecret654", "apedLEAK", "fakeFlagLeak1", "sk-fake12", "fakeUnclosed1",
                        "fakeEqFlag2", "fakeAuthQ3", "fakeEscEq4", "fakeHdr5x9", "sk-fake6",
-                       "fakeTrunc7", "fakeB64PadValue19"):
+                       "fakeTrunc7", "fakeB64PadValue19", "fakePad401x"):
             assert leaked not in report, (
                 f"credential {leaked!r} survived into the private-mode report: {report!r}")
 

@@ -1879,13 +1879,19 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'clientSecret: true,abcdef0123456789'     | 'abcdef0123456789'     | 'clientSecret: <redacted>'
         '"clientSecret": true,s3cretVALUE12345'   | 's3cretVALUE12345'     | '"clientSecret": <redacted>'
         'access_token: true;eyJhbGciOiJIUzI1NiJ9xx' | 'eyJhbGciOiJIUzI1NiJ9xx' | 'access_token: <redacted>'
-        // Base64 padding after a flag lead-in is the value's end, not the next field's `=`.
+        // Base64 padding after a flag lead-in is the value's end, not the next field's `=`, even
+        // when a space and a digit or a quote follow it.
         'clientSecret: true,YWJjZGVmZ2hpamtsbW5vcA=='  | 'YWJjZGVmZ2hpamtsbW5vcA' | 'clientSecret: <redacted>'
         'clientSecret=true,YWJjZGVmZ2hpamtsbW5vcA=='   | 'YWJjZGVmZ2hpamtsbW5vcA' | 'clientSecret=<redacted>'
         'password: true,aGVsbG8x='                     | 'aGVsbG8x'               | 'password: <redacted>'
         'X-Client-Secret: true,YWJjZGVm=='             | 'YWJjZGVm'               | 'X-Client-Secret: <redacted>'
         'X-Client-Secret: ab1,YWJjZGVm=='              | 'YWJjZGVm'               | 'X-Client-Secret: <redacted>'
         'password: true,aGVsbG8x= then retried'        | 'aGVsbG8x'               | 'password: <redacted> then retried'
+        'password: true,aGVsbG8= 401 Unauthorized'     | 'aGVsbG8'                | 'password: <redacted> 401 Unauthorized'
+        'X-Client-Secret: abc123,YWJjZGVmZ2g= 401 Unauthorized' | 'YWJjZGVmZ2g'    | 'X-Client-Secret: <redacted> 401 Unauthorized'
+        'password: true,aGVsbG8= "retry"'              | 'aGVsbG8'                | 'password: <redacted> "retry"'
+        // Accepted cost: a spaced value after a flag cannot be told from padding, so it goes too.
+        '{includeToken:true,responseStatusCode= 401}'  | 'responseStatusCode'     | '{includeToken: <redacted> 401}'
         'X-Auth-Token: Bearer abc'     | 'Bearer abc'         | 'X-Auth-Token: Bearer <redacted>'
     }
 
@@ -2060,10 +2066,9 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'flags includeToken=true; next',
             '{includeToken: true,responseStatusCode=401}',
             '{includeToken: true,status:401}',
-            // A next field's value may be quoted or follow a space; only bare padding ends a credential.
+            // A next field's value may be quoted; only bare padding ends a credential.
             'includeToken=true,status="401"',
             "includeToken=true,status='ok'",
-            '{includeToken:true,responseStatusCode= 401}',
             'wifiPassword: short',
         ]
     }
