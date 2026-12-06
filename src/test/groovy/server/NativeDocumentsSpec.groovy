@@ -2004,14 +2004,14 @@ class NativeDocumentsSpec extends ToolSpecBase {
         true     | null                                                        | 99000
     }
 
-    def 'the request snapshot a worker carries holds the backup toggles only, whatever the transport'() {
+    def 'the request snapshot a worker carries no transport, whatever the transport'() {
         when:
         def seen = null
         script.metaClass.toolUpdateRuleDocument = { Map args -> seen = script._requestSettingsSnapshot(); [success: true] }
         mcpDriver.requestSource = source
         mcpDriver.callTool('hub_set_rule', [operation: 'update', ruleId: 42, confirm: true, args: [changes: [logChange()]]])
         then:
-        seen.keySet() == ['backupBeforeRuleEdits', 'backupEveryRuleWrite'] as Set
+        !seen.containsKey('requestSource')
         where:
         source << ['local', 'cloud']
     }

@@ -447,6 +447,7 @@ def test_ephemeral_mode_toggle_and_kind_matrix_agree_and_reach_the_script():
         # Exactly one relay per mode: the results, or the encrypted session (plus the suite-mode verdict).
         assert request.count("env.EPHEMERAL_RUN_SUITE == 'true'") == 1 + verdict and request.count("env.EPHEMERAL_RUN_SUITE != 'true'") == 1
     e2e = _jobs(EPHEMERAL)[1]["e2e"]
+    assert INCLUDE_OS_INPUT in _jobs(EPHEMERAL)[0]
     assert KIND_MATRIX in e2e and "    name: e2e (ephemeral hub, ${{ matrix.kind }})\n" in e2e
     assert "matrix" not in _jobs(REQUEST)[1]["gate"]
     # The test job finds its own run's request job by the name the matrix renders.

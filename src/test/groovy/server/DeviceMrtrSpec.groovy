@@ -289,11 +289,9 @@ class DeviceMrtrSpec extends ToolSpecBase {
         List limits = []
         script.metaClass.toolGetNativeRule = { Map ruleArgs ->
             clock.addAndGet(12000L)
-            int limit = script._responseSizeLimitBytes() as int
-            limits << limit
-            // A leaf that fits its reply under the cap it is given, as hub_get_rule's own paging does.
-            limit > 105000 ? [health: [ok: true], ruleId: 7, actions: ['1': 'x' * 104000]] :
-                [health: [ok: true], ruleId: 7, actions: ['1': 'x' * 1000], pagedSection: 'actions', nextCursor: 'c2']
+            limits << (script._responseSizeLimitBytes() as int)
+            // The leaf pages under the cap, as hub_get_rule's own paging does.
+            [health: [ok: true], ruleId: 7, actions: ['1': 'x' * 1000], pagedSection: 'actions', nextCursor: 'c2']
         }
         Map args = [tool: 'hub_get_rule', args: [ruleId: 7]]
 
@@ -308,16 +306,14 @@ class DeviceMrtrSpec extends ToolSpecBase {
         def inner = mcpDriver.parseInner(done)
 
         then: 'the leaf pages under the 99,000-byte cap over either transport'
-        limits == [cap]
+        limits == [99000]
         done.result.isError != true
         inner.keySet().first() == 'health'
-        (inner.pagedSection == 'actions' && inner.nextCursor == 'c2') == paged
+        inner.pagedSection == 'actions' && inner.nextCursor == 'c2'
         !inner.responseTooLarge
 
         where:
-        source  | cap                                      | paged
-        'cloud' | 99000                                    | true
-        'local' | 99000                                    | true
+        source << ['cloud', 'local']
     }
 
     def "a hub_get_rule continuation from one client cannot be continued by another"() {

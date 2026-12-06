@@ -12,7 +12,7 @@
 # logs / app-instances / libraries / bundles) and the watchdog's own state go
 # through the always-alive WATCHDOG endpoint, so the probe reads hub health even while the
 # main server is recompiling or throttled. NOTHING IS TRUNCATED: sections print their full tool response (each
-# is already bounded by the server's ~120KB response cap), so one probe run carries the
+# is already bounded by the server's ~99KB response cap), so one probe run carries the
 # whole picture. Every call was validated 1:1 against a live hub before this landed.
 #
 # Env:  MCP_URL       -- main server cloud OAuth URL (LEVEL99_TEST_HUB_MCP_URL secret)
@@ -99,7 +99,7 @@ section "hub_list_rules (RM rules via RMUtils)" "$MCP_URL" "$(gw_rpc hub_manage_
 section "hub_get_visual_rule (Visual Rules list)" "$MCP_URL" "$(gw_rpc hub_read_rules hub_get_visual_rule '{}')"
 section "hub_list_variables (hub + rule-engine)" "$MCP_URL" "$(gw_rpc hub_manage_variables hub_list_variables '{}')"
 section "hub_list_files (File Manager)" "$MCP_URL" "$(gw_rpc hub_read_files hub_list_files '{}')"
-# Targeted count: the unfiltered listing routinely exceeds the 120KB response cap on a
+# Targeted count: the unfiltered listing routinely exceeds the 99KB response cap on a
 # hub with many files. `total` is the count after filtering, even when the page is truncated.
 section "hub_list_files filter=mcp-rm-backup (per-rule snapshots)" "$MCP_URL" "$(gw_rpc hub_read_files hub_list_files '{"filter":"mcp-rm-backup"}')"
 section "location events (lowMemory / systemStart / mode / HSM, last 24h)" "$MCP_URL" "$(tool_rpc hub_list_device_events '{"limit":50}')"

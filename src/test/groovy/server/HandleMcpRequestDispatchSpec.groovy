@@ -115,11 +115,12 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
     def "the tool-result cap is 99,000 bytes on every transport and stays below the LAN render guard"() {
         // The outer render guard (=124000 on the LAN, ~7 KB under the 128 KiB hub cap) keeps room for the flat
         // tools/list; every tool result is held to 99,000 bytes, what the cloud relay delivers, on both transports.
+        // That the cloud's outer guard sits above the cap is pinned by the oversized-result test, which needs the
+        // responseTooLarge envelope, not the outer guard's error, over the cloud.
         expect:
         script.hubResponseCapBytes() == 131072
         (script.hubResponseCapBytes() - 7072) == 124000   // outer, LAN
         script._responseSizeLimitBytes() == 99000          // inner, every transport
-        script._responseSizeLimitBytes() < 99500           // below the outer guard over the cloud relay too
     }
 
     def "tools/list returns the tool catalog with known tools present"() {
@@ -294,16 +295,16 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
     }
 
     def "tools/call returns responseTooLarge envelope when wire-encoded response exceeds the universal-guard threshold"() {
-        given: 'a tool whose wire-encoded response will exceed the 120KB universal-guard threshold'
-        // 2000 padded rooms ~> >120KB once wire-serialized.
+        given: 'a tool whose wire-encoded response will exceed the 99,000-byte result cap'
+        // 2000 padded rooms ~> >120KB once wire-serialized, well over the cap.
         def padding = 'x' * 80
         def bigRooms = (0..<2000).collect { i ->
             [id: i as Long, name: "Room-${i}-${padding}"]
         }
-        // Defensive: if anyone retunes the threshold or trims the room shape, fail loud
+        // Defensive: if anyone retunes the cap or trims the room shape, fail loud
         // here instead of letting the test silently slide into the pass-through branch.
         def roomList = bigRooms.collect { [id: it.id?.toString(), name: it.name, deviceCount: 0, deviceIds: []] }
-        assert groovy.json.JsonOutput.toJson([rooms: roomList, count: roomList.size()]).getBytes("UTF-8").length > 120000
+        assert groovy.json.JsonOutput.toJson([rooms: roomList, count: roomList.size()]).getBytes("UTF-8").length > script._responseSizeLimitBytes()
         script.metaClass.getRooms = { -> bigRooms }
         mcpDriver.pushBody([
             jsonrpc: '2.0', id: 100, method: 'tools/call',
@@ -2453,19 +2454,21 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         gatewayMode << [true, false]
     }
 
-    def "every gateway catalog disclosure stays under the 120,000-byte tools/call cap"() {
-        // The gateway catalog is bounded by the 120,000-byte tools/call cap. Over it, the caller gets a
-        // responseTooLarge envelope instead of the catalog and can no longer discover
-        // any tool in that gateway.
+    def "every gateway catalog disclosure stays under the tool-result cap"() {
+        // The gateway catalog is a tools/call result, held to _responseSizeLimitBytes() on every transport. Over it,
+        // the caller gets a responseTooLarge envelope instead of the catalog and can no longer discover any tool in
+        // that gateway. Measured encoded twice, as the result text sits inside the JSON-RPC envelope.
         given:
         settingsMap.enableCustomRuleEngine = true
+        int cap = script._responseSizeLimitBytes() as int
 
         when:
         def oversize = script.getGatewayConfig().keySet().findAll { gw ->
-            groovy.json.JsonOutput.toJson(script.handleGateway(gw, null, null)).getBytes("UTF-8").length >= 120000
+            String text = groovy.json.JsonOutput.toJson(script.handleGateway(gw, null, null))
+            groovy.json.JsonOutput.toJson(text).getBytes("UTF-8").length >= cap
         }
 
         then:
-        assert oversize.isEmpty() : "gateway catalog(s) over the 120,000-byte tools/call cap: ${oversize}"
+        assert oversize.isEmpty() : "gateway catalog(s) over the ${cap}-byte tool-result cap: ${oversize}"
     }
 }

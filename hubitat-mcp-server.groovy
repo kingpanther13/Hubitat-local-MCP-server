@@ -28,7 +28,7 @@
 @groovy.transform.Field static volatile long SETUP_RETRY_AT = 0L
 @groovy.transform.Field static final Object SETUP_REFRESH_LOCK = new Object()
 @groovy.transform.Field static final Set LIVE_WRITE_EXECUTIONS = new java.util.HashSet()
-// A detached slice's (or background read's) view of the settings its request read (see _requestSettingsSnapshot); set for
+// A detached slice's view of the settings its request read (see _requestSettingsSnapshot); set for
 // the slice and cleared after it, so it outlives the per-tool cache clear but never a worker run.
 @groovy.transform.Field Map REQUEST_SETTINGS = null
 // The backup toggles as the request's own execution read them. A detached write runs in a
@@ -1546,16 +1546,15 @@ mappings {
     }
 }
 
-// Single source of truth for the hub's hard JSON-RPC response cap (131072 = 128 KiB).
-// Method-constant, not `private static final` (script-scope rejects the field in the
-// Hubitat sandbox). The two response-size guards and toolGetHubLogs derive their
-// thresholds from this with explicit headroom so the cap lives in exactly one place.
+// The hub's hard JSON-RPC response cap (131072 = 128 KiB). Method-constant, not `private static final`
+// (script-scope rejects the field in the Hubitat sandbox). Only the outer LAN render guard derives from it;
+// tool results are held to the separate cap in _responseSizeLimitBytes().
 def hubResponseCapBytes() { 131072 }
 
 // One tool-result cap on every transport. The cloud relay drops a response body over about 100 KB as a 504 even
 // though the hub answered (measured: 99,689 bytes delivered, 104,261 dropped). The LAN could take more, but a
-// background worker has no request to tell it the transport, and a per-transport cap let one size a cloud result
-// against the LAN's cap.
+// background worker has no request to name the transport, so a per-transport cap could size a cloud result against
+// the LAN's cap.
 def _responseSizeLimitBytes() { 99000 }
 
 def handleHealth() {
@@ -12577,7 +12576,7 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 
 **Response-size guard.** Every tool result is measured before sending. A result over 99,000 bytes, on the LAN and through the cloud relay alike (the relay drops larger responses), has its content replaced with `{responseTooLarge: true, truncated: true, estimatedBytes, sizeLimitBytes, tool, suggestion}`. The call itself still succeeds. On gateway calls, `tool` names the actual sub-tool. `suggestion` names the knob to narrow with (filters, limit, fields, `saveAs`, or `cursor`). Re-issue a narrower call; do not repeat the same one.
 
-**Cursor pagination.** List tools that take `cursor` return the whole list when it is omitted, subject to the guard. These always return one page: `hub_list_backups` (scope=source), with `hasMore: true` and `nextCursor` when more backups follow; `hub_list_drivers(include='all')`, whose full catalog is too large for one response through the cloud relay; and `hub_list_devices` in `format='context'` when `limit` is unset. Pass `cursor: ""` for the first page, then pass each returned `nextCursor` until it is absent. A malformed or out-of-range cursor is rejected as a validation error. Page sizes:
+**Cursor pagination.** List tools that take `cursor` return the whole list when it is omitted, subject to the guard. These always return one page: `hub_list_backups` (scope=source), with `hasMore: true` and `nextCursor` when more backups follow; `hub_list_drivers(include='all')`, whose full catalog is too large for one response; and `hub_list_devices` in `format='context'` when `limit` is unset. Pass `cursor: ""` for the first page, then pass each returned `nextCursor` until it is absent. A malformed or out-of-range cursor is rejected as a validation error. Page sizes:
 - 25: `hub_list_hpm_packages`.
 - 50: `hub_list_apps` (pages the filtered set), `hub_list_drivers`, `hub_list_libraries`, `hub_list_bundles`, `hub_list_dashboards`, `hub_list_rules`, `hub_get_custom_rule` (list mode), `hub_list_captured_states`, `hub_list_backups` (scope=source, newest first), and `hub_list_devices` in `format='context'` when `limit` is unset (the other formats are unpaged until a `cursor` or a positive `limit` is given).
 - 100: `hub_list_variables` (hubVariables; ruleVariables stay whole), `hub_list_files`, `hub_list_rooms`, `hub_list_device_dependents` (appsUsing), `hub_get_logs` (50 per tab when several are listed), `hub_get_memory_history`, and `hub_get_device_health` (staleDevices).

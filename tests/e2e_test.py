@@ -10796,8 +10796,10 @@ def updated() {}
             shape = {key: whole.get(key) for key in ("pagedSection", "omittedSections", "page", "nextCursor", "responseTooLarge", "status")}
             assert not whole.get("responseTooLarge"), shape
             assert next(iter(whole)) == "health" and isinstance(whole.get("health"), dict), shape
-            assert len(json.dumps(whole).encode("utf-8")) <= 99000, shape
-            if len(json.dumps(document).encode("utf-8")) > 99000:
+            assert len(json.dumps(whole, separators=(",", ":")).encode("utf-8")) <= 99000, shape
+            document_bytes = len(json.dumps(document, separators=(",", ":")).encode("utf-8"))
+            print(f"    unpaged hub_get_rule: document {document_bytes} bytes, paged={bool(whole.get('pagedSection'))}")
+            if document_bytes > 99000:
                 assert whole.get("pagedSection") and whole.get("nextCursor"), shape
             if whole.get("pagedSection"):
                 assert whole.get("nextCursor"), shape
@@ -15828,7 +15830,7 @@ def updated() {}
         """Enumerate File Manager names via cursor pagination -> (names, authoritative).
 
         A no-cursor hub_list_files returns the UNBOUNDED list, so on a file-heavy hub the
-        response trips the 120KB size guard and comes back as a responseTooLarge envelope
+        response trips the 99KB size guard and comes back as a responseTooLarge envelope
         with NO files key -- which naive callers misread as an authoritative empty listing
         (that false 'absent' verdict failed test_export_bundle on a hub whose file list had
         grown past the cap). Cursor pages (size 100) each stay under the guard, so this
@@ -15895,7 +15897,7 @@ def updated() {}
         def _list_files_once() -> tuple[list, bool]:
             # One paginated enumeration -> (names, authoritative). hub_list_files can fail under
             # peak load, a relay 504 is equally inconclusive, and a NO-CURSOR listing on a
-            # file-heavy hub trips the 120KB size guard into a responseTooLarge envelope that
+            # file-heavy hub trips the 99KB size guard into a responseTooLarge envelope that
             # reads as a false authoritative-empty.
             # The exact export name is unique, so filter on the hub before paginating;
             # _poll_export still compares the exact name because filter is substring-based.
@@ -18395,7 +18397,7 @@ def updated() {}
     @test("best_practice_gating")
     def test_guide_full_call_pages_instead_of_hitting_the_size_guard(self) -> None:
         """Issue #392: the documented no-section call used to return the responseTooLarge
-        envelope and nothing else -- ~188 KB of guide against a 120 KB cap. It now pages."""
+        envelope and nothing else -- ~188 KB of guide against the then 120 KB cap. It now pages."""
         first = self.client.call_tool("hub_get_tool_guide", {})
         assert isinstance(first, dict), f"unexpected shape: {first!r}"
         assert not first.get("responseTooLarge"), f"full-guide call still trips the size guard: {first!r}"
@@ -19683,7 +19685,7 @@ def updated() {}
         # Layer 9: File Manager files with the BAT_E2E_ prefix. hub_delete_file auto-backs-up
         # every non-backup file it deletes ("<base>_backup_<ts>.<ext>"), so BAT file litter
         # COMPOUNDS across runs unless the backups are swept too -- unswept, the hub's file
-        # list eventually outgrows the 120KB response guard and every no-cursor
+        # list eventually outgrows the 99KB response guard and every no-cursor
         # hub_list_files degrades to a responseTooLarge envelope (the false-'absent'
         # failure mode test_export_bundle hit). Two passes: originals first (each delete
         # spawns a fresh backup), then re-list and sweep the _backup_ files (deleting a

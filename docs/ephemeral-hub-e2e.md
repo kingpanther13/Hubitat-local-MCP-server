@@ -9,7 +9,7 @@ verified dependency-only bot PRs skip it.
 
 ## Fast CI prerequisites
 
-On a PR, the JVM hub and the physical hub's labelled run (`hub-e2e.yml`), wait for Unit
+On a PR, the JVM hub and the physical hub's labelled run (`hub-e2e.yml`) wait for Unit
 Tests, PR Guard, Groovy 2.5 Spock, and the other fast workflows selected by the PR's changed paths.
 On a push to `main`, Unit Tests is the prerequisite. Manual stable and beta
 dispatches can run immediately, and so does a dispatch of `hub-e2e.yml`.
@@ -59,7 +59,9 @@ Each kind has its own request job, `Request ephemeral hub (<kind>)`, and its own
 `e2e (ephemeral hub, <kind>)`. Every per-run artifact name ends in `-<kind>`, so each test job
 waits only for its own kind's hub. A failure in one kind does not cancel the other. The PR
 request workflow lists `kind: [jvm]`; the dispatchable workflows read the kinds from
-`include_os`.
+`include_os`. The request workflow's kinds, its fast-CI pending loop included, must equal what
+the test workflow renders for PRs and pushes, or a test job waits for a hub that is never
+requested, or a hub boots that no test job uses.
 
 ## Two workflows
 
