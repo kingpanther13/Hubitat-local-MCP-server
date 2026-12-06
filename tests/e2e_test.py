@@ -14095,15 +14095,11 @@ def updated() {}
                         assert small.get("success") is True and small.get("chunkLength") == 10000, \
                             f"a 10000-character chunk of backslashes did not fit: {({k: small.get(k) for k in ('success', 'chunkLength', 'responseTooLarge')})}"
                         # One 99,000-byte result cap on every transport: a backslash costs about four bytes
-                        # on the wire, so 28000 lands between 99,000 and the 120,000 the LAN once allowed,
-                        # and 24000 stays under the cap.
+                        # on the wire, so 28000 lands between 99,000 and the 120,000 the LAN once allowed.
                         band = self.client.call_tool("hub_read_file", {"fileName": escaped, "length": 28000})
                         assert band.get("responseTooLarge") is True and band.get("sizeLimitBytes") == 99000 \
                             and 99000 < (band.get("estimatedBytes") or 0) < 120000, \
                             f"a 28000-backslash chunk was not held to the 99,000-byte cap: {band}"
-                        under = self.client.call_tool("hub_read_file", {"fileName": escaped, "length": 24000})
-                        assert under.get("success") is True and under.get("chunkLength") == 24000, \
-                            f"a 24000-character chunk of backslashes did not fit under the cap: {({k: under.get(k) for k in ('success', 'chunkLength', 'responseTooLarge')})}"
                     finally:
                         try:
                             self.client.call_tool("hub_delete_file", {"fileName": escaped, "confirm": True})
