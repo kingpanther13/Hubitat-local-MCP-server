@@ -14100,6 +14100,14 @@ def updated() {}
                         assert band.get("responseTooLarge") is True and band.get("sizeLimitBytes") == 99000 \
                             and 99000 < (band.get("estimatedBytes") or 0) < 120000, \
                             f"a 28000-backslash chunk was not held to the 99,000-byte cap: {band}"
+                        # The cloud relay escapes the body once more (eight bytes a backslash), so 24000 is under
+                        # 99,000 on the wire but over the relay's 128,000; 15000 stays under both and arrives.
+                        relay = self.client.call_tool("hub_read_file", {"fileName": escaped, "length": 24000})
+                        assert relay.get("responseTooLarge") is True and relay.get("sizeLimitBytes") == 128000, \
+                            f"a 24000-backslash chunk was not held to the relay's 128,000-byte limit: {relay}"
+                        fits = self.client.call_tool("hub_read_file", {"fileName": escaped, "length": 15000})
+                        assert fits.get("success") is True and fits.get("chunkLength") == 15000, \
+                            f"a 15000-character chunk of backslashes did not fit the relay: {({k: fits.get(k) for k in ('success', 'chunkLength', 'responseTooLarge')})}"
                     finally:
                         try:
                             self.client.call_tool("hub_delete_file", {"fileName": escaped, "confirm": True})

@@ -336,13 +336,15 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         inner.rooms == null
     }
 
-    def "a result over 99,000 bytes is held to the relay's limit over the LAN as well as the cloud"() {
-        given: 'a hub_list_rooms result between 99,000 bytes and the 120,000 the LAN guard once allowed'
-        def padding = 'x' * 80
-        def bigRooms = (0..<720).collect { i -> [id: i as Long, name: "Room-${i}-${padding}"] }
+    def "a result over 99,000 bytes, or one escaping past 128,000 as the relay carries it, is held over the LAN as well as the cloud (#pad)"() {
+        given: "a hub_list_rooms result between 99,000 bytes and the 120,000 the LAN guard once allowed, or an escape-heavy one under 99,000"
+        def padding = pad * 80
+        def bigRooms = (0..<rooms).collect { i -> [id: i as Long, name: "Room-${i}-${padding}"] }
         def roomList = bigRooms.collect { [id: it.id?.toString(), name: it.name, deviceCount: 0, deviceIds: []] }
-        int raw = groovy.json.JsonOutput.toJson([rooms: roomList, count: roomList.size()]).getBytes("UTF-8").length
-        assert raw > 99000 && raw < 110000
+        String text = groovy.json.JsonOutput.toJson([rooms: roomList, count: roomList.size()])
+        int wire = groovy.json.JsonOutput.toJson(text).getBytes("UTF-8").length
+        int relay = groovy.json.JsonOutput.toJson(groovy.json.JsonOutput.toJson(text)).getBytes("UTF-8").length
+        assert limit == 99000 ? (wire > 99000 && wire < 120000) : (wire < 99000 && relay > 128000)
         script.metaClass.getRooms = { -> bigRooms }
         script.metaClass._isCloudRequest = { -> cloud }
         mcpDriver.pushBody([
@@ -358,10 +360,14 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         response.error == null
         def inner = new groovy.json.JsonSlurper().parseText(response.result.content[0].text)
         inner.responseTooLarge == true
-        inner.sizeLimitBytes == 99000
+        inner.sizeLimitBytes == limit
 
         where:
-        cloud << [true, false]
+        cloud | pad  | rooms | limit
+        true  | 'x'  | 720   | 99000
+        false | 'x'  | 720   | 99000
+        true  | '\\' | 240   | 128000
+        false | '\\' | 240   | 128000
     }
 
     def "JsonOutput escapes non-ASCII to ASCII, so the outer size guard's char-length sizing equals UTF-8 byte length (refutes the issue #105 multibyte-undercount finding)"() {
