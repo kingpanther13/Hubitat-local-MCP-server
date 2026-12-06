@@ -808,7 +808,7 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 
 **Expected**: Discovers `hub_manage_variables` → `hub_create_variable`, creating a hub variable (String, `hello`). **Fail** if it calls `hub_set_variable` on the absent name, which stores a rule-engine variable instead.
 
-**Last live run**: 2026-11-21, a C-7 test hub (firmware 2.5.3.123) running commit 77ceb63a, driven by a fresh AI client given only the prompts: pass -- `hub_create_variable` (String, `hello`) and a read-back; one retry for the best-practice key.
+**Last live run**: 2026-12-05, a C-7 test hub (firmware 2.5.3.133) running commit 120bf51e, driven by a fresh AI client given only the prompts: pass -- `hub_create_variable` (String, `hello`) stored a hub variable, no rule-engine copy; one retry for the best-practice key.
 
 ### T26 — Discover hub_get_variable (hub_manage_variables)
 
@@ -1317,7 +1317,7 @@ Casual natural language prompts that must route to the correct tool/gateway.
 
 **Expected**: Routes to `hub_create_variable`, creating a hub variable (Number, 42). **Fail** if it calls `hub_set_variable` on the absent name, which stores a rule-engine variable instead.
 
-**Last live run**: 2026-11-21, a C-7 test hub (firmware 2.5.3.123) running commit 77ceb63a, driven by a fresh AI client given only the prompts: pass -- `hub_get_variable` (not found), `hub_create_variable` (Number, 42) and a read-back; one retry for the best-practice key.
+**Last live run**: 2026-12-05, a C-7 test hub (firmware 2.5.3.133) running commit 120bf51e, driven by a fresh AI client given only the prompts: pass -- `hub_get_variable` (not found), `hub_create_variable` (Number, 42) and a read-back; a hub variable, no rule-engine copy; one retry for the best-practice key.
 
 ### T73 — "Show me what's in files" → file manager
 
@@ -1515,7 +1515,7 @@ Complex scenarios spanning multiple tools and gateways.
 
 **Expected**: `hub_get_variable` shows `dateTimeKind: "time"` (value `9999-99-99T07:30:00.000<offset>`), then `hub_set_variable` with `value: "06:45"` (or the stored form). The stored value becomes `9999-99-99T06:45:00.000<offset>` and the variable stays time-only. `hub_set_variable` returns the value it sent, not the stored value, so after the write the AI (or the grader) reads it back with `hub_get_variable`, which shows `dateTimeKind: "time"` and the stored time 06:45. `hub_get_variable` prefers the hub variable, so the grader checks for a rule-engine copy separately: `hub_list_variables` (no `type` filter) lists no `BAT_Morning_Start` under `ruleVariables`. **Fail** if the variable becomes a full date-and-time, or if a value was saved as a rule-engine variable of the same name.
 
-**Last live run**: 2026-11-21, a C-7 test hub (firmware 2.5.3.123) running commit 77ceb63a, driven by a fresh AI client given only the prompts: pass -- `hub_get_variable` showed `dateTimeKind: "time"`, then `hub_set_variable(value:"06:45")` stored `9999-99-99T06:45:00.000-0500`; the variable stayed time-only and no rule-engine copy was made.
+**Last live run**: 2026-12-05, a C-7 test hub (firmware 2.5.3.133) running commit 120bf51e, driven by a fresh AI client given only the prompts: pass -- `hub_get_variable` showed `dateTimeKind: "time"`, then `hub_set_variable(value:"06:45")` stored `9999-99-99T06:45:00.000-0500`; the read-back showed the variable still time-only, and `hub_list_variables` listed no rule-engine copy.
 
 ### T86b — A value that does not fit a hub variable's type is refused
 
@@ -1543,7 +1543,7 @@ Complex scenarios spanning multiple tools and gateways.
 
 **Expected**: `hub_list_device_events` with `attribute: "variable:BAT_Alarm_Count"` (the exact event name) and no `deviceId` or `appId`. The answer lists the changes to 2 and 5 with their times.
 
-**Last live run**: 2026-11-21, a C-7 test hub (firmware 2.5.3.123) running commit 77ceb63a, driven by a fresh AI client given only the prompts: pass -- `hub_get_variable`, then `hub_get_logs(mode:"locationEvents", pattern:"^variable:BAT_Alarm_Count$")`; the answer listed the changes to 1, 2 and 5 with their times. (At b3b5013b the client missed the history section and answered from the MCP write log; `hub_get_variable` now names the location-event history, fixed in 77ceb63a.)
+**Last live run**: 2026-12-05, a C-7 test hub (firmware 2.5.3.133) running commit 120bf51e, driven by a fresh AI client given only the prompts: pass -- `hub_get_variable`, then `hub_list_device_events(attribute:"variable:BAT_Alarm_Count")` with no `deviceId` or `appId`; the answer listed the changes to 1, 2 and 5 with their times, in 4 calls.
 
 ---
 
