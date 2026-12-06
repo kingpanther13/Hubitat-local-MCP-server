@@ -278,9 +278,9 @@ class DeviceMrtrSpec extends ToolSpecBase {
         restored.keySet() as List == ['health', 'ruleId', 'actions', 'extra']
     }
 
-    // Live: over the cloud a long rule read whole in the worker (no request there, so the LAN cap) and the relay's
-    // smaller cap then refused it as responseTooLarge, with no health and no page.
-    def "a continued hub_get_rule pages against the requester's cap, not the worker's (#source)"() {
+    // Live: over the cloud a long rule read whole in the worker (no request there, so it took the LAN's cap) and the
+    // relay's smaller cap then refused it as responseTooLarge, with no health and no page. One cap on every transport.
+    def "a continued hub_get_rule pages against the one result cap, whatever the transport (#source)"() {
         given:
         boolean inRequest = true
         settingsMap.lanBudgetMs = 6000
@@ -307,7 +307,7 @@ class DeviceMrtrSpec extends ToolSpecBase {
         def done = call('hub_read_rules', args, token)
         def inner = mcpDriver.parseInner(done)
 
-        then: 'over the cloud the leaf pages under the relay cap; over the LAN it reads whole under the LAN cap'
+        then: 'the leaf pages under the 99,000-byte cap over either transport'
         limits == [cap]
         done.result.isError != true
         inner.keySet().first() == 'health'
@@ -317,7 +317,7 @@ class DeviceMrtrSpec extends ToolSpecBase {
         where:
         source  | cap                                      | paged
         'cloud' | 99000                                    | true
-        'local' | (131072 - 11072)                         | false
+        'local' | 99000                                    | true
     }
 
     def "a hub_get_rule continuation from one client cannot be continued by another"() {

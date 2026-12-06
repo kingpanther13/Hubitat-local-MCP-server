@@ -382,7 +382,7 @@ def test_beta_lane_is_a_separate_manual_workflow():
     beta = (ROOT / ".github/workflows/hub-e2e-ephemeral-beta.yml").read_text()
     head, jobs = _jobs(beta)
     triggers = head.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
-    assert triggers.strip() == "workflow_dispatch:"
+    assert triggers == INCLUDE_OS_INPUT
     assert "group: hub-e2e-ephemeral-beta-${{ github.ref }}" in head
     assert "HUB_CHANNEL: beta" in jobs["request-hub"]
     assert "if: github.event_name == 'workflow_dispatch'" in jobs["request-hub"]
@@ -425,15 +425,21 @@ def test_ephemeral_pr_code_runs_only_under_pull_request():
     assert "(steps.deps.outcome == 'success' || steps.session.outputs.suite == 'true')" in e2e
 
 
-KIND_MATRIX = "    strategy:\n      fail-fast: false\n      matrix:\n        kind: [os, jvm]\n"
+# Automatic runs test the jvm hub only; a manual dispatch with include_os adds the os hub.
+KIND_MATRIX = ("    strategy:\n      fail-fast: false\n      matrix:\n"
+               "        kind: ${{ fromJSON(inputs.include_os && '[\"os\", \"jvm\"]' || '[\"jvm\"]') }}\n")
+PR_KIND_MATRIX = "    strategy:\n      fail-fast: false\n      matrix:\n        kind: [jvm]\n"
+INCLUDE_OS_INPUT = ("  workflow_dispatch:\n    inputs:\n      include_os:\n"
+                    "        description: Also test the os hub (paused in automatic runs; manual dispatch only)\n"
+                    "        type: boolean\n        default: false\n")
 
 
 def test_ephemeral_mode_toggle_and_kind_matrix_agree_and_reach_the_script():
-    for workflow in (EPHEMERAL, REQUEST):
+    for workflow, matrix in ((EPHEMERAL, KIND_MATRIX), (REQUEST, PR_KIND_MATRIX)):
         head, jobs = _jobs(workflow)
         assert "\nenv:\n  EPHEMERAL_RUN_SUITE: 'true'\n\n" in head and "EPHEMERAL_HUB_KIND" not in workflow
         request = jobs["request-hub"]
-        assert KIND_MATRIX in request and "    name: Request ephemeral hub (${{ matrix.kind }})\n" in request
+        assert matrix in request and "    name: Request ephemeral hub (${{ matrix.kind }})\n" in request
         # The key or consumer lookup and the dispatch both take this job's kind; on PRs the
         # provider's verdict does too.
         verdict = 1 if workflow is REQUEST else 0
@@ -446,7 +452,7 @@ def test_ephemeral_mode_toggle_and_kind_matrix_agree_and_reach_the_script():
     # The test job finds its own run's request job by the name the matrix renders.
     assert 'export JOB="Request ephemeral hub ($KIND)"' in e2e and "select(.name == $ENV.JOB)" in e2e
     script = (ROOT / ".github/scripts/request_ephemeral_hub.sh").read_text()
-    assert 'kind="${HUB_KIND:-os}"' in script and 'suite="${RUN_SUITE:-true}"' in script
+    assert 'kind="${HUB_KIND:-jvm}"' in script and 'suite="${RUN_SUITE:-true}"' in script
 
 
 def test_ephemeral_request_workflow_never_runs_pr_code():
@@ -459,8 +465,8 @@ def test_ephemeral_request_workflow_never_runs_pr_code():
     assert "    needs: [gate, approve]\n" in jobs["fast-ci"] and "needs.gate.outputs.run == 'true'" in jobs["fast-ci"]
     ready = "needs.fast-ci.outputs.result == 'ready'"
     assert ready in jobs["publish"] and ready in jobs["request-hub"]
-    # A deferral keeps both kinds' verdicts pending; the loop's kinds match the request matrix.
-    assert "statuses: write" in jobs["fast-ci"] and "for kind in os jvm; do" in jobs["fast-ci"] and KIND_MATRIX in jobs["request-hub"]
+    # A deferral keeps every kind's verdict pending; the loop's kinds match the request matrix.
+    assert "statuses: write" in jobs["fast-ci"] and "for kind in jvm; do" in jobs["fast-ci"] and PR_KIND_MATRIX in jobs["request-hub"]
     assert "secrets." not in jobs["fast-ci"]
     # Only contributors with a merged change skip the reviewer-gated environment, and no hub is
     # requested before that job succeeds.

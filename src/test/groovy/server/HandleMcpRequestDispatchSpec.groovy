@@ -112,15 +112,14 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         response.result.instructions.toLowerCase().contains('pagination')
     }
 
-    def "hubResponseCapBytes() is the single 131072-byte source and the two derived guards stay ordered inner < outer"() {
-        // Pins the size-cap single-source invariant: the helper is the 128 KiB hub cap,
-        // the outer handleMcpRequest guard (=124000) and inner handleToolsCall guard
-        // (=120000) derive from it, and inner must stay strictly below outer.
+    def "the tool-result cap is 99,000 bytes on every transport and stays below the LAN render guard"() {
+        // The outer render guard (=124000 on the LAN, ~7 KB under the 128 KiB hub cap) keeps room for the flat
+        // tools/list; every tool result is held to 99,000 bytes, what the cloud relay delivers, on both transports.
         expect:
         script.hubResponseCapBytes() == 131072
-        (script.hubResponseCapBytes() - 7072) == 124000   // outer
-        (script.hubResponseCapBytes() - 11072) == 120000  // inner
-        (script.hubResponseCapBytes() - 11072) < (script.hubResponseCapBytes() - 7072)
+        (script.hubResponseCapBytes() - 7072) == 124000   // outer, LAN
+        script._responseSizeLimitBytes() == 99000          // inner, every transport
+        script._responseSizeLimitBytes() < 99500           // below the outer guard over the cloud relay too
     }
 
     def "tools/list returns the tool catalog with known tools present"() {
@@ -326,7 +325,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         inner.responseTooLarge == true
         inner.truncated == true
         inner.tool == 'hub_list_rooms'
-        inner.sizeLimitBytes == 120000
+        inner.sizeLimitBytes == 99000
         inner.estimatedBytes instanceof Number
         inner.estimatedBytes > inner.sizeLimitBytes
         inner.suggestion instanceof String
@@ -336,8 +335,8 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         inner.rooms == null
     }
 
-    def "a result the LAN carries is held to the cloud relay's smaller limit over the cloud"() {
-        given: 'a hub_list_rooms result between the cloud limit (99,000 bytes) and the LAN limit (120,000)'
+    def "a result over 99,000 bytes is held to the relay's limit over the LAN as well as the cloud"() {
+        given: 'a hub_list_rooms result between 99,000 bytes and the 120,000 the LAN guard once allowed'
         def padding = 'x' * 80
         def bigRooms = (0..<720).collect { i -> [id: i as Long, name: "Room-${i}-${padding}"] }
         def roomList = bigRooms.collect { [id: it.id?.toString(), name: it.name, deviceCount: 0, deviceIds: []] }
@@ -357,8 +356,8 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         def response = mcpDriver.parseResponseJson()
         response.error == null
         def inner = new groovy.json.JsonSlurper().parseText(response.result.content[0].text)
-        (inner.responseTooLarge == true) == cloud
-        cloud ? inner.sizeLimitBytes == 99000 : inner.rooms.size() == 720
+        inner.responseTooLarge == true
+        inner.sizeLimitBytes == 99000
 
         where:
         cloud << [true, false]
@@ -407,8 +406,8 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         warn.level == 'warn'
         warn.details.tool == 'hub_list_rooms'
         warn.details.gateway == null  // direct call, not gateway-routed
-        warn.details.bytes > 120000
-        warn.details.limit == 120000
+        warn.details.bytes > 99000
+        warn.details.limit == 99000
     }
 
     def "size guard surfaces the inner sub-tool name + gateway hint when called through a manage_* gateway (#174)"() {

@@ -15,14 +15,14 @@
 #                            (seconds, default 900) bounds the wait for the run to end
 #
 # Env: GITHUB_REPOSITORY; GH_TOKEN (actions:read, or the provider token for `hub`);
-#      HUB_KIND (os|jvm, default os) picks the hub and the test run's key;
+#      HUB_KIND (os|jvm, default jvm) picks the hub and the test run's key;
 #      `hub` also needs PROVIDER, PUBLIC_SHA, PUBLIC_REPO, CONSUMER_RUN_ID, and takes
 #      RUN_SUITE (true|false, default true), HUB_CHANNEL (stable|beta, default stable).
 set -euo pipefail
 
 fail() { echo "::error::$1"; exit 1; }
 
-kind="${HUB_KIND:-os}"
+kind="${HUB_KIND:-jvm}"
 [[ "$kind" =~ ^(jvm|os)$ ]] || fail "HUB_KIND must be jvm or os."
 
 release() {

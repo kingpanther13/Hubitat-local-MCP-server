@@ -3,6 +3,11 @@ name: Hub E2E (ephemeral beta test hub)
 # Manual beta counterpart to hub-e2e-ephemeral.yml; both runtime kinds use the same test and result flow.
 on:
   workflow_dispatch:
+    inputs:
+      include_os:
+        description: Also test the os hub (paused in automatic runs; manual dispatch only)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -23,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [os, jvm]
+        kind: ${{ fromJSON(inputs.include_os && '["os", "jvm"]' || '["jvm"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -94,7 +99,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [os, jvm]
+        kind: ${{ fromJSON(inputs.include_os && '["os", "jvm"]' || '["jvm"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     permissions:
@@ -166,7 +171,7 @@ jobs:
                 break
               fi
               if [ "$state" = completed ]; then
-                # The PR gate writes one reason for both kinds; the push/dispatch request job one per kind.
+                # The PR gate writes one reason for every kind; the push/dispatch request job one per kind.
                 unavailable="$(grep -xE "ephemeral-hub-unavailable(-$KIND)?" <<< "$names" | head -n1 || true)"
                 if [ "$conclusion" = success ] && [ -n "$unavailable" ]; then
                   gh run download "$src" --repo "$GITHUB_REPOSITORY" --name "$unavailable" --dir "$RUNNER_TEMP/unavailable"

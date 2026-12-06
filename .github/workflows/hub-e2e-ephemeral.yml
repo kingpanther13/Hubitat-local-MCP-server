@@ -8,7 +8,8 @@ name: Hub E2E (ephemeral test hub)
 # code only); for push and dispatch the `request-hub` job below does it. Either way the `e2e` job
 # generates the session keypair, publishes only the public key, and receives the session encrypted.
 # With EPHEMERAL_RUN_SUITE the provider runs both scripts itself and `e2e` only reports their results.
-# Each run requests one hub per kind: `os`, the more complete hub, and `jvm`, a lighter one.
+# Automatic runs request the `jvm` hub only. The `os` hub is paused there (its ARM runners intermittently
+# cannot run 32-bit programs); a manual dispatch with include_os also tests it.
 
 on:
   pull_request:
@@ -16,6 +17,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      include_os:
+        description: Also test the os hub (paused in automatic runs; manual dispatch only)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -63,7 +69,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [os, jvm]
+        kind: ${{ fromJSON(inputs.include_os && '["os", "jvm"]' || '["jvm"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -135,7 +141,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [os, jvm]
+        kind: ${{ fromJSON(inputs.include_os && '["os", "jvm"]' || '["jvm"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     permissions:
@@ -207,7 +213,7 @@ jobs:
                 break
               fi
               if [ "$state" = completed ]; then
-                # The PR gate writes one reason for both kinds; the push/dispatch request job one per kind.
+                # The PR gate writes one reason for every kind; the push/dispatch request job one per kind.
                 unavailable="$(grep -xE "ephemeral-hub-unavailable(-$KIND)?" <<< "$names" | head -n1 || true)"
                 if [ "$conclusion" = success ] && [ -n "$unavailable" ]; then
                   gh run download "$src" --repo "$GITHUB_REPOSITORY" --name "$unavailable" --dir "$RUNNER_TEMP/unavailable"

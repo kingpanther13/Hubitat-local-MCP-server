@@ -1984,7 +1984,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         result.trimmed.contains('hub_get_app_config(appId: 42, includeStatus: true)')
     }
 
-    def 'a detached worker holds a receipt to the cap of the transport its request came over, and to the relay cap when unknown'() {
+    def 'the tool-result cap is 99,000 bytes in a request, a detached slice and a background worker alike'() {
         given:
         def field = script.class.getDeclaredField('mrtrWorkerSliceStartedAt')
         field.accessible = true
@@ -1998,24 +1998,20 @@ class NativeDocumentsSpec extends ToolSpecBase {
         field.set(script, null)
         script._keepRequestSettings(null)
         where:
-        inWorker | snapshot                           | expected
-        false    | null                               | 131072 - 11072
-        true     | [requestSource: 'local']           | 131072 - 11072
-        true     | [requestSource: 'cloud']           | 99000
-        true     | [requestSource: null]              | 99000
-        true     | null                               | 99000
+        inWorker | snapshot                                                    | expected
+        false    | null                                                        | 99000
+        true     | [backupBeforeRuleEdits: 'true', backupEveryRuleWrite: null] | 99000
+        true     | null                                                        | 99000
     }
 
-    def 'the request snapshot a worker carries names the transport the request came over, and none without a request'() {
-        expect: 'a scheduled continuation has no request, so its worker falls to the relay cap'
-        script._requestSettingsSnapshot().requestSource == null
-        when: 'a call over each transport'
+    def 'the request snapshot a worker carries holds the backup toggles only, whatever the transport'() {
+        when:
         def seen = null
-        script.metaClass.toolUpdateRuleDocument = { Map args -> seen = script._requestSettingsSnapshot().requestSource; [success: true] }
+        script.metaClass.toolUpdateRuleDocument = { Map args -> seen = script._requestSettingsSnapshot(); [success: true] }
         mcpDriver.requestSource = source
         mcpDriver.callTool('hub_set_rule', [operation: 'update', ruleId: 42, confirm: true, args: [changes: [logChange()]]])
         then:
-        seen == source
+        seen.keySet() == ['backupBeforeRuleEdits', 'backupEveryRuleWrite'] as Set
         where:
         source << ['local', 'cloud']
     }
