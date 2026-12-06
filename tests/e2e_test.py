@@ -10790,11 +10790,15 @@ def updated() {}
             assert_exact_native_conditions(config, document, changes)
             assert_exact_native_actions(config, document, changes, messages)
             # Unpaged, a long rule's document can pass the response cap; hub_get_rule then pages the first part that does
-            # not fit, against the caller's own cap (the relay's is smaller), health first, never responseTooLarge.
+            # not fit, against the one 99,000-byte result cap, health first, never responseTooLarge. The read runs in a
+            # background worker, which once sized it against the LAN's 120,000 bytes.
             whole = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id)})
             shape = {key: whole.get(key) for key in ("pagedSection", "omittedSections", "page", "nextCursor", "responseTooLarge", "status")}
             assert not whole.get("responseTooLarge"), shape
             assert next(iter(whole)) == "health" and isinstance(whole.get("health"), dict), shape
+            assert len(json.dumps(whole).encode("utf-8")) <= 99000, shape
+            if len(json.dumps(document).encode("utf-8")) > 99000:
+                assert whole.get("pagedSection") and whole.get("nextCursor"), shape
             if whole.get("pagedSection"):
                 assert whole.get("nextCursor"), shape
             else:
@@ -14082,6 +14086,16 @@ def updated() {}
                         small = self.client.call_tool("hub_read_file", {"fileName": escaped, "length": 10000})
                         assert small.get("success") is True and small.get("chunkLength") == 10000, \
                             f"a 10000-character chunk of backslashes did not fit: {({k: small.get(k) for k in ('success', 'chunkLength', 'responseTooLarge')})}"
+                        # One 99,000-byte result cap on every transport: a backslash costs about four bytes
+                        # on the wire, so 28000 lands between 99,000 and the 120,000 the LAN once allowed,
+                        # and 24000 stays under the cap.
+                        band = self.client.call_tool("hub_read_file", {"fileName": escaped, "length": 28000})
+                        assert band.get("responseTooLarge") is True and band.get("sizeLimitBytes") == 99000 \
+                            and 99000 < (band.get("estimatedBytes") or 0) < 120000, \
+                            f"a 28000-backslash chunk was not held to the 99,000-byte cap: {band}"
+                        under = self.client.call_tool("hub_read_file", {"fileName": escaped, "length": 24000})
+                        assert under.get("success") is True and under.get("chunkLength") == 24000, \
+                            f"a 24000-character chunk of backslashes did not fit under the cap: {({k: under.get(k) for k in ('success', 'chunkLength', 'responseTooLarge')})}"
                     finally:
                         try:
                             self.client.call_tool("hub_delete_file", {"fileName": escaped, "confirm": True})
