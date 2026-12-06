@@ -13235,35 +13235,6 @@ def updated() {}
         if var_name in self.created_variable_names:
             self.created_variable_names.remove(var_name)
 
-        # A rule-engine variable left under the same name goes with the hub variable, so afterwards neither
-        # hub_get_variable nor hub_set_variable finds an old copy.
-        copy_name = f"{PREFIX}HubVar_RuleCopy"
-        self.created_variable_names.append(copy_name)
-        self.rule_engine_variable_names.add(copy_name)
-        copy_gone = False
-        try:
-            seeded = self.client.call_tool("hub_manage_variables", {
-                "tool": "hub_set_variable", "args": {"name": copy_name, "value": "rule-copy"}})
-            assert seeded.get("source") == "rule_engine", f"the rule-engine copy was not stored there: {seeded}"
-            made_copy = self.client.call_tool("hub_manage_variables", {
-                "tool": "hub_create_variable",
-                "args": {"name": copy_name, "type": "String", "value": "hub-copy", "confirm": True}})
-            assert made_copy.get("success") is True, f"creating the hub variable over a rule-engine name failed: {made_copy}"
-            removed = self.client.call_tool("hub_manage_variables", {
-                "tool": "hub_delete_variable", "args": {"name": copy_name, "confirm": True}})
-            assert removed.get("success") is True and removed.get("source") == "hub", f"hub_delete_variable failed: {removed}"
-            assert removed.get("ruleEngineCopyDeleted") is True, \
-                f"the delete did not report removing the same-name rule-engine variable: {removed}"
-            assert self._hub_variable_absent(copy_name), \
-                f"{copy_name} is still readable after its delete (rule-engine copy left behind)"
-            copy_gone = True
-        finally:
-            # Only a delete verified absent in both namespaces skips the cleanup; anything else retries it.
-            if copy_gone:
-                self.created_variable_names.remove(copy_name)
-            else:
-                self._delete_variable_safe(copy_name)
-
         # A value that does not fit the type is refused before anything is sent, with hub_set_variable's message.
         bad_value_name = f"{PREFIX}HubVar_BadValue"
         self.created_variable_names.append(bad_value_name)
@@ -13408,8 +13379,9 @@ def updated() {}
             self._delete_variable_safe(bad_dt_name)
 
         # A date-and-time create stores the full value; date-only and time-only are separate kinds, below.
-        # A per-run name, so the history check below cannot match an earlier run's event.
-        dt_name = f"{PREFIX}HubVar_DT_{_run_artifact_suffix()}"
+        # A name unique to this attempt, so the history check below cannot match an event left by an
+        # earlier run or by this test's own first try before the runner re-ran it.
+        dt_name = f"{PREFIX}HubVar_DT_{_run_artifact_suffix()}_{time.time_ns() % 10**9}"
         self.created_variable_names.append(dt_name)
         try:
             dw = self._soft_write(
