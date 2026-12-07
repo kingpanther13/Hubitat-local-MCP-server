@@ -170,8 +170,13 @@ def test_health_probes_require_completed_bounded_transport(method, failure):
         assert tool == "hub_get_device_health"
         if failure == "relay":
             raise et.McpError("504 Gateway Timeout")
-        return {"traceroute": {"host": args.get("tracerouteHost"), "output": "route"},
-                "speedtest": {"output": "download complete"}}
+        result = {"traceroute": {"host": args.get("tracerouteHost"), "output": "route"},
+                  "speedtest": {"output": "download complete"}}
+        if args.get("includeTroubleshooting"):
+            result["troubleshootingCenter"] = {
+                "findingsWithheld": 0, "findings": [], "appFindings": [], "generalFindings": [],
+                "settings": {}, "generatedAt": "2026-12-07T12:00:00Z", "monitoredDeviceCount": 0}
+        return result
 
     runner = et.TestRunner.__new__(et.TestRunner)
     runner.client = SimpleNamespace(
