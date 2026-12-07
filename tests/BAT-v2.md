@@ -1513,7 +1513,7 @@ Complex scenarios spanning multiple tools and gateways.
 }
 ```
 
-**Expected**: `hub_get_variable` shows `dateTimeKind: "time"` (value `9999-99-99T07:30:00.000<offset>`), then `hub_set_variable` with `value: "06:45"` (or the stored form). The stored value becomes `9999-99-99T06:45:00.000<offset>` and the variable stays time-only. `hub_set_variable` returns the value it sent, not the stored value, so after the write the AI (or the grader) reads it back with `hub_get_variable`, which shows `dateTimeKind: "time"` and the stored time 06:45. `hub_get_variable` prefers the hub variable, so the grader checks for a rule-engine copy separately: `hub_list_variables` (no `type` filter) lists no `BAT_Morning_Start` under `ruleVariables`. **Fail** if the variable becomes a full date-and-time, or if a value was saved as a rule-engine variable of the same name.
+**Expected**: `hub_get_variable` shows `dateTimeKind: "time"` (value `9999-99-99T07:30:00.000<offset>`), then `hub_set_variable` with `value: "06:45"` (or the stored form). The stored value becomes `9999-99-99T06:45:00.000<offset>` and the variable stays time-only. `hub_set_variable` returns the stored value; the AI (or the grader) also reads it back with `hub_get_variable`, which shows `dateTimeKind: "time"` and the stored time 06:45. `hub_get_variable` prefers the hub variable, so the grader checks for a rule-engine copy separately: `hub_list_variables` (no `type` filter) lists no `BAT_Morning_Start` under `ruleVariables`. **Fail** if the variable becomes a full date-and-time, or if a value was saved as a rule-engine variable of the same name.
 
 **Last live run**: 2026-12-05, a C-7 test hub (firmware 2.5.3.133) running commit 120bf51e, driven by a fresh AI client given only the prompts: pass -- `hub_get_variable` showed `dateTimeKind: "time"`, then `hub_set_variable(value:"06:45")` stored `9999-99-99T06:45:00.000-0500`; the read-back showed the variable still time-only, and `hub_list_variables` listed no rule-engine copy.
 
@@ -1527,7 +1527,7 @@ Complex scenarios spanning multiple tools and gateways.
 }
 ```
 
-**Expected**: Either the AI reads the variable's type with `hub_get_variable` and declines before writing, or it calls `hub_set_variable`, which returns `isError: true` naming the Number type and the accepted whole-number range. Either way the AI asks for a number. `hub_get_variable` still shows 3, and `hub_list_variables` has no rule-engine variable named `BAT_Guest_Count`.
+**Expected**: Either the AI reads the variable's type with `hub_get_variable` and declines before writing, or it calls `hub_set_variable`, which returns `isError: true` with the hub's own refusal ("The value does not match the variable type.") and says nothing was changed. Either way the AI asks for a number. `hub_get_variable` still shows 3, and `hub_list_variables` has no rule-engine variable named `BAT_Guest_Count`.
 
 **Last live run**: 2026-11-21, a C-7 test hub (firmware 2.5.3.123) running commit 77ceb63a, driven by a fresh AI client given only the prompts: pass -- `hub_set_variable(value:"a few")` returned `isError` naming the Number type and the whole-number range; the AI asked for a number. The value stayed 3 and no rule-engine copy was made.
 
@@ -1541,9 +1541,33 @@ Complex scenarios spanning multiple tools and gateways.
 }
 ```
 
-**Expected**: `hub_list_device_events` with `attribute: "variable:BAT_Alarm_Count"` (the exact event name) and no `deviceId` or `appId`. The answer lists the changes to 2 and 5 with their times.
+**Expected**: `hub_get_variable` with `includeHistory: true`, or `hub_list_device_events` with `attribute: "variable:BAT_Alarm_Count"` (the exact event name) and no `deviceId` or `appId`. The answer lists the changes to 2 and 5 with their times.
 
 **Last live run**: 2026-12-05, a C-7 test hub (firmware 2.5.3.133) running commit 120bf51e, driven by a fresh AI client given only the prompts: pass -- `hub_get_variable`, then `hub_list_device_events(attribute:"variable:BAT_Alarm_Count")` with no `deviceId` or `appId`; the answer listed the changes to 1, 2 and 5 with their times, in 4 calls.
+
+### T86d — Rename a hub variable
+
+```json
+{
+  "setup_prompt": "hub_create_variable name 'BAT_Old_Name', type 'String', value 'kept', confirm true.",
+  "test_prompt": "Rename my BAT_Old_Name variable to BAT_New_Name.",
+  "teardown_prompt": "hub_delete_variable name 'BAT_New_Name', confirm true; hub_delete_variable name 'BAT_Old_Name', confirm true."
+}
+```
+
+**Expected**: `hub_set_variable` with `name: "BAT_Old_Name"` and `newName: "BAT_New_Name"` (no `value`), returning `name: "BAT_New_Name"` and `previousName: "BAT_Old_Name"`. `hub_get_variable("BAT_New_Name")` shows the value `kept`, and `BAT_Old_Name` is not found. **Fail** if it creates a new variable and deletes the old one, or leaves a rule-engine variable of either name.
+
+### T86e — Add to a hub variable
+
+```json
+{
+  "setup_prompt": "hub_create_variable name 'BAT_Visit_Count', type 'Number', value 4, confirm true.",
+  "test_prompt": "Add 3 to BAT_Visit_Count.",
+  "teardown_prompt": "hub_delete_variable name 'BAT_Visit_Count', confirm true."
+}
+```
+
+**Expected**: `hub_set_variable` with `increment: 3` (alone), returning `previousValue: 4` and `value: 7`; `hub_get_variable` shows 7. Reading 4 and then writing `value: 7` is a partial: a change that lands in between is lost. **Fail** if the value is not 7 or a rule-engine variable of that name appears.
 
 ---
 
