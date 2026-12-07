@@ -28,22 +28,14 @@
 @groovy.transform.Field static volatile long SETUP_RETRY_AT = 0L
 @groovy.transform.Field static final Object SETUP_REFRESH_LOCK = new Object()
 @groovy.transform.Field static final Set LIVE_WRITE_EXECUTIONS = new java.util.HashSet()
-// A detached slice's (or background read's) view of the settings its request read (see _requestSettingsSnapshot); set for
+// A detached slice's view of the settings its request read (see _requestSettingsSnapshot); set for
 // the slice and cleared after it, so it outlives the per-tool cache clear but never a worker run.
 @groovy.transform.Field Map REQUEST_SETTINGS = null
 // The backup toggles as the request's own execution read them. A detached write runs in a
 // scheduled job, and on some hub builds that job reads a setting changed since the app loaded
-// as its old value; the request's view travels with the work item instead, with the transport
-// the request came over, which sets the response size cap.
+// as its old value; the request's view travels with the work item instead.
 private Map _requestSettingsSnapshot() {
-    [backupBeforeRuleEdits: settings?.backupBeforeRuleEdits?.toString(), backupEveryRuleWrite: settings?.backupEveryRuleWrite?.toString(),
-     requestSource: _requestSource()]
-}
-// The transport this execution's request came over, or null with no request (a scheduled continuation), so a
-// worker then holds its result to the relay's smaller cap.
-private String _requestSource() {
-    try { return request?.requestSource?.toString() ?: null }
-    catch (Exception e) { return null }
+    [backupBeforeRuleEdits: settings?.backupBeforeRuleEdits?.toString(), backupEveryRuleWrite: settings?.backupEveryRuleWrite?.toString()]
 }
 private void _keepRequestSettings(Map snap) { REQUEST_SETTINGS = snap ?: null }
 private String _requestSetting(String key) { (REQUEST_SETTINGS ?: [:]).get(key)?.toString() }
@@ -1554,17 +1546,32 @@ mappings {
     }
 }
 
-// Single source of truth for the hub's hard JSON-RPC response cap (131072 = 128 KiB).
-// Method-constant, not `private static final` (script-scope rejects the field in the
-// Hubitat sandbox). The two response-size guards and toolGetHubLogs derive their
-// thresholds from this with explicit headroom so the cap lives in exactly one place.
+// The hub's hard JSON-RPC response cap (131072 = 128 KiB). Method-constant, not `private static final`
+// (script-scope rejects the field in the Hubitat sandbox). Only the outer LAN render guard derives from it;
+// tool results are held to the separate cap in _responseSizeLimitBytes().
 def hubResponseCapBytes() { 131072 }
 
-// The cloud relay drops a response body over about 100 KB as a 504 even though the hub has answered
-// (measured: 99,689 bytes delivered, 104,261 dropped), so a cloud result is held to 99,000 bytes. A detached
-// worker has no request of its own: it goes by the transport its request came over, and by the relay's cap when
-// that is unknown.
-def _responseSizeLimitBytes() { (mrtrWorkerSliceStartedAt == null && REQUEST_SETTINGS == null ? _isCloudRequest() : _requestSetting('requestSource') != 'local') ? 99000 : hubResponseCapBytes() - 11072 }
+// One tool-result cap on every transport. The cloud relay drops a response body over about 100 KB as a 504 even
+// though the hub answered (measured: 99,689 bytes delivered, 104,261 dropped). The LAN could take more, but a
+// background worker has no request to name the transport, so a per-transport cap could size a cloud result against
+// the LAN's cap.
+def _responseSizeLimitBytes() { 99000 }
+
+// The cloud relay sends the response body as a JSON string inside its own message, so the body is escaped once
+// more there: every backslash and quote counts twice. The hub refuses a cloud message body over 128,000 bytes, and
+// a body that escapes past that is lost in transit. A result escape-heavy enough to pass _responseSizeLimitBytes()
+// can still fail this; like that cap, it holds on every transport.
+def _relayMessageLimitBytes() { 128000 }
+
+// A serialized tools/call response's size against _responseSizeLimitBytes(), counting both limits: the bytes as sent,
+// and the bytes escaped once more as the relay carries them, scaled onto the same cap. Page sizers measure with this,
+// so a page that fits never trips the relay check and loses its cursor.
+int _resultFitBytes(String responseJson) {
+    int wire = responseJson.getBytes("UTF-8").length
+    if (wire * 2 <= _relayMessageLimitBytes()) return wire
+    long relay = groovy.json.JsonOutput.toJson(responseJson).getBytes("UTF-8").length
+    return Math.max(wire, (int) ((relay * _responseSizeLimitBytes() + _relayMessageLimitBytes() - 1) / _relayMessageLimitBytes()))
+}
 
 def handleHealth() {
     if (!_transportEnabled()) {
@@ -2040,9 +2047,18 @@ def _handleMcpRequestBody() {
 
     // Safety guard: hub enforces 128KB response limit — use byte length for accurate sizing
     // =124000 on the LAN, ~7 KB under the 131072-byte (128 KiB) hub cap; 99,500 over the cloud relay.
-    def maxResponseSize = _isCloudRequest() ? 99500 : hubResponseCapBytes() - 7072
+    boolean cloudResponse = _isCloudRequest()
+    def maxResponseSize = cloudResponse ? 99500 : hubResponseCapBytes() - 7072
     // Only compute byte length for large responses (avoid byte array allocation for small ones)
     def responseBytes = jsonResponse.length() > (maxResponseSize - 8000) ? jsonResponse.getBytes("UTF-8").length : jsonResponse.length()
+    // Over the cloud the relay escapes the body once more (see _relayMessageLimitBytes()).
+    if (cloudResponse && responseBytes <= maxResponseSize && responseBytes * 2 > _relayMessageLimitBytes()) {
+        int relayBytes = groovy.json.JsonOutput.toJson(jsonResponse).getBytes("UTF-8").length
+        if (relayBytes > _relayMessageLimitBytes()) {
+            responseBytes = relayBytes
+            maxResponseSize = _relayMessageLimitBytes()
+        }
+    }
     if (responseBytes > maxResponseSize) {
         mcpLog("error", "server", "MCP response too large: ${responseBytes} bytes (limit ${maxResponseSize}). Returning error instead.")
         // On the preserialized fast path `response` is the sentinel, not a JSON-RPC object,
@@ -2558,9 +2574,9 @@ def serverInstructions(boolean modern) {
     // straight into an error (worse: hub_manage_virtual_device / hub_manage_mode
     // match the hub_manage_* pattern but are direct tools, not gateways).
     if (settings.useGateways == false) {
-        return _guideFirstInstruction() + "Every tool is advertised individually on tools/list (flat catalog; there are no gateway tools). Tool responses are capped near 120KB; on large lists use cursor pagination (pass the returned nextCursor to fetch the next page). MCP resources are also served (resources/list): the tool-guide sections and a live house-state context summary (hubitat://context-summary), each gated like its tool counterpart. " + _writeRecoveryHint(modern)
+        return _guideFirstInstruction() + "Every tool is advertised individually on tools/list (flat catalog; there are no gateway tools). Tool responses are capped near 99KB; on large lists use cursor pagination (pass the returned nextCursor to fetch the next page). MCP resources are also served (resources/list): the tool-guide sections and a live house-state context summary (hubitat://context-summary), each gated like its tool counterpart. " + _writeRecoveryHint(modern)
     }
-    _guideFirstInstruction() + "Gateway tools (hub_manage_* / hub_read_*) expose sub-tools -- call a gateway with no arguments to list its sub-tools and their schemas. hub_manage_virtual_device and hub_manage_mode are direct tools (not gateways) -- call them with their own arguments. Tool responses are capped near 120KB; on large lists use cursor pagination (pass the returned nextCursor to fetch the next page). MCP resources are also served (resources/list): the tool-guide sections and a live house-state context summary (hubitat://context-summary), each gated like its tool counterpart. " + _writeRecoveryHint(modern)
+    _guideFirstInstruction() + "Gateway tools (hub_manage_* / hub_read_*) expose sub-tools -- call a gateway with no arguments to list its sub-tools and their schemas. hub_manage_virtual_device and hub_manage_mode are direct tools (not gateways) -- call them with their own arguments. Tool responses are capped near 99KB; on large lists use cursor pagination (pass the returned nextCursor to fetch the next page). MCP resources are also served (resources/list): the tool-guide sections and a live house-state context summary (hubitat://context-summary), each gated like its tool counterpart. " + _writeRecoveryHint(modern)
 }
 
 // Protocol versions this server can speak, newest first. Single source for the
@@ -5360,7 +5376,15 @@ private def _renderToolResult(id, toolName, reactiveToolName, args, result, bool
     def candidateResponse = jsonRpcResult(id, envelopeBody)
     String candidateJson = groovy.json.JsonOutput.toJson(candidateResponse)
     int wireBytes = candidateJson.getBytes("UTF-8").length
-    final int responseSizeLimit = _responseSizeLimitBytes()
+    int responseSizeLimit = _responseSizeLimitBytes()
+    // Escaping at most doubles the body, so only a body over half the relay limit can escape past it.
+    if (wireBytes <= responseSizeLimit && wireBytes * 2 > _relayMessageLimitBytes()) {
+        int relayBytes = groovy.json.JsonOutput.toJson(candidateJson).getBytes("UTF-8").length
+        if (relayBytes > _relayMessageLimitBytes()) {
+            wireBytes = relayBytes
+            responseSizeLimit = _relayMessageLimitBytes()
+        }
+    }
     if (wireBytes > responseSizeLimit) {
         mcpLog("warn", "server", "Tool ${reactiveToolName} response too large (${wireBytes} > ${responseSizeLimit} bytes) -- returning responseTooLarge envelope", null, [
             details: _toolLogDetails(reactiveToolName, toolName, args, [bytes: wireBytes, limit: responseSizeLimit])
@@ -12583,9 +12607,9 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 
 - Use the attribute filter to reduce data volume
 
-**Response-size guard.** Every tool result is measured before sending. A result over 120,000 bytes on the LAN (the hub caps responses at 128 KiB), or over 99,000 bytes through the cloud relay (which drops larger responses), has its content replaced with `{responseTooLarge: true, truncated: true, estimatedBytes, sizeLimitBytes, tool, suggestion}`. The call itself still succeeds. On gateway calls, `tool` names the actual sub-tool. `suggestion` names the knob to narrow with (filters, limit, fields, `saveAs`, or `cursor`). Re-issue a narrower call; do not repeat the same one.
+**Response-size guard.** Every tool result is measured before sending. A result over 99,000 bytes, on the LAN and through the cloud relay alike (the relay drops larger responses), or one whose JSON, escaped once more as the relay carries it, would pass 128,000 bytes (every backslash and quote counts twice), has its content replaced with `{responseTooLarge: true, truncated: true, estimatedBytes, sizeLimitBytes, tool, suggestion}`. The call itself still succeeds. On gateway calls, `tool` names the actual sub-tool. `suggestion` names the knob to narrow with (filters, limit, fields, `saveAs`, or `cursor`). Re-issue a narrower call; do not repeat the same one.
 
-**Cursor pagination.** List tools that take `cursor` return the whole list when it is omitted, subject to the guard. These always return one page: `hub_list_backups` (scope=source), with `hasMore: true` and `nextCursor` when more backups follow; `hub_list_drivers(include='all')`, whose full catalog is too large for one response through the cloud relay; and `hub_list_devices` in `format='context'` when `limit` is unset. Pass `cursor: ""` for the first page, then pass each returned `nextCursor` until it is absent. A malformed or out-of-range cursor is rejected as a validation error. Page sizes:
+**Cursor pagination.** List tools that take `cursor` return the whole list when it is omitted, subject to the guard. These always return one page: `hub_list_backups` (scope=source), with `hasMore: true` and `nextCursor` when more backups follow; `hub_list_drivers(include='all')`, whose full catalog is too large for one response; and `hub_list_devices` in `format='context'` when `limit` is unset. Pass `cursor: ""` for the first page, then pass each returned `nextCursor` until it is absent. A malformed or out-of-range cursor is rejected as a validation error. Page sizes:
 - 25: `hub_list_hpm_packages`.
 - 50: `hub_list_apps` (pages the filtered set), `hub_list_drivers`, `hub_list_libraries`, `hub_list_bundles`, `hub_list_dashboards`, `hub_list_rules`, `hub_get_custom_rule` (list mode), `hub_list_captured_states`, `hub_list_backups` (scope=source, newest first), and `hub_list_devices` in `format='context'` when `limit` is unset (the other formats are unpaged until a `cursor` or a positive `limit` is given).
 - 100: `hub_list_variables` (hubVariables; ruleVariables stay whole), `hub_list_files`, `hub_list_rooms`, `hub_list_device_dependents` (appsUsing), `hub_get_logs` (50 per tab when several are listed), `hub_get_memory_history`, and `hub_get_device_health` (staleDevices).
@@ -13213,7 +13237,7 @@ def guideSectionBlocks(text) {
 // Guide characters per hub_get_tool_guide response. A tool result is JSON-encoded TWICE on the
 // wire -- serialized, embedded as a text content block, then serialized again -- which together
 // with the response's own fields costs ~5% over the raw markdown, so a 90,000-char page measures
-// ~95 KB against the 120,000-byte guard. Every section fits one page today; the full guide (~188 KB)
+// ~95 KB against the 99,000-byte guard. Every section fits one page today; the full guide (~188 KB)
 // does not, and never did.
 def guidePageChars() { 90000 }
 // Default size of a chunked source, file or full-guide read, kept well under common client tool-result limits.

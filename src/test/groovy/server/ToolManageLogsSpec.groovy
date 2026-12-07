@@ -237,8 +237,8 @@ class ToolManageLogsSpec extends ToolSpecBase {
         result.entries.size() == 1
     }
 
-    def "hub_get_logs truncates messages when estimated JSON exceeds the 120KB cloud limit"() {
-        given: 'many entries with long messages so estimatedJsonSize trips the 120000-byte truncation guard'
+    def "hub_get_logs truncates messages when estimated JSON exceeds the 99,000-byte result cap"() {
+        given: 'many entries with long messages so estimatedJsonSize trips the 99,000-byte truncation guard'
         settingsMap.enableRead = true
         def longMsg = 'x' * 2000
         def lines = (1..200).collect { i ->
@@ -246,7 +246,7 @@ class ToolManageLogsSpec extends ToolSpecBase {
         }
         hubGet.register('/logs/past/json') { params -> JsonOutput.toJson(lines) }
 
-        when: 'limit=200 means ~200 entries × (2000 message + overhead) > 120000'
+        when: 'limit=200 means ~200 entries × (2000 message + overhead) > 99000'
         def result = script.toolGetHubLogs([limit: 200])
 
         then:

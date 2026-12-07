@@ -1450,9 +1450,11 @@ private Map _deviceExpandedResult(deviceId, Map identity, Map fj, String mode, s
     return result
 }
 
+// 15,000 characters of the serialized read: at worst every character is a backslash or quote, eight bytes once the
+// relay escapes the page again, so a page stays under the relay's 128,000 bytes as well as the 99,000 result cap.
 private Map _deviceReadFragment(Map snapshot, String token, int start) {
     String serialized = snapshot.content
-    int end = Math.min(start + 18000, serialized.length())
+    int end = Math.min(start + 15000, serialized.length())
     return [id: snapshot.id, mode: snapshot.mode, contentFormat: 'json-fragment',
             content: serialized.substring(start, end), offset: start, totalCharacters: serialized.length(),
             nextCursor: end < serialized.length() ? "v2:${token}:${end}".toString() : null,
@@ -1513,7 +1515,7 @@ private Map _deviceReadPage(Map result, String selection) {
     if (serialized.length() > 2097152) throw new IllegalArgumentException('Device information exceeds the snapshot budget. Select fewer sections or fields, then read each selection separately.')
     if (serialized.length() < 95000) {
         def envelope = [jsonrpc: '2.0', id: 1, result: [content: [[type: 'text', text: serialized]]]]
-        if (groovy.json.JsonOutput.toJson(envelope).getBytes('UTF-8').length < 95000) return result
+        if (_resultFitBytes(groovy.json.JsonOutput.toJson(envelope)) < 95000) return result
     }
     String token = java.util.UUID.randomUUID().toString()
     Map snapshot = [id: result.id, mode: result.mode, content: serialized, selection: selection, at: now()]

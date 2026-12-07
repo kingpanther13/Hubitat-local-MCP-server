@@ -892,7 +892,7 @@ private void _appConfigFitStatus(Map result) {
 // The tools/call response this result would make: JSON inside the text content, so quotes are escaped twice.
 private int _appConfigResultBytes(Map result) {
     def envelope = jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(result)]]])
-    groovy.json.JsonOutput.toJson(envelope).getBytes('UTF-8').length
+    _resultFitBytes(groovy.json.JsonOutput.toJson(envelope))
 }
 
 // Rule Machine wraps each disabled action or trigger row, and its "Disabled Action" / "Disabled Trigger" legend,
@@ -2864,7 +2864,7 @@ def _getAllToolDefinitions_partCodeManagement() {
                     filter: [type: "string", enum: ["all", "builtin", "user", "disabled", "parents", "children"], description: "scope='instances' only: category filter."],
                     nameFilter: [type: "string", description: "Name contains (case-insensitive); for scope='instances' the app type too, so 'Button Rule' finds Button Rules, which are named after their button."],
                     includeHidden: [type: "boolean", description: "scope='instances' only: include hidden apps (typically Hubitat internal). Default: false", default: false],
-                    cursor: [type: "string", description: "Opt-in pagination cursor. Omit for unbounded (subject to 120KB guard); pass \"\" for the first page, iterate nextCursor (page size 50)."]
+                    cursor: [type: "string", description: "Opt-in pagination cursor. Omit for unbounded (subject to 99KB guard); pass \"\" for the first page, iterate nextCursor (page size 50)."]
                 ]
             ]
         ],

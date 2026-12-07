@@ -10790,13 +10790,25 @@ def updated() {}
             assert_exact_native_conditions(config, document, changes)
             assert_exact_native_actions(config, document, changes, messages)
             # Unpaged, a long rule's document can pass the response cap; hub_get_rule then pages the first part that does
-            # not fit, against the caller's own cap (the relay's is smaller), health first, never responseTooLarge.
+            # not fit, against the one 99,000-byte result cap, health first, never responseTooLarge. The read runs in a
+            # background worker, which once sized it against the LAN's 120,000 bytes.
             whole = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id)})
             shape = {key: whole.get(key) for key in ("pagedSection", "omittedSections", "page", "nextCursor", "responseTooLarge", "status")}
             assert not whole.get("responseTooLarge"), shape
             assert next(iter(whole)) == "health" and isinstance(whole.get("health"), dict), shape
+            assert len(json.dumps(whole, separators=(",", ":")).encode("utf-8")) <= 99000, shape
+            print(f"    unpaged hub_get_rule: paged={bool(whole.get('pagedSection'))}")
+            # The ephemeral lanes' workloads (48 and 72 actions) build a rule too large for one response, so they
+            # always reach the paged branch; the physical hub's smaller workload reads whole.
+            if int(os.environ.get("E2E_MRTR_ACTION_COUNT") or 0) >= 48:
+                assert whole.get("pagedSection"), shape
             if whole.get("pagedSection"):
                 assert whole.get("nextCursor"), shape
+                following = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": [whole["pagedSection"]],
+                                                                   "cursor": whole["nextCursor"]})
+                follow_shape = {key: following.get(key) for key in ("page", "nextCursor", "responseTooLarge", "success")}
+                assert not following.get("responseTooLarge") and following.get("success") is not False, follow_shape
+                assert isinstance(following.get("health"), dict) and following.get("page"), follow_shape
             else:
                 assert len(whole.get("actions") or []) == len(document["actions"]), shape
             self._assert_rule_healthy(app_id)
@@ -14082,6 +14094,20 @@ def updated() {}
                         small = self.client.call_tool("hub_read_file", {"fileName": escaped, "length": 10000})
                         assert small.get("success") is True and small.get("chunkLength") == 10000, \
                             f"a 10000-character chunk of backslashes did not fit: {({k: small.get(k) for k in ('success', 'chunkLength', 'responseTooLarge')})}"
+                        # One 99,000-byte result cap on every transport: a backslash costs about four bytes
+                        # on the wire, so 28000 lands between 99,000 and the 120,000 the LAN once allowed.
+                        band = self.client.call_tool("hub_read_file", {"fileName": escaped, "length": 28000})
+                        assert band.get("responseTooLarge") is True and band.get("sizeLimitBytes") == 99000 \
+                            and 99000 < (band.get("estimatedBytes") or 0) < 120000, \
+                            f"a 28000-backslash chunk was not held to the 99,000-byte cap: {band}"
+                        # The cloud relay escapes the body once more (eight bytes a backslash), so 24000 is under
+                        # 99,000 on the wire but over the relay's 128,000; 15000 stays under both and arrives.
+                        relay = self.client.call_tool("hub_read_file", {"fileName": escaped, "length": 24000})
+                        assert relay.get("responseTooLarge") is True and relay.get("sizeLimitBytes") == 128000, \
+                            f"a 24000-backslash chunk was not held to the relay's 128,000-byte limit: {relay}"
+                        fits = self.client.call_tool("hub_read_file", {"fileName": escaped, "length": 15000})
+                        assert fits.get("success") is True and fits.get("chunkLength") == 15000, \
+                            f"a 15000-character chunk of backslashes did not fit the relay: {({k: fits.get(k) for k in ('success', 'chunkLength', 'responseTooLarge')})}"
                     finally:
                         try:
                             self.client.call_tool("hub_delete_file", {"fileName": escaped, "confirm": True})
@@ -15814,7 +15840,7 @@ def updated() {}
         """Enumerate File Manager names via cursor pagination -> (names, authoritative).
 
         A no-cursor hub_list_files returns the UNBOUNDED list, so on a file-heavy hub the
-        response trips the 120KB size guard and comes back as a responseTooLarge envelope
+        response trips the 99KB size guard and comes back as a responseTooLarge envelope
         with NO files key -- which naive callers misread as an authoritative empty listing
         (that false 'absent' verdict failed test_export_bundle on a hub whose file list had
         grown past the cap). Cursor pages (size 100) each stay under the guard, so this
@@ -15881,7 +15907,7 @@ def updated() {}
         def _list_files_once() -> tuple[list, bool]:
             # One paginated enumeration -> (names, authoritative). hub_list_files can fail under
             # peak load, a relay 504 is equally inconclusive, and a NO-CURSOR listing on a
-            # file-heavy hub trips the 120KB size guard into a responseTooLarge envelope that
+            # file-heavy hub trips the 99KB size guard into a responseTooLarge envelope that
             # reads as a false authoritative-empty.
             # The exact export name is unique, so filter on the hub before paginating;
             # _poll_export still compares the exact name because filter is substring-based.
@@ -18381,7 +18407,7 @@ def updated() {}
     @test("best_practice_gating")
     def test_guide_full_call_pages_instead_of_hitting_the_size_guard(self) -> None:
         """Issue #392: the documented no-section call used to return the responseTooLarge
-        envelope and nothing else -- ~188 KB of guide against a 120 KB cap. It now pages."""
+        envelope and nothing else -- ~188 KB of guide against the then 120 KB cap. It now pages."""
         first = self.client.call_tool("hub_get_tool_guide", {})
         assert isinstance(first, dict), f"unexpected shape: {first!r}"
         assert not first.get("responseTooLarge"), f"full-guide call still trips the size guard: {first!r}"
@@ -19669,7 +19695,7 @@ def updated() {}
         # Layer 9: File Manager files with the BAT_E2E_ prefix. hub_delete_file auto-backs-up
         # every non-backup file it deletes ("<base>_backup_<ts>.<ext>"), so BAT file litter
         # COMPOUNDS across runs unless the backups are swept too -- unswept, the hub's file
-        # list eventually outgrows the 120KB response guard and every no-cursor
+        # list eventually outgrows the 99KB response guard and every no-cursor
         # hub_list_files degrades to a responseTooLarge envelope (the false-'absent'
         # failure mode test_export_bundle hit). Two passes: originals first (each delete
         # spawns a fresh backup), then re-list and sweep the _backup_ files (deleting a

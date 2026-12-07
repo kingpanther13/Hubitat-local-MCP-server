@@ -124,11 +124,11 @@ jobs:
         run: |
           echo "Ephemeral hubs skipped until all applicable fast checks pass." >> "$GITHUB_STEP_SUMMARY"
           # A deferral that never resumes stays visible as pending, not as a skipped job.
-          for kind in os jvm; do
+          for kind in jvm; do
             gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$PUBLIC_SHA" -f state=pending               -f context="Ephemeral e2e verdict ($kind)" -f description="Waiting for fast CI to pass" >/dev/null
           done
 
-  # A fork head's release files are published once, for both hub kinds.
+  # A fork head's release files are published once, for every hub kind.
   publish:
     name: Publish fork PR release artifact
     needs: [gate, approve, fast-ci]
@@ -162,7 +162,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [os, jvm]
+        kind: [jvm]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:

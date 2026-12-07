@@ -914,7 +914,7 @@ Requests use the fixed loopback address inside the hub, never the LAN or cloud e
 - **`hub_list_devices` with `format='detailed'`** — reads each listed device individually; page it with `limit`/`cursor` (20-30 per page). Summary, ids and context formats come from one Devices-page read and need no paging for speed; narrow with `labelFilter`/`capabilityFilter`/`roomFilter` and project with `fields=[...]` to keep responses small.
 - **Duration triggers** — Maximum of 2 hours (7200 seconds)
 - **Captured states** — Default limit of 20 (configurable 1-100 in settings)
-- **Hubitat Cloud responses** — 128KB maximum (AWS MQTT limit). Use pagination for large device lists.
+- **Tool responses** — about 99KB maximum on the LAN and through Hubitat Cloud alike. Use pagination for large device lists.
 - No real-time event streaming (MCP responses only)
 - Sunrise/sunset times are recalculated daily
 - **Per-app load limiter** — The hub refuses an app's calls ("generates excessive hub load") once this app's busy time since boot plus that of the app or device it calls (its own a second time when it calls itself) passes uptime × the hub's excessive-load threshold (stock 33 %), after 15 minutes of uptime. The server watches its own busy time, checks the hub's real count at half the limit, and resets the hub's app runtime statistics before it trips; when a call is refused anyway and the automatic reset is on, the statistics are reset and, once the reset answers, a refused read or retry-safe write is repeated once, unless half the request's time budget is spent. A device command the limiter drops can still report success, so the early reset is what protects device commands; read the device back to confirm. The reset clears the **Logs › App Stats** tab for every app, not only this one, and restarts every app's limiter count; Device Stats are not touched. The guard watches only this app's own total, so a busy app or device it calls can still trip the limiter first. The automatic reset can be turned off under Advanced settings ("Reset the hub's app runtime statistics automatically", default on) and only runs while the Write master is on. `hub_delete_logs(mode='appRuntimeStats', confirm=true)` resets them by hand.
@@ -974,7 +974,7 @@ Alternatively, the app's Device Access section has a **Bypass Device Allowlist**
 <details>
 <summary><b>hub_list_devices(format='detailed') fails over Hubitat Cloud</b></summary>
 
-Hubitat Cloud has a **128KB response size limit** (AWS MQTT limitation). Use pagination and server-side filtering to stay under the limit:
+Tool results are capped at about **99KB** on every connection (Hubitat Cloud drops larger responses). Use pagination and server-side filtering to stay under the limit:
 
 ```
 hub_list_devices(format='detailed', limit=25, cursor='')            // First 25 devices, then pass nextCursor
