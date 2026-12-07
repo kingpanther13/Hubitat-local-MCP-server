@@ -390,24 +390,18 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         stateMap.ruleVariables.untouched == 'keep'
     }
 
-    def "hub_set_variable writes via setGlobalVar and reports source 'hub' on success"() {
+    def "hub_set_variable writes a hub variable through the Hub Variables update and reports source 'hub'"() {
         given:
         script.metaClass.getGlobalVar = { String n -> [name: n, type: 'boolean', value: false] }
-        def captured = [:]
-        script.metaClass.setGlobalVar = { String name, Object value ->
-            captured[name] = value
-            return true
-        }
+        modelRows.vacation_mode = modelRow('vacation_mode', [type: 'boolean', value: 'false'])
+        stubHubVarsPage()
 
         when:
         def result = script.toolSetVariable([name: 'vacation_mode', value: true])
 
         then:
-        captured == [vacation_mode: true]
-        result.success == true
-        result.name == 'vacation_mode'
-        result.value == true
-        result.source == 'hub'
+        varPosts == [[path: '/hub2/variables/update', body: [name: 'vacation_mode', value: 'true', expectedValue: 'false']]]
+        result == [success: true, name: 'vacation_mode', value: true, source: 'hub']
     }
 
     def "hub_set_variable falls back to rule engine when setGlobalVar returns false (var not found)"() {
@@ -444,21 +438,18 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         result.source == 'rule_engine'
     }
 
-    def "hub_set_variable passes string values through to setGlobalVar unchanged"() {
+    def "hub_set_variable sends a String value's text unchanged"() {
         given:
         script.metaClass.getGlobalVar = { String n -> [name: n, type: 'string', value: 'rain'] }
-        def captured = [:]
-        script.metaClass.setGlobalVar = { String name, Object value ->
-            captured[name] = value
-            return true
-        }
+        modelRows.weather_state = modelRow('weather_state', [type: 'string', value: 'rain'])
+        stubHubVarsPage()
 
         when:
-        def result = script.toolSetVariable([name: 'weather_state', value: 'sunny'])
+        def result = script.toolSetVariable([name: 'weather_state', value: ' sunny '])
 
         then:
-        captured == [weather_state: 'sunny']
-        result.value == 'sunny'
+        varPosts*.body == [[name: 'weather_state', value: ' sunny ', expectedValue: 'rain']]
+        result.value == ' sunny '
         result.source == 'hub'
     }
 
@@ -567,9 +558,9 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "hub_set_variable applies BOTH a value write and a mesh share in one call"() {
         given:
-        def captured = [:]
-        script.metaClass.setGlobalVar = { String n, Object v -> captured[n] = v; return true }
         script.metaClass.getGlobalVar = { String n -> [type: 'Boolean', value: false] }
+        modelRows.vacationMode = modelRow('vacationMode', [type: 'boolean', value: 'false'])
+        stubHubVarsPage()
         hubGet.register('/hub2/addVarToMesh/vacationMode') { params -> '' }
         hubGet.register('/hub2/hubMeshJson') { params -> '{"sharedHubVariables":[{"name":"vacationMode"}]}' }
 
@@ -577,7 +568,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         def result = script.toolSetVariable([name: 'vacationMode', value: true, meshShared: true])
 
         then:
-        captured == [vacationMode: true]
+        varPosts*.body.value == ['true']
         result.success == true
         result.value == true
         result.source == 'hub'
@@ -585,18 +576,19 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         result.meshShareConfirmed == true
     }
 
-    def "hub_set_variable value+mesh: a hub variable the hub does not set fails before the mesh share"() {
+    def "hub_set_variable value+mesh: a value the hub refuses fails before the mesh share"() {
         given:
         script.metaClass.getGlobalVar = { String n -> [type: 'Boolean', value: false] }
-        script.metaClass.setGlobalVar = { String n, Object v -> false }   // hub write does not persist
+        modelRows.vacationMode = modelRow('vacationMode', [type: 'boolean', value: 'false'])
+        stubHubVarsPage { path, body -> throw new HubAnswer(400, '{"message":"The value does not match the variable type."}') }
 
         when:
-        def result = script.toolSetVariable([name: 'vacationMode', value: true, meshShared: true])
+        def result = script.toolSetVariable([name: 'vacationMode', value: 'maybe', meshShared: true])
 
         then: 'an honest failure, no rule_engine copy, and the mesh share never sent'
         result.success == false
         result.isError == true
-        result.error.contains("did not apply the new value to hub variable 'vacationMode'")
+        result.error == 'hub_set_variable: Hub Variables update failed: The value does not match the variable type.'
         result.note.contains("hub_get_tool_guide(section='variables')")
         stateMap.ruleVariables == null
         !hubGet.calls.any { it.path.startsWith('/hub2/addVarToMesh/') }
@@ -622,116 +614,50 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     // -------- toolSetVariable typed hub-variable writes --------
 
-    @spock.lang.Unroll
-    def "hub_set_variable stores #input on a #type hub variable as #expected"() {
-        given:
-        script.metaClass.getGlobalVar = { String n -> [name: n, type: type, value: null] }
-        def captured = []
-        script.metaClass.setGlobalVar = { String n, Object v -> captured << v; true }
-
-        when:
-        def result = script.toolSetVariable([name: 'v', value: input])
-
-        then:
-        captured == [expected]
-        captured[0].getClass() == expected.getClass()
-        // The hub stores the value's text, so the text is checked too: 1E+3 equals 1000 by compareTo.
-        captured[0].toString() == expected.toString()
-        result == [success: true, name: 'v', value: expected, source: 'hub']
-
-        where:
-        type         | input    | expected
-        'integer'    | '42'     | 42L
-        'integer'    | -7       | -7L
-        'integer'    | 5.0      | 5L
-        'integer'    | '5.0'    | 5L
-        'integer'    | '1e3'    | 1000L
-        'integer'    | '3000000000' | 3000000000L
-        'integer'    | '-9223372036854775808' | Long.MIN_VALUE
-        'bigdecimal' | '1.50'   | new BigDecimal('1.50')
-        'bigdecimal' | 3        | new BigDecimal('3')
-        'bigdecimal' | '1e3'    | new BigDecimal('1000')
-        'bigdecimal' | '1.5e1'  | new BigDecimal('15')
-        // An exponent past 1024 digits is sent as is rather than expanded.
-        'bigdecimal' | '1e2000' | new BigDecimal('1e2000')
-        'boolean'    | 'TRUE'   | true
-        'boolean'    | false    | false
-        'string'     | 5        | '5'
-    }
-
-    @spock.lang.Unroll
-    def "hub_set_variable refuses #input for a #type hub variable before any write"() {
-        given:
-        script.metaClass.getGlobalVar = { String n -> [name: n, type: type, value: null] }
-        def writes = []
-        script.metaClass.setGlobalVar = { String n, Object v -> writes << v; true }
-
-        when:
-        script.toolSetVariable([name: 'v', value: input])
-
-        then:
-        def ex = thrown(IllegalArgumentException)
-        ex.message.contains(phrase)
-        writes.isEmpty()
-        stateMap.ruleVariables == null
-
-        where:
-        type         | input                 | phrase
-        'integer'    | 'abc'                 | 'is a Number (integer): value must be a whole number'
-        'integer'    | '1.5'                 | 'whole number'
-        'integer'    | '5.5'                 | 'whole number'
-        'integer'    | ''                    | 'whole number'
-        'integer'    | '9223372036854775808' | 'whole number in the Java Long range (-9223372036854775808..9223372036854775807)'
-        'bigdecimal' | 'x'                   | 'is a Decimal (bigdecimal): value must be a number'
-        'boolean'    | 'yes'                 | 'is a Boolean: value must be true or false'
-        'string'     | null                  | 'is a String: value must be text'
-        'datetime'   | '2026-13-45T12:30'    | 'is a DateTime with date and time: value must be a date and time'
-        'datetime'   | null                  | 'is a DateTime'
-    }
-
-    @spock.lang.Unroll
     def "hub_set_variable converts DateTime input #input to the hub-local stored form"() {
         given:
         sharedLocation.timeZone = TimeZone.getTimeZone('America/New_York')
         script.metaClass.getGlobalVar = { String n -> [name: n, type: 'datetime', value: '2026-01-01T00:00:00.000-0500'] }
-        def captured = []
-        script.metaClass.setGlobalVar = { String n, Object v -> captured << v; true }
+        modelRows.when = modelRow('when', [type: 'datetime', value: '2026-01-01T00:00:00.000-0500'])
+        stubHubVarsPage()
 
         when:
         def result = script.toolSetVariable([name: 'when', value: input])
 
         then:
-        captured == ['2026-02-04T14:00:00.000-0500']
+        varPosts*.body == [[name: 'when', mode: 'datetime', date: '2026-02-04', time: '14:00',
+                            value: '2026-02-04T14:00:00.000-0500', expectedValue: '2026-01-01T00:00:00.000-0500']]
         result.value == '2026-02-04T14:00:00.000-0500'
 
         where:
         input << ['2026-02-04T14:00', '2026-02-04 14:00:59', [date: '2026-02-04', time: '14:00']]
     }
 
-    @spock.lang.Unroll
     def "hub_set_variable keeps a #kind DateTime variable's kind for #input"() {
         given:
         sharedLocation.timeZone = TimeZone.getTimeZone('America/New_York')
         script.metaClass.getGlobalVar = { String n -> [name: n, type: 'datetime', value: current] }
-        def captured = []
-        script.metaClass.setGlobalVar = { String n, Object v -> captured << v; true }
+        modelRows.when = modelRow('when', [type: 'datetime', value: current])
+        stubHubVarsPage()
 
         when:
         def result = script.toolSetVariable([name: 'when', value: input])
 
-        then:
-        captured == [expected]
+        then: 'the update names the kind as its mode and carries only that kind\'s part'
+        varPosts.size() == 1
+        varPosts[0].body.mode == kind
+        varPosts[0].body.subMap(['date', 'time']) == sentParts
         result.value == expected
 
         where:
-        kind       | current                         | input                            | expected
-        'date'     | '2026-03-05T99:99:99.999-9999'  | '2026-04-01'                     | '2026-04-01T99:99:99.999-9999'
-        'date'     | '2026-03-05T99:99:99.999-9999'  | [date: '2026-04-01']             | '2026-04-01T99:99:99.999-9999'
-        'date'     | '2026-03-05T99:99:99.999-9999'  | '2026-03-05T99:99:99.999-9999'   | '2026-03-05T99:99:99.999-9999'
-        'time'     | '9999-99-99T08:15:00.000-0500'  | '10:30'                          | '9999-99-99T10:30:00.000' + offsetNow()
-        'time'     | '9999-99-99T08:15:00.000-0500'  | [time: '10:30:45']               | '9999-99-99T10:30:00.000' + offsetNow()
-        'time'     | '9999-99-99T08:15:00.000-0500'  | '9999-99-99T08:15:00.000-0500'   | '9999-99-99T08:15:00.000' + offsetNow()
-        'datetime' | '2026-03-05T08:15:00.000-0500'  | '2026-03-05T08:15:00.000-0500'   | '2026-03-05T08:15:00.000-0500'
+        kind       | current                         | input                            | expected                                       | sentParts
+        'date'     | '2026-03-05T99:99:99.999-9999'  | '2026-04-01'                     | '2026-04-01T99:99:99.999-9999'                 | [date: '2026-04-01']
+        'date'     | '2026-03-05T99:99:99.999-9999'  | [date: '2026-04-01']             | '2026-04-01T99:99:99.999-9999'                 | [date: '2026-04-01']
+        'date'     | '2026-03-05T99:99:99.999-9999'  | '2026-03-05T99:99:99.999-9999'   | '2026-03-05T99:99:99.999-9999'                 | [date: '2026-03-05']
+        'time'     | '9999-99-99T08:15:00.000-0500'  | '10:30'                          | '9999-99-99T10:30:00.000' + offsetNow()        | [time: '10:30']
+        'time'     | '9999-99-99T08:15:00.000-0500'  | [time: '10:30:45']               | '9999-99-99T10:30:00.000' + offsetNow()        | [time: '10:30']
+        'time'     | '9999-99-99T08:15:00.000-0500'  | '9999-99-99T08:15:00.000-0500'   | '9999-99-99T08:15:00.000' + offsetNow()        | [time: '08:15']
+        'datetime' | '2026-03-05T08:15:00.000-0500'  | '2026-03-05T08:15:00.000-0500'   | '2026-03-05T08:15:00.000-0500'                 | [date: '2026-03-05', time: '08:15']
     }
 
     private static String offsetNow() { new Date().format('Z', TimeZone.getTimeZone('America/New_York')) }
@@ -741,8 +667,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         given:
         sharedLocation.timeZone = TimeZone.getTimeZone('America/New_York')
         script.metaClass.getGlobalVar = { String n -> [name: n, type: 'datetime', value: current] }
-        def writes = []
-        script.metaClass.setGlobalVar = { String n, Object v -> writes << v; true }
+        stubHubVarsPage()
 
         when:
         script.toolSetVariable([name: 'when', value: input])
@@ -750,7 +675,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         then:
         def ex = thrown(IllegalArgumentException)
         ex.message.contains(phrase)
-        writes.isEmpty()
+        varPosts.isEmpty()
 
         where:
         kind       | current                         | input                  | phrase
@@ -765,8 +690,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     def "hub_set_variable refuses a DateTime map with an unknown key before any write"() {
         given:
         script.metaClass.getGlobalVar = { String n -> [name: n, type: 'datetime', value: '2026-03-05T08:15:00.000-0500'] }
-        def writes = []
-        script.metaClass.setGlobalVar = { String n, Object v -> writes << v; true }
+        stubHubVarsPage()
 
         when:
         script.toolSetVariable([name: 'when', value: [date: '2026-04-01', time: '10:00', zone: 'UTC']])
@@ -774,13 +698,14 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         then:
         def ex = thrown(IllegalArgumentException)
         ex.message == 'DateTime value accepts only the keys date and time; unknown: zone'
-        writes.isEmpty()
+        varPosts.isEmpty()
     }
 
-    def "hub_set_variable reports a throwing setGlobalVar on a hub variable as a failure, not a rule_engine write"() {
+    def "hub_set_variable reports a failed update on a hub variable as a failure, not a rule_engine write"() {
         given:
         script.metaClass.getGlobalVar = { String n -> [name: n, type: 'integer', value: 1] }
-        script.metaClass.setGlobalVar = { String n, Object v -> throw new RuntimeException('excessive hub load') }
+        modelRows.n = modelRow('n')
+        stubHubVarsPage { path, body -> throw new HubAnswer(500, '{"message":"Internal error"}') }
 
         when:
         def result = script.toolSetVariable([name: 'n', value: 2])
@@ -788,7 +713,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         then:
         result.success == false
         result.isError == true
-        result.error.contains('excessive hub load')
+        result.error == 'hub_set_variable: Hub Variables update failed: Internal error'
         result.note.contains('hub_get_variable')
         stateMap.ruleVariables == null
     }
@@ -796,8 +721,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     def "hub_set_variable writes nothing when it cannot tell whether the name is a hub variable"() {
         given:
         script.metaClass.getGlobalVar = { String n -> throw new RuntimeException('lookup failed') }
-        def writes = []
-        script.metaClass.setGlobalVar = { String n, Object v -> writes << v; true }
+        stubHubVarsPage()
 
         when:
         def result = script.toolSetVariable([name: 'n', value: 2])
@@ -807,7 +731,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         result.isError == true
         result.error.contains("could not read whether 'n' is a hub variable")
         result.note.startsWith('Nothing was changed')
-        writes.isEmpty()
+        varPosts.isEmpty()
         stateMap.ruleVariables == null
     }
 
@@ -897,9 +821,9 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     // reflects the committed value and the note is the unknown/verify wording (not "did not happen").
     def "hub_set_variable value+mesh: value commits then the mesh throw is reported as unknown, not failed-to-happen"() {
         given:
-        def captured = [:]
-        script.metaClass.setGlobalVar = { String n, Object v -> captured[n] = v; return true }
         script.metaClass.getGlobalVar = { String n -> [type: 'Boolean', value: false] }
+        modelRows.vacationMode = modelRow('vacationMode', [type: 'boolean', value: 'false'])
+        stubHubVarsPage()
         hubGet.register('/hub2/addVarToMesh/vacationMode') { params -> throw new RuntimeException('read timeout') }
         hubGet.register('/hub2/hubMeshJson') { params -> throw new RuntimeException('mesh JSON unreachable') }
 
@@ -907,7 +831,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         def result = script.toolSetVariable([name: 'vacationMode', value: true, meshShared: true])
 
         then: 'the value leg committed'
-        captured == [vacationMode: true]
+        varPosts*.body.value == ['true']
 
         and: 'the mesh throw is UNKNOWN, and valueApplied reflects the committed value'
         result.success == false
@@ -1641,27 +1565,28 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         'String'  | 'x y'   | 'x y'
     }
 
-    @spock.lang.Unroll
-    def "hub_create_variable refuses #input for a #type variable before any request, as hub_set_variable does"() {
+    def "hub_create_variable leaves #input for a #type variable to the hub, which refuses it"() {
         given:
         enableWrite()
-        stubBulkCreate()
+        script.metaClass.getGlobalVar = { String n -> null }
+        stubHubVarsPage { path, body -> throw new HubAnswer(400, '{"message":"The value does not match the variable type."}') }
 
         when:
-        script.toolCreateVariable([name: 'v', type: type, value: input, confirm: true])
+        def result = script.toolCreateVariable([name: 'v', type: type, value: input, confirm: true])
 
         then:
-        def ex = thrown(IllegalArgumentException)
-        ex.message.contains(phrase)
-        varPosts.isEmpty()
+        varPosts*.body.value == [sent]
+        result.success == false
+        result.error == 'hub_create_variable: Hub Variables create failed: The value does not match the variable type.'
+        result.note.startsWith('Nothing was changed: the hub refused the request.')
 
         where:
-        type      | input                  | phrase
-        'Boolean' | 'yes'                  | 'is a Boolean: value must be true or false'
-        'Number'  | '5.5'                  | 'is a Number (integer): value must be a whole number in the Java Long range'
-        'Number'  | 1.5                    | 'whole number'
-        'Number'  | '9223372036854775808'  | 'whole number'
-        'Decimal' | 'abc'                  | 'is a Decimal (bigdecimal): value must be a number'
+        type      | input                  | sent
+        'Boolean' | 'yes'                  | 'yes'
+        'Number'  | '5.5'                  | '5.5'
+        'Number'  | 1.5                    | '1.5'
+        'Number'  | '9223372036854775808'  | '9223372036854775808'
+        'Decimal' | 'abc'                  | 'abc'
     }
 
     private Map stubBulkCreate(Set neverStored = [] as Set) {
@@ -2537,6 +2462,88 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         inner.meshShared == false
     }
 
+    // -------- hub_get_variable includeHistory --------
+
+    // /logs/eventsJson rows as the hub serves them; the harness clock is 2009-02-13T23:31:30Z.
+    private static final String LOCATION_EVENTS = groovy.json.JsonOutput.toJson([
+        [name: 'variable:temp', value: '21.5', unit: null, descriptionText: 'temp set', type: 'HUB_VARIABLE_SET', isStateChange: true, date: '2009-02-13T23:00:00.000+0000'],
+        [name: 'mode', value: 'Day', unit: null, descriptionText: 'mode Day', type: null, isStateChange: true, date: '2009-02-13T22:00:00.000+0000'],
+        [name: 'variable:temperature', value: '9', unit: null, descriptionText: 'other', type: 'HUB_VARIABLE_SET', isStateChange: true, date: '2009-02-13T21:00:00.000+0000'],
+        [name: 'variable:temp', value: '20', unit: null, descriptionText: 'temp set', type: 'HUB_VARIABLE_SET', isStateChange: true, date: '2009-02-13T20:00:00.000+0000'],
+        [name: 'variable:temp', value: '19', unit: null, descriptionText: 'too old', type: 'HUB_VARIABLE_SET', isStateChange: true, date: '2009-02-11T20:00:00.000+0000']])
+
+    def "hub_get_variable includeHistory returns the variable's events from hub_list_device_events' read"() {
+        given:
+        script.metaClass.getGlobalVar = { String n -> [name: n, type: 'bigdecimal', value: 21.5] }
+        hubGet.register('/logs/eventsJson') { params -> LOCATION_EVENTS }
+        hubGet.register('/hub/eventsJson') { params -> '[]' }
+
+        when:
+        def result = script.toolGetVariable([name: 'temp', includeHistory: true])
+        def direct = script.toolGetDeviceHistory([attribute: 'variable:temp'])
+
+        then: 'only this variable, only the default 24-hour window, newest first, and the same rows the device-events read returns'
+        result.history.events*.value == ['21.5', '20']
+        result.history.count == 2
+        result.history.hoursBack == 24
+        result.history.events == direct.events
+        !result.containsKey('historyError')
+        !result.containsKey('appsUsing')
+    }
+
+    def "hub_get_variable includeHistory reports a failed event read without failing the call (#label)"() {
+        given:
+        script.metaClass.getGlobalVar = { String n -> [name: n, type: 'integer', value: 3] }
+        hubGet.register('/logs/eventsJson', answer)
+        hubGet.register('/hub/eventsJson') { params -> '[]' }
+
+        when:
+        def result = script.toolGetVariable([name: 'temp', includeHistory: true])
+
+        then:
+        result.value == 3
+        result.source == 'hub'
+        !result.containsKey('history')
+        result.historyError.startsWith('Could not read the change history: ')
+        result.historyError.contains(reason)
+        result.historyNote.contains("hub_list_device_events(attribute='variable:<name>')")
+
+        where:
+        label         | answer                                                   | reason
+        'fetch fails' | { params -> throw new RuntimeException('hub busy') }     | 'hub busy'
+        'not JSON'    | { params -> '<html>' }                                   | 'parse failed'
+    }
+
+    def "hub_get_variable includeHistory is ignored for a rule-engine variable (no history fields, no read)"() {
+        given:
+        script.metaClass.getGlobalVar = { String n -> null }
+        stateMap.ruleVariables = [onlyRule: 'x']
+
+        when:
+        def result = script.toolGetVariable([name: 'onlyRule', includeHistory: true])
+
+        then:
+        result.source == 'rule_engine'
+        !result.containsKey('history')
+        !result.containsKey('historyError')
+        hubGet.calls.isEmpty()
+    }
+
+    def "hub_get_variable includeHistory via dispatch routes through the read gateway"() {
+        given:
+        script.metaClass.getGlobalVar = { String n -> [name: n, type: 'bigdecimal', value: 21.5] }
+        hubGet.register('/logs/eventsJson') { params -> LOCATION_EVENTS }
+        hubGet.register('/hub/eventsJson') { params -> '[]' }
+
+        when:
+        def response = mcpDriver.callTool('hub_get_variable', [name: 'temp', includeHistory: true])
+
+        then:
+        response.error == null
+        !response.result.isError
+        mcpDriver.parseInner(response).history.events*.name == ['variable:temp', 'variable:temp']
+    }
+
     def "hub_delete_variable refuses when a child rule uses the variable only as a %name% substitution"() {
         given:
         enableWrite()
@@ -2737,16 +2744,12 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
-    @spock.lang.Unroll
     def "hub_set_variable via dispatch writes hub var (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         script.metaClass.getGlobalVar = { String n -> [name: n, type: 'boolean', value: false] }
-        def captured = [:]
-        script.metaClass.setGlobalVar = { String name, Object value ->
-            captured[name] = value
-            return true
-        }
+        modelRows.vacation_mode = modelRow('vacation_mode', [type: 'boolean', value: 'false'])
+        stubHubVarsPage()
 
         when:
         def response = mcpDriver.callTool('hub_set_variable', [name: 'vacation_mode', value: true])
@@ -2759,19 +2762,18 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         inner.name == 'vacation_mode'
         inner.value == true
         inner.source == 'hub'
-        captured == [vacation_mode: true]
+        varPosts*.body == [[name: 'vacation_mode', value: 'true', expectedValue: 'false']]
 
         where:
         useGateways << [true, false]
     }
 
-    @spock.lang.Unroll
-    def "hub_set_variable via dispatch maps a wrong-type value to an isError validation result (useGateways=#useGateways)"() {
+    def "hub_set_variable via dispatch returns the hub's type refusal as an isError result (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         script.metaClass.getGlobalVar = { String n -> [name: n, type: 'integer', value: 3] }
-        def writes = []
-        script.metaClass.setGlobalVar = { String n, Object v -> writes << v; true }
+        modelRows.counter = modelRow('counter', [value: '3'])
+        stubHubVarsPage { path, body -> throw new HubAnswer(400, '{"message":"The value does not match the variable type."}') }
 
         when:
         def response = mcpDriver.callTool('hub_set_variable', [name: 'counter', value: 'abc'])
@@ -2779,8 +2781,8 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         then:
         response.error == null
         response.result.isError
-        mcpDriver.parseInner(response).toString().contains('whole number')
-        writes.isEmpty()
+        mcpDriver.parseInner(response).error.endsWith('The value does not match the variable type.')
+        varPosts*.body == [[name: 'counter', value: 'abc', expectedValue: '3']]
         stateMap.ruleVariables == null
 
         where:

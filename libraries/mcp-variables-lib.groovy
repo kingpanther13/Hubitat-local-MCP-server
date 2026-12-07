@@ -124,6 +124,7 @@ def toolListVariables(args = null) {
 def toolGetVariable(args) {
     String name = args?.name
     boolean includeDependents = args?.includeDependents == true
+    boolean includeHistory = args?.includeHistory == true
 
     def found = null
     String hubReadError = null
@@ -148,10 +149,33 @@ def toolGetVariable(args) {
     }
     if (found == null) throw new IllegalArgumentException("Variable not found: ${name}")
 
-    // Only includeDependents reads the Hub Variables page: a plain get is a hot path (lock checks,
-    // polling) and stays free of hub requests. The page and its registry cover hub variables only.
+    // A plain get answers from getGlobalVar alone, so it costs no hub request; only the opt-in includes
+    // read the hub's pages. The page, its registry and the change events exist for hub variables only.
     if (includeDependents && found.source == "hub") _attachHubVarDependents(found, name)
+    if (includeHistory && found.source == "hub") _attachHubVarHistory(found, name)
     return found
+}
+
+// The variable:<name> location events, read by the same code as hub_list_device_events over its default
+// window. A failed read is reported in the response and never fails the hub_get_variable call.
+private void _attachHubVarHistory(Map found, String name) {
+    String readError = null
+    try {
+        def read = toolGetDeviceHistory([attribute: "variable:${name}".toString()])
+        if (read?.success == false) readError = (read.error ?: "the event read failed").toString()
+        else {
+            Map history = [events: read.events, count: read.count, hoursBack: read.hoursBack]
+            if (read.truncated) history.truncated = true
+            found.history = history
+        }
+    } catch (Exception e) {
+        readError = e.message ?: e.class.simpleName
+    }
+    if (readError != null) {
+        mcpLog("warn", "hub-vars", "hub_get_variable includeHistory: change-event read failed for '${name}': ${readError}")
+        found.historyError = "Could not read the change history: ${readError}".toString()
+        found.historyNote = "Retry, or read it with hub_list_device_events(attribute='variable:<name>'). See hub_get_tool_guide(section='variables')."
+    }
 }
 
 // A hub variable as both reads return it. dateTimeKind names the DateTime kind the stored value encodes.
@@ -300,13 +324,13 @@ private String _hubVarsModelError(Exception e) {
     return "Could not read the Hub Variables model: ${e.message ?: e.class.simpleName}"
 }
 
-// The hub applies these POSTs before it answers (HTTP 204, empty body, which hubInternalPostJson returns
-// as null), so one read-back afterwards shows the result.
+// The hub applies these POSTs before it answers: HTTP 204 with an empty body, which hubInternalPostJson
+// returns as null. A refusal is a 4xx carrying the hub's reason.
 private void _hubVarsNativePost(String action, Map body) {
     def response
     try { response = hubInternalPostJson("/hub2/variables/${action}", groovy.json.JsonOutput.toJson(body)) }
     catch (Exception e) { throw new IllegalStateException("Hub Variables ${action} failed: ${_hubVarsHubMessage(e)}", e) }
-    // An unreadable 2xx body proves nothing either way; the caller's read-back decides.
+    // Only an error the hub states in a 2xx body is a failure; a body that cannot be read states none.
     if (response instanceof Map && (response.error || response.success == false)) {
         throw new IllegalStateException("Hub Variables ${action} failed: ${response.message ?: response.error ?: 'invalid response'}")
     }
@@ -331,8 +355,30 @@ private String _hubVarsHubMessage(Exception e) {
 
 // A 4xx answer means the hub refused the write, so nothing changed.
 private boolean _hubVarsRefused(Exception e) {
-    Integer status = (e.cause instanceof Exception) ? _httpStatusOf((Exception) e.cause) : null
+    Integer status = _hubVarsStatus(e)
     return status != null && status >= 400 && status < 500
+}
+
+// The HTTP status of a failed _hubVarsNativePost, or null when the hub gave none.
+private Integer _hubVarsStatus(Exception e) {
+    return (e.cause instanceof Exception) ? _httpStatusOf((Exception) e.cause) : null
+}
+
+// update answers 409 when the stored text is no longer the expectedValue sent: another write landed between
+// this call's read and its write, and this one changed nothing.
+private Map _hubVarsChangedFailure(String name) {
+    String text = "hub_set_variable: the value of '${name}' changed between this call's read and its write, so nothing was written."
+    mcpLog("warn", "hub-vars", text)
+    return [success: false, isError: true, name: name, error: text,
+            note: "Nothing was changed. Read the variable with hub_get_variable, then retry. See hub_get_tool_guide(section='variables')."]
+}
+
+// A Hub Mesh mirror holds its source hub's value; a write here would not reach that hub.
+private Map _hubVarsLinkedFailure(String name, Map row) {
+    if (row.linked != true) return null
+    String text = "hub_set_variable: '${name}' is a Hub Mesh mirror of a variable${row.sourceName ? " on ${row.sourceName}" : ''}; change it on its source hub."
+    mcpLog("warn", "hub-vars", text)
+    return [success: false, isError: true, name: name, error: text, note: "Nothing was changed. See hub_get_tool_guide(section='variables')."]
 }
 
 def toolCreateVariable(args) {
@@ -590,6 +636,7 @@ private Map _createVariablesBulk(variables) {
             // .name read behind the Map check -- a non-Map item has no name property.
             def rawName = (item instanceof Map) ? item.name : null
             Map failed = [name: (itemName ?: rawName ?: "variables[${idx}]"), success: false, error: e.message ?: e.toString()]
+            mcpLog("warn", "hub-vars", "hub_create_variable bulk: '${failed.name}' failed: ${failed.error}")
             // A validation refusal is fixed from its error alone; a hub failure needs to say what may have landed.
             if (!(e instanceof IllegalArgumentException)) {
                 failed.note = _hubVarsRefused(e) ? _hubVarsRefusedNote() :
@@ -669,8 +716,10 @@ private Map _dateTimeInput(String name, value) {
     return [kind: "time", date: null, time: hm, stored: "9999-99-99T${hm}:00.000${new Date().format('Z', zone)}".toString()]
 }
 
-// A misspelt key would otherwise be dropped and the value read as a different kind.
+// A misspelt key would otherwise be dropped and the value read as a different kind; a JSON array is no
+// DateTime form at all.
 private void _refuseUnknownDateTimeKeys(value) {
+    if (value instanceof List) throw new IllegalArgumentException("A DateTime value must be text or a {date, time} map, not a JSON array.")
     if (!(value instanceof Map)) return
     def unknown = value.keySet().collect { it?.toString() } - ["date", "time"]
     if (unknown) {
@@ -679,24 +728,14 @@ private void _refuseUnknownDateTimeKeys(value) {
 }
 
 // One create POST, then one read-back that must match the requested type, value and DateTime kind.
-// Values go through the same check as hub_set_variable, so both refuse the same input before any write,
-// and the hub receives canonical text (it stores the text as given).
+// The value is sent as hub_set_variable sends it (canonical text; the hub checks it against the type).
 // Throws on validation, a refused POST, or a read-back that disagrees.
 private Map _createOneVariable(String name, String type, value) {
     def expectedType = [Number: "integer", Decimal: "bigdecimal", String: "string", Boolean: "boolean", DateTime: "datetime"][type]
     Map dt = (expectedType == "datetime") ? _dateTimeInput(name, value) : null
-    def typed = (dt != null) ? dt.stored : _hubVariableValueFor(name, expectedType, value)
-    // Plain text keeps 0.0000001 from reaching the hub as 1E-7, but only while the digits fit the hub's
-    // 1024-character limit: expanding 1e-2000 or 1e-100000 made a create the hub refused.
-    boolean plain = typed instanceof BigDecimal && typed.scale() >= 0 && typed.scale() <= 1000
-    def body = [name: name, type: expectedType, value: plain ? typed.toPlainString() : typed.toString()]
-    // The hub's page posts the kind as mode, with the date and/or time; a date-only or time-only value is that part alone.
-    if (dt != null) {
-        body.mode = dt.kind
-        if (dt.date != null) body.date = dt.date
-        if (dt.time != null) body.time = dt.time
-        body.value = dt.kind == "datetime" ? dt.stored : (dt.date ?: dt.time)
-    }
+    String text = (dt != null) ? dt.stored : _hubVarValueText(name, expectedType, value)
+    Map body = [name: name, type: expectedType, value: text]
+    if (dt != null) body.putAll(_dateTimeBody(dt))
     _hubVarsNativePost("create", body)
 
     def created = null
@@ -715,11 +754,11 @@ private Map _createOneVariable(String name, String type, value) {
     } else if (dt != null) {
         // Date and hour:minute: the offset text follows the hub zone.
         matches = matches && _dateTimeKind(createdText) == "datetime" && createdText.take(16) == dt.stored.take(16)
-    } else if (typed instanceof Number) {
-        try { matches = matches && new BigDecimal(createdText).compareTo(new BigDecimal(typed.toString())) == 0 }
+    } else if (expectedType in ["integer", "bigdecimal"]) {
+        try { matches = matches && new BigDecimal(createdText).compareTo(new BigDecimal(text)) == 0 }
         catch (Exception ignored) { matches = false }
     } else {
-        matches = matches && createdText == typed.toString()
+        matches = matches && createdText == text
     }
     if (!matches) throw new IllegalStateException(
         "hub_create_variable: '${name}' exists, but reads type=${created.type}, value=${created.value}; " +
@@ -875,11 +914,11 @@ private String _hubVarsLastConnectorNote() {
     return "This was the hub's last variable connector, so the hub also removed its 'Variable Connectors' device, and Hubitat logs a java.lang.StackOverflowError (childRemoved) while doing that, as its own Remove connector button does. The connector is removed."
 }
 
-// One hub operation (the platform's addValueToGlobalVar) adds to a Number/Decimal hub variable, with no
-// separate read and write.
+// increment sends the sum with the stored text it was computed from as expectedValue. A 409 means another
+// write landed in between and this one changed nothing, so it reads the new text and tries again.
 private Map _incrementHubVariable(String name, increment) {
-    def amount
-    try { amount = (increment instanceof Number) ? increment : new BigDecimal(increment.toString().trim()) }
+    BigDecimal amount
+    try { amount = new BigDecimal(increment.toString().trim()) }
     catch (Exception e) { throw new IllegalArgumentException("increment must be a number (negative to subtract), got: ${increment}") }
     def hv
     try { hv = getGlobalVar(name) } catch (Exception e) {
@@ -887,38 +926,60 @@ private Map _incrementHubVariable(String name, increment) {
         return [success: false, isError: true, name: name, error: "Could not read hub variable '${name}': ${e.message ?: e}", note: "Nothing was changed. Retry."]
     }
     if (hv == null) throw new IllegalArgumentException("increment applies only to hub variables; '${name}' is not a hub variable.")
-    def type = hv.type?.toString()?.toLowerCase()
+    String type = hv.type?.toString()?.toLowerCase()
     if (!(type in ["integer", "bigdecimal"])) throw new IllegalArgumentException("increment needs a Number or Decimal hub variable; '${name}' is ${hv.type}.")
-    def before = hv.value
-    def ok
-    try {
-        ok = addValueToGlobalVar(name, amount)
-    } catch (Exception e) {
-        mcpLogError("variables", "addValueToGlobalVar failed for '${name}'", e)
-        String why = e.message?.toString() ?: ""
-        def note = why.contains("excessive hub load") ? "The hub's per-app load limiter refused the call. Check the value with hub_get_variable; retry only if it did not change." :
-                   "Check the value with hub_get_variable before retrying."
-        if (why.toLowerCase().contains("mesh") || why.toLowerCase().contains("linked")) note += " A variable linked from another hub over Hub Mesh is changed on its source hub."
-        return [success: false, isError: true, name: name, error: "Increment failed: ${why}", note: note]
+    if (type == "integer" && amount.stripTrailingZeros().scale() > 0) {
+        throw new IllegalArgumentException("'${name}' is a Number, which holds whole numbers; increment must be a whole number, got: ${increment}")
     }
-    def after = null
-    boolean readBack = true
-    try { after = getGlobalVar(name)?.value } catch (Exception e) {
-        readBack = false
-        mcpLog("warn", "variables", "increment of '${name}' applied but the read-back failed: ${e.message}")
+    int attempts = 5
+    for (int attempt = 1; attempt <= attempts; attempt++) {
+        Map row
+        try { row = _hubVarsNativeRow(_hubVarsNativeModel(), name) }
+        catch (Exception e) { return _hubVarsNativeFailure("hub_set_variable", _hubVarsModelError(e), true) }
+        Map linked = _hubVarsLinkedFailure(name, row)
+        if (linked != null) return linked
+        String before = row.value?.toString()
+        BigDecimal current
+        try { current = new BigDecimal(before.trim()) }
+        catch (Exception e) { return _hubVarsNativeFailure("hub_set_variable", "'${name}' holds '${before}', which is not a number, so nothing was added.", true) }
+        String text
+        try { text = (type == "integer") ? current.add(amount).longValueExact().toString() : _decimalText(current.add(amount)) }
+        catch (ArithmeticException e) {
+            throw new IllegalArgumentException("'${name}' holds ${before}; adding ${increment} leaves the Number range (-9223372036854775808..9223372036854775807).")
+        }
+        try { _hubVarsNativePost("update", [name: name, value: text, expectedValue: before]) }
+        catch (Exception e) {
+            if (_hubVarsStatus(e) != 409) return _hubVarsPostFailure("hub_set_variable", e)
+            if (attempt < attempts) continue
+            return _hubVarsNativeFailure("hub_set_variable",
+                "'${name}' changed between each read and write in ${attempts} attempts, so nothing was added.", true)
+        }
+        mcpLog("info", "hub-vars", "Incremented hub variable '${name}' by ${amount}: ${before} -> ${text}")
+        return [success: true, name: name, source: "hub", type: hv.type, increment: amount,
+                previousValue: _hubVarTypedValue(type, before), value: _hubVarTypedValue(type, text)]
     }
-    if (ok == false) {
-        return [success: false, isError: true, name: name, value: after, error: "The hub did not apply the increment.",
-                note: "Check the value with hub_get_variable before retrying. One cause: a variable linked from another hub over Hub Mesh is changed on its source hub."]
+}
+
+// newName renames a hub variable: the hub keeps its value and connector, and its earlier change events
+// stay under the old name.
+private Map _renameHubVariable(String name, newName) {
+    if (!(newName instanceof CharSequence) || !newName.toString().trim()) {
+        throw new IllegalArgumentException("newName must be a non-blank string, got: ${newName}")
     }
-    def out = [success: true, name: name, source: "hub", type: hv.type, increment: amount, previousValue: before, value: after]
-    if (!readBack) {
-        out.verified = false
-        out.note = "The increment was applied but the new value could not be read back; check it with hub_get_variable before changing it again."
-        return out
+    def hv
+    try { hv = getGlobalVar(name) } catch (Exception e) {
+        mcpLog("warn", "hub-vars", "hub_set_variable: getGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
+        return [success: false, isError: true, name: name,
+                error: "hub_set_variable: could not read whether '${name}' is a hub variable: ${e.message ?: e.class.simpleName}",
+                note: "Nothing was changed; retry. See hub_get_tool_guide(section='variables')."]
     }
-    if (type == "integer" && (amount as BigDecimal).stripTrailingZeros().scale() > 0) out.note = "A Number variable stores whole numbers; the hub rounded the result."
-    return out
+    if (hv == null) throw new IllegalArgumentException("newName renames hub variables only; '${name}' is not a hub variable.")
+    String target = newName.toString()
+    try { _hubVarsNativePost("rename", [name: name, newName: target]) }
+    catch (Exception e) { return _hubVarsPostFailure("hub_set_variable", e) }
+    mcpLog("info", "hub-vars", "Renamed hub variable '${name}' to '${target}'")
+    return [success: true, name: target, previousName: name, source: "hub",
+            note: "Change events from before the rename stay under variable:${name}; later ones are under variable:${target}.".toString()]
 }
 
 def toolSetVariable(Map args) {
@@ -935,12 +996,18 @@ def toolSetVariable(Map args) {
 
     // VALIDATION FIRST -- everything below throws before any hub call / state write, so a rejected
     // call can be corrected and retried without a half-applied change.
+    if (args.containsKey("newName")) {
+        if (hasValue || hasMeshShared || args.containsKey("increment")) {
+            throw new IllegalArgumentException("newName runs on its own; send value, increment or meshShared on a separate call.")
+        }
+        return _renameHubVariable(name.toString(), args.newName)
+    }
     if (args.containsKey("increment")) {
         if (hasValue || hasMeshShared) throw new IllegalArgumentException("increment runs on its own; send value or meshShared on a separate call.")
         return _incrementHubVariable(name.toString(), args.increment)
     }
     if (!hasValue && !hasMeshShared) {
-        throw new IllegalArgumentException("Provide value, meshShared, or both (or increment on its own).")
+        throw new IllegalArgumentException("Provide value, meshShared, or both (or increment or newName on its own).")
     }
     if (hasMeshShared && !(args.meshShared instanceof Boolean)) {
         throw new IllegalArgumentException("meshShared must be a boolean (true or false), got: ${args.meshShared}")
@@ -1037,9 +1104,9 @@ def toolSetVariable(Map args) {
     return result
 }
 
-// Value-write leg. An existing hub variable is written only as a hub variable: a value its type cannot
-// hold is refused before any write, and a write the hub does not take is a failure, never a silent
-// rule_engine copy. Any other name keeps the legacy rule_engine fallback the custom rule engine reads.
+// Value-write leg. An existing hub variable is written only as a hub variable: a write the hub refuses
+// is a failure, never a silent rule_engine copy. Any other name keeps the legacy rule_engine fallback the
+// custom rule engine reads.
 private Map _setVariableValueLeg(name, value) {
     def hubVar = null
     try { hubVar = getGlobalVar(name) } catch (Exception e) {
@@ -1061,47 +1128,70 @@ private Map _setVariableValueLeg(name, value) {
     return [success: true, name: name, value: value, source: "rule_engine"]
 }
 
-// The value in the Java type the hub variable stores, or IllegalArgumentException naming the type and
-// the expected format. A DateTime keeps its kind (`current` is the stored value that encodes it):
-// setGlobalVar would change it silently.
-private _hubVariableValueFor(String name, String type, value, current = null) {
-    String text = value?.toString()?.trim()
+// Text the hub stores for `value` on a variable of the stored `type`. The hub checks the text against the
+// type and stores it as sent, so text that reads as the type goes in one canonical form (TRUE as true, +7
+// and 5.0 as 7 and 5, 1e3 as 1000) and any other text goes as is for the hub to refuse.
+private String _hubVarValueText(String name, String type, value) {
+    if (value == null) throw new IllegalArgumentException("Hub variable '${name}' needs a value: text, a number or true/false.")
+    if (value instanceof Map || value instanceof List) {
+        throw new IllegalArgumentException("Hub variable '${name}': value must be text, a number or true/false, not a JSON object or array.")
+    }
+    String text = value.toString()
+    String trimmed = text.trim()
     switch (type) {
         case "integer":
-            // A Number hub variable holds a Java Long. Text and JSON numbers are read alike, so "5.0" and 5.0
-            // are both 5 and a fraction is refused.
-            try { if (text) return new BigDecimal(text).longValueExact() }
-            catch (ArithmeticException ignored) { }
-            catch (NumberFormatException ignored) { }
-            throw new IllegalArgumentException("Hub variable '${name}' is a Number (integer): value must be a whole number in the Java Long range (-9223372036854775808..9223372036854775807) such as 42, got: ${value}")
+            try { return new BigDecimal(trimmed).longValueExact().toString() }
+            catch (ArithmeticException ignored) { return text }
+            catch (NumberFormatException ignored) { return text }
         case "bigdecimal":
-            // The hub stores the value's text: a negative scale would store 1e3 as 1E+3. An exponent past
-            // 1024 digits is sent as is, since expanding 1e5000000 took the hub about 15 seconds.
-            try {
-                if (text) {
-                    BigDecimal decimal = new BigDecimal(text)
-                    return (decimal.scale() < 0 && decimal.scale() >= -1024) ? decimal.setScale(0) : decimal
-                }
-            } catch (NumberFormatException ignored) { }
-            throw new IllegalArgumentException("Hub variable '${name}' is a Decimal (bigdecimal): value must be a number such as 1.5, got: ${value}")
+            try { return _decimalText(new BigDecimal(trimmed)) }
+            catch (NumberFormatException ignored) { return text }
         case "boolean":
-            if (text?.equalsIgnoreCase("true")) return true
-            if (text?.equalsIgnoreCase("false")) return false
-            throw new IllegalArgumentException("Hub variable '${name}' is a Boolean: value must be true or false, got: ${value}")
-        case "datetime":
-            String kind = _dateTimeKind(current) ?: "datetime"
-            // Ahead of the kind check, which would otherwise hide the misspelt key behind a kind refusal.
-            _refuseUnknownDateTimeKeys(value)
-            Map dt = null
-            try { dt = (value == null) ? null : _dateTimeInput(name, value) } catch (IllegalArgumentException ignored) { }
-            if (dt?.kind != kind) throw new IllegalArgumentException("Hub variable '${name}' is ${_dateTimeKindRule(kind)}, got: ${value}")
-            return dt.stored
-        case "string":
-            if (value == null) throw new IllegalArgumentException("Hub variable '${name}' is a String: value must be text, got: null")
-            return value.toString()
+            return (trimmed.equalsIgnoreCase("true") || trimmed.equalsIgnoreCase("false")) ? trimmed.toLowerCase() : text
         default:
-            return value
+            return text
     }
+}
+
+// Plain digits (0.0000001, not 1E-7) while they fit the hub's 1024-character limit, else the exponent form.
+// The plain length is counted rather than built: expanding 1e-100000 would make 100,000 characters.
+private String _decimalText(BigDecimal decimal) {
+    long digits = decimal.precision()
+    long scale = decimal.scale()
+    long length = (scale <= 0) ? digits - scale : (scale >= digits ? scale + 2 : digits + 1)
+    if (decimal.signum() < 0) length++
+    return (length <= 1024) ? decimal.toPlainString() : decimal.toString()
+}
+
+// A value in the Java type the hub's reads give for text it stored.
+private _hubVarTypedValue(String type, String text) {
+    try {
+        if (type == "integer") return Long.parseLong(text)
+        if (type == "bigdecimal") return new BigDecimal(text)
+    } catch (NumberFormatException ignored) { }
+    if (type == "boolean" && text in ["true", "false"]) return text == "true"
+    return text
+}
+
+// The hub's page posts a DateTime as its kind (mode) with the date and/or time; a date-only or time-only
+// value is that part alone.
+private Map _dateTimeBody(Map dt) {
+    Map body = [mode: dt.kind, value: dt.kind == "datetime" ? dt.stored : (dt.date ?: dt.time)]
+    if (dt.date != null) body.date = dt.date
+    if (dt.time != null) body.time = dt.time
+    return body
+}
+
+// A DateTime value of the variable's own kind (`current` is the stored value that encodes it). The hub's
+// update would change the kind without a word.
+private Map _dateTimeForKind(String name, value, current) {
+    String kind = _dateTimeKind(current) ?: "datetime"
+    // Ahead of the kind check, which would otherwise hide the misspelt key behind a kind refusal.
+    _refuseUnknownDateTimeKeys(value)
+    Map dt = null
+    try { dt = (value == null) ? null : _dateTimeInput(name, value) } catch (IllegalArgumentException ignored) { }
+    if (dt?.kind != kind) throw new IllegalArgumentException("Hub variable '${name}' is ${_dateTimeKindRule(kind)}, got: ${value}")
+    return dt
 }
 
 // What a set must send for each DateTime kind, as a refusal tells it.
@@ -1113,23 +1203,33 @@ private String _dateTimeKindRule(String kind) {
     }
 }
 
+// One update POST carrying the stored text as expectedValue. The hub refuses (400) a value that does not
+// fit the variable's type and answers 409 when the stored text changed after this call read it.
 private Map _setHubVariableValue(String name, hubVar, value) {
     String type = hubVar.type?.toString()?.toLowerCase()
-    def stored = _hubVariableValueFor(name, type, value, hubVar.value)
-    boolean ok
-    try { ok = setGlobalVar(name, stored) }
+    Map body = [name: name]
+    String text
+    if (type == "datetime") {
+        Map dt = _dateTimeForKind(name, value, hubVar.value)
+        body.putAll(_dateTimeBody(dt))
+        text = dt.stored
+    } else {
+        text = _hubVarValueText(name, type, value)
+        body.value = text
+    }
+    Map row
+    try { row = _hubVarsNativeRow(_hubVarsNativeModel(), name) }
+    catch (Exception e) { return _hubVarsNativeFailure("hub_set_variable", _hubVarsModelError(e), true) }
+    Map linked = _hubVarsLinkedFailure(name, row)
+    if (linked != null) return linked
+    body.expectedValue = row.value?.toString()
+    try { _hubVarsNativePost("update", body) }
     catch (Exception e) {
-        mcpLogError("variables", "setGlobalVar failed for hub variable '${name}'", e)
-        return [success: false, isError: true, name: name, source: "hub",
-                error: "hub_set_variable: setting hub variable '${name}' failed: ${e.message ?: e.class.simpleName}",
-                note: "Check the value with hub_get_variable before retrying. See hub_get_tool_guide(section='variables')."]
+        if (_hubVarsStatus(e) == 409) return _hubVarsChangedFailure(name)
+        return _hubVarsPostFailure("hub_set_variable", e)
     }
-    if (!ok) {
-        return [success: false, isError: true, name: name, source: "hub",
-                error: "hub_set_variable: the hub did not apply the new value to hub variable '${name}' (type ${hubVar.type}).",
-                note: "Nothing was changed. A variable linked from another hub over Hub Mesh is changed on its source hub. See hub_get_tool_guide(section='variables')."]
-    }
-    return [success: true, name: name, value: stored, source: "hub"]
+    mcpLog("info", "hub-vars", "Set hub variable '${name}' to ${text}")
+    return [success: true, name: name, value: (type == "datetime") ? text : _hubVarTypedValue(type, text), source: "hub"]
 }
 
 // Returns the NAMES of hub variables shared INTO the mesh (sharedHubVariables[].name), off the single
@@ -1351,25 +1451,27 @@ def _getAllToolDefinitions_partVariables() {
         ],
         [
             name: "hub_get_variable",
-            description: "Get one variable's current value by name; includeDependents=true also lists the apps referencing a hub variable. For when it changed and its earlier values, use hub_list_device_events(attribute='variable:<name>') with no deviceId or appId.[[FLAT_TRIM]] Searches the hub-variable namespace first, then falls back to rule-engine variables; use hub_list_variables to enumerate. includeDependents reads the hub's Hub Variables page, returning appsUsing as {id, label} (including apps that use the connector device, also listed in connectorAppsUsing), coverageNote, and the connector/Hub Mesh details connectorType/connectorLabel, meshShared and linked/sourceHubName — apps that never register their use (e.g. webCoRE) are not covered, and a failed registry read is reported via dependentsError without failing the call. See hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
+            description: "Get one variable's current value by name; includeDependents=true also lists the apps referencing a hub variable, includeHistory=true its recent changes. For other windows or more rows, use hub_list_device_events(attribute='variable:<name>') with no deviceId or appId.[[FLAT_TRIM]] Searches the hub-variable namespace first, then falls back to rule-engine variables; use hub_list_variables to enumerate. includeDependents reads the hub's Hub Variables page, returning appsUsing as {id, label} (including apps that use the connector device, also listed in connectorAppsUsing), coverageNote, and the connector/Hub Mesh details connectorType/connectorLabel, meshShared and linked/sourceHubName — apps that never register their use (e.g. webCoRE) are not covered, and a failed registry read is reported via dependentsError without failing the call. includeHistory returns history {events, count, hoursBack} for the last 24 hours (up to 100 rows, newest first), or historyError without failing the call; events from before a rename stay under the old name. See hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
                     name: [type: "string", description: "Exact variable name to look up, e.g. \"vacationMode\". Case-sensitive."],
-                    includeDependents: [type: "boolean", description: "Opt-in: also list the apps that reference this hub variable.[[FLAT_TRIM]] Returns appsUsing, connectorAppsUsing, count, coverageNote and the connector/Hub Mesh details. Off by default so a plain get makes no hub request.[[/FLAT_TRIM]]", default: false]
+                    includeDependents: [type: "boolean", description: "Opt-in: also list the apps that reference this hub variable.[[FLAT_TRIM]] Returns appsUsing, connectorAppsUsing, count, coverageNote and the connector/Hub Mesh details. Off by default so a plain get makes no hub request.[[/FLAT_TRIM]]", default: false],
+                    includeHistory: [type: "boolean", description: "Opt-in: also return this hub variable's changes from the last 24 hours.[[FLAT_TRIM]] The variable:<name> events hub_list_device_events returns, as history {events, count, hoursBack}.[[/FLAT_TRIM]]", default: false]
                 ],
                 required: ["name"]
             ]
         ],
         [
             name: "hub_set_variable",
-            description: "Set an existing variable's value[[FLAT_TRIM]], or add to a Number/Decimal hub variable with increment[[/FLAT_TRIM]]. For hub variables, the value must fit the variable's declared type, or nothing is written.[[FLAT_TRIM]] A DateTime keeps its kind: date-and-time takes 2026-02-04T14:00, date-only 2026-02-04, time-only 14:00 (hub-local; {date,time} and the stored form from hub_get_variable also work). A name that is not a hub variable falls back to the rule_engine namespace. Creating new hub variables requires hub_create_variable — Hubitat does not allow setGlobalVar to create. meshShared shares/unshares a HUB variable over Hub Mesh (rule-only vars rejected); provide value, meshShared, or both — see hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
+            description: "Set an existing variable's value[[FLAT_TRIM]], add to a Number/Decimal hub variable with increment, or rename a hub variable with newName[[/FLAT_TRIM]]. For hub variables, the hub checks the value against the variable's type and refuses it, changing nothing, when it does not fit.[[FLAT_TRIM]] A DateTime keeps its kind: date-and-time takes 2026-02-04T14:00, date-only 2026-02-04, time-only 14:00 (hub-local; {date,time} and the stored form from hub_get_variable also work). A name that is not a hub variable falls back to the rule_engine namespace. Creating new hub variables requires hub_create_variable. meshShared shares/unshares a HUB variable over Hub Mesh (rule-only vars rejected); provide value, meshShared, or both; increment and newName each run alone — see hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
                     name: [type: "string", description: "Variable name"],
-                    value: [description: "New value: text, a number, true/false, or a DateTime value.[[FLAT_TRIM]] A DateTime takes text such as 2026-02-04T14:00 or a {date, time} map. Optional when meshShared is given.[[/FLAT_TRIM]]"],
-                    increment: [type: "number", description: "[[FLAT_TRIM]]Add this amount atomically to a Number/Decimal hub variable (instead of value; send alone).[[/FLAT_TRIM]]"],
+                    value: [description: "New value: text, a number, or true/false; not a JSON object or array.[[FLAT_TRIM]] A DateTime takes text such as 2026-02-04T14:00 or a {date, time} map. Optional when meshShared is given.[[/FLAT_TRIM]]"],
+                    increment: [type: "number", description: "[[FLAT_TRIM]]Add this amount to a Number/Decimal hub variable (instead of value; send alone). A Number takes a whole amount only.[[/FLAT_TRIM]]"],
+                    newName: [type: "string", description: "Rename this hub variable.[[FLAT_TRIM]] Send alone. The hub keeps the value and connector; change events from before the rename stay under the old name.[[/FLAT_TRIM]]"],
                     meshShared: [type: "boolean", description: "Hub Mesh: share/unshare this hub variable.[[FLAT_TRIM]] true shares into the mesh, false unshares; hub variables only; may accompany value or stand alone.[[/FLAT_TRIM]]"]
                 ],
                 required: ["name"]
@@ -1383,7 +1485,7 @@ def _getAllToolDefinitions_partVariables() {
                 properties: [
                     name: [type: "string", description: "New variable name, e.g. \"vacationMode\".[[FLAT_TRIM]] Omit when using variables or the Hub Mesh link form.[[/FLAT_TRIM]]"],
                     type: [type: "string", enum: ["Number", "Decimal", "String", "Boolean", "DateTime"], description: "Variable type.[[FLAT_TRIM]] Omit when using variables.[[/FLAT_TRIM]]"],
-                    value: [description: "Initial value, must match the type.[[FLAT_TRIM]] DateTime is hub-local: 2026-02-04T14:00 makes a date-and-time variable, 2026-02-04 a date-only one, 14:00 a time-only one; {date,time} takes either or both and no other key. Offsets are ignored and seconds dropped. Omit when using variables.[[/FLAT_TRIM]]"],
+                    value: [description: "Initial value: text, a number, or true/false that fits the type; not a JSON object or array.[[FLAT_TRIM]] DateTime is hub-local: 2026-02-04T14:00 makes a date-and-time variable, 2026-02-04 a date-only one, 14:00 a time-only one; {date,time} takes either or both and no other key. Offsets are ignored and seconds dropped. Omit when using variables.[[/FLAT_TRIM]]"],
                     meshSourceHubId: [type: "string", description: "Hub Mesh: peer hubId.[[FLAT_TRIM]] From hub_get_hub_mesh availableLinkedHubVariables[]; send with meshSourceName, not name/type/value.[[/FLAT_TRIM]]"],
                     meshSourceName: [type: "string", description: "Hub Mesh: peer variable name.[[FLAT_TRIM]] From the same availableLinkedHubVariables[] row.[[/FLAT_TRIM]]"],
                     variables: [type: "array", description: "Bulk form: several variables in one call.", items: [
@@ -1391,7 +1493,7 @@ def _getAllToolDefinitions_partVariables() {
                         properties: [
                             name: [type: "string", description: "New variable name"],
                             type: [type: "string", enum: ["Number", "Decimal", "String", "Boolean", "DateTime"], description: "Variable type"],
-                            value: [description: "Initial value, must match the type"]
+                            value: [description: "Initial value: text, a number, or true/false that fits the type"]
                         ],
                         required: ["name", "type", "value"]
                     ]],
@@ -1468,8 +1570,8 @@ def _toolDisplayMeta_partVariables() {
     return [
         // Variables
         hub_list_variables: [title: "List Variables", summary: "List hub and rule-engine variables, optionally only hub variables of one type."],
-        hub_get_variable: [title: "Get Variable", summary: "Get a variable's value and metadata (optionally the apps that reference it)."],
-        hub_set_variable: [title: "Set Variable", summary: "Set an existing variable's value or atomically add to a numeric hub variable."],
+        hub_get_variable: [title: "Get Variable", summary: "Get a variable's value and metadata (optionally the apps that reference it and its recent changes)."],
+        hub_set_variable: [title: "Set Variable", summary: "Set an existing variable's value, add to a numeric hub variable, or rename a hub variable."],
         hub_create_variable: [title: "Create Variable", summary: "Create a new hub variable."],
         hub_delete_variable: [title: "Delete Variable", summary: "Permanently delete a hub variable and any connector it has."],
         hub_create_connector: [title: "Create Variable Connector", summary: "Create a virtual-device connector for a hub variable."],

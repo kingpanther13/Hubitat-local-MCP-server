@@ -5756,8 +5756,8 @@ def getGatewayConfig() {
             tools: ["hub_list_variables", "hub_get_variable", "hub_set_variable", "hub_create_variable", "hub_delete_variable", "hub_create_connector", "hub_delete_connector"],
             summaries: [
                 hub_list_variables: "List all hub variables (with type, connector and Hub Mesh sharing) and rule-engine variables. Args: type, cursor",
-                hub_get_variable: "Get a variable's value + metadata (type, deviceId, attribute). includeDependents=true also lists the apps that reference a hub variable plus its connector and Hub Mesh details. Change history: hub_list_device_events(attribute='variable:<name>'), no deviceId/appId. Args: name, includeDependents?",
-                hub_set_variable: "Set an existing variable's value, or add to a Number/Decimal hub variable atomically. Falls back to rule_engine namespace when no hub var matches. meshShared shares a hub variable over Hub Mesh. Args: name, value | increment, meshShared?",
+                hub_get_variable: "Get a variable's value + metadata (type, deviceId, attribute). includeDependents=true also lists the apps that reference a hub variable plus its connector and Hub Mesh details; includeHistory=true adds its changes from the last 24 hours. Other windows: hub_list_device_events(attribute='variable:<name>'), no deviceId/appId. Args: name, includeDependents?, includeHistory?",
+                hub_set_variable: "Set an existing variable's value (the hub checks it against the type), add to a Number/Decimal hub variable, or rename a hub variable. Falls back to rule_engine namespace when no hub var matches. meshShared shares a hub variable over Hub Mesh. Args: name, value | increment | newName, meshShared?",
                 hub_create_variable: "Create a new hub variable, or several at once. Single: name, type (Number|Decimal|String|Boolean|DateTime), value, confirm=true. Bulk: variables=[{name,type,value},...], confirm=true (mutually exclusive with the single form)",
                 hub_delete_variable: "Permanently delete a variable (DESTRUCTIVE — also removes its connector if any). Args: name, confirm=true, [force=true if apps or rules use it]",
                 hub_create_connector: "Create a virtual-device connector for an existing hub variable. connectorType picks a device type the hub offers for it (Number/Decimal: Dimmer|Variable|Volume|ColorTemp|Humidity|Illuminance; default Variable). Args: name, connectorType?, confirm=true",
@@ -5765,8 +5765,8 @@ def getGatewayConfig() {
             ],
             searchHints: [
                 hub_list_variables: "show all global state connector",
-                hub_get_variable: "read fetch lookup global state which apps use reference depend on dependents consumers in use before rename delete",
-                hub_set_variable: "write update change store global state increment add subtract counter",
+                hub_get_variable: "read fetch lookup global state which apps use reference depend on dependents consumers in use before rename delete history changes",
+                hub_set_variable: "write update change store global state increment add subtract counter rename",
                 hub_create_variable: "add new hub variable global",
                 hub_delete_variable: "remove drop destroy purge cleanup orphan stranded BAT_ stale variable",
                 hub_create_connector: "expose hub variable as virtual device switch dimmer",
@@ -6080,15 +6080,15 @@ def getGatewayConfig() {
             ]
         ],
         hub_read_variables: [
-            description: "Read-only hub-variable inspection: list all variables (with type/connector linkage), get one variable's value + metadata (optionally the apps that reference it). All operations are read-only; variable create/set/delete and connectors live in hub_manage_variables.",
+            description: "Read-only hub-variable inspection: list all variables (with type/connector linkage), get one variable's value + metadata (optionally the apps that reference it and its recent changes). All operations are read-only; variable create/set/delete and connectors live in hub_manage_variables.",
             tools: ["hub_list_variables", "hub_get_variable"],
             summaries: [
                 hub_list_variables: "List all hub variables (with type, connector and Hub Mesh sharing) and rule-engine variables. Args: type, cursor",
-                hub_get_variable: "Get a variable's value + metadata (type, deviceId, attribute). includeDependents=true also lists the apps that reference a hub variable plus its connector and Hub Mesh details. Change history: hub_list_device_events(attribute='variable:<name>'), no deviceId/appId. Args: name, includeDependents?"
+                hub_get_variable: "Get a variable's value + metadata (type, deviceId, attribute). includeDependents=true also lists the apps that reference a hub variable plus its connector and Hub Mesh details; includeHistory=true adds its changes from the last 24 hours. Other windows: hub_list_device_events(attribute='variable:<name>'), no deviceId/appId. Args: name, includeDependents?, includeHistory?"
             ],
             searchHints: [
                 hub_list_variables: "show all global state connector variables",
-                hub_get_variable: "read fetch lookup global state variable which apps use reference depend on dependents consumers in use before rename delete"
+                hub_get_variable: "read fetch lookup global state variable which apps use reference depend on dependents consumers in use before rename delete history changes"
             ]
         ],
         hub_manage_devices: [
@@ -12910,9 +12910,9 @@ Exports to the same JSON format Hubitat's UI Export button produces. Three use c
         visual_rule_reference: _vrbGuideSection(),
         variables: '''## Hub Variables
 
-Reference for the hub-variable tools (hub_list_variables, hub_get_variable, hub_set_variable, hub_create_variable, hub_delete_variable, hub_create_connector, hub_delete_connector). Per-tool details below. Creates, deletes and connector changes go through the hub's own Hub Variables page, one request each, and every write is read back.
+Reference for the hub-variable tools (hub_list_variables, hub_get_variable, hub_set_variable, hub_create_variable, hub_delete_variable, hub_create_connector, hub_delete_connector). Per-tool details below. Creates, value changes, increments, renames, deletes and connector changes go through the hub's own Hub Variables page, one request each; creates, deletes and connector changes are also read back.
 
-When the hub cannot complete a create or delete, the result is `success:false` with `error` and `note`. The note says whether nothing changed or the hub may have applied part of it; in the second case, read the variable with hub_get_variable before retrying.
+When the hub cannot complete a write, the result is `success:false` with `error` and `note`. The note says whether nothing changed or the hub may have applied part of it; in the second case, read the variable with hub_get_variable before retrying.
 
 ### hub_get_variable
 
@@ -12925,17 +12925,25 @@ The returned `source` field says which one matched (the hub-variable namespace i
 - **Empty vs unknown:** `appsUsing:[]`, `count:0` means no app currently references the hub variable. `includeDependents` applies only to hub variables; it is ignored for a rule-engine variable (no hub in-use registry), so no `appsUsing` field appears. If the registry cannot be read, the response carries `dependentsError`/`dependentsNote` rather than a misleading empty list — the whole call still succeeds.
 - **Coverage caveat:** only apps that register Hub Variable use with the hub appear (Rule Machine, Room Lighting, Thermostat Scheduler, and other registering apps — what the page shows in orange). Apps that never register their use, such as webCoRE pistons, are not covered; `coverageNote` says so.
 
+**`includeHistory=true` — the hub variable's recent changes.** Opt-in. Returns `history`: `{events, count, hoursBack}`, the same `variable:<name>` rows `hub_list_device_events(attribute='variable:<name>')` returns for its default window (the last 24 hours, up to 100 rows, newest first; `truncated:true` when more matched). For another window or more rows, use `hub_list_device_events` as below. A failed read returns `historyError`/`historyNote` and the call still succeeds. Ignored for a rule-engine variable.
+
 ### When a hub variable changed
 
-The hub records each hub-variable change as a location event named `variable:<name>`. Read them with `hub_list_device_events(attribute='variable:<name>')` (in `hub_read_devices`), with no `deviceId` or `appId`. The name must match exactly, `variable:` prefix included; `attribute='<name>'` alone returns nothing. The default window is the last 24 hours; pass `hoursBack` (max 168) or `since`/`until` for another window, and `limit` (max 500) for more rows. Rows come newest first and carry the hub's event time. A renamed variable's earlier rows keep its old name, and retention is the hub's own location-event history.
+The hub records each hub-variable change as a location event named `variable:<name>`. `hub_get_variable(includeHistory=true)` returns the last 24 hours. Read any window with `hub_list_device_events(attribute='variable:<name>')` (in `hub_read_devices`), with no `deviceId` or `appId`. The name must match exactly, `variable:` prefix included; `attribute='<name>'` alone returns nothing. The default window is the last 24 hours; pass `hoursBack` (max 168) or `since`/`until` for another window, and `limit` (max 500) for more rows. Rows come newest first and carry the hub's event time. A renamed variable's earlier rows keep its old name, and retention is the hub's own location-event history.
 
 ### hub_set_variable: value
 
-For an existing hub variable the value must fit its declared type, and is refused before anything is written otherwise: Number takes a whole number in the 64-bit (Java Long) range (`42`, `"3000000000"`; `5.0` or `"5.0"` is read as 5, a fraction is refused), Decimal a number (`1.5`; sent as plain text, so `1e3` is stored as `1000`, as `hub_create_variable` does), Boolean `true`/`false`, String any text. A DateTime keeps its kind (see "DateTime kinds"), hub-local with offsets ignored and seconds dropped: a date-and-time variable takes `2026-03-05T08:15` or `{date, time}`, a date-only one `2026-03-05` or `{date}` (stored as `2026-03-05T99:99:99.999-9999`), a time-only one `08:15` or `{time}` (stored as `9999-99-99T08:15:00.000` plus the hub zone's current offset). Each also takes its own stored form, so a value read with `hub_get_variable` can be written back unchanged. A value of another kind is refused rather than changing the kind. The result's `value` is the value sent to the hub; read it back with `hub_get_variable` to see what the hub stored. If the hub does not take a valid value (for example a variable linked from another hub over Hub Mesh, which is changed on its source hub), the result is `success:false` and nothing is written elsewhere. A name that is not a hub variable is stored as a rule-engine variable.
+For an existing hub variable the tool sends the value to the hub's Hub Variables page, which checks it against the variable's type and refuses it when it does not fit: the result is `success:false` with the hub's reason in `error` (for example "The value does not match the variable type.") and nothing is changed. The value is text, a number, or `true`/`false`; a JSON object or array is refused before anything is sent (a DateTime also takes a `{date, time}` map). The hub stores the text as sent, so the tool sends one canonical form: Number a whole number in the 64-bit (Java Long) range (`"+7"` is sent as `7`, and `5.0` or `"5.0"` as `5`, as `hub_create_variable` does; a fraction is refused by the hub), Decimal plain digits (`1e3` as `1000`, `0.0000001` as is; the exponent form only when the plain digits would pass the hub's 1024-character limit), Boolean `true`/`false` in any case, String any text. A DateTime keeps its kind (see "DateTime kinds"), hub-local with offsets ignored and seconds dropped: a date-and-time variable takes `2026-03-05T08:15` or `{date, time}`, a date-only one `2026-03-05` or `{date}` (stored as `2026-03-05T99:99:99.999-9999`), a time-only one `08:15` or `{time}` (stored as `9999-99-99T08:15:00.000` plus the hub zone's current offset). Each also takes its own stored form, so a value read with `hub_get_variable` can be written back unchanged. A value of another kind is refused rather than changing the kind.
+
+The write carries the stored text the tool read just before it; if another write changed the variable in between, the hub changes nothing and the result says so: read the variable again, then retry. The result's `value` is what the hub stored. A variable linked from another hub over Hub Mesh is changed on its source hub, so a set on the mirror fails and changes nothing. A name that is not a hub variable is stored as a rule-engine variable.
 
 ### hub_set_variable: increment
 
-`increment` (a number, negative to subtract) adds to a Number or Decimal hub variable in one hub operation (the platform's addValueToGlobalVar), with no separate read and write. Send it alone (not with `value` or `meshShared`). The result carries `previousValue` and the new `value`, read just before and just after the add; a Number variable rounds a fractional result. A variable linked from another hub over Hub Mesh cannot be incremented here. Because a retried increment adds again, check `value` before retrying a call whose response was lost.
+`increment` (a number, negative to subtract) adds to a Number or Decimal hub variable. Send it alone (not with `value`, `newName` or `meshShared`). A Number takes a whole amount only; a fraction is refused before anything is sent. The tool reads the stored value and writes the sum on condition that the value is still the one read; when another write lands in between, it reads again and retries, up to five attempts. The result carries `previousValue` and `value` from the write that applied. Because a retried call adds again, check `value` before repeating a call whose response was lost.
+
+### hub_set_variable: newName
+
+`newName` renames a hub variable. Send it alone (not with `value`, `increment` or `meshShared`); a rule-engine variable cannot be renamed. The hub keeps the value and the connector (its label follows the new name) and tells the apps that registered use of the variable. The hub checks the new name and refuses a bad one or one already in use, with its reason in `error`. The result carries `name` (the new name) and `previousName`. Change events from before the rename stay under `variable:<old name>`; later ones are under the new name.
 
 ### hub_list_variables
 
@@ -12977,12 +12985,12 @@ The read-back must show the requested kind. "DateTime kinds" above shows how the
 - Bulk items are created in order; each succeeds or fails independently and the result reports per-item status. An item may carry only `name`, `type` and `value`; any other key fails that item and is named in its `error`.
 
 **Why create first (vs hub_set_variable):**
-- Use this before `hub_set_variable` for a name that doesn't exist yet — Hubitat's `setGlobalVar` cannot create, only update.
+- Use this before `hub_set_variable` for a name that doesn't exist yet — `hub_set_variable` does not create hub variables.
 - Creation isn't exposed via the public app API, so the tool sends one create request to the hub's own Hub Variables page, reads the variable back, and fails if it did not appear or its stored type, value or DateTime kind differs from the request. When the hub refuses the request, the error carries the hub's reason and nothing is created.
 
 **Constraints:**
 - The hub checks names itself and refuses a bad or duplicate name before writing; its message, which states the naming rules, comes back in `error` (for a bulk item, in that item's `error`).
-- The value goes through the same check as `hub_set_variable` (see "hub_set_variable: value"), so a value that does not fit the type is refused before anything is sent. The hub stores the value text as sent, so the tool sends the canonical text (`TRUE` becomes `true`, `+7` becomes `7`, `1e3` becomes `1000`). An empty String is a valid value.
+- The value is sent as `hub_set_variable` sends it (see "hub_set_variable: value"): canonical text (`TRUE` becomes `true`, `+7` becomes `7`, `1e3` becomes `1000`), checked by the hub against the type. A value that does not fit is refused with the hub's reason and nothing is created; a JSON object or array is refused before anything is sent. An empty String is a valid value.
 
 **Expose to device-only apps:**
 - To also expose the variable to device-only apps, follow up with `hub_create_connector`.

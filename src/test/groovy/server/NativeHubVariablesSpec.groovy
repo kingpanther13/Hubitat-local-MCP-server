@@ -19,6 +19,8 @@ class NativeHubVariablesSpec extends ToolSpecBase {
     private Map meshJson = [localLinkedHubVariables: [], availableLinkedHubVariables: [], sharedHubVariables: []]
     // null is the hub's success answer: HTTP 204 with an empty body, which hubInternalPostJson returns as null.
     private Map postResponse = null
+    // Writes another client lands just before each of the next N updates, so their expectedValue is stale.
+    private int racingWrites = 0
 
     def setupSpec() { appExecutor.getLocation() >> sharedLocation }
 
@@ -56,16 +58,63 @@ class NativeHubVariablesSpec extends ToolSpecBase {
                     variables[body.name].nativeRow.connectorId = null
                 } else if (path == '/hub2/variables/remove') {
                     variables.remove(body.name)
+                } else if (path == '/hub2/variables/update') {
+                    hubUpdate(body)
+                } else if (path == '/hub2/variables/rename') {
+                    hubRename(body)
                 } else throw new AssertionError("Unexpected POST ${path}")
             }
             postResponse
         }
     }
 
+    // POST /hub2/variables/update as measured on firmware 2.5.3.123: the type check runs before the
+    // expectedValue check, and the hub stores the value text as sent.
+    private void hubUpdate(Map body) {
+        def row = variables[body.name]
+        if (!(body.value instanceof String)) throw new HttpFailure(400, '{"message":"value must be text."}')
+        if (body.containsKey('expectedValue') && body.expectedValue != null && !(body.expectedValue instanceof String)) {
+            throw new HttpFailure(400, '{"message":"expectedValue must be text."}')
+        }
+        if (row == null) throw new HttpFailure(400, '{"message":"This variable no longer exists. Refresh the table."}')
+        String type = row.nativeRow.type
+        String text = body.value
+        if (text.length() > 1024) throw new HttpFailure(400, '{"message":"Max global variable value size is 1024 characters."}')
+        if (type == 'datetime' && !body.mode) throw new HttpFailure(400, '{"message":"Select a date/time mode."}')
+        boolean fits = true
+        try {
+            if (type == 'integer') Long.parseLong(text)
+            if (type == 'bigdecimal') new BigDecimal(text)
+        } catch (NumberFormatException ignored) { fits = false }
+        if (type == 'boolean') fits = text.equalsIgnoreCase('true') || text.equalsIgnoreCase('false')
+        if (!fits) throw new HttpFailure(400, '{"message":"The value does not match the variable type."}')
+        if (racingWrites > 0) {
+            racingWrites--
+            row.nativeRow.value = (new BigDecimal(row.nativeRow.value) + 100).toString()
+        }
+        if (body.expectedValue != row.nativeRow.value) {
+            throw new HttpFailure(409, '{"message":"The value changed while you were editing. Reopen the editor and try again."}')
+        }
+        row.nativeRow.value = text
+        row.sdk.value = type == 'integer' ? text.toLong() : type == 'bigdecimal' ? text.toBigDecimal() : type == 'boolean' ? text.toBoolean() : text
+    }
+
+    private void hubRename(Map body) {
+        def row = variables[body.name]
+        if (row == null) throw new HttpFailure(400, '{"message":"This variable no longer exists. Refresh the table."}')
+        String newName = body.newName
+        if (!newName || newName.contains('[')) throw new HttpFailure(400, '{"message":"Use a name of 1-255 characters without leading/trailing spaces, control characters, or quotes, backslashes, ~, [, ], :, <, >."}')
+        if (newName != body.name && variables.containsKey(newName)) throw new HttpFailure(400, '{"message":"A variable with this name already exists."}')
+        variables.remove(body.name)
+        row.sdk.name = newName
+        row.nativeRow.name = newName
+        variables[newName] = row
+    }
+
     private void seed(String name, String type = 'Number', value = 1, List usedBy = [], List connectorUsedBy = []) {
         String storedType = [Number: 'integer', Decimal: 'bigdecimal', String: 'string', Boolean: 'boolean', DateTime: 'datetime'][type] ?: type
         variables[name] = [sdk: [name: name, type: storedType, value: value, deviceId: null, attribute: null],
-            nativeRow: [name: name, type: storedType, value: value, connectorId: null, connectorLabel: null,
+            nativeRow: [name: name, type: storedType, value: value?.toString(), connectorId: null, connectorLabel: null,
                 connectorType: null, connectorOptions: ['Variable', 'Dimmer'], usedBy: usedBy, connectorUsedBy: connectorUsedBy]]
     }
 
@@ -679,5 +728,425 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         inner.error.contains('Hub Variables returned an empty response')
         inner.note.startsWith('Nothing was changed')
         posts().isEmpty()
+    }
+
+    // -------- hub_set_variable value through POST /hub2/variables/update --------
+
+    private List updates() { posts().findAll { it.path == '/hub2/variables/update' } }
+
+    def 'set sends #input on a #type variable as the text #sent, with the stored text as expectedValue'() {
+        given:
+        seed('v', type, initial)
+        when:
+        def result = script.toolSetVariable([name: 'v', value: input])
+        then:
+        updates()*.body == [[name: 'v', value: sent, expectedValue: initial.toString()]]
+        variables.v.nativeRow.value == sent
+        result == [success: true, name: 'v', value: typed, source: 'hub']
+        result.value.getClass() == typed.getClass()
+        where:
+        type      | initial | input                         | sent                                 | typed
+        'Number'  | 1       | '42'                          | '42'                                 | 42L
+        'Number'  | 1       | -7                            | '-7'                                 | -7L
+        'Number'  | 1       | 5.0                           | '5'                                  | 5L
+        'Number'  | 1       | '5.0'                         | '5'                                  | 5L
+        'Number'  | 1       | '+8'                          | '8'                                  | 8L
+        'Number'  | 1       | '1e3'                         | '1000'                               | 1000L
+        'Number'  | 1       | '-9223372036854775808'        | '-9223372036854775808'               | Long.MIN_VALUE
+        'Decimal' | 1.5     | '0.0000001'                   | '0.0000001'                          | new BigDecimal('0.0000001')
+        'Decimal' | 1.5     | new BigDecimal('1E-7')        | '0.0000001'                          | new BigDecimal('0.0000001')
+        'Decimal' | 1.5     | '1.50'                        | '1.50'                               | new BigDecimal('1.50')
+        'Decimal' | 1.5     | 3                             | '3'                                  | new BigDecimal('3')
+        'Decimal' | 1.5     | '1e3'                         | '1000'                               | new BigDecimal('1000')
+        'Boolean' | false   | 'TRUE'                        | 'true'                               | true
+        'Boolean' | true    | false                         | 'false'                              | false
+        'String'  | 'old'   | 5                             | '5'                                  | '5'
+        'String'  | 'old'   | ''                            | ''                                   | ''
+    }
+
+    // The hub refuses text past 1024 characters, so a Decimal goes in plain digits only while they fit.
+    def 'a Decimal #input is sent as #label text of #length characters'() {
+        given:
+        seed('v', 'Decimal', 1.5)
+        when:
+        def result = script.toolSetVariable([name: 'v', value: input])
+        then:
+        result.success
+        updates()[0].body.value == sent
+        sent.length() == length
+        where:
+        input       | label      | sent                              | length
+        '1e1023'    | 'plain'    | '1' + '0' * 1023                  | 1024
+        '1e1024'    | 'exponent' | '1E+1024'                         | 7
+        '1e-1022'   | 'plain'    | '0.' + '0' * 1021 + '1'           | 1024
+        '1e-1023'   | 'exponent' | '1E-1023'                         | 7
+        '-1e1022'   | 'plain'    | '-1' + '0' * 1022                 | 1024
+        '-1e1023'   | 'exponent' | '-1E+1023'                        | 8
+        '-1e-1021'  | 'plain'    | '-0.' + '0' * 1020 + '1'          | 1024
+        '-1e-1022'  | 'exponent' | '-1E-1022'                        | 8
+        '1.5e-1021' | 'plain'    | '0.' + '0' * 1020 + '15'          | 1024
+        '1.5e-1022' | 'exponent' | '1.5E-1022'                       | 9
+    }
+
+    def 'create sends a Decimal #input as #sent, bounded like set'() {
+        when:
+        def result = script.toolCreateVariable([confirm: true, name: 'd', type: 'Decimal', value: input])
+        then:
+        result.success
+        posts()[0].body.value == sent
+        where:
+        input     | sent
+        '1e1023'  | '1' + '0' * 1023
+        '1e1024'  | '1E+1024'
+        '1e-1022' | '0.' + '0' * 1021 + '1'
+        '1e-1023' | '1E-1023'
+    }
+
+    def 'set leaves #input on a #type variable to the hub, which refuses it and changes nothing'() {
+        given:
+        seed('v', type, initial)
+        when:
+        def result = script.toolSetVariable([name: 'v', value: input])
+        then:
+        updates()*.body.value == [input]
+        result.success == false
+        result.isError == true
+        result.error == 'hub_set_variable: Hub Variables update failed: The value does not match the variable type.'
+        result.note.startsWith('Nothing was changed: the hub refused the request.')
+        variables.v.nativeRow.value == initial.toString()
+        stateMap.ruleVariables == null
+        where:
+        type      | initial | input
+        'Number'  | 5       | 'abc'
+        'Number'  | 5       | '1.5'
+        'Number'  | 5       | '9223372036854775808'
+        'Number'  | 5       | ''
+        'Decimal' | 1.5     | 'x'
+        'Boolean' | true    | 'yes'
+        'Boolean' | true    | '1'
+    }
+
+    def 'set relays the hub refusal of text past 1024 characters'() {
+        given:
+        seed('s', 'String', 'old')
+        when:
+        def result = script.toolSetVariable([name: 's', value: 'x' * 1025])
+        then:
+        result.success == false
+        result.error.endsWith('Max global variable value size is 1024 characters.')
+        variables.s.nativeRow.value == 'old'
+    }
+
+    def 'a JSON #label value is refused before any request by #tool'() {
+        given:
+        seed('s', 'String', 'old')
+        seed('n', 'Number', 1)
+        when:
+        if (tool == 'create') script.toolCreateVariable([confirm: true, name: 'fresh', type: 'String', value: input])
+        else script.toolSetVariable([name: tool == 'set String' ? 's' : 'n', value: input])
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('value must be text, a number or true/false, not a JSON object or array')
+        posts().isEmpty()
+        variables.s.nativeRow.value == 'old'
+        where:
+        label    | input        | tool
+        'object' | [text: 'hi'] | 'set String'
+        'array'  | ['a', 'b']   | 'set String'
+        'object' | [text: 'hi'] | 'set Number'
+        'array'  | ['a', 'b']   | 'set Number'
+        'object' | [text: 'hi'] | 'create'
+        'array'  | ['a', 'b']   | 'create'
+    }
+
+    def 'a JSON array on a DateTime variable is refused before any request'() {
+        given:
+        seed('dt', 'DateTime', '2026-03-05T08:15:00.000+0000')
+        when:
+        script.toolSetVariable([name: 'dt', value: ['2026-04-01', '10:00']])
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('not a JSON array')
+        posts().isEmpty()
+    }
+
+    def 'bulk create fails only the item whose value is a JSON object, before its POST'() {
+        when:
+        def result = script.toolCreateVariable([confirm: true, variables: [
+            [name: 'good', type: 'String', value: 'ok'], [name: 'bad', type: 'String', value: [text: 'hi']]]])
+        then:
+        result.success == false
+        result.createdCount == 1
+        result.results[1].error.contains('not a JSON object or array')
+        posts()*.body.name == ['good']
+    }
+
+    def 'a bulk item the hub refuses is logged with its name and the hub message'() {
+        given:
+        settingsMap.mcpLogLevel = 'debug'
+        script.log.messages.clear()
+        rejectNames << 'bad[1]'
+        when:
+        def result = script.toolCreateVariable([confirm: true, variables: [
+            [name: 'good', type: 'String', value: 'ok'], [name: 'bad[1]', type: 'String', value: 'x']]])
+        then:
+        result.failedCount == 1
+        script.log.messages.any {
+            it.contains('"component":"hub-vars"') && it.contains("hub_create_variable bulk: 'bad[1]' failed") &&
+                it.contains('Use a name of 1-255 characters')
+        }
+    }
+
+    def 'a set whose value changed after the read fails once, without retrying'() {
+        given:
+        seed('n', 'Number', 5)
+        racingWrites = 1
+        when:
+        def result = script.toolSetVariable([name: 'n', value: 7])
+        then:
+        updates().size() == 1
+        result.success == false
+        result.isError == true
+        result.error == "hub_set_variable: the value of 'n' changed between this call's read and its write, so nothing was written."
+        result.note.startsWith('Nothing was changed. Read the variable with hub_get_variable, then retry.')
+        variables.n.nativeRow.value == '105'
+    }
+
+    def 'set on a Hub Mesh mirror fails before any request'() {
+        given:
+        seed('m', 'Number', 5)
+        variables.m.nativeRow.linked = true
+        variables.m.nativeRow.sourceName = 'Upstairs'
+        when:
+        def result = script.toolSetVariable([name: 'm', value: 7])
+        then:
+        posts().isEmpty()
+        result.success == false
+        result.error.contains("'m' is a Hub Mesh mirror of a variable on Upstairs; change it on its source hub")
+        result.note.startsWith('Nothing was changed')
+    }
+
+    def 'set fails, writing nothing, when the Hub Variables page cannot be read'() {
+        given:
+        seed('n', 'Number', 5)
+        endpointFailure = new RuntimeException('busy')
+        when:
+        def result = script.toolSetVariable([name: 'n', value: 7])
+        then:
+        posts().isEmpty()
+        result.success == false
+        result.error.contains('Could not read the Hub Variables model: busy')
+        result.note.startsWith('Nothing was changed')
+    }
+
+    def 'a DateTime set sends the mode, date and time the create sends'() {
+        given:
+        seed('dt', 'DateTime', '2026-03-05T08:15:00.000+0000')
+        when:
+        def result = script.toolSetVariable([name: 'dt', value: '2026-02-04T14:00'])
+        then:
+        updates()*.body == [[name: 'dt', mode: 'datetime', date: '2026-02-04', time: '14:00',
+                             value: '2026-02-04T14:00:00.000+0000', expectedValue: '2026-03-05T08:15:00.000+0000']]
+        result == [success: true, name: 'dt', value: '2026-02-04T14:00:00.000+0000', source: 'hub']
+    }
+
+    def 'via dispatch: a value the hub refuses is an isError result with the hub reason'() {
+        given:
+        seed('n', 'Number', 5)
+        when:
+        def response = mcpDriver.callTool('hub_set_variable', [name: 'n', value: 'abc'])
+        then:
+        response.error == null
+        response.result.isError
+        mcpDriver.parseInner(response).error.endsWith('The value does not match the variable type.')
+        variables.n.nativeRow.value == '5'
+    }
+
+    def 'via dispatch: a JSON object value is an isError validation result with no request'() {
+        given:
+        seed('s', 'String', 'old')
+        when:
+        def response = mcpDriver.callTool('hub_set_variable', [name: 's', value: [text: 'hi']])
+        then:
+        response.error == null
+        response.result.isError
+        response.result.content[0].text.contains('not a JSON object or array')
+        posts().isEmpty()
+    }
+
+    // -------- increment through update --------
+
+    def 'increment adds to the stored text and reports the write that applied'() {
+        given:
+        seed('c', type, initial)
+        when:
+        def result = script.toolSetVariable([name: 'c', increment: amount])
+        then:
+        updates()*.body == [[name: 'c', value: sent, expectedValue: initial.toString()]]
+        result.success == true
+        result.previousValue == previous
+        result.value == value
+        result.source == 'hub'
+        !result.containsKey('note')
+        where:
+        type      | initial | amount | sent     | previous                | value
+        'Number'  | 10      | 5      | '15'     | 10L                     | 15L
+        'Number'  | 10      | -12    | '-2'     | 10L                     | -2L
+        'Number'  | 10      | 2.0    | '12'     | 10L                     | 12L
+        'Decimal' | 1.5     | 0.25   | '1.75'   | new BigDecimal('1.5')   | new BigDecimal('1.75')
+        'Decimal' | 0.0000001 | 0.0000001 | '0.0000002' | new BigDecimal('0.0000001') | new BigDecimal('0.0000002')
+    }
+
+    def 'increment re-reads and retries when another write lands first'() {
+        given:
+        seed('c', 'Number', 1)
+        racingWrites = 2
+        when:
+        def result = script.toolSetVariable([name: 'c', increment: 5])
+        then:
+        updates()*.body.expectedValue == ['1', '101', '201']
+        result.success == true
+        result.previousValue == 201L
+        result.value == 206L
+        variables.c.nativeRow.value == '206'
+    }
+
+    def 'increment gives up after five lost races, having added nothing'() {
+        given:
+        seed('c', 'Number', 1)
+        racingWrites = 5
+        when:
+        def result = script.toolSetVariable([name: 'c', increment: 5])
+        then:
+        updates().size() == 5
+        result.success == false
+        result.isError == true
+        result.error.contains('changed between each read and write in 5 attempts')
+        result.note.startsWith('Nothing was changed')
+        variables.c.nativeRow.value == '501'
+    }
+
+    def 'increment is refused before any request: #label'() {
+        given:
+        if (type) seed('c', type, initial)
+        when:
+        script.toolSetVariable([name: 'c'] + args)
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains(phrase)
+        posts().isEmpty()
+        where:
+        label                  | type     | initial | args                          | phrase
+        'fraction on a Number' | 'Number' | 1       | [increment: 1.5]              | 'increment must be a whole number'
+        'not a number'         | 'Number' | 1       | [increment: 'abc']            | 'increment must be a number'
+        'String variable'      | 'String' | 'x'     | [increment: 1]                | 'Number or Decimal hub variable'
+        'no hub variable'      | null     | null    | [increment: 1]                | 'applies only to hub variables'
+        'with a value'         | 'Number' | 1       | [increment: 1, value: 2]      | 'increment runs on its own'
+        'past the Long range'  | 'Number' | Long.MAX_VALUE | [increment: 1]         | 'leaves the Number range'
+    }
+
+    def 'an increment the hub refuses is a failure that changed nothing'() {
+        given:
+        seed('c', 'Number', 1)
+        variables.c.nativeRow.value = 'garbage'
+        when:
+        def result = script.toolSetVariable([name: 'c', increment: 1])
+        then:
+        posts().isEmpty()
+        result.success == false
+        result.error.contains("'c' holds 'garbage', which is not a number")
+    }
+
+    def 'via dispatch: increment retries a lost race and succeeds'() {
+        given:
+        seed('c', 'Number', 1)
+        racingWrites = 1
+        when:
+        def response = mcpDriver.callTool('hub_set_variable', [name: 'c', increment: 2])
+        then:
+        response.error == null
+        !response.result.isError
+        def inner = mcpDriver.parseInner(response)
+        inner.previousValue == 101
+        inner.value == 103
+    }
+
+    // -------- rename through POST /hub2/variables/rename --------
+
+    def 'newName renames a hub variable, keeping its value'() {
+        given:
+        seed('old', 'Number', 7)
+        when:
+        def result = script.toolSetVariable([name: 'old', newName: 'new'])
+        then:
+        posts()*.body == [[name: 'old', newName: 'new']]
+        posts()*.path == ['/hub2/variables/rename']
+        result.success == true
+        result.name == 'new'
+        result.previousName == 'old'
+        result.note.contains('variable:old')
+        variables.new.sdk.value == 7
+        !variables.containsKey('old')
+    }
+
+    def 'a rename the hub refuses returns its reason and changes nothing (#label)'() {
+        given:
+        seed('old', 'Number', 7)
+        seed('taken', 'Number', 1)
+        when:
+        def result = script.toolSetVariable([name: 'old', newName: target])
+        then:
+        result.success == false
+        result.isError == true
+        result.error == "hub_set_variable: Hub Variables rename failed: ${message}".toString()
+        result.note.startsWith('Nothing was changed: the hub refused the request.')
+        variables.containsKey('old')
+        where:
+        label         | target    | message
+        'name in use' | 'taken'   | 'A variable with this name already exists.'
+        'bad name'    | 'bad[1]'  | 'Use a name of 1-255 characters without leading/trailing spaces, control characters, or quotes, backslashes, ~, [, ], :, <, >.'
+    }
+
+    def 'a rename of a variable gone from the hub relays the hub reason'() {
+        given:
+        script.metaClass.getGlobalVar = { String n -> [name: n, type: 'integer', value: 1] }
+        when:
+        def result = script.toolSetVariable([name: 'ghost', newName: 'new'])
+        then:
+        result.success == false
+        result.error.endsWith('This variable no longer exists. Refresh the table.')
+    }
+
+    def 'newName is refused before any request: #label'() {
+        given:
+        seed('old', 'Number', 7)
+        stateMap.ruleVariables = [ruleOnly: 3]
+        when:
+        script.toolSetVariable(args)
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains(phrase)
+        posts().isEmpty()
+        stateMap.ruleVariables == [ruleOnly: 3]
+        where:
+        label                 | args                                         | phrase
+        'blank'               | [name: 'old', newName: '  ']                 | 'newName must be a non-blank string'
+        'not a string'        | [name: 'old', newName: 5]                    | 'newName must be a non-blank string'
+        'with a value'        | [name: 'old', newName: 'n', value: 1]        | 'newName runs on its own'
+        'with increment'      | [name: 'old', newName: 'n', increment: 1]    | 'newName runs on its own'
+        'with meshShared'     | [name: 'old', newName: 'n', meshShared: true] | 'newName runs on its own'
+        'rule-engine name'    | [name: 'ruleOnly', newName: 'n']             | 'newName renames hub variables only'
+    }
+
+    def 'via dispatch: a rename to a name in use is an isError result'() {
+        given:
+        seed('old', 'Number', 7)
+        seed('taken', 'Number', 1)
+        when:
+        def response = mcpDriver.callTool('hub_set_variable', [name: 'old', newName: 'taken'])
+        then:
+        response.error == null
+        response.result.isError
+        mcpDriver.parseInner(response).error.endsWith('A variable with this name already exists.')
     }
 }

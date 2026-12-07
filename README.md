@@ -456,8 +456,8 @@ Monitoring tools are gated by the Read master (ON by default). The network confi
 | Tool | Description |
 |------|-------------|
 | `hub_list_variables` | List all hub variables (type, connector, Hub Mesh sharing) and rule engine variables (also in `hub_read_variables`) |
-| `hub_get_variable` | Get a variable value and metadata; `includeDependents=true` lists the apps that reference it — a pre-delete/rename preview (also in `hub_read_variables`) |
-| `hub_set_variable` | Set a variable value |
+| `hub_get_variable` | Get a variable value and metadata; `includeDependents=true` lists the apps that reference it — a pre-delete/rename preview; `includeHistory=true` adds its changes from the last 24 hours (also in `hub_read_variables`) |
+| `hub_set_variable` | Set a variable value (the hub checks it against the type), add to a Number/Decimal hub variable, or rename a hub variable |
 | `hub_create_variable` | Create a new hub variable |
 | `hub_delete_variable` | Permanently delete a hub variable (DESTRUCTIVE) |
 | `hub_create_connector` | Create a virtual-device connector for a hub variable |
