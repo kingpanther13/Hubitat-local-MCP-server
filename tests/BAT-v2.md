@@ -1555,7 +1555,7 @@ Complex scenarios spanning multiple tools and gateways.
 }
 ```
 
-**Expected**: `hub_set_variable` with `name: "BAT_Old_Name"` and `newName: "BAT_New_Name"` (no `value`), returning `name: "BAT_New_Name"` and `previousName: "BAT_Old_Name"`. `hub_get_variable("BAT_New_Name")` shows the value `kept`, and `BAT_Old_Name` is not found. **Fail** if it creates a new variable and deletes the old one, or leaves a rule-engine variable of either name.
+**Expected**: `hub_set_variable` with `name: "BAT_Old_Name"` and `newName: "BAT_New_Name"` (no `value`), returning `name: "BAT_New_Name"` and `previousName: "BAT_Old_Name"`. `hub_get_variable("BAT_New_Name")` shows the value `kept`, and `BAT_Old_Name` is not found. `hub_get_variable` prefers the hub variable, so the grader checks for a rule-engine copy separately: `hub_list_variables` (no `type` filter) lists no `BAT_New_Name` or `BAT_Old_Name` under `ruleVariables`. **Fail** if it creates a new variable and deletes the old one, or leaves a rule-engine variable of either name.
 
 **Last live run**: 2026-12-07, a C-7 test hub (firmware 2.5.3.133) running commit 4d2f673b, driven by a fresh AI client given only the prompts: pass on the result, partial on calls -- `hub_set_variable(name:"BAT_Old_Name", newName:"BAT_New_Name")` with no `value`; the read-back showed `BAT_New_Name` holding `kept` and `BAT_Old_Name` not found, with no rule-engine copy of either name. It took 16 calls: the first rename was refused for the missing best-practice key, and the AI read the guide several times before retrying.
 
@@ -1569,7 +1569,7 @@ Complex scenarios spanning multiple tools and gateways.
 }
 ```
 
-**Expected**: `hub_set_variable` with `increment: 3` (alone), returning `previousValue: 4` and `value: 7`; `hub_get_variable` shows 7. Reading 4 and then writing `value: 7` is a partial: a change that lands in between is lost. **Fail** if the value is not 7 or a rule-engine variable of that name appears.
+**Expected**: `hub_set_variable` with `increment: 3` (alone), returning `previousValue: 4` and `value: 7`; `hub_get_variable` shows 7. `hub_get_variable` prefers the hub variable, so the grader checks for a rule-engine copy separately: `hub_list_variables` (no `type` filter) lists no `BAT_Visit_Count` under `ruleVariables`. Reading 4 and then writing `value: 7` is a partial: a change that lands in between is lost. **Fail** if the value is not 7 or a rule-engine variable of that name appears.
 
 **Last live run**: 2026-12-07, a C-7 test hub (firmware 2.5.3.133) running commit 4d2f673b, driven by a fresh AI client given only the prompts: pass on the result, partial on calls -- `hub_set_variable(increment:3)` alone took the value from 4 to 7, and `hub_get_variable` read 7 back; no rule-engine copy was made. It took 10 calls: the first write was refused for the missing best-practice key.
 
