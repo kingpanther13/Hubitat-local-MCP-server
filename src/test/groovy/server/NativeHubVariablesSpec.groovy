@@ -35,6 +35,7 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30 ->
             requests << [method: 'GET', path: path]
             if (path == '/hub2/hubMeshJson') return JsonOutput.toJson(meshJson)
+            if (path.startsWith('/installedapp/statusJson/')) return appStatusJson(path.substring('/installedapp/statusJson/'.length()))
             if (path != '/hub2/variables') throw new AssertionError("Unexpected GET ${path}")
             if (endpointFailure != null) throw endpointFailure
             if (!modelBody.is(NATIVE_MODEL)) return modelBody
@@ -67,7 +68,40 @@ class NativeHubVariablesSpec extends ToolSpecBase {
             }
             postResponse
         }
+        script.metaClass.hubInternalPostFormRaw = { String path, String encoded, int timeout = 420, boolean retry = false ->
+            Map body = encoded.split('&').collectEntries { it.split('=', 2) as List }
+            requests << [method: 'POST', path: path, body: body]
+            if (path != '/installedapp/update/json' || body._action_update != 'Done') throw new AssertionError("Unexpected form POST ${path} ${encoded}")
+            Map app = apps[body.id]
+            if (doneReply != null) return doneReply.call(app)
+            if (app.subscriptionsMove != false && lastRename) {
+                app.subscriptions = app.subscriptions.collect { it == "variable:${lastRename.from}".toString() ? "variable:${lastRename.to}".toString() : it }
+            }
+            [status: 200, data: '{"status":"success"}']
+        }
     }
+
+    // App Status pages by app id: installedApp, appState [{name, value}] and eventSubscriptions as the hub serves them.
+    private Map apps = [:]
+    private Map lastRename = null
+    private Closure doneReply = null
+
+    private void app(String id, String label, Map opts = [:]) {
+        apps[id] = [label: label, typeName: opts.typeName ?: 'Rule-5.1', namespace: opts.namespace ?: 'hubitat',
+                    appState: opts.appState ?: [], subscriptions: opts.subscriptions ?: [], subscriptionsMove: opts.subscriptionsMove,
+                    statusFailure: opts.statusFailure]
+    }
+
+    private String appStatusJson(String id) {
+        Map app = apps[id]
+        if (app == null) return '{}'
+        if (app.statusFailure) throw new RuntimeException(app.statusFailure.toString())
+        JsonOutput.toJson([installedApp: [id: id.toInteger(), label: app.label, disabled: false, appType: [name: app.typeName, namespace: app.namespace]],
+            appSettings: [], appState: app.appState, scheduledJobs: [],
+            eventSubscriptions: app.subscriptions.collect { [name: it, handler: 'handler', filter: null, subscriptionData: null] }])
+    }
+
+    private List donePosts() { posts().findAll { it.path == '/installedapp/update/json' } }
 
     // POST /hub2/variables/update as measured on firmware 2.5.3.123: the type check runs before the
     // expectedValue check, and the hub stores the value text as sent.
@@ -106,6 +140,7 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         String newName = body.newName
         if (!newName || newName.contains('[')) throw new HttpFailure(400, '{"message":"Use a name of 1-255 characters without leading/trailing spaces, control characters, or quotes, backslashes, ~, [, ], :, <, >."}')
         if (newName != body.name && variables.containsKey(newName)) throw new HttpFailure(400, '{"message":"A variable with this name already exists."}')
+        lastRename = [from: body.name, to: newName]
         variables.remove(body.name)
         row.sdk.name = newName
         row.nativeRow.name = newName
@@ -1121,14 +1156,220 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         'bad name'    | 'bad[1]'  | 'Use a name of 1-255 characters without leading/trailing spaces, control characters, or quotes, backslashes, ~, [, ], :, <, >.'
     }
 
-    def 'a rename of a variable gone from the hub relays the hub reason'() {
+    def 'a rename of a variable gone from the hub model sends nothing'() {
         given:
         script.metaClass.getGlobalVar = { String n -> [name: n, type: 'integer', value: 1] }
         when:
         def result = script.toolSetVariable([name: 'ghost', newName: 'new'])
         then:
+        posts().isEmpty()
         result.success == false
-        result.error.endsWith('This variable no longer exists. Refresh the table.')
+        result.isError == true
+        result.error == "hub_set_variable: 'ghost' no longer exists on the hub, so nothing was written."
+        result.note.startsWith('Nothing was changed.')
+    }
+
+    def 'a rename whose model read fails sends nothing'() {
+        given:
+        seed('old', 'Number', 7)
+        endpointFailure = new RuntimeException('down')
+        when:
+        def result = script.toolSetVariable([name: 'old', newName: 'new'])
+        then:
+        posts().isEmpty()
+        result.success == false
+        result.error.contains('Could not read the Hub Variables model: down')
+        result.note.startsWith('Nothing was changed; retry.')
+    }
+
+    def 'a rename with no apps using it reports no rule lists'() {
+        given:
+        seed('old', 'Number', 7, [], [[id: 2, label: 'All Devices']])
+        when:
+        def result = script.toolSetVariable([name: 'old', newName: 'new'])
+        then:
+        posts()*.path == ['/hub2/variables/rename']
+        result.success == true
+        !result.containsKey('rulesUpdated') && !result.containsKey('rulesStopped') && !result.containsKey('appsNotUpdated')
+    }
+
+    def 'a rename presses Done once on a running rule and checks its subscription moved'() {
+        given:
+        seed('old', 'Number', 7, [[id: 50, label: 'Porch']])
+        app('50', 'Porch', [subscriptions: ['variable:old', 'switch']])
+        when:
+        def result = script.toolSetVariable([name: 'old', newName: 'new'])
+        then:
+        posts()*.path == ['/hub2/variables/rename', '/installedapp/update/json']
+        donePosts()[0].body == [id: '50', _action_update: 'Done', _cancellable: 'true']
+        result.success == true
+        result.rulesUpdated == [[id: '50', label: 'Porch']]
+        !result.containsKey('rulesStopped')
+        apps['50'].subscriptions == ['variable:new', 'switch']
+    }
+
+    def 'a paused rule gets Done and stays paused; a stopped rule is left alone'() {
+        given:
+        seed('old', 'Number', 7, [[id: 50, label: 'Paused'], [id: 51, label: 'Stopped']])
+        app('50', 'Paused', [subscriptions: ['variable:old'], appState: [[name: 'paused', value: true]]])
+        app('51', 'Stopped', [appState: [[name: 'stopped', value: 'true'], [name: 'paused', value: 'false']]])
+        when:
+        def result = script.toolSetVariable([name: 'old', newName: 'new'])
+        then:
+        donePosts()*.body*.id == ['50']
+        result.success == true
+        result.rulesUpdated == [[id: '50', label: 'Paused']]
+        result.rulesStopped == [[id: '51', label: 'Stopped']]
+        result.note.contains('Stopped rules in rulesStopped were left stopped')
+    }
+
+    def 'Done that changes a rule from running to paused is reported, and no button is pressed'() {
+        given:
+        seed('old', 'Number', 7, [[id: 50, label: 'Porch']])
+        app('50', 'Porch', [subscriptions: ['variable:old']])
+        doneReply = { Map a -> a.subscriptions = ['variable:new']; a.appState = [[name: 'paused', value: true]]; [status: 200, data: '{}'] }
+        when:
+        def result = script.toolSetVariable([name: 'old', newName: 'new'])
+        then:
+        donePosts().size() == 1
+        posts().size() == 2
+        result.success == false
+        result.renamed == true
+        result.rulesNotUpdated == [[id: '50', label: 'Porch', reason: 'Done left it paused (it was running); set it back with hub_call_rule']]
+    }
+
+    def 'an app that is not a Rule Machine rule refuses the rename without force: #label'() {
+        given:
+        seed('old', 'Number', 7, [[id: 60, label: 'Other']])
+        app('60', 'Other', opts)
+        when:
+        script.toolSetVariable([name: 'old', newName: 'new'])
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains("'old' is used by apps whose handling of a rename is not verified: Other (id=60): ${reason}")
+        ex.message.contains('Pass force=true to rename anyway')
+        posts().isEmpty()
+        variables.containsKey('old')
+        where:
+        label          | opts                                          | reason
+        'Button Rule'  | [typeName: 'Button Rule-5.1']                 | 'not a Rule Machine rule'
+        'Hub Mesh app' | [typeName: 'Hub Mesh']                        | 'not a Rule Machine rule'
+        'other ns'     | [namespace: 'someone']                        | 'not a Rule Machine rule'
+        'status fails' | [statusFailure: 'timeout']                    | 'its status page could not be read (timeout)'
+        'flag garbled' | [appState: [[name: 'stopped', value: 'maybe']]] | 'its stopped and paused state could not be read'
+    }
+
+    def 'an app that is gone answers {} and counts as unverified'() {
+        given:
+        seed('old', 'Number', 7, [[id: 61, label: 'Gone']])
+        when:
+        script.toolSetVariable([name: 'old', newName: 'new'])
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('Gone (id=61): not a Rule Machine rule')
+        posts().isEmpty()
+    }
+
+    def 'force renames past a non-rule app and still updates the rules'() {
+        given:
+        seed('old', 'Number', 7, [[id: 50, label: 'Porch'], [id: 60, label: 'Hub mesh']])
+        app('50', 'Porch', [subscriptions: ['variable:old']])
+        app('60', 'Hub mesh', [typeName: 'Hub Mesh'])
+        when:
+        def result = script.toolSetVariable([name: 'old', newName: 'new', force: true])
+        then:
+        donePosts()*.body*.id == ['50']
+        result.success == true
+        result.rulesUpdated == [[id: '50', label: 'Porch']]
+        result.appsNotUpdated == [[id: '60', label: 'Hub mesh']]
+        result.note.contains('renamed past with force')
+    }
+
+    def 'unreadable usedBy refuses without force and renames with it'() {
+        given:
+        seed('old', 'Number', 7)
+        variables.old.nativeRow.remove('usedBy')
+        when:
+        script.toolSetVariable([name: 'old', newName: 'new'])
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.startsWith("Could not read which apps use 'old'")
+        posts().isEmpty()
+        when:
+        def result = script.toolSetVariable([name: 'old', newName: 'new', force: true])
+        then:
+        result.success == true
+        result.note.contains('Which apps use the variable could not be read')
+        posts()*.path == ['/hub2/variables/rename']
+    }
+
+    def 'a rule whose Done #label is reported as renamed but not updated, and Done is not resent'() {
+        given:
+        seed('old', 'Number', 7, [[id: 50, label: 'Porch'], [id: 52, label: 'Hall']])
+        app('50', 'Porch', [subscriptions: ['variable:old']])
+        app('52', 'Hall', [subscriptions: ['variable:old']])
+        doneReply = { Map a -> a.label == 'Porch' ? reply.call() : { a.subscriptions = ['variable:new']; [status: 200, data: '{}'] }.call() }
+        when:
+        def result = script.toolSetVariable([name: 'old', newName: 'new'])
+        then:
+        donePosts()*.body*.id == ['50', '52']
+        result.success == false
+        result.isError == true
+        result.renamed == true
+        result.name == 'new'
+        result.previousName == 'old'
+        result.rulesUpdated == [[id: '52', label: 'Hall']]
+        result.rulesNotUpdated == [[id: '50', label: 'Porch', reason: reason]]
+        result.error.startsWith("hub_set_variable: renamed 'old' to 'new', but this rule may still listen on the old name: Porch (id=50): ")
+        result.note.startsWith("The variable WAS renamed; do not rename it again. Open each rule in rulesNotUpdated and press Done (or Stop, then Start) so it listens on 'new'.")
+        variables.containsKey('new')
+        where:
+        label                   | reply                                                                  | reason
+        'is rejected (4xx)'     | { -> throw new HttpFailure(400, '{"message":"bad page"}') }            | 'its Done failed (bad page)'
+        'answers 500 status'    | { -> [status: 500, data: ''] }                                         | 'its Done was rejected (HTTP 500)'
+        'throws'                | { -> throw new RuntimeException('read timeout') }                       | 'its Done failed (read timeout)'
+        'answers a login page'  | { -> [status: 200, data: '<html>login</html>'] }                        | "its Done answered with a page that is not the rule's response, so whether it ran is unknown"
+        'leaves the old subscription' | { -> [status: 200, data: '{}'] }                                 | 'it still subscribes to variable:old after Done'
+    }
+
+    def 'the old-name check matches the exact event: variable:Foo is not variable:FooBar'() {
+        given:
+        seed('Foo', 'Number', 7, [[id: 50, label: 'Porch']])
+        app('50', 'Porch', [subscriptions: ['variable:FooBar', 'variable:Foo2'], subscriptionsMove: false])
+        when:
+        def result = script.toolSetVariable([name: 'Foo', newName: 'Baz'])
+        then:
+        result.success == true
+        result.rulesUpdated == [[id: '50', label: 'Porch']]
+    }
+
+    def 'force without newName, or a non-boolean force, is refused before any request: #label'() {
+        given:
+        seed('old', 'Number', 7)
+        when:
+        script.toolSetVariable(args)
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains(phrase)
+        requests.isEmpty()
+        where:
+        label              | args                                          | phrase
+        'with value'       | [name: 'old', value: 3, force: true]          | 'force applies only to a rename (newName)'
+        'alone'            | [name: 'old', force: false]                   | 'force applies only to a rename (newName)'
+        'not a boolean'    | [name: 'old', newName: 'n', force: 'yes']     | 'force must be a boolean'
+    }
+
+    def 'via dispatch: a rename refused for a non-rule app is an isError result'() {
+        given:
+        seed('old', 'Number', 7, [[id: 60, label: 'Other']])
+        app('60', 'Other', [typeName: 'Button Rule-5.1'])
+        when:
+        def response = mcpDriver.callTool('hub_set_variable', [name: 'old', newName: 'new'])
+        then:
+        response.error == null
+        response.result.isError
+        mcpDriver.parseInner(response).error.contains('Other (id=60): not a Rule Machine rule')
+        posts().isEmpty()
     }
 
     def 'newName is refused before any request: #label'() {

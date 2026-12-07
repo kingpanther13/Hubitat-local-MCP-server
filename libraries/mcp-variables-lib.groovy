@@ -1011,8 +1011,10 @@ private Map _incrementHubVariable(String name, increment) {
 }
 
 // newName renames a hub variable: the hub keeps its value and connector, and its earlier change events
-// stay under the old name.
-private Map _renameHubVariable(String name, newName) {
+// stay under the old name. The hub's rename repoints a Rule Machine rule's settings to the new name but not a running
+// rule's subscription, which stays on variable:<old name> until the rule's Done runs again; so each running or paused
+// rule that uses the variable gets one Done. Other apps' handling of a rename is not verified, so they need force.
+private Map _renameHubVariable(String name, newName, boolean force) {
     if (!(newName instanceof CharSequence) || !newName.toString().trim()) {
         throw new IllegalArgumentException("newName must be a non-blank string, got: ${newName}")
     }
@@ -1025,6 +1027,11 @@ private Map _renameHubVariable(String name, newName) {
     }
     if (hv == null) throw new IllegalArgumentException("newName renames hub variables only; '${name}' is not a hub variable.")
     String target = newName.toString()
+    Map row
+    try { row = _hubVarsCurrentRow(name) }
+    catch (Exception e) { return _hubVarsNativeFailure("hub_set_variable", _hubVarsModelError(e), true) }
+    if (row == null) return _hubVarsGoneFailure(name)
+    Map users = _hubVarsRenameUsers(name, row, force)
     try { _hubVarsNativePost("rename", [name: name, newName: target]) }
     catch (Exception e) {
         if (_hubVarsRefused(e)) return _hubVarsPostFailure("hub_set_variable", e)
@@ -1032,8 +1039,102 @@ private Map _renameHubVariable(String name, newName) {
             "The hub may or may not have renamed it; check both '${name}' and '${target}' with hub_get_variable before retrying.".toString())
     }
     mcpLog("info", "hub-vars", "Renamed hub variable '${name}' to '${target}'")
-    return [success: true, name: target, previousName: name, source: "hub",
-            note: "Change events from before the rename stay under variable:${name}; later ones are under variable:${target}.".toString()]
+    List updated = [], notUpdated = []
+    users.rules.findAll { !it.stopped }.each { rule ->
+        String reason = _hubVarsRenameDone(rule, name)
+        if (reason == null) updated << [id: rule.id, label: rule.label]
+        else notUpdated << [id: rule.id, label: rule.label, reason: reason]
+    }
+    List stopped = users.rules.findAll { it.stopped }.collect { [id: it.id, label: it.label] }
+    Map lists = [rulesUpdated: updated, rulesStopped: stopped, appsNotUpdated: users.others.collect { [id: it.id, label: it.label] }].findAll { k, v -> v }
+    String events = "Change events from before the rename stay under variable:${name}; later ones are under variable:${target}."
+    String stoppedText = stopped ? " Stopped rules in rulesStopped were left stopped; they listen on the new name once started." : ""
+    String forcedText = users.others ? " The apps in appsNotUpdated were renamed past with force; check that each still works." : ""
+    if (users.unknown) forcedText += " Which apps use the variable could not be read, so none was updated; check its rules with hub_get_variable(includeDependents=true)."
+    if (notUpdated) {
+        String text = "hub_set_variable: renamed '${name}' to '${target}', but ${notUpdated.size() == 1 ? 'this rule may still listen' : 'these rules may still listen'} on the old name: " +
+            notUpdated.collect { "${it.label} (id=${it.id}): ${it.reason}" }.join("; ")
+        mcpLog("warn", "hub-vars", text)
+        return [success: false, isError: true, renamed: true, name: target, previousName: name, source: "hub"] + lists + [rulesNotUpdated: notUpdated, error: text,
+                note: "The variable WAS renamed; do not rename it again. Open each rule in rulesNotUpdated and press Done (or Stop, then Start) so it listens on '${target}'.${stoppedText}${forcedText} ${events} See hub_get_tool_guide(section='variables').".toString()]
+    }
+    return [success: true, name: target, previousName: name, source: "hub"] + lists + [note: "${events}${stoppedText}${forcedText}".toString()]
+}
+
+// The apps that use the variable directly (usedBy), each classified from its App Status page. Apps using it through
+// its connector reference the device id, which a rename keeps, so they are not read. Throws, before anything is
+// written, when an app is not a Rule Machine rule or cannot be classified and force is not set.
+private Map _hubVarsRenameUsers(String name, Map row, boolean force) {
+    List apps
+    try { apps = _hubVarsNativeConsumers(row, "usedBy").unique { it.id } }
+    catch (Exception e) {
+        if (!force) throw new IllegalArgumentException("Could not read which apps use '${name}' (${e.message}), so whether a rule would keep listening on the old name is unknown. Retry, or pass force=true to rename anyway. See hub_get_tool_guide(section='variables').")
+        return [rules: [], others: [], unknown: true]
+    }
+    List rules = [], others = []
+    apps.each { app ->
+        Map seen = _hubVarsRenameUser(app)
+        if (seen.reason == null) rules << seen else others << seen
+    }
+    if (others && !force) {
+        throw new IllegalArgumentException("'${name}' is used by apps whose handling of a rename is not verified: " +
+            others.collect { "${it.label} (id=${it.id}): ${it.reason}" }.join("; ") +
+            ". Nothing was changed. Pass force=true to rename anyway, then check those apps. See hub_get_tool_guide(section='variables').")
+    }
+    return [rules: rules, others: others, unknown: false]
+}
+
+// A Rule Machine rule as [id, label, stopped, paused]; anything else carries the reason it is not one.
+private Map _hubVarsRenameUser(Map app) {
+    Map base = [id: app.id, label: app.label]
+    if (!app.id.toString().isInteger()) return base + [reason: "its app id is not a number"]
+    Map status
+    try { status = _appStatusRead(app.id.toString().toInteger()) }
+    catch (Exception e) { return base + [reason: "its status page could not be read (${e.message ?: e.class.simpleName})".toString()] }
+    if (status.installedApp?.namespace != "hubitat" || status.installedApp?.typeName != "Rule-5.1") return base + [reason: "not a Rule Machine rule"]
+    Map flags = _hubVarsRuleFlags(status)
+    if (flags == null) return base + [reason: "its stopped and paused state could not be read"]
+    return base + flags
+}
+
+// [stopped, paused] from an App Status read, or null when either is unreadable. An absent flag is false: a rule that
+// was never paused has no paused entry.
+private Map _hubVarsRuleFlags(Map status) {
+    Map stopped = _appStatusFlag(status, "stopped")
+    Map paused = _appStatusFlag(status, "paused")
+    if (stopped.missing || (stopped.present && stopped.value == null) || (paused.present && paused.value == null)) return null
+    return [stopped: stopped.value == true, paused: paused.value == true]
+}
+
+// Presses the rule's Done once, the way its page does, then checks it no longer subscribes to variable:<old name> and
+// is still running or paused as before. Returns why it failed, or null. A Done that failed is never resent: it may
+// have landed.
+private String _hubVarsRenameDone(Map rule, String oldName) {
+    Integer id = rule.id.toString().toInteger()
+    try {
+        def done = hubInternalPostFormRaw("/installedapp/update/json", "id=${id}&_action_update=Done&_cancellable=true".toString())
+        def status = done instanceof Map ? done.status : null
+        if (status != null && status.toString().isInteger() && status.toString().toInteger() >= 400) return "its Done was rejected (HTTP ${status})".toString()
+        def body = done instanceof Map ? done.data : null
+        if (!(body instanceof Map) && body != null && body.toString().trim()) {
+            try { new groovy.json.JsonSlurper().parseText(body.toString()) }
+            catch (Exception e) { return "its Done answered with a page that is not the rule's response, so whether it ran is unknown" }
+        }
+    } catch (Exception e) { return "its Done failed (${_hubVarsHubMessage(e)})".toString() }
+    Map raw, status
+    try {
+        raw = _rmFetchStatusJson(id)
+        status = _appStatusRead(id, raw)
+    } catch (Exception e) { return "its subscriptions could not be read after Done (${e.message ?: e.class.simpleName})".toString() }
+    String old = "variable:${oldName}"
+    // The hub's own list (unmasked) and an exact match: variable:Foo must not match variable:FooBar.
+    if ((raw.eventSubscriptions ?: []).any { it instanceof Map && it.name?.toString() == old }) return "it still subscribes to ${old} after Done".toString()
+    Map flags = _hubVarsRuleFlags(status)
+    if (flags == null) return "its stopped and paused state could not be read after Done"
+    if (flags.stopped != rule.stopped || flags.paused != rule.paused) {
+        return "Done left it ${flags.stopped ? 'stopped' : flags.paused ? 'paused' : 'running'} (it was ${rule.paused ? 'paused' : 'running'}); set it back with hub_call_rule".toString()
+    }
+    return null
 }
 
 def toolSetVariable(Map args) {
@@ -1050,11 +1151,15 @@ def toolSetVariable(Map args) {
 
     // VALIDATION FIRST -- everything below throws before any hub call / state write, so a rejected
     // call can be corrected and retried without a half-applied change.
+    if (args.containsKey("force")) {
+        if (!args.containsKey("newName")) throw new IllegalArgumentException("force applies only to a rename (newName); drop it from this call.")
+        if (!(args.force instanceof Boolean)) throw new IllegalArgumentException("force must be a boolean (true or false), got: ${args.force}")
+    }
     if (args.containsKey("newName")) {
         if (hasValue || hasMeshShared || args.containsKey("increment")) {
             throw new IllegalArgumentException("newName runs on its own; send value, increment or meshShared on a separate call.")
         }
-        return _renameHubVariable(name.toString(), args.newName)
+        return _renameHubVariable(name.toString(), args.newName, args.force == true)
     }
     if (args.containsKey("increment")) {
         if (hasValue || hasMeshShared) throw new IllegalArgumentException("increment runs on its own; send value or meshShared on a separate call.")
@@ -1530,7 +1635,8 @@ def _getAllToolDefinitions_partVariables() {
                     name: [type: "string", description: "Variable name"],
                     value: [description: "New value: text, a number, or true/false; not a JSON object or array.[[FLAT_TRIM]] A DateTime takes text such as 2026-02-04T14:00 or a {date, time} map. Optional when meshShared is given.[[/FLAT_TRIM]]"],
                     increment: [type: "number", description: "[[FLAT_TRIM]]Add this amount to a Number/Decimal hub variable (instead of value; send alone). A Number takes a whole amount only.[[/FLAT_TRIM]]"],
-                    newName: [type: "string", description: "Rename this hub variable.[[FLAT_TRIM]] Send alone. The hub keeps the value and connector; apps that use the variable keep the old name and must be updated. Change events from before the rename stay under the old name.[[/FLAT_TRIM]]"],
+                    newName: [type: "string", description: "Rename this hub variable.[[FLAT_TRIM]] Send alone (force may go with it). The hub keeps the value and connector and repoints Rule Machine rules to the new name; the tool then presses Done on each running or paused rule that uses it so it listens on the new name. Refused when another kind of app uses it, unless force=true. Change events from before the rename stay under the old name.[[/FLAT_TRIM]]"],
+                    force: [type: "boolean", description: "With newName only: rename even when apps other than Rule Machine rules use the variable.[[FLAT_TRIM]] Their handling of a rename is not verified; they come back in appsNotUpdated.[[/FLAT_TRIM]]"],
                     meshShared: [type: "boolean", description: "Hub Mesh: share/unshare this hub variable.[[FLAT_TRIM]] true shares into the mesh, false unshares; hub variables only; may accompany value or stand alone.[[/FLAT_TRIM]]"]
                 ],
                 required: ["name"]
