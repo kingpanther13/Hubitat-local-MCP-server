@@ -588,7 +588,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         then: 'an honest failure, no rule_engine copy, and the mesh share never sent'
         result.success == false
         result.isError == true
-        result.error == 'hub_set_variable: Hub Variables update failed: The value does not match the variable type.'
+        result.error == "hub_set_variable: Hub Variables update failed: The value does not match the variable type. 'vacationMode' is a Boolean: send true or false."
         result.note.contains("hub_get_tool_guide(section='variables')")
         stateMap.ruleVariables == null
         !hubGet.calls.any { it.path.startsWith('/hub2/addVarToMesh/') }
@@ -1534,7 +1534,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         label          | status | data                                                                 | note
         'JSON text'    | 400    | '{"message":"The name already exists or the value is invalid."}'      | 'Nothing was changed: the hub refused the request.'
         'parsed map'   | 400    | [message: 'The name already exists or the value is invalid.']         | 'Nothing was changed: the hub refused the request.'
-        'server error' | 500    | '{"message":"The name already exists or the value is invalid."}'      | 'The hub may have applied'
+        'server error' | 500    | '{"message":"The name already exists or the value is invalid."}'      | 'The hub may or may not have applied the change'
     }
 
     @spock.lang.Unroll
@@ -1577,16 +1577,16 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         then:
         varPosts*.body.value == [sent]
         result.success == false
-        result.error == 'hub_create_variable: Hub Variables create failed: The value does not match the variable type.'
+        result.error == "hub_create_variable: Hub Variables create failed: The value does not match the variable type. 'v' is a ${type}: ${hint}".toString()
         result.note.startsWith('Nothing was changed: the hub refused the request.')
 
         where:
-        type      | input                  | sent
-        'Boolean' | 'yes'                  | 'yes'
-        'Number'  | '5.5'                  | '5.5'
-        'Number'  | 1.5                    | '1.5'
-        'Number'  | '9223372036854775808'  | '9223372036854775808'
-        'Decimal' | 'abc'                  | 'abc'
+        type      | input                  | sent                  | hint
+        'Boolean' | 'yes'                  | 'yes'                 | 'send true or false.'
+        'Number'  | '5.5'                  | '5.5'                 | 'send a whole number from -9223372036854775808 to 9223372036854775807.'
+        'Number'  | 1.5                    | '1.5'                 | 'send a whole number from -9223372036854775808 to 9223372036854775807.'
+        'Number'  | '9223372036854775808'  | '9223372036854775808' | 'send a whole number from -9223372036854775808 to 9223372036854775807.'
+        'Decimal' | 'abc'                  | 'abc'                 | 'send a number.'
     }
 
     private Map stubBulkCreate(Set neverStored = [] as Set) {
@@ -1728,7 +1728,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         result.results[1].name == 'timesOut'
         result.results[1].success == false
         result.results[1].error.contains('not visible via getGlobalVar')
-        result.results[1].note == 'The hub may have applied part of the change; check with hub_get_variable before retrying.'
+        result.results[1].note == 'The hub may or may not have applied the change; check the variable with hub_get_variable before retrying.'
         result.results[2].success == true
     }
 
@@ -2491,6 +2491,20 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         !result.containsKey('appsUsing')
     }
 
+    def "hub_get_variable includeHistory carries the read's matchedCount and timeFilterUnparseable"() {
+        given:
+        script.metaClass.getGlobalVar = { String n -> [name: n, type: 'integer', value: 3] }
+        script.metaClass.toolGetDeviceHistory = { Map a ->
+            [success: true, events: [[value: '3']], count: 1, hoursBack: 24, truncated: true, matchedCount: 140, timeFilterUnparseable: 2]
+        }
+
+        when:
+        def result = script.toolGetVariable([name: 'temp', includeHistory: true])
+
+        then:
+        result.history == [events: [[value: '3']], count: 1, hoursBack: 24, truncated: true, matchedCount: 140, timeFilterUnparseable: 2]
+    }
+
     def "hub_get_variable includeHistory reports a failed event read without failing the call (#label)"() {
         given:
         script.metaClass.getGlobalVar = { String n -> [name: n, type: 'integer', value: 3] }
@@ -2506,7 +2520,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         !result.containsKey('history')
         result.historyError.startsWith('Could not read the change history: ')
         result.historyError.contains(reason)
-        result.historyNote.contains("hub_list_device_events(attribute='variable:<name>')")
+        result.historyNote.contains("hub_list_device_events(attribute='variable:temp')")
 
         where:
         label         | answer                                                   | reason
@@ -2781,7 +2795,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         then:
         response.error == null
         response.result.isError
-        mcpDriver.parseInner(response).error.endsWith('The value does not match the variable type.')
+        mcpDriver.parseInner(response).error.endsWith("The value does not match the variable type. 'counter' is a Number: send a whole number from -9223372036854775808 to 9223372036854775807.")
         varPosts*.body == [[name: 'counter', value: 'abc', expectedValue: '3']]
         stateMap.ruleVariables == null
 

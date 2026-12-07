@@ -166,6 +166,8 @@ private void _attachHubVarHistory(Map found, String name) {
         else {
             Map history = [events: read.events, count: read.count, hoursBack: read.hoursBack]
             if (read.truncated) history.truncated = true
+            if (read.matchedCount != null) history.matchedCount = read.matchedCount
+            if (read.timeFilterUnparseable != null) history.timeFilterUnparseable = read.timeFilterUnparseable
             found.history = history
         }
     } catch (Exception e) {
@@ -174,7 +176,7 @@ private void _attachHubVarHistory(Map found, String name) {
     if (readError != null) {
         mcpLog("warn", "hub-vars", "hub_get_variable includeHistory: change-event read failed for '${name}': ${readError}")
         found.historyError = "Could not read the change history: ${readError}".toString()
-        found.historyNote = "Retry, or read it with hub_list_device_events(attribute='variable:<name>'). See hub_get_tool_guide(section='variables')."
+        found.historyNote = "Retry, or read it with hub_list_device_events(attribute='variable:${name}'). See hub_get_tool_guide(section='variables').".toString()
     }
 }
 
@@ -304,18 +306,25 @@ private String _hubVarsConsumerText(List apps) {
 // A runtime failure in the structured error contract; validation still throws.
 // A refusal (the hub answered 4xx) repeats on an unchanged retry, so its note asks for a correction first.
 private Map _hubVarsNativeFailure(String tool, String error, boolean nothingChanged = false, boolean refused = false) {
+    String note = refused ? _hubVarsRefusedNote() : nothingChanged ? "Nothing was changed; retry." : _hubVarsUnknownOutcomeNote()
+    return _hubVarsFailureWithNote(tool, error, note)
+}
+
+private Map _hubVarsFailureWithNote(String tool, String error, String note) {
     String text = error.startsWith(tool) ? error : "${tool}: ${error}"
     mcpLog("warn", "hub-vars", text)
-    String note = refused ? _hubVarsRefusedNote() : nothingChanged ? "Nothing was changed; retry." :
-        "The hub may have applied part of the change; check the variable with hub_get_variable before retrying."
     return [success: false, isError: true, error: text, note: note + " See hub_get_tool_guide(section='variables')."]
+}
+
+private String _hubVarsUnknownOutcomeNote() {
+    return "The hub may or may not have applied the change; check the variable with hub_get_variable before retrying."
 }
 
 private String _hubVarsRefusedNote() {
     return "Nothing was changed: the hub refused the request. Correct what the error names, then retry."
 }
 
-// A failed write POST: a refusal changed nothing, any other failure may have applied part of it.
+// A failed write POST: a refusal changed nothing, any other failure may or may not have applied.
 private Map _hubVarsPostFailure(String tool, Exception e) {
     return _hubVarsNativeFailure(tool, e.message ?: e.class.simpleName, false, _hubVarsRefused(e))
 }
@@ -330,10 +339,27 @@ private void _hubVarsNativePost(String action, Map body) {
     def response
     try { response = hubInternalPostJson("/hub2/variables/${action}", groovy.json.JsonOutput.toJson(body)) }
     catch (Exception e) { throw new IllegalStateException("Hub Variables ${action} failed: ${_hubVarsHubMessage(e)}", e) }
-    // Only an error the hub states in a 2xx body is a failure; a body that cannot be read states none.
+    // A 2xx body that is not JSON (a login page, a proxy's page) does not come from the Hub Variables
+    // handler, so it says nothing about whether the write ran.
+    if (response instanceof Map && response._unparseable == true) {
+        throw new IllegalStateException("Hub Variables ${action}: the hub answered with a page that is not the Hub Variables response, so whether it applied the change is unknown (${response.message?.toString()?.take(200)})")
+    }
     if (response instanceof Map && (response.error || response.success == false)) {
         throw new IllegalStateException("Hub Variables ${action} failed: ${response.message ?: response.error ?: 'invalid response'}")
     }
+}
+
+// The hub's refusal of a value that does not fit the type names no type; this says what the type takes.
+private Exception _hubVarsWithTypeHint(Exception e, String name, String type) {
+    if (!(e.message?.contains("The value does not match the variable type."))) return e
+    String hint
+    switch (type) {
+        case "integer": hint = "'${name}' is a Number: send a whole number from -9223372036854775808 to 9223372036854775807."; break
+        case "bigdecimal": hint = "'${name}' is a Decimal: send a number."; break
+        case "boolean": hint = "'${name}' is a Boolean: send true or false."; break
+        default: return e
+    }
+    return new IllegalStateException("${e.message} ${hint}".toString(), e.cause)
 }
 
 // A refused write answers 400 with {"message": ...}; that reason is what the caller can act on.
@@ -371,6 +397,19 @@ private Map _hubVarsChangedFailure(String name) {
     mcpLog("warn", "hub-vars", text)
     return [success: false, isError: true, name: name, error: text,
             note: "Nothing was changed. Read the variable with hub_get_variable, then retry. See hub_get_tool_guide(section='variables')."]
+}
+
+// The variable's model row, or null when the hub no longer lists it. A model that cannot be read throws.
+private Map _hubVarsCurrentRow(String name) {
+    return _hubVarsNativeModel().variables.find { it instanceof Map && it.name?.toString() == name }
+}
+
+// The variable was deleted or renamed after this call's first read.
+private Map _hubVarsGoneFailure(String name) {
+    Map failure = _hubVarsFailureWithNote("hub_set_variable", "'${name}' no longer exists on the hub, so nothing was written.",
+        "Nothing was changed. List the variables with hub_list_variables to find its current name.")
+    failure.name = name
+    return failure
 }
 
 // A Hub Mesh mirror holds its source hub's value; a write here would not reach that hub.
@@ -639,8 +678,7 @@ private Map _createVariablesBulk(variables) {
             mcpLog("warn", "hub-vars", "hub_create_variable bulk: '${failed.name}' failed: ${failed.error}")
             // A validation refusal is fixed from its error alone; a hub failure needs to say what may have landed.
             if (!(e instanceof IllegalArgumentException)) {
-                failed.note = _hubVarsRefused(e) ? _hubVarsRefusedNote() :
-                    "The hub may have applied part of the change; check with hub_get_variable before retrying."
+                failed.note = _hubVarsRefused(e) ? _hubVarsRefusedNote() : _hubVarsUnknownOutcomeNote()
             }
             results << failed
             failedCount++
@@ -736,7 +774,8 @@ private Map _createOneVariable(String name, String type, value) {
     String text = (dt != null) ? dt.stored : _hubVarValueText(name, expectedType, value)
     Map body = [name: name, type: expectedType, value: text]
     if (dt != null) body.putAll(_dateTimeBody(dt))
-    _hubVarsNativePost("create", body)
+    try { _hubVarsNativePost("create", body) }
+    catch (Exception e) { throw _hubVarsWithTypeHint(e, name, expectedType) }
 
     def created = null
     try { created = getGlobalVar(name) } catch (Exception e) {
@@ -920,6 +959,10 @@ private Map _incrementHubVariable(String name, increment) {
     BigDecimal amount
     try { amount = new BigDecimal(increment.toString().trim()) }
     catch (Exception e) { throw new IllegalArgumentException("increment must be a number (negative to subtract), got: ${increment}") }
+    // Adding a number such as 1e999999999 builds every one of its digits.
+    if (_plainTextLength(amount) > 1024) {
+        throw new IllegalArgumentException("increment ${increment} is longer than the 1024 characters a hub variable holds when written out in digits.")
+    }
     def hv
     try { hv = getGlobalVar(name) } catch (Exception e) {
         mcpLogError("variables", "getGlobalVar failed for '${name}'", e)
@@ -934,14 +977,20 @@ private Map _incrementHubVariable(String name, increment) {
     int attempts = 5
     for (int attempt = 1; attempt <= attempts; attempt++) {
         Map row
-        try { row = _hubVarsNativeRow(_hubVarsNativeModel(), name) }
+        try { row = _hubVarsCurrentRow(name) }
         catch (Exception e) { return _hubVarsNativeFailure("hub_set_variable", _hubVarsModelError(e), true) }
+        if (row == null) return _hubVarsGoneFailure(name)
         Map linked = _hubVarsLinkedFailure(name, row)
         if (linked != null) return linked
         String before = row.value?.toString()
+        String setFirst = "Nothing was changed. Set a number with value first, then increment."
+        if (before == null) return _hubVarsFailureWithNote("hub_set_variable", "'${name}' holds no value, so nothing was added.", setFirst)
         BigDecimal current
         try { current = new BigDecimal(before.trim()) }
-        catch (Exception e) { return _hubVarsNativeFailure("hub_set_variable", "'${name}' holds '${before}', which is not a number, so nothing was added.", true) }
+        catch (Exception e) { return _hubVarsFailureWithNote("hub_set_variable", "'${name}' holds '${before}', which is not a number, so nothing was added.", setFirst) }
+        if (_plainTextLength(current) > 1024) {
+            return _hubVarsFailureWithNote("hub_set_variable", "'${name}' holds '${before}', which is longer than 1024 characters written out in digits, so nothing was added.", setFirst)
+        }
         String text
         try { text = (type == "integer") ? current.add(amount).longValueExact().toString() : _decimalText(current.add(amount)) }
         catch (ArithmeticException e) {
@@ -950,6 +999,7 @@ private Map _incrementHubVariable(String name, increment) {
         try { _hubVarsNativePost("update", [name: name, value: text, expectedValue: before]) }
         catch (Exception e) {
             if (_hubVarsStatus(e) != 409) return _hubVarsPostFailure("hub_set_variable", e)
+            mcpLog("debug", "hub-vars", "hub_set_variable increment: '${name}' changed before the write (409), attempt ${attempt} of ${attempts}")
             if (attempt < attempts) continue
             return _hubVarsNativeFailure("hub_set_variable",
                 "'${name}' changed between each read and write in ${attempts} attempts, so nothing was added.", true)
@@ -976,7 +1026,11 @@ private Map _renameHubVariable(String name, newName) {
     if (hv == null) throw new IllegalArgumentException("newName renames hub variables only; '${name}' is not a hub variable.")
     String target = newName.toString()
     try { _hubVarsNativePost("rename", [name: name, newName: target]) }
-    catch (Exception e) { return _hubVarsPostFailure("hub_set_variable", e) }
+    catch (Exception e) {
+        if (_hubVarsRefused(e)) return _hubVarsPostFailure("hub_set_variable", e)
+        return _hubVarsFailureWithNote("hub_set_variable", e.message ?: e.class.simpleName,
+            "The hub may or may not have renamed it; check both '${name}' and '${target}' with hub_get_variable before retrying.".toString())
+    }
     mcpLog("info", "hub-vars", "Renamed hub variable '${name}' to '${target}'")
     return [success: true, name: target, previousName: name, source: "hub",
             note: "Change events from before the rename stay under variable:${name}; later ones are under variable:${target}.".toString()]
@@ -1154,13 +1208,17 @@ private String _hubVarValueText(String name, String type, value) {
 }
 
 // Plain digits (0.0000001, not 1E-7) while they fit the hub's 1024-character limit, else the exponent form.
-// The plain length is counted rather than built: expanding 1e-100000 would make 100,000 characters.
 private String _decimalText(BigDecimal decimal) {
+    return (_plainTextLength(decimal) <= 1024) ? decimal.toPlainString() : decimal.toString()
+}
+
+// Length of toPlainString(), counted rather than built: expanding 1e-100000 would make 100,000 characters.
+private long _plainTextLength(BigDecimal decimal) {
     long digits = decimal.precision()
     long scale = decimal.scale()
     long length = (scale <= 0) ? digits - scale : (scale >= digits ? scale + 2 : digits + 1)
     if (decimal.signum() < 0) length++
-    return (length <= 1024) ? decimal.toPlainString() : decimal.toString()
+    return length
 }
 
 // A value in the Java type the hub's reads give for text it stored.
@@ -1218,15 +1276,16 @@ private Map _setHubVariableValue(String name, hubVar, value) {
         body.value = text
     }
     Map row
-    try { row = _hubVarsNativeRow(_hubVarsNativeModel(), name) }
+    try { row = _hubVarsCurrentRow(name) }
     catch (Exception e) { return _hubVarsNativeFailure("hub_set_variable", _hubVarsModelError(e), true) }
+    if (row == null) return _hubVarsGoneFailure(name)
     Map linked = _hubVarsLinkedFailure(name, row)
     if (linked != null) return linked
     body.expectedValue = row.value?.toString()
     try { _hubVarsNativePost("update", body) }
     catch (Exception e) {
         if (_hubVarsStatus(e) == 409) return _hubVarsChangedFailure(name)
-        return _hubVarsPostFailure("hub_set_variable", e)
+        return _hubVarsPostFailure("hub_set_variable", _hubVarsWithTypeHint(e, name, type))
     }
     mcpLog("info", "hub-vars", "Set hub variable '${name}' to ${text}")
     return [success: true, name: name, value: (type == "datetime") ? text : _hubVarTypedValue(type, text), source: "hub"]
@@ -1471,7 +1530,7 @@ def _getAllToolDefinitions_partVariables() {
                     name: [type: "string", description: "Variable name"],
                     value: [description: "New value: text, a number, or true/false; not a JSON object or array.[[FLAT_TRIM]] A DateTime takes text such as 2026-02-04T14:00 or a {date, time} map. Optional when meshShared is given.[[/FLAT_TRIM]]"],
                     increment: [type: "number", description: "[[FLAT_TRIM]]Add this amount to a Number/Decimal hub variable (instead of value; send alone). A Number takes a whole amount only.[[/FLAT_TRIM]]"],
-                    newName: [type: "string", description: "Rename this hub variable.[[FLAT_TRIM]] Send alone. The hub keeps the value and connector; change events from before the rename stay under the old name.[[/FLAT_TRIM]]"],
+                    newName: [type: "string", description: "Rename this hub variable.[[FLAT_TRIM]] Send alone. The hub keeps the value and connector; apps that use the variable keep the old name and must be updated. Change events from before the rename stay under the old name.[[/FLAT_TRIM]]"],
                     meshShared: [type: "boolean", description: "Hub Mesh: share/unshare this hub variable.[[FLAT_TRIM]] true shares into the mesh, false unshares; hub variables only; may accompany value or stand alone.[[/FLAT_TRIM]]"]
                 ],
                 required: ["name"]

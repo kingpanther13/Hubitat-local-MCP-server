@@ -9,6 +9,7 @@ import support.ToolSpecBase
 class NativeHubVariablesSpec extends ToolSpecBase {
     @Shared private TestLocation sharedLocation = new TestLocation()
     private static final Object NATIVE_MODEL = new Object()
+    private static final String NUMBER_HINT = "'v' is a Number: send a whole number from -9223372036854775808 to 9223372036854775807."
     private Map variables = [:]
     private List requests = []
     private boolean persistWrites = true
@@ -92,7 +93,7 @@ class NativeHubVariablesSpec extends ToolSpecBase {
             racingWrites--
             row.nativeRow.value = (new BigDecimal(row.nativeRow.value) + 100).toString()
         }
-        if (body.expectedValue != row.nativeRow.value) {
+        if (body.expectedValue == null || body.expectedValue != row.nativeRow.value) {
             throw new HttpFailure(409, '{"message":"The value changed while you were editing. Reopen the editor and try again."}')
         }
         row.nativeRow.value = text
@@ -204,7 +205,7 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         !result.success
         result.error == "hub_create_variable: the hub accepted the create, but 'Missing' is not visible via getGlobalVar."
         result.isError == true
-        result.note.startsWith('The hub may have applied part of the change; check the variable with hub_get_variable before retrying.')
+        result.note.startsWith('The hub may or may not have applied the change; check the variable with hub_get_variable before retrying.')
         posts().size() == 1
         !variables.containsKey('Missing')
     }
@@ -280,7 +281,7 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         !result.success
         result.isError == true
         result.error == "hub_delete_connector: the hub accepted the connector removal, but variable 'Counter' still has deviceId=905"
-        result.note.startsWith('The hub may have applied part of the change')
+        result.note.startsWith('The hub may or may not have applied the change; check the variable with hub_get_variable before retrying.')
         variables.Counter.sdk.deviceId == 905
         posts() == [[method: 'POST', path: '/hub2/variables/removeConnector', body: [name: 'Counter', acknowledgeUse: false]]]
     }
@@ -642,15 +643,18 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         'no variables'   | '{"variables": "none"}' | 'Hub Variables returned an unexpected JSON model'
     }
 
-    def 'an unreadable 2xx body leaves the outcome to the read-back'() {
-        given: 'hubInternalPostJson reports a non-JSON 2xx body, and the variable did land'
+    def 'a non-JSON 2xx create body is an unknown outcome, not a success'() {
+        given: 'hubInternalPostJson reports a non-JSON 2xx body (a login page), and the variable did land'
         postResponse = [_unparseable: true, message: 'hub returned a non-JSON body']
         int reads = 0
         script.metaClass.getGlobalVar = { String n -> reads++ == 0 ? null : [name: n, type: 'integer', value: 3L] }
         when:
         def result = script.toolCreateVariable([confirm: true, name: 'Counter', type: 'Number', value: 3])
         then:
-        result.success
+        result.success == false
+        result.isError == true
+        result.error.startsWith('hub_create_variable: Hub Variables create: the hub answered with a page that is not the Hub Variables response, so whether it applied the change is unknown')
+        result.note.startsWith('The hub may or may not have applied the change; check the variable with hub_get_variable before retrying.')
         posts()*.path == ['/hub2/variables/create']
     }
 
@@ -752,6 +756,9 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         'Number'  | 1       | '5.0'                         | '5'                                  | 5L
         'Number'  | 1       | '+8'                          | '8'                                  | 8L
         'Number'  | 1       | '1e3'                         | '1000'                               | 1000L
+        'Number'  | 1       | '1.5e1'                       | '15'                                 | 15L
+        'Number'  | 1       | '3000000000'                  | '3000000000'                         | 3000000000L
+        'Decimal' | 1.5     | '1e999999999'                 | '1E+999999999'                       | new BigDecimal('1E+999999999')
         'Number'  | 1       | '-9223372036854775808'        | '-9223372036854775808'               | Long.MIN_VALUE
         'Decimal' | 1.5     | '0.0000001'                   | '0.0000001'                          | new BigDecimal('0.0000001')
         'Decimal' | 1.5     | new BigDecimal('1E-7')        | '0.0000001'                          | new BigDecimal('0.0000001')
@@ -811,19 +818,21 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         updates()*.body.value == [input]
         result.success == false
         result.isError == true
-        result.error == 'hub_set_variable: Hub Variables update failed: The value does not match the variable type.'
+        result.error == "hub_set_variable: Hub Variables update failed: The value does not match the variable type. ${hint}".toString()
         result.note.startsWith('Nothing was changed: the hub refused the request.')
         variables.v.nativeRow.value == initial.toString()
         stateMap.ruleVariables == null
         where:
-        type      | initial | input
-        'Number'  | 5       | 'abc'
-        'Number'  | 5       | '1.5'
-        'Number'  | 5       | '9223372036854775808'
-        'Number'  | 5       | ''
-        'Decimal' | 1.5     | 'x'
-        'Boolean' | true    | 'yes'
-        'Boolean' | true    | '1'
+        type      | initial | input                 | hint
+        'Number'  | 5       | 'abc'                 | NUMBER_HINT
+        'Number'  | 5       | '1.5'                 | NUMBER_HINT
+        'Number'  | 5       | '9223372036854775808' | NUMBER_HINT
+        'Number'  | 5       | ''                    | NUMBER_HINT
+        'Number'  | 5       | '1e999999999'         | NUMBER_HINT
+        'Number'  | 5       | '1e-999999999'        | NUMBER_HINT
+        'Decimal' | 1.5     | 'x'                   | "'v' is a Decimal: send a number."
+        'Boolean' | true    | 'yes'                 | "'v' is a Boolean: send true or false."
+        'Boolean' | true    | '1'                   | "'v' is a Boolean: send true or false."
     }
 
     def 'set relays the hub refusal of text past 1024 characters'() {
@@ -958,7 +967,7 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         then:
         response.error == null
         response.result.isError
-        mcpDriver.parseInner(response).error.endsWith('The value does not match the variable type.')
+        mcpDriver.parseInner(response).error.endsWith("The value does not match the variable type. 'n' is a Number: send a whole number from -9223372036854775808 to 9223372036854775807.")
         variables.n.nativeRow.value == '5'
     }
 
@@ -1043,9 +1052,12 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         'no hub variable'      | null     | null    | [increment: 1]                | 'applies only to hub variables'
         'with a value'         | 'Number' | 1       | [increment: 1, value: 2]      | 'increment runs on its own'
         'past the Long range'  | 'Number' | Long.MAX_VALUE | [increment: 1]         | 'leaves the Number range'
+        'huge exponent'        | 'Decimal' | 1.5    | [increment: '1e999999999']    | 'longer than the 1024 characters'
+        'tiny exponent'        | 'Decimal' | 1.5    | [increment: '1e-999999999']   | 'longer than the 1024 characters'
+        'huge on a Number'     | 'Number' | 1       | [increment: '1e999999999']    | 'longer than the 1024 characters'
     }
 
-    def 'an increment the hub refuses is a failure that changed nothing'() {
+    def 'an increment on stored text that is not a number writes nothing and says to set a number first'() {
         given:
         seed('c', 'Number', 1)
         variables.c.nativeRow.value = 'garbage'
@@ -1054,7 +1066,9 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         then:
         posts().isEmpty()
         result.success == false
+        result.isError == true
         result.error.contains("'c' holds 'garbage', which is not a number")
+        result.note.startsWith('Nothing was changed. Set a number with value first, then increment.')
     }
 
     def 'via dispatch: increment retries a lost race and succeeds'() {
@@ -1148,5 +1162,226 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         response.error == null
         response.result.isError
         mcpDriver.parseInner(response).error.endsWith('A variable with this name already exists.')
+    }
+
+    // -------- review round 2: unknown outcomes, vanished rows, bounds --------
+
+    def 'an increment whose update fails with a 500 on the first attempt does not retry'() {
+        given:
+        seed('c', 'Number', 1)
+        script.metaClass.hubInternalPostJson = { String path, String json, int timeout = 420 ->
+            requests << [method: 'POST', path: path, body: new JsonSlurper().parseText(json)]
+            throw new HttpFailure(500, '{"message":"boom"}')
+        }
+        when:
+        def result = script.toolSetVariable([name: 'c', increment: 1])
+        then:
+        updates().size() == 1
+        result.success == false
+        result.isError == true
+        result.error == 'hub_set_variable: Hub Variables update failed: boom'
+        result.note.startsWith('The hub may or may not have applied the change; check the variable with hub_get_variable before retrying.')
+    }
+
+    def 'an increment whose retry after a 409 fails with a 500 stops there'() {
+        given:
+        seed('c', 'Number', 1)
+        int calls = 0
+        script.metaClass.hubInternalPostJson = { String path, String json, int timeout = 420 ->
+            requests << [method: 'POST', path: path, body: new JsonSlurper().parseText(json)]
+            calls++
+            throw new HttpFailure(calls == 1 ? 409 : 500, '{"message":"x"}')
+        }
+        List logs = []
+        script.metaClass.mcpLog = { String level, String component, String message -> logs << [level, message] }
+        when:
+        def result = script.toolSetVariable([name: 'c', increment: 1])
+        then:
+        updates().size() == 2
+        result.success == false
+        result.note.startsWith('The hub may or may not have applied the change; check the variable with hub_get_variable before retrying.')
+        logs.any { it[0] == 'debug' && it[1].contains('attempt 1 of 5') }
+    }
+
+    def 'an increment fails, writing nothing, when the Hub Variables page cannot be read'() {
+        given:
+        seed('c', 'Number', 1)
+        endpointFailure = new RuntimeException('busy')
+        when:
+        def result = script.toolSetVariable([name: 'c', increment: 1])
+        then:
+        posts().isEmpty()
+        result.success == false
+        result.error.contains('Could not read the Hub Variables model: busy')
+        result.note.startsWith('Nothing was changed')
+    }
+
+    def 'an increment on a Hub Mesh mirror fails before any request'() {
+        given:
+        seed('m', 'Decimal', 1.5)
+        variables.m.nativeRow.linked = true
+        variables.m.nativeRow.sourceName = 'Upstairs'
+        when:
+        def result = script.toolSetVariable([name: 'm', increment: 1])
+        then:
+        posts().isEmpty()
+        result.success == false
+        result.error.contains("'m' is a Hub Mesh mirror of a variable on Upstairs")
+    }
+
+    def 'an increment on a stored Decimal too long to write out in digits writes nothing'() {
+        given:
+        seed('d', 'Decimal', 1.5)
+        variables.d.nativeRow.value = '1e999999999'
+        when:
+        def result = script.toolSetVariable([name: 'd', increment: 1])
+        then:
+        posts().isEmpty()
+        result.success == false
+        result.error.contains('longer than 1024 characters')
+        result.note.startsWith('Nothing was changed. Set a number with value first')
+    }
+
+    def '#tool on a #type variable gone from the Hub Variables page writes nothing'() {
+        given: 'getGlobalVar still sees it, but the page no longer lists it'
+        seed('v', type, initial)
+        hiddenFromModel << 'v'
+        when:
+        def result = script.toolSetVariable([name: 'v'] + args)
+        then:
+        posts().isEmpty()
+        result.success == false
+        result.isError == true
+        result.name == 'v'
+        result.error == "hub_set_variable: 'v' no longer exists on the hub, so nothing was written."
+        result.note.startsWith('Nothing was changed. List the variables with hub_list_variables')
+        where:
+        tool        | type       | initial                          | args
+        'set'       | 'Number'   | 1                                | [value: 2]
+        'set'       | 'Decimal'  | 1.5                              | [value: 2.5]
+        'set'       | 'Boolean'  | true                             | [value: false]
+        'set'       | 'String'   | 'a'                              | [value: 'b']
+        'set'       | 'DateTime' | '2026-03-05T08:15:00.000+0000'   | [value: '2026-02-04T14:00']
+        'increment' | 'Number'   | 1                                | [increment: 1]
+        'increment' | 'Decimal'  | 1.5                              | [increment: 1]
+    }
+
+    def 'an increment on a #type variable whose page row holds no value says to set a number first'() {
+        given:
+        seed('v', type, initial)
+        variables.v.nativeRow.value = null
+        when:
+        def result = script.toolSetVariable([name: 'v', increment: 1])
+        then:
+        posts().isEmpty()
+        result.success == false
+        result.error == "hub_set_variable: 'v' holds no value, so nothing was added."
+        result.note.startsWith('Nothing was changed. Set a number with value first, then increment.')
+        where:
+        type      | initial
+        'Number'  | 1
+        'Decimal' | 1.5
+    }
+
+    def 'a set on a #type variable whose page row holds no value sends a null expectedValue, which the hub answers 409'() {
+        given:
+        seed('v', type, initial)
+        variables.v.nativeRow.value = null
+        when:
+        def result = script.toolSetVariable([name: 'v', value: input])
+        then:
+        updates().size() == 1
+        updates()[0].body.containsKey('expectedValue')
+        updates()[0].body.expectedValue == null
+        result.success == false
+        result.error.contains("changed between this call's read and its write")
+        where:
+        type       | initial                        | input
+        'Number'   | 1                              | 2
+        'Decimal'  | 1.5                            | 2.5
+        'Boolean'  | true                           | false
+        'String'   | 'a'                            | 'b'
+        'DateTime' | '2026-03-05T08:15:00.000+0000' | '2026-02-04T14:00'
+    }
+
+    def 'a non-JSON 2xx #label body is an unknown outcome, and nothing is retried'() {
+        given:
+        seed('c', 'Number', 1)
+        postResponse = [_unparseable: true, message: 'hub returned a non-JSON body']
+        when:
+        def result = script.toolSetVariable([name: 'c'] + args)
+        then:
+        posts().size() == 1
+        posts()[0].path == "/hub2/variables/${action}".toString()
+        result.success == false
+        result.isError == true
+        result.error.startsWith("hub_set_variable: Hub Variables ${action}: the hub answered with a page that is not the Hub Variables response, so whether it applied the change is unknown".toString())
+        result.note.startsWith(note)
+        where:
+        label       | args                | action   | note
+        'update'    | [value: 5]          | 'update' | 'The hub may or may not have applied the change; check the variable with hub_get_variable before retrying.'
+        'increment' | [increment: 1]      | 'update' | 'The hub may or may not have applied the change; check the variable with hub_get_variable before retrying.'
+        'rename'    | [newName: 'c2']     | 'rename' | "The hub may or may not have renamed it; check both 'c' and 'c2' with hub_get_variable before retrying."
+    }
+
+    def 'an impossible date on a DateTime set is refused before any request'() {
+        given:
+        seed('dt', 'DateTime', '2026-03-05T08:15:00.000+0000')
+        when:
+        script.toolSetVariable([name: 'dt', value: '2026-02-30T08:00'])
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('is a DateTime with date and time')
+        posts().isEmpty()
+    }
+
+    def 'a rename that fails with a 500 says to check both names'() {
+        given:
+        seed('old', 'Number', 7)
+        script.metaClass.hubInternalPostJson = { String path, String json, int timeout = 420 ->
+            requests << [method: 'POST', path: path, body: new JsonSlurper().parseText(json)]
+            throw new HttpFailure(500, '{"message":"boom"}')
+        }
+        when:
+        def result = script.toolSetVariable([name: 'old', newName: 'new'])
+        then:
+        posts().size() == 1
+        result.success == false
+        result.isError == true
+        result.error == 'hub_set_variable: Hub Variables rename failed: boom'
+        result.note.startsWith("The hub may or may not have renamed it; check both 'old' and 'new' with hub_get_variable before retrying.")
+    }
+
+    def 'a rename whose variable lookup throws writes nothing'() {
+        given:
+        script.metaClass.getGlobalVar = { String n -> throw new RuntimeException('busy') }
+        when:
+        def result = script.toolSetVariable([name: 'old', newName: 'new'])
+        then:
+        posts().isEmpty()
+        result.success == false
+        result.isError == true
+        result.error.contains("could not read whether 'old' is a hub variable: busy")
+        result.note.startsWith('Nothing was changed; retry.')
+    }
+
+    def 'a bulk create entry the hub refuses for its type says what the type takes'() {
+        given:
+        script.metaClass.hubInternalPostJson = { String path, String json, int timeout = 420 ->
+            Map body = new JsonSlurper().parseText(json) as Map
+            requests << [method: 'POST', path: path, body: body]
+            if (body.name == 'flag') throw new HttpFailure(400, '{"message":"The value does not match the variable type."}')
+            seed(body.name.toString(), 'Number', body.value.toLong())
+            null
+        }
+        when:
+        def result = script.toolCreateVariable([confirm: true, variables: [
+            [name: 'flag', type: 'Boolean', value: 'yes'], [name: 'n', type: 'Number', value: 3]]])
+        then:
+        result.success == false
+        result.createdCount == 1
+        result.results[0].error == "Hub Variables create failed: The value does not match the variable type. 'flag' is a Boolean: send true or false."
+        result.results[0].note.startsWith('Nothing was changed: the hub refused the request.')
+        result.results[1].success == true
     }
 }
