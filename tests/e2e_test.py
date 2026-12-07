@@ -13368,7 +13368,7 @@ def updated() {}
         # newName renames a hub variable and keeps its value; a name already in use is refused by the hub.
         ren_name = f"{PREFIX}HubVar_Ren_{_run_artifact_suffix()}_{time.time_ns() % 10**9}"
         ren_new = f"{ren_name}_New"
-        ren_taken = f"{PREFIX}HubVar_RenTaken"
+        ren_taken = f"{ren_name}_Taken"
         self.created_variable_names.extend([ren_name, ren_new, ren_taken])
         try:
             for made_name, made_value in ((ren_name, "before-rename"), (ren_taken, "taken")):
