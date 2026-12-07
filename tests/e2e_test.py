@@ -13289,6 +13289,7 @@ def updated() {}
         type_refusal = "The value does not match the variable type."
         num_name = f"{PREFIX}HubVar_Num"
         self.created_variable_names.append(num_name)
+        dec_name = None
         try:
             made = self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_create_variable", "args": {"name": num_name, "type": "Number", "value": 3, "confirm": True}})
@@ -13368,7 +13369,8 @@ def updated() {}
                 f"includeHistory lacks this run's change to 0.0000001: {history}"
         finally:
             self._delete_variable_safe(num_name)
-            self._delete_variable_safe(dec_name)
+            if dec_name is not None:
+                self._delete_variable_safe(dec_name)
             self._delete_variable_safe(f"{PREFIX}HubVar_Str")
 
         # newName renames a hub variable and keeps its value; a name already in use is refused by the hub.
