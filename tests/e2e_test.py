@@ -13235,13 +13235,19 @@ def updated() {}
         if var_name in self.created_variable_names:
             self.created_variable_names.remove(var_name)
 
-        # A value that does not fit the type is refused before anything is sent, with hub_set_variable's message.
+        # The hub checks the value against the type; its refusal reaches the caller and nothing is created.
+        # A JSON object or array is refused before anything is sent.
         bad_value_name = f"{PREFIX}HubVar_BadValue"
         self.created_variable_names.append(bad_value_name)
         try:
-            self._expect_tool_refusal("hub_create_variable", {
-                "name": bad_value_name, "type": "Number", "value": "abc", "confirm": True}, "whole number")
+            refused_create = self._expect_tool_refusal("hub_create_variable", {
+                "name": bad_value_name, "type": "Number", "value": "abc", "confirm": True}, "Hub Variables create failed:")
+            assert "Nothing was changed" in refused_create, f"the hub's type refusal does not say nothing changed: {refused_create}"
             assert not self._hub_variable_visible_in_bulk(bad_value_name, strict=True), "a refused create left a variable behind"
+            self._expect_tool_refusal("hub_create_variable", {
+                "name": bad_value_name, "type": "String", "value": ["a", "b"], "confirm": True},
+                "not a JSON object or array")
+            assert not self._hub_variable_visible_in_bulk(bad_value_name, strict=True), "a refused array value left a variable behind"
         finally:
             self._delete_variable_safe(bad_value_name)
 
@@ -13272,15 +13278,16 @@ def updated() {}
         finally:
             self._delete_variable_safe(tiny_name)
 
-        # A value that does not fit an existing hub variable's type is refused before any write: the hub
-        # value stays, and no rule-engine variable of that name appears.
+        # A value that does not fit an existing hub variable's type is refused by the hub: the hub value
+        # stays, and no rule-engine variable of that name appears.
+        type_refusal = "The value does not match the variable type."
         num_name = f"{PREFIX}HubVar_Num"
         self.created_variable_names.append(num_name)
         try:
             made = self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_create_variable", "args": {"name": num_name, "type": "Number", "value": 3, "confirm": True}})
             assert made.get("success") is True, f"Number fixture create failed: {made}"
-            self._expect_tool_refusal("hub_set_variable", {"name": num_name, "value": "abc"}, "whole number")
+            self._expect_tool_refusal("hub_set_variable", {"name": num_name, "value": "abc"}, type_refusal)
             kept = self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_get_variable", "args": {"name": num_name}})
             assert kept.get("source") == "hub" and kept.get("value") == 3, f"a refused set changed the hub variable: {kept}"
@@ -13301,21 +13308,23 @@ def updated() {}
             restored = self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_set_variable", "args": {"name": num_name, "value": 3}})
             assert restored.get("success") is True and restored.get("value") == 3, f"setting the Number back failed: {restored}"
-            # Decimal and Boolean refuse a value of the wrong type too, leaving the stored value alone.
-            dec_name = f"{PREFIX}HubVar_Dec"
+            # Decimal and Boolean refuse a value of the wrong type too, leaving the stored value alone. The
+            # Decimal name is unique to this attempt, so its change events below can only be this run's.
+            dec_name = f"{PREFIX}HubVar_Dec_{_run_artifact_suffix()}_{time.time_ns() % 10**9}"
             self.created_variable_names.append(dec_name)
             made_dec = self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_create_variable", "args": {"name": dec_name, "type": "Decimal", "value": 1.5, "confirm": True}})
             assert made_dec.get("success") is True, f"Decimal fixture create failed: {made_dec}"
             bool_name = self._ensure_perm_variables("sv_bool")["sv_bool"]
-            # A null value on a String hub variable is refused too, rather than stored as empty or "null".
+            # A null value or a JSON object on a String hub variable is refused before anything is sent.
             str_name = f"{PREFIX}HubVar_Str"
             self.created_variable_names.append(str_name)
             made_str = self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_create_variable", "args": {"name": str_name, "type": "String", "value": "kept", "confirm": True}})
             assert made_str.get("success") is True, f"String fixture create failed: {made_str}"
-            for target, wrong, needle in ((dec_name, "abc", "must be a number"), (bool_name, "maybe", "true or false"),
-                                          (str_name, None, "is a String: value must be text, got: null")):
+            for target, wrong, needle in ((dec_name, "abc", type_refusal), (bool_name, "maybe", type_refusal),
+                                          (str_name, None, "needs a value"),
+                                          (str_name, {"text": "hi"}, "not a JSON object or array")):
                 before_wrong = self.client.call_tool("hub_manage_variables", {
                     "tool": "hub_get_variable", "args": {"name": target}}).get("value")
                 self._expect_tool_refusal("hub_set_variable", {"name": target, "value": wrong}, needle)
@@ -13325,10 +13334,66 @@ def updated() {}
             listed = self.client.call_tool("hub_manage_variables", {"tool": "hub_list_variables", "args": {}})
             assert num_name not in [v.get("name") for v in listed.get("ruleVariables") or []], \
                 f"a refused set created a rule-engine variable {num_name}"
+            # A Decimal set stores plain text, as the create does: the change event carries the stored text.
+            tiny_set = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_set_variable", "args": {"name": dec_name, "value": "0.0000001"}})
+            assert tiny_set.get("success") is True, f"a Decimal set of 0.0000001 failed: {tiny_set}"
+            dec_event = f"variable:{dec_name}"
+            deadline = time.time() + 10.0
+            dec_events: list = []
+            while time.time() < deadline:
+                dec_events = self.client.call_tool("hub_list_device_events", {
+                    "attribute": dec_event, "hoursBack": 1, "limit": 20}).get("events") or []
+                if any(r.get("value") == "0.0000001" for r in dec_events):
+                    break
+                time.sleep(1.0)
+            assert any(r.get("value") == "0.0000001" for r in dec_events), \
+                f"the Decimal set was not stored as plain text 0.0000001: {dec_events}"
+            assert not any(r.get("value") == "1E-7" for r in dec_events), f"the Decimal set stored 1E-7: {dec_events}"
+            # includeHistory returns the same events from hub_get_variable.
+            with_history = self.client.call_tool("hub_read_variables", {
+                "tool": "hub_get_variable", "args": {"name": dec_name, "includeHistory": True}})
+            history = with_history.get("history") or {}
+            assert "historyError" not in with_history and history.get("hoursBack") == 24, \
+                f"hub_get_variable(includeHistory) did not return its history block: {with_history}"
+            assert all(r.get("name") == dec_event for r in history.get("events") or []), \
+                f"includeHistory returned another variable's events: {history}"
+            assert any(r.get("value") == "0.0000001" for r in history.get("events") or []), \
+                f"includeHistory lacks this run's change to 0.0000001: {history}"
         finally:
             self._delete_variable_safe(num_name)
-            self._delete_variable_safe(f"{PREFIX}HubVar_Dec")
+            self._delete_variable_safe(dec_name)
             self._delete_variable_safe(f"{PREFIX}HubVar_Str")
+
+        # newName renames a hub variable and keeps its value; a name already in use is refused by the hub.
+        ren_name = f"{PREFIX}HubVar_Ren_{_run_artifact_suffix()}_{time.time_ns() % 10**9}"
+        ren_new = f"{ren_name}_New"
+        ren_taken = f"{PREFIX}HubVar_RenTaken"
+        self.created_variable_names.extend([ren_name, ren_new, ren_taken])
+        try:
+            for made_name, made_value in ((ren_name, "before-rename"), (ren_taken, "taken")):
+                made_ren = self.client.call_tool("hub_manage_variables", {
+                    "tool": "hub_create_variable",
+                    "args": {"name": made_name, "type": "String", "value": made_value, "confirm": True}})
+                assert made_ren.get("success") is True, f"rename fixture {made_name} create failed: {made_ren}"
+            renamed = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_set_variable", "args": {"name": ren_name, "newName": ren_new}})
+            assert renamed.get("success") is True and renamed.get("name") == ren_new and renamed.get("previousName") == ren_name, \
+                f"rename failed: {renamed}"
+            moved = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_get_variable", "args": {"name": ren_new}})
+            assert moved.get("source") == "hub" and moved.get("value") == "before-rename", f"the renamed variable lost its value: {moved}"
+            assert self._hub_variable_absent(ren_name), f"{ren_name} is still present after its rename"
+            self._expect_tool_refusal("hub_set_variable", {"name": ren_new, "newName": ren_taken},
+                                      "A variable with this name already exists.")
+            kept_ren = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_get_variable", "args": {"name": ren_new}})
+            assert kept_ren.get("value") == "before-rename", f"a refused rename changed the variable: {kept_ren}"
+            self._expect_tool_refusal("hub_set_variable", {"name": ren_new, "newName": ren_taken, "value": "x"},
+                                      "newName runs on its own")
+        finally:
+            for n in (ren_name, ren_new, ren_taken):
+                self._delete_variable_safe(n)
 
         # The hub checks names itself; its refusal (and its naming rules) reaches the caller.
         bad_name = f"{PREFIX}HubVar[Bad]"
@@ -13583,6 +13648,7 @@ def updated() {}
             assert inc.get("success") is True and inc.get("previousValue") == 1 and inc.get("value") == 6, \
                 f"increment did not add 5 to 1: {inc}"
             self._expect_tool_refusal("hub_set_variable", {"name": names[1], "increment": 1}, "Number or Decimal hub variable")
+            self._expect_tool_refusal("hub_set_variable", {"name": names[0], "increment": 1.5}, "increment must be a whole number")
 
             # A name the hub refuses fails only its own item, with the hub's naming message; the good
             # item is still created.
