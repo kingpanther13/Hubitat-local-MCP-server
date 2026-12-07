@@ -13413,6 +13413,9 @@ def updated() {}
                                       "newName runs on its own")
             self._expect_tool_refusal("hub_set_variable", {"name": ren_new, "newName": "  "},
                                       "newName must be a non-blank string")
+            # A rename to the current name is refused before any request; the hub would accept it as a no-op.
+            self._expect_tool_refusal("hub_set_variable", {"name": ren_new, "newName": ren_new},
+                                      "newName is the variable's current name; nothing to rename.")
             # A name that is not a hub variable is refused before any hub request.
             self._expect_tool_refusal("hub_set_variable", {"name": f"{ren_name}_NoSuchVar", "newName": f"{ren_name}_X"},
                                       "newName renames hub variables only")

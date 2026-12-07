@@ -667,6 +667,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         given:
         sharedLocation.timeZone = TimeZone.getTimeZone('America/New_York')
         script.metaClass.getGlobalVar = { String n -> [name: n, type: 'datetime', value: current] }
+        modelRows.when = modelRow('when', [type: 'datetime', value: current])
         stubHubVarsPage()
 
         when:
@@ -690,6 +691,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     def "hub_set_variable refuses a DateTime map with an unknown key before any write"() {
         given:
         script.metaClass.getGlobalVar = { String n -> [name: n, type: 'datetime', value: '2026-03-05T08:15:00.000-0500'] }
+        modelRows.when = modelRow('when', [type: 'datetime', value: '2026-03-05T08:15:00.000-0500'])
         stubHubVarsPage()
 
         when:
@@ -1451,6 +1453,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
         when:
         script.metaClass.getGlobalVar = { String n -> [name: n, type: 'datetime', value: '2026-01-01T00:00:00.000-0500'] }
+        modelRows.dtVar = modelRow('dtVar', [type: 'datetime', value: '2026-01-01T00:00:00.000-0500'])
         script.toolSetVariable([name: 'dtVar', value: input])
 
         then:

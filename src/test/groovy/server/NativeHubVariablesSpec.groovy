@@ -98,7 +98,7 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         if (app.statusFailure) throw new RuntimeException(app.statusFailure.toString())
         JsonOutput.toJson([installedApp: [id: id.toInteger(), label: app.label, disabled: false, appType: [name: app.typeName, namespace: app.namespace]],
             appSettings: [], appState: app.appState, scheduledJobs: [],
-            eventSubscriptions: app.subscriptions.collect { [name: it, handler: 'handler', filter: null, subscriptionData: null] }])
+            eventSubscriptions: app.subscriptions == null ? null : app.subscriptions.collect { [name: it, handler: 'handler', filter: null, subscriptionData: null] }])
     }
 
     private List donePosts() { posts().findAll { it.path == '/installedapp/update/json' } }
@@ -1341,6 +1341,120 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         then:
         result.success == true
         result.rulesUpdated == [[id: '50', label: 'Porch']]
+    }
+
+    def 'a rename to the current name is refused before any request; a case-only change is a rename'() {
+        given:
+        seed('Foo', 'Number', 7)
+        when:
+        script.toolSetVariable([name: 'Foo', newName: 'Foo'])
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message == "newName is the variable's current name; nothing to rename."
+        requests.isEmpty()
+        when:
+        def result = script.toolSetVariable([name: 'Foo', newName: 'foo'])
+        then:
+        result.success == true
+        posts()*.body == [[name: 'Foo', newName: 'foo']]
+    }
+
+    def 'a protected app using the variable refuses the rename even with force: #label, force=#force'() {
+        given:
+        seed('old', 'Number', 7, [[id: 50, label: 'Porch']])
+        app('50', 'Porch', opts + [subscriptions: ['variable:old']])
+        atomicStateMap.protectedAppsPolicy = [ids: ['50']]
+        when:
+        script.toolSetVariable([name: 'old', newName: 'new', force: force])
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.startsWith("App 50 is protected: cannot rename hub variable 'old', which it uses.")
+        posts().isEmpty()
+        variables.containsKey('old')
+        where:
+        label            | opts                          | force
+        'a rule'         | [:]                           | false
+        'a rule'         | [:]                           | true
+        'a non-rule app' | [typeName: 'Button Rule-5.1'] | false
+        'a non-rule app' | [typeName: 'Button Rule-5.1'] | true
+    }
+
+    def 'an unprotected rule proceeds when another app is protected'() {
+        given:
+        seed('old', 'Number', 7, [[id: 50, label: 'Porch']])
+        app('50', 'Porch', [subscriptions: ['variable:old']])
+        atomicStateMap.protectedAppsPolicy = [ids: ['77']]
+        when:
+        def result = script.toolSetVariable([name: 'old', newName: 'new'])
+        then:
+        result.success == true
+        result.rulesUpdated == [[id: '50', label: 'Porch']]
+    }
+
+    def 'a rename whose reply is lost lists the running and paused rules that still need Done'() {
+        given:
+        seed('old', 'Number', 7, [[id: 50, label: 'Porch'], [id: 51, label: 'Stopped'], [id: 52, label: 'Paused']])
+        app('50', 'Porch', [subscriptions: ['variable:old']])
+        app('51', 'Stopped', [appState: [[name: 'stopped', value: true]]])
+        app('52', 'Paused', [subscriptions: ['variable:old'], appState: [[name: 'paused', value: true]]])
+        script.metaClass.hubInternalPostJson = { String path, String json, int timeout = 420 ->
+            requests << [method: 'POST', path: path, body: new JsonSlurper().parseText(json)]
+            throw new HttpFailure(500, '{"message":"boom"}')
+        }
+        when:
+        def result = script.toolSetVariable([name: 'old', newName: 'new'])
+        then:
+        posts()*.path == ['/hub2/variables/rename']
+        result.success == false
+        result.isError == true
+        result.rulesPendingDone == [[id: '50', label: 'Porch'], [id: '52', label: 'Paused']]
+        result.note.contains("If 'new' exists and 'old' does not, the rename landed: do not rename again.")
+        result.note.contains("open each rule in rulesPendingDone and press Done so it listens on 'new'.")
+        result.note.contains("If 'old' still exists, retry the rename.")
+    }
+
+    def 'after Done a rule is reported when #label'() {
+        given:
+        seed('old', 'Number', 7, [[id: 50, label: 'Porch']])
+        app('50', 'Porch', [subscriptions: before])
+        doneReply = { Map a -> a.subscriptions = after; [status: 200, data: '{}'] }
+        when:
+        def result = script.toolSetVariable([name: 'old', newName: 'new'])
+        then:
+        result.success == false
+        result.renamed == true
+        result.rulesNotUpdated == [[id: '50', label: 'Porch', reason: reason]]
+        where:
+        label                                    | before                      | after              | reason
+        'its subscriptions cannot be read'       | ['variable:old']            | null               | 'its subscriptions could not be read after Done'
+        'it still subscribes to the old name'    | ['variable:old']            | ['variable:old']   | 'it still subscribes to variable:old after Done'
+        'a triggered rule lacks the new name'    | ['variable:old', 'switch']  | ['switch']         | 'it does not subscribe to variable:new after Done'
+    }
+
+    def 'a rule that uses the variable only in an action needs no subscription after Done'() {
+        given:
+        seed('old', 'Number', 7, [[id: 50, label: 'Porch']])
+        app('50', 'Porch', [subscriptions: []])
+        when:
+        def result = script.toolSetVariable([name: 'old', newName: 'new'])
+        then:
+        donePosts()*.body*.id == ['50']
+        result.success == true
+        result.rulesUpdated == [[id: '50', label: 'Porch']]
+        apps['50'].subscriptions == []
+    }
+
+    def 'a DateTime set takes its kind from the model row it sends as expectedValue'() {
+        given:
+        seed('dt', 'DateTime', '2026-03-05T08:15:00.000+0000')
+        variables.dt.sdk.value = '2026-03-05T99:99:99.999-9999'
+        when:
+        def result = script.toolSetVariable([name: 'dt', value: '2026-02-04T14:00'])
+        then:
+        result.success == true
+        posts().size() == 1
+        posts()[0].body.mode == 'datetime'
+        posts()[0].body.expectedValue == '2026-03-05T08:15:00.000+0000'
     }
 
     def 'force without newName, or a non-boolean force, is refused before any request: #label'() {
