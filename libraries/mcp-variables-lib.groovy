@@ -1154,7 +1154,8 @@ private Map _hubVarsRuleFlags(Map status) {
 
 // Presses the rule's Done once, the way its page does, then checks it no longer subscribes to variable:<old name>,
 // subscribes to variable:<new name> if it was triggered by the old one, and is still running or paused as before.
-// A rule that only uses the variable in an action or condition has no subscription to move. Returns why it failed,
+// A rule that only uses the variable in an action or condition has no subscription to move; the hub then sends
+// eventSubscriptions as null, so a missing list is checked only through the new-name test. Returns why it failed,
 // or null. A Done that failed is never resent: it may have landed.
 private String _hubVarsRenameDone(Map rule, String oldName, String newName) {
     Integer id = rule.id.toString().toInteger()
@@ -1173,7 +1174,6 @@ private String _hubVarsRenameDone(Map rule, String oldName, String newName) {
         raw = _rmFetchStatusJson(id)
         status = _appStatusRead(id, raw)
     } catch (Exception e) { return "its subscriptions could not be read after Done (${e.message ?: e.class.simpleName})".toString() }
-    if (!(raw?.eventSubscriptions instanceof List)) return "its subscriptions could not be read after Done"
     if (_hubVarsSubscribes(raw.eventSubscriptions, oldName)) return "it still subscribes to variable:${oldName} after Done".toString()
     if (rule.subscribed && !_hubVarsSubscribes(raw.eventSubscriptions, newName)) return "it does not subscribe to variable:${newName} after Done".toString()
     Map flags = _hubVarsRuleFlags(status)

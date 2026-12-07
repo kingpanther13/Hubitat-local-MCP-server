@@ -75,7 +75,7 @@ class NativeHubVariablesSpec extends ToolSpecBase {
             Map app = apps[body.id]
             if (doneReply != null) return doneReply.call(app)
             if (app.subscriptionsMove != false && lastRename) {
-                app.subscriptions = app.subscriptions.collect { it == "variable:${lastRename.from}".toString() ? "variable:${lastRename.to}".toString() : it }
+                app.subscriptions = app.subscriptions?.collect { it == "variable:${lastRename.from}".toString() ? "variable:${lastRename.to}".toString() : it }
             }
             [status: 200, data: '{"status":"success"}']
         }
@@ -88,7 +88,7 @@ class NativeHubVariablesSpec extends ToolSpecBase {
 
     private void app(String id, String label, Map opts = [:]) {
         apps[id] = [label: label, typeName: opts.typeName ?: 'Rule-5.1', namespace: opts.namespace ?: 'hubitat',
-                    appState: opts.appState ?: [], subscriptions: opts.subscriptions ?: [], subscriptionsMove: opts.subscriptionsMove,
+                    appState: opts.appState ?: [], subscriptions: opts.subscriptions, subscriptionsMove: opts.subscriptionsMove,
                     statusFailure: opts.statusFailure]
     }
 
@@ -98,7 +98,7 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         if (app.statusFailure) throw new RuntimeException(app.statusFailure.toString())
         JsonOutput.toJson([installedApp: [id: id.toInteger(), label: app.label, disabled: false, appType: [name: app.typeName, namespace: app.namespace]],
             appSettings: [], appState: app.appState, scheduledJobs: [],
-            eventSubscriptions: app.subscriptions == null ? null : app.subscriptions.collect { [name: it, handler: 'handler', filter: null, subscriptionData: null] }])
+            eventSubscriptions: !app.subscriptions ? null : app.subscriptions.collect { [name: it, handler: 'handler', filter: null, subscriptionData: null] }])
     }
 
     private List donePosts() { posts().findAll { it.path == '/installedapp/update/json' } }
@@ -1426,7 +1426,7 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         result.rulesNotUpdated == [[id: '50', label: 'Porch', reason: reason]]
         where:
         label                                    | before                      | after              | reason
-        'its subscriptions cannot be read'       | ['variable:old']            | null               | 'its subscriptions could not be read after Done'
+        'a triggered rule comes back with null'  | ['variable:old']            | null               | 'it does not subscribe to variable:new after Done'
         'it still subscribes to the old name'    | ['variable:old']            | ['variable:old']   | 'it still subscribes to variable:old after Done'
         'a triggered rule lacks the new name'    | ['variable:old', 'switch']  | ['switch']         | 'it does not subscribe to variable:new after Done'
     }
@@ -1434,14 +1434,14 @@ class NativeHubVariablesSpec extends ToolSpecBase {
     def 'a rule that uses the variable only in an action needs no subscription after Done'() {
         given:
         seed('old', 'Number', 7, [[id: 50, label: 'Porch']])
-        app('50', 'Porch', [subscriptions: []])
+        app('50', 'Porch', [subscriptions: null])
         when:
         def result = script.toolSetVariable([name: 'old', newName: 'new'])
         then:
         donePosts()*.body*.id == ['50']
         result.success == true
         result.rulesUpdated == [[id: '50', label: 'Porch']]
-        apps['50'].subscriptions == []
+        apps['50'].subscriptions == null
     }
 
     def 'a DateTime set takes its kind from the model row it sends as expectedValue'() {
