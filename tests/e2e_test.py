@@ -13266,7 +13266,7 @@ def updated() {}
             finally:
                 self._delete_variable_safe(extra_name)
 
-        # A Decimal whose digits would pass the hub's 1024-character limit is sent in exponent form, so the hub takes it.
+        # A Decimal whose digits would exceed the hub's 1024-character limit is sent in exponent form, so the hub takes it.
         tiny_name = f"{PREFIX}HubVar_TinyDec"
         self.created_variable_names.append(tiny_name)
         try:
@@ -13391,6 +13391,22 @@ def updated() {}
             assert kept_ren.get("value") == "before-rename", f"a refused rename changed the variable: {kept_ren}"
             self._expect_tool_refusal("hub_set_variable", {"name": ren_new, "newName": ren_taken, "value": "x"},
                                       "newName runs on its own")
+            self._expect_tool_refusal("hub_set_variable", {"name": ren_new, "newName": "  "},
+                                      "newName must be a non-blank string")
+            # A name that is not a hub variable is refused before any hub request.
+            self._expect_tool_refusal("hub_set_variable", {"name": f"{ren_name}_NoSuchVar", "newName": f"{ren_name}_X"},
+                                      "newName renames hub variables only")
+            # The hub's own name rule refuses a bad new name; the variable keeps its name and value.
+            bad_rename = self._expect_tool_refusal("hub_set_variable", {"name": ren_new, "newName": f"{ren_name}[Bad]"},
+                                                   "Use a name of 1-255 characters")
+            assert "Nothing was changed" in bad_rename, f"the hub's name refusal does not say nothing changed: {bad_rename}"
+            kept_bad = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_get_variable", "args": {"name": ren_new}})
+            assert kept_bad.get("source") == "hub" and kept_bad.get("value") == "before-rename", \
+                f"a refused rename to a bad name changed the variable: {kept_bad}"
+            # A set with nothing to do names what it takes.
+            self._expect_tool_refusal("hub_set_variable", {"name": ren_new},
+                                      "Provide value, meshShared, or both (or increment or newName on its own).")
         finally:
             for n in (ren_name, ren_new, ren_taken):
                 self._delete_variable_safe(n)
@@ -13494,6 +13510,11 @@ def updated() {}
             kept_key = str(self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_get_variable", "args": {"name": dt_name}}).get("value"))
             assert kept_key == reread, f"a refused unknown-key map changed the date-and-time variable: {reread} -> {kept_key}"
+            self._expect_tool_refusal("hub_set_variable", {"name": dt_name, "value": ["2026-04-01", "10:00"]},
+                                      "A DateTime value must be text or a {date, time} map, not a JSON array.")
+            kept_array = str(self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_get_variable", "args": {"name": dt_name}}).get("value"))
+            assert kept_array == reread, f"a refused JSON array changed the date-and-time variable: {reread} -> {kept_array}"
             # The guide points change history at hub_list_device_events with the exact event name
             # variable:<name>; hub_get_logs' pattern also matches other rows whose value holds that text.
             event_name = f"variable:{dt_name}"
@@ -13618,37 +13639,25 @@ def updated() {}
             assert names[0] in typed_names and all(name not in typed_names for name in names[1:]), \
                 f"type=Number listing is wrong: {typed_names}"
             assert typed.get("ruleVariables") == [], "a typed listing must leave rule-engine variables out"
-            # increment adds atomically on the hub and reports both values. Right after the bulk
-            # create the platform load limiter can refuse the call: reset the runtime statistics,
-            # and retry only when the read-back shows the first attempt added nothing (a retry must
-            # never add twice). A refused call is retried after the reset and then after two short
-            # waits, which stay for runs whose reset fails (no watchdog): the busy budget grows with
-            # uptime, so a call just over the limit can clear without one.
-            def increment() -> dict:
-                # A refused increment is an isError failure; its payload says why.
-                try:
-                    return self.client.call_tool("hub_manage_variables", {
-                        "tool": "hub_set_variable", "args": {"name": names[0], "increment": 5}})
-                except McpToolError as exc:
-                    return _tool_error_payload(exc)
-            inc = increment()
-            for wait_s in (0, 10, 20):
-                if "excessive hub load" not in str(inc.get("error", "")):
-                    break
-                if wait_s == 0:
-                    self._reset_app_runtime_stats(f"increment: {inc.get('error')}")
-                else:
-                    time.sleep(wait_s)
-                now_val = self.client.call_tool("hub_manage_variables", {
-                    "tool": "hub_get_variable", "args": {"name": names[0]}}).get("value")
-                if now_val != 1:
-                    inc = {"success": now_val == 6, "previousValue": 1, "value": now_val}
-                    break
-                inc = increment()
+            # increment reads the stored text and writes the sum on condition that the text is unchanged,
+            # reading again and retrying when the hub answers 409; it reports both values.
+            inc = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_set_variable", "args": {"name": names[0], "increment": 5}})
             assert inc.get("success") is True and inc.get("previousValue") == 1 and inc.get("value") == 6, \
                 f"increment did not add 5 to 1: {inc}"
             self._expect_tool_refusal("hub_set_variable", {"name": names[1], "increment": 1}, "Number or Decimal hub variable")
             self._expect_tool_refusal("hub_set_variable", {"name": names[0], "increment": 1.5}, "increment must be a whole number")
+            # An amount that writes out to more than 1024 digits is refused before any write.
+            self._expect_tool_refusal("hub_set_variable", {"name": names[0], "increment": "1e999999999"},
+                                      "longer than the 1024 characters")
+            # A sum past the Number range is refused and the stored value stays.
+            top = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_set_variable", "args": {"name": names[0], "value": "9223372036854775807"}})
+            assert top.get("success") is True and top.get("value") == 9223372036854775807, f"setting the Long maximum failed: {top}"
+            self._expect_tool_refusal("hub_set_variable", {"name": names[0], "increment": 1}, "leaves the Number range")
+            kept_top = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_get_variable", "args": {"name": names[0]}})
+            assert kept_top.get("value") == 9223372036854775807, f"a refused increment changed the Number: {kept_top}"
 
             # A name the hub refuses fails only its own item, with the hub's naming message; the good
             # item is still created.
