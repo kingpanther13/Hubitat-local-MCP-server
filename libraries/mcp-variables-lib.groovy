@@ -168,6 +168,9 @@ private void _attachHubVarHistory(Map found, String name) {
             if (read.truncated) history.truncated = true
             if (read.matchedCount != null) history.matchedCount = read.matchedCount
             if (read.timeFilterUnparseable != null) history.timeFilterUnparseable = read.timeFilterUnparseable
+            if (_hubVarHistoryFit(history)) {
+                found.historyNote = "Older changes were left out to fit the response; read them with hub_list_device_events(attribute='variable:${name}') with a smaller limit or a since/until window.".toString()
+            }
             found.history = history
         }
     } catch (Exception e) {
@@ -178,6 +181,26 @@ private void _attachHubVarHistory(Map found, String name) {
         found.historyError = "Could not read the change history: ${readError}".toString()
         found.historyNote = "Retry, or read it with hub_list_device_events(attribute='variable:${name}'). See hub_get_tool_guide(section='variables').".toString()
     }
+}
+
+// Room for the rest of the result under the response-size cap, as that cap counts it (relay re-escaping included):
+// 100 long String values would otherwise replace the whole result, current value included, with a size error.
+private int _hubVarHistoryBudgetBytes() { 50000 }
+
+// Drops the oldest events (the list is newest first) until the history fits its budget. Returns true when it dropped any.
+private boolean _hubVarHistoryFit(Map history) {
+    List events = (history.events instanceof List) ? history.events : []
+    Closure fits = { n -> _resultFitBytes(groovy.json.JsonOutput.toJson(history + [events: events.take(n), count: n])) <= _hubVarHistoryBudgetBytes() }
+    if (fits(events.size())) return false
+    int lo = 0, hi = events.size() - 1
+    while (lo < hi) {
+        int mid = (int) ((lo + hi + 1) / 2)
+        if (fits(mid)) lo = mid else hi = mid - 1
+    }
+    history.events = events.take(lo)
+    history.count = lo
+    history.truncated = true
+    return true
 }
 
 // A hub variable as both reads return it. dateTimeKind names the DateTime kind the stored value encodes.
@@ -1641,7 +1664,7 @@ def _getAllToolDefinitions_partVariables() {
         ],
         [
             name: "hub_get_variable",
-            description: "Get one variable's current value by name; includeDependents=true also lists the apps referencing a hub variable, includeHistory=true its recent changes. For other windows or more rows, use hub_list_device_events(attribute='variable:<name>') with no deviceId or appId.[[FLAT_TRIM]] Searches the hub-variable namespace first, then falls back to rule-engine variables; use hub_list_variables to enumerate. includeDependents reads the hub's Hub Variables page, returning appsUsing as {id, label} (including apps that use the connector device, also listed in connectorAppsUsing), coverageNote, and the connector/Hub Mesh details connectorType/connectorLabel, meshShared and linked/sourceHubName — apps that never register their use (e.g. webCoRE) are not covered, and a failed registry read is reported via dependentsError without failing the call. includeHistory returns history {events, count, hoursBack} for the last 24 hours (up to 100 rows, newest first), or historyError without failing the call; events from before a rename stay under the old name. See hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
+            description: "Get one variable's current value by name; includeDependents=true also lists the apps referencing a hub variable, includeHistory=true its recent changes. For other windows or more rows, use hub_list_device_events(attribute='variable:<name>') with no deviceId or appId.[[FLAT_TRIM]] Searches the hub-variable namespace first, then falls back to rule-engine variables; use hub_list_variables to enumerate. includeDependents reads the hub's Hub Variables page, returning appsUsing as {id, label} (including apps that use the connector device, also listed in connectorAppsUsing), coverageNote, and the connector/Hub Mesh details connectorType/connectorLabel, meshShared and linked/sourceHubName — apps that never register their use (e.g. webCoRE) are not covered, and a failed registry read is reported via dependentsError without failing the call. includeHistory returns history {events, count, hoursBack} for the last 24 hours (up to 100 rows, newest first; older rows are left out with truncated=true and a historyNote when they would not fit the response), or historyError without failing the call; events from before a rename stay under the old name. See hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [

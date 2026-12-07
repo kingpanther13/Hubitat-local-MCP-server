@@ -2508,6 +2508,27 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         result.history == [events: [[value: '3']], count: 1, hoursBack: 24, truncated: true, matchedCount: 140, timeFilterUnparseable: 2]
     }
 
+    def "hub_get_variable includeHistory leaves out the oldest changes when long values would not fit the response"() {
+        given:
+        String longText = 'x' * 1000
+        script.metaClass.getGlobalVar = { String n -> [name: n, type: 'string', value: 'now' + longText] }
+        List events = (0..<100).collect { i -> [name: 'variable:temp', value: "${i}".padLeft(3, '0') + ('"' * 21) + longText, date: "2026-12-07T10:${i}"] }
+        script.metaClass.toolGetDeviceHistory = { Map a -> [success: true, events: events, count: 100, hoursBack: 24] }
+
+        when:
+        def result = script.toolGetVariable([name: 'temp', includeHistory: true])
+
+        then: 'the newest changes are kept, the history fits its budget and the current value is still there'
+        result.value == 'now' + longText
+        result.history.truncated == true
+        result.history.count == result.history.events.size()
+        result.history.count > 0 && result.history.count < 100
+        result.history.events == events.take(result.history.count)
+        script._resultFitBytes(groovy.json.JsonOutput.toJson(result.history)) <= 50000
+        script._resultFitBytes(groovy.json.JsonOutput.toJson(result)) < script._responseSizeLimitBytes()
+        result.historyNote == "Older changes were left out to fit the response; read them with hub_list_device_events(attribute='variable:temp') with a smaller limit or a since/until window."
+    }
+
     def "hub_get_variable includeHistory reports a failed event read without failing the call (#label)"() {
         given:
         script.metaClass.getGlobalVar = { String n -> [name: n, type: 'integer', value: 3] }
