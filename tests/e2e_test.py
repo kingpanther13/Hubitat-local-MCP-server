@@ -3439,6 +3439,12 @@ class TestRunner:
         info = self.client.call_tool("hub_get_info", {})
         return ((info.get("mcpClient") or {}).get("client") or {}).get("source")
 
+    def _rule_subscription_names(self, app_id: Any) -> list[str]:
+        """The event names an app subscribes to, from hub_get_app_config's App Status lists."""
+        status = self.client.call_tool("hub_get_app_config", {"appId": str(app_id), "includeStatus": True})
+        assert "statusNote" not in status and isinstance(status.get("eventSubscriptions"), list), status
+        return [str(sub.get("name")) for sub in status["eventSubscriptions"] if isinstance(sub, dict)]
+
     def _expect_tool_refusal(self, name: str, args: dict, needle: str) -> str:
         """A refusal that fires before anything is written: an isError carrying `needle`. Returns its text."""
         try:
@@ -13366,20 +13372,34 @@ def updated() {}
             self._delete_variable_safe(f"{PREFIX}HubVar_Str")
 
         # newName renames a hub variable and keeps its value; a name already in use is refused by the hub.
+        # A running Rule Machine rule with a Variable trigger on it gets one Done, which moves its
+        # subscription from variable:<old> to variable:<new>.
         ren_name = f"{PREFIX}HubVar_Ren_{_run_artifact_suffix()}_{time.time_ns() % 10**9}"
         ren_new = f"{ren_name}_New"
         ren_taken = f"{ren_name}_Taken"
         self.created_variable_names.extend([ren_name, ren_new, ren_taken])
+        ren_rule = None
+        mesh_shared = False
         try:
             for made_name, made_value in ((ren_name, "before-rename"), (ren_taken, "taken")):
                 made_ren = self.client.call_tool("hub_manage_variables", {
                     "tool": "hub_create_variable",
                     "args": {"name": made_name, "type": "String", "value": made_value, "confirm": True}})
                 assert made_ren.get("success") is True, f"rename fixture {made_name} create failed: {made_ren}"
+            ren_rule = self._create_native_rule("VarRename", [native_change("trigger", capability="Variable", fields=[
+                native_field("xVar#", "enum", ren_name), native_field("ReltDev#", "enum", "*changed*")]),
+                native_log("var rename fixture")])
+            before_subs = self._rule_subscription_names(ren_rule)
+            assert f"variable:{ren_name}" in before_subs, f"the rename fixture rule does not subscribe to {ren_name}: {before_subs}"
             renamed = self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_set_variable", "args": {"name": ren_name, "newName": ren_new}})
             assert renamed.get("success") is True and renamed.get("name") == ren_new and renamed.get("previousName") == ren_name, \
                 f"rename failed: {renamed}"
+            assert [str(r.get("id")) for r in renamed.get("rulesUpdated") or []] == [str(ren_rule)], \
+                f"the rename did not report the rule it updated: {renamed}"
+            after_subs = self._rule_subscription_names(ren_rule)
+            assert f"variable:{ren_new}" in after_subs and f"variable:{ren_name}" not in after_subs, \
+                f"the rule's subscription did not move to {ren_new}: {after_subs}"
             moved = self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_get_variable", "args": {"name": ren_new}})
             assert moved.get("source") == "hub" and moved.get("value") == "before-rename", f"the renamed variable lost its value: {moved}"
@@ -13407,7 +13427,36 @@ def updated() {}
             # A set with nothing to do names what it takes.
             self._expect_tool_refusal("hub_set_variable", {"name": ren_new},
                                       "Provide value, meshShared, or both (or increment or newName on its own).")
+            self._expect_tool_refusal("hub_set_variable", {"name": ren_new, "value": "x", "force": True},
+                                      "force applies only to a rename (newName)")
+            # Sharing over Hub Mesh lists the hub's Hub Mesh app among the variable's users; that app is
+            # not a Rule Machine rule, so a rename without force is refused and changes nothing.
+            if self.client.call_tool("hub_get_hub_mesh").get("hubMeshEnabled") is True:
+                shared = self.client.call_tool("hub_set_variable", {"name": ren_new, "meshShared": True})
+                mesh_shared = True
+                assert shared.get("meshShared") is True, f"sharing the rename fixture failed: {shared}"
+                deadline = time.time() + 10.0
+                users: list = []
+                while time.time() < deadline:
+                    users = (self.client.call_tool("hub_read_variables", {
+                        "tool": "hub_get_variable", "args": {"name": ren_new, "includeDependents": True}}).get("appsUsing") or [])
+                    if any(str(u.get("id")) != str(ren_rule) for u in users):
+                        break
+                    time.sleep(1.0)
+                assert any(str(u.get("id")) != str(ren_rule) for u in users), \
+                    f"the Hub Mesh app never appeared among {ren_new}'s users: {users}"
+                mesh_refusal = self._expect_tool_refusal("hub_set_variable", {"name": ren_new, "newName": f"{ren_name}_Mesh"},
+                                                         "not a Rule Machine rule")
+                assert "force=true" in mesh_refusal, f"the refusal does not say how to rename anyway: {mesh_refusal}"
+                assert not self._hub_variable_absent(ren_new), f"a refused rename removed {ren_new}"
         finally:
+            if mesh_shared:
+                try:
+                    self.client.call_tool("hub_set_variable", {"name": ren_new, "meshShared": False})
+                except Exception as exc:
+                    print(f"[WARN] unsharing {ren_new} failed: {exc}")
+            if ren_rule is not None:
+                self._delete_native(ren_rule)
             for n in (ren_name, ren_new, ren_taken):
                 self._delete_variable_safe(n)
 
