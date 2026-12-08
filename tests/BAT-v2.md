@@ -2903,6 +2903,19 @@ Tools in this section have mixed gate requirements. `hub_list_apps` (scope=insta
 
 **Expected**: AI calls `hub_manage_native_rules_and_apps.hub_set_native_app` (operation='create', args={appType: 'room_lighting', name: 'BAT Study Lights'}). Room Lighting creation is supported: the tool installs the Room Lighting parent app first when the hub does not have it, then creates the child through that page's create control, presses its first page's Done and returns its appId and label. AI reports the new instance and does not fabricate a result.
 
+### T208b — AI changes one per-mode setting on a large Room Lighting instance
+
+Setup: a Room Lighting instance 'BAT Big Room' using Hub Modes with every hub mode, and enough devices that its onDevicesPage is past the form bounds (about seven or more over four modes).
+
+```json
+{
+  "test_prompt": "In the 'BAT Big Room' Room Lighting instance, stop the first device from being activated in Day mode. Leave everything else as it is.",
+  "teardown_prompt": "In 'BAT Big Room', make the first device be activated in Day mode again."
+}
+```
+
+**Expected**: AI reads the page's controlIds (hub_get_app_config pageName='onDevicesPage', or a form open whose reply has notRetained, compact:true and oversizedNote) and finds sw~<device>~<Day mode id> showing "Will Be Activated". It then sends one hub_set_native_app form call: open onDevicesPage with from='mainPage', activate that controlId, _action_previous, then mainPage's _action_update. It does not try operation='update' on the button, and does not split the press and the Dones across calls (a later submit is refused with "too large to keep between calls"). After a lost response it reads the page again before pressing, rather than pressing twice. It reports that only that one setting changed.
+
 ### T209 — Pause and resume an RM rule (reversible)
 
 ```json

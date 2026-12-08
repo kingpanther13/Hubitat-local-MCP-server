@@ -1417,14 +1417,48 @@ class NativeFormsSpec extends ToolSpecBase {
         result.completed == [[kind: 'open', page: 'edit', retained: false], [kind: 'submit', page: 'edit', retained: false]]
         calls.find { it.path == '/installedapp/btn' }.body.name == 'b5'
         result.closed == true
-        result.controlsCompact == true
+        result.compact == true
+        result.oversizedNote.contains('in one call') && result.oversizedNote.contains('16 steps')
+        !result.containsKey('note')
         result.notRetained.reason == 'more than 256 fields or controls'
         result.notRetained.controls > 256
         !result.notRetained.containsKey('bytes')
         result.controls.find { it.controlId == 'b5||' } == [controlId: 'b5||', title: 'Button 5']
-        result.controls.every { (it.keySet() - ['controlId', 'title', 'kind', 'disabled']).empty }
+        result.controls.every { (it.keySet() - ['controlId', 'title', 'kind', 'page', 'confirmation', 'submitOnChange', 'disabled']).empty }
         result.controls.find { it.controlId.startsWith('_action_update') }.kind == 'navigation'
+        result.controls.find { it.kind == 'href' }.page == 'next'
+        result.fields.find { it.name == 'selection' }.options == [[value: 'a', label: 'Alpha'], [value: 'b', label: 'Beta']]
         cachedContexts().isEmpty()
+    }
+
+    def 'a page past the field bound returns its fields compactly, long option lists as a count'() {
+        given:
+        (0..<260).each { i ->
+            model.configPage.sections[0].input << [element: 'input', name: "f${i}".toString(), type: 'enum', title: "Field ${i}".toString(),
+                description: 'A long description that the compact reply leaves out ' * 4, options: (0..<40).collect { [("o${it}".toString()): "Option ${it}".toString()] }]
+        }
+        when:
+        def result = open()
+        then:
+        result.success
+        result.notRetained.fields > 256
+        result.compact == true
+        def field = result.fields.find { it.name == 'f7' }
+        field.optionCount == 40
+        !field.containsKey('options') && !field.containsKey('description')
+        field.title == 'Field 7' && field.type == 'enum'
+        result.fields.find { it.name == 'selection' }.options.size() == 2
+    }
+
+    def 'a write outside the form workflow clears the too-large record with the kept pages'() {
+        given:
+        addButtons(260)
+        assert open().notRetained
+        when:
+        script._nfForgetApp(42L)
+        def result = submit([:], 'b5||')
+        then:
+        result.error == 'Open the native form first; its context has expired or is unavailable'
     }
 
     def 'a page past the byte bound runs within the call and is not kept'() {
@@ -1438,7 +1472,7 @@ class NativeFormsSpec extends ToolSpecBase {
         result.notRetained.reason == 'execution descriptors over 24 KiB'
         result.notRetained.controls < 256
         result.notRetained.bytes > 24576
-        result.controlsCompact == true
+        result.compact == true
         cachedContexts().isEmpty()
     }
 
@@ -1454,6 +1488,7 @@ class NativeFormsSpec extends ToolSpecBase {
         result.partial == false
         result.error.contains('too large to keep between calls')
         result.error.contains('in one call')
+        result.error.contains('16 steps')
         calls.size() == before
     }
 
@@ -1467,7 +1502,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def later = submit([count: 1])
         then:
         !reopened.containsKey('notRetained')
-        !reopened.containsKey('controlsCompact')
+        !reopened.containsKey('compact')
         reopened.completed == [[kind: 'open', page: 'edit']]
         reopened.controls.find { it.controlId == 'apply||clicked' }?.kind == 'button'
         later.success

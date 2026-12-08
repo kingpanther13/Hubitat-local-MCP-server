@@ -6709,8 +6709,14 @@ class TestRunner:
             label = f"{SCAFFOLD_PREFIX}RL_Dimmer_{n}"
             if label not in found:
                 print(f"    [SCAFFOLD] creating {label} -- reused by later runs")
-                self.client.call_tool("hub_manage_virtual_device", {
-                    "action": "create", "deviceType": "Virtual Dimmer", "deviceLabel": label, "confirm": True})
+                try:
+                    self.client.call_tool("hub_manage_virtual_device", {
+                        "action": "create", "deviceType": "Virtual Dimmer", "deviceLabel": label, "confirm": True})
+                except (McpError, McpToolError, requests.HTTPError) as exc:
+                    if "504" not in str(exc):
+                        raise
+                    print(f"    create {label} response lost to relay 504 -- verifying by label lookup")
+                    time.sleep(3.0)
                 again = self.client.call_tool("hub_list_devices", {"scope": "all", "labelFilter": label, "fields": ["id", "label"]})
                 again_rows = again if isinstance(again, list) else again.get("devices", [])
                 match = next((r for r in again_rows if r.get("label") == label), None)
@@ -6760,9 +6766,9 @@ class TestRunner:
             assert setup["completed"][2].get("retained") is False, f"the all-modes page should be past the bounds: {setup['completed']}"
 
             opened = self._native_app_form(app_id, {"kind": "open", "page": "onDevicesPage", "from": "mainPage"})
-            assert opened.get("closed") is True and opened.get("controlsCompact") is True, f"oversized reply shape: {opened.get('notRetained')}"
+            assert opened.get("closed") is True and opened.get("compact") is True, f"oversized reply shape: {opened.get('notRetained')}"
             assert opened["notRetained"]["controls"] > 256 or opened["notRetained"].get("bytes", 0) > 24576, opened["notRetained"]
-            assert all(set(c) <= {"controlId", "title", "kind", "disabled"} for c in opened["controls"]), opened["controls"][:3]
+            assert all(set(c) <= {"controlId", "title", "kind", "page", "confirmation", "submitOnChange", "disabled"} for c in opened["controls"]), opened["controls"][:3]
             device, mode = dimmers[0], modes[0]
             button = next((c for c in opened["controls"] if c["controlId"] == f"sw%7E{device}%7E{mode}||"), None)
             assert button and "Will Be Activated" in button["title"], f"sw~{device}~{mode} not found or not active: {button}"

@@ -309,13 +309,13 @@ private Map _nfCache(String key, Map context) {
         return _nfNotRetained(key, context, [reason: 'execution descriptors over 24 KiB', fields: context.get('fields').size(), controls: context.controls.size(), bytes: size])
     }
     cached.bytes = size
+    NATIVE_FORM_OVERSIZED.remove(key)
     synchronized (NATIVE_FORM_CONTEXTS) {
         NATIVE_FORM_CONTEXTS.entrySet().findAll { entry -> entry.value.expires < now() && !NATIVE_FORM_BUSY.containsKey(entry.key) }.each { entry -> NATIVE_FORM_CONTEXTS.remove(entry.key) }
         int total = NATIVE_FORM_CONTEXTS.findAll { k, v -> k != key }.values().sum { it.bytes } ?: 0
         if (total + size > 98304 || (!NATIVE_FORM_CONTEXTS.containsKey(key) && NATIVE_FORM_CONTEXTS.size() >= 8)) throw new IllegalStateException('Native form context capacity reached; inactive caller workflows expire after five minutes')
         NATIVE_FORM_CONTEXTS.put(key, cached)
     }
-    NATIVE_FORM_OVERSIZED.remove(key)
     null
 }
 
@@ -323,16 +323,27 @@ private Map _nfCache(String key, Map context) {
 // submit can say why it has nothing to submit against. The record holds no page content.
 private Map _nfNotRetained(String key, Map context, Map why) {
     NATIVE_FORM_CONTEXTS.remove(key)
-    NATIVE_FORM_OVERSIZED.entrySet().findAll { entry -> entry.value.expires < now() }.each { entry -> NATIVE_FORM_OVERSIZED.remove(entry.key) }
+    NATIVE_FORM_OVERSIZED.entrySet().findAll { entry -> entry.value.expires < now() }.each { entry -> NATIVE_FORM_OVERSIZED.remove(entry.key, entry.value) }
     NATIVE_FORM_OVERSIZED.put(key, [appId: context.appId, page: context.page.name, expires: context.expires])
     why
+}
+
+// Every caller's kept page of an app, and its too-large record, after a write outside the form workflow.
+void _nfForgetApp(Object id) {
+    [NATIVE_FORM_CONTEXTS, NATIVE_FORM_OVERSIZED].each { Map kept ->
+        kept.entrySet().findAll { entry -> entry.value.appId?.toString() == id.toString() }.each { entry -> kept.remove(entry.key, entry.value) }
+    }
+}
+
+private String _nfOneCallAdvice() {
+    'Open it again and send the open, the submits and the Done in one call, using the controlIds from that page or from hub_get_app_config; a call holds at most 16 steps, so a larger change goes in several such calls, each with its own open and Done.'
 }
 
 // The refusal for a submit with nothing kept to submit against.
 private String _nfNoContextError(String key, Long id) {
     Map oversized = NATIVE_FORM_OVERSIZED[key]
     if (oversized && oversized.appId == id && oversized.expires >= now()) {
-        return "The last page returned for this app (${oversized.page ?: 'default page'}) was too large to keep between calls, so there is nothing to submit against. Open it again and send the open, the submits and the Done in one call, using the controlIds from that page or from hub_get_app_config.".toString()
+        return "The last page returned for this app (${oversized.page ?: 'default page'}) was too large to keep between calls, so there is nothing to submit against. ${_nfOneCallAdvice()}".toString()
     }
     'Open the native form first; its context has expired or is unavailable'
 }
@@ -511,16 +522,29 @@ private Map _nfMaskPage(Map pub, Map pageMask) {
 }
 
 // A page too large to keep is also too large to return whole (a 300-control Room Lighting page is over 50,000
-// characters, more than some clients accept from one tool call), so each control keeps only what a caller needs
-// to pick it: its controlId, its title (which carries the control's current state), and its kind when it is not a
-// plain button.
+// characters, more than some clients accept from one tool call), so each control and field keeps only what a
+// caller needs to use it. A control's title carries its current state; a long option list is replaced by its count.
 private Map _nfOversizedReply(Map pub, Map notRetained) {
     if (!notRetained) return pub
     pub.controls = pub.controls.collect { Map control ->
-        [controlId: control.controlId, title: control.title] + (control.kind != 'button' ? [kind: control.kind] : [:]) + (control.disabled ? [disabled: true] : [:])
+        Map out = [controlId: control.controlId, title: control.title]
+        if (control.kind != 'button') out.kind = control.kind
+        if (control.kind == 'button' && !control.submitOnChange) out.submitOnChange = false
+        ['page', 'confirmation'].each { key -> if (control[key]) out[key] = control[key] }
+        if (control.disabled) out.disabled = true
+        out
     }
-    pub + [closed: true, notRetained: notRetained, controlsCompact: true,
-           note: 'This page is too large to keep between calls, so it ran within this call only. To change it, open it again and send the open, the submits and the Done in one call, using the controlIds above or from hub_get_app_config.']
+    pub.put('fields', pub.get('fields').collect { Map field ->
+        Map out = field.findAll { k, v -> k in ['name', 'type', 'title', 'value', 'multiple', 'required', 'submitOnChange', 'redacted', 'optionsAvailable'] }
+        if (field.disabled) out.disabled = true
+        if (field.options instanceof List) {
+            if (field.options.size() <= 32) out.options = field.options
+            else out.optionCount = field.options.size()
+        }
+        out
+    })
+    pub + [closed: true, notRetained: notRetained, compact: true,
+           oversizedNote: "This page is too large to keep between calls, so it ran within this call only. To change it: ${_nfOneCallAdvice()}".toString()]
 }
 
 // The recovery point a form workflow takes before its first render: Rule Machine rules and Button
@@ -792,7 +816,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
         // The page's own error text can quote a stored value (RM's "For input string" quotes the setting it failed on),
         // so it is masked as the page would be.
         // A lost response can follow a successful write; stale controls must never be replayed automatically.
-        if (attempted) NATIVE_FORM_CONTEXTS.remove(key)
+        if (attempted) { NATIVE_FORM_CONTEXTS.remove(key); NATIVE_FORM_OVERSIZED.remove(key) }
         String error
         String unread = null
         Map mask = null
