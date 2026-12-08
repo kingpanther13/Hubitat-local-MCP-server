@@ -191,19 +191,20 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.note.contains("hub_set_rule(operation:'update', ruleId:91")
     }
 
-    def 'a create drops the caller cached form context of the parent page it changed'() {
+    def 'a create drops the caller cached form context of the parent page it used, and leaves other callers theirs'() {
         given:
         parentAt(40L, 'notifierChild', 'Notifier')
         childAt(90L, 40L, 'Notifier', [page(90L, notifierInputs()),
             page(90L, notifierInputs(), [label: 'N', installed: true, settings: [origLabel: 'N']])])
         sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()] = [appId: 40L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS')['other:caller'] = [appId: 40L, page: [name: 'mainPage']]
 
         when:
         def result = create([appType: 'notifier', name: 'N'])
 
         then:
         result.success
-        !sharedMap('NATIVE_FORM_CONTEXTS').containsKey(script._nfCallerKey())
+        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['other:caller'] as Set
     }
 
     def 'a parent page without a create control for the type refuses before anything is created'() {
@@ -1186,6 +1187,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         sharedMap('NATIVE_FORM_CONTEXTS')['other:caller'] = [appId: 70L, page: [name: 'mainPage']]
         sharedMap('NATIVE_FORM_CONTEXTS')['third:caller'] = [appId: 71L, page: [name: 'mainPage']]
         sharedMap('NATIVE_FORM_OVERSIZED')['fourth:caller'] = [appId: 70L, page: 'onDevicesPage', expires: Long.MAX_VALUE]
+        sharedMap('NATIVE_FORM_OVERSIZED')['fifth:caller'] = [appId: 71L, page: 'onDevicesPage', expires: Long.MAX_VALUE]
 
         when:
         def result = update(70L, [fields: [logging: true]])
@@ -1193,7 +1195,22 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         result.success
         sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['third:caller'] as Set
-        sharedMap('NATIVE_FORM_OVERSIZED').isEmpty()
+        sharedMap('NATIVE_FORM_OVERSIZED').keySet() == ['fifth:caller'] as Set
+    }
+
+    def 'an update refused before it writes drops only the calling caller cached form context'() {
+        given:
+        existing(70L)
+        pages['/installedapp/configure/json/70'] = [page(70L, notifierInputs(), [settings: [origLabel: 'N']])]
+        sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()] = [appId: 70L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS')['other:caller'] = [appId: 70L, page: [name: 'mainPage']]
+
+        when:
+        update(70L, [fields: [notAnInput: true]])
+
+        then:
+        thrown(IllegalArgumentException)
+        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['other:caller'] as Set
     }
 
     def 'an app whose default page does not render is refused before any write'() {

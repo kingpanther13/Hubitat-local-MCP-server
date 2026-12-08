@@ -1506,6 +1506,8 @@ class NativeFormsSpec extends ToolSpecBase {
         def later = submit([:], 'b5||')
         then:
         !failed.success
+        failed.error.contains('Rule is busy')
+        failed.completed == [[kind: 'open', page: 'edit', retained: false]]
         later.error == 'Open the native form first; its context has expired or is unavailable'
     }
 

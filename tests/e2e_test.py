@@ -6773,6 +6773,9 @@ class TestRunner:
             opened = self._native_app_form(app_id, {"kind": "open", "page": "onDevicesPage", "from": "mainPage"})
             assert opened.get("closed") is True and opened.get("compact") is True, f"oversized reply shape: {opened.get('notRetained')}"
             assert "in one call" in str(opened.get("oversizedNote")), f"oversizedNote missing or changed: {opened.get('oversizedNote')}"
+            # A compact page's fields drop their descriptions (schedTypeL has one) but keep their value and options.
+            sched = self._native_app_field(opened, "schedTypeL")
+            assert "description" not in sched and sched.get("value") == "Hub Modes" and sched.get("options"), sched
             assert opened["notRetained"]["controls"] > 256 or opened["notRetained"].get("bytes", 0) > 24576, opened["notRetained"]
             assert all(set(c) <= {"controlId", "title", "kind", "page", "confirmation", "submitOnChange", "disabled"} for c in opened["controls"]), opened["controls"][:3]
             device, mode = dimmers[0], modes[0]

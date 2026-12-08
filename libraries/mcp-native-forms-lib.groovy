@@ -329,15 +329,17 @@ private Map _nfNotRetained(String key, Map context, Map why) {
     why
 }
 
-// Every caller's kept page of an app, and its too-large record, after a write outside the form workflow.
-void _nfForgetApp(Object id) {
+// Drops kept pages of an app, and their too-large records, after an operation outside the form workflow: every
+// caller's once that operation changed the app's pages, otherwise only the calling caller's.
+void _nfForgetApp(Object id, boolean everyCaller = true) {
+    String own = everyCaller ? null : _nfCallerKey()
     [NATIVE_FORM_CONTEXTS, NATIVE_FORM_OVERSIZED].each { Map kept ->
-        kept.entrySet().findAll { entry -> entry.value.appId?.toString() == id.toString() }.each { entry -> kept.remove(entry.key, entry.value) }
+        kept.entrySet().findAll { entry -> entry.value.appId?.toString() == id.toString() && (everyCaller || entry.key == own) }.each { entry -> kept.remove(entry.key, entry.value) }
     }
 }
 
 private String _nfOneCallAdvice() {
-    'Open it again and send the open, the submits and the Done (or Dones) that save the page in one call, using the controlIds from that page or from hub_get_app_config; a call holds at most 16 steps, so a larger change goes in several such calls, each with its own open and Dones. See hub_get_tool_guide(section=\'set_native_app_reference\'), or set_rule_reference for a rule.'
+    'Open it again and send the open, the submits and the Done (or Dones) that save the page in one call, using the controlIds from that page or from hub_get_app_config; a call holds at most 16 steps, so a larger change goes in several such calls, each with its own open and Dones. See Native Rule Forms in hub_get_tool_guide(section=\'set_rule_reference\').'
 }
 
 // The refusal for a submit with nothing kept to submit against.
