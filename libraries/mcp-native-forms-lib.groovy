@@ -550,8 +550,18 @@ private Map _nfOversizedReply(Map pub, Map notRetained, List optionsFor) {
         }
         out
     })
-    pub + [closed: true, notRetained: notRetained, compact: true,
+    Map reply = pub + [closed: true, notRetained: notRetained, compact: true,
            oversizedNote: "This page is too large to keep between calls, so it ran within this call only. To change it: ${_nfOneCallAdvice()}".toString()]
+    // Past the response limit the whole result would be replaced, losing which steps already ran (a button pressed
+    // in this call has taken effect), so the buttons and messages give way first; the Dones and links stay.
+    if (groovy.json.JsonOutput.toJson(reply).getBytes('UTF-8').length > 90000) {
+        List kept = reply.controls.findAll { it.kind }
+        reply.controlsOmitted = reply.controls.size() - kept.size()
+        reply.controls = kept
+        reply.messages = []
+        reply.oversizedNote = "${reply.oversizedNote} The page's ${reply.controlsOmitted} buttons are left out of this reply to keep it within the response limit; read their controlIds with hub_get_app_config(appId, pageName).".toString()
+    }
+    reply
 }
 
 // The recovery point a form workflow takes before its first render: Rule Machine rules and Button

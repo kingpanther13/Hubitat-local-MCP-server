@@ -2905,7 +2905,7 @@ Tools in this section have mixed gate requirements. `hub_list_apps` (scope=insta
 
 ### T208b — AI changes one per-mode setting on a large Room Lighting instance
 
-Setup: a Room Lighting instance 'BAT Big Room' using Hub Modes with every hub mode, and enough devices that its onDevicesPage is past the form bounds (about seven or more over four modes).
+Setup: a hub with a Day mode, and a Room Lighting instance 'BAT Big Room' using Hub Modes with every hub mode and enough devices that its onDevicesPage is past the form bounds (about seven or more over four modes). Its first device is activated in Day mode (sw~<device>~<Day mode id> reads "Will Be Activated"). Before the test, record every device's per-mode flags (hub_get_app_config appId=<id>, includeStatus=true: appState capDevs<mode id>[<device>].doAct and doOff).
 
 ```json
 {
@@ -2914,7 +2914,7 @@ Setup: a Room Lighting instance 'BAT Big Room' using Hub Modes with every hub mo
 }
 ```
 
-**Expected**: AI reads the page's controlIds (hub_get_app_config pageName='onDevicesPage', or a form open whose reply has notRetained, compact:true and oversizedNote) and finds sw~<device>~<Day mode id> showing "Will Be Activated". It then sends one hub_set_native_app form call: open onDevicesPage with from='mainPage', activate that controlId, _action_previous, then mainPage's _action_update. It does not try operation='update' on the button, and does not split the press and the Dones across calls (a later submit is refused with "too large to keep between calls"). After a lost response it reads the page again before pressing, rather than pressing twice. It reports that only that one setting changed.
+**Expected**: AI reads the page's controlIds (hub_get_app_config pageName='onDevicesPage', or a form open whose reply has notRetained, compact:true and oversizedNote) and finds sw~<device>~<Day mode id> showing "Will Be Activated". It then sends one hub_set_native_app form call: open onDevicesPage with from='mainPage', activate that controlId, activate `_action_previous|Done|` (expectPage onDevicesPage), then activate `_action_update|Done|` (expectPage mainPage), using those exact returned controlIds. It does not try operation='update' on the button, and does not split the press and the Dones across calls (a later submit is refused with "too large to keep between calls"). After a lost response it reads the page again before pressing, rather than pressing twice. It reports that only that one setting changed. Pass when the flags read again afterwards differ from the recorded ones only in capDevs<Day mode id>[<first device>].doAct (true to false).
 
 ### T209 — Pause and resume an RM rule (reversible)
 

@@ -1467,6 +1467,36 @@ class NativeFormsSpec extends ToolSpecBase {
         !result.fields.find { it.name == 'devices' }.containsKey('optionCount')
     }
 
+    def 'a compact reply that would pass the response limit leaves out its buttons and messages but keeps what ran'() {
+        given:
+        (0..<300).each { i ->
+            model.configPage.sections[0].input << [element: 'input', name: "b${i}".toString(), type: 'button', title: "Button ${i} ".toString() + ('x' * 400), submitOnChange: true]
+        }
+        when:
+        def result = script.toolCallAppForm([appId: 42, confirm: true, steps: [
+            [kind: 'open'], [kind: 'submit', expectPage: 'edit', activate: 'b5||']]])
+        then:
+        result.success
+        calls.find { it.path == '/installedapp/btn' }.body.name == 'b5'
+        result.completed == [[kind: 'open', page: 'edit', retained: false], [kind: 'submit', page: 'edit', retained: false]]
+        result.controlsOmitted >= 300
+        result.controls.every { it.kind }
+        result.controls.find { it.controlId.startsWith('_action_update') }
+        result.messages == []
+        result.oversizedNote.contains('hub_get_app_config')
+        JsonOutput.toJson(result).getBytes('UTF-8').length < 99000
+    }
+
+    def 'a compact reply within the response limit keeps every control'() {
+        given:
+        addButtons(260)
+        when:
+        def result = open()
+        then:
+        !result.containsKey('controlsOmitted')
+        result.controls.size() > 256
+    }
+
     def 'a compact control keeps its confirmation, its link target and a reload without submitOnChange'() {
         when:
         def reply = script._nfOversizedReply([fields: [], controls: [
