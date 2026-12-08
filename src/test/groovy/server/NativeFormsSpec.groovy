@@ -1532,6 +1532,37 @@ class NativeFormsSpec extends ToolSpecBase {
         reply.controlIds.size() == 1500
     }
 
+    def 'a failed call whose reply would pass the response limit still reaches the client with completed and remainingSteps'() {
+        given:
+        Map base = [success: false, appId: 42, partial: true, completed: [[kind: 'open', page: 'edit']], reopenRequired: true, remainingSteps: 1, backup: [skipped: true]]
+        List rejected = (0..<400).collect { [name: "field${it}_".toString() + ('n' * 100), reason: 'R' * 200] }
+        when:
+        def small = script._nfFitFailure(base + [error: 'boom'])
+        def counted = script._nfFitFailure(base + [error: 'boom', defaultsPosted: ['a'], defaultsNotPosted: rejected])
+        def cut = script._nfFitFailure(base + [error: 'E' * 150000, defaultsNotPosted: rejected])
+        def received = rendered(cut)
+        then:
+        small == base + [error: 'boom']
+        !counted.containsKey('defaultsNotPosted') && counted.defaultsNotPostedCount == 400 && counted.defaultsPostedCount == 1
+        counted.error == 'boom'
+        cut.error.startsWith('E' * 4000) && cut.error.contains('cut at 4000 of 150000 characters')
+        !received.responseTooLarge
+        received.completed == [[kind: 'open', page: 'edit']] && received.remainingSteps == 1 && received.reopenRequired == true
+    }
+
+    def 'a page error too long for the response limit is cut, and the failure reply still reaches the client'() {
+        given:
+        model.configPage.error = 'X' * 150000
+        when:
+        def result = open()
+        def received = rendered(result)
+        then:
+        !result.success
+        result.error.contains('cut at 4000 of')
+        !received.responseTooLarge
+        received.completed == [] && received.remainingSteps == 1
+    }
+
     def 'both fallbacks keep a rule id, a lost label, the locals warning and the page title'() {
         given:
         Map base = [success: false, ruleId: 42, completed: [[kind: 'submit', page: 'edit', retained: false]], backup: [skipped: true],

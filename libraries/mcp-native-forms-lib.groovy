@@ -585,6 +585,23 @@ private Map _nfBackup(Long id, def nativeApp, String page) {
     _rmBackupBeforeEdit(id.toInteger(), 'pre-native-form', page)
 }
 
+// A failed call's reply carries no page, but its defaults reports and the page's error text can still pass the
+// response limit, and the server's replacement would lose completed and remainingSteps.
+private Map _nfFitFailure(Map result) {
+    try { return _nfFitFailureUnguarded(result) } catch (Exception unmeasured) { return result }
+}
+
+private Map _nfFitFailureUnguarded(Map result) {
+    int budget = _responseSizeLimitBytes() - 2048
+    if (_toolResultEnvelopeBytes(result) <= budget) return result
+    Map counted = result.findAll { k, v -> !(k in ['defaultsPosted', 'defaultsNotPosted']) } +
+        (result.containsKey('defaultsPosted') ? [defaultsPostedCount: result.defaultsPosted.size()] : [:]) +
+        (result.containsKey('defaultsNotPosted') ? [defaultsNotPostedCount: result.defaultsNotPosted.size()] : [:])
+    if (_toolResultEnvelopeBytes(counted) <= budget) return counted
+    String error = counted.error?.toString()
+    counted + [error: error == null ? null : "${error.take(4000)} [error text cut at 4000 of ${error.length()} characters to fit the response limit]".toString()]
+}
+
 private Map _nfDefaultsReport(List posted, List rejected) {
     (posted ? [defaultsPosted: posted.unique()] : [:]) + (rejected ? [defaultsNotPosted: rejected.unique { it.name }] : [:])
 }
@@ -855,8 +872,8 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
             error = "The form failed, and its error text could not be masked (${unmasked.class.name}), so it is left out.".toString()
         }
         _nfLogFailure("${toolName} form failed for app ${id}: ${error}".toString(), failure, mask)
-        [success: false, (idKey): id, partial: attempted, completed: completed, error: error,
-         reopenRequired: attempted, remainingSteps: args.steps.size() - completed.size()] + (unread ? [note: _nfUncheckedNote(unread)] : [:]) + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (backup == null ? [:] : [backup: backup]) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page, closed: true] : [:]) + (createdId == null ? [:] : [createdAppId: createdId])
+        _nfFitFailure([success: false, (idKey): id, partial: attempted, completed: completed, error: error,
+         reopenRequired: attempted, remainingSteps: args.steps.size() - completed.size()] + (unread ? [note: _nfUncheckedNote(unread)] : [:]) + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (backup == null ? [:] : [backup: backup]) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page, closed: true] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]))
     } finally { _nfRelease(id) }
 }
 
