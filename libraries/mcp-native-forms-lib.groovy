@@ -550,18 +550,45 @@ private Map _nfOversizedReply(Map pub, Map notRetained, List optionsFor) {
         }
         out
     })
-    Map reply = pub + [closed: true, notRetained: notRetained, compact: true,
+    pub + [closed: true, notRetained: notRetained, compact: true,
            oversizedNote: "This page is too large to keep between calls, so it ran within this call only. To change it: ${_nfOneCallAdvice()}".toString()]
-    // Past the response limit the whole result would be replaced, losing which steps already ran (a button pressed
-    // in this call has taken effect), so the buttons and messages give way first; the Dones and links stay.
-    if (groovy.json.JsonOutput.toJson(reply).getBytes('UTF-8').length > 90000) {
-        List kept = reply.controls.findAll { it.kind }
-        reply.controlsOmitted = reply.controls.size() - kept.size()
-        reply.controls = kept
-        reply.messages = []
-        reply.oversizedNote = "${reply.oversizedNote} The page's ${reply.controlsOmitted} buttons are left out of this reply to keep it within the response limit; read their controlIds with hub_get_app_config(appId, pageName).".toString()
+}
+
+// Past the response limit the server replaces the whole result, which would lose which steps already ran (a button
+// pressed in this call has taken effect). So a compact page gives way in steps, measured as the server measures the
+// response, until it fits: button titles, then long option lists, long values and messages, then the buttons and
+// field details, then the fields. Everything else, completed and the backup included, always stays.
+private Map _nfFitReply(Map result) {
+    int budget = _responseSizeLimitBytes() - 2048
+    Closure fits = { _resultFitBytes(groovy.json.JsonOutput.toJson(jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(result)]]]))) <= budget }
+    if (fits()) return result
+    List left = []
+    result.controls = result.controls.collect { Map control -> control.kind ? control : control.findAll { k, v -> k != 'title' } }
+    left << 'button titles'
+    if (!fits()) {
+        result.put('fields', result.get('fields').collect { Map field ->
+            Map out = [:] + field
+            if (out.options instanceof List) { out.optionCount = out.options.size(); out.remove('options') }
+            if (out.value instanceof CharSequence && out.value.length() > 200) { out.valueLength = out.value.length(); out.remove('value') }
+            out
+        })
+        if (result.messages) { result.messagesOmitted = result.messages.size(); result.messages = [] }
+        left << 'option lists, long values and messages'
     }
-    reply
+    if (!fits()) {
+        List kept = result.controls.findAll { it.kind }
+        result.controlsOmitted = result.controls.size() - kept.size()
+        result.controls = kept
+        result.put('fields', result.get('fields').collect { Map field -> field.findAll { k, v -> k in ['name', 'type', 'multiple', 'required'] } })
+        left << 'the buttons and field details'
+    }
+    if (!fits()) {
+        result.fieldsOmitted = result.get('fields').size()
+        result.put('fields', [])
+        left << 'the fields'
+    }
+    result.oversizedNote = "${result.oversizedNote} To fit the response limit this reply leaves out ${left.join(', then ')}; the steps listed in completed ran.".toString()
+    result
 }
 
 // The recovery point a form workflow takes before its first render: Rule Machine rules and Button
@@ -821,7 +848,8 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 completed << [kind: step.kind, page: context.page.name] + (notRetained ? [retained: false] : [:])
             }
         }
-        [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]) + (context ? _nfOversizedReply(_nfMaskPage(_nfPublic(context, optionsFor), _nfPageMask(id, nativeApp, pageLock, context, pageSettings)), notRetained, optionsFor) : [closed: true]) + _nfLabelReport(labelOutcome)
+        Map result = [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]) + (context ? _nfOversizedReply(_nfMaskPage(_nfPublic(context, optionsFor), _nfPageMask(id, nativeApp, pageLock, context, pageSettings)), notRetained, optionsFor) : [closed: true]) + _nfLabelReport(labelOutcome)
+        context && notRetained ? _nfFitReply(result) : result
     } catch (Exception failure) {
         // The page's own error text can quote a stored value (RM's "For input string" quotes the setting it failed on),
         // so it is masked as the page would be.

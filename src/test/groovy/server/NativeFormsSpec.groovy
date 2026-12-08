@@ -1467,10 +1467,15 @@ class NativeFormsSpec extends ToolSpecBase {
         !result.fields.find { it.name == 'devices' }.containsKey('optionCount')
     }
 
-    def 'a compact reply that would pass the response limit leaves out its buttons and messages but keeps what ran'() {
+    // The size the server's guard sees: the result as the text of a tools/call response, escaped once more for the relay.
+    private int responseBytes(Map result) {
+        script._resultFitBytes(JsonOutput.toJson(script.jsonRpcResult(0, [content: [[type: 'text', text: JsonOutput.toJson(result)]]])))
+    }
+
+    def 'a compact reply with quote-heavy button titles sheds titles first and keeps what ran, within the server measure'() {
         given:
         (0..<300).each { i ->
-            model.configPage.sections[0].input << [element: 'input', name: "b${i}".toString(), type: 'button', title: "Button ${i} ".toString() + ('x' * 400), submitOnChange: true]
+            model.configPage.sections[0].input << [element: 'input', name: "b${i}".toString(), type: 'button', title: "\"B${i}\" ".toString() + ('"q" ' * 60), submitOnChange: true]
         }
         when:
         def result = script.toolCallAppForm([appId: 42, confirm: true, steps: [
@@ -1479,12 +1484,44 @@ class NativeFormsSpec extends ToolSpecBase {
         result.success
         calls.find { it.path == '/installedapp/btn' }.body.name == 'b5'
         result.completed == [[kind: 'open', page: 'edit', retained: false], [kind: 'submit', page: 'edit', retained: false]]
-        result.controlsOmitted >= 300
-        result.controls.every { it.kind }
-        result.controls.find { it.controlId.startsWith('_action_update') }
+        result.controls.find { it.controlId == 'b5||' } && !result.controls.find { it.controlId == 'b5||' }.containsKey('title')
+        result.controls.find { it.controlId.startsWith('_action_update') }.title
+        result.oversizedNote.contains('button titles')
+        responseBytes(result) <= script._responseSizeLimitBytes()
+    }
+
+    def 'a compact reply too large on its fields alone sheds the fields in steps and keeps what ran'() {
+        given:
+        (0..<300).each { i ->
+            model.configPage.sections[0].input << [element: 'input', name: "f${i}".toString(), type: 'text', title: "\"F${i}\"".toString()]
+        }
+        model.settings += (0..<300).collectEntries { i -> [("f${i}".toString()): '"v" ' * 120] }
+        when:
+        def result = script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'open'], [kind: 'submit', expectPage: 'edit', fields: [count: 1]]]])
+        then:
+        result.success
+        result.completed.size() == 2
+        result.backup != null || result.containsKey('backup')
+        def field = result.fields.find { it.name == 'f7' }
+        field == null ? result.fieldsOmitted > 0 : !field.containsKey('value')
+        result.oversizedNote.contains('long values')
+        responseBytes(result) <= script._responseSizeLimitBytes()
+    }
+
+    def 'a compact reply leaves out messages only with a count, and says so'() {
+        given:
+        (0..<300).each { i ->
+            model.configPage.sections[0].input << [element: 'input', name: "f${i}".toString(), type: 'text', title: "F${i}".toString()]
+            model.configPage.sections[0].input << [element: 'paragraph', title: "Message ${i} ".toString() + ('"m" ' * 40)]
+        }
+        model.settings += (0..<300).collectEntries { i -> [("f${i}".toString()): '"v" ' * 60] }
+        when:
+        def result = open()
+        then:
+        result.messagesOmitted > 0
         result.messages == []
-        result.oversizedNote.contains('hub_get_app_config')
-        JsonOutput.toJson(result).getBytes('UTF-8').length < 99000
+        result.oversizedNote.contains('messages')
+        responseBytes(result) <= script._responseSizeLimitBytes()
     }
 
     def 'a compact reply within the response limit keeps every control'() {
