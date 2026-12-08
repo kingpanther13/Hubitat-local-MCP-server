@@ -4949,6 +4949,11 @@ def _mrtrRecentOperations(int limit = 10) {
             ["success", "appId", "ruleId", "newAppId", "deviceId", "driverId", "error"].each {
                 if (result.containsKey(it)) row.put(it, result.get(it))
             }
+            // Ten rows each carrying a long error would push hub_get_info past the response limit.
+            String error = row.error instanceof CharSequence ? row.error.toString() : null
+            if (error != null && error.length() > 500) {
+                row.error = "${error.take(400)} [... ${error.length() - 500} characters cut; the write's own reply had the full text] ${error.substring(error.length() - 100)}".toString()
+            }
             if (result.device instanceof Map && result.device.id != null) row.deviceId = result.device.id
         }
         rows << row

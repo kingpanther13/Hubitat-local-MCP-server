@@ -6877,6 +6877,71 @@ def updated() {}
                 except (McpError, McpToolError, requests.HTTPError) as exc:
                     print(f"  [WARN] oversized form cleanup: delete code {code_id} failed: {exc}")
 
+    LONG_ERROR_FORM_APP: ClassVar[str] = """definition(name: "Deadman Test Target Long Page Error", namespace: "mcptest",
+    author: "ci", description: "Throwaway app code whose page fails with an error too long for one tool reply", category: "Utility",
+    iconUrl: "", iconX2Url: "")
+
+preferences { page(name: "mainPage") }
+
+def mainPage() {
+    if (state.fail) throw new IllegalStateException("LONGERR " + ('"' * 30000))
+    dynamicPage(name: "mainPage", title: "Long error", install: true, uninstall: true) {
+        section {
+            input "arm", "button", title: "Arm the failure"
+        }
+    }
+}
+
+def appButtonHandler(String name) { if (name == "arm") state.fail = true }
+def installed() {}
+def updated() {}
+"""
+
+    @test("native_apps")
+    def test_set_native_app_form_failure_past_the_response_limit(self) -> None:
+        # A page error too long for one reply: the server would replace the whole failure reply, losing completed and
+        # remainingSteps, so the form cuts the middle of the error instead. The same long error must not reach
+        # hub_get_info through recentWrites either. The throwaway app's page fails once its arm button is pressed;
+        # 30,000 quotes stay within what the hub can render but pass the limit once escaped.
+        code_id = instance_id = None
+        try:
+            created = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"source": self.LONG_ERROR_FORM_APP, "confirm": True}})
+            code_id = created.get("appId")
+            assert code_id, f"creating the long-error form app code failed: {created}"
+            inst = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"codeAppId": code_id, "confirm": True}})
+            instance_id = inst.get("instanceAppId")
+            assert inst.get("committed") is True and instance_id, f"creating the long-error form app instance failed: {inst}"
+
+            # Arming re-renders the page, which may already fail; only the next open's reply is checked.
+            self._native_app("form", {"steps": [{"kind": "open"}, {"kind": "submit", "expectPage": "mainPage", "activate": "arm||"}]},
+                             instance_id, tolerant=True)
+            result = self._native_app("form", {"steps": [{"kind": "open"}]}, instance_id, tolerant=True)
+            assert not result.get("responseTooLarge"), f"the failure reply was replaced for its size: {sorted(result)}"
+            assert result.get("success") is False and result.get("completed") == [] and result.get("remainingSteps") == 1, \
+                f"the failure reply lost its outcome: { {k: result.get(k) for k in ('success', 'completed', 'remainingSteps')} }"
+            error = str(result.get("error"))
+            assert "LONGERR" in error and "characters cut to fit the response limit" in error \
+                and error.endswith("; inspect the native editor and logs") and len(error) < 5000, \
+                f"the error should be cut in the middle, keeping its advice: {error[:200]!r} ... {error[-200:]!r}"
+
+            info = self.client.call_tool("hub_get_info", {})
+            assert not info.get("responseTooLarge"), f"hub_get_info was replaced for its size: {info}"
+            rows = [r for r in info.get("recentWrites") or [] if str(r.get("appId")) == str(instance_id)]
+            assert all(len(str(r.get("error") or "")) < 600 for r in rows), f"recentWrites kept a long error: {rows}"
+        finally:
+            if instance_id:
+                try:
+                    self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_delete_native_app", "args": {
+                        "appId": instance_id, "force": True, "confirm": True}})
+                except (McpError, McpToolError, requests.HTTPError) as exc:
+                    print(f"  [WARN] long-error form cleanup: delete instance {instance_id} failed: {exc}")
+            if code_id:
+                try:
+                    self.client.call_tool("hub_manage_code", {"tool": "hub_delete_item", "args": {
+                        "type": "app", "itemId": code_id, "confirm": True}})
+                except (McpError, McpToolError, requests.HTTPError) as exc:
+                    print(f"  [WARN] long-error form cleanup: delete code {code_id} failed: {exc}")
+
     PASSWORD_SNAPSHOT_APP: ClassVar[str] = """definition(name: "Deadman Test Target Password Snapshot", namespace: "mcptest",
     author: "ci", description: "Throwaway app code for the pre-write snapshot password check", category: "Utility",
     iconUrl: "", iconX2Url: "")

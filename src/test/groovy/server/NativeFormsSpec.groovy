@@ -1596,14 +1596,62 @@ class NativeFormsSpec extends ToolSpecBase {
         [done, failed].every { !rendered(it).responseTooLarge && rendered(it).completed.size() == 1 }
     }
 
-    def 'a minimal reply that still passes the limit lists only the kind of each step that ran'() {
+    def 'a minimal reply that still passes the limit keeps each step kind, the backup key and the short status keys'() {
         when:
-        def reply = script._nfFitFailure([success: false, appId: 42, completed: [[kind: 'open', page: 'edit']], remainingSteps: 1,
-            backup: [detail: 'B' * 150000], error: 'boom'], 'appId')
+        def reply = script._nfFitFailure([success: false, appId: 42, partial: true, reopenRequired: true, completed: [[kind: 'open', page: 'edit']], remainingSteps: 1,
+            createdAppId: 77, backup: [backupKey: 'rm-rule_42_x', detail: 'B' * 150000], error: 'boom'], 'appId')
         then:
-        reply == [success: false, appId: 42, completed: [[kind: 'open']], remainingSteps: 1, responseLimitNote: reply.responseLimitNote]
-        reply.responseLimitNote.contains('only the kind of each step')
+        reply == [success: false, appId: 42, partial: true, reopenRequired: true, remainingSteps: 1, createdAppId: 77, completed: [[kind: 'open']],
+                  backup: [backupKey: 'rm-rule_42_x'], responseLimitNote: reply.responseLimitNote]
+        reply.responseLimitNote.contains('only the kind of each step that ran, the backup key')
         !rendered(reply).responseTooLarge
+    }
+
+    def 'the minimal failure reply keeps the note that says the error is only partly masked'() {
+        when:
+        def reply = script._nfFitFailure([success: false, appId: 42, completed: [], remainingSteps: 1, error: 'E' * 3000,
+            note: 'App Status could not be read' + 'n' * 3000, localVariablesError: 'X' * 150000], 'appId')
+        then:
+        reply.containsKey('responseLimitNote')
+        reply.note.startsWith('App Status could not be read') && reply.note.length() < 1100
+        reply.error.length() < 1100
+    }
+
+    def 'a failure reply whose note overflows cuts only the note when that fits, keeping a long error whole'() {
+        when:
+        def reply = script._nfFitFailure([success: false, appId: 42, completed: [], remainingSteps: 1, error: 'E' * 10000, note: 'N' * 150000], 'appId')
+        then:
+        reply.error == 'E' * 10000
+        reply.note.contains('characters cut to fit the response limit')
+    }
+
+    def 'shortened titles with the defaults reports as counts come back when both overflow together'() {
+        given:
+        List rejected = (0..<400).collect { [name: "field${it}_".toString() + ('n' * 100), reason: 'R' * 200] }
+        when:
+        def reply = script._nfFitReply([success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], closed: true, compact: true,
+            notRetained: [reason: 'r'], page: [name: 'edit'], defaultsNotPosted: rejected, unsupported: [],
+            controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: 'H' * 22 + 'q' * 200 + 'Will Be Activated' + 'x' * 23] }, fields: [], oversizedNote: 'N'], 'appId')
+        then:
+        reply.controls.size() == 300 && reply.controls.every { it.title.length() == 63 && it.title.endsWith('Will Be Activated' + 'x' * 23) }
+        reply.defaultsNotPostedCount == 400 && !reply.containsKey('controlIds')
+        reply.oversizedNote.endsWith('shortens each control title over 64 characters to its first 20 and last 40, and gives the defaults reports as counts; the steps listed in completed ran.')
+    }
+
+    def 'a title is shortened only past 64 characters, never splits a character, and a missing or non-text title is left alone'() {
+        given:
+        String emoji = new String(Character.toChars(0x1F4A1))
+        when:
+        def reply = script._nfFitReply([success: true, appId: 42, completed: [], closed: true, compact: true, notRetained: [reason: 'r'], page: [name: 'edit'], oversizedNote: 'N',
+            controls: [[controlId: 'a||', title: 'A' * 64], [controlId: 'b||', title: 'B' * 65], [controlId: 'c||'], [controlId: 'd||', title: 7],
+                       [controlId: 'e||', title: 'E' * 19 + emoji + 'e' * 100]] + (0..<300).collect { [controlId: "x${it}||".toString(), title: 'X' * 400] }], 'appId')
+        Map byId = reply.controls.collectEntries { [(it.controlId): it] }
+        then:
+        byId['a||'].title == 'A' * 64
+        byId['b||'].title == 'B' * 20 + '...' + 'B' * 40
+        !byId['c||'].containsKey('title')
+        byId['d||'].title == 7
+        byId['e||'].title == 'E' * 19 + '...' + 'e' * 40
     }
 
     def 'measuring a failure reply that cannot be measured returns it unchanged'() {

@@ -565,8 +565,7 @@ private Map _nfFitReply(Map result, String idKey) {
     if (_toolResultEnvelopeBytes(result) <= budget) return result
     Map outcome = result.findAll { k, v -> k in ['success', idKey, 'completed', 'backup', 'closed', 'notRetained', 'compact', 'page', 'localVariablesError', 'defaultsPosted', 'defaultsNotPosted', 'labelRestored', 'note', 'fieldsNotLanded', 'error'] }
     Map titled = [controls: result.controls.collect { Map control ->
-        String title = control.title instanceof CharSequence ? control.title.toString() : null
-        title != null && title.length() > 64 ? control + [title: "${title.take(20)}...${title.substring(title.length() - 40)}".toString()] : control
+        control.title instanceof CharSequence ? control + [title: _nfCutText(control.title, 20, 40, 4, '...')] : control
     }, unsupported: result.unsupported]
     Map ids = [controlIds: result.controls*.controlId, unsupported: result.unsupported]
     String shortened = "${result.oversizedNote} The page is too large to show within the response limit, so this reply leaves out its fields and messages and shortens each control title over 64 characters to its first 20 and last 40".toString()
@@ -584,11 +583,16 @@ private Map _nfFitReply(Map result, String idKey) {
 
 private int _nfReplyBudget() { _responseSizeLimitBytes() - 2048 }
 
-// The head says what went wrong and the tail carries any advice appended to it.
-private String _nfCutText(Object text, int head, int tail) {
+// The head says what went wrong and the tail carries any advice appended to it. Text within head + tail + slack is
+// left whole, and a cut never splits a surrogate pair.
+private String _nfCutText(Object text, int head, int tail, int slack = 500, String marker = null) {
     String s = text?.toString()
-    if (s == null || s.length() <= head + tail + 500) return s
-    "${s.take(head)} [... ${s.length() - head - tail} characters cut to fit the response limit ...] ${s.substring(s.length() - tail)}".toString()
+    if (s == null || s.length() <= head + tail + slack) return s
+    int end = head, start = s.length() - tail
+    if ((int) s.charAt(end - 1) >= 0xD800 && (int) s.charAt(end - 1) <= 0xDBFF) end--
+    if ((int) s.charAt(start) >= 0xDC00 && (int) s.charAt(start) <= 0xDFFF) start++
+    String cut = marker ?: " [... ${start - end} characters cut to fit the response limit ...] ".toString()
+    s.substring(0, end) + cut + s.substring(start)
 }
 
 private Map _nfCountDefaults(Map reply) {
@@ -597,17 +601,20 @@ private Map _nfCountDefaults(Map reply) {
         (reply.containsKey('defaultsNotPosted') ? [defaultsNotPostedCount: reply.defaultsNotPosted.size()] : [:])
 }
 
-// The last step of both fitters: short keys and the error cut to about 1000 characters. If even that cannot fit
-// (completed is at most 16 entries, so in practice it does), only the steps that ran remain.
+// The last step of both fitters: short keys, with the error and the note each cut to about 1000 characters (the
+// note can say the error is only partly masked). If even that cannot fit, the steps that ran and the scalar keys
+// remain, with the backup reduced to its key.
 private Map _nfMinimalReply(Map result, String idKey) {
     String advice = result.oversizedNote ? " This page is too large to keep between calls; to change it: ${_nfOneCallAdvice()}" : ''
     Map minimal = _nfCountDefaults(result.findAll { k, v -> k in ['success', idKey, 'partial', 'completed', 'remainingSteps', 'reopenRequired', 'backup', 'closed', 'notRetained', 'compact', 'fieldsNotLanded', 'navigatedAppId', 'navigatedPage', 'createdAppId', 'defaultsPosted', 'defaultsNotPosted'] }) +
-        (result.error == null ? [:] : [error: _nfCutText(result.error, 700, 300)]) +
-        [responseLimitNote: "Even the outcome is too long for the response limit, so this reply leaves out its notes and page and shortens the error; the steps listed in completed ran. Inspect the app before acting again.${advice}".toString()]
+        (result.error == null ? [:] : [error: _nfCutText(result.error, 700, 300, 0)]) +
+        (result.note == null ? [:] : [note: _nfCutText(result.note, 700, 300, 0)]) +
+        [responseLimitNote: "Even the outcome is too long for the response limit, so this reply leaves out its page and other notes and shortens the error and note; the steps listed in completed ran. Inspect the app before acting again.${advice}".toString()]
     if (_toolResultEnvelopeBytes(minimal) <= _nfReplyBudget()) return minimal
-    [success: result.success, (idKey): result.get(idKey), completed: (result.completed ?: []).collect { [kind: it.kind] }] +
-        (result.containsKey('remainingSteps') ? [remainingSteps: result.remainingSteps] : [:]) +
-        [responseLimitNote: 'Even the minimal reply is too long for the response limit, so this reply lists only the kind of each step that ran. Inspect the app before acting again.']
+    Map scalars = result.findAll { k, v -> k in ['success', idKey, 'partial', 'remainingSteps', 'reopenRequired', 'closed', 'createdAppId', 'navigatedAppId'] }
+    scalars + [completed: (result.completed ?: []).collect { [kind: it.kind] }] +
+        (result.backup instanceof Map && result.backup.backupKey instanceof CharSequence ? [backup: [backupKey: result.backup.backupKey.toString().take(200)]] : [:]) +
+        [responseLimitNote: 'Even the minimal reply is too long for the response limit, so this reply keeps only the kind of each step that ran, the backup key and the short status keys. Inspect the app before acting again.']
 }
 
 // The recovery point a form workflow takes before its first render: Rule Machine rules and Button
@@ -633,9 +640,9 @@ private Map _nfFitFailureUnguarded(Map result, String idKey) {
     int budget = _nfReplyBudget()
     if (_toolResultEnvelopeBytes(result) <= budget) return result
     Map counted = _nfCountDefaults(result)
-    Map cut = counted + (counted.error == null ? [:] : [error: _nfCutText(counted.error, 3000, 500)])
-    Map cutNote = cut + (cut.note == null ? [:] : [note: _nfCutText(cut.note, 3000, 500)])
-    [counted, cut, cutNote].find { _toolResultEnvelopeBytes(it) <= budget } ?: _nfMinimalReply(result, idKey)
+    Map cutError = counted.error == null ? [:] : [error: _nfCutText(counted.error, 3000, 500)]
+    Map cutNote = counted.note == null ? [:] : [note: _nfCutText(counted.note, 3000, 500)]
+    [counted, counted + cutError, counted + cutNote, counted + cutError + cutNote].find { _toolResultEnvelopeBytes(it) <= budget } ?: _nfMinimalReply(result, idKey)
 }
 
 private Map _nfDefaultsReport(List posted, List rejected) {
