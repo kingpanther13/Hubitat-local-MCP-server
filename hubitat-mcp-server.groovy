@@ -1576,10 +1576,12 @@ int _resultFitBytes(String responseJson) {
 // The size, as _resultFitBytes counts it, of the tools/call response a tool result becomes: the result's JSON as
 // the text content, so its quotes are escaped again.
 int _toolResultEnvelopeBytes(Map result) {
-    // Measured as sent: the response swaps each access token for a marker, which can be longer than the token.
-    def sent = _redactsAccessTokens() ? _redactAccessTokens(result) : result
-    _resultFitBytes(groovy.json.JsonOutput.toJson(jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(sent)]]])))
+    // Measured before access-token redaction: a hub token is longer than its marker, so the reply sent is no larger.
+    _resultFitBytes(groovy.json.JsonOutput.toJson(jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(result)]]])))
 }
+
+// The end of the marker _cutTextMiddle puts in place of the text it cuts; one source, so a caller can count cuts.
+String _cutTextMarkerEnd() { 'characters cut to fit the response limit ...]' }
 
 // Cuts the middle out of text too long for a reply: the head says what went wrong and the tail carries any advice
 // appended to it. Text within head + tail + slack, or whose cut would save no more than the marker adds, is left
@@ -1593,7 +1595,7 @@ String _cutTextMiddle(Object text, int head, int tail, int slack = 500, String m
     int end = head, start = s.length() - tail
     if (end > 0 && (int) s.charAt(end - 1) >= 0xD800 && (int) s.charAt(end - 1) <= 0xDBFF) end--
     if (start < s.length() && (int) s.charAt(start) >= 0xDC00 && (int) s.charAt(start) <= 0xDFFF) start++
-    String cut = marker ?: " [... ${start - end} characters cut to fit the response limit ...] ".toString()
+    String cut = marker ?: " [... ${start - end} ${_cutTextMarkerEnd()} ".toString()
     start - end <= cut.length() ? s : s.substring(0, end) + cut + s.substring(start)
 }
 

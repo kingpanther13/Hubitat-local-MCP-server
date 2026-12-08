@@ -1705,16 +1705,14 @@ class NativeFormsSpec extends ToolSpecBase {
         !script._cutTextMiddle(text, 400, 100, 0).contains(token)
     }
 
-    def 'a reply is measured as sent, with access tokens already swapped for the marker'() {
+    def 'the minimal reply reports a cut even when the original text already quoted an earlier cut'() {
         given:
-        Map result = [note: 'x?access_token=ab']
+        String error = 'quoted: [... 5 ' + script._cutTextMarkerEnd() + ' ' + 'E' * 3000
         when:
-        settingsMap.redactAccessTokens = false
-        int raw = script._toolResultEnvelopeBytes(result)
-        settingsMap.redactAccessTokens = true
-        int sent = script._toolResultEnvelopeBytes(result)
+        def reply = script._nfMinimalReply([success: false, appId: 42, completed: [], remainingSteps: 1, error: error], 'appId')
         then:
-        sent > raw
+        reply.error.count(script._cutTextMarkerEnd()) == 2
+        reply.responseLimitNote.contains('and shortens the error;')
     }
 
     def 'the minimal reply does not claim to have shortened text that redaction alone made shorter'() {

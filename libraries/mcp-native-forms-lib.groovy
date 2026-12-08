@@ -590,20 +590,21 @@ private Map _nfCountDefaults(Map reply) {
 }
 
 // The last step of both fitters: short keys, with the error and the note each cut in the middle to about 1000
-// characters when longer (the note can say the error is only partly masked). If even that cannot fit, the steps that ran and the
-// scalar keys remain, with the backup reduced to its key.
+// characters when longer (the note can say the error is only partly masked). If even that cannot fit, each step's kind,
+// the backup key, the label result, the defaults counts and the short status keys remain.
 private Map _nfMinimalReply(Map result, String idKey) {
     String advice = result.oversizedNote ? " This page is too large to keep between calls; to change it: ${_nfOneCallAdvice()}" : ''
     Map texts = ['error', 'note'].findAll { result.get(it) != null }.collectEntries { [(it): _cutTextMiddle(result.get(it), 700, 300, 0)] }
-    List shortened = texts.findAll { k, v -> v?.contains('characters cut to fit the response limit ...]') && !result.get(k)?.toString()?.contains('characters cut to fit the response limit ...]') }.keySet().toList()
+    String cutMark = _cutTextMarkerEnd()
+    List shortened = texts.findAll { k, v -> (v ?: '').count(cutMark) > (result.get(k)?.toString() ?: '').count(cutMark) }.keySet().toList()
     String what = shortened ? ", and shortens the ${shortened.join(' and ')}" : ''
     Map minimal = _nfCountDefaults(result.findAll { k, v -> k in ['success', idKey, 'partial', 'completed', 'remainingSteps', 'reopenRequired', 'backup', 'closed', 'notRetained', 'compact', 'fieldsNotLanded', 'labelRestored', 'navigatedAppId', 'navigatedPage', 'createdAppId', 'defaultsPosted', 'defaultsNotPosted'] }) +
         texts + [responseLimitNote: "Even the outcome is too long for the response limit, so this reply leaves out its page and other notes${what}; the steps listed in completed ran. Inspect the app before acting again.${advice}".toString()]
     if (_toolResultEnvelopeBytes(minimal) <= _nfReplyBudget()) return minimal
-    Map scalars = _nfCountDefaults(result.findAll { k, v -> k in ['success', idKey, 'partial', 'remainingSteps', 'reopenRequired', 'closed', 'createdAppId', 'navigatedAppId', 'navigatedPage', 'labelRestored', 'fieldsNotLanded', 'defaultsPosted', 'defaultsNotPosted'] })
-    scalars + [completed: (result.completed ?: []).collect { [kind: it.kind] }] +
+    Map lastResort = _nfCountDefaults(result.findAll { k, v -> k in ['success', idKey, 'partial', 'remainingSteps', 'reopenRequired', 'closed', 'createdAppId', 'navigatedAppId', 'navigatedPage', 'labelRestored', 'fieldsNotLanded', 'defaultsPosted', 'defaultsNotPosted'] })
+    lastResort + [completed: (result.completed ?: []).collect { [kind: it.kind] }] +
         (result.backup instanceof Map && result.backup.backupKey instanceof CharSequence ? [backup: [backupKey: result.backup.backupKey.toString().take(200)]] : [:]) +
-        [responseLimitNote: 'Even the minimal reply is too long for the response limit, so this reply keeps only the kind of each step that ran, the backup key and the short status keys. Inspect the app before acting again.']
+        [responseLimitNote: 'Even the minimal reply is too long for the response limit, so this reply keeps only the kind of each step that ran, the backup key, the label result, the defaults counts and the short status keys. Inspect the app before acting again.']
 }
 
 // The recovery point a form workflow takes before its first render: Rule Machine rules and Button
