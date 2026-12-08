@@ -555,37 +555,51 @@ private Map _nfOversizedReply(Map pub, Map notRetained, List optionsFor) {
 }
 
 // Past the response limit the server replaces the whole result, which would lose which steps already ran (a button
-// pressed in this call has taken effect). So a compact page gives way in steps, measured as the server measures the
-// response, until it fits: button titles, then long option lists, long values and messages, then the buttons and
-// field details, then the fields. Everything else, completed and the backup included, always stays.
-private Map _nfFitReply(Map result) {
+// pressed in this call has taken effect). So a compact page gives way in steps, each measured as the server measures
+// the response, until it fits. A button's title, which shows its current state, goes late. If nothing else is left
+// to shed, the page itself is dropped, keeping completed, the backup and the rest of the receipt.
+private Map _nfFitReply(Map result, String idKey) {
     int budget = _responseSizeLimitBytes() - 2048
-    Closure fits = { _resultFitBytes(groovy.json.JsonOutput.toJson(jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(result)]]]))) <= budget }
+    Closure fits = { _toolResultEnvelopeBytes(result) <= budget }
     if (fits()) return result
     List left = []
-    result.controls = result.controls.collect { Map control -> control.kind ? control : control.findAll { k, v -> k != 'title' } }
-    left << 'button titles'
+    if (result.messages) {
+        result.messagesOmitted = result.messages.size(); result.messages = []
+        left << 'messages'
+    }
     if (!fits()) {
+        boolean cut = false
         result.put('fields', result.get('fields').collect { Map field ->
-            Map out = [:] + field
-            if (out.options instanceof List) { out.optionCount = out.options.size(); out.remove('options') }
-            if (out.value instanceof CharSequence && out.value.length() > 200) { out.valueLength = out.value.length(); out.remove('value') }
-            out
+            if (!(field.value instanceof CharSequence && field.value.length() > 200)) return field
+            cut = true
+            field.findAll { k, v -> k != 'value' } + [valueLength: field.value.length()]
         })
-        if (result.messages) { result.messagesOmitted = result.messages.size(); result.messages = [] }
-        left << 'option lists, long values and messages'
+        if (cut) left << 'long values'
+    }
+    if (!fits() && result.controls.any { !it.kind && it.title }) {
+        result.controls = result.controls.collect { Map control -> control.kind ? control : control.findAll { k, v -> k != 'title' } }
+        left << 'button titles'
     }
     if (!fits()) {
         List kept = result.controls.findAll { it.kind }
-        result.controlsOmitted = result.controls.size() - kept.size()
-        result.controls = kept
-        result.put('fields', result.get('fields').collect { Map field -> field.findAll { k, v -> k in ['name', 'type', 'multiple', 'required'] } })
-        left << 'the buttons and field details'
+        if (kept.size() < result.controls.size()) {
+            result.controlsOmitted = result.controls.size() - kept.size()
+            result.controls = kept
+        }
+        result.put('fields', result.get('fields').collect { Map field -> field.findAll { k, v -> k in ['name', 'type', 'multiple', 'required'] } + (field.options instanceof List ? [optionCount: field.options.size()] : [:]) })
+        left << 'the buttons and the fields\' details and options'
     }
     if (!fits()) {
         result.fieldsOmitted = result.get('fields').size()
         result.put('fields', [])
-        left << 'the fields'
+        result.controls = result.controls.collect { Map control -> [controlId: control.controlId, kind: control.kind] }
+        if (result.unsupported) { result.unsupportedOmitted = result.unsupported.size(); result.unsupported = [] }
+        left << 'the fields and the links\' titles'
+    }
+    if (!fits()) {
+        Map receipt = result.findAll { k, v -> k in ['success', idKey, 'completed', 'backup', 'closed', 'notRetained', 'compact', 'navigatedAppId', 'navigatedPage', 'createdAppId', 'labelRestored', 'labelLost', 'fieldsNotLanded', 'error'] }
+        receipt.oversizedNote = "${result.oversizedNote} This page is too large to show within the response limit even shortened, so only the steps that ran are returned.".toString()
+        return receipt
     }
     result.oversizedNote = "${result.oversizedNote} To fit the response limit this reply leaves out ${left.join(', then ')}; the steps listed in completed ran.".toString()
     result
@@ -849,7 +863,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
             }
         }
         Map result = [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]) + (context ? _nfOversizedReply(_nfMaskPage(_nfPublic(context, optionsFor), _nfPageMask(id, nativeApp, pageLock, context, pageSettings)), notRetained, optionsFor) : [closed: true]) + _nfLabelReport(labelOutcome)
-        context && notRetained ? _nfFitReply(result) : result
+        context && notRetained ? _nfFitReply(result, idKey) : result
     } catch (Exception failure) {
         // The page's own error text can quote a stored value (RM's "For input string" quotes the setting it failed on),
         // so it is masked as the page would be.

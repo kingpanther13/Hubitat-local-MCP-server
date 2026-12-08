@@ -890,10 +890,7 @@ private void _appConfigFitStatus(Map result) {
 }
 
 // The tools/call response this result would make: JSON inside the text content, so quotes are escaped twice.
-private int _appConfigResultBytes(Map result) {
-    def envelope = jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(result)]]])
-    _resultFitBytes(groovy.json.JsonOutput.toJson(envelope))
-}
+private int _appConfigResultBytes(Map result) { _toolResultEnvelopeBytes(result) }
 
 // Rule Machine wraps each disabled action or trigger row, and its "Disabled Action" / "Disabled Trigger" legend,
 // in an italic span that is red inline (2.5.2) or danger-classed (2.5.3); only those openers match, so italic HTML in

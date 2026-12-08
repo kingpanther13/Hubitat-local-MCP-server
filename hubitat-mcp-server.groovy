@@ -1573,6 +1573,12 @@ int _resultFitBytes(String responseJson) {
     return Math.max(wire, (int) ((relay * _responseSizeLimitBytes() + _relayMessageLimitBytes() - 1) / _relayMessageLimitBytes()))
 }
 
+// The size, as _resultFitBytes counts it, of the tools/call response a tool result becomes: the result's JSON as
+// the text content, so its quotes are escaped again.
+int _toolResultEnvelopeBytes(Map result) {
+    _resultFitBytes(groovy.json.JsonOutput.toJson(jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(result)]]])))
+}
+
 def handleHealth() {
     if (!_transportEnabled()) {
         return render(status: 403, contentType: "application/json",
