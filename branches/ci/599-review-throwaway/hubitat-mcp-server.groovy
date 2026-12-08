@@ -14470,6 +14470,9 @@ private void _attachHubVarHistory(Map found, String name) {
             if (read.truncated) history.truncated = true
             if (read.matchedCount != null) history.matchedCount = read.matchedCount
             if (read.timeFilterUnparseable != null) history.timeFilterUnparseable = read.timeFilterUnparseable
+            if (_hubVarHistoryFit(history)) {
+                found.historyNote = "Older changes were left out to fit the response; read them with hub_list_device_events(attribute='variable:${name}') with a smaller limit or a since/until window.".toString()
+            }
             found.history = history
         }
     } catch (Exception e) {
@@ -14480,6 +14483,21 @@ private void _attachHubVarHistory(Map found, String name) {
         found.historyError = "Could not read the change history: ${readError}".toString()
         found.historyNote = "Retry, or read it with hub_list_device_events(attribute='variable:${name}'). See hub_get_tool_guide(section='variables').".toString()
     }
+}
+private int _hubVarHistoryBudgetBytes() { 50000 }
+private boolean _hubVarHistoryFit(Map history) {
+    List events = (history.events instanceof List) ? history.events : []
+    Closure fits = { n -> _resultFitBytes(groovy.json.JsonOutput.toJson(history + [events: events.take(n), count: n])) <= _hubVarHistoryBudgetBytes() }
+    if (fits(events.size())) return false
+    int lo = 0, hi = events.size() - 1
+    while (lo < hi) {
+        int mid = (int) ((lo + hi + 1) / 2)
+        if (fits(mid)) lo = mid else hi = mid - 1
+    }
+    history.events = events.take(lo)
+    history.count = lo
+    history.truncated = true
+    return true
 }
 private Map _hubVarRow(name, var) {
     Map row = [name: name, value: var?.value, type: var?.type, deviceId: var?.deviceId, attribute: var?.attribute, source: "hub"]
@@ -15150,6 +15168,7 @@ private Map _renameHubVariable(String name, newName, boolean force) {
     if (!(newName instanceof CharSequence) || !newName.toString().trim()) {
         throw new IllegalArgumentException("newName must be a non-blank string, got: ${newName}")
     }
+    if (newName.toString() == name) throw new IllegalArgumentException("newName is the variable's current name; nothing to rename.")
     def hv
     try { hv = getGlobalVar(name) } catch (Exception e) {
         mcpLog("warn", "hub-vars", "hub_set_variable: getGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
@@ -15167,13 +15186,18 @@ private Map _renameHubVariable(String name, newName, boolean force) {
     try { _hubVarsNativePost("rename", [name: name, newName: target]) }
     catch (Exception e) {
         if (_hubVarsRefused(e)) return _hubVarsPostFailure("hub_set_variable", e)
-        return _hubVarsFailureWithNote("hub_set_variable", e.message ?: e.class.simpleName,
-            "The hub may or may not have renamed it; check both '${name}' and '${target}' with hub_get_variable before retrying.".toString())
+        List pending = users.rules.findAll { !it.stopped }.collect { [id: it.id, label: it.label] }
+        String doneText = pending ? " Then open each rule in rulesPendingDone and press Done so it listens on '${target}'." : ""
+        Map failure = _hubVarsFailureWithNote("hub_set_variable", e.message ?: e.class.simpleName,
+            ("The hub may or may not have renamed it; check both '${name}' and '${target}' with hub_get_variable before retrying. " +
+             "If '${target}' exists and '${name}' does not, the rename landed: do not rename again.${doneText} If '${name}' still exists, retry the rename.").toString())
+        if (pending) failure.rulesPendingDone = pending
+        return failure
     }
     mcpLog("info", "hub-vars", "Renamed hub variable '${name}' to '${target}'")
     List updated = [], notUpdated = []
     users.rules.findAll { !it.stopped }.each { rule ->
-        String reason = _hubVarsRenameDone(rule, name)
+        String reason = _hubVarsRenameDone(rule, name, target)
         if (reason == null) updated << [id: rule.id, label: rule.label]
         else notUpdated << [id: rule.id, label: rule.label, reason: reason]
     }
@@ -15199,9 +15223,13 @@ private Map _hubVarsRenameUsers(String name, Map row, boolean force) {
         if (!force) throw new IllegalArgumentException("Could not read which apps use '${name}' (${e.message}), so whether a rule would keep listening on the old name is unknown. Retry, or pass force=true to rename anyway. See hub_get_tool_guide(section='variables').")
         return [rules: [], others: [], unknown: true]
     }
+    if (apps) {
+        Set<String> protectedIds = _protectedAppIds()
+        apps.each { _requireUnprotectedAppMutation(it.id, "rename hub variable '${name}', which it uses", protectedIds) }
+    }
     List rules = [], others = []
     apps.each { app ->
-        Map seen = _hubVarsRenameUser(app)
+        Map seen = _hubVarsRenameUser(app, name)
         if (seen.reason == null) rules << seen else others << seen
     }
     if (others && !force) {
@@ -15211,16 +15239,23 @@ private Map _hubVarsRenameUsers(String name, Map row, boolean force) {
     }
     return [rules: rules, others: others, unknown: false]
 }
-private Map _hubVarsRenameUser(Map app) {
+private Map _hubVarsRenameUser(Map app, String name) {
     Map base = [id: app.id, label: app.label]
     if (!app.id.toString().isInteger()) return base + [reason: "its app id is not a number"]
-    Map status
-    try { status = _appStatusRead(app.id.toString().toInteger()) }
-    catch (Exception e) { return base + [reason: "its status page could not be read (${e.message ?: e.class.simpleName})".toString()] }
+    Integer id = app.id.toString().toInteger()
+    Map raw, status
+    try {
+        raw = _rmFetchStatusJson(id)
+        status = _appStatusRead(id, raw)
+    } catch (Exception e) { return base + [reason: "its status page could not be read (${e.message ?: e.class.simpleName})".toString()] }
     if (status.installedApp?.namespace != "hubitat" || status.installedApp?.typeName != "Rule-5.1") return base + [reason: "not a Rule Machine rule"]
     Map flags = _hubVarsRuleFlags(status)
     if (flags == null) return base + [reason: "its stopped and paused state could not be read"]
-    return base + flags
+    return base + flags + [subscribed: _hubVarsSubscribes(raw?.eventSubscriptions, name)]
+}
+private boolean _hubVarsSubscribes(subscriptions, String name) {
+    String event = "variable:${name}"
+    return subscriptions instanceof List && subscriptions.any { it instanceof Map && it.name?.toString() == event }
 }
 private Map _hubVarsRuleFlags(Map status) {
     Map stopped = _appStatusFlag(status, "stopped")
@@ -15228,7 +15263,7 @@ private Map _hubVarsRuleFlags(Map status) {
     if (stopped.missing || (stopped.present && stopped.value == null) || (paused.present && paused.value == null)) return null
     return [stopped: stopped.value == true, paused: paused.value == true]
 }
-private String _hubVarsRenameDone(Map rule, String oldName) {
+private String _hubVarsRenameDone(Map rule, String oldName, String newName) {
     Integer id = rule.id.toString().toInteger()
     try {
         def done = hubInternalPostFormRaw("/installedapp/update/json", "id=${id}&_action_update=Done&_cancellable=true".toString())
@@ -15245,8 +15280,8 @@ private String _hubVarsRenameDone(Map rule, String oldName) {
         raw = _rmFetchStatusJson(id)
         status = _appStatusRead(id, raw)
     } catch (Exception e) { return "its subscriptions could not be read after Done (${e.message ?: e.class.simpleName})".toString() }
-    String old = "variable:${oldName}"
-    if ((raw.eventSubscriptions ?: []).any { it instanceof Map && it.name?.toString() == old }) return "it still subscribes to ${old} after Done".toString()
+    if (_hubVarsSubscribes(raw.eventSubscriptions, oldName)) return "it still subscribes to variable:${oldName} after Done".toString()
+    if (rule.subscribed && !_hubVarsSubscribes(raw.eventSubscriptions, newName)) return "it does not subscribe to variable:${newName} after Done".toString()
     Map flags = _hubVarsRuleFlags(status)
     if (flags == null) return "its stopped and paused state could not be read after Done"
     if (flags.stopped != rule.stopped || flags.paused != rule.paused) {
@@ -15436,12 +15471,8 @@ private String _dateTimeKindRule(String kind) {
 private Map _setHubVariableValue(String name, hubVar, value) {
     String type = hubVar.type?.toString()?.toLowerCase()
     Map body = [name: name]
-    String text
-    if (type == "datetime") {
-        Map dt = _dateTimeForKind(name, value, hubVar.value)
-        body.putAll(_dateTimeBody(dt))
-        text = dt.stored
-    } else {
+    String text = null
+    if (type != "datetime") {
         text = _hubVarValueText(name, type, value)
         body.value = text
     }
@@ -15451,6 +15482,11 @@ private Map _setHubVariableValue(String name, hubVar, value) {
     if (row == null) return _hubVarsGoneFailure(name)
     Map linked = _hubVarsLinkedFailure(name, row)
     if (linked != null) return linked
+    if (type == "datetime") {
+        Map dt = _dateTimeForKind(name, value, row.value)
+        body.putAll(_dateTimeBody(dt))
+        text = dt.stored
+    }
     body.expectedValue = row.value?.toString()
     try { _hubVarsNativePost("update", body) }
     catch (Exception e) {
@@ -15628,7 +15664,7 @@ def _getAllToolDefinitions_partVariables() {
         ],
         [
             name: "hub_get_variable",
-            description: "Get one variable's current value by name; includeDependents=true also lists the apps referencing a hub variable, includeHistory=true its recent changes. For other windows or more rows, use hub_list_device_events(attribute='variable:<name>') with no deviceId or appId.[[FLAT_TRIM]] Searches the hub-variable namespace first, then falls back to rule-engine variables; use hub_list_variables to enumerate. includeDependents reads the hub's Hub Variables page, returning appsUsing as {id, label} (including apps that use the connector device, also listed in connectorAppsUsing), coverageNote, and the connector/Hub Mesh details connectorType/connectorLabel, meshShared and linked/sourceHubName — apps that never register their use (e.g. webCoRE) are not covered, and a failed registry read is reported via dependentsError without failing the call. includeHistory returns history {events, count, hoursBack} for the last 24 hours (up to 100 rows, newest first), or historyError without failing the call; events from before a rename stay under the old name. See hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
+            description: "Get one variable's current value by name; includeDependents=true also lists the apps referencing a hub variable, includeHistory=true its recent changes. For other windows or more rows, use hub_list_device_events(attribute='variable:<name>') with no deviceId or appId.[[FLAT_TRIM]] Searches the hub-variable namespace first, then falls back to rule-engine variables; use hub_list_variables to enumerate. includeDependents reads the hub's Hub Variables page, returning appsUsing as {id, label} (including apps that use the connector device, also listed in connectorAppsUsing), coverageNote, and the connector/Hub Mesh details connectorType/connectorLabel, meshShared and linked/sourceHubName — apps that never register their use (e.g. webCoRE) are not covered, and a failed registry read is reported via dependentsError without failing the call. includeHistory returns history {events, count, hoursBack} for the last 24 hours (up to 100 rows, newest first; older rows are left out with truncated=true and a historyNote when they would not fit the response), or historyError without failing the call; events from before a rename stay under the old name. See hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -15648,8 +15684,8 @@ def _getAllToolDefinitions_partVariables() {
                     name: [type: "string", description: "Variable name"],
                     value: [description: "New value: text, a number, or true/false; not a JSON object or array.[[FLAT_TRIM]] A DateTime takes text such as 2026-02-04T14:00 or a {date, time} map. Optional when meshShared is given.[[/FLAT_TRIM]]"],
                     increment: [type: "number", description: "[[FLAT_TRIM]]Add this amount to a Number/Decimal hub variable (instead of value; send alone). A Number takes a whole amount only.[[/FLAT_TRIM]]"],
-                    newName: [type: "string", description: "Rename this hub variable.[[FLAT_TRIM]] Send alone (force may go with it). The hub keeps the value and connector and repoints Rule Machine rules to the new name; the tool then presses Done on each running or paused rule that uses it so it listens on the new name. Refused when another kind of app uses it, unless force=true. Change events from before the rename stay under the old name.[[/FLAT_TRIM]]"],
-                    force: [type: "boolean", description: "With newName only: rename even when apps other than Rule Machine rules use the variable.[[FLAT_TRIM]] Their handling of a rename is not verified; they come back in appsNotUpdated.[[/FLAT_TRIM]]"],
+                    newName: [type: "string", description: "Rename this hub variable.[[FLAT_TRIM]] Send alone (force may go with it). The hub keeps the value and connector and repoints Rule Machine rules to the new name; the tool then presses Done on each running or paused rule that uses it so it listens on the new name. Refused when another kind of app uses it, unless force=true; always refused when it is the current name or an app using it is protected. Change events from before the rename stay under the old name.[[/FLAT_TRIM]]"],
+                    force: [type: "boolean", description: "With newName only: rename even when apps other than Rule Machine rules use the variable.[[FLAT_TRIM]] Their handling of a rename is not verified; they come back in appsNotUpdated. Does not override Protected apps.[[/FLAT_TRIM]]"],
                     meshShared: [type: "boolean", description: "Hub Mesh: share/unshare this hub variable.[[FLAT_TRIM]] true shares into the mesh, false unshares; hub variables only; may accompany value or stand alone.[[/FLAT_TRIM]]"]
                 ],
                 required: ["name"]
@@ -36807,7 +36843,7 @@ The returned `source` field says which one matched (the hub-variable namespace i
 - **Empty vs unknown:** `appsUsing:[]`, `count:0` means no app currently references the hub variable. `includeDependents` applies only to hub variables; it is ignored for a rule-engine variable (no hub in-use registry), so no `appsUsing` field appears. If the registry cannot be read, the response carries `dependentsError`/`dependentsNote` rather than a misleading empty list — the whole call still succeeds.
 - **Coverage caveat:** only apps that register Hub Variable use with the hub appear (Rule Machine, Room Lighting, Thermostat Scheduler, and other registering apps — what the page shows in orange). Apps that never register their use, such as webCoRE pistons, are not covered; `coverageNote` says so.
 
-**`includeHistory=true` — the hub variable's recent changes.** Opt-in. Returns `history`: `{events, count, hoursBack}`, the same `variable:<name>` rows `hub_list_device_events(attribute='variable:<name>')` returns for its default window (the last 24 hours, up to 100 rows, newest first; `truncated:true` when more matched). For another window or more rows, use `hub_list_device_events` as below. A failed read returns `historyError`/`historyNote` and the call still succeeds. Ignored for a rule-engine variable.
+**`includeHistory=true` — the hub variable's recent changes.** Opt-in. Returns `history`: `{events, count, hoursBack}`, the same `variable:<name>` rows `hub_list_device_events(attribute='variable:<name>')` returns for its default window (the last 24 hours, up to 100 rows, newest first; `truncated:true` when more matched). When long values would not fit the response, the oldest rows are left out: `truncated:true`, `count` is the rows kept, and `historyNote` says how to read the rest. For another window or more rows, use `hub_list_device_events` as below. A failed read returns `historyError`/`historyNote` and the call still succeeds. Ignored for a rule-engine variable.
 
 ### When a hub variable changed
 
@@ -36825,7 +36861,7 @@ The write carries the stored text the tool read just before it; if another write
 
 ### hub_set_variable: newName
 
-`newName` renames a hub variable. Send it alone (not with `value`, `increment` or `meshShared`; `force` may go with it); a rule-engine variable cannot be renamed. The hub keeps the value and the connector (its label follows the new name), and repoints each Rule Machine rule's triggers, conditions, set-variable actions and `%name%` text to the new name. It does not move a running rule's subscription, which stays on `variable:<old name>` until the rule's Done runs again, so the tool first reads which apps use the variable directly (what `hub_get_variable(includeDependents=true)` lists; apps that use only its connector device are unaffected, since the device keeps its id) and, after the rename, presses Done once on each running or paused Rule Machine rule among them, then checks that it no longer subscribes to `variable:<old name>` and is still running or paused as before. A paused rule stays paused. A stopped rule is left alone: Done would start it, and Start subscribes to the new name. When an app that is not a Rule Machine rule uses the variable (a Button Rule, the Hub Mesh app of a shared variable, any other app), or an app's status page or the list of apps cannot be read, the rename is refused and nothing is changed, naming those apps; pass `force=true` to rename anyway (their handling of a rename is not verified). The hub checks the new name and refuses a bad one or one already in use, with its reason in `error`; when the outcome is unknown, check both names with hub_get_variable before retrying. The tool does not refuse a rename of a Hub Mesh mirror; the hub's own rename decides. The result carries `name` (the new name), `previousName`, and, when not empty, `rulesUpdated` (rules whose Done ran and moved the subscription), `rulesStopped` (stopped rules left alone) and `appsNotUpdated` (other apps, only with `force`), each as `[{id, label}]`. When a rule's Done is rejected or fails, or the rule still subscribes to the old name afterwards, the result is `success:false` with `renamed:true` and `rulesNotUpdated` (`[{id, label, reason}]`): the variable WAS renamed, so do not rename it again; open each listed rule and press Done (or Stop, then Start). Done is never sent twice. Change events from before the rename stay under `variable:<old name>`; later ones are under the new name.
+`newName` renames a hub variable. Send it alone (not with `value`, `increment` or `meshShared`; `force` may go with it); a rule-engine variable cannot be renamed. The hub keeps the value and the connector (its label follows the new name), and repoints each Rule Machine rule's triggers, conditions, set-variable actions and `%name%` text to the new name. It does not move a running rule's subscription, which stays on `variable:<old name>` until the rule's Done runs again, so the tool first reads which apps use the variable directly (what `hub_get_variable(includeDependents=true)` lists; apps that use only its connector device are unaffected, since the device keeps its id) and, after the rename, presses Done once on each running or paused Rule Machine rule among them, then checks that it no longer subscribes to `variable:<old name>`, subscribes to `variable:<new name>` if the old name was one of its triggers, and is still running or paused as before. A paused rule stays paused. A stopped rule is left alone: Done would start it, and Start subscribes to the new name. When an app that is not a Rule Machine rule uses the variable (a Button Rule, the Hub Mesh app of a shared variable, any other app), or an app's status page or the list of apps cannot be read, the rename is refused and nothing is changed, naming those apps; pass `force=true` to rename anyway (their handling of a rename is not verified). A rename is always refused when `newName` is the current name (a case-only change is allowed) or when an app that uses the variable is in Protected apps; `force` does not override protection. The hub checks the new name and refuses a bad one or one already in use, with its reason in `error`. When the outcome is unknown, check both names with hub_get_variable: if only the new name exists, the rename landed, so do not rename again; open each rule in `rulesPendingDone` and press Done so it listens on the new name. If the old name still exists, retry the rename. The tool does not refuse a rename of a Hub Mesh mirror; the hub's own rename decides. The result carries `name` (the new name), `previousName`, and, when not empty, `rulesUpdated` (rules whose Done ran and moved the subscription), `rulesStopped` (stopped rules left alone) and `appsNotUpdated` (other apps, only with `force`), each as `[{id, label}]`. When a rule's Done is rejected or fails, or afterwards its subscriptions cannot be read, it still subscribes to the old name, or a rule triggered by the variable does not subscribe to the new name, the result is `success:false` with `renamed:true` and `rulesNotUpdated` (`[{id, label, reason}]`): the variable WAS renamed, so do not rename it again; open each listed rule and press Done (or Stop, then Start). Done is never sent twice. Change events from before the rename stay under `variable:<old name>`; later ones are under the new name.
 
 ### hub_list_variables
 
