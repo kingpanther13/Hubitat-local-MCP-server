@@ -4117,7 +4117,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         List rows = script._mrtrRecentOperations() as List
         then:
         rows.size() == 10
-        rows.every { it.error.startsWith('H' * 400) && it.error.endsWith('T' * 100) && it.error.contains('[... 30000 characters cut;') && it.error.length() < 600 }
+        rows.every { it.error.startsWith('H' * 400) && it.error.endsWith('T' * 100) && it.error.contains('[... 30000 characters cut to fit the response limit ...]') && it.error.length() < 600 }
         script._toolResultEnvelopeBytes([recentWrites: rows]) < script._responseSizeLimitBytes()
     }
 

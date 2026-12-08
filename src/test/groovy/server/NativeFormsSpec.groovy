@@ -1638,6 +1638,39 @@ class NativeFormsSpec extends ToolSpecBase {
         reply.oversizedNote.endsWith('shortens each control title over 64 characters to its first 20 and last 40, and gives the defaults reports as counts; the steps listed in completed ran.')
     }
 
+    def 'a middle cut never splits a character at either end, and never makes text longer'() {
+        given:
+        String emoji = new String(Character.toChars(0x1F4A1))
+        expect: 'a pair straddling the tail boundary is dropped whole'
+        script._cutTextMiddle('x' * 30 + emoji + 'y' * 39, 20, 40, 4, '...') == 'x' * 20 + '...' + 'y' * 39
+        and: 'a cut that would save no more than its marker adds leaves the text whole'
+        script._cutTextMiddle('E' * 1030, 700, 300, 0) == 'E' * 1030
+        and: 'slack 0 cuts as soon as the saving is real'
+        script._cutTextMiddle('E' * 1200, 700, 300, 0) == 'E' * 700 + ' [... 200 characters cut to fit the response limit ...] ' + 'E' * 300
+    }
+
+    def 'the minimal reply cuts an error just over 1000 characters, keeps labelRestored and names only what it shortened'() {
+        when:
+        def reply = script._nfFitReply([success: true, ruleId: 42, completed: [[kind: 'submit', page: 'edit', retained: false]], closed: true, compact: true,
+            notRetained: [reason: 'r'], labelRestored: true, note: 'label put back', error: 'E' * 1200, localVariablesError: 'X' * 150000,
+            page: [name: 'edit'], controls: [], oversizedNote: 'O'], 'ruleId')
+        then:
+        reply.containsKey('responseLimitNote')
+        reply.error.contains('[... 200 characters cut')
+        reply.note == 'label put back' && reply.labelRestored == true
+        reply.responseLimitNote.contains('and shortens the error;') && !reply.responseLimitNote.contains('error and note')
+    }
+
+    def 'a failure cuts the note before the vendor error, and the last-resort reply keeps navigatedPage'() {
+        when:
+        def noteFirst = script._nfFitFailure([success: false, appId: 42, completed: [], remainingSteps: 1, error: 'E' * 40000, note: 'N' * 80000], 'appId')
+        def lastResort = script._nfFitFailure([success: false, appId: 42, completed: [[kind: 'submit', page: 'edit']], remainingSteps: 0, closed: true,
+            navigatedAppId: 43, navigatedPage: 'next', backup: [detail: 'B' * 150000], error: 'boom'], 'appId')
+        then:
+        noteFirst.error == 'E' * 40000 && noteFirst.note.contains('characters cut to fit the response limit')
+        lastResort.navigatedAppId == 43 && lastResort.navigatedPage == 'next' && lastResort.containsKey('responseLimitNote')
+    }
+
     def 'a title is shortened only past 64 characters, never splits a character, and a missing or non-text title is left alone'() {
         given:
         String emoji = new String(Character.toChars(0x1F4A1))

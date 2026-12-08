@@ -6927,6 +6927,7 @@ def updated() {}
             info = self.client.call_tool("hub_get_info", {})
             assert not info.get("responseTooLarge"), f"hub_get_info was replaced for its size: {info}"
             rows = [r for r in info.get("recentWrites") or [] if str(r.get("appId")) == str(instance_id)]
+            assert rows, f"recentWrites has no row for app {instance_id}: {info.get('recentWrites')}"
             assert all(len(str(r.get("error") or "")) < 600 for r in rows), f"recentWrites kept a long error: {rows}"
         finally:
             if instance_id:

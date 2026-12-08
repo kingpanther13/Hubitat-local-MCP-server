@@ -1579,6 +1579,19 @@ int _toolResultEnvelopeBytes(Map result) {
     _resultFitBytes(groovy.json.JsonOutput.toJson(jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(result)]]])))
 }
 
+// Cuts the middle out of text too long for a reply: the head says what went wrong and the tail carries any advice
+// appended to it. Text within head + tail + slack, or whose cut would save no more than the marker adds, is left
+// whole, and a cut never splits a surrogate pair.
+String _cutTextMiddle(Object text, int head, int tail, int slack = 500, String marker = null) {
+    String s = text?.toString()
+    if (s == null || s.length() <= head + tail + slack) return s
+    int end = head, start = s.length() - tail
+    if (end > 0 && (int) s.charAt(end - 1) >= 0xD800 && (int) s.charAt(end - 1) <= 0xDBFF) end--
+    if (start < s.length() && (int) s.charAt(start) >= 0xDC00 && (int) s.charAt(start) <= 0xDFFF) start++
+    String cut = marker ?: " [... ${start - end} characters cut to fit the response limit ...] ".toString()
+    start - end <= cut.length() ? s : s.substring(0, end) + cut + s.substring(start)
+}
+
 def handleHealth() {
     if (!_transportEnabled()) {
         return render(status: 403, contentType: "application/json",
@@ -4950,10 +4963,7 @@ def _mrtrRecentOperations(int limit = 10) {
                 if (result.containsKey(it)) row.put(it, result.get(it))
             }
             // Ten rows each carrying a long error would push hub_get_info past the response limit.
-            String error = row.error instanceof CharSequence ? row.error.toString() : null
-            if (error != null && error.length() > 500) {
-                row.error = "${error.take(400)} [... ${error.length() - 500} characters cut; the write's own reply had the full text] ${error.substring(error.length() - 100)}".toString()
-            }
+            if (row.error instanceof CharSequence) row.error = _cutTextMiddle(row.error, 400, 100, 0)
             if (result.device instanceof Map && result.device.id != null) row.deviceId = result.device.id
         }
         rows << row
