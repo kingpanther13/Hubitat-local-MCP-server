@@ -444,6 +444,24 @@ class NativeFormsSpec extends ToolSpecBase {
         calls.isEmpty()
     }
 
+    def 'a closed form reply that would pass the response limit is fitted and keeps its navigation'() {
+        given:
+        model.configPage.sections[0].input << [element: 'paragraph', description:
+            "<a href='/installedapp/configure/43/selectActions?resetScroll=true'>Child</a>"]
+        def opened = open()
+        script.metaClass.getAppByAppId = { Long id ->
+            [id: id, parentAppId: id == 43L ? 42 : null, appType: [namespace: 'hubitat'], disabled: false]
+        }
+        script.metaClass._toolResultEnvelopeBytes = { Map r -> r.containsKey('responseLimitNote') ? 100 : 200000 }
+        when:
+        def result = submit([:], opened.controls.find { it.kind == 'local_app' }.controlId)
+        then:
+        result.success && result.closed
+        result.navigatedAppId == 43L && result.navigatedPage == 'selectActions'
+        result.completed.size() == 1
+        result.containsKey('responseLimitNote')
+    }
+
     def 'local app handoff refuses accompanying fields without discarding them'() {
         given:
         model.configPage.sections[0].input << [element: 'paragraph', description:
@@ -1540,9 +1558,9 @@ class NativeFormsSpec extends ToolSpecBase {
         Map base = [success: false, appId: 42, partial: true, completed: [[kind: 'open', page: 'edit']], reopenRequired: true, remainingSteps: 1, backup: [skipped: true]]
         List rejected = (0..<400).collect { [name: "field${it}_".toString() + ('n' * 100), reason: 'R' * 200] }
         when:
-        def small = script._nfFitFailure(base + [error: 'boom'], 'appId')
-        def counted = script._nfFitFailure(base + [error: 'boom', defaultsPosted: ['a'], defaultsNotPosted: rejected], 'appId')
-        def cut = script._nfFitFailure(base + [error: 'H' * 3000 + 'E' * 144000 + 'T' * 3000, defaultsNotPosted: rejected], 'appId')
+        def small = script._nfFitPageless(base + [error: 'boom'], 'appId')
+        def counted = script._nfFitPageless(base + [error: 'boom', defaultsPosted: ['a'], defaultsNotPosted: rejected], 'appId')
+        def cut = script._nfFitPageless(base + [error: 'H' * 3000 + 'E' * 144000 + 'T' * 3000, defaultsNotPosted: rejected], 'appId')
         def received = rendered(cut)
         then:
         small == base + [error: 'boom']
@@ -1560,7 +1578,7 @@ class NativeFormsSpec extends ToolSpecBase {
         given:
         List rejected = (0..<400).collect { [name: "field${it}_".toString() + ('n' * 100), reason: 'R' * 200] }
         when:
-        def reply = script._nfFitFailure([success: false, appId: 42, completed: [], remainingSteps: 1, error: 'E' * 10000, defaultsNotPosted: rejected], 'appId')
+        def reply = script._nfFitPageless([success: false, appId: 42, completed: [], remainingSteps: 1, error: 'E' * 10000, defaultsNotPosted: rejected], 'appId')
         then:
         reply.error == 'E' * 10000
         reply.defaultsNotPostedCount == 400
@@ -1568,7 +1586,7 @@ class NativeFormsSpec extends ToolSpecBase {
 
     def 'a failure reply whose note alone passes the limit cuts the note and keeps a short error'() {
         when:
-        def reply = script._nfFitFailure([success: false, appId: 42, partial: true, completed: [[kind: 'open', page: 'edit']], reopenRequired: true,
+        def reply = script._nfFitPageless([success: false, appId: 42, partial: true, completed: [[kind: 'open', page: 'edit']], reopenRequired: true,
             remainingSteps: 1, backup: [skipped: true], error: 'short', note: 'H' * 3000 + 'N' * 144000 + 'T' * 500, createdAppId: 77], 'appId')
         then:
         reply.error == 'short'
@@ -1586,7 +1604,7 @@ class NativeFormsSpec extends ToolSpecBase {
             backup: [skipped: true], error: 'short', localVariablesError: 'X' * 150000, createdAppId: 77, defaultsNotPosted: [[name: 'x', reason: 'r']]]
         when:
         def done = script._nfFitReply(success, 'ruleId')
-        def failed = script._nfFitFailure(failure, 'appId')
+        def failed = script._nfFitPageless(failure, 'appId')
         then:
         done.keySet() == ['success', 'ruleId', 'completed', 'backup', 'closed', 'notRetained', 'compact', 'fieldsNotLanded', 'error', 'responseLimitNote'] as Set
         done.error.length() < 1100 && done.error.endsWith('L' * 300)
@@ -1598,7 +1616,7 @@ class NativeFormsSpec extends ToolSpecBase {
 
     def 'a minimal reply that still passes the limit keeps each step kind, the backup key and the short status keys'() {
         when:
-        def reply = script._nfFitFailure([success: false, appId: 42, partial: true, reopenRequired: true, completed: [[kind: 'open', page: 'edit']], remainingSteps: 1,
+        def reply = script._nfFitPageless([success: false, appId: 42, partial: true, reopenRequired: true, completed: [[kind: 'open', page: 'edit']], remainingSteps: 1,
             createdAppId: 77, backup: [backupKey: 'rm-rule_42_x', detail: 'B' * 150000], error: 'boom'], 'appId')
         then:
         reply == [success: false, appId: 42, partial: true, reopenRequired: true, remainingSteps: 1, createdAppId: 77, completed: [[kind: 'open']],
@@ -1609,7 +1627,7 @@ class NativeFormsSpec extends ToolSpecBase {
 
     def 'the minimal failure reply keeps the note that says the error is only partly masked'() {
         when:
-        def reply = script._nfFitFailure([success: false, appId: 42, completed: [], remainingSteps: 1, error: 'E' * 3000,
+        def reply = script._nfFitPageless([success: false, appId: 42, completed: [], remainingSteps: 1, error: 'E' * 3000,
             note: 'App Status could not be read' + 'n' * 3000, localVariablesError: 'X' * 150000], 'appId')
         then:
         reply.containsKey('responseLimitNote')
@@ -1619,7 +1637,7 @@ class NativeFormsSpec extends ToolSpecBase {
 
     def 'a failure reply whose note overflows cuts only the note when that fits, keeping a long error whole'() {
         when:
-        def reply = script._nfFitFailure([success: false, appId: 42, completed: [], remainingSteps: 1, error: 'E' * 10000, note: 'N' * 150000], 'appId')
+        def reply = script._nfFitPageless([success: false, appId: 42, completed: [], remainingSteps: 1, error: 'E' * 10000, note: 'N' * 150000], 'appId')
         then:
         reply.error == 'E' * 10000
         reply.note.contains('characters cut to fit the response limit')
@@ -1636,6 +1654,20 @@ class NativeFormsSpec extends ToolSpecBase {
         reply.controls.size() == 300 && reply.controls.every { it.title.length() == 63 && it.title.endsWith('Will Be Activated' + 'x' * 23) }
         reply.defaultsNotPostedCount == 400 && !reply.containsKey('controlIds')
         reply.oversizedNote.endsWith('shortens each control title over 64 characters to its first 20 and last 40, and gives the defaults reports as counts; the steps listed in completed ran.')
+    }
+
+    def 'a middle cut hides an access token before cutting, so a cut cannot strip the label and keep the token'() {
+        given:
+        String token = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890'
+        String text = 'X' * 1000 + ' http://h/apps/api/1/x?access_token=' + token + '&pad=' + 'p' * 59
+        when:
+        settingsMap.redactAccessTokens = on
+        String cut = script._cutTextMiddle(text, 400, 100, 0)
+        then:
+        cut.contains(token) == !on
+        cut.contains('characters cut to fit the response limit')
+        where:
+        on << [true, false]
     }
 
     def 'a middle cut never splits a character at either end, and never makes text longer'() {
@@ -1663,8 +1695,8 @@ class NativeFormsSpec extends ToolSpecBase {
 
     def 'a failure cuts the note before the vendor error, and the last-resort reply keeps navigatedPage'() {
         when:
-        def noteFirst = script._nfFitFailure([success: false, appId: 42, completed: [], remainingSteps: 1, error: 'E' * 40000, note: 'N' * 80000], 'appId')
-        def lastResort = script._nfFitFailure([success: false, appId: 42, completed: [[kind: 'submit', page: 'edit']], remainingSteps: 0, closed: true,
+        def noteFirst = script._nfFitPageless([success: false, appId: 42, completed: [], remainingSteps: 1, error: 'E' * 40000, note: 'N' * 80000], 'appId')
+        def lastResort = script._nfFitPageless([success: false, appId: 42, completed: [[kind: 'submit', page: 'edit']], remainingSteps: 0, closed: true,
             navigatedAppId: 43, navigatedPage: 'next', backup: [detail: 'B' * 150000], error: 'boom'], 'appId')
         then:
         noteFirst.error == 'E' * 40000 && noteFirst.note.contains('characters cut to fit the response limit')
@@ -1693,7 +1725,7 @@ class NativeFormsSpec extends ToolSpecBase {
         int measured = 0
         script.metaClass._toolResultEnvelopeBytes = { Map result -> measured++; throw new IllegalStateException('unmeasurable') }
         when:
-        def reply = script._nfFitFailure(failure, 'appId')
+        def reply = script._nfFitPageless(failure, 'appId')
         then:
         reply.is(failure)
         measured > 0

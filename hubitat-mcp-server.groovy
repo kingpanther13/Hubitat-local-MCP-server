@@ -1581,10 +1581,13 @@ int _toolResultEnvelopeBytes(Map result) {
 
 // Cuts the middle out of text too long for a reply: the head says what went wrong and the tail carries any advice
 // appended to it. Text within head + tail + slack, or whose cut would save no more than the marker adds, is left
-// whole, and a cut never splits a surrogate pair.
+// whole, and a cut never splits a surrogate pair. Access tokens are hidden first, when that setting is on: the
+// response's own redaction finds a token by its access_token= label, which a cut can remove while keeping the token.
 String _cutTextMiddle(Object text, int head, int tail, int slack = 500, String marker = null) {
     String s = text?.toString()
     if (s == null || s.length() <= head + tail + slack) return s
+    if (_redactsAccessTokens()) s = _redactAccessTokens(s)?.toString()
+    if (s.length() <= head + tail + slack) return s
     int end = head, start = s.length() - tail
     if (end > 0 && (int) s.charAt(end - 1) >= 0xD800 && (int) s.charAt(end - 1) <= 0xDBFF) end--
     if (start < s.length() && (int) s.charAt(start) >= 0xDC00 && (int) s.charAt(start) <= 0xDFFF) start++

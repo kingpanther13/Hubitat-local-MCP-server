@@ -619,13 +619,14 @@ private Map _nfBackup(Long id, def nativeApp, String page) {
     _rmBackupBeforeEdit(id.toInteger(), 'pre-native-form', page)
 }
 
-// A failed call's reply carries no page, but its defaults reports and the page's error text can still pass the
-// response limit, and the server's replacement would lose completed and remainingSteps.
-private Map _nfFitFailure(Map result, String idKey) {
-    try { return _nfFitFailureUnguarded(result, idKey) } catch (Exception unmeasured) { return result }
+// A failed call's reply, or one whose form closed (a Done, or navigation away), carries no page, but its defaults
+// reports and error text can still pass the response limit, and the server's replacement would lose completed and
+// remainingSteps.
+private Map _nfFitPageless(Map result, String idKey) {
+    try { return _nfFitPagelessUnguarded(result, idKey) } catch (Exception unmeasured) { return result }
 }
 
-private Map _nfFitFailureUnguarded(Map result, String idKey) {
+private Map _nfFitPagelessUnguarded(Map result, String idKey) {
     int budget = _nfReplyBudget()
     if (_toolResultEnvelopeBytes(result) <= budget) return result
     Map counted = _nfCountDefaults(result)
@@ -880,7 +881,8 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
             }
         }
         Map result = [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]) + (context ? _nfOversizedReply(_nfMaskPage(_nfPublic(context, optionsFor), _nfPageMask(id, nativeApp, pageLock, context, pageSettings)), notRetained, optionsFor) : [closed: true]) + _nfLabelReport(labelOutcome)
-        context && notRetained ? _nfFitReply(result, idKey) : result
+        // A reply whose page is kept between calls is not fitted here.
+        context ? (notRetained ? _nfFitReply(result, idKey) : result) : _nfFitPageless(result, idKey)
     } catch (Exception failure) {
         // The page's own error text can quote a stored value (RM's "For input string" quotes the setting it failed on),
         // so it is masked as the page would be.
@@ -905,7 +907,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
             error = "The form failed, and its error text could not be masked (${unmasked.class.name}), so it is left out.".toString()
         }
         _nfLogFailure("${toolName} form failed for app ${id}: ${error}".toString(), failure, mask)
-        _nfFitFailure([success: false, (idKey): id, partial: attempted, completed: completed, error: error,
+        _nfFitPageless([success: false, (idKey): id, partial: attempted, completed: completed, error: error,
          reopenRequired: attempted, remainingSteps: args.steps.size() - completed.size()] + (unread ? [note: _nfUncheckedNote(unread)] : [:]) + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (backup == null ? [:] : [backup: backup]) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page, closed: true] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]), idKey)
     } finally { _nfRelease(id) }
 }
