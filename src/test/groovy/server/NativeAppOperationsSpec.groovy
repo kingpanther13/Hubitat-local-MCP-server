@@ -1177,19 +1177,23 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         !gets.any { it.startsWith('/installedapp/configure/json/') }
     }
 
-    def 'an update drops the caller cached form context of the app it changed'() {
+    def 'an update drops every caller cached form context and too-large record of the app it changed, and only that app'() {
         given:
         existing(70L)
         pages['/installedapp/configure/json/70'] = [page(70L, notifierInputs(), [settings: [origLabel: 'N']]),
             page(70L, notifierInputs(), [settings: [origLabel: 'N', logging: 'true']])]
         sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()] = [appId: 70L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS')['other:caller'] = [appId: 70L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS')['third:caller'] = [appId: 71L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_OVERSIZED')['fourth:caller'] = [appId: 70L, page: 'onDevicesPage', expires: Long.MAX_VALUE]
 
         when:
         def result = update(70L, [fields: [logging: true]])
 
         then:
         result.success
-        !sharedMap('NATIVE_FORM_CONTEXTS').containsKey(script._nfCallerKey())
+        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['third:caller'] as Set
+        sharedMap('NATIVE_FORM_OVERSIZED').isEmpty()
     }
 
     def 'an app whose default page does not render is refused before any write'() {

@@ -1450,15 +1450,63 @@ class NativeFormsSpec extends ToolSpecBase {
         result.fields.find { it.name == 'selection' }.options.size() == 2
     }
 
-    def 'a write outside the form workflow clears the too-large record with the kept pages'() {
+    def 'a compact page keeps what a submit is checked against, hides a download-only file, and keeps requested device choices'() {
+        given:
+        addButtons(260)
+        devices = (1..40).collect { [id: it + 100, label: "Device ${it}".toString()] }
+        model.configPage.sections[0].input << [element: 'input', name: 'export', type: 'download-text', filename: 'rules.json', filecontent: 'x' * 500]
+        when:
+        def result = script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'open']], optionsFor: ['devices']])
+        then:
+        result.compact == true
+        result.fields.find { it.name == 'count' }.range == '0..10'
+        result.fields.find { it.name == 'credential' }.redacted == true
+        def export = result.fields.find { it.name == 'export' }
+        export.supported == false && export.valueLength == 500 && !export.containsKey('value') && export.filename == 'rules.json'
+        result.fields.find { it.name == 'devices' }.options.size() > 32
+        !result.fields.find { it.name == 'devices' }.containsKey('optionCount')
+    }
+
+    def 'a compact control keeps its confirmation, its link target and a reload without submitOnChange'() {
+        when:
+        def reply = script._nfOversizedReply([fields: [], controls: [
+            [controlId: 'wipe||', name: 'wipe', title: 'Wipe', kind: 'button', submitOnChange: false, confirmation: 'Erase everything?', disabled: false],
+            [controlId: 'go||', name: 'go', title: 'Go', kind: 'href', page: 'next', submitOnChange: true]
+        ]], [reason: 'more than 256 fields or controls'], [])
+        then:
+        reply.controls[0] == [controlId: 'wipe||', title: 'Wipe', submitOnChange: false, confirmation: 'Erase everything?']
+        reply.controls[1] == [controlId: 'go||', title: 'Go', kind: 'href', page: 'next']
+    }
+
+    def 'a write outside the form workflow clears every caller\'s kept page and too-large record for the app'() {
         given:
         addButtons(260)
         assert open().notRetained
+        script.callerClient = [id: 'second']
+        model.configPage.sections[0].input.removeAll { it.name ==~ /b\d+/ }
+        assert open().success
         when:
         script._nfForgetApp(42L)
-        def result = submit([:], 'b5||')
+        def second = submit([count: 1])
+        script.callerClient = null
+        def first = submit([:], 'b5||')
         then:
-        result.error == 'Open the native form first; its context has expired or is unavailable'
+        second.error == 'Open the native form first; its context has expired or is unavailable'
+        first.error == 'Open the native form first; its context has expired or is unavailable'
+        cachedContexts().isEmpty()
+    }
+
+    def 'a call that fails after a page too large to keep clears its record, so the next submit gets the ordinary refusal'() {
+        given:
+        addButtons(260)
+        replies << [status: 200, data: JsonOutput.toJson([status: 'success', errorMessage: 'Rule is busy'])]
+        when:
+        def failed = script.toolCallAppForm([appId: 42, confirm: true, steps: [
+            [kind: 'open'], [kind: 'submit', expectPage: 'edit', fields: [count: 1]]]])
+        def later = submit([:], 'b5||')
+        then:
+        !failed.success
+        later.error == 'Open the native form first; its context has expired or is unavailable'
     }
 
     def 'a page past the byte bound runs within the call and is not kept'() {

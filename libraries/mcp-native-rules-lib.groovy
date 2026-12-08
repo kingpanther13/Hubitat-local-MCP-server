@@ -3216,7 +3216,7 @@ private Map _naCreate(Map args) {
         }
         result.note = notes.join(' ') + guide
         return result
-    } finally { _nfForget(parentId); _nfRelease(parentId) }
+    } finally { _nfForgetApp(parentId); _nfRelease(parentId) }
 }
 
 private Map _naSetBut(Map context, String name) { context.controls.values().find { it.kind == 'button' && it.stateAttribute == 'setBut' && it.name == name } }
@@ -3295,7 +3295,7 @@ private Map _naCreateButtonRule(Map args) {
             ". Open it with hub_set_native_app(operation:'form', appId:${controllerId}, args:{steps:[{kind:'open'}]}, confirm:true) before retrying" +
             (backup?.backupKey ? "; hub_restore_backup(backupKey:'${backup.backupKey}') returns it to its state before this call." : '.') + guide).toString()
         return partial
-    } finally { _nfForget(controllerId); _nfRelease(controllerId) }
+    } finally { _nfForgetApp(controllerId); _nfRelease(controllerId) }
 }
 
 // What the browser does on an app's page: set the fields, press the page's Done, and on a sub-page
@@ -3394,7 +3394,7 @@ private Map _naUpdate(Long id, Map args) {
         return _naUpdateFailure(id, refused, backup, true, guide)
     } catch (Exception failure) {
         return _naUpdateFailure(id, failure, backup, attempted, guide)
-    } finally { _nfForget(id); _nfRelease(id) }
+    } finally { _nfForgetApp(id); _nfRelease(id) }
 }
 
 private Map _naUpdateFailure(Long id, Exception failure, Map backup, boolean attempted, String guide) {

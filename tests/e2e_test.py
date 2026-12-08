@@ -6709,19 +6709,24 @@ class TestRunner:
             label = f"{SCAFFOLD_PREFIX}RL_Dimmer_{n}"
             if label not in found:
                 print(f"    [SCAFFOLD] creating {label} -- reused by later runs")
-                try:
-                    self.client.call_tool("hub_manage_virtual_device", {
-                        "action": "create", "deviceType": "Virtual Dimmer", "deviceLabel": label, "confirm": True})
-                except (McpError, McpToolError, requests.HTTPError) as exc:
-                    if "504" not in str(exc):
-                        raise
-                    print(f"    create {label} response lost to relay 504 -- verifying by label lookup")
-                    time.sleep(3.0)
-                again = self.client.call_tool("hub_list_devices", {"scope": "all", "labelFilter": label, "fields": ["id", "label"]})
-                again_rows = again if isinstance(again, list) else again.get("devices", [])
-                match = next((r for r in again_rows if r.get("label") == label), None)
-                assert match, f"the {label} scaffold was not found after its create"
-                found[label] = str(match["id"])
+
+                def lookup(label: str = label) -> str | None:
+                    again = self.client.call_tool("hub_list_devices", {"scope": "all", "labelFilter": label, "fields": ["id", "label"]})
+                    again_rows = again if isinstance(again, list) else again.get("devices", [])
+                    match = next((r for r in again_rows if r.get("label") == label), None)
+                    return str(match["id"]) if match else None
+
+                cw = self._soft_write(
+                    lambda label=label: self.client.call_tool("hub_manage_virtual_device", {
+                        "action": "create", "deviceType": "Virtual Dimmer", "deviceLabel": label, "confirm": True}),
+                    lookup, f"{label} create")
+                if cw["relayDropped"]:
+                    assert cw["committed"], f"{label} create lost to relay 504 and never committed"
+                    dev_id = cw["evidence"]
+                else:
+                    dev_id = lookup()
+                assert dev_id, f"the {label} scaffold was not found after its create"
+                found[label] = dev_id
             ids.append(found[label])
         return ids
 
@@ -6767,6 +6772,7 @@ class TestRunner:
 
             opened = self._native_app_form(app_id, {"kind": "open", "page": "onDevicesPage", "from": "mainPage"})
             assert opened.get("closed") is True and opened.get("compact") is True, f"oversized reply shape: {opened.get('notRetained')}"
+            assert "in one call" in str(opened.get("oversizedNote")), f"oversizedNote missing or changed: {opened.get('oversizedNote')}"
             assert opened["notRetained"]["controls"] > 256 or opened["notRetained"].get("bytes", 0) > 24576, opened["notRetained"]
             assert all(set(c) <= {"controlId", "title", "kind", "page", "confirmation", "submitOnChange", "disabled"} for c in opened["controls"]), opened["controls"][:3]
             device, mode = dimmers[0], modes[0]

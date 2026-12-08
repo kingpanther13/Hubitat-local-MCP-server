@@ -309,6 +309,7 @@ private Map _nfCache(String key, Map context) {
         return _nfNotRetained(key, context, [reason: 'execution descriptors over 24 KiB', fields: context.get('fields').size(), controls: context.controls.size(), bytes: size])
     }
     cached.bytes = size
+    // This page replaces any too-large one, whether it is kept below or the shared capacity check throws.
     NATIVE_FORM_OVERSIZED.remove(key)
     synchronized (NATIVE_FORM_CONTEXTS) {
         NATIVE_FORM_CONTEXTS.entrySet().findAll { entry -> entry.value.expires < now() && !NATIVE_FORM_BUSY.containsKey(entry.key) }.each { entry -> NATIVE_FORM_CONTEXTS.remove(entry.key) }
@@ -336,7 +337,7 @@ void _nfForgetApp(Object id) {
 }
 
 private String _nfOneCallAdvice() {
-    'Open it again and send the open, the submits and the Done in one call, using the controlIds from that page or from hub_get_app_config; a call holds at most 16 steps, so a larger change goes in several such calls, each with its own open and Done.'
+    'Open it again and send the open, the submits and the Done (or Dones) that save the page in one call, using the controlIds from that page or from hub_get_app_config; a call holds at most 16 steps, so a larger change goes in several such calls, each with its own open and Dones. See hub_get_tool_guide(section=\'set_native_app_reference\'), or set_rule_reference for a rule.'
 }
 
 // The refusal for a submit with nothing kept to submit against.
@@ -522,9 +523,10 @@ private Map _nfMaskPage(Map pub, Map pageMask) {
 }
 
 // A page too large to keep is also too large to return whole (a 300-control Room Lighting page is over 50,000
-// characters, more than some clients accept from one tool call), so each control and field keeps only what a
-// caller needs to use it. A control's title carries its current state; a long option list is replaced by its count.
-private Map _nfOversizedReply(Map pub, Map notRetained) {
+// characters, more than some clients accept from one tool call), so each control keeps only what a caller needs to
+// use it (its title carries its current state), and each field drops its description, a long option list that the
+// caller did not ask for with optionsFor, and the content of a download-only file.
+private Map _nfOversizedReply(Map pub, Map notRetained, List optionsFor) {
     if (!notRetained) return pub
     pub.controls = pub.controls.collect { Map control ->
         Map out = [controlId: control.controlId, title: control.title]
@@ -535,11 +537,14 @@ private Map _nfOversizedReply(Map pub, Map notRetained) {
         out
     }
     pub.put('fields', pub.get('fields').collect { Map field ->
-        Map out = field.findAll { k, v -> k in ['name', 'type', 'title', 'value', 'multiple', 'required', 'submitOnChange', 'redacted', 'optionsAvailable'] }
-        if (field.disabled) out.disabled = true
-        if (field.options instanceof List) {
-            if (field.options.size() <= 32) out.options = field.options
-            else out.optionCount = field.options.size()
+        Map out = field.findAll { k, v -> k != 'description' }
+        if (field.options instanceof List && field.options.size() > 32 && !(field.name in optionsFor)) {
+            out.remove('options')
+            out.optionCount = field.options.size()
+        }
+        if (field.supported == false && field.value instanceof CharSequence) {
+            out.remove('value')
+            out.valueLength = field.value.length()
         }
         out
     })
@@ -719,13 +724,6 @@ private Map _nfLabelReport(Map outcome) {
     outcome?.labelRestored ? [labelRestored: true, note: _nfLabelRestoredNote()] : [:]
 }
 
-// A write outside a form workflow leaves this caller's cached page of that app stale.
-private void _nfForget(Long id) {
-    String key = _nfCallerKey()
-    if (NATIVE_FORM_CONTEXTS[key]?.appId == id) NATIVE_FORM_CONTEXTS.remove(key)
-    if (NATIVE_FORM_OVERSIZED[key]?.appId == id) NATIVE_FORM_OVERSIZED.remove(key)
-}
-
 Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
     String idKey = toolName == 'hub_set_rule' ? 'ruleId' : 'appId'
     def rawId = args.get(idKey)
@@ -811,7 +809,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 completed << [kind: step.kind, page: context.page.name] + (notRetained ? [retained: false] : [:])
             }
         }
-        [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]) + (context ? _nfOversizedReply(_nfMaskPage(_nfPublic(context, optionsFor), _nfPageMask(id, nativeApp, pageLock, context, pageSettings)), notRetained) : [closed: true]) + _nfLabelReport(labelOutcome)
+        [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]) + (context ? _nfOversizedReply(_nfMaskPage(_nfPublic(context, optionsFor), _nfPageMask(id, nativeApp, pageLock, context, pageSettings)), notRetained, optionsFor) : [closed: true]) + _nfLabelReport(labelOutcome)
     } catch (Exception failure) {
         // The page's own error text can quote a stored value (RM's "For input string" quotes the setting it failed on),
         // so it is masked as the page would be.
