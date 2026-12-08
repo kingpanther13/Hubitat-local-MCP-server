@@ -1467,96 +1467,67 @@ class NativeFormsSpec extends ToolSpecBase {
         !result.fields.find { it.name == 'devices' }.containsKey('optionCount')
     }
 
-    // Whether the server's own render of a tool result kept it, rather than replacing it for being too large.
-    private boolean rendersWhole(Map result) {
-        !JsonOutput.toJson(script._renderToolResult(1, 'hub_set_native_app', 'hub_set_native_app', [:], result)).contains('responseTooLarge')
+    // What a client receives once the server renders a tool result: the result itself, or the server's replacement
+    // for one that passes the response limit.
+    private Map rendered(Map result) {
+        def response = script._renderToolResult(1, 'hub_set_native_app', 'hub_set_native_app', [:], result)
+        String json = response instanceof Map && response.__preserialized ? response.__preserialized : JsonOutput.toJson(response)
+        def parsed = new groovy.json.JsonSlurper().parseText(json)
+        new groovy.json.JsonSlurper().parseText(parsed.result.content[0].text) as Map
     }
 
-    def 'a compact reply with quote-heavy button titles sheds the titles and keeps what ran'() {
+    def 'a compact reply too large to send returns the outcome and the controlIds, which reach the client whole'() {
         given:
         (0..<300).each { i ->
             model.configPage.sections[0].input << [element: 'input', name: "b${i}".toString(), type: 'button', title: "\"B${i}\" ".toString() + ('"q" ' * 60), submitOnChange: true]
+            model.configPage.sections[0].input << [element: 'paragraph', title: "Message ${i}".toString()]
         }
         when:
         def result = script.toolCallAppForm([appId: 42, confirm: true, steps: [
             [kind: 'open'], [kind: 'submit', expectPage: 'edit', activate: 'b5||']]])
+        def received = rendered(result)
         then:
-        result.success
         calls.find { it.path == '/installedapp/btn' }.body.name == 'b5'
-        result.completed == [[kind: 'open', page: 'edit', retained: false], [kind: 'submit', page: 'edit', retained: false]]
-        result.controls.find { it.controlId == 'b5||' } == [controlId: 'b5||']
-        result.controls.find { it.controlId.startsWith('_action_update') }.title
-        !result.containsKey('controlsOmitted')
-        result.oversizedNote.contains('button titles') && !result.oversizedNote.contains('long values')
-        rendersWhole(result)
-    }
-
-    def 'a compact reply too large on its values alone sheds the long values only'() {
-        given:
-        (0..<300).each { i ->
-            model.configPage.sections[0].input << [element: 'input', name: "f${i}".toString(), type: 'text', title: "\"F${i}\"".toString()]
-        }
-        model.settings += (0..<300).collectEntries { i -> [("f${i}".toString()): '"v" ' * 120] }
-        when:
-        def result = script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'open'], [kind: 'submit', expectPage: 'edit', fields: [count: 1]]]])
-        then:
         result.success
-        result.completed.size() == 2
+        result.completed == [[kind: 'open', page: 'edit', retained: false], [kind: 'submit', page: 'edit', retained: false]]
         result.backup.skipped == true
-        result.fields.find { it.name == 'f7' }.valueLength == 480
-        !result.fields.find { it.name == 'f7' }.containsKey('value')
-        result.fields.find { it.name == 'count' }.value == 0
-        !result.containsKey('fieldsOmitted') && !result.containsKey('controlsOmitted')
-        result.oversizedNote.contains('long values') && !result.oversizedNote.contains('button titles')
-        rendersWhole(result)
+        result.closed == true && result.notRetained.controls > 256
+        result.page.name == 'edit'
+        result.controlIds.contains('b5||') && result.controlIds.any { it.startsWith('_action_update') }
+        !result.containsKey('controls') && !result.containsKey('fields') && !result.containsKey('messages')
+        result.oversizedNote.contains('lists only its controlIds')
+        !received.responseTooLarge
+        received.completed.size() == 2
     }
 
-    def 'a compact reply leaves out its messages first, with a count'() {
+    def 'a page whose controlIds alone are too large to send returns the outcome alone, which reaches the client whole'() {
         given:
         (0..<300).each { i ->
-            model.configPage.sections[0].input << [element: 'paragraph', title: "Message ${i} ".toString() + ('"m" ' * 80)]
-        }
-        addButtons(260)
-        when:
-        def result = open()
-        then:
-        result.messagesOmitted > 0
-        result.messages == []
-        result.controls.find { it.controlId == 'b5||' }.title == 'Button 5'
-        result.oversizedNote.contains('messages') && !result.oversizedNote.contains('button titles')
-        rendersWhole(result)
-    }
-
-    def 'a compact reply whose buttons do not fit even untitled leaves them out with a count'() {
-        given:
-        (0..<300).each { i ->
-            model.configPage.sections[0].input << [element: 'input', name: "b${i}_".toString() + ('n' * 350), type: 'button', title: "B${i}".toString(), submitOnChange: true]
-        }
-        when:
-        def result = open()
-        then:
-        result.controlsOmitted == 301
-        result.controls.every { it.kind }
-        result.fields.every { (it.keySet() - ['name', 'type', 'multiple', 'required', 'optionCount']).empty }
-        result.fields.find { it.name == 'selection' }.optionCount == 2
-        result.oversizedNote.contains('the buttons')
-        rendersWhole(result)
-    }
-
-    def 'a page too large to show even shortened returns only the steps that ran'() {
-        given:
-        (0..<300).each { i ->
-            model.configPage.sections[0].input << [element: 'href', name: "l${i}_".toString() + ('n' * 350), page: "p${i}".toString(), title: "L${i}".toString()]
+            model.configPage.sections[0].input << [element: 'input', name: "b${i}_".toString() + ('n' * 400), type: 'button', title: "B${i}".toString(), submitOnChange: true]
         }
         when:
         def result = script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'open'], [kind: 'submit', expectPage: 'edit', fields: [count: 1]]]])
+        def received = rendered(result)
         then:
         result.success
         result.completed.size() == 2
         result.containsKey('backup') && result.closed == true && result.notRetained
-        !result.containsKey('controls') && !result.containsKey('fields')
-        result.oversizedNote.contains('too large to show')
-        rendersWhole(result)
+        result.page.name == 'edit'
+        !result.containsKey('controlIds') && !result.containsKey('controls') && !result.containsKey('fields')
+        result.oversizedNote.contains('only the steps that ran')
+        !received.responseTooLarge
+        received.completed.size() == 2
+    }
+
+    def 'the outcome keeps the defaults a submit posted'() {
+        when:
+        def reply = script._nfFitReply([success: true, appId: 42, completed: [[kind: 'submit', page: 'edit', retained: false]], backup: [skipped: true],
+            defaultsPosted: ['text'], defaultsNotPosted: [[name: 'x', reason: 'r']], closed: true, notRetained: [reason: 'r'], page: [name: 'edit'],
+            controls: (0..<1500).collect { [controlId: "c${it}_".toString() + ('n' * 20), title: 'T' * 60] }, fields: [], messages: [], oversizedNote: 'N'], 'appId')
+        then:
+        reply.defaultsPosted == ['text']
+        reply.defaultsNotPosted == [[name: 'x', reason: 'r']]
+        reply.controlIds.size() == 1500
     }
 
     def 'a compact reply within the response limit keeps every control'() {

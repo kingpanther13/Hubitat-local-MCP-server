@@ -6806,6 +6806,66 @@ class TestRunner:
             if not dw["relayDropped"] or dw["committed"]:
                 self._untrack_native_app(app_id)
 
+    OVERSIZED_FORM_APP: ClassVar[str] = """definition(name: "Deadman Test Target Oversized Form", namespace: "mcptest",
+    author: "ci", description: "Throwaway app code whose page is too large for one tool reply", category: "Utility",
+    iconUrl: "", iconX2Url: "")
+
+preferences { page(name: "bigPage") }
+
+def bigPage() {
+    dynamicPage(name: "bigPage", title: "Oversized form", install: true, uninstall: true) {
+        section {
+            paragraph "pressed: ${state.pressed ?: 'none'}"
+            (0..<300).each { i ->
+                input "b${i}", "button", title: "\\"B${i}\\" " + ('"q" ' * 60)
+            }
+        }
+    }
+}
+
+def appButtonHandler(String name) { state.pressed = name }
+def installed() {}
+def updated() {}
+"""
+
+    @test("native_apps")
+    def test_set_native_app_form_reply_past_the_response_limit(self) -> None:
+        # A page too large to keep whose compact reply would still pass the response limit: the server would replace
+        # the whole result, losing which steps ran, so the form returns the outcome and the page's controlIds instead.
+        # The throwaway app's page has 300 buttons with long, quote-heavy titles, and records the button pressed.
+        code_id = instance_id = None
+        try:
+            created = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"source": self.OVERSIZED_FORM_APP, "confirm": True}})
+            code_id = created.get("appId")
+            assert code_id, f"creating the oversized form app code failed: {created}"
+            inst = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"codeAppId": code_id, "confirm": True}})
+            instance_id = inst.get("instanceAppId")
+            assert inst.get("committed") is True and instance_id, f"creating the oversized form app instance failed: {inst}"
+
+            result = self._native_app_form(instance_id, {"kind": "open"}, {"kind": "submit", "expectPage": "bigPage", "activate": "b7||"})
+            assert not result.get("responseTooLarge"), f"the reply was replaced for its size: {result}"
+            assert [s.get("kind") for s in result.get("completed") or []] == ["open", "submit"], f"completed lost a step: {result.get('completed')}"
+            assert result.get("closed") is True and result.get("notRetained"), f"the page should be reported as not kept: {result}"
+            assert "controls" not in result and "b7||" in (result.get("controlIds") or []), \
+                f"an oversized reply should list the controlIds instead of the controls: {sorted(result)}"
+            assert "controlIds" in str(result.get("oversizedNote")), f"oversizedNote should say the reply was shortened: {result.get('oversizedNote')}"
+            status = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance_id, "summary": True, "includeStatus": True}})
+            pressed = {row.get("name"): row.get("value") for row in status.get("appState") or []}.get("pressed")
+            assert pressed == "b7", f"the pressed button did not run: state.pressed={pressed!r}"
+        finally:
+            if instance_id:
+                try:
+                    self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_delete_native_app", "args": {
+                        "appId": instance_id, "force": True, "confirm": True}})
+                except (McpError, McpToolError, requests.HTTPError) as exc:
+                    print(f"  [WARN] oversized form cleanup: delete instance {instance_id} failed: {exc}")
+            if code_id:
+                try:
+                    self.client.call_tool("hub_manage_code", {"tool": "hub_delete_item", "args": {
+                        "type": "app", "itemId": code_id, "confirm": True}})
+                except (McpError, McpToolError, requests.HTTPError) as exc:
+                    print(f"  [WARN] oversized form cleanup: delete code {code_id} failed: {exc}")
+
     PASSWORD_SNAPSHOT_APP: ClassVar[str] = """definition(name: "Deadman Test Target Password Snapshot", namespace: "mcptest",
     author: "ci", description: "Throwaway app code for the pre-write snapshot password check", category: "Utility",
     iconUrl: "", iconX2Url: "")

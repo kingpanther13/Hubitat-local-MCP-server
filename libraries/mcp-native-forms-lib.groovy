@@ -555,54 +555,18 @@ private Map _nfOversizedReply(Map pub, Map notRetained, List optionsFor) {
 }
 
 // Past the response limit the server replaces the whole result, which would lose which steps already ran (a button
-// pressed in this call has taken effect). So a compact page gives way in steps, each measured as the server measures
-// the response, until it fits. A button's title, which shows its current state, goes late. If nothing else is left
-// to shed, the page itself is dropped, keeping completed, the backup and the rest of the receipt.
+// pressed in this call has taken effect). So a compact page that does not fit, measured as the server measures the
+// response, is returned as the outcome plus the page's controlIds, or, if that does not fit either, the outcome alone.
+// The outcome is a handful of short keys and at most 16 completed entries, well inside the limit.
 private Map _nfFitReply(Map result, String idKey) {
     int budget = _responseSizeLimitBytes() - 2048
-    Closure fits = { _toolResultEnvelopeBytes(result) <= budget }
-    if (fits()) return result
-    List left = []
-    if (result.messages) {
-        result.messagesOmitted = result.messages.size(); result.messages = []
-        left << 'messages'
-    }
-    if (!fits()) {
-        boolean cut = false
-        result.put('fields', result.get('fields').collect { Map field ->
-            if (!(field.value instanceof CharSequence && field.value.length() > 200)) return field
-            cut = true
-            field.findAll { k, v -> k != 'value' } + [valueLength: field.value.length()]
-        })
-        if (cut) left << 'long values'
-    }
-    if (!fits() && result.controls.any { !it.kind && it.title }) {
-        result.controls = result.controls.collect { Map control -> control.kind ? control : control.findAll { k, v -> k != 'title' } }
-        left << 'button titles'
-    }
-    if (!fits()) {
-        List kept = result.controls.findAll { it.kind }
-        if (kept.size() < result.controls.size()) {
-            result.controlsOmitted = result.controls.size() - kept.size()
-            result.controls = kept
-        }
-        result.put('fields', result.get('fields').collect { Map field -> field.findAll { k, v -> k in ['name', 'type', 'multiple', 'required'] } + (field.options instanceof List ? [optionCount: field.options.size()] : [:]) })
-        left << 'the buttons and the fields\' details and options'
-    }
-    if (!fits()) {
-        result.fieldsOmitted = result.get('fields').size()
-        result.put('fields', [])
-        result.controls = result.controls.collect { Map control -> [controlId: control.controlId, kind: control.kind] }
-        if (result.unsupported) { result.unsupportedOmitted = result.unsupported.size(); result.unsupported = [] }
-        left << 'the fields and the links\' titles'
-    }
-    if (!fits()) {
-        Map receipt = result.findAll { k, v -> k in ['success', idKey, 'completed', 'backup', 'closed', 'notRetained', 'compact', 'navigatedAppId', 'navigatedPage', 'createdAppId', 'labelRestored', 'labelLost', 'fieldsNotLanded', 'error'] }
-        receipt.oversizedNote = "${result.oversizedNote} This page is too large to show within the response limit even shortened, so only the steps that ran are returned.".toString()
-        return receipt
-    }
-    result.oversizedNote = "${result.oversizedNote} To fit the response limit this reply leaves out ${left.join(', then ')}; the steps listed in completed ran.".toString()
-    result
+    if (_toolResultEnvelopeBytes(result) <= budget) return result
+    Map outcome = result.findAll { k, v -> k in ['success', idKey, 'completed', 'backup', 'closed', 'notRetained', 'defaultsPosted', 'defaultsNotPosted', 'labelRestored', 'note', 'fieldsNotLanded', 'error'] }
+    String note = result.oversizedNote
+    Map withIds = outcome + [page: result.page, controlIds: result.controls*.controlId,
+        oversizedNote: "${note} The page is too large to show within the response limit, so this reply lists only its controlIds; the steps listed in completed ran.".toString()]
+    if (_toolResultEnvelopeBytes(withIds) <= budget) return withIds
+    outcome + [page: result.page, oversizedNote: "${note} The page is too large to show within the response limit, even as a list of its controlIds, so this reply lists only the steps that ran.".toString()]
 }
 
 // The recovery point a form workflow takes before its first render: Rule Machine rules and Button
