@@ -6817,7 +6817,7 @@ def bigPage() {
         section {
             paragraph "pressed: ${state.pressed ?: 'none'}"
             (0..<300).each { i ->
-                input "b${i}", "button", title: "\\"B${i}\\" " + ('"q" ' * 60)
+                input "b${i}", "button", title: "\\"B${i}\\" " + ('"q" ' * 60) + (state.pressed == "b${i}" ? "Is Pressed" : "Not Pressed")
             }
         }
     }
@@ -6831,8 +6831,9 @@ def updated() {}
     @test("native_apps")
     def test_set_native_app_form_reply_past_the_response_limit(self) -> None:
         # A page too large to keep whose compact reply would still pass the response limit: the server would replace
-        # the whole result, losing which steps ran, so the form returns the outcome and the page's controlIds instead.
-        # The throwaway app's page has 300 buttons with long, quote-heavy titles, and records the button pressed.
+        # the whole result, losing which steps ran, so the form returns the controls with their titles shortened to the
+        # head and tail instead. The throwaway app's page has 300 buttons with long, quote-heavy titles that end in
+        # the button's state, and records the button pressed.
         code_id = instance_id = None
         try:
             created = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"source": self.OVERSIZED_FORM_APP, "confirm": True}})
@@ -6850,9 +6851,15 @@ def updated() {}
             assert [s.get("kind") for s in result.get("completed") or []] == ["open", "submit"], f"completed lost a step: {result.get('completed')}"
             assert result.get("closed") is True and result.get("notRetained") and result.get("compact") is True, \
                 f"the page should be reported as not kept and compact: {result}"
-            assert "controls" not in result and "b7||" in (result.get("controlIds") or []), \
-                f"an oversized reply should list the controlIds instead of the controls: {sorted(result)}"
-            assert "controlIds" in str(result.get("oversizedNote")), f"oversizedNote should say the reply was shortened: {result.get('oversizedNote')}"
+            controls = {c.get("controlId"): c for c in result.get("controls") or []}
+            b7 = str((controls.get("b7||") or {}).get("title"))
+            assert len(controls) == 301 and "controlIds" not in result, \
+                f"an oversized reply should keep every control with a shortened title: {sorted(result)}"
+            assert b7.startswith('"B7" ') and b7.endswith("Is Pressed") and len(b7) <= 63, \
+                f"b7's shortened title should keep its state at the end: {b7!r}"
+            assert str((controls.get("b8||") or {}).get("title")).endswith("Not Pressed"), f"b8's title lost its state: {controls.get('b8||')}"
+            assert "shortens each control title" in str(result.get("oversizedNote")), \
+                f"oversizedNote should say the titles were shortened: {result.get('oversizedNote')}"
             status = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance_id, "summary": True, "includeStatus": True}})
             pressed = {row.get("name"): row.get("value") for row in status.get("appState") or []}.get("pressed")
             assert pressed == "b7", f"the pressed button did not run: state.pressed={pressed!r}"
