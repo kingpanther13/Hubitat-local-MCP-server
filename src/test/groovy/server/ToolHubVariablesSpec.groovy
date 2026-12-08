@@ -2524,9 +2524,57 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         result.history.count == result.history.events.size()
         result.history.count > 0 && result.history.count < 100
         result.history.events == events.take(result.history.count)
-        script._resultFitBytes(groovy.json.JsonOutput.toJson(result.history)) <= 50000
-        script._resultFitBytes(groovy.json.JsonOutput.toJson(result)) < script._responseSizeLimitBytes()
+        envelopeFitBytes(result) <= script._responseSizeLimitBytes() - 4000
+
+        and: 'no fewer rows than fit: one more row would go over'
+        int kept = result.history.count
+        envelopeFitBytes(result + [history: result.history + [events: events.take(kept + 1), count: kept + 1]]) > script._responseSizeLimitBytes() - 4000
         result.historyNote == "Older changes were left out to fit the response; read them with hub_list_device_events(attribute='variable:temp') with a smaller limit or a since/until window."
+    }
+
+    // The result as tools/call sends it: JSON text inside the result envelope, measured as the response guard does.
+    private int envelopeFitBytes(Map result) {
+        script._resultFitBytes(groovy.json.JsonOutput.toJson(script.jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(result)]]])))
+    }
+
+    def "hub_get_variable includeHistory keeps the value when the history text needs escaping (#label)"() {
+        given: '40 recent changes of 1,000 characters that each escape to two or more bytes, twice over'
+        script.metaClass.getGlobalVar = { String n -> [name: n, type: 'string', value: 'current'] }
+        List events = (0..<40).collect { i -> [name: 'variable:temp', value: "${i}".padLeft(2, '0') + (ch * 1000), date: "2026-12-07T10:${i}"] }
+        script.metaClass.toolGetDeviceHistory = { Map a -> [success: true, events: events, count: 40, hoursBack: 24] }
+
+        when:
+        def response = mcpDriver.callTool('hub_get_variable', [name: 'temp', includeHistory: true])
+        def inner = mcpDriver.parseInner(response)
+
+        then: 'the response is the variable, not a size error, with the newest changes that fit'
+        response.error == null
+        !response.result.isError
+        !inner.containsKey('responseTooLarge')
+        inner.value == 'current'
+        inner.history.truncated == true
+        inner.history.count > 0 && inner.history.count < 40
+        inner.history.events*.value == events.take(inner.history.count)*.value
+        inner.historyNote.contains("hub_list_device_events(attribute='variable:temp')")
+
+        where:
+        label         | ch
+        'backslashes' | '\\'
+        'quotes'      | '"'
+    }
+
+    def "hub_get_variable includeHistory leaves a history that fits unchanged"() {
+        given:
+        script.metaClass.getGlobalVar = { String n -> [name: n, type: 'string', value: 'current'] }
+        List events = (0..<5).collect { i -> [name: 'variable:temp', value: '\\' * 1000, date: "2026-12-07T10:0${i}"] }
+        script.metaClass.toolGetDeviceHistory = { Map a -> [success: true, events: events, count: 5, hoursBack: 24] }
+
+        when:
+        def result = script.toolGetVariable([name: 'temp', includeHistory: true])
+
+        then:
+        result.history == [events: events, count: 5, hoursBack: 24]
+        !result.containsKey('historyNote')
     }
 
     def "hub_get_variable includeHistory reports a failed event read without failing the call (#label)"() {

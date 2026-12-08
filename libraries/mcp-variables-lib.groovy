@@ -168,9 +168,8 @@ private void _attachHubVarHistory(Map found, String name) {
             if (read.truncated) history.truncated = true
             if (read.matchedCount != null) history.matchedCount = read.matchedCount
             if (read.timeFilterUnparseable != null) history.timeFilterUnparseable = read.timeFilterUnparseable
-            if (_hubVarHistoryFit(history)) {
-                found.historyNote = "Older changes were left out to fit the response; read them with hub_list_device_events(attribute='variable:${name}') with a smaller limit or a since/until window.".toString()
-            }
+            String note = "Older changes were left out to fit the response; read them with hub_list_device_events(attribute='variable:${name}') with a smaller limit or a since/until window.".toString()
+            if (_hubVarHistoryFit(found, history, note)) found.historyNote = note
             found.history = history
         }
     } catch (Exception e) {
@@ -183,15 +182,20 @@ private void _attachHubVarHistory(Map found, String name) {
     }
 }
 
-// Room for the rest of the result under the response-size cap, as that cap counts it (relay re-escaping included):
-// 100 long String values would otherwise replace the whole result, current value included, with a size error.
-private int _hubVarHistoryBudgetBytes() { 50000 }
+// The whole result, as tools/call sends it, under the response-size guard with headroom for the request's own envelope
+// fields: long String values would otherwise replace the whole result, current value included, with a size error.
+private int _hubVarHistoryBudgetBytes() { _responseSizeLimitBytes() - 4000 }
 
-// Drops the oldest events (the list is newest first) until the history fits its budget. Returns true when it dropped any.
-private boolean _hubVarHistoryFit(Map history) {
+// Drops the oldest events (the list is newest first) until the result fits its budget. Each candidate is measured the
+// way the guard measures it: JSON text inside the result envelope, then escaped once more for the relay, so text full
+// of backslashes or quotes is counted at its real size. Returns true when it dropped any.
+private boolean _hubVarHistoryFit(Map found, Map history, String note) {
     List events = (history.events instanceof List) ? history.events : []
-    Closure fits = { n -> _resultFitBytes(groovy.json.JsonOutput.toJson(history + [events: events.take(n), count: n])) <= _hubVarHistoryBudgetBytes() }
-    if (fits(events.size())) return false
+    Closure bytes = { Map candidate ->
+        _resultFitBytes(groovy.json.JsonOutput.toJson(jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(candidate)]]])))
+    }
+    if (bytes(found + [history: history]) <= _hubVarHistoryBudgetBytes()) return false
+    Closure fits = { n -> bytes(found + [history: history + [events: events.take(n), count: n, truncated: true], historyNote: note]) <= _hubVarHistoryBudgetBytes() }
     int lo = 0, hi = events.size() - 1
     while (lo < hi) {
         int mid = (int) ((lo + hi + 1) / 2)
