@@ -1537,17 +1537,44 @@ class NativeFormsSpec extends ToolSpecBase {
         Map base = [success: false, appId: 42, partial: true, completed: [[kind: 'open', page: 'edit']], reopenRequired: true, remainingSteps: 1, backup: [skipped: true]]
         List rejected = (0..<400).collect { [name: "field${it}_".toString() + ('n' * 100), reason: 'R' * 200] }
         when:
-        def small = script._nfFitFailure(base + [error: 'boom'])
-        def counted = script._nfFitFailure(base + [error: 'boom', defaultsPosted: ['a'], defaultsNotPosted: rejected])
-        def cut = script._nfFitFailure(base + [error: 'E' * 150000, defaultsNotPosted: rejected])
+        def small = script._nfFitFailure(base + [error: 'boom'], 'appId')
+        def counted = script._nfFitFailure(base + [error: 'boom', defaultsPosted: ['a'], defaultsNotPosted: rejected], 'appId')
+        def cut = script._nfFitFailure(base + [error: 'H' * 3000 + 'E' * 144000 + 'T' * 3000, defaultsNotPosted: rejected], 'appId')
         def received = rendered(cut)
         then:
         small == base + [error: 'boom']
         !counted.containsKey('defaultsNotPosted') && counted.defaultsNotPostedCount == 400 && counted.defaultsPostedCount == 1
         counted.error == 'boom'
-        cut.error.startsWith('E' * 4000) && cut.error.contains('cut at 4000 of 150000 characters')
+        cut.error.startsWith('H' * 3000) && cut.error.endsWith('T' * 500)
+        cut.error.contains('[... 146500 characters cut to fit the response limit ...]')
+        cut.defaultsNotPostedCount == 400 && !cut.containsKey('defaultsPostedCount')
+        [counted, cut].every { script._toolResultEnvelopeBytes(it) <= script._responseSizeLimitBytes() - 2048 }
         !received.responseTooLarge
         received.completed == [[kind: 'open', page: 'edit']] && received.remainingSteps == 1 && received.reopenRequired == true
+    }
+
+    def 'a reply whose text alone passes the response limit becomes the minimal reply, on both paths'() {
+        given:
+        Map failure = [success: false, appId: 42, partial: true, completed: [[kind: 'open', page: 'edit']], reopenRequired: true, remainingSteps: 1,
+            backup: [skipped: true], error: 'short', note: 'N' * 150000, createdAppId: 77, defaultsNotPosted: [[name: 'x', reason: 'r']]]
+        Map success = [success: false, ruleId: 42, completed: [[kind: 'submit', page: 'edit', retained: false]], backup: [skipped: true], closed: true,
+            compact: true, notRetained: [reason: 'r'], fieldsNotLanded: ['label'], error: 'L' * 150000, page: [name: 'edit'],
+            controls: [[controlId: 'c', title: 'T']], oversizedNote: 'O']
+        when:
+        def failed = script._nfFitFailure(failure, 'appId')
+        def done = script._nfFitReply(success, 'ruleId')
+        then:
+        failed.keySet() == ['success', 'appId', 'partial', 'completed', 'remainingSteps', 'reopenRequired', 'backup', 'createdAppId', 'defaultsNotPostedCount', 'responseLimitNote'] as Set
+        done.keySet() == ['success', 'ruleId', 'completed', 'backup', 'closed', 'notRetained', 'compact', 'fieldsNotLanded', 'responseLimitNote'] as Set
+        [failed, done].every { !rendered(it).responseTooLarge && rendered(it).completed.size() == 1 }
+    }
+
+    def 'measuring a failure reply that cannot be measured returns it unchanged'() {
+        given:
+        Map failure = [success: false, appId: 42, completed: [], remainingSteps: 1, error: 'boom']
+        script.metaClass._toolResultEnvelopeBytes = { Map result -> throw new IllegalStateException('unmeasurable') }
+        expect:
+        script._nfFitFailure(failure, 'appId').is(failure)
     }
 
     def 'a page error too long for the response limit is cut, and the failure reply still reaches the client'() {
@@ -1558,7 +1585,8 @@ class NativeFormsSpec extends ToolSpecBase {
         def received = rendered(result)
         then:
         !result.success
-        result.error.contains('cut at 4000 of')
+        result.error.contains('characters cut to fit the response limit')
+        result.error.startsWith('Native form reported an error: XXX') && result.error.endsWith('; inspect the native editor and logs')
         !received.responseTooLarge
         received.completed == [] && received.remainingSteps == 1
     }
@@ -1580,7 +1608,7 @@ class NativeFormsSpec extends ToolSpecBase {
         !alone.containsKey('controlIds')
     }
 
-    def 'an outcome still too large gives the defaults reports as counts, and repeated rejections appear once'() {
+    def 'when the defaults reports are what overflows, they become counts and the controlIds stay; repeated rejections appear once'() {
         given:
         List rejected = (0..<400).collect { [name: "field${it}_".toString() + ('n' * 100), reason: 'R' * 200] }
         when:
@@ -1593,8 +1621,9 @@ class NativeFormsSpec extends ToolSpecBase {
         !reply.containsKey('defaultsNotPosted') && !reply.containsKey('defaultsPosted')
         reply.defaultsPostedCount == 1 && reply.defaultsNotPostedCount == 400
         reply.completed.size() == 1
-        reply.oversizedNote.contains('only counts')
-        script._toolResultEnvelopeBytes(reply) <= script._responseSizeLimitBytes()
+        reply.controlIds.size() == 200
+        reply.oversizedNote.contains('lists only its controlIds and gives the defaults reports as counts')
+        script._toolResultEnvelopeBytes(reply) <= script._responseSizeLimitBytes() - 2048
     }
 
     def 'a compact reply within the response limit keeps every control'() {

@@ -556,20 +556,33 @@ private Map _nfOversizedReply(Map pub, Map notRetained, List optionsFor) {
 
 // Past the response limit the server replaces the whole result, which would lose which steps already ran (a button
 // pressed in this call has taken effect). So a compact page that does not fit, measured as the server measures the
-// response, is returned as the outcome plus the page's controlIds, or, if that does not fit either, the outcome alone,
-// with the defaults reports cut to counts if even that is too long.
+// response, is returned as the outcome plus the page's controlIds, then with the defaults reports as counts, then
+// without the controlIds, and last as the minimal reply.
 private Map _nfFitReply(Map result, String idKey) {
     int budget = _responseSizeLimitBytes() - 2048
     if (_toolResultEnvelopeBytes(result) <= budget) return result
     Map outcome = result.findAll { k, v -> k in ['success', idKey, 'completed', 'backup', 'closed', 'notRetained', 'compact', 'page', 'localVariablesError', 'defaultsPosted', 'defaultsNotPosted', 'labelRestored', 'note', 'fieldsNotLanded', 'error'] }
-    String note = "${result.oversizedNote} The page is too large to show within the response limit, so this reply leaves out its fields, control titles and messages".toString()
-    Map withIds = outcome + [controlIds: result.controls*.controlId, unsupported: result.unsupported,
-        oversizedNote: "${note} and lists only its controlIds; the steps listed in completed ran.".toString()]
-    if (_toolResultEnvelopeBytes(withIds) <= budget) return withIds
-    Map alone = outcome + [oversizedNote: "${note}, even its controlIds; the steps listed in completed ran.".toString()]
-    if (_toolResultEnvelopeBytes(alone) <= budget) return alone
-    alone.findAll { k, v -> !(k in ['defaultsPosted', 'defaultsNotPosted']) } + [defaultsPostedCount: (result.defaultsPosted ?: []).size(), defaultsNotPostedCount: (result.defaultsNotPosted ?: []).size(),
-        oversizedNote: "${note}, even its controlIds, and gives only counts for the defaults reports; the steps listed in completed ran.".toString()]
+    Map ids = [controlIds: result.controls*.controlId, unsupported: result.unsupported]
+    String note = "${result.oversizedNote} The page is too large to show within the response limit, so this reply leaves out its fields, its messages and each control's title, kind, link page, confirmation and disabled flag".toString()
+    String ran = '; the steps listed in completed ran.'
+    List candidates = [
+        outcome + ids + [oversizedNote: "${note}, and lists only its controlIds${ran}".toString()],
+        _nfCountDefaults(outcome) + ids + [oversizedNote: "${note}, lists only its controlIds and gives the defaults reports as counts${ran}".toString()],
+        outcome + [oversizedNote: "${note}, even its controlIds${ran}".toString()],
+        _nfCountDefaults(outcome) + [oversizedNote: "${note}, even its controlIds, and gives the defaults reports as counts${ran}".toString()]]
+    candidates.find { _toolResultEnvelopeBytes(it) <= budget } ?: _nfMinimalReply(result, idKey)
+}
+
+private Map _nfCountDefaults(Map reply) {
+    reply.findAll { k, v -> !(k in ['defaultsPosted', 'defaultsNotPosted']) } +
+        (reply.containsKey('defaultsPosted') ? [defaultsPostedCount: reply.defaultsPosted.size()] : [:]) +
+        (reply.containsKey('defaultsNotPosted') ? [defaultsNotPostedCount: reply.defaultsNotPosted.size()] : [:])
+}
+
+// The last step of both fitters: only short keys, so it always fits; completed is at most 16 entries.
+private Map _nfMinimalReply(Map result, String idKey) {
+    _nfCountDefaults(result.findAll { k, v -> k in ['success', idKey, 'partial', 'completed', 'remainingSteps', 'reopenRequired', 'backup', 'closed', 'notRetained', 'compact', 'fieldsNotLanded', 'navigatedAppId', 'navigatedPage', 'createdAppId', 'defaultsPosted', 'defaultsNotPosted'] }) +
+        [responseLimitNote: 'Even the outcome is too long for the response limit, so its text (the error, notes and page title) is left out; the steps listed in completed ran. Inspect the app before acting again.']
 }
 
 // The recovery point a form workflow takes before its first render: Rule Machine rules and Button
@@ -587,19 +600,18 @@ private Map _nfBackup(Long id, def nativeApp, String page) {
 
 // A failed call's reply carries no page, but its defaults reports and the page's error text can still pass the
 // response limit, and the server's replacement would lose completed and remainingSteps.
-private Map _nfFitFailure(Map result) {
-    try { return _nfFitFailureUnguarded(result) } catch (Exception unmeasured) { return result }
+private Map _nfFitFailure(Map result, String idKey) {
+    try { return _nfFitFailureUnguarded(result, idKey) } catch (Exception unmeasured) { return result }
 }
 
-private Map _nfFitFailureUnguarded(Map result) {
+private Map _nfFitFailureUnguarded(Map result, String idKey) {
     int budget = _responseSizeLimitBytes() - 2048
     if (_toolResultEnvelopeBytes(result) <= budget) return result
-    Map counted = result.findAll { k, v -> !(k in ['defaultsPosted', 'defaultsNotPosted']) } +
-        (result.containsKey('defaultsPosted') ? [defaultsPostedCount: result.defaultsPosted.size()] : [:]) +
-        (result.containsKey('defaultsNotPosted') ? [defaultsNotPostedCount: result.defaultsNotPosted.size()] : [:])
-    if (_toolResultEnvelopeBytes(counted) <= budget) return counted
+    Map counted = _nfCountDefaults(result)
     String error = counted.error?.toString()
-    counted + [error: error == null ? null : "${error.take(4000)} [error text cut at 4000 of ${error.length()} characters to fit the response limit]".toString()]
+    // The head says what failed and the tail carries the advice the form appends.
+    Map cut = error?.length() > 4000 ? counted + [error: "${error.take(3000)} [... ${error.length() - 3500} characters cut to fit the response limit ...] ${error.substring(error.length() - 500)}".toString()] : counted
+    [counted, cut].find { _toolResultEnvelopeBytes(it) <= budget } ?: _nfMinimalReply(result, idKey)
 }
 
 private Map _nfDefaultsReport(List posted, List rejected) {
@@ -873,7 +885,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
         }
         _nfLogFailure("${toolName} form failed for app ${id}: ${error}".toString(), failure, mask)
         _nfFitFailure([success: false, (idKey): id, partial: attempted, completed: completed, error: error,
-         reopenRequired: attempted, remainingSteps: args.steps.size() - completed.size()] + (unread ? [note: _nfUncheckedNote(unread)] : [:]) + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (backup == null ? [:] : [backup: backup]) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page, closed: true] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]))
+         reopenRequired: attempted, remainingSteps: args.steps.size() - completed.size()] + (unread ? [note: _nfUncheckedNote(unread)] : [:]) + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (backup == null ? [:] : [backup: backup]) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page, closed: true] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]), idKey)
     } finally { _nfRelease(id) }
 }
 

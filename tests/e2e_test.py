@@ -6848,7 +6848,8 @@ def updated() {}
             assert result.get("success") is True, f"native app form steps failed: {result}"
             assert (result.get("page") or {}).get("name") == "bigPage", f"the reply should name the page: {result.get('page')}"
             assert [s.get("kind") for s in result.get("completed") or []] == ["open", "submit"], f"completed lost a step: {result.get('completed')}"
-            assert result.get("closed") is True and result.get("notRetained"), f"the page should be reported as not kept: {result}"
+            assert result.get("closed") is True and result.get("notRetained") and result.get("compact") is True, \
+                f"the page should be reported as not kept and compact: {result}"
             assert "controls" not in result and "b7||" in (result.get("controlIds") or []), \
                 f"an oversized reply should list the controlIds instead of the controls: {sorted(result)}"
             assert "controlIds" in str(result.get("oversizedNote")), f"oversizedNote should say the reply was shortened: {result.get('oversizedNote')}"
