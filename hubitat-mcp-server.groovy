@@ -1576,7 +1576,9 @@ int _resultFitBytes(String responseJson) {
 // The size, as _resultFitBytes counts it, of the tools/call response a tool result becomes: the result's JSON as
 // the text content, so its quotes are escaped again.
 int _toolResultEnvelopeBytes(Map result) {
-    _resultFitBytes(groovy.json.JsonOutput.toJson(jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(result)]]])))
+    // Measured as sent: the response swaps each access token for a marker, which can be longer than the token.
+    def sent = _redactsAccessTokens() ? _redactAccessTokens(result) : result
+    _resultFitBytes(groovy.json.JsonOutput.toJson(jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(sent)]]])))
 }
 
 // Cuts the middle out of text too long for a reply: the head says what went wrong and the tail carries any advice
@@ -4965,14 +4967,15 @@ def _mrtrRecentOperations(int limit = 10) {
             ["success", "appId", "ruleId", "newAppId", "deviceId", "driverId", "error"].each {
                 if (result.containsKey(it)) row.put(it, result.get(it))
             }
-            // Ten rows each carrying a long error would push hub_get_info past the response limit.
-            if (row.error instanceof CharSequence) row.error = _cutTextMiddle(row.error, 400, 100, 0)
             if (result.device instanceof Map && result.device.id != null) row.deviceId = result.device.id
         }
         rows << row
     }
     rows.sort { a, b -> ((b.updatedAt ?: 0L) as Long) <=> ((a.updatedAt ?: 0L) as Long) }
-    return rows.take(limit)
+    List shown = rows.take(limit)
+    // Ten rows each carrying a long error would push hub_get_info past the response limit.
+    shown.each { Map row -> if (row.error instanceof CharSequence) row.error = _cutTextMiddle(row.error, 400, 100, 0) }
+    return shown
 }
 
 // A checkpointed slice waits for the client's next state-bearing request. The spec lets a

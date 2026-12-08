@@ -595,12 +595,12 @@ private Map _nfCountDefaults(Map reply) {
 private Map _nfMinimalReply(Map result, String idKey) {
     String advice = result.oversizedNote ? " This page is too large to keep between calls; to change it: ${_nfOneCallAdvice()}" : ''
     Map texts = ['error', 'note'].findAll { result.get(it) != null }.collectEntries { [(it): _cutTextMiddle(result.get(it), 700, 300, 0)] }
-    List shortened = texts.findAll { k, v -> v != result.get(k)?.toString() }.keySet().toList()
+    List shortened = texts.findAll { k, v -> v?.contains('characters cut to fit the response limit ...]') && !result.get(k)?.toString()?.contains('characters cut to fit the response limit ...]') }.keySet().toList()
     String what = shortened ? ", and shortens the ${shortened.join(' and ')}" : ''
     Map minimal = _nfCountDefaults(result.findAll { k, v -> k in ['success', idKey, 'partial', 'completed', 'remainingSteps', 'reopenRequired', 'backup', 'closed', 'notRetained', 'compact', 'fieldsNotLanded', 'labelRestored', 'navigatedAppId', 'navigatedPage', 'createdAppId', 'defaultsPosted', 'defaultsNotPosted'] }) +
         texts + [responseLimitNote: "Even the outcome is too long for the response limit, so this reply leaves out its page and other notes${what}; the steps listed in completed ran. Inspect the app before acting again.${advice}".toString()]
     if (_toolResultEnvelopeBytes(minimal) <= _nfReplyBudget()) return minimal
-    Map scalars = result.findAll { k, v -> k in ['success', idKey, 'partial', 'remainingSteps', 'reopenRequired', 'closed', 'createdAppId', 'navigatedAppId', 'navigatedPage'] }
+    Map scalars = _nfCountDefaults(result.findAll { k, v -> k in ['success', idKey, 'partial', 'remainingSteps', 'reopenRequired', 'closed', 'createdAppId', 'navigatedAppId', 'navigatedPage', 'labelRestored', 'fieldsNotLanded', 'defaultsPosted', 'defaultsNotPosted'] })
     scalars + [completed: (result.completed ?: []).collect { [kind: it.kind] }] +
         (result.backup instanceof Map && result.backup.backupKey instanceof CharSequence ? [backup: [backupKey: result.backup.backupKey.toString().take(200)]] : [:]) +
         [responseLimitNote: 'Even the minimal reply is too long for the response limit, so this reply keeps only the kind of each step that ran, the backup key and the short status keys. Inspect the app before acting again.']
@@ -619,7 +619,7 @@ private Map _nfBackup(Long id, def nativeApp, String page) {
     _rmBackupBeforeEdit(id.toInteger(), 'pre-native-form', page)
 }
 
-// A failed call's reply, or one whose form closed (a Done, or navigation away), carries no page, but its defaults
+// A failed call's reply, or one whose form closed (a Done, navigation or a created child app), carries no page, but its defaults
 // reports and error text can still pass the response limit, and the server's replacement would lose completed and
 // remainingSteps.
 private Map _nfFitPageless(Map result, String idKey) {

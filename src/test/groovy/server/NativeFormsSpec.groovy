@@ -462,6 +462,32 @@ class NativeFormsSpec extends ToolSpecBase {
         result.containsKey('responseLimitNote')
     }
 
+    def 'a closed reply that fits comes back as is, and one over the limit keeps its label and navigation keys with the defaults as counts'() {
+        given:
+        Map small = [success: true, appId: 42, completed: [[kind: 'submit', navigationEnded: true]], closed: true, navigatedAppId: 43, navigatedPage: 'next']
+        List rejected = (0..<400).collect { [name: "field${it}_".toString() + ('n' * 100), reason: 'R' * 200] }
+        Map large = [success: false, appId: 42, completed: [[kind: 'submit', navigationEnded: true]], closed: true, createdAppId: 77,
+            navigatedAppId: 43, navigatedPage: 'next', labelRestored: true, note: 'label put back', fieldsNotLanded: ['label'], error: 'label lost',
+            defaultsNotPosted: rejected]
+        when:
+        def fitted = script._nfFitPageless(large, 'appId')
+        then:
+        script._nfFitPageless(small, 'appId').is(small)
+        fitted.defaultsNotPostedCount == 400 && !fitted.containsKey('defaultsNotPosted') && !fitted.containsKey('responseLimitNote')
+        fitted.subMap(['createdAppId', 'navigatedAppId', 'navigatedPage', 'labelRestored', 'note', 'fieldsNotLanded', 'error']) ==
+            [createdAppId: 77, navigatedAppId: 43, navigatedPage: 'next', labelRestored: true, note: 'label put back', fieldsNotLanded: ['label'], error: 'label lost']
+    }
+
+    def 'the last-resort reply keeps the label result and the defaults counts'() {
+        when:
+        def reply = script._nfFitPageless([success: false, appId: 42, completed: [[kind: 'submit', navigationEnded: true]], closed: true,
+            labelRestored: true, fieldsNotLanded: ['label'], error: 'label lost', defaultsNotPosted: [[name: 'x', reason: 'r']],
+            backup: [backupKey: 'k', detail: 'B' * 150000]], 'appId')
+        then:
+        reply.responseLimitNote.contains('only the kind of each step')
+        reply.fieldsNotLanded == ['label'] && reply.labelRestored == true && reply.defaultsNotPostedCount == 1
+    }
+
     def 'local app handoff refuses accompanying fields without discarding them'() {
         given:
         model.configPage.sections[0].input << [element: 'paragraph', description:
@@ -1668,6 +1694,38 @@ class NativeFormsSpec extends ToolSpecBase {
         cut.contains('characters cut to fit the response limit')
         where:
         on << [true, false]
+    }
+
+    def 'a middle cut hides a client token even when the cut drops the clientTokens name that marks it'() {
+        given:
+        String token = 'c0ffee00-1111-2222-3333-444455556666'
+        String text = 'H' * 500 + ' clientTokens ' + 'X' * 1000 + ' {"token":"' + token + '"} ' + 'p' * 40
+        settingsMap.redactAccessTokens = true
+        expect:
+        !script._cutTextMiddle(text, 400, 100, 0).contains(token)
+    }
+
+    def 'a reply is measured as sent, with access tokens already swapped for the marker'() {
+        given:
+        Map result = [note: 'x?access_token=ab']
+        when:
+        settingsMap.redactAccessTokens = false
+        int raw = script._toolResultEnvelopeBytes(result)
+        settingsMap.redactAccessTokens = true
+        int sent = script._toolResultEnvelopeBytes(result)
+        then:
+        sent > raw
+    }
+
+    def 'the minimal reply does not claim to have shortened text that redaction alone made shorter'() {
+        given:
+        settingsMap.redactAccessTokens = true
+        String error = 'E' * 960 + ' access_token=c0ffee00-1111-2222-3333-444455556666'
+        when:
+        def reply = script._nfMinimalReply([success: false, appId: 42, completed: [], remainingSteps: 1, error: error], 'appId')
+        then:
+        !reply.error.contains('characters cut')
+        !reply.responseLimitNote.contains('shortens')
     }
 
     def 'a middle cut never splits a character at either end, and never makes text longer'() {
