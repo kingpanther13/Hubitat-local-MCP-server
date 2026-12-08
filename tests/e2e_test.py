@@ -6842,8 +6842,11 @@ def updated() {}
             instance_id = inst.get("instanceAppId")
             assert inst.get("committed") is True and instance_id, f"creating the oversized form app instance failed: {inst}"
 
-            result = self._native_app_form(instance_id, {"kind": "open"}, {"kind": "submit", "expectPage": "bigPage", "activate": "b7||"})
+            result = self._native_app("form", {"steps": [{"kind": "open"}, {"kind": "submit", "expectPage": "bigPage", "activate": "b7||"}]},
+                                      instance_id, tolerant=True)
             assert not result.get("responseTooLarge"), f"the reply was replaced for its size: {result}"
+            assert result.get("success") is True, f"native app form steps failed: {result}"
+            assert (result.get("page") or {}).get("name") == "bigPage", f"the reply should name the page: {result.get('page')}"
             assert [s.get("kind") for s in result.get("completed") or []] == ["open", "submit"], f"completed lost a step: {result.get('completed')}"
             assert result.get("closed") is True and result.get("notRetained"), f"the page should be reported as not kept: {result}"
             assert "controls" not in result and "b7||" in (result.get("controlIds") or []), \

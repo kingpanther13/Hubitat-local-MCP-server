@@ -1496,6 +1496,7 @@ class NativeFormsSpec extends ToolSpecBase {
         result.controlIds.contains('b5||') && result.controlIds.any { it.startsWith('_action_update') }
         !result.containsKey('controls') && !result.containsKey('fields') && !result.containsKey('messages')
         result.oversizedNote.contains('lists only its controlIds')
+        result.compact == true
         !received.responseTooLarge
         received.completed.size() == 2
     }
@@ -1514,7 +1515,8 @@ class NativeFormsSpec extends ToolSpecBase {
         result.containsKey('backup') && result.closed == true && result.notRetained
         result.page.name == 'edit'
         !result.containsKey('controlIds') && !result.containsKey('controls') && !result.containsKey('fields')
-        result.oversizedNote.contains('only the steps that ran')
+        result.oversizedNote.contains('even its controlIds;')
+        result.compact == true
         !received.responseTooLarge
         received.completed.size() == 2
     }
@@ -1530,14 +1532,49 @@ class NativeFormsSpec extends ToolSpecBase {
         reply.controlIds.size() == 1500
     }
 
+    def 'both fallbacks keep a rule id, a lost label, the locals warning and the page title'() {
+        given:
+        Map base = [success: false, ruleId: 42, completed: [[kind: 'submit', page: 'edit', retained: false]], backup: [skipped: true],
+            fieldsNotLanded: ['label'], error: 'label lost', localVariablesError: 'locals unread', closed: true, compact: true,
+            notRetained: [reason: 'r'], page: [name: 'edit', title: 'Edit'], fields: [], messages: ['m'], unsupported: ['u'], oversizedNote: 'N']
+        when:
+        def withIds = script._nfFitReply(base + [controls: (0..<1500).collect { [controlId: "c${it}".toString(), title: 'T' * 60] }], 'ruleId')
+        def alone = script._nfFitReply(base + [controls: (0..<1500).collect { [controlId: "c${it}_".toString() + ('n' * 80), title: 'T'] }], 'ruleId')
+        then:
+        [withIds, alone].every { Map r ->
+            r.success == false && r.ruleId == 42 && r.fieldsNotLanded == ['label'] && r.error == 'label lost' &&
+                r.localVariablesError == 'locals unread' && r.page == [name: 'edit', title: 'Edit'] && r.compact == true && !r.containsKey('messages')
+        }
+        withIds.controlIds.size() == 1500 && withIds.unsupported == ['u']
+        !alone.containsKey('controlIds')
+    }
+
+    def 'an outcome still too large gives the defaults reports as counts, and repeated rejections appear once'() {
+        given:
+        List rejected = (0..<400).collect { [name: "field${it}_".toString() + ('n' * 100), reason: 'R' * 200] }
+        when:
+        def report = script._nfDefaultsReport(['a', 'a'], rejected + rejected)
+        def reply = script._nfFitReply([success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], closed: true, compact: true,
+            notRetained: [reason: 'r'], page: [name: 'edit'], controls: [[controlId: 'c', title: 'T' * 500]] * 200, fields: [], oversizedNote: 'N'] + report, 'appId')
+        then:
+        report.defaultsPosted == ['a']
+        report.defaultsNotPosted.size() == 400
+        !reply.containsKey('defaultsNotPosted') && !reply.containsKey('defaultsPosted')
+        reply.defaultsPostedCount == 1 && reply.defaultsNotPostedCount == 400
+        reply.completed.size() == 1
+        reply.oversizedNote.contains('only counts')
+        script._toolResultEnvelopeBytes(reply) <= script._responseSizeLimitBytes()
+    }
+
     def 'a compact reply within the response limit keeps every control'() {
         given:
         addButtons(260)
         when:
         def result = open()
         then:
-        !result.containsKey('controlsOmitted')
-        result.controls.size() > 256
+        !result.containsKey('controlIds')
+        !result.oversizedNote.contains('response limit')
+        (0..<260).every { i -> result.controls.find { it.controlId == "b${i}||".toString() } }
     }
 
     def 'a compact control keeps its confirmation, its link target and a reload without submitOnChange'() {

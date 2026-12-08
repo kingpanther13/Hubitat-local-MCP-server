@@ -556,17 +556,20 @@ private Map _nfOversizedReply(Map pub, Map notRetained, List optionsFor) {
 
 // Past the response limit the server replaces the whole result, which would lose which steps already ran (a button
 // pressed in this call has taken effect). So a compact page that does not fit, measured as the server measures the
-// response, is returned as the outcome plus the page's controlIds, or, if that does not fit either, the outcome alone.
-// The outcome is a handful of short keys and at most 16 completed entries, well inside the limit.
+// response, is returned as the outcome plus the page's controlIds, or, if that does not fit either, the outcome alone,
+// with the defaults reports cut to counts if even that is too long.
 private Map _nfFitReply(Map result, String idKey) {
     int budget = _responseSizeLimitBytes() - 2048
     if (_toolResultEnvelopeBytes(result) <= budget) return result
-    Map outcome = result.findAll { k, v -> k in ['success', idKey, 'completed', 'backup', 'closed', 'notRetained', 'defaultsPosted', 'defaultsNotPosted', 'labelRestored', 'note', 'fieldsNotLanded', 'error'] }
-    String note = result.oversizedNote
-    Map withIds = outcome + [page: result.page, controlIds: result.controls*.controlId,
-        oversizedNote: "${note} The page is too large to show within the response limit, so this reply lists only its controlIds; the steps listed in completed ran.".toString()]
+    Map outcome = result.findAll { k, v -> k in ['success', idKey, 'completed', 'backup', 'closed', 'notRetained', 'compact', 'page', 'localVariablesError', 'defaultsPosted', 'defaultsNotPosted', 'labelRestored', 'note', 'fieldsNotLanded', 'error'] }
+    String note = "${result.oversizedNote} The page is too large to show within the response limit, so this reply leaves out its fields, control titles and messages".toString()
+    Map withIds = outcome + [controlIds: result.controls*.controlId, unsupported: result.unsupported,
+        oversizedNote: "${note} and lists only its controlIds; the steps listed in completed ran.".toString()]
     if (_toolResultEnvelopeBytes(withIds) <= budget) return withIds
-    outcome + [page: result.page, oversizedNote: "${note} The page is too large to show within the response limit, even as a list of its controlIds, so this reply lists only the steps that ran.".toString()]
+    Map alone = outcome + [oversizedNote: "${note}, even its controlIds; the steps listed in completed ran.".toString()]
+    if (_toolResultEnvelopeBytes(alone) <= budget) return alone
+    alone.findAll { k, v -> !(k in ['defaultsPosted', 'defaultsNotPosted']) } + [defaultsPostedCount: (result.defaultsPosted ?: []).size(), defaultsNotPostedCount: (result.defaultsNotPosted ?: []).size(),
+        oversizedNote: "${note}, even its controlIds, and gives only counts for the defaults reports; the steps listed in completed ran.".toString()]
 }
 
 // The recovery point a form workflow takes before its first render: Rule Machine rules and Button
@@ -583,7 +586,7 @@ private Map _nfBackup(Long id, def nativeApp, String page) {
 }
 
 private Map _nfDefaultsReport(List posted, List rejected) {
-    (posted ? [defaultsPosted: posted.unique()] : [:]) + (rejected ? [defaultsNotPosted: rejected] : [:])
+    (posted ? [defaultsPosted: posted.unique()] : [:]) + (rejected ? [defaultsNotPosted: rejected.unique { it.name }] : [:])
 }
 
 // One form operation at a time per caller and per app.
