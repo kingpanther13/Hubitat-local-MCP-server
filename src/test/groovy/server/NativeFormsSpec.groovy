@@ -43,7 +43,7 @@ class NativeFormsSpec extends ToolSpecBase {
         settingsMap.backupBeforeRuleEdits = false
         stateMap.lastBackupTimestamp = 1234567890000L
         script.metaClass.getAppByAppId = { Long id -> [id: id, appType: [namespace: 'hubitat'], disabled: false] }
-        ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_BUSY'].each { name ->
+        ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_BUSY', 'NATIVE_FORM_OVERSIZED'].each { name ->
             def field = script.class.getDeclaredField(name)
             field.accessible = true
             field.get(null).clear()
@@ -1396,6 +1396,95 @@ class NativeFormsSpec extends ToolSpecBase {
         cached.bytes <= 24576
         !JsonOutput.toJson(cached).contains('Alpha')
         !JsonOutput.toJson(cached).contains('private-password')
+    }
+
+    private void addButtons(int count, String prefix = 'b') {
+        (0..<count).each { i ->
+            model.configPage.sections[0].input << [element: 'input', name: "${prefix}${i}".toString(), type: 'button', title: "Button ${i}".toString(), submitOnChange: true]
+        }
+    }
+
+    def 'a page past the control bound runs within the call, is not kept, and returns its controls compactly'() {
+        given:
+        addButtons(260)
+        when:
+        def result = script.toolCallAppForm([appId: 42, confirm: true, steps: [
+            [kind: 'open'],
+            [kind: 'submit', expectPage: 'edit', activate: 'b5||']
+        ]])
+        then:
+        result.success
+        result.completed == [[kind: 'open', page: 'edit', retained: false], [kind: 'submit', page: 'edit', retained: false]]
+        calls.find { it.path == '/installedapp/btn' }.body.name == 'b5'
+        result.closed == true
+        result.controlsCompact == true
+        result.notRetained.reason == 'more than 256 fields or controls'
+        result.notRetained.controls > 256
+        !result.notRetained.containsKey('bytes')
+        result.controls.find { it.controlId == 'b5||' } == [controlId: 'b5||', title: 'Button 5']
+        result.controls.every { (it.keySet() - ['controlId', 'title', 'kind', 'disabled']).empty }
+        result.controls.find { it.controlId.startsWith('_action_update') }.kind == 'navigation'
+        cachedContexts().isEmpty()
+    }
+
+    def 'a page past the byte bound runs within the call and is not kept'() {
+        given:
+        addButtons(150, 'a_long_button_name_that_makes_each_kept_descriptor_large_enough_to_pass_the_per_page_bound_' * 2)
+        when:
+        def result = script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'open']]])
+        then:
+        result.success
+        result.completed == [[kind: 'open', page: 'edit', retained: false]]
+        result.notRetained.reason == 'execution descriptors over 24 KiB'
+        result.notRetained.controls < 256
+        result.notRetained.bytes > 24576
+        result.controlsCompact == true
+        cachedContexts().isEmpty()
+    }
+
+    def 'a later submit against a page too large to keep is refused before anything is sent, and says why'() {
+        given:
+        addButtons(260)
+        assert open().notRetained
+        int before = calls.size()
+        when:
+        def result = submit([:], 'b5||')
+        then:
+        !result.success
+        result.partial == false
+        result.error.contains('too large to keep between calls')
+        result.error.contains('in one call')
+        calls.size() == before
+    }
+
+    def 'opening a page within the bounds after one too large to keep returns the ordinary reply and keeps it'() {
+        given:
+        addButtons(260)
+        assert open().notRetained
+        model.configPage.sections[0].input.removeAll { it.name ==~ /b\d+/ }
+        when:
+        def reopened = open()
+        def later = submit([count: 1])
+        then:
+        !reopened.containsKey('notRetained')
+        !reopened.containsKey('controlsCompact')
+        reopened.completed == [[kind: 'open', page: 'edit']]
+        reopened.controls.find { it.controlId == 'apply||clicked' }?.kind == 'button'
+        later.success
+    }
+
+    def 'once the context of a kept page expires, a submit gets the ordinary refusal, not the too-large one'() {
+        given:
+        addButtons(260)
+        assert open().notRetained
+        model.configPage.sections[0].input.removeAll { it.name ==~ /b\d+/ }
+        assert open().success
+        cachedContexts().values().each { it.expires = 0L }
+        when:
+        def result = submit([count: 1])
+        then:
+        !result.success
+        result.error == 'Open the native form first; its context has expired or is unavailable'
     }
 
     @Unroll

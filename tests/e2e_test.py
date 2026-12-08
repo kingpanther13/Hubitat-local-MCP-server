@@ -6697,6 +6697,100 @@ class TestRunner:
             if not dw["relayDropped"] or dw["committed"]:
                 self._untrack_native_app(app_id)
 
+    def _ensure_scaffold_dimmers(self, count: int) -> list[str]:
+        """Ids of `count` persistent Virtual Dimmer scaffolds (BAT_E2E_KEEP_RL_Dimmer_<n>), created on a
+        hub's first run and reused after; teardown leaves them, like the other KEEP scaffolds."""
+        listed = self.client.call_tool("hub_list_devices", {
+            "scope": "all", "labelFilter": f"{SCAFFOLD_PREFIX}RL_Dimmer_", "fields": ["id", "label"]})
+        rows = listed if isinstance(listed, list) else listed.get("devices", [])
+        found = {r.get("label"): str(r.get("id")) for r in rows if isinstance(r, dict)}
+        ids = []
+        for n in range(count):
+            label = f"{SCAFFOLD_PREFIX}RL_Dimmer_{n}"
+            if label not in found:
+                print(f"    [SCAFFOLD] creating {label} -- reused by later runs")
+                self.client.call_tool("hub_manage_virtual_device", {
+                    "action": "create", "deviceType": "Virtual Dimmer", "deviceLabel": label, "confirm": True})
+                again = self.client.call_tool("hub_list_devices", {"scope": "all", "labelFilter": label, "fields": ["id", "label"]})
+                again_rows = again if isinstance(again, list) else again.get("devices", [])
+                match = next((r for r in again_rows if r.get("label") == label), None)
+                assert match, f"the {label} scaffold was not found after its create"
+                found[label] = str(match["id"])
+            ids.append(found[label])
+        return ids
+
+    @test("native_apps")
+    def test_set_native_app_room_lighting_oversized_page(self) -> None:
+        # A Room Lighting app with enough devices and modes has an onDevicesPage past the form engine's
+        # per-page bounds (256 controls / 24 KiB kept). Such a page runs within the call that returned it
+        # but is not kept for a later call: the reply says notRetained and lists controls compactly, a
+        # later submit is refused before anything is sent and says why, and the open, a per-mode button
+        # and both Dones in one call change exactly that one flag, which lives in app state.
+        modes = [str(m["id"]) for m in (self.client.call_tool("hub_list_modes", {}).get("modes") or [])]
+        assert len(modes) >= 2, f"this scenario needs at least two hub modes: {modes}"
+        # A Virtual Dimmer has eight buttons per period on onDevicesPage.
+        dimmers = self._ensure_scaffold_dimmers(256 // (8 * len(modes)) + 1)
+        label = f"{PREFIX}RoomLightsOversized"
+        cw = self._soft_write(
+            lambda: self._native_app("create", {"appType": "room_lighting", "name": label, "fields": {"roomDevsL": dimmers}}),
+            lambda: self._find_app_id_by_label(label),
+            "room_lighting create (oversized)",
+        )
+        if cw["relayDropped"]:
+            assert cw["committed"], f"room_lighting create lost to relay 504 and never committed ({label})"
+            app_id = cw["evidence"]
+        else:
+            app_id = cw["response"].get("appId")
+            assert app_id, f"room_lighting create did not return an appId: {cw['response']}"
+        self.created_native_app_ids.append(str(app_id))
+
+        def app_state() -> dict:
+            cfg = self.client.call_tool("hub_read_apps_code", {
+                "tool": "hub_get_app_config", "args": {"appId": app_id, "summary": True, "includeStatus": True}})
+            return {row.get("name"): row.get("value") for row in cfg.get("appState") or []}
+
+        try:
+            # Choosing Hub Modes and every mode turns onDevicesPage into one table per mode; the page the
+            # modes submit returns is past the bounds, and the same call carries on to both Dones.
+            setup = self._native_app_form(app_id, {"kind": "open", "page": "onDevicesPage", "from": "mainPage"},
+                                          {"kind": "submit", "expectPage": "onDevicesPage", "fields": {"schedTypeL": "Hub Modes"}},
+                                          {"kind": "submit", "expectPage": "onDevicesPage", "fields": {"modes": modes}},
+                                          {"kind": "submit", "expectPage": "onDevicesPage", "activate": "_action_previous|Done|"},
+                                          {"kind": "submit", "expectPage": "mainPage", "activate": "_action_update|Done|"})
+            assert setup["completed"][2].get("retained") is False, f"the all-modes page should be past the bounds: {setup['completed']}"
+
+            opened = self._native_app_form(app_id, {"kind": "open", "page": "onDevicesPage", "from": "mainPage"})
+            assert opened.get("closed") is True and opened.get("controlsCompact") is True, f"oversized reply shape: {opened.get('notRetained')}"
+            assert opened["notRetained"]["controls"] > 256 or opened["notRetained"].get("bytes", 0) > 24576, opened["notRetained"]
+            assert all(set(c) <= {"controlId", "title", "kind", "disabled"} for c in opened["controls"]), opened["controls"][:3]
+            device, mode = dimmers[0], modes[0]
+            button = next((c for c in opened["controls"] if c["controlId"] == f"sw%7E{device}%7E{mode}||"), None)
+            assert button and "Will Be Activated" in button["title"], f"sw~{device}~{mode} not found or not active: {button}"
+
+            # Nothing is kept, so a later submit is refused before anything is sent, and says why.
+            later = self._native_app("form", {"steps": [{"kind": "submit", "expectPage": "onDevicesPage",
+                                                         "activate": button["controlId"]}]}, app_id, refused=True)
+            assert "too large to keep" in str(later.get("error")) and later.get("partial") is False, later
+            assert app_state()[f"capDevs{mode}"][device]["doAct"] is True, "a refused submit must not press the button"
+
+            self._native_app_form(app_id, {"kind": "open", "page": "onDevicesPage", "from": "mainPage"},
+                                  {"kind": "submit", "expectPage": "onDevicesPage", "activate": button["controlId"]},
+                                  {"kind": "submit", "expectPage": "onDevicesPage", "activate": "_action_previous|Done|"},
+                                  {"kind": "submit", "expectPage": "mainPage", "activate": "_action_update|Done|"})
+            state = app_state()
+            assert state[f"capDevs{mode}"][device]["doAct"] is False, f"the pressed flag did not change: {state[f'capDevs{mode}'][device]}"
+            others = [(m, d) for m in modes for d in dimmers if (m, d) != (mode, device) and state[f"capDevs{m}"][d]["doAct"] is not True]
+            assert not others, f"only the pressed flag may change: {others}"
+        finally:
+            dw = self._soft_write(
+                lambda: self.client.call_tool("hub_manage_native_rules_and_apps", {
+                    "tool": "hub_delete_native_app", "args": {"appId": app_id, "force": True, "confirm": True}}),
+                lambda: not self._app_still_present(app_id),
+                "room_lighting delete (oversized)",
+            )
+            if not dw["relayDropped"] or dw["committed"]:
+                self._untrack_native_app(app_id)
+
     PASSWORD_SNAPSHOT_APP: ClassVar[str] = """definition(name: "Deadman Test Target Password Snapshot", namespace: "mcptest",
     author: "ci", description: "Throwaway app code for the pre-write snapshot password check", category: "Utility",
     iconUrl: "", iconX2Url: "")

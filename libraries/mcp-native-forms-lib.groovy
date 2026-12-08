@@ -2,6 +2,7 @@ library(name: "McpNativeFormsLib", namespace: "mcp", author: "kingpanther13", de
 
 @groovy.transform.Field static final Map NATIVE_FORM_CONTEXTS = new java.util.concurrent.ConcurrentHashMap()
 @groovy.transform.Field static final Map NATIVE_FORM_BUSY = new java.util.concurrent.ConcurrentHashMap()
+@groovy.transform.Field static final Map NATIVE_FORM_OVERSIZED = new java.util.concurrent.ConcurrentHashMap()
 
 private String _nfEncode(Object value) { java.net.URLEncoder.encode(value == null ? '' : value.toString(), 'UTF-8') }
 private String _nfBody(Map values) { values.collect { key, value -> "${_nfEncode(key)}=${_nfEncode(value)}" }.join('&') }
@@ -283,8 +284,13 @@ private String _nfReloadPath(Long id, Map context) {
     "/installedapp/configure/json/${id}" + (pages ? '/' + pages.collect { _nfEncode(it) }.join('/') : '')
 }
 
-private void _nfCache(String key, Map context) {
-    if (context.get('fields').size() > 256 || context.controls.size() > 256) throw new IllegalStateException('Native form exceeds 256 fields or controls')
+// Returns null when the page was kept for later calls, or why it was not. A page past the per-page bounds still
+// runs for the rest of the current call, since each step works from the page the step before it returned; only
+// keeping it between calls is bounded, so the shared cache stays small.
+private Map _nfCache(String key, Map context) {
+    if (context.get('fields').size() > 256 || context.controls.size() > 256) {
+        return _nfNotRetained(key, context, [reason: 'more than 256 fields or controls', fields: context.get('fields').size(), controls: context.controls.size()])
+    }
     // Retain only execution descriptors. Titles, messages, values and option labels stay in the current response,
     // except the app's label, which a mode[mode] submit posts again.
     Map cached = [appId: context.appId, page: [name: context.page.name], envelope: context.envelope, expires: context.expires,
@@ -299,7 +305,9 @@ private void _nfCache(String key, Map context) {
         cached.controls.put(name, control.findAll { k, v -> k in ['name', 'value', 'kind', 'stateAttribute', 'submitOnChange', 'params', 'disabled', 'page'] })
     }
     int size = groovy.json.JsonOutput.toJson(cached).getBytes('UTF-8').length
-    if (size > 24576) throw new IllegalStateException('Native execution descriptors exceed the 24 KiB per-app context bound')
+    if (size > 24576) {
+        return _nfNotRetained(key, context, [reason: 'execution descriptors over 24 KiB', fields: context.get('fields').size(), controls: context.controls.size(), bytes: size])
+    }
     cached.bytes = size
     synchronized (NATIVE_FORM_CONTEXTS) {
         NATIVE_FORM_CONTEXTS.entrySet().findAll { entry -> entry.value.expires < now() && !NATIVE_FORM_BUSY.containsKey(entry.key) }.each { entry -> NATIVE_FORM_CONTEXTS.remove(entry.key) }
@@ -307,6 +315,26 @@ private void _nfCache(String key, Map context) {
         if (total + size > 98304 || (!NATIVE_FORM_CONTEXTS.containsKey(key) && NATIVE_FORM_CONTEXTS.size() >= 8)) throw new IllegalStateException('Native form context capacity reached; inactive caller workflows expire after five minutes')
         NATIVE_FORM_CONTEXTS.put(key, cached)
     }
+    NATIVE_FORM_OVERSIZED.remove(key)
+    null
+}
+
+// Drops the caller's kept page and records, for this caller only, which page was too large to keep, so a later
+// submit can say why it has nothing to submit against. The record holds no page content.
+private Map _nfNotRetained(String key, Map context, Map why) {
+    NATIVE_FORM_CONTEXTS.remove(key)
+    NATIVE_FORM_OVERSIZED.entrySet().findAll { entry -> entry.value.expires < now() }.each { entry -> NATIVE_FORM_OVERSIZED.remove(entry.key) }
+    NATIVE_FORM_OVERSIZED.put(key, [appId: context.appId, page: context.page.name, expires: context.expires])
+    why
+}
+
+// The refusal for a submit with nothing kept to submit against.
+private String _nfNoContextError(String key, Long id) {
+    Map oversized = NATIVE_FORM_OVERSIZED[key]
+    if (oversized && oversized.appId == id && oversized.expires >= now()) {
+        return "The last page returned for this app (${oversized.page ?: 'default page'}) was too large to keep between calls, so there is nothing to submit against. Open it again and send the open, the submits and the Done in one call, using the controlIds from that page or from hub_get_app_config.".toString()
+    }
+    'Open the native form first; its context has expired or is unavailable'
 }
 
 private List _nfDevices(Map field) {
@@ -480,6 +508,19 @@ private Map _nfMaskPage(Map pub, Map pageMask) {
     pub.messages = _ruleSecretsMasked(pub.messages, mask)
     pub.unsupported = _ruleSecretsMasked(pub.unsupported, mask)
     pub
+}
+
+// A page too large to keep is also too large to return whole (a 300-control Room Lighting page is over 50,000
+// characters, more than some clients accept from one tool call), so each control keeps only what a caller needs
+// to pick it: its controlId, its title (which carries the control's current state), and its kind when it is not a
+// plain button.
+private Map _nfOversizedReply(Map pub, Map notRetained) {
+    if (!notRetained) return pub
+    pub.controls = pub.controls.collect { Map control ->
+        [controlId: control.controlId, title: control.title] + (control.kind != 'button' ? [kind: control.kind] : [:]) + (control.disabled ? [disabled: true] : [:])
+    }
+    pub + [closed: true, notRetained: notRetained, controlsCompact: true,
+           note: 'This page is too large to keep between calls, so it ran within this call only. To change it, open it again and send the open, the submits and the Done in one call, using the controlIds above or from hub_get_app_config.']
 }
 
 // The recovery point a form workflow takes before its first render: Rule Machine rules and Button
@@ -658,6 +699,7 @@ private Map _nfLabelReport(Map outcome) {
 private void _nfForget(Long id) {
     String key = _nfCallerKey()
     if (NATIVE_FORM_CONTEXTS[key]?.appId == id) NATIVE_FORM_CONTEXTS.remove(key)
+    if (NATIVE_FORM_OVERSIZED[key]?.appId == id) NATIVE_FORM_OVERSIZED.remove(key)
 }
 
 Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
@@ -699,6 +741,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
     Map backup = null
     Map pageLock = null
     Map pageSettings = null
+    Map notRetained = null
     try {
         if (context && context.expires < now()) { NATIVE_FORM_CONTEXTS.remove(key); context = null }
         if (context && context.appId != id) context = null
@@ -708,12 +751,13 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
             if (step.kind == 'open') {
                 // An explicit open starts this caller's next workflow, even if rendering fails.
                 NATIVE_FORM_CONTEXTS.remove(key)
+                NATIVE_FORM_OVERSIZED.remove(key)
                 context = null
                 if (backup == null) backup = _nfBackup(id, nativeApp, step.page)
                 attempted = true
                 model = _nfPage(id, step.page)
             } else {
-                if (!context) throw new IllegalArgumentException('Open the native form first; its context has expired or is unavailable')
+                if (!context) throw new IllegalArgumentException(_nfNoContextError(key, id))
                 if (step.get('expectPage') != context.page.name) throw new IllegalArgumentException('expectPage does not match the last returned native page')
                 Map plan = _nfPrepare(id, context, step.get('fields') ?: [:], step.activate, toolName)
                 if (backup == null) backup = _nfBackup(id, nativeApp, context.page.name ?: null)
@@ -731,7 +775,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
             }
             if (!navigation) navigation = _nfNavigation(id, model)
             if (model.location || navigation) {
-                NATIVE_FORM_CONTEXTS.remove(key); context = null
+                NATIVE_FORM_CONTEXTS.remove(key); NATIVE_FORM_OVERSIZED.remove(key); context = null; notRetained = null
                 completed << [kind: step.kind, navigationEnded: true]
                 if (index + 1 < args.steps.size()) throw new IllegalStateException('Native navigation ended the form; remaining steps were not executed')
             } else {
@@ -739,11 +783,11 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 pageSettings = model.settings instanceof Map ? model.settings : [:]
                 pageLock = _ruleLockParams(pageSettings)
                 context.backup = backup
-                _nfCache(key, context)
-                completed << [kind: step.kind, page: context.page.name]
+                notRetained = _nfCache(key, context)
+                completed << [kind: step.kind, page: context.page.name] + (notRetained ? [retained: false] : [:])
             }
         }
-        [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]) + (context ? _nfMaskPage(_nfPublic(context, optionsFor), _nfPageMask(id, nativeApp, pageLock, context, pageSettings)) : [closed: true]) + _nfLabelReport(labelOutcome)
+        [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]) + (context ? _nfOversizedReply(_nfMaskPage(_nfPublic(context, optionsFor), _nfPageMask(id, nativeApp, pageLock, context, pageSettings)), notRetained) : [closed: true]) + _nfLabelReport(labelOutcome)
     } catch (Exception failure) {
         // The page's own error text can quote a stored value (RM's "For input string" quotes the setting it failed on),
         // so it is masked as the page would be.
