@@ -555,7 +555,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         result.success && result.completed == [[kind: 'open', retained: false]] && result.page == [name: 'edit']
         result.compact == true && result.notRetained && result.responseLimitNote.contains('in one call')
-        !result.containsKey('controls') && result.responseLimitNote.startsWith('This reply could not be measured')
+        !result.containsKey('controls') && result.responseLimitNote.startsWith('This reply could not be fitted')
         !received.responseTooLarge && received.completed.size() == 1
     }
 
@@ -568,9 +568,9 @@ class NativeFormsSpec extends ToolSpecBase {
         def unnamed = script._nfFitReply(reply + [page: [name: 'p' * 201], backup: [backupKey: 'k' * 201, detail: 'B' * 150000]], 'appId')
         then:
         named.page == [name: 'edit'] && named.backup == [backupKey: 'k']
-        named.responseLimitNote.contains('the kind of each step that ran, the page name, the backup key')
+        named.responseLimitNote.contains('the kind of each step that ran, the page name, navigated page and backup key when short')
         !unnamed.containsKey('page') && !unnamed.containsKey('backup')
-        unnamed.responseLimitNote.contains('the kind of each step that ran, the label result')
+        unnamed.completed == [[kind: 'open', retained: false]]
     }
 
     def 'a kept-page reply that fails while being fitted, after it measured too large, gives the last-resort reply'() {
@@ -1756,7 +1756,7 @@ class NativeFormsSpec extends ToolSpecBase {
         given:
         Map success = [success: false, ruleId: 42, completed: [[kind: 'submit', page: 'edit', retained: false]], backup: [skipped: true], closed: true,
             compact: true, notRetained: [reason: 'r'], fieldsNotLanded: ['label'], error: 'L' * 150000, page: [name: 'edit'],
-            controls: [[controlId: 'c', title: 'T']], oversizedNote: 'O']
+            controls: [[controlId: 'c', title: 'T']], oversizedNote: 'Too large to keep; send its steps in one call.']
         Map failure = [success: false, appId: 42, partial: true, completed: [[kind: 'open', page: 'edit']], reopenRequired: true, remainingSteps: 1,
             backup: [skipped: true], error: 'short', localVariablesError: 'X' * 150000, createdAppId: 77, defaultsNotPosted: [[name: 'x', reason: 'r']]]
         when:
@@ -1766,7 +1766,7 @@ class NativeFormsSpec extends ToolSpecBase {
         done.keySet() == ['success', 'ruleId', 'completed', 'page', 'backup', 'closed', 'notRetained', 'compact', 'fieldsNotLanded', 'error', 'responseLimitNote'] as Set
         done.page == [name: 'edit']
         done.error.length() < 1100 && done.error.endsWith('L' * 300)
-        done.responseLimitNote.contains('in one call')
+        done.responseLimitNote.endsWith(' Too large to keep; send its steps in one call.')
         failed.keySet() == ['success', 'appId', 'partial', 'completed', 'remainingSteps', 'reopenRequired', 'backup', 'createdAppId', 'defaultsNotPostedCount', 'error', 'responseLimitNote'] as Set
         failed.error == 'short' && !failed.responseLimitNote.contains('in one call')
         [done, failed].every { !rendered(it).responseTooLarge && rendered(it).completed.size() == 1 }
@@ -1779,7 +1779,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         reply == [success: false, appId: 42, partial: true, reopenRequired: true, remainingSteps: 1, createdAppId: 77, completed: [[kind: 'open']],
                   backup: [backupKey: 'rm-rule_42_x'], error: 'boom', responseLimitNote: reply.responseLimitNote]
-        reply.responseLimitNote.contains('only the kind of each step that ran, the backup key')
+        reply.responseLimitNote.startsWith('Even the minimal reply is too long for the response limit, so this reply keeps only the kind of each step')
         !rendered(reply).responseTooLarge
     }
 
@@ -1820,7 +1820,7 @@ class NativeFormsSpec extends ToolSpecBase {
         String text = 'X' * 1000 + ' http://h/apps/api/1/x?access_token=' + token + '&pad=' + 'p' * 59
         when:
         settingsMap.redactAccessTokens = on
-        String cut = script._cutTextMiddle(text, 400, 100, 0)
+        String cut = script._cutTextMiddle(text, 400, 100, 0, null)
         then:
         cut.contains(token) == !on
         cut.contains('characters cut to fit the response limit')
@@ -1834,28 +1834,31 @@ class NativeFormsSpec extends ToolSpecBase {
         String text = 'H' * 500 + ' clientTokens ' + 'X' * 1000 + ' {"token":"' + token + '"} ' + 'p' * 40
         settingsMap.redactAccessTokens = true
         expect:
-        !script._cutTextMiddle(text, 400, 100, 0).contains(token)
+        !script._cutTextMiddle(text, 400, 100, 0, null).contains(token)
     }
 
-    def 'the minimal reply reports a cut even when the original text already quoted an earlier cut'() {
+    def 'the minimal reply cuts a long error in the middle, marking the cut in the text even after an earlier quoted cut'() {
         given:
-        String error = 'quoted: [... 5 ' + script._cutTextMarkerEnd() + ' ' + 'E' * 3000
+        String marker = 'characters cut to fit the response limit ...]'
+        String error = 'quoted: [... 5 ' + marker + ' ' + 'E' * 3000
+        Closure fits = { Map reply -> script._toolResultEnvelopeBytes(reply) <= script._responseSizeLimitBytes() - 2048 }
         when:
-        def reply = script._nfMinimalReply([success: false, appId: 42, completed: [], remainingSteps: 1, error: error], 'appId')
+        def reply = script._nfMinimalReply([success: false, appId: 42, completed: [], remainingSteps: 1, error: error], 'appId', fits, null)
         then:
-        reply.error.count(script._cutTextMarkerEnd()) == 2
-        reply.responseLimitNote.contains('and shortens the error;')
+        reply.error.count(marker) == 2
+        reply.responseLimitNote.contains('cuts a long error or note in the middle')
     }
 
-    def 'the minimal reply does not claim to have shortened text that redaction alone made shorter'() {
+    def 'the minimal reply leaves an error whole when redaction alone made it short enough'() {
         given:
         settingsMap.redactAccessTokens = true
         String error = 'E' * 960 + ' access_token=c0ffee00-1111-2222-3333-444455556666'
+        Closure fits = { Map reply -> script._toolResultEnvelopeBytes(reply) <= script._responseSizeLimitBytes() - 2048 }
         when:
-        def reply = script._nfMinimalReply([success: false, appId: 42, completed: [], remainingSteps: 1, error: error], 'appId')
+        def reply = script._nfMinimalReply([success: false, appId: 42, completed: [], remainingSteps: 1, error: error], 'appId', fits, null)
         then:
         !reply.error.contains('characters cut')
-        !reply.responseLimitNote.contains('shortens')
+        !reply.error.contains('c0ffee00')
     }
 
     def 'a middle cut never splits a character at either end, and never makes text longer'() {
@@ -1864,12 +1867,12 @@ class NativeFormsSpec extends ToolSpecBase {
         expect: 'a pair straddling the tail boundary is dropped whole'
         script._cutTextMiddle('x' * 30 + emoji + 'y' * 39, 20, 40, 4, '...') == 'x' * 20 + '...' + 'y' * 39
         and: 'a cut that would save no more than its marker adds leaves the text whole'
-        script._cutTextMiddle('E' * 1030, 700, 300, 0) == 'E' * 1030
-        and: 'slack 0 cuts as soon as the saving is real'
-        script._cutTextMiddle('E' * 1200, 700, 300, 0) == 'E' * 700 + ' [... 200 characters cut to fit the response limit ...] ' + 'E' * 300
+        script._cutTextMiddle('E' * 1030, 700, 300, 0, null) == 'E' * 1030
+        and: 'no room cuts as soon as the saving is real'
+        script._cutTextMiddle('E' * 1200, 700, 300, 0, null) =='E' * 700 + ' [... 200 characters cut to fit the response limit ...] ' + 'E' * 300
     }
 
-    def 'the minimal reply cuts an error just over 1000 characters, keeps labelRestored and names only what it shortened'() {
+    def 'the minimal reply cuts an error just over 1000 characters, keeps labelRestored and leaves a short note whole'() {
         when:
         def reply = script._nfFitReply([success: true, ruleId: 42, completed: [[kind: 'submit', page: 'edit', retained: false]], closed: true, compact: true,
             notRetained: [reason: 'r'], labelRestored: true, note: 'label put back', error: 'E' * 1200, localVariablesError: 'X' * 150000,
@@ -1878,7 +1881,7 @@ class NativeFormsSpec extends ToolSpecBase {
         reply.containsKey('responseLimitNote')
         reply.error.contains('[... 200 characters cut')
         reply.note == 'label put back' && reply.labelRestored == true
-        reply.responseLimitNote.contains('and shortens the error;') && !reply.responseLimitNote.contains('error and note')
+        reply.responseLimitNote.startsWith('Even the outcome is too long for the response limit')
     }
 
     def 'a failure cuts the note before the vendor error, and the last-resort reply keeps navigatedPage'() {
@@ -1964,7 +1967,7 @@ class NativeFormsSpec extends ToolSpecBase {
         reply.defaultsPostedCount == 1 && reply.defaultsNotPostedCount == 400
         reply.completed.size() == 1
         reply.controlIds.size() == 1500
-        reply.oversizedNote.contains('lists only its controlIds and gives the defaults reports as counts')
+        reply.oversizedNote.contains('lists only its controlIds, and gives the defaults reports as counts')
         script._toolResultEnvelopeBytes(reply) <= script._responseSizeLimitBytes() - 2048
     }
 
@@ -2013,7 +2016,7 @@ class NativeFormsSpec extends ToolSpecBase {
         model.configPage.sections[0].input.removeAll { it.name ==~ /b\d+/ }
         assert open().success
         when:
-        script._nfForgetApp(42L)
+        script._nfForgetApp(42L, true)
         def second = submit([count: 1])
         script.callerClient = null
         def first = submit([:], 'b5||')
@@ -2021,6 +2024,44 @@ class NativeFormsSpec extends ToolSpecBase {
         second.error == 'Open the native form first; its context has expired or is unavailable'
         first.error == 'Open the native form first; its context has expired or is unavailable'
         cachedContexts().isEmpty()
+    }
+
+    def 'a page read while every caller\'s pages are dropped is refused at its next submit, in a later call or the same one'() {
+        given: 'the drop lands while the open is reading its page, so the open keeps a page read before it'
+        boolean dropOnRead = true
+        script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30, boolean retry = false ->
+            calls << [path: path, query: query]
+            if (dropOnRead && path.startsWith('/installedapp/configure/json/')) {
+                dropOnRead = false
+                script._nfForgetAllApps('v')
+            }
+            JsonOutput.toJson(path == '/device/listJson' ? devices : model)
+        }
+        when:
+        def opened = open()
+        int keptAfterOpen = cachedContexts().size()
+        def later = submit([count: 1])
+        dropOnRead = true
+        def sameCall = script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'open'], [kind: 'submit', expectPage: 'edit', fields: [count: 1]]]])
+        then:
+        opened.success && keptAfterOpen == 1
+        later.success == false && later.error == 'Open the native form first; its context has expired or is unavailable'
+        sameCall.success == false && sameCall.error == 'Open the native form first; its context has expired or is unavailable'
+        sameCall.completed == [[kind: 'open', page: 'edit']]
+        !calls*.path.contains('/installedapp/update/json')
+    }
+
+    def 'a page read with no drop of every caller\'s pages since is submitted against as before, after another caller\'s own drop'() {
+        given:
+        assert open().success
+        script.callerClient = [id: 'second']
+        script._nfForgetApp(42L, false)
+        script.callerClient = null
+        when:
+        def submitted = submit([count: 1])
+        then:
+        submitted.success
+        calls*.path.contains('/installedapp/update/json')
     }
 
     def 'a call that fails after a page too large to keep clears its record, so the next submit gets the ordinary refusal'() {

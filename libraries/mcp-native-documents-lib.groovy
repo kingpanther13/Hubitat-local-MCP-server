@@ -141,10 +141,6 @@ private List _ndLocalVariables(Long id) {
     all.collect { name, row -> _rmPublicLocalVariable(name?.toString(), row instanceof Map ? [type: row.type?.toString(), value: row.value] : [value: row]) }.sort { it.name }
 }
 
-// A document's size as tools/call sends it: the JSON-within-text envelope, measured before it is sent, against both
-// the result cap and the relay's (see _resultFitBytes()).
-private int _ndEnvelopeBytes(Map document) { _toolResultEnvelopeBytes(document) }
-
 // localVariables:true is hub_get_rule's read: the local variables ride as their own list instead of the variables
 // section, and page as a section of their own. Health comes first and always returns; a read that would pass the
 // response cap keeps the parts that fit whole, pages the first that does not, and lists the others that do not fit
@@ -206,7 +202,7 @@ Map toolGetRuleDocument(Map args, Object health = null, Map lock = null) {
         int budget = _responseSizeLimitBytes() - 1024
         String section = read.paged ? sections[0] : null
         // Held in locals: a compound condition makes Groovy 2.4 compile the whole if statement twice.
-        boolean overCap = !read.paged && _ndEnvelopeBytes(document) > budget
+        boolean overCap = !read.paged && _toolResultEnvelopeBytes(document) > budget
         Map parts = [:]
         if (overCap) {
             // Put back each part that still fits, in order; the first that does not is paged below.
@@ -218,7 +214,7 @@ Map toolGetRuleDocument(Map args, Object health = null, Map lock = null) {
             List omitted = []
             for (part in parts.keySet()) {
                 document.put(part, parts.get(part))
-                if (_ndEnvelopeBytes(document) > budget) { document.remove(part); omitted << part }
+                if (_toolResultEnvelopeBytes(document) > budget) { document.remove(part); omitted << part }
             }
             // No part is left over only when there is none, so the health alone is over the cap: the size guard answers.
             if (omitted) {
@@ -247,7 +243,7 @@ Map toolGetRuleDocument(Map args, Object health = null, Map lock = null) {
                 List selected = rows.subList(start, end)
                 document.put(section, complete instanceof Map ? selected.collectEntries { entry -> [(entry.key): entry.value] } : selected)
                 document.nextCursor = end < total ? end.toString() : null
-                if (_ndEnvelopeBytes(document) <= budget) break
+                if (_toolResultEnvelopeBytes(document) <= budget) break
                 if (end - start > 1) { end = start + (end - start).intdiv(2); continue }
                 // One row does not fit beside the parts kept whole: leave them out one at a time, in order, and try again.
                 def kept = parts.keySet().find { it != section && document.containsKey(it) }
@@ -719,7 +715,7 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
         // An oversized result is replaced whole by the size guard, which would drop this receipt and its backup key
         // (added after this returns, so room is kept for it): long lists are cut to counts first.
         int budget = _responseSizeLimitBytes() - 3072
-        if (_ndEnvelopeBytes(written) > budget) {
+        if (_toolResultEnvelopeBytes(written) > budget) {
             written.remove('eventSubscriptions')
             written.remove('scheduledJobs')
             written.eventSubscriptionCount = subscriptions.size()
@@ -734,7 +730,7 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
         if (document.success == false) {
             written.documentReadError = document.error
             written.note = "The changes were written and verified; only reading the rule back failed. Do not send them again: read the rule with hub_set_rule(operation:'read') or hub_get_rule. See hub_get_tool_guide(section='set_rule_reference')."
-        } else if (document.pagedSection != null || _ndEnvelopeBytes(written + [document: document]) > budget) {
+        } else if (document.pagedSection != null || _toolResultEnvelopeBytes(written + [document: document]) > budget) {
             // A read-back that came back paged is left out the same way: its note would have the caller send the write again.
             written.documentOmitted = true
             written.note = "The changes were written and verified; the rule's document is too large to return with them. Do not send them again: read it one section at a time with hub_set_rule(operation:'read', args:{sections:['actions'], cursor:'', limit:50}) and follow nextCursor. See hub_get_tool_guide(section='set_rule_reference')."
@@ -806,7 +802,7 @@ Map toolUpdateRuleDocument(Map args) {
         if (marked.rows) written.brokenRowsBefore = marked.rows
         written
     } finally {
-        if (attempted) _nfForgetApp(id)
+        if (attempted) _nfForgetApp(id, true)
         NATIVE_FORM_BUSY.remove(appKey)
     }
 }

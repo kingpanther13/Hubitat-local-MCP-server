@@ -1573,22 +1573,22 @@ int _toolResultEnvelopeBytes(Map result) {
     _resultFitBytes(groovy.json.JsonOutput.toJson(jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(result)]]])))
 }
 
-// The end of the marker _cutTextMiddle puts in place of the text it cuts; one source, so a caller can count cuts.
-String _cutTextMarkerEnd() { 'characters cut to fit the response limit ...]' }
-
-// Cuts the middle out of text too long for a reply: the head says what went wrong and the tail carries any advice
-// appended to it. Text within head + tail + slack, or whose cut would save no more than the marker adds, is left
-// whole, and a cut never splits a surrogate pair. Access tokens are hidden first, when that setting is on: the
-// response's own redaction finds a token by its access_token= label, which a cut can remove while keeping the token.
-String _cutTextMiddle(Object text, int head, int tail, int slack = 500, String marker = null) {
-    String s = text?.toString()
-    if (s == null || s.length() <= head + tail + slack) return s
+// Cuts the middle out of text too long for a reply, keeping its first and last characters, as many as given: the
+// head says what went wrong and the tail carries any advice appended to it. Text within first + last + room, or whose
+// cut would save no more than the marker adds, is left whole, and a cut never splits a surrogate pair. Access tokens
+// are hidden first, when that setting is on: the response's own redaction finds a token by its access_token= label,
+// which a cut can remove while keeping the token. Untyped numbers, and no own-method call beside a comparison: either
+// makes Groovy compile the statement twice, and the server's class is near its constant-pool budget.
+String _cutTextMiddle(Object text, first, last, room, String marker) {
+    def s = text?.toString()
+    def keep = first + last + room
+    if (s == null || s.length() <= keep) return s
     if (_redactsAccessTokens()) s = _redactAccessTokens(s)?.toString()
-    if (s.length() <= head + tail + slack) return s
-    int end = head, start = s.length() - tail
-    if (end > 0 && (int) s.charAt(end - 1) >= 0xD800 && (int) s.charAt(end - 1) <= 0xDBFF) end--
-    if (start < s.length() && (int) s.charAt(start) >= 0xDC00 && (int) s.charAt(start) <= 0xDFFF) start++
-    String cut = marker ?: " [... ${start - end} ${_cutTextMarkerEnd()} ".toString()
+    if (s.length() <= keep) return s
+    def end = first, start = s.length() - last
+    if (end > 0 && s.substring(end - 1, end) ==~ '[\\uD800-\\uDBFF]') end--
+    if (last > 0 && s.substring(start, start + 1) ==~ '[\\uDC00-\\uDFFF]') start++
+    String cut = marker ?: " [... ${start - end} characters cut to fit the response limit ...] ".toString()
     start - end <= cut.length() ? s : s.substring(0, end) + cut + s.substring(start)
 }
 
@@ -4969,7 +4969,7 @@ def _mrtrRecentOperations(int limit = 10) {
     rows.sort { a, b -> ((b.updatedAt ?: 0L) as Long) <=> ((a.updatedAt ?: 0L) as Long) }
     List shown = rows.take(limit)
     // Ten rows each carrying a long error would push hub_get_info past the response limit.
-    shown.each { Map row -> if (row.error instanceof CharSequence) row.error = _cutTextMiddle(row.error, 400, 100, 0) }
+    for (Map row in shown) if (row.error instanceof CharSequence) row.error = _cutTextMiddle(row.error, 400, 100, 0, null)
     return shown
 }
 

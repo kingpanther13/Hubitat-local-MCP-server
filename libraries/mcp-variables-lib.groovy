@@ -1061,7 +1061,7 @@ private Map _renameHubVariable(String name, newName, boolean force) {
     try { _hubVarsNativePost("rename", [name: name, newName: target]) }
     catch (Exception e) {
         if (_hubVarsRefused(e)) return _hubVarsPostFailure("hub_set_variable", e)
-        _nfForgetAllApps("hub variable '${name}' may have been renamed")
+        _nfForgetAllApps(name)
         List pending = users.rules.findAll { !it.stopped }.collect { [id: it.id, label: it.label] }
         String doneText = pending ? " Then open each rule in rulesPendingDone and press Done so it listens on '${target}'." : ""
         Map failure = _hubVarsFailureWithNote("hub_set_variable", e.message ?: e.class.simpleName,
@@ -1071,7 +1071,7 @@ private Map _renameHubVariable(String name, newName, boolean force) {
         return failure
     }
     mcpLog("info", "hub-vars", "Renamed hub variable '${name}' to '${target}'")
-    _nfForgetAllApps("hub variable '${name}' was renamed")
+    _nfForgetAllApps(name)
     List updated = [], notUpdated = []
     users.rules.findAll { !it.stopped }.each { rule ->
         String reason = _hubVarsRenameDone(rule, name, target)
@@ -1572,17 +1572,17 @@ def toolDeleteHubVariable(args) {
         // inUseByApps gated it above.
         try { _hubVarsNativePost("remove", [name: varName, acknowledgeUse: force || linkedMirrorRow != null]) }
         catch (Exception e) {
-            if (!_hubVarsRefused(e)) _nfForgetAllApps("hub variable '${varName}' may have been deleted")
+            if (!_hubVarsRefused(e)) _nfForgetAllApps(varName)
             return _hubVarsPostFailure("hub_delete_variable", e)
         }
         def stillThere
         try { stillThere = getGlobalVar(varName) }
         catch (Exception e) {
-            _nfForgetAllApps("hub variable '${varName}' may have been deleted")
+            _nfForgetAllApps(varName)
             return _hubVarsNativeFailure("hub_delete_variable", "could not verify whether '${varName}' was deleted: ${e.message}")
         }
         if (stillThere != null) return _hubVarsNativeFailure("hub_delete_variable", "the hub accepted the delete, but '${varName}' still exists in getGlobalVar.")
-        _nfForgetAllApps("hub variable '${varName}' was deleted")
+        _nfForgetAllApps(varName)
         // A rule-engine variable of the same name would otherwise outlive the hub variable: hub_get_variable
         // would return its old value and hub_set_variable would write to it.
         boolean ruleEngineCopyDeleted = false
