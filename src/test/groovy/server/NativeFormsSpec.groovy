@@ -2026,8 +2026,8 @@ class NativeFormsSpec extends ToolSpecBase {
         cachedContexts().isEmpty()
     }
 
-    def 'a page read while every caller\'s pages are dropped is refused at its next submit, in a later call or the same one'() {
-        given: 'the drop lands while the open is reading its page, so the open keeps a page read before it'
+    def 'a page read while every caller\'s pages are dropped is not kept, and is refused at its next submit in the same call'() {
+        given: 'the drop lands while the open is reading its page, so the open holds a page read before it'
         boolean dropOnRead = true
         script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30, boolean retry = false ->
             calls << [path: path, query: query]
@@ -2044,24 +2044,41 @@ class NativeFormsSpec extends ToolSpecBase {
         dropOnRead = true
         def sameCall = script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'open'], [kind: 'submit', expectPage: 'edit', fields: [count: 1]]]])
         then:
-        opened.success && keptAfterOpen == 1
+        opened.success && keptAfterOpen == 0
         later.success == false && later.error == 'Open the native form first; its context has expired or is unavailable'
-        sameCall.success == false && sameCall.error == 'Open the native form first; its context has expired or is unavailable'
-        sameCall.completed == [[kind: 'open', page: 'edit']]
+        sameCall.success == false && sameCall.completed == [[kind: 'open', page: 'edit']]
+        sameCall.error == 'This page was read before a hub variable was renamed or deleted, so its options may be stale; open it again'
         !calls*.path.contains('/installedapp/update/json')
     }
 
-    def 'a page read with no drop of every caller\'s pages since is submitted against as before, after another caller\'s own drop'() {
+    def 'a kept page is still submitted against after another caller\'s own drop, or every caller\'s drop for another app'() {
         given:
         assert open().success
         script.callerClient = [id: 'second']
         script._nfForgetApp(42L, false)
+        script._nfForgetApp(43L, true)
         script.callerClient = null
         when:
         def submitted = submit([count: 1])
         then:
         submitted.success
         calls*.path.contains('/installedapp/update/json')
+    }
+
+    def 'a reply with no page that measured too large and then fails while being fitted gets the last-resort reply, or goes out as it is when that fails too'() {
+        given:
+        int measured = 0
+        Map failure = [success: false, appId: 42, partial: true, completed: [[kind: 'open', page: 'edit']], reopenRequired: true, remainingSteps: 1, error: 'boom', defaultsNotPosted: [[name: 'x', reason: 'r']]]
+        script.metaClass._toolResultEnvelopeBytes = { Map r -> if (measured++ == 0) return 10000000; throw new IllegalStateException('unmeasurable') }
+        when:
+        def lastResort = script._nfFitPageless(failure, 'appId')
+        measured = 0
+        script.metaClass._cutTextMiddle = { Object t, a, b, c, String m -> throw new IllegalStateException('broken') }
+        def unchanged = script._nfFitPageless(failure, 'appId')
+        then:
+        lastResort.responseLimitNote.startsWith('This reply could not be fitted to the response limit, so it keeps only')
+        lastResort.completed == [[kind: 'open']] && lastResort.remainingSteps == 1 && lastResort.error == 'boom'
+        unchanged.is(failure)
     }
 
     def 'a call that fails after a page too large to keep clears its record, so the next submit gets the ordinary refusal'() {

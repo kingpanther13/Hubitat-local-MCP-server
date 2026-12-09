@@ -1586,8 +1586,9 @@ String _cutTextMiddle(Object text, first, last, room, String marker) {
     if (_redactsAccessTokens()) s = _redactAccessTokens(s)?.toString()
     if (s.length() <= keep) return s
     def end = first, start = s.length() - last
-    if (end > 0 && s.substring(end - 1, end) ==~ '[\\uD800-\\uDBFF]') end--
-    if (last > 0 && s.substring(start, start + 1) ==~ '[\\uDC00-\\uDFFF]') start++
+    def before = end > 0 ? (int) s.charAt(end - 1) : 0, after = last > 0 ? (int) s.charAt(start) : 0
+    if (before >= 0xD800 && before <= 0xDBFF) end--
+    if (after >= 0xDC00 && after <= 0xDFFF) start++
     String cut = marker ?: " [... ${start - end} characters cut to fit the response limit ...] ".toString()
     start - end <= cut.length() ? s : s.substring(0, end) + cut + s.substring(start)
 }
@@ -13307,7 +13308,8 @@ def paginateGuideContent(content, cursor, int pageChars = guidePageChars()) {
     }
     int end = Math.min(start + pageChars, total)
     if (end < total) {
-        int nl = text.lastIndexOf("\n", end)
+        // A newline at end itself would make the page one character too long.
+        int nl = text.lastIndexOf("\n", end - 1)
         if (nl > start) end = nl + 1
     }
     return [

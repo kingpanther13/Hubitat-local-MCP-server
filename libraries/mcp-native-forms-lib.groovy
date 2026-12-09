@@ -3,7 +3,7 @@ library(name: "McpNativeFormsLib", namespace: "mcp", author: "kingpanther13", de
 @groovy.transform.Field static final Map NATIVE_FORM_CONTEXTS = new java.util.concurrent.ConcurrentHashMap()
 @groovy.transform.Field static final Map NATIVE_FORM_BUSY = new java.util.concurrent.ConcurrentHashMap()
 @groovy.transform.Field static final Map NATIVE_FORM_OVERSIZED = new java.util.concurrent.ConcurrentHashMap()
-// Advanced by every drop of every caller's kept pages; a context read under an older generation is refused.
+// Advanced by every drop of every app's kept pages; a context read under an older generation is refused.
 @groovy.transform.Field static final java.util.concurrent.atomic.AtomicInteger NATIVE_FORM_GENERATION = new java.util.concurrent.atomic.AtomicInteger()
 
 private String _nfEncode(Object value) { java.net.URLEncoder.encode(value == null ? '' : value.toString(), 'UTF-8') }
@@ -288,8 +288,10 @@ private String _nfReloadPath(Long id, Map context) {
 
 // Returns null when the page was kept for later calls, or why it was not. A page past the per-page bounds still
 // runs for the rest of the current call, since each step works from the page the step before it returned; only
-// keeping it between calls is bounded, so the shared cache stays small.
+// keeping it between calls is bounded, so the shared cache stays small. A page read before a drop of every app's
+// pages is not kept, so it holds no cache slot; its next submit is refused either way.
 private Map _nfCache(String key, Map context) {
+    if (context.generation != NATIVE_FORM_GENERATION.get()) return null
     Map info = [fields: context.get('fields').size(), controls: context.controls.size()]
     if (info.get('fields') > 256 || info.controls > 256) return _nfNotRetained(key, context, [reason: 'more than 256 fields or controls'] + info)
     // Retain only execution descriptors. Titles, messages, values and option labels stay in the current response,
@@ -329,24 +331,24 @@ private Map _nfNotRetained(String key, Map context, Map why) {
 }
 
 // Drops kept pages of an app, and their too-large records, after an operation outside the form workflow: every
-// caller's once that operation changed the app's pages, otherwise only the calling caller's. Dropping every caller's
-// also advances the generation, so a page read before the drop and kept after it is refused at its next submit.
+// caller's once that operation changed the app's pages, otherwise only the calling caller's. Each such operation
+// holds the app's form lock, so no form step on the app can read a page while it runs.
 void _nfForgetApp(Object id, Boolean all) {
     String own = all ? null : _nfCallerKey()
-    if (all) NATIVE_FORM_GENERATION.incrementAndGet()
     for (Map kept in [NATIVE_FORM_CONTEXTS, NATIVE_FORM_OVERSIZED]) {
         kept.entrySet().each { entry -> if (entry.value.appId?.toString() == id.toString() && (all || entry.key == own)) kept.remove(entry.key, entry.value) }
     }
 }
 
 // Drops every caller's kept pages of every app, after a change any page may list: a hub variable renamed or deleted
-// leaves every variable selector's options stale, not only those of the apps that use it.
+// leaves every variable selector's options stale, not only those of the apps that use it. It holds no form lock, so
+// it first advances the generation: a page read before the drop and kept after it is refused at its next submit.
 void _nfForgetAllApps(String name) {
     NATIVE_FORM_GENERATION.incrementAndGet()
     int dropped = NATIVE_FORM_CONTEXTS.size()
     NATIVE_FORM_CONTEXTS.clear()
     NATIVE_FORM_OVERSIZED.clear()
-    if (dropped) mcpLog("info", "rm-native", "Dropped ${dropped} kept form page(s) of every caller after a rename or delete of hub variable '${name}'".toString())
+    if (dropped) mcpLog("info", "rm-native", "Dropped ${dropped} kept form page(s) of every caller: a rename or delete of hub variable '${name}' may have landed".toString())
 }
 
 private String _nfOneCallAdvice() {
@@ -634,7 +636,11 @@ private Map _nfFit(Map result, String idKey, List optionsFor, shape) {
             "${result.oversizedNote ?: 'This page is kept for the next call.'} The page is too large to show within the response limit, so this reply leaves out",
             '; the steps listed in completed ran.', fits) ?: _nfMinimalReply(result, idKey, fits, null)
     } catch (Exception e) {
-        known ? _nfMinimalReply(result, idKey, null, 'This reply could not be fitted to the response limit, so it keeps only') : result
+        // Only the class: the message of a failed serialization can quote the reply's own values.
+        mcpLog('warn', 'rm-native', "Fitting a form reply to the response limit failed: ${e.class.name}".toString())
+        // The last resort reuses the helpers that may have thrown; if it throws too, the reply goes out as it is.
+        try { return known ? _nfMinimalReply(result, idKey, null, 'This reply could not be fitted to the response limit, so it keeps only') : result }
+        catch (Exception again) { return result }
     }
 }
 
@@ -664,7 +670,7 @@ private Map _nfCountDefaults(Map reply) {
 
 // The last step of every fitter, given the size check fits: the outcome's short keys, completed, the backup, the
 // navigation, the page name, and the error and note each cut in the middle to about 1000 characters when longer. If
-// even that cannot fit, or without fits (a reply that could not be measured, why says so), the last-resort reply,
+// even that cannot fit, or without fits (a reply that could not be fitted, why says so), the last-resort reply,
 // built without measuring from short values only: each step's kind (and retained flag), and the page name, navigated
 // page and backup key each left out when over 200 characters, since a cut one would not work as expectPage or a
 // restore key. Each repeats oversizedNote, with its one-call advice, for a page too large to keep.
@@ -915,7 +921,8 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 attempted = true
                 model = _nfPage(id, step.page)
             } else {
-                if (!context || context.generation != generation) throw new IllegalArgumentException(_nfNoContextError(key, id))
+                if (!context) throw new IllegalArgumentException(_nfNoContextError(key, id))
+                if (context.generation != generation) throw new IllegalArgumentException('This page was read before a hub variable was renamed or deleted, so its options may be stale; open it again')
                 if (step.get('expectPage') != context.page.name) throw new IllegalArgumentException('expectPage does not match the last returned native page')
                 Map plan = _nfPrepare(id, context, step.get('fields') ?: [:], step.activate, toolName)
                 if (backup == null) backup = _nfBackup(id, nativeApp, context.page.name ?: null)
