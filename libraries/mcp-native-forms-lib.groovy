@@ -713,7 +713,7 @@ private Map _nfBackup(Long id, def nativeApp, String page) {
 }
 
 private Map _nfDefaultsReport(List posted, List rejected) {
-    (posted ? [defaultsPosted: posted.unique()] : [:]) + (rejected ? [defaultsNotPosted: rejected.unique()] : [:])
+    (posted ? [defaultsPosted: posted.unique()] : [:]) + (rejected ? [defaultsNotPosted: new LinkedHashSet(rejected) as List] : [:])
 }
 
 // One form operation at a time per caller and per app.
@@ -903,8 +903,9 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
     List defaultsPosted = []
     List defaultsNotPosted = []
     boolean attempted = false
-    // A stale page must be opened again even though no step against it ran.
-    boolean stale = false
+    // Set when a submit is refused for want of a usable kept page (none, expired, too large to keep, another app's, or
+    // read before a hub variable drop): nothing was sent in this call, but the page must be opened again.
+    boolean reopen = false
     Long createdId = null
     Map navigation = null
     Map labelOutcome = [:]
@@ -930,9 +931,12 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 attempted = true
                 model = _nfPage(id, step.page)
             } else {
-                if (!context) throw new IllegalArgumentException(_nfNoContextError(key, id))
+                if (!context) {
+                    reopen = true
+                    throw new IllegalArgumentException(_nfNoContextError(key, id))
+                }
                 if (context.generation != generation) {
-                    stale = true
+                    reopen = true
                     throw new IllegalArgumentException("This page was read while a hub variable may have been renamed or deleted, so its options may be stale; open it again. See Native Rule Forms in hub_get_tool_guide(section='set_rule_reference').")
                 }
                 if (step.get('expectPage') != context.page.name) throw new IllegalArgumentException('expectPage does not match the last returned native page')
@@ -992,7 +996,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
         }
         _nfLogFailure("${toolName} form failed for app ${id}: ${error}".toString(), failure, mask)
         _nfFitPageless([success: false, (idKey): id, partial: attempted, completed: completed, error: error,
-         reopenRequired: attempted || stale, remainingSteps: args.steps.size() - completed.size()] + (unread ? [note: _nfUncheckedNote(unread)] : [:]) + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (backup == null ? [:] : [backup: backup]) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page, closed: true] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]), idKey)
+         reopenRequired: attempted || reopen, remainingSteps: args.steps.size() - completed.size()] + (unread ? [note: _nfUncheckedNote(unread)] : [:]) + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (backup == null ? [:] : [backup: backup]) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page, closed: true] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]), idKey)
     } finally { _nfRelease(id) }
 }
 

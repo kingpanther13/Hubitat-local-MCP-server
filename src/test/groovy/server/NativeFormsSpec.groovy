@@ -1973,12 +1973,13 @@ class NativeFormsSpec extends ToolSpecBase {
         script._toolResultEnvelopeBytes(reply) <= script._responseSizeLimitBytes() - 2048
     }
 
-    def 'a rejected default repeated with the same reason appears once, and one field rejected for two reasons keeps both'() {
+    def 'a rejected default repeated with the same reason appears once, one field rejected for two reasons keeps both, and two fields with one reason keep both'() {
         when:
         def report = script._nfDefaultsReport([], [[name: 'limit', reason: 'not a number'], [name: 'limit', reason: 'not a number'],
-            [name: 'limit', reason: 'not true or false']])
+            [name: 'limit', reason: 'not true or false'], [name: 'count', reason: 'not a number']])
         then:
-        report.defaultsNotPosted == [[name: 'limit', reason: 'not a number'], [name: 'limit', reason: 'not true or false']]
+        report.defaultsNotPosted == [[name: 'limit', reason: 'not a number'], [name: 'limit', reason: 'not true or false'],
+            [name: 'count', reason: 'not a number']]
     }
 
     def 'when the controlIds and the defaults reports both overflow, the outcome comes back alone with the counts'() {
@@ -2033,10 +2034,11 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         second.error == 'Open the native form first; its context has expired or is unavailable'
         first.error == 'Open the native form first; its context has expired or is unavailable'
+        [first, second].every { it.reopenRequired == true && it.partial == false && it.completed == [] }
         cachedContexts().isEmpty()
     }
 
-    def 'a page read while every caller\'s pages are dropped is refused at its next submit, in a later call or the same one'() {
+    def 'a page read while every caller\'s pages are dropped is refused at every submit until reopened, in a later call or the same one, and asks for the reopen'() {
         given: 'the drop lands while the open is reading its page, so the open holds a page read before it'
         boolean dropOnRead = true
         script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30, boolean retry = false ->
@@ -2051,12 +2053,15 @@ class NativeFormsSpec extends ToolSpecBase {
         def opened = open()
         int keptAfterOpen = cachedContexts().size()
         def later = submit([count: 1])
+        def again = submit([count: 1])
+        int keptAfterRefusals = cachedContexts().size()
         dropOnRead = true
         def sameCall = script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'open'], [kind: 'submit', expectPage: 'edit', fields: [count: 1]]]])
         then:
         opened.success && opened.completed == [[kind: 'open', page: 'edit']] && keptAfterOpen == 1
         later.success == false && later.error == stale
         later.reopenRequired == true && later.partial == false && later.completed == []
+        again.error == stale && keptAfterRefusals == 1
         sameCall.success == false && sameCall.completed == [[kind: 'open', page: 'edit']] && sameCall.error == stale
         sameCall.reopenRequired == true
         !calls*.path.contains('/installedapp/update/json')
@@ -2069,10 +2074,13 @@ class NativeFormsSpec extends ToolSpecBase {
         assert open().success
         when:
         def refused = submit([noSuchField: 1])
+        def wrongPage = submit([count: 1], null, 'other')
         def submitted = submit([count: 1])
         then:
         refused.success == false && refused.error == 'Field is not present on the current native page: noSuchField'
         refused.reopenRequired == false && refused.partial == false
+        wrongPage.error == 'expectPage does not match the last returned native page'
+        wrongPage.reopenRequired == false && wrongPage.partial == false
         submitted.success
     }
 

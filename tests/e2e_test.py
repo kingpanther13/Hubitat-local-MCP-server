@@ -6858,6 +6858,7 @@ class TestRunner:
             later = self._native_app("form", {"steps": [{"kind": "submit", "expectPage": "onDevicesPage",
                                                          "activate": button["controlId"]}]}, app_id, refused=True)
             assert "too large to keep" in str(later.get("error")) and later.get("partial") is False, later
+            assert later.get("reopenRequired") is True, f"a refused submit with no kept page must ask for a reopen: {later}"
             assert app_state()[f"capDevs{mode}"][device]["doAct"] is True, "a refused submit must not press the button"
 
             self._native_app_form(app_id, {"kind": "open", "page": "onDevicesPage", "from": "mainPage"},
