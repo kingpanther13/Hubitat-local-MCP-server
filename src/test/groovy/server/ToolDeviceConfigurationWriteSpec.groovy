@@ -292,6 +292,9 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
         [fields: [dataValues: [code: '***redacted (password)***']]] | 'dataValues cannot take a value containing a redaction marker'
         [fields: [dataValues: [url: 'http://x/?apikey=***redacted (password)***']]] | 'dataValues cannot take a value containing a redaction marker'
         [fields: [dataValues: [url: 'http://x/?access_token=***redacted (access token)***']]] | 'dataValues cannot take a value containing a redaction marker'
+        [fields: [label: 'h ***redacted (password)***']]         | 'label cannot take a value containing a redaction marker'
+        [fields: [notes: 'http://u:***redacted (password)***@h/']] | 'notes cannot take a value containing a redaction marker'
+        [fields: [tags: ['a', '***redacted (password)***']]]       | 'tags cannot take a value containing a redaction marker'
         [fields: [room: true]]                                    | 'room must be a room name or id'
     }
 
@@ -1310,6 +1313,55 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
         result.changes as Set == [[property: 'dataValue.userCode', newValue: '***redacted (password)***'],
                                   [property: 'dataValue.firmware', newValue: '1.2']] as Set
         !groovy.json.JsonOutput.toJson(result).contains('4321')
+    }
+
+    @Unroll
+    def 'a URL password and secret-named query value in a data value read the marker in the result and both reads (Hide #toggle)'() {
+        given:
+        settingsMap.redactCredentials = toggle
+        String url = 'http://u:I607PASS@h.invalid/?token=I607TOK&x=1'
+        def model = fixture()
+        registerFixture(model, true)
+        stubPosts { path, body -> model.device.data.put(body.args[0].value, body.args[1].value); null }
+
+        when:
+        def result = script.toolUpdateDevice([deviceId: '10', fields: [dataValues: [endpoint: url]]])
+        def details = script.toolGetDevice('10', 'details', ['data'])
+        def configuration = script.toolGetDevice('10', 'configuration')
+        String text = JsonOutput.toJson([result, details, configuration])
+
+        then: "the read-back compares the stored value, so the write is a change, not an error"
+        result.success == true
+        result.changes == [[property: 'dataValue.endpoint', newValue: shown]]
+        details.sections.data.endpoint == shown
+        configuration.editableFields.find { it.name == 'dataValues' }.value.endpoint == shown
+        text.contains('I607PASS') == !hidden
+        text.contains('I607TOK') == !hidden
+        model.device.data.endpoint == url
+
+        where:
+        toggle | hidden | shown
+        null   | true   | 'http://u:***redacted (password)***@h.invalid/?token=***redacted (password)***&x=1'
+        false  | false  | 'http://u:I607PASS@h.invalid/?token=I607TOK&x=1'
+    }
+
+    def 'a preference holding a URL secret is echoed with it masked'() {
+        given:
+        def model = fixture()
+        model.settings << [name: 'callbackUrl', type: 'text', value: 'http://h.invalid/']
+        registerFixture(model, true)
+        stubPosts { path, body ->
+            if (path == '/device/preference/save') body.preferences.each { row -> model.settings.find { it.name == row.name }?.value = row.value }
+            null
+        }
+
+        when:
+        def result = script.toolUpdateDevice([deviceId: '10', preferences: [callbackUrl: 'http://h.invalid/?apikey=I607KEY']])
+
+        then:
+        result.success == true
+        result.changes == [[property: 'preference.callbackUrl', newValue: [type: 'text', value: 'http://h.invalid/?apikey=***redacted (password)***']]]
+        !JsonOutput.toJson(result).contains('I607KEY')
     }
 
     def 'a refused section fails only its own fields'() {

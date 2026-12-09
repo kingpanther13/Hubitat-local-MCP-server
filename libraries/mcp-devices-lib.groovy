@@ -987,6 +987,8 @@ private _deviceConfigurationPublicValue(value, key = '') {
         return copy
     }
     if (value instanceof List) return value.collect { _deviceConfigurationPublicValue(it) }
+    // A URL's user:password@ password and secret-named query parameters, as the app and rule reads mask them.
+    if (value instanceof CharSequence) return _ruleSecretsMasked(value.toString(), [names: [], codes: []])
     return value
 }
 
@@ -2744,6 +2746,7 @@ private void _checkDeviceEditValue(String field, Map spec, value) {
     else if (field == 'dashboardIds' && (!(value instanceof List) || value.any { !_deviceEditInteger(it, [:]) })) bad = 'must be an array of dashboard IDs'
     else if (field == 'dataValues' && (!(value instanceof Map) || !value || value.any { k, v -> !k?.toString()?.trim() || !(v instanceof String) })) bad = 'must be a non-empty object of string values keyed by data name'
     else if (field == 'dataValues' && value.any { k, v -> _isRedactionMarker(v) }) bad = 'cannot take a value containing a redaction marker; send the real value, or omit the key to keep the stored one'
+    else if (field != 'dataValues' && _isRedactionMarker(value)) bad = 'cannot take a value containing a redaction marker; send the real value, or omit the field to keep the stored one'
     else if (field in ['name', 'deviceNetworkId'] && !value.trim()) bad = 'cannot be empty'
     if (bad) throw new IllegalArgumentException("${field} ${bad}")
 }
@@ -3186,7 +3189,7 @@ private void _verifyDevicePreferenceWrite(String name, Map setting, List changes
         return
     }
     if (_devicePreferenceMatches(model, name, setting)) {
-        changes << [property: "preference.${name}", newValue: _devicePreferenceIsSecret(entry) ? [type: entry.type, value: _appConfigRedactedMarker()] : setting]
+        changes << [property: "preference.${name}", newValue: _devicePreferenceIsSecret(entry) ? [type: entry.type, value: _appConfigRedactedMarker()] : _deviceConfigurationPublicValue(setting)]
     } else {
         errors << [property: "preference.${name}", stage: "verify", status: "mismatch", error: "Saved, but the preference reads back as a different value. Inspect the device configuration before retrying."]
     }

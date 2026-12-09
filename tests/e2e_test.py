@@ -3895,6 +3895,24 @@ class TestRunner:
             assert data.get("manufacturerName") == "Zooz", \
                 f"manufacturer 634 (0x027A) must resolve to Zooz: {data}"
             assert data.get("userCode") == "***redacted (password)***", f"userCode must read hidden: {data}"
+            # A URL's user:password@ password and a secret-named query value inside a data value read the marker in the
+            # write's echo and both reads, while the stored value stays whole.
+            url = "http://u:E2EURLPASS@h.invalid/?token=E2EURLTOK&x=1"
+            masked_url = "http://u:***redacted (password)***@h.invalid/?token=***redacted (password)***&x=1"
+            url_write = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"dataValues": {"endpoint": url}}})
+            url_details = self.client.call_tool("hub_get_device", {"deviceId": dev_id, "mode": "details", "sections": ["data"]})
+            url_config = self.client.call_tool("hub_get_device", {"deviceId": dev_id, "mode": "configuration"})
+            for where, payload in (("the update", url_write), ("details", url_details), ("configuration", url_config)):
+                text = json.dumps(payload)
+                assert "E2EURLPASS" not in text and "E2EURLTOK" not in text, f"{where} returned a URL secret in clear: {payload}"
+            assert url_write.get("success") is True and \
+                {r.get("property"): r.get("newValue") for r in url_write.get("changes", [])}.get("dataValue.endpoint") == masked_url, \
+                f"the data value write must land and echo the URL masked: {url_write}"
+            assert ((url_details.get("sections") or {}).get("data") or {}).get("endpoint") == masked_url, f"details: {url_details}"
+            config_data = next((f.get("value") for f in url_config.get("editableFields", []) if f.get("name") == "dataValues"), None) or {}
+            assert config_data.get("endpoint") == masked_url, f"configuration: {config_data}"
+            self._expect_tool_refusal("hub_update_device", {"deviceId": dev_id, "fields": {"label": f"{label} ***redacted (password)***"}},
+                                      "redaction marker")
             # Writing a masked read back is refused, so the stored credential is never overwritten with the marker.
             # A value that merely contains a marker (a masked URL) is a masked read too.
             for edit in ({"fields": {"dataValues": {"userCode": "***redacted (password)***"}}},
@@ -3913,6 +3931,7 @@ class TestRunner:
             finally:
                 self._mcp_settings({"redactCredentials": True})
             assert stored.get("userCode") == "4321", f"the stored userCode changed: {stored}"
+            assert stored.get("endpoint") == url, f"the stored URL data value changed: {stored}"
             try:
                 empty = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"dataValues": {}}})
             except McpToolError as exc:
@@ -6938,10 +6957,12 @@ def updated() {}
             assert second.get("success") is True and key, f"the second edit took no snapshot: {second}"
             meta = self.client.call_tool("hub_get_backup", {"backupKey": key})
             content = self._rm_read_file(meta["fileName"])
-            # The password is not checked against the whole file: the stored page text prints it ("login: ..."),
-            # a leak that predates this test's paragraph and is tracked in #607.
-            assert secret not in json.dumps(json.loads(content).get("configJson", {}).get("settings")), \
-                "the pre-write snapshot stores the password setting in plain text"
+            # The stored page prints the password ("login: ..."); the snapshot masks it there, and the short one as a word.
+            assert secret not in content, "the pre-write snapshot stores the password, in a setting or in the page text"
+            stored_page = json.dumps(json.loads(content).get("configJson", {}).get("configPage"))
+            assert "login: ***redacted (password)***" in stored_page and "short: ***redacted (password)***; pw12 stays" in stored_page, \
+                f"the snapshot's page text does not mask the printed passwords: {stored_page}"
+            assert '"temperatureSensor"' in stored_page, f"the snapshot rewrote an input name holding a password: {stored_page}"
             assert api_key not in content and pin not in content, "the pre-write snapshot stores a credential-named text value"
             assert {"p", "apiKey", "disarmPin"} <= set(json.loads(content).get("redactedSettings") or []), \
                 f"the snapshot does not list the redacted settings: {sorted(json.loads(content))}"

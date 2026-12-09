@@ -71,6 +71,81 @@ class SnapshotPasswordRedactionSpec extends ToolSpecBase {
         toggle << [null, false]
     }
 
+    @spock.lang.Unroll
+    def "a password the page prints is masked in the snapshot's page text and the app's state, not in what restore replays (Hide #toggle)"() {
+        given:
+        settingsMap.redactCredentials = toggle
+        List uploads = []
+        script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads << new String(b, 'UTF-8') }
+        hubGet.register('/installedapp/configure/json/81') { params ->
+            JsonOutput.toJson([
+                app: [id: 81, name: 'Broker', label: 'Broker', trueLabel: 'Broker', installed: true, appType: [name: 'Broker', namespace: 'someDeveloper']],
+                configPage: [name: 'p', sections: [[title: 'Login hunter42x', input: [
+                    [name: 'brokerPw', type: 'password', title: 'Password', value: 'hunter42x'],
+                    [name: 'note', type: 'text', title: 'Note', description: 'was hunter42x', value: 'plain hunter42x'],
+                    [name: 'mode', type: 'enum', options: ['hunter42x', 'b'], value: 'hunter42x']],
+                    body: [[element: 'paragraph', description: 'Broker login: hunter42x'], [element: 'href', name: 'hunter42x', url: 'http://h.invalid/?u=hunter42x']]]]],
+                settings: [brokerPw: 'hunter42x', note: 'plain hunter42x', mode: 'hunter42x'],
+                childApps: []])
+        }
+        hubGet.register('/installedapp/statusJson/81') { params ->
+            JsonOutput.toJson([installedApp: [id: 81], appState: [[name: 'lastLogin', value: 'sent hunter42x'], [name: 'url', value: 'http://u:pw9@h.invalid/?token=t1']],
+                eventSubscriptions: [], scheduledJobs: [[handler: 'poll', data: [msg: 'hunter42x']]],
+                appSettings: [[name: 'brokerPw', type: 'password', value: 'hunter42x'], [name: 'note', type: 'text', value: 'plain hunter42x'], [name: 'mode', type: 'enum', value: 'hunter42x']]])
+        }
+
+        when:
+        script._rmBackupRuleSnapshot(81, 'pre-update')
+        def snap = new JsonSlurper().parseText(uploads[0])
+        def page = snap.configJson.configPage
+        String marker = '***redacted (password)***'
+
+        then: "the page's display text reads the marker"
+        snap.redactedSettings == ['brokerPw']
+        page.sections[0].title == "Login ${marker}".toString()
+        page.sections[0].body[0].description == "Broker login: ${marker}".toString()
+        page.sections[0].body[1].url == "http://h.invalid/?u=${marker}".toString()
+        page.sections[0].input[1].description == "was ${marker}".toString()
+
+        and: "names, types and choices stay, and so does every setting value restore replays"
+        page.sections[0].body[1].name == 'hunter42x'
+        page.sections[0].input[2].value == 'hunter42x'
+        page.sections[0].input*.name == ['brokerPw', 'note', 'mode']
+        snap.configJson.settings == [note: 'plain hunter42x', mode: 'hunter42x']
+        snap.statusJson.appSettings.find { it.name == 'note' }.value == 'plain hunter42x'
+
+        and: "another app's stored state is masked too, and only by the dropped value whatever the Hide setting"
+        snap.statusJson.appState.find { it.name == 'lastLogin' }.value == "sent ${marker}".toString()
+        snap.statusJson.appState.find { it.name == 'url' }.value == 'http://u:pw9@h.invalid/?token=t1'
+        snap.statusJson.scheduledJobs[0].data.msg == marker
+
+        where:
+        toggle << [null, false]
+    }
+
+    def "a Rule Machine rule's stored state is kept as restore replays it"() {
+        given:
+        List uploads = []
+        script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads << new String(b, 'UTF-8') }
+        script.metaClass._rmNativeExportForBackup = { Integer id -> [skipped: 'not under test'] }
+        hubGet.register('/installedapp/configure/json/82') { params ->
+            JsonOutput.toJson([app: [id: 82, name: 'Rule-5.1', label: 'R', trueLabel: 'R', installed: true, appType: [name: 'Rule-5.1', namespace: 'hubitat']],
+                configPage: [name: 'mainPage', sections: [[input: [[name: 'apiKey', type: 'text', value: 'ak-live-9']], body: [[element: 'paragraph', description: 'key ak-live-9']]]]],
+                settings: [apiKey: 'ak-live-9'], childApps: []])
+        }
+        hubGet.register('/installedapp/statusJson/82') { params ->
+            JsonOutput.toJson([installedApp: [id: 82], appState: [[name: 'actions', value: [1: [text: 'GET ak-live-9']]]], appSettings: [[name: 'apiKey', type: 'text', value: 'ak-live-9']]])
+        }
+
+        when:
+        script._rmBackupRuleSnapshot(82, 'pre-update')
+        def snap = new JsonSlurper().parseText(uploads[0])
+
+        then:
+        snap.configJson.configPage.sections[0].body[0].description == 'key ***redacted (password)***'
+        snap.statusJson.appState[0].value == ['1': [text: 'GET ak-live-9']]
+    }
+
     def "a snapshot without password settings carries no redactedSettings"() {
         given:
         List uploads = []
