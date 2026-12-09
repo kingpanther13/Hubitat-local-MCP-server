@@ -562,13 +562,13 @@ private Map _nfCompactPage(Map pub, List optionsFor) {
 // Past the response limit the server replaces the whole result, which would lose which steps already ran (a button
 // pressed in this call has taken effect). So a compact page that does not fit, measured as the server measures the
 // response, is returned in the first of these that fits: the outcome with the controls, their titles shortened to the
-// head and tail (a button's state is at the end of its title), and unsupported; that with the defaults reports as
-// counts; the outcome with only the controlIds and unsupported; that with the counts; the outcome without controlIds
-// and unsupported; that with the counts; and last the minimal reply. A page kept for the next call takes these steps
-// too once its own steps are used up, with its notes in responseLimitNote instead of oversizedNote. Measured after
-// access-token redaction, as the response sends it: the marker can be longer than a short token. Measuring fails only
-// when the reply cannot be serialized, and then the server could not send it either, so a failure to measure gives
-// the last-resort reply, built from short values without measuring.
+// head and tail (Room Lighting puts a button's state at the end of its title), and unsupported; that with the
+// defaults reports as counts; the outcome with only the controlIds and unsupported; that with the counts; the outcome
+// without controlIds and unsupported; that with the counts; and last the minimal reply. A page kept for the next call
+// takes these steps too once its own steps are used up, with its notes in responseLimitNote instead of oversizedNote.
+// Measured after access-token redaction, as the response sends it: the marker can be longer than a short token.
+// Measuring fails only when the reply cannot be serialized, and then the server could not send it either, so a
+// failure to measure gives the last-resort reply, built from short values without measuring.
 private Map _nfFitReply(Map result, String idKey) {
     try { return _nfFitReplyUnguarded(result, idKey, false, false) }
     catch (Exception unmeasured) { return _nfLastResort(result, idKey, 'This reply could not be measured against the response limit, so it keeps only') }
