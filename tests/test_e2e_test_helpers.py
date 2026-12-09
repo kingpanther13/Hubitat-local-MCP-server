@@ -1136,25 +1136,36 @@ def test_only_the_test_runner_turns_the_lost_write_report_on():
     assert client.report_lost_writes is True
 
 
-def test_a_write_lost_to_a_5xx_reports_the_servers_record_before_raising(monkeypatch):
-    client = object.__new__(et.HubitatMcpClient)
-    client._request_id = 0
-    client._transport_retries = 0
-    client._http_leg_timings = []
-    client.endpoint = "https://example.invalid/mcp"
-    client.access_token = "secret"
-    client.verbose = False
-    reports = []
+def test_a_write_lost_to_a_5xx_is_reported_after_its_own_timings_are_recorded(monkeypatch, capsys):
+    client = et.HubitatMcpClient("http://hub.invalid", "1", "unused")
     client.report_lost_writes = True
-    client._report_lost_write = lambda leaf, sent, waited, status: reports.append((leaf, status))
-    response = SimpleNamespace(status_code=504, reason="Gateway Timeout")
-    client.session = SimpleNamespace(post=lambda *args, **kwargs: response)
+    client._gateway_members, client._gateway_route = {}, {}
+    client._read_only_catalog_tools = {"hub_get_info"}
+    clock = [100.0]
+    monkeypatch.setattr(et.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(et.time, "sleep", lambda _seconds: None)
+    posted = []
 
+    def post(*args, **kwargs):
+        name = kwargs["json"]["params"]["name"]
+        posted.append(name)
+        if name == "hub_manage_virtual_device":
+            clock[0] += 10.0
+            return SimpleNamespace(status_code=504, reason="Gateway Timeout")
+        clock[0] += 5.0  # the lookup takes time too, which must not count toward the write
+        info = {"recentWrites": [{"tool": "hub_manage_virtual_device", "status": "finished", "startedAt": 1}]}
+        return SimpleNamespace(status_code=200, reason="OK", raise_for_status=lambda: None,
+                               json=lambda: {"jsonrpc": "2.0", "id": 1, "result": _raw_tool_body(info)})
+
+    client.session = SimpleNamespace(post=post)
     with pytest.raises(et.RelayLostResponseError):
-        client._send("tools/call", {"name": "hub_manage_virtual_device",
-                                    "arguments": {"action": "create", "confirm": True}})
-    assert reports == [("hub_manage_virtual_device", 504)]
+        client.call_tool("hub_manage_virtual_device", {"action": "create", "confirm": True})
+
+    assert posted == ["hub_manage_virtual_device", "hub_get_info"]
+    assert [leg[:2] for leg in client._last_http_legs] == [(10.0, 504)]
+    assert client._last_logical_elapsed == 10.0
+    assert client._last_op[0].startswith("hub_manage_virtual_device")
+    assert '[504-WRITE-RECORD] hub_manage_virtual_device: HTTP 504 after 10.0s' in capsys.readouterr().out
 
 
 def test_a_switch_create_lost_to_a_504_recovers_the_servers_network_id(monkeypatch):

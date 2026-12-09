@@ -863,7 +863,8 @@ class HubitatMcpClient:
                         # Write: unknown-commit. Never replay the request; hand back the typed
                         # error so the caller can recover the result from the op journal.
                         if getattr(self, "report_lost_writes", False):
-                            self._report_lost_write(leaf, _sent_epoch_ms, _http_elapsed, resp.status_code)
+                            # Read after call_tool has recorded this write's timings (see there).
+                            self._pending_lost_write = (leaf, _sent_epoch_ms, _http_elapsed, resp.status_code)
                         raise _with_http_status(RelayLostResponseError(
                             f"{resp.status_code} {resp.reason} on {method} (504-class: response lost)"), resp.status_code)
                     self._transport_retries += 1
@@ -1135,6 +1136,11 @@ class HubitatMcpClient:
             if _dur >= 7.5:
                 print(f"  [SLOW] {_dur:4.1f}s  {op_key}  ({self._active_test or '?'})"
                       f"{'' if _op_ok else '  [err/504]'}")
+            # Only now, so the lookup is neither a leg of this write nor part of its duration.
+            pending = getattr(self, "_pending_lost_write", None)
+            if pending:
+                self._pending_lost_write = None
+                self._report_lost_write(*pending)
 
     def _decode_tool_result(self, name: str, arguments: dict, result: dict) -> Any:
         # Check for tool-level error
