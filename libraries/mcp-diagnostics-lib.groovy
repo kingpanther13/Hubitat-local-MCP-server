@@ -418,7 +418,8 @@ private def _deviceReadSnapshot(String tool, Map args, Map context) {
     Map work = [id: context.id, fresh: context.fresh, tool: tool,
                 outerTool: context.outerTool ?: tool,
                 args: workArgs, client: callerClient]
-    // Rule reads never consult the device selection, so they carry no scope and a selection change leaves them current.
+    // Rule reads do not consult the device selection, so they carry no scope and a selection change leaves them
+    // current; a read that does must carry the device scope.
     work.scope = tool in ["hub_list_rules", "hub_get_rule"] ? "" : _deviceReadAccessScope()
     Map snapshot = _hubReadSnapshot(null, args, work)
     if (work.scope && work.scope != _deviceReadAccessScope()) {

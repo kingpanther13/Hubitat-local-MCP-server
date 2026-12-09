@@ -5564,8 +5564,9 @@ def _resumableBudgetExceeded(Long requestT0) {
 }
 
 // Returned in place of the real result when the size guard trips. A write has already run by then, so the cut
-// result's outcome survives: success and partial, plus short top-level ids (without them a created entity can only
-// be found by searching). Only booleans and short scalars are kept, so the envelope stays a few hundred bytes.
+// result's outcome survives: success and partial, up to four short top-level ids (without them a created entity can
+// only be found by searching) and the start of a failure's error, so it can be corrected. Only booleans, short
+// scalars and that cut error are kept, so the envelope stays small.
 def _responseTooLargeEnvelope(String toolName, int actualBytes, int limitBytes, result) {
     Map envelope = [
         responseTooLarge: true,
@@ -5586,13 +5587,14 @@ def _responseTooLargeEnvelope(String toolName, int actualBytes, int limitBytes, 
                 if (!outcome) count++
             }
         }
+        if (result.error instanceof CharSequence) envelope.error = result.error.toString().take(300)
     }
     envelope.suggestion = _responseTooLargeSuggestion(toolName)
     return envelope
 }
 
-// Tool-specific retry hints for the responseTooLarge envelope. New tools fall through
-// to the default branch -- only add a case when the generic hint is misleading.
+// Recovery hints for the responseTooLarge envelope. The default branch gives reads the narrowing hint and writes the
+// read-back hint; only add a case when those mislead.
 def _responseTooLargeSuggestion(String toolName) {
     switch (toolName) {
         case "hub_list_devices":
@@ -5627,13 +5629,13 @@ def _responseTooLargeSuggestion(String toolName) {
         case "hub_get_hub_mesh":
             return "This tool has no filters or pagination -- the payload is driven by the shared/linked device and hub-variable lists on a large multi-hub mesh. Read the full device inventory via hub_list_devices (which does paginate) instead; note includeToken is off by default and does not affect size."
         default:
-            // An unclassified tool counts as a write, the cautious side: repeating a read costs nothing.
-            if (!getReadOnlyToolNames().contains(toolName)) {
-                return "This write already ran before its result was measured: success (and partial, when present) is its outcome. Read the target back with the matching hub_get_* or hub_list_* tool to see what landed, instead of repeating the write."
+            // An unclassified tool gets the write hint: telling a read not to repeat is harmless, telling a write to
+            // re-issue runs it twice. A gateway name here is a catalog call, which reads.
+            if (!getReadOnlyToolNames().contains(toolName) && !getGatewayConfig().containsKey(toolName)) {
+                return "If this call changed the hub, it already ran before its result was measured: success and partial, when present, are its outcome. Read the target back with the matching hub_get_* or hub_list_* tool to see what landed, instead of repeating the write."
             }
-            // Default-branch hits are interesting telemetry -- they're the tools we should
-            // be adding specific suggestions for. info level so it only surfaces when log
-            // level is elevated for debugging.
+            // Reads that reach here are the tools worth a specific case. info level so it only surfaces when log level
+            // is elevated for debugging.
             mcpLog("info", "server", "responseTooLarge for tool ${toolName} hit the generic suggestion branch -- consider adding a specific case", null, [details: [tool: toolName]])
             return "Narrow your query (filters, smaller limit, or projection of fields) or pass cursor if this tool supports pagination."
     }
@@ -12605,7 +12607,7 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 
 - Use the attribute filter to reduce data volume
 
-**Response-size guard.** Every tool result is measured before sending. A result over 99,000 bytes, on the LAN and through the cloud relay alike (the relay drops larger responses), or one whose JSON, escaped once more as the relay carries it, would pass 128,000 bytes (every backslash and quote counts twice), has its content replaced with `{responseTooLarge: true, truncated: true, estimatedBytes, sizeLimitBytes, tool, suggestion}`, plus the cut result's `success` and `partial` and its short top-level ids (`deviceId`, `ruleId`, ...) when it had them. The envelope carries `isError: true` only when the cut result was a failure. On gateway calls, `tool` names the actual sub-tool. For a read, `suggestion` names the knob to narrow with (filters, limit, fields, `saveAs`, or `cursor`): re-issue a narrower call; do not repeat the same one. A write has already run when its result is measured: `success` is its outcome, so read the target back with the matching read tool instead of repeating the write.
+**Response-size guard.** Every tool result is measured before sending. A result over 99,000 bytes, on the LAN and through the cloud relay alike (the relay drops larger responses), or one whose JSON, escaped once more as the relay carries it, would pass 128,000 bytes (every backslash and quote counts twice), has its content replaced with `{responseTooLarge: true, truncated: true, estimatedBytes, sizeLimitBytes, tool, suggestion}`, plus the cut result's `success` and `partial`, up to four short top-level ids (`deviceId`, `ruleId`, ...) and the first 300 characters of its `error`, when it had them. The envelope carries `isError: true` only when the cut result was a failure. On gateway calls, `tool` names the actual sub-tool. For a read, `suggestion` names the knob to narrow with (filters, limit, fields, `saveAs`, or `cursor`): re-issue a narrower call; do not repeat the same one. A write has already run when its result is measured: `success` and `partial`, when present, are its outcome, so read the target back with the matching read tool instead of repeating the write.
 
 **Cursor pagination.** List tools that take `cursor` return the whole list when it is omitted, subject to the guard. These always return one page: `hub_list_backups` (scope=source), with `hasMore: true` and `nextCursor` when more backups follow; `hub_list_drivers(include='all')`, whose full catalog is too large for one response; and `hub_list_devices` in `format='context'` when `limit` is unset. Pass `cursor: ""` for the first page, then pass each returned `nextCursor` until it is absent. A malformed or out-of-range cursor is rejected as a validation error. Page sizes:
 - 25: `hub_list_hpm_packages`.

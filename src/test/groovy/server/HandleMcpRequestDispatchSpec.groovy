@@ -340,14 +340,14 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         inner.suggestion.toLowerCase().contains('narrow your query')
     }
 
-    // Live: a 200,000-byte dataValues write landed, but the cut result said nothing about it.
+    // Issue 607 item 4: a 200,000-byte dataValues write landed, but the cut result said nothing about it.
     def "an oversized write result keeps its outcome and ids, stays small, and says to read back instead of repeating (success=#success)"() {
         given:
         settingsMap.enableWrite = true
         script.metaClass.toolUpdateDevice = { Map updateArgs ->
             Map result = [success: success, device: 'Big', deviceId: '88', partial: false,
-                changes: [[property: 'dataValues', value: 'Q' * 200000]], longId: 'x' * 100]
-            if (!success) result += [isError: true, errors: [[property: 'label', error: 'E' * 1000]]]
+                changes: [[property: 'dataValue.big', newValue: 'Q' * 200000]], longId: 'x' * 100]
+            if (!success) result += [error: 'E' * 1000, errors: [[property: 'label', error: 'E' * 1000]]]
             result
         }
         mcpDriver.pushBody([jsonrpc: '2.0', id: 102, method: 'tools/call',
@@ -368,10 +368,11 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         inner.deviceId == '88'
         !inner.containsKey('longId')
         !inner.containsKey('changes') && !inner.containsKey('errors') && !inner.containsKey('device')
-        inner.suggestion.contains('success')
+        inner.error == (success ? null : 'E' * 300)
+        inner.suggestion == script._responseTooLargeSuggestion('hub_update_device')
         inner.suggestion.contains('instead of repeating the write')
         !inner.suggestion.toLowerCase().contains('narrow')
-        response.result.content[0].text.length() < 1000
+        response.result.content[0].text.length() < 1500
 
         where:
         success << [true, false]
@@ -806,6 +807,25 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         'hub_list_rooms'      | 'narrow your query'
         'hub_update_device'   | 'instead of repeating the write'
         'unknown_tool_xyz'    | 'instead of repeating the write'
+        'hub_read_devices'    | 'narrow your query'
+        'hub_manage_devices'  | 'narrow your query'
+    }
+
+    def "the too-large envelope keeps only boolean outcomes, up to four short scalar ids and a cut error (#label)"() {
+        expect:
+        Map envelope = script._responseTooLargeEnvelope('hub_update_device', 1, 1, input)
+        (envelope.keySet() - ['responseTooLarge', 'truncated', 'estimatedBytes', 'sizeLimitBytes', 'tool', 'suggestion']) == kept as Set
+
+        where:
+        label                 | input                                                                  | kept
+        'five ids'            | [aId: 1, bId: 2, cId: 3, dId: 4, eId: 5]                               | ['aId', 'bId', 'cId', 'dId']
+        'long key'            | [('k' * 31 + 'Id'): 1, shortId: 2]                                     | ['shortId']
+        'non-scalar id'       | [listId: [1, 2], mapId: [a: 1], numId: 3]                              | ['numId']
+        'string outcome'      | [success: 'true', partial: 'false']                                    | []
+        '64 and 65 chars'     | [okId: 'x' * 64, longId: 'x' * 65]                                     | ['okId']
+        'error string'        | [success: false, error: 'boom']                                        | ['success', 'error']
+        'error not a string'  | [error: [code: 1]]                                                     | []
+        'not a map'           | ['a', 'b']                                                             | []
     }
 
     def "_responseTooLargeSuggestion for hub_get_rule never suggests the health-only read, which a rule with large locals cannot fit"() {
