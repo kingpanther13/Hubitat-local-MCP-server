@@ -1964,6 +1964,12 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'X-Client-Secret: ))fakeHdrLead76'     | 'fakeHdrLead76'  | 'X-Client-Secret: <redacted>'
         'X-Client-Secret: abc123]]fakeTail77'  | 'fakeTail77'     | 'X-Client-Secret: <redacted>'
         'X-Client-Secret: abc123)}fakeTail78'  | 'fakeTail78'     | 'X-Client-Secret: <redacted>'
+        'X-Client-Secret: abc123),fakeTail84'  | 'fakeTail84'     | 'X-Client-Secret: <redacted>'
+        'X-Client-Secret: abc123];fakeTail85 x' | 'fakeTail85'    | 'X-Client-Secret: <redacted> x'
+        // A header name of any length before the key.
+        'X-' + 'a' * 64 + '-Secret: fakeLongName81' | 'fakeLongName81' | 'X-' + 'a' * 64 + '-Secret: <redacted>'
+        'X-' + 'a' * 65 + '-Secret: fakeLongName82' | 'fakeLongName82' | 'X-' + 'a' * 65 + '-Secret: <redacted>'
+        'X-' + 'a' * 200 + '-Api-Key: fakeLongName83' | 'fakeLongName83' | 'X-' + 'a' * 200 + '-Api-Key: <redacted>'
     }
 
     @Unroll
@@ -2066,6 +2072,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         '(see X-Client-Secret: abc123). Then'      | 'abc123'             | '(see X-Client-Secret: <redacted>). Then'
         '[X-Auth-Token: abc123])'                  | 'abc123'             | '[X-Auth-Token: <redacted>])'
         '{a:{X-Client-Secret: abc123}}'            | 'abc123'             | '{a:{X-Client-Secret: <redacted>}}'
+        '{X-Client-Secret: abc123},status:401'     | 'abc123'             | '{X-Client-Secret: <redacted>},status:401'
         'password="abcLEAK4\\"  next'              | 'abcLEAK4'           | 'password="<redacted>  next'
         'password="abcLEAK7 next'                  | 'abcLEAK7'           | 'password="<redacted> next'
         'password=" abcLEAK8 next'                 | 'abcLEAK8'           | 'password="<redacted> next'

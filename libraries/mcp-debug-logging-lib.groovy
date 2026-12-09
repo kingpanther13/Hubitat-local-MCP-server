@@ -862,23 +862,23 @@ private String _bugReportScrubSecrets(String text) {
     // closing bracket), or 16+ characters -- looser than the 16+-with-a-digit-or-marker gate the
     // bare-key colon rule uses below. A value of up to 15 characters with no digit or marker
     // (letters, `-`, and punctuation such as @ ! #) is missed; that is the price of leaving such
-    // prose readable. After a scheme word
-    // (Bearer, Basic, Digest, Token) any value goes: the scheme shows it is a header value.
-    // Authorization and Cookie headers have their own rules below.
-    // The value ends at whitespace, a quote or a closing bracket that closes a structure. A run
-    // of closing brackets followed by more value (`abc)def`, `abc]]def`, a leading `)abc`) is part
-    // of the credential; a dot after it counts as more value only when another value character
-    // follows, so a sentence ending in "abc123)." keeps its bracket.
-    String hv = /(?:[^\s"',;})\]]|[})\]]++(?=[^\s"',;})\].]|\.[^\s"',;})\]]))/
+    // prose readable. After a scheme word (Bearer, Basic, Digest, Token) any value goes: the
+    // scheme shows it is a header value. Authorization and Cookie headers have their own rules
+    // below.
     // A comma or semicolon inside the value is crossed, unless a space, the end of the text or the
     // next field follows it, so the rest of an inline object survives.
     String sep = /[,;](?=\S)(?!${nextField})/
+    // The value ends at whitespace, a quote or a closing bracket that closes a structure. A run
+    // of closing brackets followed by more value (`abc)def`, `abc]]def`, `abc),def`, a leading
+    // `)abc`) is part of the credential; a dot after it counts as more value only when another
+    // value character follows, so a sentence ending in "abc123)." keeps its bracket.
+    String hv = /(?:[^\s"',;})\]]|[})\]]++(?=[^\s"',;})\].]|\.[^\s"',;})\]]|${sep}))/
     // `plain` is a value with no credential marker, so `shaped` asks for anything else, or length.
     String plain = /[^\s"',;})\]0-9=+\/_~.]*+(?:\.(?!${hv}))?+/
     String shaped = /(?:(?!${plain}(?:${sep}${plain})*+(?!${hv}|${sep}))|(?=(?:${hv}|${sep}){16}))/
-    // The name is bounded (64 characters) and may start after a hyphen, so a long hyphenated run
-    // costs linear time and cannot overflow the stack.
-    out = out.replaceAll(/(?i)(?:(?<![\w-])|(?<=-))([A-Za-z0-9][A-Za-z0-9-]{0,63}-(?:${named})|api-key)[ \t]*:[ \t]*((?:Bearer|Basic|Digest|Token)[ \t]+(?!<redacted>)|${notFlag}(?!<redacted>)${shaped})${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')
+    // The match starts at the hyphen before the key and the name before it stays in place, so a
+    // name of any length is caught and a long hyphenated run costs linear time.
+    out = out.replaceAll(/(?i)((?<=[A-Za-z0-9-])-(?:${named})|(?:(?<![\w-])|(?<=-))api-key)[ \t]*:[ \t]*((?:Bearer|Basic|Digest|Token)[ \t]+(?!<redacted>)|${notFlag}(?!<redacted>)${shaped})${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')
     // Unquoted after a colon, only a credential-SHAPED value goes: 16+ token characters carrying
     // a digit or a base64 marker. Prose ("secret: rotated at midnight") survives. A flag lead-in
     // with no space after it (true,abc...) is taken too, unless the next field follows it.
