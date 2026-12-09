@@ -316,6 +316,30 @@ class DeviceMrtrSpec extends ToolSpecBase {
         source << ['cloud', 'local']
     }
 
+    def "an oversized background read comes back as the too-large envelope with its outcome and read advice"() {
+        given:
+        script.metaClass.toolGetNativeRule = { Map ruleArgs ->
+            clock.addAndGet(12000L)
+            [success: true, health: [ok: true], ruleId: 7, actions: ['1': 'x' * 120000]]
+        }
+        Map args = [tool: 'hub_get_rule', args: [ruleId: 7]]
+
+        when:
+        String token = call('hub_read_rules', args).result.requestState
+        finish(runInMillisCalls[0])
+        def done = call('hub_read_rules', args, token)
+        def inner = mcpDriver.parseInner(done)
+
+        then:
+        done.result.isError != true
+        inner.responseTooLarge == true
+        inner.tool == 'hub_get_rule'
+        inner.success == true
+        inner.ruleId == 7
+        !inner.containsKey('actions')
+        inner.suggestion == script._responseTooLargeSuggestion('hub_get_rule')
+    }
+
     def "a hub_get_rule continuation from one client cannot be continued by another"() {
         given:
         script.metaClass.toolGetNativeRule = { Map ruleArgs -> clock.addAndGet(12000L); [health: [ok: true], ruleId: 7, localVariables: []] }
@@ -414,6 +438,61 @@ class DeviceMrtrSpec extends ToolSpecBase {
         failure                                                              | expected
         new IllegalArgumentException('No app with id 7 is installed')        | 'No app with id 7 is installed'
         new IllegalStateException('fetch http://h/x?apikey=Q14KEY timed out') | 'hub_get_rule read failed (IllegalStateException); call it again.'
+    }
+
+    // Rule reads never consult the device selection, so a selection change must not refuse them.
+    def "a #leaf continuation completes when the device selection changes #when"() {
+        given:
+        settingsMap.selectedDevices = [new TestDevice(id: 88, label: 'Private')]
+        script.metaClass.toolListRmRules = { ruleArgs -> clock.addAndGet(12000L); [rules: [[id: 7, label: 'Rule']], count: 1] }
+        script.metaClass.toolGetNativeRule = { Map ruleArgs -> clock.addAndGet(12000L); [health: [ok: true], ruleId: 7, localVariables: []] }
+        Map args = [tool: leaf, args: leafArgs]
+        String token = call('hub_read_rules', args).result.requestState
+        assert token != null
+
+        when:
+        if (beforeWorker) settingsMap.selectedDevices = []
+        finish(runInMillisCalls[0])
+        if (!beforeWorker) settingsMap.selectedDevices = []
+        def done = call('hub_read_rules', args, token)
+
+        then:
+        done.error == null
+        done.result.resultType == 'complete'
+        done.result.isError != true
+        mcpDriver.parseInner(done).toString().contains(expected)
+
+        where:
+        leaf             | leafArgs     | beforeWorker | expected
+        'hub_list_rules' | [:]          | true         | 'Rule'
+        'hub_list_rules' | [:]          | false        | 'Rule'
+        'hub_get_rule'   | [ruleId: 7]  | true         | 'health'
+        'hub_get_rule'   | [ruleId: 7]  | false        | 'health'
+        when = beforeWorker ? 'before the background read runs' : 'after the background read lands'
+    }
+
+    def "a device read is still refused when the device selection changes before the background read runs"() {
+        given:
+        settingsMap.selectedDevices = [new TestDevice(id: 88, label: 'Private')]
+        int reads = 0
+        script.metaClass.toolGetDevice = { id, mode, sections, fields, cursor, waitFor, reqT0 ->
+            reads++; [id: '88', label: 'private-device-profile']
+        }
+        Map args = [deviceId: '88']
+        String token = call('hub_get_device', args).result.requestState
+        assert token != null
+
+        when:
+        settingsMap.selectedDevices = []
+        finish(runInMillisCalls[0])
+        def denied = call('hub_get_device', args, token)
+
+        then:
+        reads == 0
+        denied.error == null
+        denied.result.isError == true
+        mcpDriver.parseInner(denied).error.contains('Device access changed during this read')
+        !groovy.json.JsonOutput.toJson(denied).contains('private-device-profile')
     }
 
     def "device read cannot replay a cached profile after scope is revoked"() {

@@ -334,6 +334,47 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
 
         and: 'no rooms leak through the envelope (the whole point of fail-soft)'
         inner.rooms == null
+
+        and: 'a read without an outcome key gets none and keeps the narrowing advice'
+        !inner.containsKey('success')
+        inner.suggestion.toLowerCase().contains('narrow your query')
+    }
+
+    // Live: a 200,000-byte dataValues write landed, but the cut result said nothing about it.
+    def "an oversized write result keeps its outcome and ids, stays small, and says to read back instead of repeating (success=#success)"() {
+        given:
+        settingsMap.enableWrite = true
+        script.metaClass.toolUpdateDevice = { Map updateArgs ->
+            Map result = [success: success, device: 'Big', deviceId: '88', partial: false,
+                changes: [[property: 'dataValues', value: 'Q' * 200000]], longId: 'x' * 100]
+            if (!success) result += [isError: true, errors: [[property: 'label', error: 'E' * 1000]]]
+            result
+        }
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 102, method: 'tools/call',
+            params: [name: 'hub_update_device', arguments: [deviceId: '88', fields: [dataValues: [big: 'Q']]]]])
+
+        when:
+        script.handleMcpRequest()
+
+        then:
+        def response = mcpDriver.parseResponseJson()
+        response.error == null
+        (response.result.isError == true) == !success
+        def inner = new groovy.json.JsonSlurper().parseText(response.result.content[0].text)
+        inner.responseTooLarge == true
+        inner.tool == 'hub_update_device'
+        inner.success == success
+        inner.partial == false
+        inner.deviceId == '88'
+        !inner.containsKey('longId')
+        !inner.containsKey('changes') && !inner.containsKey('errors') && !inner.containsKey('device')
+        inner.suggestion.contains('success')
+        inner.suggestion.contains('instead of repeating the write')
+        !inner.suggestion.toLowerCase().contains('narrow')
+        response.result.content[0].text.length() < 1000
+
+        where:
+        success << [true, false]
     }
 
     def "a result over 99,000 bytes, or one escaping past 128,000 as the relay carries it, is held over the LAN as well as the cloud (#pad)"() {
@@ -762,7 +803,9 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         'hub_get_source'      | 'File Manager'
         'hub_set_rule'        | 'do NOT resend it'
         'hub_get_rule'        | "sections:['localVariables']"
-        'unknown_tool_xyz'    | 'narrow your query'
+        'hub_list_rooms'      | 'narrow your query'
+        'hub_update_device'   | 'instead of repeating the write'
+        'unknown_tool_xyz'    | 'instead of repeating the write'
     }
 
     def "_responseTooLargeSuggestion for hub_get_rule never suggests the health-only read, which a rule with large locals cannot fit"() {

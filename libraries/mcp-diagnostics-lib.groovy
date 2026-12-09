@@ -417,9 +417,11 @@ private def _deviceReadSnapshot(String tool, Map args, Map context) {
     // settings and locals) still apply there.
     Map work = [id: context.id, fresh: context.fresh, tool: tool,
                 outerTool: context.outerTool ?: tool,
-                args: workArgs, scope: _deviceReadAccessScope(), client: callerClient]
+                args: workArgs, client: callerClient]
+    // Rule reads never consult the device selection, so they carry no scope and a selection change leaves them current.
+    work.scope = tool in ["hub_list_rules", "hub_get_rule"] ? "" : _deviceReadAccessScope()
     Map snapshot = _hubReadSnapshot(null, args, work)
-    if (work.scope != _deviceReadAccessScope()) {
+    if (work.scope && work.scope != _deviceReadAccessScope()) {
         throw new IllegalArgumentException("Device access changed during this read; start a fresh call.")
     }
     if (snapshot.state == "pending") return [status: "in_progress", tool: tool]
@@ -462,7 +464,7 @@ private Map _hubReadSnapshot(Map query, Map args, Map deviceRead) {
                 throw new IllegalArgumentException("Device access changed during this read; start a fresh call.")
             }
             if (!(current instanceof Map) && deviceRead.fresh != true) {
-                throw new IllegalArgumentException("Device read snapshot expired or was lost; start a fresh call.")
+                throw new IllegalArgumentException("Background read snapshot expired or was lost; start a fresh call.")
             }
         }
         // Returning a continuation reserves its snapshot through terminal replay.
@@ -555,7 +557,7 @@ def _runNativeLogFetchBody(Map job = [:]) {
     Map caller = callerClient
     try {
         if (work != null) {
-            if (work.scope != _deviceReadAccessScope()) {
+            if (work.scope && work.scope != _deviceReadAccessScope()) {
                 throw new IllegalArgumentException("Device access changed during this read; start a fresh call.")
             }
             // Re-enter the original route so a gateway disabled while this job was queued
@@ -569,7 +571,7 @@ def _runNativeLogFetchBody(Map job = [:]) {
             int limit = _responseSizeLimitBytes()
             boolean fits = bytes <= limit
             if (!fits) text = groovy.json.JsonOutput.toJson(
-                _responseTooLargeEnvelope(work.tool.toString(), bytes, limit))
+                _responseTooLargeEnvelope(work.tool.toString(), bytes, limit, payload))
             // The hub's JSON parser sorts keys, so the leaf's top-level order (hub_get_rule's health first) is kept beside the text.
             result = [text: text, scope: work.scope, keys: fits && payload instanceof Map ? payload.keySet().collect { it.toString() } : null]
         } else {

@@ -3935,6 +3935,29 @@ class TestRunner:
                 f"enable + dataValues on a disabled device must land both: {re_enabled}"
             assert {row.get("property") for row in re_enabled.get("changes", [])} == {"enabled", "dataValue.afterEnable"}, \
                 f"both the enable and the data value must report as changes: {re_enabled}"
+            # A write whose result is over the 99,000-byte cap (the change echoes the value) still reports its
+            # outcome, without isError, and steers to a read-back instead of a repeat. Kept under the relay's
+            # 128,000-byte message limit; the fixture device and the value go with it in the finally below.
+            big = "Q" * 105000
+            cut = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"dataValues": {"bigValue": big}}})
+            assert cut.get("responseTooLarge") is True and cut.get("success") is True, \
+                f"an oversized write result must keep success: {str(cut)[:500]}"
+            assert str(cut.get("deviceId")) == str(dev_id) and "changes" not in cut, f"wrong too-large envelope: {cut}"
+            assert "instead of repeating the write" in str(cut.get("suggestion")), f"write advice missing: {cut}"
+            fragments, cursor = [], None
+            for _ in range(30):
+                page = self.client.call_tool("hub_get_device", {
+                    "deviceId": dev_id, "mode": "details", "sections": ["data"], "fields": ["bigValue"],
+                    **({"cursor": cursor} if cursor else {})})
+                assert page.get("contentFormat") == "json-fragment", f"the oversized read was not paged: {page.keys()}"
+                fragments.append(page["content"])
+                cursor = page.get("nextCursor")
+                if not cursor:
+                    break
+            assert not cursor, "the paged read-back did not terminate"
+            landed = json.loads("".join(fragments))
+            assert ((landed.get("sections") or {}).get("data") or {}).get("bigValue") == big, \
+                f"the oversized write did not land: {str(landed)[:500]}"
             # A credential-named ATTRIBUTE (a lock's lockCodes) hides the same way in the command
             # snapshot and the event rows, where the description repeats the value.
             lock_label = f"{PREFIX}LockCodes"

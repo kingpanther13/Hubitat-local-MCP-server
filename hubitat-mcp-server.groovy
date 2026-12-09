@@ -5383,7 +5383,7 @@ private def _renderToolResult(id, toolName, reactiveToolName, args, result, bool
             details: _toolLogDetails(reactiveToolName, toolName, args, [bytes: wireBytes, limit: responseSizeLimit])
         ])
         String tooLarge = groovy.json.JsonOutput.toJson(
-            _responseTooLargeEnvelope(reactiveToolName as String, wireBytes, responseSizeLimit))
+            _responseTooLargeEnvelope(reactiveToolName as String, wireBytes, responseSizeLimit, rendered))
         def body = [content: [[type: "text", text: tooLarge]]]
         if (envelopeBody.isError == true) body.isError = true
         return jsonRpcResult(id, body)
@@ -5563,16 +5563,32 @@ def _resumableBudgetExceeded(Long requestT0) {
     return _timeBudgetExceeded(requestT0)
 }
 
-// Returned in place of the real result when handleToolsCall trips the size guard.
-def _responseTooLargeEnvelope(String toolName, int actualBytes, int limitBytes) {
-    return [
+// Returned in place of the real result when the size guard trips. A write has already run by then, so the cut
+// result's outcome survives: success and partial, plus short top-level ids (without them a created entity can only
+// be found by searching). Only booleans and short scalars are kept, so the envelope stays a few hundred bytes.
+def _responseTooLargeEnvelope(String toolName, int actualBytes, int limitBytes, result) {
+    Map envelope = [
         responseTooLarge: true,
         truncated: true,
         estimatedBytes: actualBytes,
         sizeLimitBytes: limitBytes,
-        tool: _externalToolName(toolName),
-        suggestion: _responseTooLargeSuggestion(toolName)
+        tool: _externalToolName(toolName)
     ]
+    if (result instanceof Map) {
+        int count = 0
+        for (entry in (result as Map).entrySet()) {
+            String key = entry.key?.toString()
+            def value = entry.value
+            boolean outcome = key == "success" || key == "partial"
+            if (outcome ? value instanceof Boolean : (count < 4 && key?.endsWith("Id") && key.length() <= 32 &&
+                    (value instanceof Number || (value instanceof CharSequence && value.toString().length() <= 64)))) {
+                envelope.put(key, value)
+                if (!outcome) count++
+            }
+        }
+    }
+    envelope.suggestion = _responseTooLargeSuggestion(toolName)
+    return envelope
 }
 
 // Tool-specific retry hints for the responseTooLarge envelope. New tools fall through
@@ -5611,6 +5627,10 @@ def _responseTooLargeSuggestion(String toolName) {
         case "hub_get_hub_mesh":
             return "This tool has no filters or pagination -- the payload is driven by the shared/linked device and hub-variable lists on a large multi-hub mesh. Read the full device inventory via hub_list_devices (which does paginate) instead; note includeToken is off by default and does not affect size."
         default:
+            // An unclassified tool counts as a write, the cautious side: repeating a read costs nothing.
+            if (!getReadOnlyToolNames().contains(toolName)) {
+                return "This write already ran before its result was measured: success (and partial, when present) is its outcome. Read the target back with the matching hub_get_* or hub_list_* tool to see what landed, instead of repeating the write."
+            }
             // Default-branch hits are interesting telemetry -- they're the tools we should
             // be adding specific suggestions for. info level so it only surfaces when log
             // level is elevated for debugging.
@@ -12585,7 +12605,7 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 
 - Use the attribute filter to reduce data volume
 
-**Response-size guard.** Every tool result is measured before sending. A result over 99,000 bytes, on the LAN and through the cloud relay alike (the relay drops larger responses), or one whose JSON, escaped once more as the relay carries it, would pass 128,000 bytes (every backslash and quote counts twice), has its content replaced with `{responseTooLarge: true, truncated: true, estimatedBytes, sizeLimitBytes, tool, suggestion}`. The call itself still succeeds. On gateway calls, `tool` names the actual sub-tool. `suggestion` names the knob to narrow with (filters, limit, fields, `saveAs`, or `cursor`). Re-issue a narrower call; do not repeat the same one.
+**Response-size guard.** Every tool result is measured before sending. A result over 99,000 bytes, on the LAN and through the cloud relay alike (the relay drops larger responses), or one whose JSON, escaped once more as the relay carries it, would pass 128,000 bytes (every backslash and quote counts twice), has its content replaced with `{responseTooLarge: true, truncated: true, estimatedBytes, sizeLimitBytes, tool, suggestion}`, plus the cut result's `success` and `partial` and its short top-level ids (`deviceId`, `ruleId`, ...) when it had them. The envelope carries `isError: true` only when the cut result was a failure. On gateway calls, `tool` names the actual sub-tool. For a read, `suggestion` names the knob to narrow with (filters, limit, fields, `saveAs`, or `cursor`): re-issue a narrower call; do not repeat the same one. A write has already run when its result is measured: `success` is its outcome, so read the target back with the matching read tool instead of repeating the write.
 
 **Cursor pagination.** List tools that take `cursor` return the whole list when it is omitted, subject to the guard. These always return one page: `hub_list_backups` (scope=source), with `hasMore: true` and `nextCursor` when more backups follow; `hub_list_drivers(include='all')`, whose full catalog is too large for one response; and `hub_list_devices` in `format='context'` when `limit` is unset. Pass `cursor: ""` for the first page, then pass each returned `nextCursor` until it is absent. A malformed or out-of-range cursor is rejected as a validation error. Page sizes:
 - 25: `hub_list_hpm_packages`.
