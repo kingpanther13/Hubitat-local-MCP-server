@@ -1807,7 +1807,9 @@ private Map _troubleshootingCenter(Number resolvedSinceHours = null) {
                 }
             }
         }
-        // Device check-in keys read device:<findingType>:<deviceId>; a general verdict's key can differ.
+        // Device-related keys start device: and end in the device id even when the middle part is not
+        // the findingType (device:network:<id>). Other general keys (radio:..., hub:...) are not
+        // per-device, so only the current finding's id can match them.
         Closure hiddenKey = { String k -> hiddenIds.contains(k) || (k.startsWith("device:") && !allowed.contains(k.tokenize(":").last())) }
         if (out.recentlyResolved instanceof List) {
             out.recentlyResolved = out.recentlyResolved.findAll { e ->
@@ -1864,7 +1866,7 @@ def toolDeviceHealthCheck(args) {
         throw new IllegalArgumentException("pingCount must be between 1 and 5 (got ${pingCount})")
     }
     if (args.includeTroubleshooting != null && !(args.includeTroubleshooting instanceof Boolean)) {
-        throw new IllegalArgumentException("includeTroubleshooting must be a boolean")
+        throw new IllegalArgumentException("includeTroubleshooting must be a boolean (got ${args.includeTroubleshooting})")
     }
     def resolvedHours = args.resolvedSinceHours
     if (resolvedHours != null) {

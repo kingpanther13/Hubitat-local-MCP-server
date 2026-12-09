@@ -102,7 +102,7 @@ class DeviceHealthTroubleshootingSpec extends ToolSpecBase {
         result.summary.totalDevices == 1
     }
 
-    def 'with bypass ON every finding passes through and history and duplicate keys are dropped'() {
+    def 'with bypass ON every finding passes through and history and keys outside the projection are dropped'() {
         given:
         devices(true)
         hubGet.register(CHECKINS) { JsonOutput.toJson(checkins()) }
@@ -333,7 +333,7 @@ class DeviceHealthTroubleshootingSpec extends ToolSpecBase {
 
         then:
         def e = thrown(IllegalArgumentException)
-        e.message.contains('includeTroubleshooting must be a boolean')
+        e.message.contains("includeTroubleshooting must be a boolean (got ${value})")
         hubGet.calls.isEmpty()
 
         where:
@@ -405,7 +405,7 @@ class DeviceHealthTroubleshootingSpec extends ToolSpecBase {
 
         then:
         response.result.isError == true
-        response.toString().contains('includeTroubleshooting must be a boolean')
+        response.toString().contains('includeTroubleshooting must be a boolean (got yes)')
         !hubGet.calls.any { it.path == CHECKINS }
     }
 
