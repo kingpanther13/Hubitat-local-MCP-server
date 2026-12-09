@@ -1672,11 +1672,12 @@ class NativeFormsSpec extends ToolSpecBase {
         b5.title.startsWith('"B5" ') && b5.title.endsWith('Will Be Activated') && b5.title.length() == 63
         result.controls.any { it.controlId.startsWith('_action_update') }
         !result.containsKey('controlIds')
-        and: 'the fields and the messages are kept, each field with only what a submit needs and its value'
+        and: 'the fields, in compact form, and the messages are kept'
         result.fields*.name.containsAll(['count', 'selection'])
-        result.fields.every { (it.keySet() - ['name', 'type', 'title', 'value', 'redacted', 'valueLength']).empty }
+        result.fields.find { it.name == 'count' }.range == '0..10'
+        result.fields.every { !it.containsKey('description') }
         result.messages.contains('Message 5') && result.messages.contains('Message 299')
-        result.oversizedNote.contains('the middle of each message over 300 characters, and shortens each field and control title over 64 characters to its first 20 and last 40; the steps listed in completed ran.')
+        result.oversizedNote.contains('the middle of each message over 360 characters, and shortens each control title over 64 characters to its first 20 and last 40; the steps listed in completed ran.')
         result.compact == true
         !received.responseTooLarge
         received.completed.size() == 2
@@ -1815,7 +1816,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         reply.controls.size() == 300 && reply.controls.every { it.title.length() == 63 && it.title.endsWith('Will Be Activated' + 'x' * 23) }
         reply.defaultsNotPostedCount == 400 && !reply.containsKey('controlIds')
-        reply.oversizedNote.endsWith('shortens each field and control title over 64 characters to its first 20 and last 40, and gives the defaults reports as counts; the steps listed in completed ran.')
+        reply.oversizedNote.endsWith('shortens each control title over 64 characters to its first 20 and last 40, and gives the defaults reports as counts; the steps listed in completed ran.')
     }
 
     def 'a middle cut hides an access token before cutting, so a cut cannot strip the label and keep the token'() {
@@ -1916,25 +1917,45 @@ class NativeFormsSpec extends ToolSpecBase {
         byId['e||'].title == 'E' * 19 + '...' + 'e' * 40
     }
 
-    def 'a shortened oversized reply gives each field its name, type, title and short value, and cuts a long message in the middle'() {
+    def 'a shortened oversized reply keeps each compact field, with a long text value as its length, and cuts a long message in the middle'() {
+        given:
+        List fields = [[name: 'note1', type: 'text', title: 'Note', value: 'hello', required: false, submitOnChange: true],
+                       [name: 'edge', type: 'text', title: 'Edge', value: 'e' * 200],
+                       [name: 'body', type: 'textarea', title: 'T' * 100, value: 'v' * 201, multiple: false],
+                       [name: 'export', type: 'download-text', supported: false, valueLength: 500],
+                       [name: 'pick', type: 'enum', title: 'Pick', value: 'a', optionCount: 40],
+                       [name: 'devs', type: 'capability.switch', title: 'Devs', value: ['1', '2'], multiple: true, options: (1..32).collect { [value: "${it}".toString(), label: 'L'] }]]
         when:
         def reply = script._nfFitReply([success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], compact: true,
-            notRetained: [reason: 'r'], page: [name: 'edit'], oversizedNote: 'N', unsupported: [],
-            fields: [[name: 'note1', type: 'text', title: 'Note', value: 'hello', description: 'd', required: false],
-                     [name: 'body', type: 'textarea', title: 'T' * 100, value: 'v' * 201],
-                     [name: 'pick', type: 'enum', title: 'Pick', value: 'a', optionCount: 40],
-                     [name: 'devs', type: 'capability.switch', title: 'Devs', value: ['1', '2'], options: (1..32).collect { [value: "${it}".toString(), label: 'L'] }]],
-            messages: ['pressed: none', 'M' * 1000],
+            notRetained: [reason: 'r'], page: [name: 'edit'], oversizedNote: 'N', unsupported: [], fields: fields,
+            messages: ['pressed: none', 'N' * 360, 'P' * 361, 'M' * 1000],
             controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: 'T' * 400] }], 'appId')
         Map byName = reply.fields.collectEntries { [(it.name): it] }
         then:
-        byName.note1 == [name: 'note1', type: 'text', title: 'Note', value: 'hello']
-        byName.body == [name: 'body', type: 'textarea', title: 'T' * 20 + '...' + 'T' * 40, valueLength: 201]
-        byName.pick == [name: 'pick', type: 'enum', title: 'Pick', value: 'a']
-        byName.devs == [name: 'devs', type: 'capability.switch', title: 'Devs', value: ['1', '2']]
-        reply.messages[0] == 'pressed: none'
-        reply.messages[1].startsWith('M' * 200) && reply.messages[1].endsWith('M' * 100) && reply.messages[1].contains('[... 700 characters cut')
+        reply.fields*.name == fields*.name
+        [byName.note1, byName.edge, byName.export, byName.pick, byName.devs] == [fields[0], fields[1], fields[3], fields[4], fields[5]]
+        byName.body == [name: 'body', type: 'textarea', title: 'T' * 100, multiple: false, valueLength: 201]
+        reply.messages[0] == 'pressed: none' && reply.messages[1] == 'N' * 360
+        reply.messages[2].contains('[... 61 characters cut')
+        reply.messages[3].startsWith('M' * 200) && reply.messages[3].endsWith('M' * 100) && reply.messages[3].contains('[... 700 characters cut')
         reply.controls.size() == 300
+    }
+
+    def 'when the fields are what overflows, the shortened controls come back without fields or messages, and then the controlIds alone'() {
+        given:
+        Map base = [success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], compact: true,
+            notRetained: [reason: 'r'], page: [name: 'edit'], oversizedNote: 'N', unsupported: [], messages: ['m'],
+            fields: (0..<600).collect { [name: "f${it}".toString(), type: 'text', value: 'v' * 190] }]
+        when:
+        def titled = script._nfFitReply(base + [controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: 'T' * 400] }], 'appId')
+        def ids = script._nfFitReply(base + [controls: (0..<1500).collect { [controlId: "c${it}".toString(), title: 'T' * 60] }], 'appId')
+        then:
+        !titled.containsKey('fields') && !titled.containsKey('messages') && !titled.containsKey('controlIds')
+        titled.controls.size() == 300 && titled.controls.every { it.title.length() == 63 }
+        titled.oversizedNote.endsWith('leaves out its fields and messages and shortens each control title over 64 characters to its first 20 and last 40; the steps listed in completed ran.')
+        !ids.containsKey('fields') && !ids.containsKey('messages') && !ids.containsKey('controls')
+        ids.controlIds.size() == 1500
+        ids.oversizedNote.endsWith("leaves out its fields, its messages and each control's title, kind, link page, confirmation, disabled flag and submitOnChange flag, and lists only its controlIds; the steps listed in completed ran.")
     }
 
     def 'measuring a failure reply that cannot be measured returns it unchanged'() {

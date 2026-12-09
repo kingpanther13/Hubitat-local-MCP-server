@@ -919,6 +919,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         pages['/installedapp/configure/json/60'] = controllerPage([setButton('1 held'), addButton()])
         sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()] = [appId: 60L, page: [name: 'mainPage']]
         sharedMap('NATIVE_FORM_CONTEXTS')['other:caller'] = [appId: 60L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_OVERSIZED')[script._nfCallerKey()] = [appId: 60L, page: 'mainPage', expires: Long.MAX_VALUE]
+        sharedMap('NATIVE_FORM_OVERSIZED')['fourth:caller'] = [appId: 60L, page: 'mainPage', expires: Long.MAX_VALUE]
 
         when:
         create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
@@ -927,6 +929,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         thrown(IllegalArgumentException)
         posts.isEmpty()
         sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['other:caller'] as Set
+        sharedMap('NATIVE_FORM_OVERSIZED').keySet() == ['fourth:caller'] as Set
     }
 
     def 'a button number the Add Button picker does not offer is refused after the page Cancel'() {
