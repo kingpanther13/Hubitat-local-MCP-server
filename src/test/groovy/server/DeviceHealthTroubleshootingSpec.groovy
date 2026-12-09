@@ -234,7 +234,6 @@ class DeviceHealthTroubleshootingSpec extends ToolSpecBase {
         tc.generalFindings*.id == ['radio:zwaveUnhealthy', ZIGBEE_ID]
         tc.generalFindings[1].snoozedUntil == 1894934626181L
         tc.findingsWithheld == 2
-        tc.keySet().first() == 'findingsWithheld'
         tc.appFindings*.appId == [55]
         tc.settings.excludedDeviceIds == [1]
         tc.settings.onDemandDeviceIds == []
