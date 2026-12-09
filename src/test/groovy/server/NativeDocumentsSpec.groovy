@@ -681,7 +681,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: changes])
         then:
         result.success == false && result.partial == false
-        result.error == 'changes[1]: Action 1 is messageActs; an edit cannot change its type. Delete it and add the new action (set_rule_reference)'
+        result.error == "changes[1]: Action 1 is messageActs, not delayActs; an edit keeps an action's type and subtype. Delete it and add the new action without id; see hub_get_tool_guide(section='set_rule_reference')"
         backups.isEmpty()
         events.empty
         nativeState.allLocalVars == localsBefore
@@ -691,12 +691,49 @@ class NativeDocumentsSpec extends ToolSpecBase {
         then:
         response.result.isError == true
         inner.success == false && inner.partial == false
-        inner.error.contains('an edit cannot change its type')
+        inner.error.contains("an edit keeps an action's type and subtype")
         backups.isEmpty()
         events.empty
         nativeState.allLocalVars == localsBefore
         where:
         useGateways << [true, false]
+    }
+
+    // Live: a subtype-only edit, and an edit retyping an action added earlier in the batch, wrote the variable, then
+    // stopped at actSubType.N / actType.N.
+    def 'an action edit changing the subtype, or retyping an action added earlier in the batch, is refused before any write'() {
+        given:
+        def backups = backupsOn()
+        typedSettings.put('actType.1', 'messageActs')
+        Map localsBefore = new groovy.json.JsonSlurper().parseText(JsonOutput.toJson(nativeState.allLocalVars))
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes:
+            [[part: 'variable', value: [operation: 'create', name: 'lvI607', type: 'integer', value: 1]]] + batch])
+        then:
+        result.success == false && result.partial == false
+        result.error.startsWith(prefix)
+        result.error.contains("an edit keeps an action's type and subtype")
+        backups.isEmpty()
+        events.empty
+        nativeState.allLocalVars == localsBefore
+        where:
+        batch << [
+            [[part: 'action', value: [id: '1', type: 'messageActs', subtype: 'getNotifyMsg', fields: []]]],
+            [logChange(), [part: 'action', value: [id: '4', type: 'delayActs', subtype: 'getWaitRule', fields: [], expression: ['4']]]],
+            [logChange(), [part: 'action', value: [id: '4', type: 'messageActs', subtype: 'getNotifyMsg', fields: []]]]]
+        prefix << ['changes[1]: Action 1 is getLogMsg, not getNotifyMsg',
+                   'changes[2]: Action 4 is messageActs, not delayActs',
+                   'changes[2]: Action 4 is getLogMsg, not getNotifyMsg']
+    }
+
+    def 'an action added earlier in the batch can be edited when type and subtype stay'() {
+        given:
+        def backups = backupsOn()
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [logChange(), [part: 'action', value: logChange().value + [id: '4']]]])
+        then:
+        result.success
+        backups == [42]
     }
 
     def 'an action edit keeping its stored type, or one whose type was never stored, still goes through'() {
@@ -1860,8 +1897,6 @@ class NativeDocumentsSpec extends ToolSpecBase {
         where:
         label                      | gated                                   | edit
         'simple condition kept'    | [method: 'getLogMsg', cond: '4']        | [part: 'action', value: logChange().value + [id: '3']]
-        // The write sends the kept condition whatever the new type, so a kind change keeps the gate too.
-        'kind changed, gate kept'  | [method: 'getLogMsg', cond: '4']        | [part: 'action', value: [id: '3', type: 'delayActs', subtype: 'getWaitRule', expression: ['2'], fields: []]]
     }
 
     def 'an action edit that keeps a gone gate passes when the batch repairs the condition first or the edit replaces the gate (#label)'() {
