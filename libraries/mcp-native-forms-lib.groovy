@@ -526,8 +526,9 @@ private Map _nfMaskPage(Map pub, Map pageMask) {
 
 // A page too large to keep is also too large to return whole (a 300-control Room Lighting page is over 50,000
 // characters, more than some clients accept from one tool call), so each control keeps only what a caller needs to
-// use it (its title carries its current state), and each field drops its description, a long option list that the
-// caller did not ask for with optionsFor, and the content of a download-only file.
+// use it (in some apps, Room Lighting among them, its title carries its current state), and each field drops its
+// description, a long option list that the caller did not ask for with optionsFor, and the content of a download-only
+// file.
 private Map _nfOversizedReply(Map pub, Map notRetained, List optionsFor) {
     if (!notRetained) return pub
     _nfCompactPage(pub, optionsFor) + [closed: true, notRetained: notRetained, compact: true,
@@ -562,7 +563,7 @@ private Map _nfCompactPage(Map pub, List optionsFor) {
 // Past the response limit the server replaces the whole result, which would lose which steps already ran (a button
 // pressed in this call has taken effect). So a compact page that does not fit, measured as the server measures the
 // response, is returned in the first of these that fits: the outcome with the controls, their titles shortened to the
-// head and tail (Room Lighting puts a button's state at the end of its title), and unsupported; that with the
+// head and tail (Room Lighting's per-mode activation buttons end in their state), and unsupported; that with the
 // defaults reports as counts; the outcome with only the controlIds and unsupported; that with the counts; the outcome
 // without controlIds and unsupported; that with the counts; and last the minimal reply. A page kept for the next call
 // takes these steps too once its own steps are used up, with its notes in responseLimitNote instead of oversizedNote.
