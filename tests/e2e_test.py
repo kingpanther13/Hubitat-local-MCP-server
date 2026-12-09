@@ -3362,9 +3362,14 @@ class TestRunner:
         half = self.client.call_tool("hub_list_device_events", {"deviceId": dev_id, "hoursBack": 0.5})
         assert half.get("sinceMode") == "relative" and half.get("hoursBack") == 0.5 and \
             isinstance(half.get("events"), list), f"hoursBack 0.5 must read a 30-minute window: {half}"
-        for bad in (0, 200):
+        for bad in (0, 200, "24"):
             self._expect_tool_refusal("hub_list_device_events", {"deviceId": dev_id, "hoursBack": bad},
                                       "hoursBack must be a number greater than 0 and at most 168")
+        # With since, hoursBack is ignored rather than validated.
+        ignored = self.client.call_tool("hub_list_device_events", {
+            "deviceId": dev_id, "since": int(time.time() * 1000) - 3600000, "hoursBack": 500})
+        assert ignored.get("sinceMode") == "explicit" and "hoursBack" not in ignored and \
+            isinstance(ignored.get("events"), list), f"since must make hoursBack 500 ignored, not refused: {ignored}"
         bm = _bookmark_from(hist.get("events", []))
 
         # Seed only if the scaffold lacks >=2 distinct timestamps (rare -- it is the
@@ -3571,9 +3576,7 @@ class TestRunner:
     def test_device_health_traceroute(self) -> None:
         # A route can legitimately be unavailable; require its explicit probe error
         # or output, with the requested host, instead of accepting transport loss.
-        # The same call reads the Troubleshooting Center, so the section rides the
-        # continuation path too; the e2e hub may have no findings, so only shape is pinned.
-        result = self._call_health_probe({"tracerouteHost": "8.8.8.8", "includeTroubleshooting": True})
+        result = self._call_health_probe({"tracerouteHost": "8.8.8.8"})
         self._assert_health_probe_transport()
         assert isinstance(result, dict), "hub_get_device_health did not return an object"
         tr = result.get("traceroute")
@@ -3581,7 +3584,15 @@ class TestRunner:
         assert tr.get("host") == "8.8.8.8", f"traceroute did not echo the target host: {tr}"
         assert ("output" in tr) or ("error" in tr), \
             f"traceroute produced neither output nor a structured error: {tr}"
-        tc = result.get("troubleshootingCenter")
+
+    @test("diagnostics")
+    def test_device_health_recently_resolved(self) -> None:
+        # Each Troubleshooting Center read runs a scan of several seconds, so it goes
+        # through the health-probe transport checks. The e2e hub may have no findings
+        # and may have resolved nothing in the window, so only shape is pinned.
+        result = self._call_health_probe({"includeTroubleshooting": True})
+        self._assert_health_probe_transport()
+        tc = result.get("troubleshootingCenter") if isinstance(result, dict) else None
         assert isinstance(tc, dict) and "error" not in tc, \
             f"Troubleshooting Center section missing or unreadable (hub firmware 2.5.3+ expected): {tc}"
         for key in ("findings", "appFindings", "generalFindings"):
@@ -3593,11 +3604,8 @@ class TestRunner:
             f"troubleshootingCenter must lead with an integer findingsWithheld: {list(tc)[:3]}"
         assert "recentlyResolved" not in tc, "recentlyResolved must appear only when resolvedSinceHours is set"
 
-    @test("diagnostics")
-    def test_device_health_recently_resolved(self) -> None:
-        # The e2e hub may have resolved nothing in the window, so only shape is pinned.
-        result = self.client.call_tool("hub_get_device_health",
-                                       {"includeTroubleshooting": True, "resolvedSinceHours": 24})
+        result = self._call_health_probe({"includeTroubleshooting": True, "resolvedSinceHours": 24})
+        self._assert_health_probe_transport()
         tc = result.get("troubleshootingCenter") if isinstance(result, dict) else None
         assert isinstance(tc, dict) and "error" not in tc, f"Troubleshooting Center section missing: {tc}"
         recent = tc.get("recentlyResolved")
@@ -3610,13 +3618,9 @@ class TestRunner:
         # Each refusal is a validation error raised before any hub read.
         for args, needle in (({"resolvedSinceHours": 24}, "needs includeTroubleshooting=true"),
                              ({"includeTroubleshooting": True, "resolvedSinceHours": 0}, "at most 168"),
-                             ({"includeTroubleshooting": True, "resolvedSinceHours": 200}, "at most 168")):
-            try:
-                refused = self.client.call_tool("hub_get_device_health", args)
-            except McpToolError as exc:
-                assert needle in str(exc), f"{args}: unexpected refusal text: {exc}"
-            else:
-                raise AssertionError(f"hub_get_device_health{args} must be refused, got: {str(refused)[:300]}")
+                             ({"includeTroubleshooting": True, "resolvedSinceHours": 200}, "at most 168"),
+                             ({"includeTroubleshooting": "yes"}, "includeTroubleshooting must be a boolean (got yes)")):
+            self._expect_tool_refusal("hub_get_device_health", args, needle)
 
     @test("diagnostics")
     def test_device_health_speedtest(self) -> None:
@@ -10067,6 +10071,11 @@ def updated() {}
                 for step in capture:
                     done = self._native_app_configure(scene_app, step)
                     assert done.get("success") is True, f"re-capturing the scene fixture on its own member failed: {done}"
+            # The standing scene app uses its member, so the member's dependents list is never empty here.
+            rel = self.client.call_tool("hub_get_device", {
+                "deviceId": member, "mode": "details", "sections": ["relationships"]})["sections"]["relationships"]
+            assert any(str(row.get("id")) == str(scene_app) and row.get("source") in ("devicePage", "platform")
+                       for row in rel.get("appsUsing", [])), f"scene app {scene_app} missing from its member's appsUsing: {rel}"
             listed = self.client.call_tool("hub_list_devices", {"scope": "all", "labelFilter": label})
             activators = [str(d["id"]) for d in (listed.get("devices") or []) if d.get("label") == label]
             assert len(activators) == 1, f"expected one activator device labelled {label}: {listed}"
@@ -18310,7 +18319,7 @@ def updated() {}
             )
             assert isinstance(dependents.get("appsUsingCount"), int) and \
                 dependents["appsUsingCount"] >= len(dependents["appsUsing"]), \
-                f"appsUsingCount must count every dependent row: {dependents}"
+                f"appsUsingCount must be at least the rows listed: {dependents}"
             assert all(row.get("source") in ("devicePage", "platform") for row in dependents["appsUsing"]), \
                 f"every dependent row must say where it came from: {dependents}"
             # The device page's parent app arrives as its identity only, never the raw app type.
@@ -18329,6 +18338,16 @@ def updated() {}
             self._expect_tool_refusal("hub_get_device", {
                 "deviceId": unauth, "mode": "summary", "dependentsCursor": "",
             }, "dependentsCursor")
+            self._expect_tool_refusal("hub_get_device", {
+                "deviceId": unauth, "mode": "details", "sections": ["relationships"], "dependentsCursor": "abc",
+            }, "dependentsCursor must be")
+            self._expect_tool_refusal("hub_get_device", {
+                "deviceId": unauth, "mode": "details", "sections": ["identity"], "dependentsCursor": "",
+            }, "dependentsCursor pages relationships.appsUsing")
+            if len(dependents["appsUsing"]) <= 500:
+                self._expect_tool_refusal("hub_get_device", {
+                    "deviceId": unauth, "mode": "details", "sections": ["relationships"], "dependentsCursor": "500",
+                }, "dependentsCursor 500 is out of range")
 
             # Reversible writes are confined to the provisioned standalone fixture.
             configuration = self.client.call_tool("hub_get_device", {
