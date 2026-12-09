@@ -1073,13 +1073,16 @@ private Map _renameHubVariable(String name, newName, boolean force) {
     mcpLog("info", "hub-vars", "Renamed hub variable '${name}' to '${target}'")
     _nfForgetAllApps(name)
     List updated = [], notUpdated = []
-    users.rules.findAll { !it.stopped }.each { rule ->
-        String reason = _hubVarsRenameDone(rule, name, target)
-        if (reason == null) updated << [id: rule.id, label: rule.label]
-        else notUpdated << [id: rule.id, label: rule.label, reason: reason]
+    try {
+        users.rules.findAll { !it.stopped }.each { rule ->
+            String reason = _hubVarsRenameDone(rule, name, target)
+            if (reason == null) updated << [id: rule.id, label: rule.label]
+            else notUpdated << [id: rule.id, label: rule.label, reason: reason]
+        }
+    } finally {
+        // Again after the Done presses, which wrote to those rules without their form lock.
+        if (users.rules.any { !it.stopped }) _nfForgetAllApps(name)
     }
-    // Again after the Done presses, which wrote to those rules without their form lock.
-    if (updated || notUpdated) _nfForgetAllApps(name)
     List stopped = users.rules.findAll { it.stopped }.collect { [id: it.id, label: it.label] }
     Map lists = [rulesUpdated: updated, rulesStopped: stopped, appsNotUpdated: users.others.collect { [id: it.id, label: it.label] }].findAll { k, v -> v }
     String events = "Change events from before the rename stay under variable:${name}; later ones are under variable:${target}."

@@ -634,16 +634,20 @@ private Map _nfFit(Map result, String idKey, List optionsFor, shape) {
             "${result.oversizedNote ?: 'This page is kept for the next call.'} The page is too large to show within the response limit, so this reply leaves out",
             '; the steps listed in completed ran.', fits) ?: _nfMinimalReply(result, idKey, fits, null)
     } catch (Exception e) {
-        // Only the class: the message of a failed serialization can quote the reply's own values.
-        mcpLog('warn', 'rm-native', "Fitting a form reply to the response limit failed: ${e.class.name}".toString())
-        // The last resort reuses the helpers that may have thrown; if it throws too, the status keys and completed are
-        // kept without any helper, so the server's size guard cannot replace the step list.
-        try { return known ? _nfMinimalReply(result, idKey, null, 'This reply could not be fitted to the response limit, so it keeps only') : result }
+        // The last resort reuses the helpers that may have thrown; if it throws too, the status keys, each step's kind, the
+        // backup key and the start of the error are kept without any helper, so the size guard cannot replace them. The
+        // logs carry only the class (a failed serialization's message can quote the reply) and cannot fail the reply.
+        Map reply
+        String failed = "Fitting a form reply to the response limit failed: ${e.class.name}"
+        try { reply = known ? _nfMinimalReply(result, idKey, null, 'This reply could not be fitted to the response limit, so it keeps only') : result }
         catch (Exception again) {
-            mcpLog('warn', 'rm-native', "The last-resort form reply failed too: ${again.class.name}".toString())
-            return result.findAll { k, v -> k in ['success', idKey, 'partial', 'completed', 'remainingSteps', 'reopenRequired', 'closed', 'createdAppId', 'navigatedAppId'] } +
-                [responseLimitNote: 'This reply could not be fitted to the response limit, so it keeps only the status keys and the steps that ran. Inspect the app before acting again.']
+            failed += "; the last-resort reply failed too: ${again.class.name}"
+            reply = result.findAll { k, v -> k in ['success', idKey, 'partial', 'remainingSteps', 'reopenRequired', 'closed', 'createdAppId', 'navigatedAppId', 'navigatedPage', 'labelRestored', 'fieldsNotLanded'] } +
+                [completed: (result.completed ?: []).collect { Map step -> [kind: step.kind] }, backup: [backupKey: result.backup instanceof Map ? result.backup.backupKey?.toString()?.take(200) : null],
+                 error: result.error?.toString()?.take(1000), responseLimitNote: "This reply could not be fitted to the response limit, so it keeps only the status keys, each step's kind, the backup key and the start of the error. Inspect the app before acting again.${result.oversizedNote ? ' ' + result.oversizedNote : ''}".toString()]
         }
+        try { mcpLog('warn', 'rm-native', failed) } catch (Exception unlogged) { }
+        reply
     }
 }
 

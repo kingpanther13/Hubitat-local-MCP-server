@@ -2047,12 +2047,11 @@ class NativeFormsSpec extends ToolSpecBase {
         def sameCall = script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'open'], [kind: 'submit', expectPage: 'edit', fields: [count: 1]]]])
         then:
         opened.success && opened.completed == [[kind: 'open', page: 'edit']] && keptAfterOpen == 1
-        later.success == false && later.error.startsWith(stale)
-        sameCall.success == false && sameCall.completed == [[kind: 'open', page: 'edit']]
-        sameCall.error.startsWith(stale) && sameCall.error.contains("hub_get_tool_guide(section='set_rule_reference')")
+        later.success == false && later.error == stale
+        sameCall.success == false && sameCall.completed == [[kind: 'open', page: 'edit']] && sameCall.error == stale
         !calls*.path.contains('/installedapp/update/json')
         where:
-        stale = 'This page was read while a hub variable may have been renamed or deleted, so its options may be stale; open it again.'
+        stale = "This page was read while a hub variable may have been renamed or deleted, so its options may be stale; open it again. See Native Rule Forms in hub_get_tool_guide(section='set_rule_reference')."
     }
 
     def 'a kept page is still submitted against after another caller\'s own drop, or every caller\'s drop for another app'() {
@@ -2069,12 +2068,13 @@ class NativeFormsSpec extends ToolSpecBase {
         calls*.path.contains('/installedapp/update/json')
     }
 
-    def 'a reply with no page that measured too large and then fails while being fitted gets the last-resort reply, and the status keys and completed when that fails too'() {
+    def 'a reply with no page that measured too large and then fails while being fitted gets the last-resort reply, and the status keys and step kinds when that fails too'() {
         given:
         int measured = 0
         List records = []
         script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message] }
-        Map failure = [success: false, appId: 42, partial: true, completed: [[kind: 'open', page: 'edit']], reopenRequired: true, remainingSteps: 1, error: 'boom', defaultsNotPosted: [[name: 'x', reason: 'r']]]
+        Map failure = [success: false, appId: 42, partial: true, completed: [[kind: 'open', page: 'edit']], reopenRequired: true, remainingSteps: 1, error: 'boom',
+            backup: [backupKey: 'rm-rule_42_x', detail: 'B'], defaultsNotPosted: [[name: 'x', reason: 'r']]]
         script.metaClass._toolResultEnvelopeBytes = { Map r -> if (measured++ == 0) return 10000000; throw new IllegalStateException('unmeasurable') }
         when:
         def lastResort = script._nfFitPageless(failure, 'appId')
@@ -2084,10 +2084,10 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         lastResort.responseLimitNote.startsWith('This reply could not be fitted to the response limit, so it keeps only')
         lastResort.completed == [[kind: 'open']] && lastResort.remainingSteps == 1 && lastResort.error == 'boom'
-        bare == [success: false, appId: 42, partial: true, completed: [[kind: 'open', page: 'edit']], reopenRequired: true, remainingSteps: 1,
-                 responseLimitNote: 'This reply could not be fitted to the response limit, so it keeps only the status keys and the steps that ran. Inspect the app before acting again.']
+        bare == [success: false, appId: 42, partial: true, reopenRequired: true, remainingSteps: 1, completed: [[kind: 'open']], backup: [backupKey: 'rm-rule_42_x'], error: 'boom',
+                 responseLimitNote: "This reply could not be fitted to the response limit, so it keeps only the status keys, each step's kind, the backup key and the start of the error. Inspect the app before acting again."]
         records.findAll { it.level == 'warn' }*.message == ['Fitting a form reply to the response limit failed: java.lang.IllegalStateException',
-            'Fitting a form reply to the response limit failed: java.lang.IllegalStateException', 'The last-resort form reply failed too: java.lang.IllegalStateException']
+            'Fitting a form reply to the response limit failed: java.lang.IllegalStateException; the last-resort reply failed too: java.lang.IllegalStateException']
     }
 
     def 'a call that fails after a page too large to keep clears its record, so the next submit gets the ordinary refusal'() {
