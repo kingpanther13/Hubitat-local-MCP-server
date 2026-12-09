@@ -191,9 +191,7 @@ private int _hubVarHistoryBudgetBytes() { _responseSizeLimitBytes() - 4000 }
 // of backslashes or quotes is counted at its real size. Returns true when it dropped any.
 private boolean _hubVarHistoryFit(Map found, Map history, String note) {
     List events = (history.events instanceof List) ? history.events : []
-    Closure bytes = { Map candidate ->
-        _resultFitBytes(groovy.json.JsonOutput.toJson(jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(candidate)]]])))
-    }
+    Closure bytes = { Map candidate -> _toolResultEnvelopeBytes(candidate) }
     if (bytes(found + [history: history]) <= _hubVarHistoryBudgetBytes()) return false
     Closure fits = { n -> bytes(found + [history: history + [events: events.take(n), count: n, truncated: true], historyNote: note]) <= _hubVarHistoryBudgetBytes() }
     int lo = 0, hi = events.size() - 1
@@ -1065,6 +1063,7 @@ private Map _renameHubVariable(String name, newName, boolean force) {
     try { _hubVarsNativePost("rename", [name: name, newName: target]) }
     catch (Exception e) {
         if (_hubVarsRefused(e)) return _hubVarsPostFailure("hub_set_variable", e)
+        _hubVarsForgetForms(users)
         List pending = users.rules.findAll { !it.stopped }.collect { [id: it.id, label: it.label] }
         String doneText = pending ? " Then open each rule in rulesPendingDone and press Done so it listens on '${target}'." : ""
         Map failure = _hubVarsFailureWithNote("hub_set_variable", e.message ?: e.class.simpleName,
@@ -1074,6 +1073,7 @@ private Map _renameHubVariable(String name, newName, boolean force) {
         return failure
     }
     mcpLog("info", "hub-vars", "Renamed hub variable '${name}' to '${target}'")
+    _hubVarsForgetForms(users)
     List updated = [], notUpdated = []
     users.rules.findAll { !it.stopped }.each { rule ->
         String reason = _hubVarsRenameDone(rule, name, target)
@@ -1094,6 +1094,12 @@ private Map _renameHubVariable(String name, newName, boolean force) {
                 note: "The variable WAS renamed; do not rename it again. Open each rule in rulesNotUpdated and press Done (or Stop, then Start) so it listens on '${target}'.${stoppedText}${forcedText} ${events} See hub_get_tool_guide(section='variables').".toString()]
     }
     return [success: true, name: target, previousName: name, source: "hub"] + lists + [note: "${events}${stoppedText}${forcedText}".toString()]
+}
+
+// The hub rewrites the settings of every app using the variable, so pages of those apps kept by hub_set_rule or
+// hub_set_native_app form steps hold the old name in their options and defaults: drop every caller's.
+private void _hubVarsForgetForms(Map users) {
+    (users.rules + users.others).each { _nfForgetApp(it.id) }
 }
 
 // The apps that use the variable directly (usedBy), each classified from its App Status page. Apps using it through

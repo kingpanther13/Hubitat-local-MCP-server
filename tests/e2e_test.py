@@ -6908,7 +6908,9 @@ def updated() {}
         # the button's state, and records the button pressed.
         code_id = instance_id = None
         try:
-            created = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"source": self.OVERSIZED_FORM_APP, "confirm": True}})
+            # A unique name, so a re-run after a lost create reply doesn't collide with the leftover class.
+            source = self.OVERSIZED_FORM_APP.replace("Oversized Form", f"Oversized Form-{time.time_ns()}", 1)
+            created = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"source": source, "confirm": True}})
             code_id = created.get("appId")
             assert code_id, f"creating the oversized form app code failed: {created}"
             inst = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"codeAppId": code_id, "confirm": True}})
@@ -6976,7 +6978,8 @@ def updated() {}
         # a later call then submits against that kept page without reopening it.
         code_id = instance_id = None
         try:
-            created = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"source": self.KEPT_LARGE_PAGE_APP, "confirm": True}})
+            source = self.KEPT_LARGE_PAGE_APP.replace("Kept Large Page", f"Kept Large Page-{time.time_ns()}", 1)
+            created = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"source": source, "confirm": True}})
             code_id = created.get("appId")
             assert code_id, f"creating the kept-page app code failed: {created}"
             inst = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"codeAppId": code_id, "confirm": True}})
@@ -7043,7 +7046,8 @@ def updated() {}
         # 30,000 quotes stay within what the hub can render but pass the limit once escaped.
         code_id = instance_id = None
         try:
-            created = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"source": self.LONG_ERROR_FORM_APP, "confirm": True}})
+            source = self.LONG_ERROR_FORM_APP.replace("Long Page Error", f"Long Page Error-{time.time_ns()}", 1)
+            created = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"source": source, "confirm": True}})
             code_id = created.get("appId")
             assert code_id, f"creating the long-error form app code failed: {created}"
             inst = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"codeAppId": code_id, "confirm": True}})

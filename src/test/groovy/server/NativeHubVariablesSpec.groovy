@@ -1413,6 +1413,40 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         result.note.contains("If 'old' still exists, retry the rename.")
     }
 
+    def 'a rename that may have landed drops every caller\'s kept form page of each app using the variable: #label'() {
+        given:
+        seed('old', 'Number', 7, [[id: 50, label: 'Porch'], [id: 51, label: 'Stopped']])
+        seed('taken', 'Number', 1)
+        app('50', 'Porch', [subscriptions: ['variable:old']])
+        app('51', 'Stopped', [appState: [[name: 'stopped', value: true]]])
+        def field = script.class.getDeclaredField('NATIVE_FORM_CONTEXTS')
+        field.accessible = true
+        Map kept = field.get(null) as Map
+        kept.clear()
+        long later = System.currentTimeMillis() + 300000L
+        kept['a|50'] = [appId: 50L, page: [name: 'p'], expires: later]
+        kept['b|50'] = [appId: 50L, page: [name: 'p'], expires: later]
+        kept['a|51'] = [appId: 51L, page: [name: 'p'], expires: later]
+        kept['a|77'] = [appId: 77L, page: [name: 'p'], expires: later]
+        if (lost) {
+            script.metaClass.hubInternalPostJson = { String path, String json, int timeout = 420 ->
+                requests << [method: 'POST', path: path, body: new JsonSlurper().parseText(json)]
+                throw new HttpFailure(500, '{"message":"boom"}')
+            }
+        }
+        when:
+        script.toolSetVariable([name: 'old', newName: target])
+        then:
+        kept.keySet() == expected as Set
+        cleanup:
+        kept.clear()
+        where:
+        label            | target  | lost  | expected
+        'it landed'      | 'new'   | false | ['a|77']
+        'its reply lost' | 'new'   | true  | ['a|77']
+        'it was refused' | 'taken' | false | ['a|50', 'b|50', 'a|51', 'a|77']
+    }
+
     def 'after Done a rule is reported when #label'() {
         given:
         seed('old', 'Number', 7, [[id: 50, label: 'Porch']])
