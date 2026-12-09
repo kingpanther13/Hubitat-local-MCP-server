@@ -13783,6 +13783,8 @@ def updated() {}
             stale = self.client.call_tool_failure("hub_set_rule", {"operation": "form", "ruleId": int(ren_rule),
                 "args": {"steps": [{"kind": "submit", "expectPage": opened["page"]["name"]}]}, "confirm": True})
             assert "Open the native form first" in str(stale.get("error")), f"a kept form page survived the rename: {stale}"
+            assert stale.get("reopenRequired") is True and stale.get("partial") is False, \
+                f"a submit with no kept page must ask for a reopen and send nothing: {stale}"
             # Every variable selector lists every hub variable, so renaming or deleting one the rule does not use
             # drops its kept page too.
             other_name = f"{ren_name}_Other"
@@ -13799,7 +13801,7 @@ def updated() {}
                 assert changed.get("success") is True, f"the unused variable's {change} failed: {changed}"
                 other_stale = self.client.call_tool_failure("hub_set_rule", {"operation": "form", "ruleId": int(ren_rule),
                     "args": {"steps": [{"kind": "submit", "expectPage": reopened["page"]["name"]}]}, "confirm": True})
-                assert "Open the native form first" in str(other_stale.get("error")), \
+                assert "Open the native form first" in str(other_stale.get("error")) and other_stale.get("reopenRequired") is True, \
                     f"a kept page of a rule that does not use the variable survived its {change}: {other_stale}"
             moved = self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_get_variable", "args": {"name": ren_new}})

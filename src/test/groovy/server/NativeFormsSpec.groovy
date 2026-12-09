@@ -2061,7 +2061,7 @@ class NativeFormsSpec extends ToolSpecBase {
         opened.success && opened.completed == [[kind: 'open', page: 'edit']] && keptAfterOpen == 1
         later.success == false && later.error == stale
         later.reopenRequired == true && later.partial == false && later.completed == []
-        again.error == stale && keptAfterRefusals == 1
+        again.error == stale && again.reopenRequired == true && keptAfterRefusals == 1
         sameCall.success == false && sameCall.completed == [[kind: 'open', page: 'edit']] && sameCall.error == stale
         sameCall.reopenRequired == true
         !calls*.path.contains('/installedapp/update/json')
@@ -2159,7 +2159,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def result = submit([:], 'b5||')
         then:
         !result.success
-        result.partial == false
+        result.partial == false && result.reopenRequired == true
         result.error.contains('too large to keep between calls')
         result.error.contains('in one call')
         result.error.contains('16 steps')
@@ -2194,6 +2194,21 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         !result.success
         result.error == 'Open the native form first; its context has expired or is unavailable'
+        result.reopenRequired == true && result.partial == false
+    }
+
+    def 'an open that fails before its page is read still asks for a reopen, since it discarded the kept page'() {
+        given:
+        assert open().success
+        settingsMap.backupBeforeRuleEdits = true
+        script.metaClass._rmBackupBeforeEdit = { Integer appId, String reason, String page -> throw new IllegalStateException('backup failed') }
+        when:
+        def failed = open()
+        def later = submit([count: 1])
+        then:
+        failed.success == false && failed.error == 'backup failed'
+        failed.partial == false && failed.reopenRequired == true && failed.completed == []
+        later.error == 'Open the native form first; its context has expired or is unavailable'
     }
 
     @Unroll
@@ -2310,8 +2325,8 @@ class NativeFormsSpec extends ToolSpecBase {
         model.app.id = 42
         def original = submit()
         then:
-        !unbound.success
-        !wrongApp.success
+        !unbound.success && unbound.reopenRequired == true && unbound.partial == false
+        !wrongApp.success && wrongApp.reopenRequired == true && wrongApp.partial == false
         bound.success
         original.success
         cachedContexts().size() == 2

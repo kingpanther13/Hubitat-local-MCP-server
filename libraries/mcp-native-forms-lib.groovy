@@ -340,7 +340,8 @@ void _nfForgetApp(Object id, Boolean all) {
 
 // Drops every caller's kept pages of every app, after a change any page may list: a hub variable renamed or deleted
 // leaves every variable selector's options stale, not only those of the apps that use it. It holds no form lock, so
-// it first advances the generation: a page read before the drop and kept after it is refused at its next submit.
+// it first advances the generation: a page read before the drop and kept after it is refused at every submit until
+// it is opened again.
 void _nfForgetAllApps(String name) {
     NATIVE_FORM_GENERATION.incrementAndGet()
     int dropped = NATIVE_FORM_CONTEXTS.size()
@@ -713,7 +714,7 @@ private Map _nfBackup(Long id, def nativeApp, String page) {
 }
 
 private Map _nfDefaultsReport(List posted, List rejected) {
-    (posted ? [defaultsPosted: posted.unique()] : [:]) + (rejected ? [defaultsNotPosted: new LinkedHashSet(rejected) as List] : [:])
+    (posted ? [defaultsPosted: new LinkedHashSet(posted) as List] : [:]) + (rejected ? [defaultsNotPosted: new LinkedHashSet(rejected) as List] : [:])
 }
 
 // One form operation at a time per caller and per app.
@@ -903,8 +904,9 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
     List defaultsPosted = []
     List defaultsNotPosted = []
     boolean attempted = false
-    // Set when a submit is refused for want of a usable kept page (none, expired, too large to keep, another app's, or
-    // read before a hub variable drop): nothing was sent in this call, but the page must be opened again.
+    // Set once this call has discarded the caller's kept page (an open) or found none usable for a submit (none,
+    // expired, too large to keep, another app's, or read before a hub variable drop), so an error before any step ran
+    // still says to open the page again.
     boolean reopen = false
     Long createdId = null
     Map navigation = null
@@ -927,6 +929,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 NATIVE_FORM_CONTEXTS.remove(key)
                 NATIVE_FORM_OVERSIZED.remove(key)
                 context = null
+                reopen = true
                 if (backup == null) backup = _nfBackup(id, nativeApp, step.page)
                 attempted = true
                 model = _nfPage(id, step.page)
