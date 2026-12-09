@@ -2215,13 +2215,13 @@ class TestRunner:
             # Diagnostics only: a failure here must never change the retry outcome.
             print(f"    [504-CONTEXT] {name}: capture failed: {exc_any}")
 
-    def _settle_before_504_retry(self, name: str) -> None:
+    def _settle_before_504_retry(self, name: str, cause: str = "relay 504") -> None:
         """After a relay 504, poll a trivial call until transport is responsive before re-running.
 
         Probe immediately because a dropped response does not prove the transport needs a fixed
         cooldown; only wait between probes while it is actually slow or unavailable.
         """
-        print(f"    [BACKOFF] {name}: relay 504 -- settling before the single re-run "
+        print(f"    [BACKOFF] {name}: {cause} -- settling before the single re-run "
               "(polling hub_get_info until it round-trips fast)")
         deadline = time.monotonic() + 30.0
         while time.monotonic() < deadline:
@@ -2309,7 +2309,8 @@ class TestRunner:
         #     aborts a sub-step, surfacing as a 500 the 504 path missed -- which is what cascaded
         #     the native_apps group into hard reds on the full lane. For the 5xx case we first
         #     reset the hub's per-app runtime statistics through the watchdog so the re-run
-        #     starts with the app's busy time cleared.
+        #     starts with the app's busy time cleared. When that reset fails too, the hub was not
+        #     answering at all, so the re-run waits for it as the 504 path does.
         # Both re-run the WHOLE test on its own fresh fixtures -- never a transport replay. A
         # second transient failure is then an honest red.
         retry_reason = ""
@@ -2356,6 +2357,11 @@ class TestRunner:
                     if self._reset_app_runtime_stats(f"server 5xx on {name}: {es[:120]}"):
                         retry_reason = "limiter 5xx"
                         continue
+                    # The reset could not reach the hub either, so the hub itself was unresponsive:
+                    # wait for it the way a relay 504 does, then re-run once.
+                    retry_reason = "server 5xx (runtime-statistics reset failed)"
+                    self._settle_before_504_retry(name, cause="server 5xx and a failed reset")
+                    continue
                 if "504" in es and attempt == 1:
                     retry_reason = "relay 504"
                     print(f"    [RETRY] {name} failed on a relay 504 -- re-running the test once")

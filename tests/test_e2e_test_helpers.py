@@ -1040,6 +1040,35 @@ def test_run_one_paces_once_after_terminal_result(monkeypatch, outcome, pace):
     assert runner.results[0]["status"] == {"retry": "pass"}.get(outcome, outcome)
 
 
+@pytest.mark.parametrize("reset_ok, settles, reason", [
+    pytest.param(True, [], "limiter 5xx", id="reset-works-re-runs-at-once"),
+    pytest.param(False, [("probe", "server 5xx and a failed reset")],
+                 "server 5xx (runtime-statistics reset failed)", id="reset-fails-settles-then-re-runs"),
+])
+def test_a_server_5xx_re_runs_once_whether_or_not_the_reset_reaches_the_hub(monkeypatch, reset_ok, settles, reason):
+    runner = object.__new__(et.TestRunner)
+    runner.client = SimpleNamespace(_last_op=None)
+    runner.results, runner._soft_passes = [], []
+    runner.pace_seconds, runner._backups_on = 0, None
+    runner._reset_app_runtime_stats = lambda why: reset_ok
+    seen_settles = []
+    runner._settle_before_504_retry = lambda name, cause="relay 504": seen_settles.append((name, cause))
+    monkeypatch.setattr(et.time, "sleep", lambda s: None)
+    attempts = []
+
+    def probe():
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise et._with_http_status(RuntimeError("500 Internal Server Error on tools/call"), 500)
+
+    runner.probe = probe
+    runner._run_one("isolated", "probe", "probe")
+    assert len(attempts) == 2
+    assert seen_settles == settles
+    assert runner.results[0]["status"] == "pass"
+    assert runner._soft_passes == [f"isolated/probe: passed on retry after {reason}"]
+
+
 def _variable_delete_runner(defer):
     runner = object.__new__(et.TestRunner)
     runner.defer_native_deletes = defer
