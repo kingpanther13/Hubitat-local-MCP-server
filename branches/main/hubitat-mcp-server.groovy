@@ -13979,7 +13979,7 @@ If no exact device match: suggest similar devices and get user confirmation befo
                     hoursBack: [type: "integer", description: "Max 168; ignored with since"],
                     since: [type: ["string", "integer"], description: "Window start (exclusive): ISO-8601 with offset or epoch ms"],
                     until: [type: ["string", "integer"], description: "Window end (inclusive), same formats"],
-                    attribute: [type: "string", description: "Device attribute, e.g. switch; location: mode, hsmStatus, hsmAlert or a hub-variable name"],
+                    attribute: [type: "string", description: "Device attribute, e.g. switch; location: mode, hsmStatus, hsmAlert or variable:<name> for a hub variable"],
                     limit: [type: "integer", description: "Default 10 recent, 100 for a window; max 500", default: 10]
                 ]
             ]
@@ -14392,102 +14392,17 @@ private boolean _refreshHubVarInUseRegistrations() {
     }
     return complete
 }
-private boolean _subscribeToAllHubVariables() {
-    def vars
-    try { vars = getAllGlobalVars() }
-    catch (Exception e) {
-        mcpLogError("hub-vars", "Hub variable inventory failed -- subscriptions remain incomplete until setup retries", e)
-        return false
-    }
-    if (location == null) return false
-    boolean complete = true
-    vars?.keySet()?.each { varName ->
-        try {
-            subscribe(location, "variable:${varName}", "handleHubVariableEvent")
-        } catch (Throwable e) {
-            complete = false
-            mcpLog("error", "hub-vars", "subscribe to variable:${varName} failed: ${e.message} -- hub_list_variable_changes will not capture changes for this var")
-        }
-    }
-    return complete
-}
 def renameVariable(String oldName, String newName) {
     mcpLog("info", "hub-vars", "renameVariable callback: '${oldName}' -> '${newName}'")
-    def history = atomicState.variableHistory ?: []
-    def rewrote = false
-    history = history.collect { entry ->
-        if (entry?.name == oldName) {
-            rewrote = true
-            return entry + [name: newName]
-        }
-        return entry
-    }
-    if (rewrote) atomicState.variableHistory = history
-    if (location != null) {
-        try { subscribe(location, "variable:${newName}", "handleHubVariableEvent") }
-        catch (Throwable e) {
-            mcpLog("error", "hub-vars", "post-rename subscribe to variable:${newName} failed: ${e.message} -- history capture for renamed var will lag until next initialize()")
-        }
-    }
 }
-def handleHubVariableEvent(evt) {
-    if (evt == null) return
-    def varName = evt.name?.toString()
-    if (varName?.startsWith("variable:")) {
-        varName = varName.substring("variable:".length())
-    }
-    if (!varName) return
-    def entry = [
-        name: varName,
-        value: evt.value,
-        timestamp: now(),
-        descriptionText: evt.descriptionText?.toString()
-    ]
-    def history = atomicState.variableHistory ?: []
-    history << entry
-    def cap = 200
-    if (history.size() > cap) {
-        history = history[(history.size() - cap)..-1]
-    }
-    atomicState.variableHistory = history
-}
-def toolGetVariableHistory(args) {
-    def history = atomicState.variableHistory ?: []
-    def filtered = history
-    if (args?.name) {
-        def n = args.name.toString()
-        filtered = filtered.findAll { it?.name == n }
-    }
-    if (args?.sinceMs != null) {
-        def since = args.sinceMs as Long
-        filtered = filtered.findAll { (it?.timestamp ?: 0L) >= since }
-    }
-    def limit = (args?.limit != null) ? (args.limit as Integer) : 50
-    if (limit < 1) limit = 1
-    def recent = filtered.reverse().take(limit)
-    return [
-        entries: recent,
-        total: recent.size(),
-        bufferSize: history.size(),
-        bufferCap: 200
-    ]
-}
+def handleHubVariableEvent(evt) { }
 def toolListVariables(args = null) {
     def hubVariables = []
     String hubVarsError = null
     try {
         def allVars = getAllGlobalVars()
         if (allVars) {
-            hubVariables = allVars.collect { name, var ->
-                [
-                    name: name,
-                    value: var?.value,
-                    type: var?.type,
-                    deviceId: var?.deviceId,
-                    attribute: var?.attribute,
-                    source: "hub"
-                ]
-            }
+            hubVariables = allVars.collect { name, var -> _hubVarRow(name, var) }
         }
     } catch (Exception e) {
         hubVarsError = e.message ?: e.toString()
@@ -14505,6 +14420,7 @@ def toolListVariables(args = null) {
     }
     def cursor = args?.cursor
     def paged = _paginateList(hubVariables, cursor, 100, "hub_list_variables")
+    String detailsError = paged.page ? _mergeHubVarDetails(paged.page) : null
     def result = [
         hubVariables: paged.page,
         ruleVariables: ruleVariables,
@@ -14513,71 +14429,130 @@ def toolListVariables(args = null) {
         total: hubVariables.size() + ruleVariables.size()
     ]
     if (hubVarsError) result.hubVariablesError = hubVarsError
+    if (detailsError) result.detailsError = detailsError
     if (cursor != null && paged.nextCursor != null) result.nextCursor = paged.nextCursor
     return result
 }
 def toolGetVariable(args) {
-    String name = (args instanceof Map) ? args.name : args
-    boolean includeDependents = (args instanceof Map) && (args.includeDependents == true)
+    String name = args?.name
+    boolean includeDependents = args?.includeDependents == true
+    boolean includeHistory = args?.includeHistory == true
     def found = null
+    String hubReadError = null
     try {
         def hubVar = getGlobalVar(name)
-        if (hubVar != null) {
-            found = [
-                name: name,
-                value: hubVar.value,
-                type: hubVar.type,
-                deviceId: hubVar.deviceId,
-                attribute: hubVar.attribute,
-                source: "hub"
-            ]
-        }
+        if (hubVar != null) found = _hubVarRow(name, hubVar)
     } catch (Exception e) {
+        hubReadError = e.message ?: e.class.simpleName
         mcpLog("debug", "hub-vars", "Hub variable '${name}' lookup threw ${e.class.simpleName}: ${e.message}")
     }
     if (found == null) {
         def ruleVar = state.ruleVariables?.get(name)
         if (ruleVar != null) found = [name: name, value: ruleVar, source: "rule_engine"]
     }
+    if (found == null && hubReadError != null) {
+        return [success: false, isError: true, name: name,
+                error: "hub_get_variable: could not read hub variable '${name}': ${hubReadError}",
+                note: "The read failed, so whether the variable exists is unknown; retry. See hub_get_tool_guide(section='variables')."]
+    }
     if (found == null) throw new IllegalArgumentException("Variable not found: ${name}")
     if (includeDependents && found.source == "hub") _attachHubVarDependents(found, name)
+    if (includeHistory && found.source == "hub") _attachHubVarHistory(found, name)
     return found
 }
+private void _attachHubVarHistory(Map found, String name) {
+    String readError = null
+    try {
+        def read = toolGetDeviceHistory([attribute: "variable:${name}".toString()])
+        if (read?.success == false) readError = (read.error ?: "the event read failed").toString()
+        else {
+            Map history = [events: read.events, count: read.count, hoursBack: read.hoursBack]
+            if (read.truncated) history.truncated = true
+            if (read.matchedCount != null) history.matchedCount = read.matchedCount
+            if (read.timeFilterUnparseable != null) history.timeFilterUnparseable = read.timeFilterUnparseable
+            String note = "Older changes were left out to fit the response; read them with hub_list_device_events(attribute='variable:${name}') with a smaller limit or a since/until window.".toString()
+            if (_hubVarHistoryFit(found, history, note)) found.historyNote = note
+            found.history = history
+        }
+    } catch (Exception e) {
+        readError = e.message ?: e.class.simpleName
+    }
+    if (readError != null) {
+        mcpLog("warn", "hub-vars", "hub_get_variable includeHistory: change-event read failed for '${name}': ${readError}")
+        found.historyError = "Could not read the change history: ${readError}".toString()
+        found.historyNote = "Retry, or read it with hub_list_device_events(attribute='variable:${name}'). See hub_get_tool_guide(section='variables').".toString()
+    }
+}
+private int _hubVarHistoryBudgetBytes() { _responseSizeLimitBytes() - 4000 }
+private boolean _hubVarHistoryFit(Map found, Map history, String note) {
+    List events = (history.events instanceof List) ? history.events : []
+    Closure bytes = { Map candidate ->
+        _resultFitBytes(groovy.json.JsonOutput.toJson(jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(candidate)]]])))
+    }
+    if (bytes(found + [history: history]) <= _hubVarHistoryBudgetBytes()) return false
+    Closure fits = { n -> bytes(found + [history: history + [events: events.take(n), count: n, truncated: true], historyNote: note]) <= _hubVarHistoryBudgetBytes() }
+    int lo = 0, hi = events.size() - 1
+    while (lo < hi) {
+        int mid = (int) ((lo + hi + 1) / 2)
+        if (fits(mid)) lo = mid else hi = mid - 1
+    }
+    history.events = events.take(lo)
+    history.count = lo
+    history.truncated = true
+    return true
+}
+private Map _hubVarRow(name, var) {
+    Map row = [name: name, value: var?.value, type: var?.type, deviceId: var?.deviceId, attribute: var?.attribute, source: "hub"]
+    if (var?.type?.toString()?.toLowerCase() == "datetime") row.dateTimeKind = _dateTimeKind(var.value)
+    return row
+}
+private Map _hubVarDetails(Map row) {
+    Map details = [:]
+    if (row.connectorId != null) {
+        details.connectorType = row.connectorType
+        details.connectorLabel = row.connectorLabel
+    }
+    if (row.meshEnabled instanceof Boolean) details.meshShared = row.meshEnabled
+    if (row.linked instanceof Boolean) details.linked = row.linked
+    if (row.linked == true && row.sourceName) details.sourceHubName = row.sourceName.toString()
+    return details
+}
+private String _mergeHubVarDetails(List rows) {
+    Map byName
+    try {
+        byName = _hubVarsNativeModel().variables.findAll { it instanceof Map }.collectEntries { [(it.name?.toString()): it] }
+    } catch (Exception e) {
+        mcpLog("warn", "hub-vars", "hub_list_variables: Hub Variables model read failed: ${e.message}")
+        return _hubVarsModelError(e)
+    }
+    rows.each { row ->
+        Map modelRow = byName[row.name?.toString()]
+        if (modelRow != null) row.putAll(_hubVarDetails(modelRow))
+    }
+    return null
+}
 private void _attachHubVarDependents(Map found, String name) {
+    Map row = null
+    String readError = null
+    try { row = _hubVarsNativeRow(_hubVarsNativeModel(), name) }
+    catch (Exception e) {
+        readError = e.message ?: e.class.simpleName
+        mcpLog("warn", "hub-vars", "hub_get_variable: Hub Variables model read failed for '${name}': ${readError}")
+    }
+    if (row != null) found.putAll(_hubVarDetails(row))
+    else found.detailsError = "Could not read the connector and Hub Mesh details: ${readError}".toString()
     found.coverageNote = _hubVarDependentsCoverageNote()
     try {
-        def nativeModel = _hubVarsNativeModel()
-        if (nativeModel != null) {
-            Map apps = _hubVarsNativeAppsUsing(_hubVarsNativeRow(nativeModel, name))
-            found.appsUsing = apps.all
-            found.connectorAppsUsing = apps.connector
-            found.count = apps.all.size()
-            return
-        }
+        if (row == null) throw new IllegalStateException(readError)
+        Map apps = _hubVarsNativeAppsUsing(row)
+        found.appsUsing = apps.all
+        found.connectorAppsUsing = apps.connector
+        found.count = apps.all.size()
     } catch (Exception e) {
         mcpLog("warn", "hub-vars", "hub_get_variable includeDependents: in-use registry read failed for '${name}': ${e.message}")
         found.dependentsError = "Could not read the hub's in-use registry: ${e.message}"
         found.dependentsNote = "Retry; if it persists, read the consumers in Settings > Hub Variables. See hub_get_tool_guide(section='variables')."
-        return
     }
-    Integer hubVarsAppId = null
-    try { hubVarsAppId = _findHubVariablesAppId() }
-    catch (Exception e) {
-        found.dependentsError = "Could not resolve the Hub Variables system app: ${e.message}"
-        found.dependentsNote = "Check that Hub Variables is enabled (Settings > Hub Variables), then retry. See hub_get_tool_guide(section='variables')."
-        return
-    }
-    def res = _hubVarInUseApps(hubVarsAppId, name)
-    if (res.error) {
-        found.dependentsError = res.error
-        found.dependentsNote = res.note
-        return
-    }
-    found.appsUsing = res.apps
-    found.count = res.apps.size()
-}
-private List getHubVarForbiddenChars() {
-    return ["'", '"', '\\', '~', '[', ':', ']', '<', '>']
 }
 private List getHubVarTypes() {
     return ["Number", "Decimal", "String", "Boolean", "DateTime"]
@@ -14585,12 +14560,6 @@ private List getHubVarTypes() {
 private void _validateHubVarName(String name) {
     if (!name?.trim()) {
         throw new IllegalArgumentException("Variable name is required")
-    }
-    def bad = getHubVarForbiddenChars().findAll { c -> name.contains(c) }
-    if (bad) {
-        throw new IllegalArgumentException(
-            "Variable name '${name}' contains forbidden character(s): ${bad.join(' ')}. " +
-            "Hubitat rejects: ' \" \\ ~ [ : ] < >")
     }
 }
 private String _validateHubVarType(String type) {
@@ -14602,77 +14571,8 @@ private String _validateHubVarType(String type) {
     }
     return match
 }
-def _primeHubVarsWizard(Integer appId, String context) {
-    try {
-        hubInternalGet("/installedapp/configure/json/${appId}")
-        hubInternalGet("/installedapp/statusJson/${appId}")
-    } catch (Exception e) {
-        mcpLog("debug", "hub-vars", "${context}: _primeHubVarsWizard for ${appId} threw ${e.class.simpleName}: ${e.message}")
-    }
-}
-def _findHubVariablesAppId() {
-    def cached = atomicState.hubVarsAppId
-    if (cached != null) {
-        try { return cached.toString().toInteger() } catch (NumberFormatException e) {
-            mcpLog("warn", "hub-vars", "Invalid cached hubVarsAppId '${cached}' -- rediscovering")
-            atomicState.remove("hubVarsAppId")
-        }
-    }
-    def directId = _resolveDirectAppId("hubVariables")
-    if (directId != null) {
-        atomicState.hubVarsAppId = directId
-        mcpLog("info", "hub-vars", "Discovered Hub Variables app id: ${directId} (via /installedapp/direct/hubVariables)")
-        return directId
-    }
-    try {
-        def responseText = hubInternalGet("/hub2/appsList")
-        if (responseText) {
-            def parsed = new groovy.json.JsonSlurper().parseText(responseText)
-            def found = null
-            def recurse
-            recurse = { node ->
-                def d = node?.data
-                if (found == null && d?.type == "Hub Variables" && d?.id != null) {
-                    found = d
-                }
-                node?.children?.each { c -> recurse(c) }
-            }
-            (parsed?.apps ?: []).each { a -> recurse(a) }
-            if (found?.id != null) {
-                def id = found.id.toString().toInteger()
-                def verified = true
-                try {
-                    def cfgText = hubInternalGet("/installedapp/configure/json/${id}")
-                    if (cfgText) {
-                        def cfg = new groovy.json.JsonSlurper().parseText(cfgText)
-                        if (cfg?.app?.appType?.name != "Hub Variables") verified = false
-                    }
-                } catch (Exception e) {
-                    mcpLog("debug", "hub-vars", "_findHubVariablesAppId: verify fetch for ${id} threw ${e.class.simpleName}: ${e.message}")
-                }
-                if (verified) {
-                    atomicState.hubVarsAppId = id
-                    mcpLog("info", "hub-vars", "Discovered Hub Variables app id: ${id} (via /hub2/appsList)")
-                    return id
-                }
-                mcpLog("warn", "hub-vars", "appsList candidate ${id} failed configure/json verification -- not caching")
-            }
-        }
-    } catch (Exception e) {
-        mcpLog("debug", "hub-vars", "_findHubVariablesAppId: /hub2/appsList walk threw ${e.class.simpleName}: ${e.message}")
-    }
-    throw new IllegalStateException(
-        "Hub Variables system app not found via the /installedapp/direct/hubVariables redirect chain " +
-        "OR the /hub2/appsList walk. This should not happen on a normally-functioning hub -- the app " +
-        "is system-installed. Check that Hub Variables is enabled (Settings > Hub Variables).")
-}
-def _hubVarsNativeModel() {
-    def raw
-    try { raw = hubInternalGet("/hub2/variables") }
-    catch (Exception e) {
-        if (_httpStatusOf(e) == 404) return null
-        throw e
-    }
+private Map _hubVarsNativeModel() {
+    def raw = hubInternalGet("/hub2/variables")
     if (!raw?.toString()?.trim()) throw new IllegalStateException("Hub Variables returned an empty response")
     def model
     try { model = new groovy.json.JsonSlurper().parseText(raw.toString()) }
@@ -14681,9 +14581,6 @@ def _hubVarsNativeModel() {
         throw new IllegalStateException("Hub Variables returned an unexpected JSON model")
     }
     return model
-}
-boolean _hubVarsNativeAvailable() {
-    _hubVarsNativeModel() != null
 }
 private Map _hubVarsNativeRow(Map model, String name) {
     def row = model.variables.find { it instanceof Map && it.name?.toString() == name }
@@ -14704,25 +14601,95 @@ private Map _hubVarsNativeAppsUsing(Map row) {
 private String _hubVarsConsumerText(List apps) {
     return apps.collect { "${it.label} (id=${it.id})" }.join(", ")
 }
-private Map _hubVarsNativeFailure(String tool, String error, boolean nothingChanged = false) {
+private Map _hubVarsNativeFailure(String tool, String error, boolean nothingChanged = false, boolean refused = false) {
+    String note = refused ? _hubVarsRefusedNote() : nothingChanged ? "Nothing was changed; retry." : _hubVarsUnknownOutcomeNote()
+    return _hubVarsFailureWithNote(tool, error, note)
+}
+private Map _hubVarsFailureWithNote(String tool, String error, String note) {
     String text = error.startsWith(tool) ? error : "${tool}: ${error}"
     mcpLog("warn", "hub-vars", text)
-    String note = nothingChanged ? "Nothing was changed; retry." :
-        "The hub may have applied part of the change; check the variable with hub_get_variable before retrying."
     return [success: false, isError: true, error: text, note: note + " See hub_get_tool_guide(section='variables')."]
+}
+private String _hubVarsUnknownOutcomeNote() {
+    return "The hub may or may not have applied the change; check the variable with hub_get_variable before retrying."
+}
+private String _hubVarsRefusedNote() {
+    return "Nothing was changed: the hub refused the request. Correct what the error names, then retry."
+}
+private Map _hubVarsPostFailure(String tool, Exception e) {
+    return _hubVarsNativeFailure(tool, e.message ?: e.class.simpleName, false, _hubVarsRefused(e))
 }
 private String _hubVarsModelError(Exception e) {
     return "Could not read the Hub Variables model: ${e.message ?: e.class.simpleName}"
 }
 private void _hubVarsNativePost(String action, Map body) {
-    def response = hubInternalPostJson("/hub2/variables/${action}", groovy.json.JsonOutput.toJson(body))
-    if (response instanceof Map && (response.error || response.success == false || response._unparseable)) {
+    def response
+    try { response = hubInternalPostJson("/hub2/variables/${action}", groovy.json.JsonOutput.toJson(body)) }
+    catch (Exception e) { throw new IllegalStateException("Hub Variables ${action} failed: ${_hubVarsHubMessage(e)}", e) }
+    if (response instanceof Map && response._unparseable == true) {
+        throw new IllegalStateException("Hub Variables ${action}: the hub answered with a page that is not the Hub Variables response, so whether it applied the change is unknown (${response.message?.toString()?.take(200)})")
+    }
+    if (response instanceof Map && (response.error || response.success == false)) {
         throw new IllegalStateException("Hub Variables ${action} failed: ${response.message ?: response.error ?: 'invalid response'}")
     }
 }
+private Exception _hubVarsWithTypeHint(Exception e, String name, String type) {
+    if (!(e.message?.contains("The value does not match the variable type."))) return e
+    String hint
+    switch (type) {
+        case "integer": hint = "'${name}' is a Number: send a whole number from -9223372036854775808 to 9223372036854775807."; break
+        case "bigdecimal": hint = "'${name}' is a Decimal: send a number."; break
+        case "boolean": hint = "'${name}' is a Boolean: send true or false."; break
+        default: return e
+    }
+    return new IllegalStateException("${e.message} ${hint}".toString(), e.cause)
+}
+private String _hubVarsHubMessage(Exception e) {
+    def message = null
+    try {
+        def resp = e.response
+        def data = resp?.data
+        if (data instanceof Map) message = data.message
+        else if (data != null) {
+            String text = _readRespText(resp)
+            def parsed = null
+            try { parsed = text ? new groovy.json.JsonSlurper().parseText(text) : null } catch (Exception ignored) { }
+            message = (parsed instanceof Map) ? parsed.message : text
+        }
+    } catch (Exception ignored) { }
+    return (message ?: e.message ?: e.class.simpleName).toString().take(200)
+}
+private boolean _hubVarsRefused(Exception e) {
+    Integer status = _hubVarsStatus(e)
+    return status != null && status >= 400 && status < 500
+}
+private Integer _hubVarsStatus(Exception e) {
+    return (e.cause instanceof Exception) ? _httpStatusOf((Exception) e.cause) : null
+}
+private Map _hubVarsChangedFailure(String name) {
+    String text = "hub_set_variable: the value of '${name}' changed between this call's read and its write, so nothing was written."
+    mcpLog("warn", "hub-vars", text)
+    return [success: false, isError: true, name: name, error: text,
+            note: "Nothing was changed. Read the variable with hub_get_variable, then retry. See hub_get_tool_guide(section='variables')."]
+}
+private Map _hubVarsCurrentRow(String name) {
+    return _hubVarsNativeModel().variables.find { it instanceof Map && it.name?.toString() == name }
+}
+private Map _hubVarsGoneFailure(String name) {
+    Map failure = _hubVarsFailureWithNote("hub_set_variable", "'${name}' no longer exists on the hub, so nothing was written.",
+        "Nothing was changed. List the variables with hub_list_variables to find its current name.")
+    failure.name = name
+    return failure
+}
+private Map _hubVarsLinkedFailure(String name, Map row) {
+    if (row.linked != true) return null
+    String text = "hub_set_variable: '${name}' is a Hub Mesh mirror of a variable${row.sourceName ? " on ${row.sourceName}" : ''}; change it on its source hub."
+    mcpLog("warn", "hub-vars", text)
+    return [success: false, isError: true, name: name, error: text, note: "Nothing was changed. See hub_get_tool_guide(section='variables')."]
+}
 def toolCreateVariable(args) {
-    requireDestructiveConfirm(args.confirm)
     args = args ?: [:]
+    requireDestructiveConfirm(args.confirm)
     String meshHubId = args.meshSourceHubId?.toString()?.trim()
     String meshName = args.meshSourceName?.toString()?.trim()
     boolean wantsMeshLink = meshHubId || meshName
@@ -14762,13 +14729,9 @@ def toolCreateVariable(args) {
     catch (Exception e) {
         mcpLog("debug", "hub-vars", "hub_create_variable: getGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
     }
-    boolean hasNative
-    try { hasNative = _hubVarsNativeAvailable() }
-    catch (Exception e) { return _hubVarsNativeFailure("hub_create_variable", _hubVarsModelError(e), true) }
-    if (!hasNative) return _createOneVariable(_findHubVariablesAppId(), name, type, value)
-    try { return _createOneVariable(null, name, type, value) }
+    try { return _createOneVariable(name, type, value) }
     catch (IllegalArgumentException e) { throw e }
-    catch (Exception e) { return _hubVarsNativeFailure("hub_create_variable", e.message ?: e.class.simpleName) }
+    catch (Exception e) { return _hubVarsPostFailure("hub_create_variable", e) }
 }
 private Map _createLinkedMeshVariable(String meshHubId, String meshName) {
     Map beforeJson = _meshJson()
@@ -14880,10 +14843,6 @@ private Map _createVariablesBulk(variables) {
     if (!(variables instanceof List) || variables.isEmpty()) {
         throw new IllegalArgumentException("variables must be a non-empty array of {name, type, value} objects.")
     }
-    boolean hasNative
-    try { hasNative = _hubVarsNativeAvailable() }
-    catch (Exception e) { return _hubVarsNativeFailure("hub_create_variable", _hubVarsModelError(e), true) }
-    def appId = hasNative ? null : _findHubVariablesAppId()
     def results = []
     int createdCount = 0
     int failedCount = 0
@@ -14892,6 +14851,10 @@ private Map _createVariablesBulk(variables) {
         try {
             if (!(item instanceof Map)) {
                 throw new IllegalArgumentException("variables[${idx}] must be an object with name, type, and value.")
+            }
+            def unknown = item.keySet().findAll { !(it in ["name", "type", "value"]) }
+            if (unknown) {
+                throw new IllegalArgumentException("variables[${idx}] has unknown key(s): ${unknown.join(', ')}. Each item takes name, type and value.")
             }
             _validateHubVarName(itemName)
             def itemType = _validateHubVarType(item.type?.toString())
@@ -14904,163 +14867,121 @@ private Map _createVariablesBulk(variables) {
                 throw new IllegalArgumentException(
                     "Hub variable '${itemName}' already exists (type=${existing.type}). Use hub_set_variable to change the value, or pick a different name.")
             }
-            def created = _createOneVariable(appId, itemName, itemType, item.value)
+            def created = _createOneVariable(itemName, itemType, item.value)
             results << [name: itemName, success: true, type: created.type, value: created.value]
             createdCount++
         } catch (Exception e) {
             def rawName = (item instanceof Map) ? item.name : null
-            results << [name: (itemName ?: rawName ?: "variables[${idx}]"), success: false, error: e.message ?: e.toString()]
+            Map failed = [name: (itemName ?: rawName ?: "variables[${idx}]"), success: false, error: e.message ?: e.toString()]
+            mcpLog("warn", "hub-vars", "hub_create_variable bulk: '${failed.name}' failed: ${failed.error}")
+            if (!(e instanceof IllegalArgumentException)) {
+                failed.note = _hubVarsRefused(e) ? _hubVarsRefusedNote() : _hubVarsUnknownOutcomeNote()
+            }
+            results << failed
             failedCount++
         }
     }
-    return [
+    Map result = [
         success: failedCount == 0,
         results: results,
         createdCount: createdCount,
         failedCount: failedCount
     ]
+    if (failedCount) result.isError = true
+    return result
 }
 private void _validateInitialValue(String name, String type, value) {
     if (value == null) {
         throw new IllegalArgumentException("Initial value is required")
     }
-    if (type == "String" && !value.toString().trim()) {
-        throw new IllegalArgumentException(
-            "String variable '${name}' requires a non-empty initial value. " +
-            "Hubitat reports success for an empty String value but the variable never persists; supply any non-empty initial value.")
-    }
 }
-def _hubVarsFormFields(Integer appId) {
-    try {
-        return (_rmCollectInputSchema(_rmFetchConfigJson(appId, "hubVar")?.configPage) ?: [:]).keySet() as Set
-    } catch (Exception e) {
-        mcpLog("debug", "hub-vars", "_hubVarsFormFields(${appId}) could not read the form: ${e.message}")
-        return null
-    }
+private String _dateTimeKind(value) {
+    String text = value?.toString()
+    if (text == null) return null
+    if (text.startsWith("9999-99-99T")) return "time"
+    if (text.endsWith("T99:99:99.999-9999")) return "date"
+    return "datetime"
 }
-private boolean _hubVarsClickAndWait(Integer appId, String button, String stateAttribute, Closure landed) {
-    for (int attempt = 0; attempt < 2; attempt++) {
-        _rmClickAppButton(appId, button, stateAttribute, "hubVar")
-        for (int poll = 0; poll < 12; poll++) {
-            def fields = _hubVarsFormFields(appId)
-            if (fields == null || landed(fields)) return true
-            try { pauseExecution(250) } catch (Exception ignored) { }
-        }
-        _primeHubVarsWizard(appId, "hub vars ${button} retry")
-    }
-    return false
-}
-private String _dateTimeVariableValue(String name, value) {
-    def dateStr, timeStr
+private Map _dateTimeInput(String name, value) {
+    _refuseUnknownDateTimeKeys(value)
+    String dateStr = null
+    String timeStr = null
     if (value instanceof Map) {
-        dateStr = value.date?.toString()
-        timeStr = value.time?.toString()
-    } else {
-        def s = value.toString().trim()
-        def parts = s.contains("T") ? s.split("T", 2) : (s.contains(" ") ? s.split(" ", 2) : [s, null])
-        dateStr = parts[0]
-        timeStr = parts.size() > 1 ? parts[1] : null
+        dateStr = value.date?.toString()?.trim() ?: null
+        timeStr = value.time?.toString()?.trim() ?: null
+    } else if (value != null) {
+        String s = value.toString().trim()
+        if (s.startsWith("9999-99-99T")) timeStr = s.substring(11)
+        else if (s.endsWith("T99:99:99.999-9999")) dateStr = s.take(s.length() - 18)
+        else if (s.contains("T") || s.contains(" ")) {
+            def parts = s.split(s.contains("T") ? "T" : " ", 2)
+            dateStr = parts[0]
+            timeStr = parts[1]
+        } else if (s.contains(":")) timeStr = s
+        else if (s) dateStr = s
     }
-    boolean validTime = timeStr != null && (timeStr ==~ /(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?/)
     def zone = location.timeZone
-    def when = null
-    if (dateStr && validTime) {
-        timeStr = timeStr.take(5)
-        try { when = Date.parse("yyyy-MM-dd HH:mm", "${dateStr} ${timeStr}", zone) } catch (Exception ignored) { }
+    boolean valid = (dateStr != null || timeStr != null) &&
+        (timeStr == null || timeStr ==~ /(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?/)
+    String hm = timeStr?.take(5)
+    Date when = null
+    if (valid) {
+        String fmt = dateStr != null && hm != null ? "yyyy-MM-dd HH:mm" : (dateStr != null ? "yyyy-MM-dd" : "HH:mm")
+        String text = [dateStr, hm].findAll { it != null }.join(" ")
+        try { when = Date.parse(fmt, text, zone) } catch (Exception ignored) { }
+        if (when == null || when.format(fmt, zone) != text) valid = false
     }
-    if (when == null || when.format("yyyy-MM-dd HH:mm", zone) != "${dateStr} ${timeStr}".toString()) {
+    if (!valid) {
         throw new IllegalArgumentException(
-            "DateTime variable '${name}' requires a valid date and time. " +
-            "Pass an ISO string like '2026-05-06T12:00:00' or a {date,time} map. Got: ${value}")
+            "DateTime variable '${name}' requires a valid date and time, date, or time: pass '2026-05-06T12:00', " +
+            "'2026-05-06', '12:00', a {date, time} map with either or both, or a value as hub_get_variable returns it. Got: ${value}")
     }
-    return when.format("yyyy-MM-dd'T'HH:mm:ss.SSSZ", zone)
+    if (dateStr != null && hm != null) return [kind: "datetime", date: dateStr, time: hm, stored: when.format("yyyy-MM-dd'T'HH:mm:ss.SSSZ", zone)]
+    if (dateStr != null) return [kind: "date", date: dateStr, time: null, stored: "${dateStr}T99:99:99.999-9999".toString()]
+    return [kind: "time", date: null, time: hm, stored: "9999-99-99T${hm}:00.000${new Date().format('Z', zone)}".toString()]
 }
-private Map _createOneVariable(Integer appId, String name, String type, value) {
-    def applied = []
-    def skipped = []
-    String dtValue = (type == "DateTime") ? _dateTimeVariableValue(name, value) : null
-    if (appId == null) {
-        def nativeType = [Number: "integer", Decimal: "bigdecimal", String: "string", Boolean: "boolean", DateTime: "datetime"][type]
-        def body = [name: name, type: nativeType, value: dtValue ?: value.toString()]
-        if (dtValue != null) { body.mode = "datetime"; body.date = dtValue.take(10); body.time = dtValue.substring(11, 16) }
-        _hubVarsNativePost("create", body)
-        applied << "native create"
-    } else {
-        _primeHubVarsWizard(appId, "hub_create_variable pre-moreVar")
-        if (!_hubVarsClickAndWait(appId, "moreVar", "moreVar") { it.contains("hbVar") }) {
-            throw new IllegalStateException("hub_create_variable: the Hub Variables create form did not open, so '${name}' was not created. Retry the call.")
-        }
-        _rmWriteSettingOnPage(appId, "hubVar", "hbVar",   name, applied, "text", skipped)
-        _rmWriteSettingOnPage(appId, "hubVar", "varType", type, applied, "enum", skipped)
-        if (dtValue != null) {
-            def dtCfg = _rmFetchConfigJson(appId, "hubVar")
-            def dtSchema = _rmCollectInputSchema(dtCfg?.configPage)
-            def missing = ["varDate", "varTime"].findAll { !dtSchema?.containsKey(it) }
-            if (missing) {
-                throw new IllegalStateException("hub_create_variable: the Hub Variables form did not offer ${missing.join(' and ')} for DateTime variable '${name}', so it was not created.")
-            }
-            def dtBody = _rmBuildSettingsBody(appId, [varDate: dtValue.substring(0, 10), varTime: dtValue.substring(11, 16)], dtSchema)
-            dtBody.formAction = "update"
-            dtBody.currentPage = "hubVar"
-            dtBody.pageBreadcrumbs = _rmPageBreadcrumbs(appId, "hubVar", '["mainPage"]')
-            if (dtCfg?.app?.version != null) dtBody.version = dtCfg.app.version.toString()
-            _rmPostSettings(appId, dtBody)
-            applied.addAll(["varDate", "varTime"])
-            if (_hubVarsFormFields(appId)?.contains("dateTimeDone")) {
-                _primeHubVarsWizard(appId, "hub_create_variable DateTime pre-Done")
-                _hubVarsClickAndWait(appId, "dateTimeDone", null) { !it.contains("dateTimeDone") }
-            }
-        } else {
-            _rmWriteSettingOnPage(appId, "hubVar", "varValue", value, applied, "textarea", skipped)
-        }
+private void _refuseUnknownDateTimeKeys(value) {
+    if (value instanceof List) throw new IllegalArgumentException("A DateTime value must be text or a {date, time} map, not a JSON array.")
+    if (!(value instanceof Map)) return
+    def unknown = value.keySet().collect { it?.toString() } - ["date", "time"]
+    if (unknown) {
+        throw new IllegalArgumentException("DateTime value accepts only the keys date and time; unknown: ${unknown.join(', ')}")
     }
+}
+private Map _createOneVariable(String name, String type, value) {
+    def expectedType = [Number: "integer", Decimal: "bigdecimal", String: "string", Boolean: "boolean", DateTime: "datetime"][type]
+    Map dt = (expectedType == "datetime") ? _dateTimeInput(name, value) : null
+    String text = (dt != null) ? dt.stored : _hubVarValueText(name, expectedType, value)
+    Map body = [name: name, type: expectedType, value: text]
+    if (dt != null) body.putAll(_dateTimeBody(dt))
+    try { _hubVarsNativePost("create", body) }
+    catch (Exception e) { throw _hubVarsWithTypeHint(e, name, expectedType) }
     def created = null
-    int verifyAttempts = (dtValue != null) ? 16 : 8
-    for (int attempt = 0; attempt < verifyAttempts; attempt++) {
-        try { created = getGlobalVar(name) } catch (Exception e) {
-            mcpLog("debug", "hub-vars", "hub_create_variable: post-write getGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
-        }
-        if (created != null) break
-        if (attempt < verifyAttempts - 1) {
-            try { pauseExecution(300) } catch (Exception e) { mcpLog("debug", "hub-vars", "pauseExecution interrupted: ${e.class.simpleName}: ${e.message}") }
-        }
-    }
-    if (appId == null && created != null) {
-        def expectedType = [Number: "integer", Decimal: "bigdecimal", String: "string", Boolean: "boolean", DateTime: "datetime"][type]
-        boolean matches = created.type?.toString()?.toLowerCase() == expectedType
-        if (dtValue == null) {
-            if (type in ["Number", "Decimal"]) {
-                try { matches = matches && new BigDecimal(created.value.toString()).compareTo(new BigDecimal(value.toString())) == 0 }
-                catch (Exception ignored) { matches = false }
-            } else { matches = matches && created.value?.toString() == value.toString() }
-        }
-        if (!matches) throw new IllegalStateException(
-            "hub_create_variable: '${name}' exists, but reads type=${created.type}, value=${created.value}; " +
-            "requested type=${expectedType}, value=${value}. Repair it with hub_set_variable, or delete it with hub_delete_variable before creating it again.")
+    try { created = getGlobalVar(name) } catch (Exception e) {
+        mcpLog("debug", "hub-vars", "hub_create_variable: post-write getGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
     }
     if (created == null) {
-        throw new IllegalStateException(appId == null ?
-            "hub_create_variable: the hub accepted the create, but '${name}' is not visible via getGlobalVar." :
-            "hub_create_variable: wizard completed but '${name}' is not visible via getGlobalVar. " +
-            "Settings applied: ${applied.join(', ')}. Skipped: ${skipped}")
+        throw new IllegalStateException("hub_create_variable: the hub accepted the create, but '${name}' is not visible via getGlobalVar.")
     }
-    if (dtValue != null && created.value?.toString()?.take(16) != dtValue.take(16)) {
-        try { setGlobalVar(name, dtValue) } catch (Exception e) {
-            mcpLog("debug", "hub-vars", "hub_create_variable: setGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
-        }
-        created = getGlobalVar(name)
-        if (created?.value?.toString()?.take(16) != dtValue.take(16)) {
-            throw new IllegalStateException("hub_create_variable: '${name}' was created, but its time could not be set (it reads ${created?.value}). Set it with hub_set_variable(name='${name}', value='${dtValue}').")
-        }
+    boolean matches = created.type?.toString()?.toLowerCase() == expectedType
+    String createdText = created.value?.toString()
+    if (dt?.kind == "date") {
+        matches = matches && _dateTimeKind(createdText) == "date" && createdText.take(10) == dt.date
+    } else if (dt?.kind == "time") {
+        matches = matches && _dateTimeKind(createdText) == "time" && createdText.substring(11, 16) == dt.time
+    } else if (dt != null) {
+        matches = matches && _dateTimeKind(createdText) == "datetime" && createdText.take(16) == dt.stored.take(16)
+    } else if (expectedType in ["integer", "bigdecimal"]) {
+        try { matches = matches && new BigDecimal(createdText).compareTo(new BigDecimal(text)) == 0 }
+        catch (Exception ignored) { matches = false }
+    } else {
+        matches = matches && createdText == text
     }
-    if (location != null) {
-        try { subscribe(location, "variable:${name}", "handleHubVariableEvent") }
-        catch (Throwable e) {
-            mcpLog("error", "hub-vars", "post-create subscribe to variable:${name} failed: ${e.message} -- hub_list_variable_changes won't capture this var's changes until next initialize()")
-        }
-    }
+    if (!matches) throw new IllegalStateException(
+        "hub_create_variable: '${name}' exists, but reads type=${created.type}, value=${created.value}; " +
+        "requested type=${expectedType}, value=${value}. Repair it with hub_set_variable, or delete it with hub_delete_variable before creating it again.")
     mcpLog("info", "hub-vars", "Created hub variable '${name}' type=${type} value=${value}")
-    return [
+    Map result = [
         success: true,
         name: name,
         type: type,
@@ -15068,8 +14989,11 @@ private Map _createOneVariable(Integer appId, String name, String type, value) {
         source: "hub",
         message: "Variable '${name}' (${type}) created with initial value ${created.value}."
     ]
+    if (dt != null) result.dateTimeKind = dt.kind
+    return result
 }
 def toolCreateConnector(args) {
+    args = args ?: [:]
     requireDestructiveConfirm(args.confirm)
     def name = args.name?.toString()?.trim()
     if (!name) throw new IllegalArgumentException("Variable name is required")
@@ -15093,44 +15017,24 @@ def toolCreateConnector(args) {
     def nativeModel
     try { nativeModel = _hubVarsNativeModel() }
     catch (Exception e) { return _hubVarsNativeFailure("hub_create_connector", _hubVarsModelError(e), true) }
-    def chosenType = requestedType?.trim() ?: "Variable"
-    if (nativeModel != null) {
-        def row
-        try { row = _hubVarsNativeRow(nativeModel, name) }
-        catch (Exception e) { return _hubVarsNativeFailure("hub_create_connector", e.message ?: e.class.simpleName, true) }
-        if (!(row.connectorOptions instanceof List) || row.connectorOptions.isEmpty()) {
-            return _hubVarsNativeFailure("hub_create_connector", "Hub Variables did not offer connector types for '${name}'", true)
-        }
-        chosenType = requestedType ?: (row.connectorOptions.contains("Variable") ? "Variable" : row.connectorOptions[0].toString())
-        if (!row.connectorOptions.contains(chosenType)) {
-            throw new IllegalArgumentException("Unsupported connector type '${chosenType}' for '${name}'. The hub offers: ${row.connectorOptions.join(', ')}. See hub_get_tool_guide(section='variables').")
-        }
-        try { _hubVarsNativePost("createConnector", [name: name, connectorType: chosenType]) }
-        catch (Exception e) { return _hubVarsNativeFailure("hub_create_connector", e.message ?: e.class.simpleName) }
-    } else {
-        def appId = _findHubVariablesAppId()
-        _primeHubVarsWizard(appId, "hub_create_connector pre-click")
-        _rmClickAppButton(appId, name, "createCon", "hubVar")
-        def applied = []
-        def skipped = []
-        _primeHubVarsWizard(appId, "hub_create_connector pre-capab")
-        _rmWriteSettingOnPage(appId, "hubVar", "capab", chosenType, applied, "enum", skipped)
+    def row
+    try { row = _hubVarsNativeRow(nativeModel, name) }
+    catch (Exception e) { return _hubVarsNativeFailure("hub_create_connector", e.message ?: e.class.simpleName, true) }
+    if (!(row.connectorOptions instanceof List) || row.connectorOptions.isEmpty()) {
+        return _hubVarsNativeFailure("hub_create_connector", "Hub Variables did not offer connector types for '${name}'", true)
     }
-    def after
-    for (int v = 0; v < 8; v++) {
-        try { after = getGlobalVar(name) } catch (Exception e) { after = null }
-        if (after?.deviceId != null) break
-        if (v < 7) {
-            try { pauseExecution(300) } catch (Exception e) { mcpLog("debug", "hub-vars", "pauseExecution interrupted: ${e.class.simpleName}: ${e.message}") }
-        }
+    def chosenType = requestedType ?: (row.connectorOptions.contains("Variable") ? "Variable" : row.connectorOptions[0].toString())
+    if (!row.connectorOptions.contains(chosenType)) {
+        throw new IllegalArgumentException("Unsupported connector type '${chosenType}' for '${name}'. The hub offers: ${row.connectorOptions.join(', ')}. See hub_get_tool_guide(section='variables').")
+    }
+    try { _hubVarsNativePost("createConnector", [name: name, connectorType: chosenType]) }
+    catch (Exception e) { return _hubVarsPostFailure("hub_create_connector", e) }
+    def after = null
+    try { after = getGlobalVar(name) } catch (Exception e) {
+        mcpLog("debug", "hub-vars", "hub_create_connector: post-write getGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
     }
     if (after?.deviceId == null) {
-        if (nativeModel != null) {
-            return _hubVarsNativeFailure("hub_create_connector", "the hub accepted the '${chosenType}' connector create, but '${name}' still has no deviceId.")
-        }
-        throw new IllegalStateException(
-            "hub_create_connector: wizard completed but '${name}' still has no deviceId. " +
-            "Tried capab='${chosenType}' (only relevant for Number/Decimal). The connector did not bake.")
+        return _hubVarsNativeFailure("hub_create_connector", "the hub accepted the '${chosenType}' connector create, but '${name}' still has no deviceId.")
     }
     mcpLog("info", "hub-vars", "Created connector for '${name}' (deviceId=${after.deviceId}, attribute=${after.attribute}, capab=${chosenType})")
     return [
@@ -15166,49 +15070,28 @@ def toolRemoveConnector(args) {
     try { nativeModel = _hubVarsNativeModel() }
     catch (Exception e) { return _hubVarsNativeFailure("hub_delete_connector", _hubVarsModelError(e), true) }
     List connectorApps = null
-    if (nativeModel != null) {
-        String registryError = null
-        try { connectorApps = _hubVarsNativeConsumers(_hubVarsNativeRow(nativeModel, name), "connectorUsedBy") }
-        catch (IllegalStateException e) {
-            registryError = e.message
-            mcpLog("warn", "hub-vars", "hub_delete_connector: connector in-use read failed for '${name}': ${e.message}")
-        }
-        if (!force && connectorApps == null) {
-            throw new IllegalArgumentException("Could not read which apps use the connector for '${name}' (${registryError}), so whether deleting it breaks an app is unknown. Retry, or pass force=true to delete anyway. See hub_get_tool_guide(section='variables').")
-        }
-        if (!force && connectorApps) {
-            throw new IllegalArgumentException("The connector for '${name}' is in use by ${_hubVarsConsumerText(connectorApps)}. Deleting it breaks those apps. Update or remove them first, or pass force=true to delete anyway. See hub_get_tool_guide(section='variables').")
-        }
-        try { _hubVarsNativePost("removeConnector", [name: name, acknowledgeUse: force]) }
-        catch (Exception e) { return _hubVarsNativeFailure("hub_delete_connector", e.message ?: e.class.simpleName) }
-    } else {
-        def res = toolDeleteDevice([deviceId: deviceId.toString(), confirm: true])
-        if (res?.success != true) {
-            throw new IllegalStateException(
-                "hub_delete_connector: toolDeleteDevice failed for deviceId=${deviceId}: ${res?.error ?: 'unknown error'}")
-        }
+    String registryError = null
+    try { connectorApps = _hubVarsNativeConsumers(_hubVarsNativeRow(nativeModel, name), "connectorUsedBy") }
+    catch (IllegalStateException e) {
+        registryError = e.message
+        mcpLog("warn", "hub-vars", "hub_delete_connector: connector in-use read failed for '${name}': ${e.message}")
     }
-    def after = null
-    for (int v = 0; v < 8; v++) {
-        try { after = getGlobalVar(name) }
-        catch (Exception e) {
-            if (nativeModel != null) return _hubVarsNativeFailure("hub_delete_connector", "could not verify '${name}' connector removal: ${e.message}")
-            after = null
-        }
-        if (nativeModel != null && after == null) return _hubVarsNativeFailure("hub_delete_connector", "'${name}' is no longer readable after connector removal")
-        if (after?.deviceId == null) break
-        if (v < 7) {
-            try { pauseExecution(300) } catch (Exception e) { mcpLog("debug", "hub-vars", "pauseExecution interrupted: ${e.class.simpleName}: ${e.message}") }
-        }
+    if (!force && connectorApps == null) {
+        throw new IllegalArgumentException("Could not read which apps use the connector for '${name}' (${registryError}), so whether deleting it breaks an app is unknown. Retry, or pass force=true to delete anyway. See hub_get_tool_guide(section='variables').")
     }
-    if (after?.deviceId != null) {
-        if (nativeModel != null) {
-            return _hubVarsNativeFailure("hub_delete_connector", "the hub accepted the connector removal, but variable '${name}' still has deviceId=${after.deviceId}")
-        }
-        throw new IllegalStateException(
-            "hub_delete_connector: device ${deviceId} delete returned success but variable '${name}' still has deviceId=${after.deviceId}")
+    if (!force && connectorApps) {
+        throw new IllegalArgumentException("The connector for '${name}' is in use by ${_hubVarsConsumerText(connectorApps)}. Deleting it breaks those apps. Update or remove them first, or pass force=true to delete anyway. See hub_get_tool_guide(section='variables').")
     }
-    boolean forcedPastUse = force && nativeModel != null && (connectorApps == null || connectorApps)
+    try { _hubVarsNativePost("removeConnector", [name: name, acknowledgeUse: force]) }
+    catch (Exception e) { return _hubVarsPostFailure("hub_delete_connector", e) }
+    def after
+    try { after = getGlobalVar(name) }
+    catch (Exception e) { return _hubVarsNativeFailure("hub_delete_connector", "could not verify '${name}' connector removal: ${e.message}") }
+    if (after == null) return _hubVarsNativeFailure("hub_delete_connector", "'${name}' is no longer readable after connector removal")
+    if (after.deviceId != null) {
+        return _hubVarsNativeFailure("hub_delete_connector", "the hub accepted the connector removal, but variable '${name}' still has deviceId=${after.deviceId}")
+    }
+    boolean forcedPastUse = force && (connectorApps == null || connectorApps)
     String forcedNote = forcedPastUse ? " (forced; connector in-use: ${connectorApps == null ? 'unreadable' : _hubVarsConsumerText(connectorApps)})" : ""
     mcpLog(forcedNote ? "warn" : "info", "hub-vars", "Removed connector for '${name}' (deviceId=${deviceId})${forcedNote}")
     def result = [
@@ -15217,7 +15100,7 @@ def toolRemoveConnector(args) {
         deviceId: deviceId,
         deviceDeleted: true,
         brokenConsumers: (force && connectorApps) ? connectorApps : null,
-        consumersUnknown: (force && nativeModel != null && connectorApps == null) ?: null,
+        consumersUnknown: (force && connectorApps == null) ?: null,
         message: "Connector for '${name}' (deviceId=${deviceId}) removed. Variable itself is unchanged."
     ]
     if (_hubVarsNoConnectorLeft()) result.note = _hubVarsLastConnectorNote()
@@ -15231,47 +15114,182 @@ private String _hubVarsLastConnectorNote() {
     return "This was the hub's last variable connector, so the hub also removed its 'Variable Connectors' device, and Hubitat logs a java.lang.StackOverflowError (childRemoved) while doing that, as its own Remove connector button does. The connector is removed."
 }
 private Map _incrementHubVariable(String name, increment) {
-    def amount
-    try { amount = (increment instanceof Number) ? increment : new BigDecimal(increment.toString().trim()) }
+    BigDecimal amount
+    try { amount = new BigDecimal(increment.toString().trim()) }
     catch (Exception e) { throw new IllegalArgumentException("increment must be a number (negative to subtract), got: ${increment}") }
+    if (_plainTextLength(amount) > 1024) {
+        throw new IllegalArgumentException("increment ${increment} is longer than the 1024 characters a hub variable holds when written out in digits.")
+    }
     def hv
     try { hv = getGlobalVar(name) } catch (Exception e) {
         mcpLogError("variables", "getGlobalVar failed for '${name}'", e)
-        return [success: false, name: name, error: "Could not read hub variable '${name}': ${e.message ?: e}", note: "Nothing was changed. Retry."]
+        return [success: false, isError: true, name: name, error: "Could not read hub variable '${name}': ${e.message ?: e}", note: "Nothing was changed. Retry."]
     }
     if (hv == null) throw new IllegalArgumentException("increment applies only to hub variables; '${name}' is not a hub variable.")
-    def type = hv.type?.toString()?.toLowerCase()
+    String type = hv.type?.toString()?.toLowerCase()
     if (!(type in ["integer", "bigdecimal"])) throw new IllegalArgumentException("increment needs a Number or Decimal hub variable; '${name}' is ${hv.type}.")
-    def before = hv.value
-    def ok
+    if (type == "integer" && amount.stripTrailingZeros().scale() > 0) {
+        throw new IllegalArgumentException("'${name}' is a Number, which holds whole numbers; increment must be a whole number, got: ${increment}")
+    }
+    int attempts = 5
+    for (int attempt = 1; attempt <= attempts; attempt++) {
+        Map row
+        try { row = _hubVarsCurrentRow(name) }
+        catch (Exception e) { return _hubVarsNativeFailure("hub_set_variable", _hubVarsModelError(e), true) }
+        if (row == null) return _hubVarsGoneFailure(name)
+        Map linked = _hubVarsLinkedFailure(name, row)
+        if (linked != null) return linked
+        String before = row.value?.toString()
+        String setFirst = "Nothing was changed. Set a number with value first, then increment."
+        if (before == null) return _hubVarsFailureWithNote("hub_set_variable", "'${name}' holds no value, so nothing was added.", setFirst)
+        BigDecimal current
+        try { current = new BigDecimal(before.trim()) }
+        catch (Exception e) { return _hubVarsFailureWithNote("hub_set_variable", "'${name}' holds '${before}', which is not a number, so nothing was added.", setFirst) }
+        if (_plainTextLength(current) > 1024) {
+            return _hubVarsFailureWithNote("hub_set_variable", "'${name}' holds '${before}', which is longer than 1024 characters written out in digits, so nothing was added.", setFirst)
+        }
+        String text
+        try { text = (type == "integer") ? current.add(amount).longValueExact().toString() : _decimalText(current.add(amount)) }
+        catch (ArithmeticException e) {
+            throw new IllegalArgumentException("'${name}' holds ${before}; adding ${increment} leaves the Number range (-9223372036854775808..9223372036854775807).")
+        }
+        try { _hubVarsNativePost("update", [name: name, value: text, expectedValue: before]) }
+        catch (Exception e) {
+            if (_hubVarsStatus(e) != 409) return _hubVarsPostFailure("hub_set_variable", e)
+            mcpLog("debug", "hub-vars", "hub_set_variable increment: '${name}' changed before the write (409), attempt ${attempt} of ${attempts}")
+            if (attempt < attempts) continue
+            return _hubVarsNativeFailure("hub_set_variable",
+                "'${name}' changed between each read and write in ${attempts} attempts, so nothing was added.", true)
+        }
+        mcpLog("info", "hub-vars", "Incremented hub variable '${name}' by ${amount}: ${before} -> ${text}")
+        return [success: true, name: name, source: "hub", type: hv.type, increment: amount,
+                previousValue: _hubVarTypedValue(type, before), value: _hubVarTypedValue(type, text)]
+    }
+}
+private Map _renameHubVariable(String name, newName, boolean force) {
+    if (!(newName instanceof CharSequence) || !newName.toString().trim()) {
+        throw new IllegalArgumentException("newName must be a non-blank string, got: ${newName}")
+    }
+    if (newName.toString() == name) throw new IllegalArgumentException("newName is the variable's current name; nothing to rename.")
+    def hv
+    try { hv = getGlobalVar(name) } catch (Exception e) {
+        mcpLog("warn", "hub-vars", "hub_set_variable: getGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
+        return [success: false, isError: true, name: name,
+                error: "hub_set_variable: could not read whether '${name}' is a hub variable: ${e.message ?: e.class.simpleName}",
+                note: "Nothing was changed; retry. See hub_get_tool_guide(section='variables')."]
+    }
+    if (hv == null) throw new IllegalArgumentException("newName renames hub variables only; '${name}' is not a hub variable.")
+    String target = newName.toString()
+    Map row
+    try { row = _hubVarsCurrentRow(name) }
+    catch (Exception e) { return _hubVarsNativeFailure("hub_set_variable", _hubVarsModelError(e), true) }
+    if (row == null) return _hubVarsGoneFailure(name)
+    Map users = _hubVarsRenameUsers(name, row, force)
+    try { _hubVarsNativePost("rename", [name: name, newName: target]) }
+    catch (Exception e) {
+        if (_hubVarsRefused(e)) return _hubVarsPostFailure("hub_set_variable", e)
+        List pending = users.rules.findAll { !it.stopped }.collect { [id: it.id, label: it.label] }
+        String doneText = pending ? " Then open each rule in rulesPendingDone and press Done so it listens on '${target}'." : ""
+        Map failure = _hubVarsFailureWithNote("hub_set_variable", e.message ?: e.class.simpleName,
+            ("The hub may or may not have renamed it; check both '${name}' and '${target}' with hub_get_variable before retrying. " +
+             "If '${target}' exists and '${name}' does not, the rename landed: do not rename again.${doneText} If '${name}' still exists, retry the rename.").toString())
+        if (pending) failure.rulesPendingDone = pending
+        return failure
+    }
+    mcpLog("info", "hub-vars", "Renamed hub variable '${name}' to '${target}'")
+    List updated = [], notUpdated = []
+    users.rules.findAll { !it.stopped }.each { rule ->
+        String reason = _hubVarsRenameDone(rule, name, target)
+        if (reason == null) updated << [id: rule.id, label: rule.label]
+        else notUpdated << [id: rule.id, label: rule.label, reason: reason]
+    }
+    List stopped = users.rules.findAll { it.stopped }.collect { [id: it.id, label: it.label] }
+    Map lists = [rulesUpdated: updated, rulesStopped: stopped, appsNotUpdated: users.others.collect { [id: it.id, label: it.label] }].findAll { k, v -> v }
+    String events = "Change events from before the rename stay under variable:${name}; later ones are under variable:${target}."
+    String stoppedText = stopped ? " Stopped rules in rulesStopped were left stopped; they listen on the new name once started." : ""
+    String forcedText = users.others ? " The apps in appsNotUpdated were renamed past with force; check that each still works." : ""
+    if (users.unknown) forcedText += " Which apps use the variable could not be read, so none was updated; check its rules with hub_get_variable(includeDependents=true)."
+    if (notUpdated) {
+        String text = "hub_set_variable: renamed '${name}' to '${target}', but ${notUpdated.size() == 1 ? 'this rule may still listen' : 'these rules may still listen'} on the old name: " +
+            notUpdated.collect { "${it.label} (id=${it.id}): ${it.reason}" }.join("; ")
+        mcpLog("warn", "hub-vars", text)
+        return [success: false, isError: true, renamed: true, name: target, previousName: name, source: "hub"] + lists + [rulesNotUpdated: notUpdated, error: text,
+                note: "The variable WAS renamed; do not rename it again. Open each rule in rulesNotUpdated and press Done (or Stop, then Start) so it listens on '${target}'.${stoppedText}${forcedText} ${events} See hub_get_tool_guide(section='variables').".toString()]
+    }
+    return [success: true, name: target, previousName: name, source: "hub"] + lists + [note: "${events}${stoppedText}${forcedText}".toString()]
+}
+private Map _hubVarsRenameUsers(String name, Map row, boolean force) {
+    List apps
+    try { apps = _hubVarsNativeConsumers(row, "usedBy").unique { it.id } }
+    catch (Exception e) {
+        if (!force) throw new IllegalArgumentException("Could not read which apps use '${name}' (${e.message}), so whether a rule would keep listening on the old name is unknown. Retry, or pass force=true to rename anyway. See hub_get_tool_guide(section='variables').")
+        return [rules: [], others: [], unknown: true]
+    }
+    if (apps) {
+        Set<String> protectedIds = _protectedAppIds()
+        apps.each { _requireUnprotectedAppMutation(it.id, "rename hub variable '${name}', which it uses", protectedIds) }
+    }
+    List rules = [], others = []
+    apps.each { app ->
+        Map seen = _hubVarsRenameUser(app, name)
+        if (seen.reason == null) rules << seen else others << seen
+    }
+    if (others && !force) {
+        throw new IllegalArgumentException("'${name}' is used by apps whose handling of a rename is not verified: " +
+            others.collect { "${it.label} (id=${it.id}): ${it.reason}" }.join("; ") +
+            ". Nothing was changed. Pass force=true to rename anyway, then check those apps. See hub_get_tool_guide(section='variables').")
+    }
+    return [rules: rules, others: others, unknown: false]
+}
+private Map _hubVarsRenameUser(Map app, String name) {
+    Map base = [id: app.id, label: app.label]
+    if (!app.id.toString().isInteger()) return base + [reason: "its app id is not a number"]
+    Integer id = app.id.toString().toInteger()
+    Map raw, status
     try {
-        ok = addValueToGlobalVar(name, amount)
-    } catch (Exception e) {
-        mcpLogError("variables", "addValueToGlobalVar failed for '${name}'", e)
-        String why = e.message?.toString() ?: ""
-        def note = why.contains("excessive hub load") ? "The hub's per-app load limiter refused the call. Check the value with hub_get_variable; retry only if it did not change." :
-                   "Check the value with hub_get_variable before retrying."
-        if (why.toLowerCase().contains("mesh") || why.toLowerCase().contains("linked")) note += " A variable linked from another hub over Hub Mesh is changed on its source hub."
-        return [success: false, name: name, error: "Increment failed: ${why}", note: note]
+        raw = _rmFetchStatusJson(id)
+        status = _appStatusRead(id, raw)
+    } catch (Exception e) { return base + [reason: "its status page could not be read (${e.message ?: e.class.simpleName})".toString()] }
+    if (status.installedApp?.namespace != "hubitat" || status.installedApp?.typeName != "Rule-5.1") return base + [reason: "not a Rule Machine rule"]
+    Map flags = _hubVarsRuleFlags(status)
+    if (flags == null) return base + [reason: "its stopped and paused state could not be read"]
+    return base + flags + [subscribed: _hubVarsSubscribes(raw?.eventSubscriptions, name)]
+}
+private boolean _hubVarsSubscribes(subscriptions, String name) {
+    String event = "variable:${name}"
+    return subscriptions instanceof List && subscriptions.any { it instanceof Map && it.name?.toString() == event }
+}
+private Map _hubVarsRuleFlags(Map status) {
+    Map stopped = _appStatusFlag(status, "stopped")
+    Map paused = _appStatusFlag(status, "paused")
+    if (stopped.missing || (stopped.present && stopped.value == null) || (paused.present && paused.value == null)) return null
+    return [stopped: stopped.value == true, paused: paused.value == true]
+}
+private String _hubVarsRenameDone(Map rule, String oldName, String newName) {
+    Integer id = rule.id.toString().toInteger()
+    try {
+        def done = hubInternalPostFormRaw("/installedapp/update/json", "id=${id}&_action_update=Done&_cancellable=true".toString())
+        def status = done instanceof Map ? done.status : null
+        if (status != null && status.toString().isInteger() && status.toString().toInteger() >= 400) return "its Done was rejected (HTTP ${status})".toString()
+        def body = done instanceof Map ? done.data : null
+        if (!(body instanceof Map) && body != null && body.toString().trim()) {
+            try { new groovy.json.JsonSlurper().parseText(body.toString()) }
+            catch (Exception e) { return "its Done answered with a page that is not the rule's response, so whether it ran is unknown" }
+        }
+    } catch (Exception e) { return "its Done failed (${_hubVarsHubMessage(e)})".toString() }
+    Map raw, status
+    try {
+        raw = _rmFetchStatusJson(id)
+        status = _appStatusRead(id, raw)
+    } catch (Exception e) { return "its subscriptions could not be read after Done (${e.message ?: e.class.simpleName})".toString() }
+    if (_hubVarsSubscribes(raw.eventSubscriptions, oldName)) return "it still subscribes to variable:${oldName} after Done".toString()
+    if (rule.subscribed && !_hubVarsSubscribes(raw.eventSubscriptions, newName)) return "it does not subscribe to variable:${newName} after Done".toString()
+    Map flags = _hubVarsRuleFlags(status)
+    if (flags == null) return "its stopped and paused state could not be read after Done"
+    if (flags.stopped != rule.stopped || flags.paused != rule.paused) {
+        return "Done left it ${flags.stopped ? 'stopped' : flags.paused ? 'paused' : 'running'} (it was ${rule.paused ? 'paused' : 'running'}); set it back with hub_call_rule".toString()
     }
-    def after = null
-    boolean readBack = true
-    try { after = getGlobalVar(name)?.value } catch (Exception e) {
-        readBack = false
-        mcpLog("warn", "variables", "increment of '${name}' applied but the read-back failed: ${e.message}")
-    }
-    if (ok == false) {
-        return [success: false, name: name, value: after, error: "The hub did not apply the increment.",
-                note: "Check the value with hub_get_variable before retrying. One cause: a variable linked from another hub over Hub Mesh is changed on its source hub."]
-    }
-    def out = [success: true, name: name, source: "hub", type: hv.type, increment: amount, previousValue: before, value: after]
-    if (!readBack) {
-        out.verified = false
-        out.note = "The increment was applied but the new value could not be read back; check it with hub_get_variable before changing it again."
-        return out
-    }
-    if (type == "integer" && (amount as BigDecimal).stripTrailingZeros().scale() > 0) out.note = "A Number variable stores whole numbers; the hub rounded the result."
-    return out
+    return null
 }
 def toolSetVariable(Map args) {
     args = args ?: [:]
@@ -15281,12 +15299,22 @@ def toolSetVariable(Map args) {
     }
     boolean hasValue = args.containsKey("value")
     boolean hasMeshShared = args.containsKey("meshShared")
+    if (args.containsKey("force")) {
+        if (!args.containsKey("newName")) throw new IllegalArgumentException("force applies only to a rename (newName); drop it from this call.")
+        if (!(args.force instanceof Boolean)) throw new IllegalArgumentException("force must be a boolean (true or false), got: ${args.force}")
+    }
+    if (args.containsKey("newName")) {
+        if (hasValue || hasMeshShared || args.containsKey("increment")) {
+            throw new IllegalArgumentException("newName runs on its own; send value, increment or meshShared on a separate call.")
+        }
+        return _renameHubVariable(name.toString(), args.newName, args.force == true)
+    }
     if (args.containsKey("increment")) {
         if (hasValue || hasMeshShared) throw new IllegalArgumentException("increment runs on its own; send value or meshShared on a separate call.")
         return _incrementHubVariable(name.toString(), args.increment)
     }
     if (!hasValue && !hasMeshShared) {
-        throw new IllegalArgumentException("Provide value, meshShared, or both (or increment on its own).")
+        throw new IllegalArgumentException("Provide value, meshShared, or both (or increment or newName on its own).")
     }
     if (hasMeshShared && !(args.meshShared instanceof Boolean)) {
         throw new IllegalArgumentException("meshShared must be a boolean (true or false), got: ${args.meshShared}")
@@ -15312,6 +15340,7 @@ def toolSetVariable(Map args) {
         }
     }
     def result = hasValue ? _setVariableValueLeg(name, args.value) : [success: true, name: name, source: "hub"]
+    if (result.success != true) return result
     if (hasMeshShared) {
         boolean share = (args.meshShared == true)
         String meshThrew = null
@@ -15362,6 +15391,14 @@ def toolSetVariable(Map args) {
     return result
 }
 private Map _setVariableValueLeg(name, value) {
+    def hubVar = null
+    try { hubVar = getGlobalVar(name) } catch (Exception e) {
+        mcpLog("warn", "hub-vars", "hub_set_variable: getGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
+        return [success: false, isError: true, name: name,
+                error: "hub_set_variable: could not read whether '${name}' is a hub variable: ${e.message ?: e.class.simpleName}",
+                note: "Nothing was changed; retry. See hub_get_tool_guide(section='variables')."]
+    }
+    if (hubVar != null) return _setHubVariableValue(name.toString(), hubVar, value)
     try {
         if (setGlobalVar(name, value)) {
             return [success: true, name: name, value: value, source: "hub"]
@@ -15372,6 +15409,94 @@ private Map _setVariableValueLeg(name, value) {
     if (!state.ruleVariables) state.ruleVariables = [:]
     state.ruleVariables.put(name, value)
     return [success: true, name: name, value: value, source: "rule_engine"]
+}
+private String _hubVarValueText(String name, String type, value) {
+    if (value == null) throw new IllegalArgumentException("Hub variable '${name}' needs a value: text, a number or true/false.")
+    if (value instanceof Map || value instanceof List) {
+        throw new IllegalArgumentException("Hub variable '${name}': value must be text, a number or true/false, not a JSON object or array.")
+    }
+    String text = value.toString()
+    String trimmed = text.trim()
+    switch (type) {
+        case "integer":
+            try { return new BigDecimal(trimmed).longValueExact().toString() }
+            catch (ArithmeticException ignored) { return text }
+            catch (NumberFormatException ignored) { return text }
+        case "bigdecimal":
+            try { return _decimalText(new BigDecimal(trimmed)) }
+            catch (NumberFormatException ignored) { return text }
+        case "boolean":
+            return (trimmed.equalsIgnoreCase("true") || trimmed.equalsIgnoreCase("false")) ? trimmed.toLowerCase() : text
+        default:
+            return text
+    }
+}
+private String _decimalText(BigDecimal decimal) {
+    return (_plainTextLength(decimal) <= 1024) ? decimal.toPlainString() : decimal.toString()
+}
+private long _plainTextLength(BigDecimal decimal) {
+    long digits = decimal.precision()
+    long scale = decimal.scale()
+    long length = (scale <= 0) ? digits - scale : (scale >= digits ? scale + 2 : digits + 1)
+    if (decimal.signum() < 0) length++
+    return length
+}
+private _hubVarTypedValue(String type, String text) {
+    try {
+        if (type == "integer") return Long.parseLong(text)
+        if (type == "bigdecimal") return new BigDecimal(text)
+    } catch (NumberFormatException ignored) { }
+    if (type == "boolean" && text in ["true", "false"]) return text == "true"
+    return text
+}
+private Map _dateTimeBody(Map dt) {
+    Map body = [mode: dt.kind, value: dt.kind == "datetime" ? dt.stored : (dt.date ?: dt.time)]
+    if (dt.date != null) body.date = dt.date
+    if (dt.time != null) body.time = dt.time
+    return body
+}
+private Map _dateTimeForKind(String name, value, current) {
+    String kind = _dateTimeKind(current) ?: "datetime"
+    _refuseUnknownDateTimeKeys(value)
+    Map dt = null
+    try { dt = (value == null) ? null : _dateTimeInput(name, value) } catch (IllegalArgumentException ignored) { }
+    if (dt?.kind != kind) throw new IllegalArgumentException("Hub variable '${name}' is ${_dateTimeKindRule(kind)}, got: ${value}")
+    return dt
+}
+private String _dateTimeKindRule(String kind) {
+    switch (kind) {
+        case "date": return "a date-only DateTime: value must be a date such as 2026-03-05, {date}, or its stored form 2026-03-05T99:99:99.999-9999"
+        case "time": return "a time-only DateTime: value must be a time such as 08:15, {time}, or its stored form 9999-99-99T08:15:00.000-0500"
+        default: return "a DateTime with date and time: value must be a date and time such as 2026-03-05T08:15, {date, time}, or its stored form 2026-03-05T08:15:00.000-0500"
+    }
+}
+private Map _setHubVariableValue(String name, hubVar, value) {
+    String type = hubVar.type?.toString()?.toLowerCase()
+    Map body = [name: name]
+    String text = null
+    if (type != "datetime") {
+        text = _hubVarValueText(name, type, value)
+        body.value = text
+    }
+    Map row
+    try { row = _hubVarsCurrentRow(name) }
+    catch (Exception e) { return _hubVarsNativeFailure("hub_set_variable", _hubVarsModelError(e), true) }
+    if (row == null) return _hubVarsGoneFailure(name)
+    Map linked = _hubVarsLinkedFailure(name, row)
+    if (linked != null) return linked
+    if (type == "datetime") {
+        Map dt = _dateTimeForKind(name, value, row.value)
+        body.putAll(_dateTimeBody(dt))
+        text = dt.stored
+    }
+    body.expectedValue = row.value?.toString()
+    try { _hubVarsNativePost("update", body) }
+    catch (Exception e) {
+        if (_hubVarsStatus(e) == 409) return _hubVarsChangedFailure(name)
+        return _hubVarsPostFailure("hub_set_variable", _hubVarsWithTypeHint(e, name, type))
+    }
+    mcpLog("info", "hub-vars", "Set hub variable '${name}' to ${text}")
+    return [success: true, name: name, value: (type == "datetime") ? text : _hubVarTypedValue(type, text), source: "hub"]
 }
 private List _meshSharedHubVarNames() {
     def j = _meshJson()
@@ -15410,13 +15535,10 @@ def toolDeleteHubVariable(args) {
     } catch (Exception e) {
         mcpLog("debug", "hub-vars", "hub_delete_variable: getChildApps() scan failed: ${e.class.simpleName}: ${e.message}")
     }
-    def hubVarsAppId = null
     Boolean platformInUse = null
     List registryApps = null
     String registryError = null
     def linkedMirrorRow = null
-    def nativeModel = null
-    boolean nativeRead = false
     if (isHubVar) {
         Map meshJson = _meshJson()
         def meshRows = (meshJson?.localLinkedHubVariables instanceof List) ? meshJson.localLinkedHubVariables : null
@@ -15424,15 +15546,8 @@ def toolDeleteHubVariable(args) {
             linkedMirrorRow = meshRows.find { it instanceof Map && it.name?.toString() == varName }
         }
         try {
-            nativeModel = _hubVarsNativeModel()
-            nativeRead = true
-            if (nativeModel != null) {
-                registryApps = _hubVarsNativeAppsUsing(_hubVarsNativeRow(nativeModel, varName)).all
-                platformInUse = !registryApps.isEmpty()
-            } else {
-                hubVarsAppId = _findHubVariablesAppId()
-                platformInUse = _hubVarPlatformInUse(hubVarsAppId, varName)
-            }
+            registryApps = _hubVarsNativeAppsUsing(_hubVarsNativeRow(_hubVarsNativeModel(), varName)).all
+            platformInUse = !registryApps.isEmpty()
         } catch (Exception e) {
             registryError = e.message ?: e.class.simpleName
             mcpLog("warn", "hub-vars", "hub_delete_variable: platform in-use check failed: ${e.class.simpleName}: ${e.message}")
@@ -15449,10 +15564,8 @@ def toolDeleteHubVariable(args) {
                     "${why} Update or remove the consuming apps first, or pass force=true to unlink anyway.")
             }
         } else if (platformInUse != false && !force) {
-            String usedBy = registryApps ? "is in use by ${_hubVarsConsumerText(registryApps)}" :
-                "is registered as in use by at least one app (Settings > Hub Variables shows it in orange; click its name to see which)"
             throw new IllegalArgumentException(platformInUse ?
-                "Hub Variable '${varName}' ${usedBy}. Deleting it breaks those apps, which is why the hub's own delete prompt warns. Update or remove the consuming apps first, or pass force=true to delete anyway. See hub_get_tool_guide(section='variables')." :
+                "Hub Variable '${varName}' is in use by ${_hubVarsConsumerText(registryApps)}. Deleting it breaks those apps, which is why the hub's own delete prompt warns. Update or remove the consuming apps first, or pass force=true to delete anyway. See hub_get_tool_guide(section='variables')." :
                 "Could not read the hub's in-use registry for Hub Variable '${varName}'${registryError ? " (${registryError})" : ''}, so whether an app uses it is unknown. Check Settings > Hub Variables (an in-use variable is shown in orange), then retry, or pass force=true to delete anyway. See hub_get_tool_guide(section='variables').")
         }
     }
@@ -15471,43 +15584,16 @@ def toolDeleteHubVariable(args) {
         def previousValue = hubVar.value
         def previousType  = hubVar.type
         def hadConnector  = hubVar.deviceId != null
-        if (!nativeRead) {
-            try { nativeModel = _hubVarsNativeModel() }
-            catch (Exception e) { return _hubVarsNativeFailure("hub_delete_variable", _hubVarsModelError(e), true) }
-        }
-        def appId = nativeModel != null ? null : (hubVarsAppId ?: _findHubVariablesAppId())
-        def stillThere = null
-        for (int attempt = 0; attempt < 2; attempt++) {
-            if (nativeModel != null) {
-                if (attempt == 0) {
-                    try { _hubVarsNativePost("remove", [name: varName, acknowledgeUse: force || linkedMirrorRow != null]) }
-                    catch (Exception e) { return _hubVarsNativeFailure("hub_delete_variable", e.message ?: e.class.simpleName) }
-                }
-            } else {
-                _primeHubVarsWizard(appId, "hub_delete_variable pre-click attempt-${attempt + 1}")
-                _rmClickAppButton(appId, varName, "deleteGV", "hubVar")
-                _rmClickAppButton(appId, "delConfirm", null, "hubVar")
-                try { hubInternalGet("/installedapp/configure/json/${appId}/hubVar") } catch (Exception renderExc) {
-                    mcpLog("warn", "hub-vars", "hub_delete_variable: rendering the Hub Variables page after the confirm failed (${renderExc.message})")
-                }
-            }
-            for (int v = 0; v < 8; v++) {
-                try { stillThere = getGlobalVar(varName) }
-                catch (Exception e) {
-                    if (nativeModel != null) return _hubVarsNativeFailure("hub_delete_variable", "could not verify whether '${varName}' was deleted: ${e.message}")
-                    stillThere = null
-                }
-                if (stillThere == null) break
-                if (v < 7) {
-                    try { pauseExecution(300) } catch (Exception e) { mcpLog("debug", "hub-vars", "pauseExecution interrupted: ${e.class.simpleName}: ${e.message}") }
-                }
-            }
-            if (stillThere == null) break
-        }
-        if (stillThere != null) {
-            if (nativeModel != null) return _hubVarsNativeFailure("hub_delete_variable", "the hub accepted the delete, but '${varName}' still exists in getGlobalVar.")
-            throw new IllegalStateException(
-                "hub_delete_variable: wizard completed but '${varName}' still exists in getGlobalVar after 2 click-sequence attempts.")
+        try { _hubVarsNativePost("remove", [name: varName, acknowledgeUse: force || linkedMirrorRow != null]) }
+        catch (Exception e) { return _hubVarsPostFailure("hub_delete_variable", e) }
+        def stillThere
+        try { stillThere = getGlobalVar(varName) }
+        catch (Exception e) { return _hubVarsNativeFailure("hub_delete_variable", "could not verify whether '${varName}' was deleted: ${e.message}") }
+        if (stillThere != null) return _hubVarsNativeFailure("hub_delete_variable", "the hub accepted the delete, but '${varName}' still exists in getGlobalVar.")
+        boolean ruleEngineCopyDeleted = false
+        if (isRuleVar) {
+            state.ruleVariables = state.ruleVariables.findAll { k, v -> k != varName }
+            ruleEngineCopyDeleted = true
         }
         def prevStr = previousValue?.toString()
         def auditValue = prevStr == null ? "null" : (prevStr.length() > 80 ? "${prevStr.take(80)} [truncated, original length: ${prevStr.length()}]" : prevStr)
@@ -15526,9 +15612,9 @@ def toolDeleteHubVariable(args) {
             meshNote = " (mesh unlink; source '${linkedMirrorRow.sourceVarName}' on ${srcHub} untouched)"
         }
         String registryState = platformInUse == null ? "unreadable${registryError ? ": ${registryError}" : ''}" :
-            (registryApps ? _hubVarsConsumerText(registryApps) : 'true')
+            _hubVarsConsumerText(registryApps)
         def registryNote = (platformInUse != false && !unlinked) ? " (forced; hub in-use registry: ${registryState})" : ""
-        mcpLog("warn", "developer-mode", "hub_delete_variable: removed hub var '${varName}' (type=${previousType}, previous value: ${auditValue})${connectorNote}${registryNote}${consumerNote}${meshNote}")
+        mcpLog("warn", "developer-mode", "hub_delete_variable: removed hub var '${varName}' (type=${previousType}, previous value: ${auditValue})${connectorNote}${registryNote}${consumerNote}${meshNote}${ruleEngineCopyDeleted ? ' (same-name rule-engine variable also deleted)' : ''}")
         return [
             success: true,
             name: varName,
@@ -15538,6 +15624,7 @@ def toolDeleteHubVariable(args) {
             type: previousType,
             previousValue: previousValue,
             connectorDeleted: hadConnector,
+            ruleEngineCopyDeleted: ruleEngineCopyDeleted,
             brokenConsumers: consumers ?: null,
             platformInUse: platformInUse,
             platformInUseError: registryError,
@@ -15558,115 +15645,17 @@ def toolDeleteHubVariable(args) {
     mcpLog("warn", "developer-mode", "hub_delete_variable: removed '${varName}' (previous value: ${auditValue})${consumerNote}")
     return [success: true, name: varName, deleted: true, source: "rule_engine", previousValue: previousValue, brokenConsumers: consumers ?: null]
 }
-String _hubVarPlatformInUseStatus(Integer hubVarsAppId, String varName) {
-    if (hubVarsAppId == null || !varName) return "unreadable"
-    def text
-    try { text = hubInternalGet("/installedapp/configure/json/${hubVarsAppId}")?.toString() }
-    catch (Exception e) { return "unreadable" }
-    if (!text) return "unreadable"
-    def escaped = varName.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("'", "&#39;").replace('"', "&quot;")
-    def forms = [varName, escaped].unique()
-    if (forms.any { text.contains("Show In Use Apps for ${it}'".toString()) }) return "inUse"
-    if (forms.any { text.contains("<td>${it}</td>".toString()) }) return "notInUse"
-    return "notListed"
-}
-Boolean _hubVarPlatformInUse(Integer hubVarsAppId, String varName) {
-    switch (_hubVarPlatformInUseStatus(hubVarsAppId, varName)) {
-        case "inUse": return true
-        case "notInUse": return false
-        default: return null
-    }
-}
 String _hubVarDeleteCoverageNote() {
     return "Checked the hub's in-use registry and this server's own rules. Apps that do not register Hub Variable use with the hub, such as webCoRE pistons, are not covered."
 }
 String _hubVarDependentsCoverageNote() {
     return "Lists apps that register Hub Variable use with the hub -- what Settings > Hub Variables shows in orange (Rule Machine, Room Lighting, Thermostat Scheduler, and other registering apps). Apps that do not register their use, such as webCoRE pistons, are not covered."
 }
-Map _hubVarInUseApps(Integer hubVarsAppId, String varName) {
-    if (hubVarsAppId == null || !varName) {
-        return [error: "Could not read the hub's in-use registry for Hub Variable '${varName}'.",
-                note: "The Settings > Hub Variables app could not be located; verify it is enabled and retry. See hub_get_tool_guide(section='variables')."]
-    }
-    String inUseStatus = _hubVarPlatformInUseStatus(hubVarsAppId, varName)
-    if (inUseStatus == "unreadable") {
-        return [error: "Could not read the hub's in-use registry for Hub Variable '${varName}' (the Hub Variables page was unreadable).",
-                note: "Retry; if it persists, read the consumers in Settings > Hub Variables. See hub_get_tool_guide(section='variables')."]
-    }
-    if (inUseStatus == "notListed") {
-        return [error: "Could not read the hub's in-use registry for Hub Variable '${varName}' (the variable is not listed on the Hub Variables page).",
-                note: "Verify it exists (hub_list_variables) and retry. See hub_get_tool_guide(section='variables')."]
-    }
-    if (inUseStatus == "notInUse") return [apps: []]
-    def escaped = varName.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("'", "&#39;").replace('"', "&quot;")
-    def markerForms = [varName, escaped].unique().collect { "<b>${it}</b> is in use by these apps".toString() }
-    def apps = []
-    boolean panelForThisVar = false
-    boolean clickFailed = false
-    try {
-        _primeHubVarsWizard(hubVarsAppId, "hub_get_variable includeDependents reveal")
-        _rmClickAppButton(hubVarsAppId, varName, "inUse", "hubVar")
-        for (int poll = 0; poll < 8 && !panelForThisVar; poll++) {
-            if (poll > 0) { try { pauseExecution(250) } catch (Exception ignored) { } }
-            def html = _hubVarRevealHtml(hubInternalGet("/installedapp/configure/json/${hubVarsAppId}")?.toString())
-            if (!html) continue
-            if (!markerForms.any { html.contains(it) }) continue
-            panelForThisVar = true
-            apps = _parseHubVarConsumerAnchors(html)
-        }
-    } catch (Exception e) {
-        clickFailed = true
-        mcpLog("warn", "variables", "hub_get_variable includeDependents: reveal/parse threw ${e.class.simpleName}: ${e.message}")
-    } finally {
-        try { _rmClickAppButton(hubVarsAppId, "cancelDel", null, "hubVar") }
-        catch (Exception e) {
-            mcpLog("warn", "variables", "hub_get_variable includeDependents: reveal dismiss (cancelDel) failed: ${e.class.simpleName}: ${e.message}")
-        }
-    }
-    if (clickFailed) {
-        return [error: "Could not read the hub's in-use registry for Hub Variable '${varName}' (the reveal click or page re-read failed).",
-                note: "Retry; if it persists, read the consumers in Settings > Hub Variables. See hub_get_tool_guide(section='variables')."]
-    }
-    if (!panelForThisVar) {
-        mcpLog("warn", "variables", "hub_get_variable includeDependents: reveal panel for '${varName}' never rendered after polling")
-        return [error: "Could not read the hub's in-use registry for Hub Variable '${varName}' (the reveal panel did not render).",
-                note: "Retry (the reveal lands asynchronously); if it persists, read the consumers in Settings > Hub Variables. See hub_get_tool_guide(section='variables')."]
-    }
-    if (apps.isEmpty()) {
-        mcpLog("warn", "variables", "hub_get_variable includeDependents: '${varName}' marked in use but no consumer anchors parsed from the reveal")
-        return [error: "Could not read the hub's in-use registry for Hub Variable '${varName}' (marked in use, but no consumer apps parsed from the reveal).",
-                note: "Read the consumers in Settings > Hub Variables. See hub_get_tool_guide(section='variables')."]
-    }
-    return [apps: apps]
-}
-private List _parseHubVarConsumerAnchors(String html) {
-    def apps = []
-    def m = html =~ /<a\s+href='\/installedapp\/configure\/(\d+)'[^>]*?title='Open (.*?)'>.*?<\/a>/
-    while (m.find()) {
-        apps << [id: m.group(1), label: m.group(2)?.trim()]
-    }
-    return apps
-}
-private String _hubVarRevealHtml(String raw) {
-    if (!raw?.trim()) return null
-    def parsed
-    try { parsed = new groovy.json.JsonSlurper().parseText(raw) }
-    catch (Exception e) { return raw }
-    if (!(parsed instanceof Map) || parsed.configPage == null) return raw
-    def chunks = (parsed.configPage?.sections ?: []).collectMany { sect ->
-        def fromBody = (sect?.body ?: [])
-            .findAll { it instanceof Map && it.description != null }
-            .collect { it.description.toString() }
-        def fromParagraphs = (sect?.paragraphs ?: []).collect { it?.toString() ?: "" }
-        fromBody + fromParagraphs
-    }
-    return chunks ? chunks.join("\n") : raw
-}
 def _getAllToolDefinitions_partVariables() {
     def defs = { [
         [
             name: "hub_list_variables",
-            description: "List all hub variables and rule-engine variables.[[FLAT_TRIM]] Includes every type, even ones without connectors.[[/FLAT_TRIM]]",
+            description: "List all hub variables and rule-engine variables.[[FLAT_TRIM]] Includes every type, even ones without connectors. A hub variable also carries connectorType/connectorLabel when it has a connector, meshShared, and linked (with sourceHubName) for a Hub Mesh mirror of another hub's variable.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -15677,25 +15666,28 @@ def _getAllToolDefinitions_partVariables() {
         ],
         [
             name: "hub_get_variable",
-            description: "Get one variable's current value by name; includeDependents=true also lists the apps referencing a hub variable.[[FLAT_TRIM]] Searches the hub-variable namespace first, then falls back to rule-engine variables; use hub_list_variables to enumerate. includeDependents reads the hub's in-use registry (using the Settings > Hub Variables wizard reveal on older firmware), returning appsUsing as {id, label} plus coverageNote; current firmware also counts apps that use the variable's connector device and lists those in connectorAppsUsing — apps that never register their use (e.g. webCoRE) are not covered, and a failed registry read is reported via dependentsError without failing the call. See hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
+            description: "Get one variable's current value by name; includeDependents=true also lists the apps referencing a hub variable, includeHistory=true its recent changes. For other windows or more rows, use hub_list_device_events(attribute='variable:<name>') with no deviceId or appId.[[FLAT_TRIM]] Searches the hub-variable namespace first, then falls back to rule-engine variables; use hub_list_variables to enumerate. includeDependents reads the hub's Hub Variables page, returning appsUsing as {id, label} (including apps that use the connector device, also listed in connectorAppsUsing), coverageNote, and the connector/Hub Mesh details connectorType/connectorLabel, meshShared and linked/sourceHubName — apps that never register their use (e.g. webCoRE) are not covered, and a failed registry read is reported via dependentsError without failing the call. includeHistory returns history {events, count, hoursBack} for the last 24 hours (up to 100 rows, newest first; older rows are left out with truncated=true and a historyNote when they would not fit the response), or historyError without failing the call; events from before a rename stay under the old name. See hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
                     name: [type: "string", description: "Exact variable name to look up, e.g. \"vacationMode\". Case-sensitive."],
-                    includeDependents: [type: "boolean", description: "Opt-in: also list the apps that reference this hub variable.[[FLAT_TRIM]] Returns appsUsing + coverageNote. Off by default because it costs an extra hub read (a wizard reveal click on older firmware).[[/FLAT_TRIM]]", default: false]
+                    includeDependents: [type: "boolean", description: "Opt-in: also list the apps that reference this hub variable.[[FLAT_TRIM]] Returns appsUsing, connectorAppsUsing, count, coverageNote and the connector/Hub Mesh details. Off by default so a plain get makes no hub request.[[/FLAT_TRIM]]", default: false],
+                    includeHistory: [type: "boolean", description: "Opt-in: also return this hub variable's changes from the last 24 hours.[[FLAT_TRIM]] The variable:<name> events hub_list_device_events returns, as history {events, count, hoursBack}.[[/FLAT_TRIM]]", default: false]
                 ],
                 required: ["name"]
             ]
         ],
         [
             name: "hub_set_variable",
-            description: "Set an existing variable's value[[FLAT_TRIM]], or add to a Number/Decimal hub variable with increment[[/FLAT_TRIM]]. For hub variables, value type must match the variable's declared type.[[FLAT_TRIM]] Falls back to the rule_engine namespace when no hub variable matches. Creating new hub variables requires hub_create_variable — Hubitat does not allow setGlobalVar to create. meshShared shares/unshares a HUB variable over Hub Mesh (rule-only vars rejected); provide value, meshShared, or both — see hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
+            description: "Set an existing variable's value[[FLAT_TRIM]], add to a Number/Decimal hub variable with increment, or rename a hub variable with newName[[/FLAT_TRIM]]. For hub variables, the hub checks the value against the variable's type and refuses it, changing nothing, when it does not fit.[[FLAT_TRIM]] A DateTime keeps its kind: date-and-time takes 2026-02-04T14:00, date-only 2026-02-04, time-only 14:00 (hub-local; {date,time} and the stored form from hub_get_variable also work). A name that is not a hub variable falls back to the rule_engine namespace. Creating new hub variables requires hub_create_variable. meshShared shares/unshares a HUB variable over Hub Mesh (rule-only vars rejected); provide value, meshShared, or both; increment and newName each run alone — see hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
                     name: [type: "string", description: "Variable name"],
-                    value: [type: "string", description: "Variable value (string, number, or boolean as string).[[FLAT_TRIM]] Optional when meshShared is given.[[/FLAT_TRIM]]"],
-                    increment: [type: "number", description: "[[FLAT_TRIM]]Add this amount atomically to a Number/Decimal hub variable (instead of value; send alone).[[/FLAT_TRIM]]"],
+                    value: [description: "New value: text, a number, or true/false; not a JSON object or array.[[FLAT_TRIM]] A DateTime takes text such as 2026-02-04T14:00 or a {date, time} map. Optional when meshShared is given.[[/FLAT_TRIM]]"],
+                    increment: [type: "number", description: "[[FLAT_TRIM]]Add this amount to a Number/Decimal hub variable (instead of value; send alone). A Number takes a whole amount only.[[/FLAT_TRIM]]"],
+                    newName: [type: "string", description: "Rename this hub variable.[[FLAT_TRIM]] Send alone (force may go with it). The hub keeps the value and connector and repoints Rule Machine rules to the new name; the tool then presses Done on each running or paused rule that uses it so it listens on the new name. Refused when another kind of app uses it, unless force=true; always refused when it is the current name or an app using it is protected. Change events from before the rename stay under the old name.[[/FLAT_TRIM]]"],
+                    force: [type: "boolean", description: "With newName only: rename even when apps other than Rule Machine rules use the variable.[[FLAT_TRIM]] Their handling of a rename is not verified; they come back in appsNotUpdated. Does not override Protected apps.[[/FLAT_TRIM]]"],
                     meshShared: [type: "boolean", description: "Hub Mesh: share/unshare this hub variable.[[FLAT_TRIM]] true shares into the mesh, false unshares; hub variables only; may accompany value or stand alone.[[/FLAT_TRIM]]"]
                 ],
                 required: ["name"]
@@ -15709,7 +15701,7 @@ def _getAllToolDefinitions_partVariables() {
                 properties: [
                     name: [type: "string", description: "New variable name, e.g. \"vacationMode\".[[FLAT_TRIM]] Omit when using variables or the Hub Mesh link form.[[/FLAT_TRIM]]"],
                     type: [type: "string", enum: ["Number", "Decimal", "String", "Boolean", "DateTime"], description: "Variable type.[[FLAT_TRIM]] Omit when using variables.[[/FLAT_TRIM]]"],
-                    value: [description: "Initial value, must match the type.[[FLAT_TRIM]] DateTime uses hub-local time, e.g. 2026-02-04T14:00 or {date,time}; offsets are ignored and seconds/fractions discarded. Omit when using variables.[[/FLAT_TRIM]]"],
+                    value: [description: "Initial value: text, a number, or true/false that fits the type; not a JSON object or array.[[FLAT_TRIM]] DateTime is hub-local: 2026-02-04T14:00 makes a date-and-time variable, 2026-02-04 a date-only one, 14:00 a time-only one; {date,time} takes either or both and no other key. Offsets are ignored and seconds dropped. Omit when using variables.[[/FLAT_TRIM]]"],
                     meshSourceHubId: [type: "string", description: "Hub Mesh: peer hubId.[[FLAT_TRIM]] From hub_get_hub_mesh availableLinkedHubVariables[]; send with meshSourceName, not name/type/value.[[/FLAT_TRIM]]"],
                     meshSourceName: [type: "string", description: "Hub Mesh: peer variable name.[[FLAT_TRIM]] From the same availableLinkedHubVariables[] row.[[/FLAT_TRIM]]"],
                     variables: [type: "array", description: "Bulk form: several variables in one call.", items: [
@@ -15717,7 +15709,7 @@ def _getAllToolDefinitions_partVariables() {
                         properties: [
                             name: [type: "string", description: "New variable name"],
                             type: [type: "string", enum: ["Number", "Decimal", "String", "Boolean", "DateTime"], description: "Variable type"],
-                            value: [description: "Initial value, must match the type"]
+                            value: [description: "Initial value: text, a number, or true/false that fits the type"]
                         ],
                         required: ["name", "type", "value"]
                     ]],
@@ -15728,7 +15720,7 @@ def _getAllToolDefinitions_partVariables() {
         ],
         [
             name: "hub_delete_variable",
-            description: "Permanently delete a variable (DESTRUCTIVE — no undo). Auto-detects whether the target is a hub variable (also deletes its connector device when one exists) or a rule_engine variable. Gated on the Write master + confirm=true + a recent backup.[[FLAT_TRIM]]\n\n**Reference safety:** for a hub variable the tool first reads the hub's own in-use registry (what Settings > Hub Variables shows in orange, covering Rule Machine and other registering apps) and refuses when it is in use or when the registry cannot be read. It also scans this server's child rules for the name, quoted or as a %name% substitution. Apps that never register use, such as webCoRE pistons, are not covered (see `coverageNote`). To proceed anyway, pass `force=true` after acknowledging the breakage; `brokenConsumers` then lists the affected child rules.\n\nThe consumer scan makes this call slow; if the transport drops, verify whether the variable still exists before retrying.[[/FLAT_TRIM]]",
+            description: "Permanently delete a variable (DESTRUCTIVE — no undo). Auto-detects whether the target is a hub variable (also deletes its connector device when one exists, and a rule_engine variable of the same name) or a rule_engine variable. Gated on the Write master + confirm=true + a recent backup.[[FLAT_TRIM]]\n\n**Reference safety:** for a hub variable the tool first reads the hub's own in-use registry (what Settings > Hub Variables shows in orange, covering Rule Machine and other registering apps) and refuses when it is in use or when the registry cannot be read. It also scans this server's child rules for the name, quoted or as a %name% substitution. Apps that never register use, such as webCoRE pistons, are not covered (see `coverageNote`). To proceed anyway, pass `force=true` after acknowledging the breakage; `brokenConsumers` then lists the affected child rules.\n\nIf the transport drops, verify whether the variable still exists before retrying.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -15746,7 +15738,7 @@ def _getAllToolDefinitions_partVariables() {
                 type: "object",
                 properties: [
                     name: [type: "string", description: "Existing hub-variable name"],
-                    connectorType: [type: "string", description: "Optional connector type (default 'Variable').[[FLAT_TRIM]] e.g. 'Dimmer'. It must be a type the hub offers for this variable (Number/Decimal: Dimmer, Variable, Volume, ColorTemp, Humidity, Illuminance); any other is refused before anything is created. When omitted and 'Variable' is not offered, the first offered type is used. Older firmware without the native Hub Variables endpoint only asks for a type on Number/Decimal vars and ignores it otherwise.[[/FLAT_TRIM]]"],
+                    connectorType: [type: "string", description: "Optional connector type (default 'Variable').[[FLAT_TRIM]] e.g. 'Dimmer'. It must be a type the hub offers for this variable (Number/Decimal: Dimmer, Variable, Volume, ColorTemp, Humidity, Illuminance); any other is refused before anything is created. When omitted and 'Variable' is not offered, the first offered type is used.[[/FLAT_TRIM]]"],
                     confirm: [type: "boolean", description: "REQUIRED: must be true"]
                 ],
                 required: ["name", "confirm"]
@@ -15765,24 +15757,12 @@ def _getAllToolDefinitions_partVariables() {
                 required: ["name", "confirm"]
             ]
         ],
-        [
-            name: "hub_list_variable_changes",
-            description: "List recent hub-variable change events captured by the MCP app's location-event subscription, most-recent first.[[FLAT_TRIM]] Use this to audit or debug what changed a variable and when, without polling hub_get_variable. The buffer holds at most the 200 most recent changes (oldest dropped) and survives app and hub restarts, but it is not a complete history — an empty or partial result does NOT mean the variable never changed. For the hub's separately retained location-event history call hub_list_device_events with no deviceId (location-event mode).[[/FLAT_TRIM]]",
-            inputSchema: [
-                type: "object",
-                properties: [
-                    name: [type: "string", description: "Optional: filter to changes for this variable name only, e.g. \"vacationMode\".[[FLAT_TRIM]] Omit to include all variables.[[/FLAT_TRIM]]"],
-                    sinceMs: [type: "integer", description: "Optional: only return changes whose timestamp >= this epoch-millis value, e.g. 1717459200000"],
-                    limit: [type: "integer", description: "Optional: max entries to return (default 50)"]
-                ]
-            ]
-        ],
     ] }
     return defs()
 }
 def _readOnlyToolNames_partVariables() {
     return [
-        "hub_list_variables", "hub_get_variable", "hub_list_variable_changes"
+        "hub_list_variables", "hub_get_variable"
     ]
 }
 def _idempotentWriteToolNames_partVariables() {
@@ -15793,13 +15773,12 @@ def _idempotentWriteToolNames_partVariables() {
 def _toolDisplayMeta_partVariables() {
     return [
         hub_list_variables: [title: "List Variables", summary: "List hub and rule-engine variables, optionally only hub variables of one type."],
-        hub_get_variable: [title: "Get Variable", summary: "Get a variable's value and metadata (optionally the apps that reference it)."],
-        hub_set_variable: [title: "Set Variable", summary: "Set an existing variable's value or atomically add to a numeric hub variable."],
+        hub_get_variable: [title: "Get Variable", summary: "Get a variable's value and metadata (optionally the apps that reference it and its recent changes)."],
+        hub_set_variable: [title: "Set Variable", summary: "Set an existing variable's value, add to a numeric hub variable, or rename a hub variable."],
         hub_create_variable: [title: "Create Variable", summary: "Create a new hub variable."],
         hub_delete_variable: [title: "Delete Variable", summary: "Permanently delete a hub variable and any connector it has."],
         hub_create_connector: [title: "Create Variable Connector", summary: "Create a virtual-device connector for a hub variable."],
-        hub_delete_connector: [title: "Delete Variable Connector", summary: "Remove a hub variable's connector device."],
-        hub_list_variable_changes: [title: "List Variable Changes", summary: "Recent hub-variable changes from the retained 200-entry history."]
+        hub_delete_connector: [title: "Delete Variable Connector", summary: "Remove a hub variable's connector device."]
     ]
 }
 def toolListRules(args = null) {
@@ -28476,8 +28455,7 @@ def initialize() {
     schedule("0 0 3 ? * *", "checkForUpdate")
     if (state.updateCheck == null) checkForUpdate()
     try { unsubscribe() }
-    catch (Exception e) { setupComplete = false; mcpLog("warn", "hub-vars", "unsubscribe() before re-subscribe failed: ${e.message} -- duplicate subscriptions may persist") }
-    if (!_subscribeToAllHubVariables()) setupComplete = false
+    catch (Exception e) { setupComplete = false; mcpLog("warn", "hub-vars", "unsubscribe() of retired variable subscriptions failed: ${e.message} -- retried on the next setup") }
     if (!_refreshHubVarInUseRegistrations()) setupComplete = false
     if (state.containsKey("capturedDeviceStates") || atomicState.containsKey("capturedDeviceStates")) {
         countCapturedStates()
@@ -31548,7 +31526,7 @@ def _cleanupRetiredToolState() {
         try {
             ['toolSearchCorpus', 'toolSearchTokens', 'toolSearchCorpusVersion',
              'toolSearchCorpusFingerprint', 'requiredParamsByTool',
-             'requiredParamsByToolFingerprint', 'predClearPending'].each { key ->
+             'requiredParamsByToolFingerprint', 'predClearPending', 'hubVarsAppId', 'variableHistory'].each { key ->
                 if (atomicState.containsKey(key)) atomicState.remove(key)
                 if (state.containsKey(key)) state.remove(key)
             }
@@ -31589,27 +31567,25 @@ def getGatewayConfig() {
             ]
         ],
         hub_manage_variables: [
-            description: "Manage hub variables (every type: Number, Decimal, String, Boolean, DateTime), their connector devices, and rule-engine variables. Full read/write CRUD via the modern Hub Variable API + wizard; observe changes via hub_list_variable_changes.",
-            tools: ["hub_list_variables", "hub_get_variable", "hub_set_variable", "hub_create_variable", "hub_delete_variable", "hub_create_connector", "hub_delete_connector", "hub_list_variable_changes"],
+            description: "Manage hub variables (every type: Number, Decimal, String, Boolean, DateTime), their connector devices, and rule-engine variables. Full read/write CRUD via the Hub Variable API and the hub's Hub Variables page.",
+            tools: ["hub_list_variables", "hub_get_variable", "hub_set_variable", "hub_create_variable", "hub_delete_variable", "hub_create_connector", "hub_delete_connector"],
             summaries: [
-                hub_list_variables: "List all hub variables (with type/connector linkage) and rule-engine variables. Args: type, cursor",
-                hub_get_variable: "Get a variable's value + metadata (type, deviceId, attribute). includeDependents=true also lists the apps that reference a hub variable. Args: name, includeDependents?",
-                hub_set_variable: "Set an existing variable's value, or add to a Number/Decimal hub variable atomically. Falls back to rule_engine namespace when no hub var matches. Args: name, value | increment",
-                hub_create_variable: "Create a new hub variable, or several at once. Single: name, type (Number|Decimal|String|Boolean|DateTime), value, confirm=true. Bulk: variables=[{name,type,value},...], confirm=true (mutually exclusive with the single form). A String value must be non-empty",
-                hub_delete_variable: "Permanently delete a variable (DESTRUCTIVE — also removes its connector if any). Args: name, confirm=true, [force=true if rules reference it]",
-                hub_create_connector: "Create a virtual-device connector for an existing hub variable. For Number/Decimal vars, connectorType picks the device type (Dimmer|Variable|Volume|ColorTemp|Humidity|Illuminance, default Variable). Args: name, connectorType?, confirm=true",
-                hub_delete_connector: "Remove the connector device for a hub variable (variable itself unchanged). Args: name, confirm=true",
-                hub_list_variable_changes: "Recent hub-variable changes from the retained 200-entry history. Args: name (optional filter), sinceMs (optional), limit (optional)"
+                hub_list_variables: "List all hub variables (with type, connector and Hub Mesh sharing) and rule-engine variables. Args: type, cursor",
+                hub_get_variable: "Get a variable's value + metadata (type, deviceId, attribute). includeDependents=true also lists the apps that reference a hub variable plus its connector and Hub Mesh details; includeHistory=true adds its changes from the last 24 hours. Other windows: hub_list_device_events(attribute='variable:<name>'), no deviceId/appId. Args: name, includeDependents?, includeHistory?",
+                hub_set_variable: "Set an existing variable's value (the hub checks it against the type), add to a Number/Decimal hub variable, or rename a hub variable. Falls back to rule_engine namespace when no hub var matches. meshShared shares a hub variable over Hub Mesh. Args: name, value | increment | newName (+force?), meshShared?",
+                hub_create_variable: "Create a new hub variable, or several at once. Single: name, type (Number|Decimal|String|Boolean|DateTime), value, confirm=true. Bulk: variables=[{name,type,value},...], confirm=true (mutually exclusive with the single form)",
+                hub_delete_variable: "Permanently delete a variable (DESTRUCTIVE — also removes its connector if any). Args: name, confirm=true, [force=true if apps or rules use it]",
+                hub_create_connector: "Create a virtual-device connector for an existing hub variable. connectorType picks a device type the hub offers for it (Number/Decimal: Dimmer|Variable|Volume|ColorTemp|Humidity|Illuminance; default Variable). Args: name, connectorType?, confirm=true",
+                hub_delete_connector: "Remove the connector device for a hub variable (variable itself unchanged). Args: name, confirm=true, [force=true if apps use it]"
             ],
             searchHints: [
                 hub_list_variables: "show all global state connector",
-                hub_get_variable: "read fetch lookup global state which apps use reference depend on dependents consumers in use before rename delete",
-                hub_set_variable: "write update change store global state increment add subtract counter",
+                hub_get_variable: "read fetch lookup global state which apps use reference depend on dependents consumers in use before rename delete history changes",
+                hub_set_variable: "write update change store global state increment add subtract counter rename",
                 hub_create_variable: "add new hub variable global",
                 hub_delete_variable: "remove drop destroy purge cleanup orphan stranded BAT_ stale variable",
                 hub_create_connector: "expose hub variable as virtual device switch dimmer",
-                hub_delete_connector: "unlink delete connector device variable",
-                hub_list_variable_changes: "watch observe changes events recent variable timeline"
+                hub_delete_connector: "unlink delete connector device variable"
             ]
         ],
         hub_manage_rooms: [
@@ -31911,17 +31887,15 @@ def getGatewayConfig() {
             ]
         ],
         hub_read_variables: [
-            description: "Read-only hub-variable inspection: list all variables (with type/connector linkage), get one variable's value + metadata (optionally the apps that reference it), and watch the recent change timeline. All operations are read-only; variable create/set/delete and connectors live in hub_manage_variables.",
-            tools: ["hub_list_variables", "hub_get_variable", "hub_list_variable_changes"],
+            description: "Read-only hub-variable inspection: list all variables (with type/connector linkage), get one variable's value + metadata (optionally the apps that reference it and its recent changes). All operations are read-only; variable create/set/delete and connectors live in hub_manage_variables.",
+            tools: ["hub_list_variables", "hub_get_variable"],
             summaries: [
-                hub_list_variables: "List all hub variables (with type/connector linkage) and rule-engine variables. Args: type, cursor",
-                hub_get_variable: "Get a variable's value + metadata (type, deviceId, attribute). includeDependents=true also lists the apps that reference a hub variable. Args: name, includeDependents?",
-                hub_list_variable_changes: "Recent hub-variable changes from the retained 200-entry history. Args: name?, sinceMs?, limit?"
+                hub_list_variables: "List all hub variables (with type, connector and Hub Mesh sharing) and rule-engine variables. Args: type, cursor",
+                hub_get_variable: "Get a variable's value + metadata (type, deviceId, attribute). includeDependents=true also lists the apps that reference a hub variable plus its connector and Hub Mesh details; includeHistory=true adds its changes from the last 24 hours. Other windows: hub_list_device_events(attribute='variable:<name>'), no deviceId/appId. Args: name, includeDependents?, includeHistory?"
             ],
             searchHints: [
                 hub_list_variables: "show all global state connector variables",
-                hub_get_variable: "read fetch lookup global state variable which apps use reference depend on dependents consumers in use before rename delete",
-                hub_list_variable_changes: "watch observe changes events recent variable timeline"
+                hub_get_variable: "read fetch lookup global state variable which apps use reference depend on dependents consumers in use before rename delete history changes"
             ]
         ],
         hub_manage_devices: [
@@ -32153,7 +32127,7 @@ def getToolDisplayMeta() {
         hub_read_files: [title: "Read Files", summary: "Read-only File Manager access: list and read files."],
         hub_read_rooms: [title: "Read Rooms", summary: "Read-only room queries: list rooms and room details."],
         hub_read_rules: [title: "Read Rules", summary: "Read-only rule introspection: custom rules, Rule Machine rules, Visual Rules, rule health."],
-        hub_read_variables: [title: "Read Variables", summary: "Read-only hub-variable queries: list, get, recent changes."],
+        hub_read_variables: [title: "Read Variables", summary: "Read-only hub-variable queries: list variables and get one."],
         hub_read_dashboards: [title: "Read Dashboards", summary: "Read-only queries for Easy and legacy Hubitat® Dashboards: list and view config."],
         hub_manage_custom_rules: [title: "Manage Custom Rules", summary: "Create, update, delete, test, export, import, and clone custom-engine rules."],
         hub_manage_devices: [title: "Manage Devices", summary: "Control devices and update device properties, plus device queries."],
@@ -32559,7 +32533,6 @@ def executeTool(toolName, args, boolean bpsChecked = false) {
         case "hub_delete_variable": return toolDeleteHubVariable(args)
         case "hub_create_connector": return toolCreateConnector(args)
         case "hub_delete_connector": return toolRemoveConnector(args)
-        case "hub_list_variable_changes": return toolGetVariableHistory(args)
         case "hub_update_mcp_settings": return toolUpdateMcpSettings(args)
         case "hub_update_package": return toolUpdatePackage(args)
         case "hub_get_hsm_status": return toolGetHsmStatus()
@@ -36644,7 +36617,7 @@ To read one attribute, take it from `attributes[]` by name; an absent entry mean
 - Higher limits (50+) may slow the hub; default limit applies otherwise.
 - With neither deviceId nor appId the call returns the location events and the hub's own events (the Logs page's Hub events: reboots, `lowMemory`, startup), newest first, each row tagged `kind: 'location'` or `kind: 'hub'`; `attribute: 'lowMemory'` finds low-memory restarts. A failed hub-events read keeps the location events and adds `hubEventsError`.
 
-- `attribute` filters by event name. For a device it is an attribute (e.g. `switch`); for location-level events it accepts one of `mode`, `hsmStatus`, `hsmAlert`, or a hub-variable name.
+- `attribute` filters by event name. For a device it is an attribute (e.g. `switch`); for location-level events it accepts one of `mode`, `hsmStatus`, `hsmAlert`, or `variable:<name>` for a hub variable.
 - `until` (same formats as `since`) ends the window inclusively, so `since` + `until` returns one bounded slice, e.g. what happened between 02:00 and 02:15. The response echoes it as `untilTimestamp`. `hoursBack` (default 24) always counts back from now, not from `until`: `until` without `since` cuts the window that starts `hoursBack` hours ago, and an `until` before that start is refused. For a slice further back, pass `since` + `until`.
 - Device event rows add `type` (e.g. `command`, `physical`, `digital`), `producedBy` (what caused the event: `{name, appId}` for an app or rule, `{name, deviceId}` for a device, or `{name}` alone such as `Unknown app`), and `triggered` (the app subscriptions the event fired: `[{name, appId, handler}]`) whenever the hub records them. Commands appear as `command-<name>` events (e.g. `attribute: 'command-on'`); their `producedBy` answers "why did this device turn on". A button's own `pushed` row lists the rule it fired in `triggered`, and the device that rule commanded carries that same `appId` in its `producedBy`. Button Controller rules are auto-named like `<button>: button 1 pushed`, so `name` is the app's label, not a description of the event.
 
@@ -36857,46 +36830,87 @@ Exports to the same JSON format Hubitat's UI Export button produces. Three use c
         visual_rule_reference: _vrbGuideSection(),
         variables: '''## Hub Variables
 
-Reference for the hub-variable tools (hub_get_variable, hub_create_variable, hub_delete_variable, hub_create_connector). Per-tool details below.
+Reference for the hub-variable tools (hub_list_variables, hub_get_variable, hub_set_variable, hub_create_variable, hub_delete_variable, hub_create_connector, hub_delete_connector). Per-tool details below. Creates, value changes, increments, renames, deletes and connector changes go through the hub's own Hub Variables page; creates, deletes and connector changes are also read back.
 
-When the hub cannot complete a create or delete, the result is `success:false` with `error` and `note`. The note says whether nothing changed or the hub may have applied part of it; in the second case, read the variable with hub_get_variable before retrying.
+When the hub cannot complete a write, the result is `success:false` with `error` and `note`. The note says whether nothing changed or the hub may or may not have applied it (for example when the hub answered with a page that is not the Hub Variables response, such as a login page); in the second case, read the variable with hub_get_variable before retrying.
 
 ### hub_get_variable
 
-The returned `source` field says which one matched (the hub-variable namespace is searched first, then rule-engine variables). For hub variables it also returns metadata: `type`, plus `deviceId`/`attribute` when a connector is linked.
+The returned `source` field says which one matched (the hub-variable namespace is searched first, then rule-engine variables). For hub variables it also returns metadata: `type`, plus `deviceId`/`attribute` when a connector is linked. A plain get makes no hub request.
 
-**`includeDependents=true` — which apps reference a HUB variable.** Opt-in (off by default) because it costs an extra hub read, and on older firmware a click of the Settings → Hub Variables wizard reveal. Run it before renaming or deleting a hub variable to see what would break — the same registry that gates `hub_delete_variable`'s reference-safety refusal (deleting anyway needs `force=true`).
+**`includeDependents=true` — which apps reference a HUB variable, plus its details.** Opt-in (off by default) because it reads the hub's Hub Variables page; that one read also adds the same connector and Hub Mesh fields as `hub_list_variables` (`connectorType`/`connectorLabel`, `meshShared`, `linked`/`sourceHubName`), or `detailsError` when the page cannot be read. Run it before renaming or deleting a hub variable to see what would break — the same registry that gates `hub_delete_variable`'s reference-safety refusal (deleting anyway needs `force=true`).
 
-- **Source:** the hub's own in-use registry. Current firmware serves it as JSON from the Hub Variables page's data endpoint: each variable lists the apps that use it directly and the apps that use its connector device. Older firmware without that endpoint has no pure-GET dependents document, so the fold reads the Hub Variables page, clicks the per-variable "Show In Use Apps" reveal, and parses the revealed app list. The reveal is a transient wizard-UI toggle (dismissed afterward), not a data change — `hub_get_variable` stays read-only either way.
-- **Result:** `appsUsing` is an array of `{id, label}` (the installed-app id and its user-visible label, e.g. `{"id":"21","label":"MyRule"}`), plus `count` and `coverageNote`. On current firmware `appsUsing` also includes apps that use the variable's connector device (each app once), and `connectorAppsUsing` lists those connector users on their own. The full list is returned (no separate cursor on this tool); consumer lists for one variable are small.
-- **Empty vs unknown:** `appsUsing:[]`, `count:0` means the hub variable is registered but no app currently references it. `includeDependents` applies only to hub variables; it is ignored for a rule-engine variable (no hub in-use registry), so no `appsUsing` field appears. If the registry cannot be read (or, on older firmware, the reveal did not render or renders in-use yet lists no consumers), the response carries a case-specific `dependentsError`/`dependentsNote` rather than a misleading empty list — the whole call still succeeds.
+- **Source:** the hub's own in-use registry, read from the Hub Variables page's data: each variable lists the apps that use it directly and the apps that use its connector device. The read changes nothing.
+- **Result:** `appsUsing` is an array of `{id, label}` (the installed-app id and its user-visible label, e.g. `{"id":"21","label":"MyRule"}`), plus `count` and `coverageNote`. `appsUsing` also includes apps that use the variable's connector device (each app once), and `connectorAppsUsing` lists those connector users on their own. The full list is returned (no separate cursor on this tool); consumer lists for one variable are small.
+- **Empty vs unknown:** `appsUsing:[]`, `count:0` means no app currently references the hub variable. `includeDependents` applies only to hub variables; it is ignored for a rule-engine variable (no hub in-use registry), so no `appsUsing` field appears. If the registry cannot be read, the response carries `dependentsError`/`dependentsNote` rather than a misleading empty list — the whole call still succeeds.
 - **Coverage caveat:** only apps that register Hub Variable use with the hub appear (Rule Machine, Room Lighting, Thermostat Scheduler, and other registering apps — what the page shows in orange). Apps that never register their use, such as webCoRE pistons, are not covered; `coverageNote` says so.
+
+**`includeHistory=true` — the hub variable's recent changes.** Opt-in. Returns `history`: `{events, count, hoursBack}`, the same `variable:<name>` rows `hub_list_device_events(attribute='variable:<name>')` returns for its default window (the last 24 hours, up to 100 rows, newest first; `truncated:true` when more matched). When long values would not fit the response, the oldest rows are left out: `truncated:true`, `count` is the rows kept, and `historyNote` says how to read the rest. For another window or more rows, use `hub_list_device_events` as below. A failed read returns `historyError`/`historyNote` and the call still succeeds. Ignored for a rule-engine variable.
+
+### When a hub variable changed
+
+The hub records each hub-variable change as a location event named `variable:<name>`. `hub_get_variable(includeHistory=true)` returns the last 24 hours. Read any window with `hub_list_device_events(attribute='variable:<name>')` (in `hub_read_devices`), with no `deviceId` or `appId`. The name must match exactly, `variable:` prefix included; `attribute='<name>'` alone returns nothing. The default window is the last 24 hours; pass `hoursBack` (max 168) or `since`/`until` for another window, and `limit` (max 500) for more rows. Rows come newest first and carry the hub's event time. A renamed variable's earlier rows keep its old name, and retention is the hub's own location-event history.
+
+### hub_set_variable: value
+
+For an existing hub variable the tool sends the value to the hub's Hub Variables page, which checks it against the variable's type and refuses it when it does not fit: the result is `success:false` with the hub's reason in `error` (for example "The value does not match the variable type.", followed by what a Number, Decimal or Boolean takes) and nothing is changed. The value is text, a number, or `true`/`false`; the tool itself refuses null, a JSON object or a JSON array before anything is sent (a DateTime also takes a `{date, time}` map). The hub stores the text as sent, so the tool sends one canonical form: Number a whole number in the 64-bit (Java Long) range (`"+7"` is sent as `7`, and `5.0` or `"5.0"` as `5`, as `hub_create_variable` does; a fraction is refused by the hub), Decimal plain digits (`1e3` as `1000`, `0.0000001` as is; the exponent form only when the plain digits would exceed the hub's 1024-character limit), Boolean `true`/`false` in any case, String any text. A DateTime keeps its kind (see "DateTime kinds"), hub-local with offsets ignored and seconds dropped: a date-and-time variable takes `2026-03-05T08:15` or `{date, time}`, a date-only one `2026-03-05` or `{date}` (stored as `2026-03-05T99:99:99.999-9999`), a time-only one `08:15` or `{time}` (stored as `9999-99-99T08:15:00.000` plus the hub zone's current offset). Each also takes its own stored form, so a value read with `hub_get_variable` can be written back unchanged. A value of another kind is refused rather than changing the kind.
+
+The write carries the stored text the tool read just before it; if another write changed the variable in between, the hub changes nothing and the result says so: read the variable again, then retry. The result's `value` is what the tool sent, in the variable's type as `hub_get_variable` returns it: a Number or Decimal is a JSON number and a Boolean a JSON boolean (`"+7"` comes back as `7`), a String or DateTime the stored text. If the variable was deleted or renamed after the tool's first read, the result says it no longer exists and nothing is changed. A variable linked from another hub over Hub Mesh is changed on its source hub, so a set on the mirror fails and changes nothing. A name that is not a hub variable is stored as a rule-engine variable.
 
 ### hub_set_variable: increment
 
-`increment` (a number, negative to subtract) adds to a Number or Decimal hub variable in one hub operation (the platform's addValueToGlobalVar), so two clients incrementing at once cannot lose an update the way a read-then-set can. Send it alone (not with `value` or `meshShared`). The result carries `previousValue` and the new `value`, read just before and just after the add, so another client's change in between shows in them; a Number variable rounds a fractional result. A variable linked from another hub over Hub Mesh cannot be incremented here. Because a retried increment adds again, check `value` before retrying a call whose response was lost.
+`increment` (a number, negative to subtract) adds to a Number or Decimal hub variable. Send it alone (not with `value`, `newName` or `meshShared`). A Number takes a whole amount only; a fraction is refused before anything is sent. The tool reads the stored value and writes the sum on condition that the value is still the one read; when another write lands in between, it reads again and retries, up to five attempts. An amount longer than 1024 characters written out in digits (such as `1e999999999`) is refused before anything is sent, and a stored value that is not a number, empty, or that long is reported without a write; set a number with `value` first. The result carries `previousValue` and `value` from the write that applied. Because a retried call adds again, check `value` before repeating a call whose response was lost.
 
-### hub_list_variables: type
+### hub_set_variable: newName
+
+`newName` renames a hub variable. Send it alone (not with `value`, `increment` or `meshShared`; `force` may go with it); a rule-engine variable cannot be renamed. The hub keeps the value and the connector (its label follows the new name), and repoints each Rule Machine rule's triggers, conditions, set-variable actions and `%name%` text to the new name. It does not move a running rule's subscription, which stays on `variable:<old name>` until the rule's Done runs again, so the tool first reads which apps use the variable directly (what `hub_get_variable(includeDependents=true)` lists; apps that use only its connector device are unaffected, since the device keeps its id) and, after the rename, presses Done once on each running or paused Rule Machine rule among them, then checks that it no longer subscribes to `variable:<old name>`, subscribes to `variable:<new name>` if the old name was one of its triggers, and is still running or paused as before. A paused rule stays paused. A stopped rule is left alone: Done would start it, and Start subscribes to the new name. When an app that is not a Rule Machine rule uses the variable (a Button Rule, the Hub Mesh app of a shared variable, any other app), or an app's status page or the list of apps cannot be read, the rename is refused and nothing is changed, naming those apps; pass `force=true` to rename anyway (their handling of a rename is not verified). A rename is always refused when `newName` is the current name (a case-only change is allowed) or when an app that uses the variable is in Protected apps; `force` does not override protection. The hub checks the new name and refuses a bad one or one already in use, with its reason in `error`. When the outcome is unknown, check both names with hub_get_variable: if only the new name exists, the rename landed, so do not rename again; open each rule in `rulesPendingDone` and press Done so it listens on the new name. If the old name still exists, retry the rename. The tool does not refuse a rename of a Hub Mesh mirror; the hub's own rename decides. The result carries `name` (the new name), `previousName`, and, when not empty, `rulesUpdated` (rules whose Done ran and moved the subscription), `rulesStopped` (stopped rules left alone) and `appsNotUpdated` (other apps, only with `force`), each as `[{id, label}]`. When a rule's Done is rejected or fails, or afterwards its subscriptions cannot be read, it still subscribes to the old name, or a rule triggered by the variable does not subscribe to the new name, the result is `success:false` with `renamed:true` and `rulesNotUpdated` (`[{id, label, reason}]`): the variable WAS renamed, so do not rename it again; open each listed rule and press Done (or Stop, then Start). Done is never sent twice. Change events from before the rename stay under `variable:<old name>`; later ones are under the new name.
+
+### hub_list_variables
 
 `type` (Number, Decimal, String, Boolean, DateTime) lists only hub variables of that type; rule-engine variables are left out of a filtered listing.
+
+Each hub variable row carries `name`, `value`, `type`, `deviceId`/`attribute` (its connector device, null without one) and `source:"hub"`, plus from the Hub Variables page:
+- `connectorType` and `connectorLabel` when a connector exists;
+- `meshShared` — this hub shares the variable over Hub Mesh;
+- `linked` — the variable is a Hub Mesh mirror of another hub's variable, with `sourceHubName` naming that hub.
+
+A DateTime row also carries `dateTimeKind` (`datetime`, `date` or `time`), read from its stored value; see "DateTime kinds".
+
+If that page cannot be read, the rows keep their other fields and the response carries `detailsError` (`hub_get_variable(includeDependents=true)` does the same). Which apps use a variable is read one variable at a time with `hub_get_variable(includeDependents=true)`.
+
+### DateTime kinds
+
+The hub stores every DateTime value as `yyyy-MM-ddTHH:mm:ss.SSSZ` in hub time, and only the value tells the kinds apart:
+- date and time: `2026-03-05T08:15:00.000-0500`;
+- date only: the time part is the marker `99:99:99.999-9999`, e.g. `2026-03-05T99:99:99.999-9999`;
+- time only: the date part is the marker `9999-99-99`, e.g. `9999-99-99T08:15:00.000-0500` (the offset is the hub zone's offset when it was written).
+
+`hub_get_variable` and `hub_list_variables` return `value` exactly as stored, plus `dateTimeKind`. Read the 99/9999 parts as "not set", not as a date or time.
 
 ### hub_create_variable
 
 Create a new hub variable (global variable visible to apps and Rule Machine), one at a time or several in one call. Single form: name + type + value.
 
-For DateTime, pass hub-local `yyyy-MM-ddTHH:mm` or `{date,time}`. Supplied offsets are ignored; seconds and fractions are discarded. The stored value uses the hub timezone for that date.
+A DateTime variable is one of three kinds, set by the initial value (hub-local; supplied offsets are ignored, seconds and fractions dropped):
+- date and time: `yyyy-MM-ddTHH:mm` (or a space for the T, or `{date, time}`);
+- date only: `yyyy-MM-dd` (or `{date}`);
+- time only: `HH:mm` (or `{time}`).
+
+A map takes only the keys `date` and `time`; any other key is refused before anything is written (`hub_set_variable` does the same).
+
+The read-back must show the requested kind. "DateTime kinds" above shows how the hub stores each one.
 
 **Bulk form:**
 - `variables=[{name,type,value}, ...]` — mutually exclusive with the single form (i.e. mutually exclusive with `name`/`type`/`value`).
-- Bulk items are created sequentially; each succeeds or fails independently and the result reports per-item status.
+- Bulk items are created in order; each succeeds or fails independently and the result reports per-item status. An item may carry only `name`, `type` and `value`; any other key fails that item and is named in its `error`.
 
 **Why create first (vs hub_set_variable):**
-- Use this before `hub_set_variable` for a name that doesn't exist yet — Hubitat's `setGlobalVar` cannot create, only update.
-- Creation isn't exposed via the public app API, so the tool uses the hub's own Hub Variables page: one create request on current firmware, the Settings → Hub Variables wizard on older firmware. Either way it reads the variable back and fails if it did not appear; on current firmware it also fails when the stored type or value differs from the request.
+- Use this before `hub_set_variable` for a name that doesn't exist yet — `hub_set_variable` does not create hub variables.
+- Creation isn't exposed via the public app API, so the tool sends one create request to the hub's own Hub Variables page, reads the variable back, and fails if it did not appear or its stored type, value or DateTime kind differs from the request. When the hub refuses the request, the error carries the hub's reason and nothing is created.
 
 **Constraints:**
-- Name must not contain any of these characters: `' " \\ ~ [ : ] < >`. (This applies to the single-form `name` and to each bulk item's `name`.)
-- A String variable's initial value must be non-empty (an empty String reports success but never persists).
+- The hub checks names itself and refuses a bad or duplicate name before writing; its message, which states the naming rules, comes back in `error` (for a bulk item, in that item's `error`).
+- The value is sent as `hub_set_variable` sends it (see "hub_set_variable: value"): canonical text (`TRUE` becomes `true`, `+7` becomes `7`, `1e3` becomes `1000`), checked by the hub against the type. A value that does not fit is refused with the hub's reason and nothing is created; a JSON object or array is refused before anything is sent. An empty String is a valid value.
 
 **Expose to device-only apps:**
 - To also expose the variable to device-only apps, follow up with `hub_create_connector`.
@@ -36905,10 +36919,10 @@ For DateTime, pass hub-local `yyyy-MM-ddTHH:mm` or `{date,time}`. Supplied offse
 
 Useful for sweeping orphaned `BAT_E2E_*` artifacts after CI runs, removing stale lease variables, or general cleanup.
 
-DESTRUCTIVE, no undo; requires `confirm=true` plus a backup <24h. Detects whether the name is a hub variable or a rule_engine variable. Deleting a hub variable also deletes its connector device when one exists (`connectorDeleted` in the response).
+DESTRUCTIVE, no undo; requires `confirm=true` plus a backup <24h. Detects whether the name is a hub variable or a rule_engine variable. Deleting a hub variable also deletes its connector device when one exists (`connectorDeleted` in the response), and a rule-engine variable of the same name if there is one (`ruleEngineCopyDeleted:true`; otherwise `false`), so the name is gone from both stores.
 
 **Why the reference-safety refusal matters:** deleting a variable something still uses silently breaks it — null lookups → false conditions, and a literal `%varname%` left in substitutions. Without `force=true` the tool refuses when:
-- the hub's own in-use registry marks a hub variable as used (what Settings → Hub Variables shows in orange; Rule Machine and other registering apps appear there). On current firmware this includes apps that use the variable's connector device, and the refusal names each app as `label (id=N)`;
+- the hub's own in-use registry marks a hub variable as used (what Settings → Hub Variables shows in orange; Rule Machine and other registering apps appear there). This includes apps that use the variable's connector device, and the refusal names each app as `label (id=N)`;
 - that registry cannot be read, since unknown is not the same as unused. The refusal includes the reason, and a forced delete returns it in `platformInUseError`;
 - one of this server's child rules names the variable, quoted or as a `%name%` substitution.
 
@@ -36916,19 +36930,15 @@ Apps that never register their use, such as webCoRE pistons, cannot be seen by a
 
 Deleting a Hub Mesh **linked mirror** (a local copy of a peer's shared variable) is an UNLINK — see the "Hub Mesh: sharing and linking hub variables" subsection below. There the generic in-use refusal is relaxed (a clean mirror unlinks without `force`); `force=true` is needed when a real local app uses the mirror OR when that use can't be confirmed (`inUseByApps` true or unreadable), not when `inUseByApps` is confirmed false.
 
-### hub_list_variable_changes
-
-Audit/debug what changed a hub variable and when, without polling hub_get_variable. This durable buffer retains the latest 200 subscribed changes across app and hub restarts. It is not a complete history — an empty or partial result does NOT mean the variable never changed. Names are rewritten on variable rename, and sinceMs includes events at the boundary. The hub's separate location-event history is available through hub_list_device_events with no deviceId; its retention and timestamps differ.
-
 ### hub_create_connector
 
-`connectorType` picks the connector device type; the default is `Variable`. On current firmware the hub lists the types it offers for each variable, and a `connectorType` it does not offer is refused before anything is created (the error lists the offered types). When `connectorType` is omitted and `Variable` is not offered, the first offered type is used. The full Number/Decimal set is: Dimmer, Variable, Volume, ColorTemp, Humidity, Illuminance. Older firmware only shows a type chooser for Number/Decimal vars and ignores `connectorType` for String/Boolean/DateTime.
+`connectorType` picks the connector device type; the default is `Variable`. The hub lists the types it offers for each variable, and a `connectorType` it does not offer is refused before anything is created (the error lists the offered types). When `connectorType` is omitted and `Variable` is not offered, the first offered type is used. The full Number/Decimal set is: Dimmer, Variable, Volume, ColorTemp, Humidity, Illuminance.
 
 ### hub_delete_connector
 
 Deletes the connector DEVICE backing a hub variable. DESTRUCTIVE and not undoable — the connector device is removed, but the hub variable itself and its value are unchanged. `confirm=true` required. No-op if the variable has no connector.
 
-On current firmware the hub reports which apps use the connector device. Without `force=true` the tool refuses when any app does, naming each as `label (id=N)`, and also when that use cannot be read (the refusal says why). Pass `force=true` to delete anyway; the result's `brokenConsumers` lists the apps that used it. When that use could not be read, the result has `consumersUnknown: true` instead. Older firmware deletes the device without this check.
+The hub reports which apps use the connector device. Without `force=true` the tool refuses when any app does, naming each as `label (id=N)`, and also when that use cannot be read (the refusal says why). Pass `force=true` to delete anyway; the result's `brokenConsumers` lists the apps that used it. When that use could not be read, the result has `consumersUnknown: true` instead. On a hub with the auto-generated Easy Mobile Dashboards, every connector is used by dashboards such as "All Devices" and "Devices without room", so its delete needs `force=true`.
 
 ### Hub Mesh: sharing and linking hub variables
 
