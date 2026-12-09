@@ -2371,8 +2371,8 @@ def _decodeHeaderValue(String value) {
 // name/version/title are null when that message declared no clientInfo. On a read failure the
 // result carries an `error` key instead, so a caller can say so rather than reporting "no
 // client" as if nobody had connected.
-// A report scrubs the strings on both sides of the flattening, as _bugReportField does. Other
-// callers skip the scrub: it would cost every tool result.
+// forReport renders the client's strings through _bugReportField. It is opt-in because the
+// identity is read for every tool result, and the scrub is too costly to run there.
 def mcpClientIdentity(boolean forReport = false) {
     def clean = { v -> forReport && v != null ? _bugReportField(v) : _mcpClientString(v) }
     try {
@@ -2414,7 +2414,7 @@ def mcpClientIdentity(boolean forReport = false) {
     } catch (Throwable e) {
         // The message can quote the request body (a parse error does), so it is flattened,
         // capped and credential-scrubbed before it reaches the log or a report.
-        String detail = "${e.class.simpleName}: ${_bugReportField(e.message)}".toString()
+        String detail = "${e.class.simpleName}: ${forReport ? _bugReportField(e.message) : _bugReportScrubSecrets(_mcpClientString(e.message))}".toString()
         try {
             mcpLog("warn", "server", "MCP client identity read failed: ${detail}")
         } catch (Throwable ignored) {
@@ -2457,10 +2457,10 @@ private boolean _openAiClientRequest() {
 
 // Client-supplied text is echoed into logs and into markdown headed for a public issue tracker,
 // so a defective client could otherwise bloat it or inject structure into the report it lands in.
-private String _mcpClientString(value) {
+private String _mcpClientString(value, Integer maxChars = 120) {
     if (value == null) return null
     String s = value.toString().replaceAll(/[\r\n\t`]/, " ").replaceAll(/ {2,}/, " ").trim()
-    if (s.length() > 120) s = s.substring(0, 120)
+    if (maxChars != null && s.length() > maxChars) s = s.substring(0, maxChars)
     return s.isEmpty() ? null : s
 }
 

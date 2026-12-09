@@ -15060,8 +15060,9 @@ def updated() {}
         for kept in ("{includeToken: true,responseStatusCode=401}", 'includeToken=true,status="401"'):
             assert kept in report, f"a flag and the field after it were redacted as a credential: {report!r}"
         # Also a short quoted value after a prose key, an escaped-quote value after `=`, a header
-        # value inside an inline object (the rest of the object survives), a bare Api-Key, and a
-        # padded password whose status code survives.
+        # value inside an inline object (the rest of the object survives), a bare Api-Key, a
+        # padded password whose status code survives, and a header value whose closing bracket
+        # ends a sentence.
         for redacted in ('auth="<redacted>"', r'clientSecret=\"<redacted>\"',
                          "{X-Client-Secret: <redacted>,status:401}", "Api-Key: <redacted>",
                          "password: <redacted> 401 Unauthorized",
@@ -15075,9 +15076,12 @@ def updated() {}
                 f"credential {leaked!r} survived into the private-mode report: {report!r}")
 
         # A long paste once overflowed the hub's stack inside the scrubber, so the call failed;
-        # a long dotted run was rescanned from every dot. Each is about 10-20 KB here.
+        # a long dotted run was rescanned from every dot. Each is about 10-20 KB here. A long
+        # hyphenated run and a long escaped-JSON value overflowed the stack the same way.
         long_paste = ('password="' + "a" * 20000 + '" here\n'
-                      + "a." * 5000 + " token=fakeLong1")
+                      + "a." * 5000 + " token=fakeLong1\n"
+                      + "a-" * 5000 + "\n"
+                      + '{\\"clientSecret\\":\\"' + "a" * 20000 + '\\"}')
         long_result = _report({
             "issueType": "bug",
             "title": "E2E long-paste probe",
@@ -15105,6 +15109,30 @@ def updated() {}
         assert not leaked_fields, f"agent-supplied fields leaked {leaked_fields}: {field_blob[:800]!r}"
         assert long_result.get("failingTool") == "hub_set_rule token=<redacted>", (
             f"failingTool was not scrubbed: {long_result.get('failingTool')!r}")
+
+        # The client's self-reported name is rendered into the report too, so a credential in it
+        # is scrubbed there, backtick included. Identity is read from the request in hand.
+        self_resp = self.client.raw_request({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {
+                "name": "hub_report_issue",
+                "arguments": {"issueType": "bug", "title": "E2E self-report probe",
+                              "expected": "n/a", "actual": "n/a", "verbatimToolCalls": "n/a"},
+                "_meta": {
+                    "io.modelcontextprotocol/clientInfo": {
+                        "name": "hubitat-e2e-probe token=`fakeSelf1`", "version": "9.9.9",
+                    },
+                    "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSION,
+                },
+            },
+        })
+        assert self_resp.status_code == 200, f"self-report probe got HTTP {self_resp.status_code}"
+        self_result = json.loads(self_resp.json()["result"]["content"][0]["text"])
+        assert self_result.get("success") is True, f"self-report probe failed: {str(self_result)[:300]}"
+        self_blob = json.dumps(self_result) + unquote_plus(self_result.get("submitUrl") or "")
+        assert "fakeSelf1" not in self_blob, f"the client's self-reported name leaked: {self_blob[:800]!r}"
+        assert "hubitat-e2e-probe token=<redacted>" in (self_result.get("report") or ""), (
+            f"the scrubbed client name is missing from the report: {self_blob[:800]!r}")
 
         # Public mode withholds both pasted sections outright, credentials or not, and
         # includeRawLogs=true cannot opt them back in.

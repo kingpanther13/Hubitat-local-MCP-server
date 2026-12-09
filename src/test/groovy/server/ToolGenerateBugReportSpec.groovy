@@ -622,6 +622,9 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         then:
         [result.report, result.suggestedTitle, url, result.failingTool, result.missingContext.toString()].every { !it?.contains(secret) }
 
+        and: 'the field is still rendered, not dropped'
+        [result.report, url].any { it.contains(value.take(8)) }
+
         where:
         field         | value                                                      | secret
         // Flattening turned the backtick into a space, and token= then a space is not a value.
@@ -629,12 +632,43 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'llmModel'    | 'opus token=`fakeTick64`'                                  | 'fakeTick64'
         'failingTool' | 'hub_set_rule token=`fakeTick65`'                          | 'fakeTick65'
         'nativeAppId' | '12 token=`fakeTick66`'                                    | 'fakeTick66'
-        // The 120-character cut left a 15-character head the colon rule's length test passed over.
+        // Cutting before the scrub left a head shorter than the colon rule's 16 characters.
         'llmClient'   | ('c' * 92) + ' clientSecret: fakeCut67aB3dE6gH9jK2mN5'    | 'fakeCut67'
         // Flattening joins a value on the next line to its key, so the result is scrubbed again.
         'llmClient'   | 'Claude password:\nfakeNext73x'                           | 'fakeNext73x'
         'llmModel'    | 'opus X-Client-Secret:\r\nabc123fakeNext74'               | 'fakeNext74'
         'failingTool' | 'hub_set_rule Authorization:\nBearer fakeNext75'          | 'fakeNext75'
+        // A next-line value near the cut: the cut comes after the last scrub, not before it.
+        'llmClient'   | ('c' * 92) + ' clientSecret:\nfakeNxCut79aB3dE6gH9jK2mN5' | 'fakeNxCut79'
+        'llmModel'    | ('m' * 107) + ' password:\nfakeP80xyz'                  | 'fakeP'
+    }
+
+    def "the report reads the client identity in its scrubbing mode"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+        List modes = []
+        script.metaClass.mcpClientIdentity = { boolean forReport = false -> modes << forReport; [client: clientRecord()] }
+
+        when:
+        script.toolGenerateBugReport(baseArgs())
+
+        then: 'a plain read flattens before any scrub, which a backtick in the name gets through'
+        modes == [true]
+    }
+
+    @Unroll
+    def "scrubbing twice changes nothing: #payload"() {
+        expect: 'a field is scrubbed before and after flattening, so a placeholder must survive a second pass'
+        String once = script._bugReportScrubSecrets(payload)
+        script._bugReportScrubSecrets(once) == once
+
+        where:
+        payload << [
+            'token=abc123', 'password: hunter22', 'clientSecret: fakeAbcdef1234567890', 'X-Client-Secret: abc123)def',
+            'Authorization: Bearer abc', 'Cookie: a=b; c=d', 'password="abc next', '{\\"clientSecret\\":\\"ab\\"}',
+            'secret: \'abc\'', 'clientSecret: true,YWJjZGVmZ2hpamtsbW5vcA==', 'api_key=<redacted>x',
+        ]
     }
 
     def "a credential in the client's self-reported name is redacted"() {
@@ -2109,7 +2143,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'includeToken=true,',
             'flags includeToken=true; next',
             '{includeToken: true,responseStatusCode=401}',
-            '{includeToken: true,status:401}',
+            '{includeToken: true,responseStatusCode:4011}',
             // A next field's value may be quoted; only bare padding ends a credential.
             'includeToken=true,status="401"',
             "includeToken=true,status='ok'",
@@ -2122,7 +2156,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         given:
         String text = (unit * (20000 / unit.size())) + ' then token=s3cretQ9 here'
 
-        // Compile the patterns first, so elapsed measures the scan alone.
+        // Warm up class loading and the JIT first, so elapsed measures the scan, not start-up.
         script._bugReportScrubSecrets('warm-up token=abc')
 
         when: 'an unbounded prefix rescanned a dotted run from every dot (tens of seconds), and a repeated hyphen group overflowed the stack'

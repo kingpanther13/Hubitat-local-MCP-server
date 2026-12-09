@@ -631,13 +631,15 @@ private String _bugReportSubmitUrl(String issueType, String suggestedTitle, Map 
     return url.toString()
 }
 
-// Agent-supplied values are matched raw when scoping logs, so they are scrubbed only where they
-// are rendered. The text is scrubbed on both sides of the flattening: before it, because
-// flattening turns token=`abc` into token= abc (no longer read as a value) and the
-// 120-character cut can shorten a credential below a rule's length test; after it, because
-// flattening joins a value on the next line (password:\nhunter2) to its key.
+// Text rendered into a report on one line: agent fields, the client's self-report, a log tag.
+// failingTool and nativeAppId are matched raw when scoping logs, so fields are scrubbed only where
+// they are rendered. The text is scrubbed on both sides of the flattening: before it, because
+// flattening turns token=`abc` into token= abc (no longer read as a value); after it, because
+// flattening joins a value on the next line (password:\nhunter2) to its key. The 120-character
+// cut comes last, so it cannot shorten a credential below a rule's length test.
 private String _bugReportField(value) {
-    return _bugReportScrubSecrets(_mcpClientString(_bugReportScrubSecrets(value?.toString())))
+    String s = _bugReportScrubSecrets(_mcpClientString(_bugReportScrubSecrets(value?.toString()), null))
+    return _mcpClientString(s)
 }
 
 private String _bugReportFormatLogEntry(entry) {
@@ -792,8 +794,8 @@ _Add any other context, screenshots, or transcripts when filing._
 // headed for a public issue tracker -- redact in BOTH privacy modes, not just public.
 private String _bugReportScrubSecrets(String text) {
     if (text == null) return null
-    // Each pattern ends at the credential, never at the end of the line (except a Cookie header,
-    // below), so evidence sitting next to a secret (the following log line, a closing quote, the
+    // Each pattern ends at the credential, never at the end of the line (except a Cookie header
+    // and an unclosed escaped-JSON value, below), so evidence sitting next to a secret (the following log line, a closing quote, the
     // URL) survives.
     // Tool arguments and results are camelCase (clientSecret, peerToken, wifiPassword), and the
     // lookbehinds below stop the plain names from matching inside such a word, so a compound
@@ -819,7 +821,9 @@ private String _bugReportScrubSecrets(String text) {
     // A flag or a null field (includeToken=true, hasStoredPassword:false) holds no credential,
     // and redacting it only hides what the call asked for. It counts as a flag only where the
     // value ends (a comma or semicolon then a space or the end of the text counts), a structure
-    // closes or the next field starts; `true,hunter2` is a credential that begins with a flag.
+    // closes or the next field starts; `true,hunter2` is a credential that begins with a flag,
+    // while `true, hunter2` (with a space) reads as a flag, then prose, and is kept: an accepted
+    // cost.
     // A next field's `=` has its value (a character or a quote) right after it. Base64 padding
     // (YWJj==, aGk=) ends at a space or the end, so it ends a credential instead. A field name
     // cannot be told from a base64 value, so `= 401` after one is not taken as a field: in
@@ -854,15 +858,16 @@ private String _bugReportScrubSecrets(String text) {
     out = out.replaceAll(/(?i)(${keyed}\\?["'])(?![ \t]*<redacted>)[ \t]*\S+/, '$1<redacted>')
     // A header name (X-Client-Secret:, X-Auth-Token:, a bare Api-Key:) is not prose, but a
     // hyphenated word in a sentence ("the one-time-token: expired") looks the same. So the value
-    // must look like a credential: a digit or a marker (= + / _ ~, or an inner dot), or 16+
-    // characters -- looser than the 16+-with-a-digit gate the bare-key colon rule uses below. A
-    // value of up to 15 characters with no digit or marker (letters, `-`, and punctuation such as
-    // @ ! #) is missed; that is the price of leaving such prose readable. After a scheme word
+    // must look like a credential: a digit or a marker (= + / _ ~, an inner dot, or an inner
+    // closing bracket), or 16+ characters -- looser than the 16+-with-a-digit-or-marker gate the
+    // bare-key colon rule uses below. A value of up to 15 characters with no digit or marker
+    // (letters, `-`, and punctuation such as @ ! #) is missed; that is the price of leaving such
+    // prose readable. After a scheme word
     // (Bearer, Basic, Digest, Token) any value goes: the scheme shows it is a header value.
     // Authorization and Cookie headers have their own rules below.
     // The value ends at whitespace, a quote or a closing bracket that closes a structure. A run
-    // of closing brackets followed by more value (abc)def, abc]]def, a leading )abc) is part of
-    // the credential; a dot after it counts as more value only when another value character
+    // of closing brackets followed by more value (`abc)def`, `abc]]def`, a leading `)abc`) is part
+    // of the credential; a dot after it counts as more value only when another value character
     // follows, so a sentence ending in "abc123)." keeps its bracket.
     String hv = /(?:[^\s"',;})\]]|[})\]]++(?=[^\s"',;})\].]|\.[^\s"',;})\]]))/
     // A comma or semicolon inside the value is crossed, unless a space, the end of the text or the
