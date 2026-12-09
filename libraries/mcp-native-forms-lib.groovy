@@ -338,6 +338,12 @@ void _nfForgetApp(Object id, boolean everyCaller = true) {
     }
 }
 
+// Drops every caller's kept pages of every app, after a change any page may list: a hub variable renamed or deleted
+// leaves every variable selector's options stale, not only those of the apps that use it.
+void _nfForgetAllApps() {
+    [NATIVE_FORM_CONTEXTS, NATIVE_FORM_OVERSIZED].each { Map kept -> kept.clear() }
+}
+
 private String _nfOneCallAdvice() {
     'Open it again and send the open, the submits and the Done (or Dones) that save the page in one call, using the controlIds from that page or from hub_get_app_config; a call holds at most 16 steps, so a larger change goes in several such calls, each with its own open and Dones. See Native Rule Forms in hub_get_tool_guide(section=\'set_rule_reference\').'
 }

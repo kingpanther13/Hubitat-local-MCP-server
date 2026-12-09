@@ -186,14 +186,12 @@ private void _attachHubVarHistory(Map found, String name) {
 // fields: long String values would otherwise replace the whole result, current value included, with a size error.
 private int _hubVarHistoryBudgetBytes() { _responseSizeLimitBytes() - 4000 }
 
-// Drops the oldest events (the list is newest first) until the result fits its budget. Each candidate is measured the
-// way the guard measures it: JSON text inside the result envelope, then escaped once more for the relay, so text full
-// of backslashes or quotes is counted at its real size. Returns true when it dropped any.
+// Drops the oldest events (the list is newest first) until the result fits its budget, each candidate measured as
+// the guard measures it (_toolResultEnvelopeBytes). Returns true when it dropped any.
 private boolean _hubVarHistoryFit(Map found, Map history, String note) {
     List events = (history.events instanceof List) ? history.events : []
-    Closure bytes = { Map candidate -> _toolResultEnvelopeBytes(candidate) }
-    if (bytes(found + [history: history]) <= _hubVarHistoryBudgetBytes()) return false
-    Closure fits = { n -> bytes(found + [history: history + [events: events.take(n), count: n, truncated: true], historyNote: note]) <= _hubVarHistoryBudgetBytes() }
+    if (_toolResultEnvelopeBytes(found + [history: history]) <= _hubVarHistoryBudgetBytes()) return false
+    Closure fits = { n -> _toolResultEnvelopeBytes(found + [history: history + [events: events.take(n), count: n, truncated: true], historyNote: note]) <= _hubVarHistoryBudgetBytes() }
     int lo = 0, hi = events.size() - 1
     while (lo < hi) {
         int mid = (int) ((lo + hi + 1) / 2)
@@ -1063,7 +1061,7 @@ private Map _renameHubVariable(String name, newName, boolean force) {
     try { _hubVarsNativePost("rename", [name: name, newName: target]) }
     catch (Exception e) {
         if (_hubVarsRefused(e)) return _hubVarsPostFailure("hub_set_variable", e)
-        _hubVarsForgetForms(users)
+        _nfForgetAllApps()
         List pending = users.rules.findAll { !it.stopped }.collect { [id: it.id, label: it.label] }
         String doneText = pending ? " Then open each rule in rulesPendingDone and press Done so it listens on '${target}'." : ""
         Map failure = _hubVarsFailureWithNote("hub_set_variable", e.message ?: e.class.simpleName,
@@ -1073,7 +1071,7 @@ private Map _renameHubVariable(String name, newName, boolean force) {
         return failure
     }
     mcpLog("info", "hub-vars", "Renamed hub variable '${name}' to '${target}'")
-    _hubVarsForgetForms(users)
+    _nfForgetAllApps()
     List updated = [], notUpdated = []
     users.rules.findAll { !it.stopped }.each { rule ->
         String reason = _hubVarsRenameDone(rule, name, target)
@@ -1094,12 +1092,6 @@ private Map _renameHubVariable(String name, newName, boolean force) {
                 note: "The variable WAS renamed; do not rename it again. Open each rule in rulesNotUpdated and press Done (or Stop, then Start) so it listens on '${target}'.${stoppedText}${forcedText} ${events} See hub_get_tool_guide(section='variables').".toString()]
     }
     return [success: true, name: target, previousName: name, source: "hub"] + lists + [note: "${events}${stoppedText}${forcedText}".toString()]
-}
-
-// The hub rewrites the settings of every app using the variable, so pages of those apps kept by hub_set_rule or
-// hub_set_native_app form steps hold the old name in their options and defaults: drop every caller's.
-private void _hubVarsForgetForms(Map users) {
-    (users.rules + users.others).each { _nfForgetApp(it.id) }
 }
 
 // The apps that use the variable directly (usedBy), each classified from its App Status page. Apps using it through
@@ -1579,7 +1571,11 @@ def toolDeleteHubVariable(args) {
         // A mesh mirror acknowledges use because the hub counts the mesh link itself as one;
         // inUseByApps gated it above.
         try { _hubVarsNativePost("remove", [name: varName, acknowledgeUse: force || linkedMirrorRow != null]) }
-        catch (Exception e) { return _hubVarsPostFailure("hub_delete_variable", e) }
+        catch (Exception e) {
+            if (!_hubVarsRefused(e)) _nfForgetAllApps()
+            return _hubVarsPostFailure("hub_delete_variable", e)
+        }
+        _nfForgetAllApps()
         def stillThere
         try { stillThere = getGlobalVar(varName) }
         catch (Exception e) { return _hubVarsNativeFailure("hub_delete_variable", "could not verify whether '${varName}' was deleted: ${e.message}") }
@@ -1694,7 +1690,7 @@ def _getAllToolDefinitions_partVariables() {
                     name: [type: "string", description: "Variable name"],
                     value: [description: "New value: text, a number, or true/false; not a JSON object or array.[[FLAT_TRIM]] A DateTime takes text such as 2026-02-04T14:00 or a {date, time} map. Optional when meshShared is given.[[/FLAT_TRIM]]"],
                     increment: [type: "number", description: "[[FLAT_TRIM]]Add this amount to a Number/Decimal hub variable (instead of value; send alone). A Number takes a whole amount only.[[/FLAT_TRIM]]"],
-                    newName: [type: "string", description: "Rename this hub variable.[[FLAT_TRIM]] Send alone (force may go with it). The hub keeps the value and connector and repoints Rule Machine rules to the new name; the tool then presses Done on each running or paused rule that uses it so it listens on the new name. Refused when another kind of app uses it, unless force=true; always refused when it is the current name or an app using it is protected. Change events from before the rename stay under the old name.[[/FLAT_TRIM]]"],
+                    newName: [type: "string", description: "Rename this hub variable.[[FLAT_TRIM]] Send alone (force may go with it). The hub keeps the value and connector and repoints Rule Machine rules to the new name; the tool then presses Done on each running or paused rule that uses it so it listens on the new name. Refused when another kind of app uses it, unless force=true; always refused when it is the current name or an app using it is protected. Change events from before the rename stay under the old name. It drops every kept hub_set_rule or hub_set_native_app form page, so reopen a form in progress.[[/FLAT_TRIM]]"],
                     force: [type: "boolean", description: "With newName only: rename even when apps other than Rule Machine rules use the variable.[[FLAT_TRIM]] Their handling of a rename is not verified; they come back in appsNotUpdated. Does not override Protected apps.[[/FLAT_TRIM]]"],
                     meshShared: [type: "boolean", description: "Hub Mesh: share/unshare this hub variable.[[FLAT_TRIM]] true shares into the mesh, false unshares; hub variables only; may accompany value or stand alone.[[/FLAT_TRIM]]"]
                 ],

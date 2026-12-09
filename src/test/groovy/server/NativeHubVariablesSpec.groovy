@@ -1413,21 +1413,30 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         result.note.contains("If 'old' still exists, retry the rename.")
     }
 
-    def 'a rename that may have landed drops every caller\'s kept form page of each app using the variable: #label'() {
-        given:
-        seed('old', 'Number', 7, [[id: 50, label: 'Porch'], [id: 51, label: 'Stopped']])
-        seed('taken', 'Number', 1)
-        app('50', 'Porch', [subscriptions: ['variable:old']])
-        app('51', 'Stopped', [appState: [[name: 'stopped', value: true]]])
-        def field = script.class.getDeclaredField('NATIVE_FORM_CONTEXTS')
+    private Map formMap(String name) {
+        def field = script.class.getDeclaredField(name)
         field.accessible = true
-        Map kept = field.get(null) as Map
-        kept.clear()
+        field.get(null) as Map
+    }
+
+    // Kept form pages of a user rule and of an app that does not use the variable, and a too-large-page record.
+    private void keepFormPages() {
         long later = System.currentTimeMillis() + 300000L
+        Map kept = formMap('NATIVE_FORM_CONTEXTS')
+        kept.clear()
         kept['a|50'] = [appId: 50L, page: [name: 'p'], expires: later]
         kept['b|50'] = [appId: 50L, page: [name: 'p'], expires: later]
-        kept['a|51'] = [appId: 51L, page: [name: 'p'], expires: later]
         kept['a|77'] = [appId: 77L, page: [name: 'p'], expires: later]
+        formMap('NATIVE_FORM_OVERSIZED').clear()
+        formMap('NATIVE_FORM_OVERSIZED')['c|77'] = [appId: 77L, page: 'big', expires: later]
+    }
+
+    def 'a rename that may have landed drops every caller\'s kept form page of every app: #label'() {
+        given:
+        seed('old', 'Number', 7, [[id: 50, label: 'Porch']])
+        seed('taken', 'Number', 1)
+        app('50', 'Porch', [subscriptions: ['variable:old']])
+        keepFormPages()
         if (lost) {
             script.metaClass.hubInternalPostJson = { String path, String json, int timeout = 420 ->
                 requests << [method: 'POST', path: path, body: new JsonSlurper().parseText(json)]
@@ -1437,14 +1446,39 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         when:
         script.toolSetVariable([name: 'old', newName: target])
         then:
-        kept.keySet() == expected as Set
+        formMap('NATIVE_FORM_CONTEXTS').keySet() == kept as Set
+        formMap('NATIVE_FORM_OVERSIZED').keySet() == oversized as Set
         cleanup:
-        kept.clear()
+        ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_OVERSIZED'].each { formMap(it).clear() }
         where:
-        label            | target  | lost  | expected
-        'it landed'      | 'new'   | false | ['a|77']
-        'its reply lost' | 'new'   | true  | ['a|77']
-        'it was refused' | 'taken' | false | ['a|50', 'b|50', 'a|51', 'a|77']
+        label            | target  | lost  | kept                     | oversized
+        'it landed'      | 'new'   | false | []                       | []
+        'its reply lost' | 'new'   | true  | []                       | []
+        'it was refused' | 'taken' | false | ['a|50', 'b|50', 'a|77'] | ['c|77']
+    }
+
+    def 'a hub variable delete that may have landed drops every caller\'s kept form page of every app: #label'() {
+        given:
+        seed('Counter')
+        keepFormPages()
+        if (status) {
+            script.metaClass.hubInternalPostJson = { String path, String json, int timeout = 420 ->
+                requests << [method: 'POST', path: path, body: new JsonSlurper().parseText(json)]
+                throw new HttpFailure(status, '{"message":"boom"}')
+            }
+        }
+        when:
+        script.toolDeleteHubVariable([confirm: true, name: 'Counter'])
+        then:
+        formMap('NATIVE_FORM_CONTEXTS').keySet() == kept as Set
+        formMap('NATIVE_FORM_OVERSIZED').keySet() == oversized as Set
+        cleanup:
+        ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_OVERSIZED'].each { formMap(it).clear() }
+        where:
+        label            | status | kept                     | oversized
+        'it landed'      | null   | []                       | []
+        'its reply lost' | 500    | []                       | []
+        'it was refused' | 400    | ['a|50', 'b|50', 'a|77'] | ['c|77']
     }
 
     def 'after Done a rule is reported when #label'() {

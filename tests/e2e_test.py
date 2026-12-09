@@ -13765,6 +13765,11 @@ def updated() {}
                 native_log("var rename fixture")])
             before_subs = self._rule_subscription_names(ren_rule)
             assert f"variable:{ren_name}" in before_subs, f"the rename fixture rule does not subscribe to {ren_name}: {before_subs}"
+            # A kept form page lists the old name in its variable options, so the rename drops it.
+            opened = self.client.call_tool("hub_set_rule", {"operation": "form", "ruleId": int(ren_rule),
+                "args": {"steps": [{"kind": "open"}]}, "confirm": True})
+            assert opened.get("success") is True and opened.get("closed") is not True and (opened.get("page") or {}).get("name"), \
+                f"the rename fixture rule's form page should be kept: {sorted(opened)}"
             renamed = self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_set_variable", "args": {"name": ren_name, "newName": ren_new}})
             assert renamed.get("success") is True and renamed.get("name") == ren_new and renamed.get("previousName") == ren_name, \
@@ -13774,6 +13779,9 @@ def updated() {}
             after_subs = self._rule_subscription_names(ren_rule)
             assert f"variable:{ren_new}" in after_subs and f"variable:{ren_name}" not in after_subs, \
                 f"the rule's subscription did not move to {ren_new}: {after_subs}"
+            stale = self.client.call_tool_failure("hub_set_rule", {"operation": "form", "ruleId": int(ren_rule),
+                "args": {"steps": [{"kind": "submit", "expectPage": opened["page"]["name"]}]}, "confirm": True})
+            assert "Open the native form first" in str(stale.get("error")), f"a kept form page survived the rename: {stale}"
             moved = self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_get_variable", "args": {"name": ren_new}})
             assert moved.get("source") == "hub" and moved.get("value") == "before-rename", f"the renamed variable lost its value: {moved}"
