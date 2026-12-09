@@ -1973,6 +1973,14 @@ class NativeFormsSpec extends ToolSpecBase {
         script._toolResultEnvelopeBytes(reply) <= script._responseSizeLimitBytes() - 2048
     }
 
+    def 'a rejected default repeated with the same reason appears once, and one field rejected for two reasons keeps both'() {
+        when:
+        def report = script._nfDefaultsReport([], [[name: 'limit', reason: 'not a number'], [name: 'limit', reason: 'not a number'],
+            [name: 'limit', reason: 'not true or false']])
+        then:
+        report.defaultsNotPosted == [[name: 'limit', reason: 'not a number'], [name: 'limit', reason: 'not true or false']]
+    }
+
     def 'when the controlIds and the defaults reports both overflow, the outcome comes back alone with the counts'() {
         given:
         List rejected = (0..<400).collect { [name: "field${it}_".toString() + ('n' * 100), reason: 'R' * 200] }
@@ -2048,10 +2056,24 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         opened.success && opened.completed == [[kind: 'open', page: 'edit']] && keptAfterOpen == 1
         later.success == false && later.error == stale
+        later.reopenRequired == true && later.partial == false && later.completed == []
         sameCall.success == false && sameCall.completed == [[kind: 'open', page: 'edit']] && sameCall.error == stale
+        sameCall.reopenRequired == true
         !calls*.path.contains('/installedapp/update/json')
         where:
         stale = "This page was read while a hub variable may have been renamed or deleted, so its options may be stale; open it again. See Native Rule Forms in hub_get_tool_guide(section='set_rule_reference')."
+    }
+
+    def 'a field the kept page does not have is refused without asking for a reopen, and the page is still submitted against after'() {
+        given:
+        assert open().success
+        when:
+        def refused = submit([noSuchField: 1])
+        def submitted = submit([count: 1])
+        then:
+        refused.success == false && refused.error == 'Field is not present on the current native page: noSuchField'
+        refused.reopenRequired == false && refused.partial == false
+        submitted.success
     }
 
     def 'a kept page is still submitted against after another caller\'s own drop, or every caller\'s drop for another app'() {
