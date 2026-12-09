@@ -1437,48 +1437,54 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         seed('taken', 'Number', 1)
         app('50', 'Porch', [subscriptions: ['variable:old']])
         keepFormPages()
-        if (lost) {
+        if (failure) {
             script.metaClass.hubInternalPostJson = { String path, String json, int timeout = 420 ->
                 requests << [method: 'POST', path: path, body: new JsonSlurper().parseText(json)]
-                throw new HttpFailure(500, '{"message":"boom"}')
+                throw failure()
             }
         }
         when:
         script.toolSetVariable([name: 'old', newName: target])
         then:
+        posts()*.path.contains('/hub2/variables/rename')
         formMap('NATIVE_FORM_CONTEXTS').keySet() == kept as Set
         formMap('NATIVE_FORM_OVERSIZED').keySet() == oversized as Set
         cleanup:
         ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_OVERSIZED'].each { formMap(it).clear() }
         where:
-        label            | target  | lost  | kept                     | oversized
-        'it landed'      | 'new'   | false | []                       | []
-        'its reply lost' | 'new'   | true  | []                       | []
-        'it was refused' | 'taken' | false | ['a|50', 'b|50', 'a|77'] | ['c|77']
+        label             | target  | failure                                            | kept                     | oversized
+        'it landed'       | 'new'   | null                                               | []                       | []
+        'it answered 500' | 'new'   | { new HttpFailure(500, '{"message":"boom"}') }     | []                       | []
+        'no reply came'   | 'new'   | { new RuntimeException('Read timed out') }         | []                       | []
+        'it was refused'  | 'taken' | null                                               | ['a|50', 'b|50', 'a|77'] | ['c|77']
     }
 
     def 'a hub variable delete that may have landed drops every caller\'s kept form page of every app: #label'() {
         given:
         seed('Counter')
         keepFormPages()
-        if (status) {
+        persistWrites = applied
+        if (failure) {
             script.metaClass.hubInternalPostJson = { String path, String json, int timeout = 420 ->
                 requests << [method: 'POST', path: path, body: new JsonSlurper().parseText(json)]
-                throw new HttpFailure(status, '{"message":"boom"}')
+                throw failure()
             }
         }
         when:
         script.toolDeleteHubVariable([confirm: true, name: 'Counter'])
         then:
+        posts()*.path.any { it.startsWith('/hub2/variables/') }
         formMap('NATIVE_FORM_CONTEXTS').keySet() == kept as Set
         formMap('NATIVE_FORM_OVERSIZED').keySet() == oversized as Set
         cleanup:
         ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_OVERSIZED'].each { formMap(it).clear() }
         where:
-        label            | status | kept                     | oversized
-        'it landed'      | null   | []                       | []
-        'its reply lost' | 500    | []                       | []
-        'it was refused' | 400    | ['a|50', 'b|50', 'a|77'] | ['c|77']
+        label                     | applied | failure                                        | kept                     | oversized
+        'it landed'               | true    | null                                           | []                       | []
+        'it answered 500'         | true    | { new HttpFailure(500, '{"message":"boom"}') } | []                       | []
+        'no reply came'           | true    | { new RuntimeException('Read timed out') }     | []                       | []
+        'it was refused'          | true    | { new HttpFailure(400, '{"message":"no"}') }   | ['a|50', 'b|50', 'a|77'] | ['c|77']
+        'the variable is still there' | false | null                                         | ['a|50', 'b|50', 'a|77'] | ['c|77']
     }
 
     def 'after Done a rule is reported when #label'() {

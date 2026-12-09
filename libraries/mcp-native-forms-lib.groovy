@@ -340,8 +340,10 @@ void _nfForgetApp(Object id, boolean everyCaller = true) {
 
 // Drops every caller's kept pages of every app, after a change any page may list: a hub variable renamed or deleted
 // leaves every variable selector's options stale, not only those of the apps that use it.
-void _nfForgetAllApps() {
+void _nfForgetAllApps(String why) {
+    int dropped = NATIVE_FORM_CONTEXTS.size()
     [NATIVE_FORM_CONTEXTS, NATIVE_FORM_OVERSIZED].each { Map kept -> kept.clear() }
+    if (dropped) mcpLog("info", "rm-native", "Dropped ${dropped} kept form page(s) of every caller: ${why}".toString())
 }
 
 private String _nfOneCallAdvice() {

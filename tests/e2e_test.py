@@ -13782,6 +13782,24 @@ def updated() {}
             stale = self.client.call_tool_failure("hub_set_rule", {"operation": "form", "ruleId": int(ren_rule),
                 "args": {"steps": [{"kind": "submit", "expectPage": opened["page"]["name"]}]}, "confirm": True})
             assert "Open the native form first" in str(stale.get("error")), f"a kept form page survived the rename: {stale}"
+            # Every variable selector lists every hub variable, so renaming or deleting one the rule does not use
+            # drops its kept page too.
+            other_name = f"{ren_name}_Other"
+            self.created_variable_names.extend([other_name, f"{other_name}_New"])
+            made_other = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_create_variable", "args": {"name": other_name, "type": "String", "value": "x", "confirm": True}})
+            assert made_other.get("success") is True, f"{other_name} create failed: {made_other}"
+            for change, change_args in (("rename", {"tool": "hub_set_variable", "args": {"name": other_name, "newName": f"{other_name}_New"}}),
+                                        ("delete", {"tool": "hub_delete_variable", "args": {"name": f"{other_name}_New", "confirm": True}})):
+                reopened = self.client.call_tool("hub_set_rule", {"operation": "form", "ruleId": int(ren_rule),
+                    "args": {"steps": [{"kind": "open"}]}, "confirm": True})
+                assert reopened.get("success") is True and reopened.get("closed") is not True, f"reopen before the {change} failed: {sorted(reopened)}"
+                changed = self.client.call_tool("hub_manage_variables", change_args)
+                assert changed.get("success") is True, f"the unused variable's {change} failed: {changed}"
+                other_stale = self.client.call_tool_failure("hub_set_rule", {"operation": "form", "ruleId": int(ren_rule),
+                    "args": {"steps": [{"kind": "submit", "expectPage": reopened["page"]["name"]}]}, "confirm": True})
+                assert "Open the native form first" in str(other_stale.get("error")), \
+                    f"a kept page of a rule that does not use the variable survived its {change}: {other_stale}"
             moved = self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_get_variable", "args": {"name": ren_new}})
             assert moved.get("source") == "hub" and moved.get("value") == "before-rename", f"the renamed variable lost its value: {moved}"
@@ -13844,6 +13862,11 @@ def updated() {}
                 self._delete_native(ren_rule)
             for n in (ren_name, ren_new, ren_taken):
                 self._delete_variable_safe(n)
+            for n in (f"{ren_name}_Other", f"{ren_name}_Other_New"):
+                if n in self.created_variable_names and not self._hub_variable_absent(n):
+                    self._delete_variable_safe(n)
+                elif n in self.created_variable_names:
+                    self.created_variable_names.remove(n)
 
         # The hub checks names itself; its refusal (and its naming rules) reaches the caller.
         bad_name = f"{PREFIX}HubVar[Bad]"
