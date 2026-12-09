@@ -2086,6 +2086,8 @@ class TestRunner:
                 lbl = d.get("label") or d.get("name") or ""
                 if label in lbl:
                     dev_id = str(d["id"])
+                    # The server names the device itself, so a later delete by network ID needs this.
+                    self._last_created_dni = str(d.get("deviceNetworkId") or "")
                     break
         return str(dev_id) if dev_id else ""
 

@@ -1157,6 +1157,23 @@ def test_a_write_lost_to_a_5xx_reports_the_servers_record_before_raising(monkeyp
     assert reports == [("hub_manage_virtual_device", 504)]
 
 
+def test_a_switch_create_lost_to_a_504_recovers_the_servers_network_id(monkeypatch):
+    def call_tool(name, arguments):
+        if name == "hub_manage_virtual_device":
+            raise et.RelayLostResponseError("504 Gateway Timeout on tools/call (504-class: response lost)")
+        return {"devices": [{"id": "77", "label": "BAT_E2E_Sw_run", "deviceNetworkId": "mcp-virtual-1A2-9461"}]}
+
+    runner = object.__new__(et.TestRunner)
+    runner.client = SimpleNamespace(_last_op=None, call_tool=call_tool)
+    runner._last_created_dni = ""
+    runner.created_device_dnis = []
+    monkeypatch.setattr(et.time, "sleep", lambda s: None)
+    monkeypatch.setattr(et, "_run_artifact_suffix", lambda: "run")
+
+    assert runner._rm_disposable_switch("Sw") == ("77", "mcp-virtual-1A2-9461", "BAT_E2E_Sw_run")
+    assert runner.created_device_dnis == ["mcp-virtual-1A2-9461"]
+
+
 def _variable_delete_runner(defer):
     runner = object.__new__(et.TestRunner)
     runner.defer_native_deletes = defer
