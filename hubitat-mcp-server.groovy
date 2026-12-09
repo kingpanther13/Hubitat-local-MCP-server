@@ -3409,7 +3409,7 @@ def _budgetAwareTools() {
             "hub_get_logs", "hub_get_info",
             "hub_report_issue", "hub_get_custom_rule",
             "hub_get_device", "hub_list_devices", "hub_get_device_health", "hub_list_libraries",
-            "hub_list_rules", "hub_get_rule"] as Set
+            "hub_list_rules", "hub_get_rule", "hub_get_radio_details"] as Set
 }
 
 // ==================== MCP 2026-07-28 request-to-request continuation ====================
@@ -3422,7 +3422,8 @@ def _mrtrWriteTools() {
             "hub_restore_backup", "hub_create_backup"] as Set
 }
 
-// Reads whose single hub fetch grows with hub (or rule) size and can outrun the relay. They continue
+// Reads whose hub fetch can outrun the relay: it grows with hub (or rule) size, or is a Zigbee
+// channel scan, which the hub runs afresh on each read for up to a minute. They continue
 // under the same requestState contract as the writes above but never hold a write lease, never
 // count toward the write cap, and store no payload in their terminal record (a replay re-runs
 // the read from its cached snapshot). The leaf itself answers status: "in_progress" while its
@@ -3430,16 +3431,20 @@ def _mrtrWriteTools() {
 def _mrtrReadTools() {
     return ["hub_get_logs", "hub_get_info",
             "hub_report_issue", "hub_get_custom_rule", "hub_get_device", "hub_list_devices",
-            "hub_get_device_health", "hub_list_libraries", "hub_list_rules", "hub_get_rule"] as Set
+            "hub_get_device_health", "hub_list_libraries", "hub_list_rules", "hub_get_rule",
+            "hub_get_radio_details"] as Set
 }
 
 // Reads served from a background snapshot: the worker runs the whole leaf and the request answers in_progress
 // until it lands.
-private Set _mrtrSnapshotReadTools() { ["hub_get_device", "hub_list_devices", "hub_get_device_health", "hub_list_rules", "hub_get_rule"] as Set }
+private Set _mrtrSnapshotReadTools() { ["hub_get_device", "hub_list_devices", "hub_get_device_health", "hub_list_rules", "hub_get_rule", "hub_get_radio_details"] as Set }
 
-// A waitFor runs inline on the request clock, so a budgeted transport ends it by the deadline.
+// A waitFor runs inline on the request clock, so a budgeted transport ends it by the deadline. Only a
+// channel scan makes a radio read slow; every other radio read stays inline.
 private boolean _deviceSnapshotRead(leaf, leafArgs) {
-    return _mrtrSnapshotReadTools().contains(leaf?.toString()) && !(leafArgs instanceof Map && leafArgs.waitFor != null)
+    String tool = leaf?.toString()
+    return _mrtrSnapshotReadTools().contains(tool) && !(leafArgs instanceof Map && leafArgs.waitFor != null) &&
+        (tool != "hub_get_radio_details" || (leafArgs instanceof Map && leafArgs.includeChannelScan == true))
 }
 
 private def _executeWithDeviceReadContext(tool, Map args, Map context, boolean bpsChecked = false) {
@@ -3477,6 +3482,7 @@ def _mrtrEligibleCall(outerToolName, leafToolName, args) {
     def leafArgs = _mrtrLeafArguments(outerToolName?.toString(), leaf, args as Map)
     if (!(leafArgs instanceof Map)) return false
     if (_isRuleReadCall(leaf, leafArgs)) return false
+    if (leaf == "hub_get_radio_details") return _deviceSnapshotRead(leaf, leafArgs)
     if (leaf == 'hub_set_native_app' && _isNativeAppSchemaOnlyCall(leafArgs)) return false
     // Only a driver delete has live relay-failure evidence and detached-worker coverage;
     // an app delete can target this server.
@@ -4543,7 +4549,7 @@ private Map _mrtrCommitSlice(String stateId, Map rec, Map claim, Map executionAr
                     note: leaf == "hub_get_device_health" ?
                         "The health check may still be running, including any requested identify LED blink. Do not automatically retry: that starts another health check. This requestState only replays this timeout. Wait for the hub's probes to settle before deciding whether to run fewer probes." :
                         _mrtrSnapshotReadTools().contains(leaf) ?
-                        "No hub state was changed. The background read may still be running. Start a fresh call with a smaller selection; if this repeats, inspect hub performance." :
+                        "No hub state was changed. The background read may still be running; wait a minute, then start a fresh call with a smaller selection. If this repeats, inspect hub performance." :
                         "No hub state was changed. The log fetch is still running and its result is cached once it lands; repeat the identical call. If this repeats, inspect the hub's Logs page for a slow or failing fetch.",
                     mrtr: [continued: true, rounds: ((rec.rounds ?: 0) as Integer) + 1, startedAt: rec.startedAt]
                 ]
@@ -5920,22 +5926,22 @@ def getGatewayConfig() {
             ]
         ],
         hub_manage_radio: [
-            description: "Manage the Z-Wave, Zigbee, and Matter radios: configure (enable/disable, region, channel, power, Z-Wave JS stack) and run lifecycle operations (repair, inclusion/exclusion, node maintenance, replace/remove, Z-Wave JS re-interview/link test/CC commands, Z-Wave network backup and import, Zigbee reboot/rebuild/scan, Matter pair/cancel/window). Reads live in hub_get_radio_details (also in hub_read_diagnostics). DESTRUCTIVE resets + firmware flashes live in hub_manage_destructive_ops (hub_call_destructive_ops).",
+            description: "Manage the Z-Wave, Zigbee, and Matter radios: configure (enable/disable, region, channel, power, Z-Wave JS stack) and run lifecycle operations (repair, inclusion/exclusion, node maintenance, replace/remove, Z-Wave JS re-interview/link test/CC commands, Z-Wave network backup and import, Zigbee reboot/rebuild, Matter pair/cancel/window). Reads live in hub_get_radio_details (also in hub_read_diagnostics). DESTRUCTIVE resets + firmware flashes live in hub_manage_destructive_ops (hub_call_destructive_ops).",
             tools: ["hub_get_radio_details", "hub_set_zwave", "hub_set_zigbee", "hub_call_zwave", "hub_call_zigbee", "hub_call_matter"],
             summaries: [
                 hub_get_radio_details: "Z-Wave/Zigbee/Matter radio info + read-only radio surface (topology, per-node state, status pollers, channel scan, SmartStart, firmware lists, Zigbee last-message times, Z-Wave backup jobs, Matter Wi-Fi). Args: radio?, nodeId?, includeTopology/includeStatus/includeLogs/includeChannelScan/includeSmartStart/includeFirmware/includeDevices?, backupJobId?",
                 hub_set_zwave: "Configure the Z-Wave radio: enable/disable, region, long-range channel, or switch the stack to/from Z-Wave JS (reboots). Args: enabled?, region?, longRangeChannel?, zwaveJs?, confirm (to disable or switch stacks)",
                 hub_set_zigbee: "Configure the Zigbee radio (idempotent): enable/disable, channel + power, radio settings (rebuild-on-reboot, ping-inactive), per-device keep-alive ping. Args: enabled?, channel?, powerLevel?, rebuildOnReboot?, pingInactive?, pingDevice?, confirm (to disable)",
                 hub_call_zwave: "Z-Wave lifecycle ops. Args: action (repair_start/cancel, repair_node, inclusion_start/stop, grant_keys/grant_code, exclusion_start/stop ⚠️, node_refresh/rediscover/reinitialize, refresh_stats, node_replace, node_replace_stop, node_remove ⚠️, antenna_test_start/continue, smartstart_delete; Z-Wave JS: reinterview, link_test_start/stop, cc_command ⚠️, local_backup_create/download/import/keys), nodeId? (per-node), confirm (exclusion_start/node_remove/link_test_start/cc_command/local_backup_download/local_backup_import)",
-                hub_call_zigbee: "Zigbee ops. Args: action (radio_reboot, rebuild_network, channel_scan)",
+                hub_call_zigbee: "Zigbee ops. Args: action (radio_reboot, rebuild_network)",
                 hub_call_matter: "Matter ops. Args: action (enable/disable — needs hub reboot, pair, cancel_pair, open_pairing_window), setupCode? + wifiSsid?/wifiPassword? (pair), nodeId? (cancel_pair/open_pairing_window), confirm (disable)"
             ],
             searchHints: [
-                hub_get_radio_details: "zwave zigbee matter thread fabric mesh network firmware channel pan coordinator radio commissioned node topology smartstart status read zwave js interview last message stale wifi backup job",
+                hub_get_radio_details: "zwave zigbee matter thread fabric mesh network firmware channel pan coordinator radio commissioned node topology smartstart status read zwave js interview last message stale wifi backup job scan energy",
                 hub_set_zwave: "zwave radio enable disable turn on off region rf frequency long range channel configure settings zwave js stack switch legacy",
                 hub_set_zigbee: "zigbee radio enable disable turn on off channel power level transmit configure settings idempotent rebuild reboot ping inactive keep-alive device",
                 hub_call_zwave: "zwave repair heal rebuild mesh include pair join exclude unpair remove failed node refresh rediscover reinitialize reinit replace stop abort antenna test smartstart s2 dsk security grant secure reinterview link reliability command class backup restore import nvm keys",
-                hub_call_zigbee: "zigbee reboot restart radio rebuild network mesh channel scan energy",
+                hub_call_zigbee: "zigbee reboot restart radio rebuild network mesh",
                 hub_call_matter: "matter enable disable thread pair commission setup code wifi network credentials cancel pairing open pairing window share fabric node"
             ]
         ],
@@ -11935,7 +11941,7 @@ Dashboards or automations that reference the room may need updating.
 - Idempotent config, one operation per call; read current values first with hub_get_radio_details(radio='zigbee'). Disabling the radio strands every Zigbee device and is confirm-gated (confirm=true + backup <24h).
 - **Channel changes** can drop devices that do not follow the new channel (they may need re-pairing); a channel/power update returns a `warning` describing the disruption.
 - **Radio settings** (rebuildOnReboot / pingInactive) MERGE over current values -- an unspecified flag is preserved, so pass only the flag you intend to change.
-- **Sibling tools:** for reboot / rebuild-network / channel-scan use hub_call_zigbee; for radio reset or firmware flash use hub_call_destructive_ops.
+- **Sibling tools:** for reboot / rebuild-network use hub_call_zigbee, for a channel scan hub_get_radio_details(includeChannelScan=true); for radio reset or firmware flash use hub_call_destructive_ops.
 
 ### hub_call_destructive_ops — firmware-flash action reference
 
@@ -11967,9 +11973,9 @@ The radio firmware-flash `action` values (the bullet above summarizes these as "
 - Scope routing: for repair / inclusion (join + S2 grants) / exclusion / per-node maintenance use hub_call_zwave; for radio reset or firmware flash use hub_call_destructive_ops.
 
 ### hub_call_zigbee (non-idempotent Zigbee radio ops)
-- Actions: radio_reboot (restart the Zigbee chip), rebuild_network (rebuild the mesh), channel_scan (trigger an energy scan). No confirm gate, but the Write master applies.
+- Actions: radio_reboot (restart the Zigbee chip), rebuild_network (rebuild the mesh). No confirm gate, but the Write master applies.
 - rebuild_network takes time; Zigbee devices may be briefly unresponsive during the rebuild.
-- Read channel_scan results with hub_get_radio_details(includeChannelScan=true).
+- For a channel energy scan use hub_get_radio_details(includeChannelScan=true).
 - For enable/disable, channel, or power use hub_set_zigbee (idempotent config); for radio reset or firmware flash use hub_call_destructive_ops.
 
 
@@ -12600,7 +12606,7 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 - includeTopology shape (Z-Wave/Zigbee only): Z-Wave returns nodes+connectors plus the raw route table; Zigbee returns children+neighbors+routes.
 - nodeId result location: Z-Wave node state lands under result.nodeState (plain text; 'Done' when idle); Matter commissioning status (radio='matter') lands under result.matterPairStatus.
 - includeStatus (result.status) contents: Z-Wave repair stage, heal-running flag, exclusion status, join discovery, antenna-test progress, node-replace status/info, and Zigbee network status (panId/extendedPanId/networkState). Matter commissioning status is per-node instead: radio='matter' + nodeId.
-- includeChannelScan: run a fresh scan with hub_call_zigbee action='channel_scan' first, then read result.channelScan.
+- includeChannelScan: each read runs a fresh Zigbee energy scan (up to a minute) into result.channelScan. Send one at a time: an overlapping scan returns partial results. A slow read answers status `in_progress`; continue it with the returned requestState.
 - includeSmartStart: each entry's nodeDSK feeds hub_call_zwave action='smartstart_delete'.
 - includeFirmware: shape {devices:[{nodeId,label}], files}; feeds hub_call_destructive_ops firmware actions. With nodeId it adds `firmware.node`: `details` (the device's firmware targets), `available` (updates the hub's firmware service offers, each with an updateId), `progress`, and `batchCandidates` (other nodes a batch run can include, Z-Wave JS).
 - includeStatus also carries `zwaveJs` (Z-Wave JS readiness, version and interview progress), `zwaveLocalBackup` ({available, entitled, firmwareVersion, zwaveJSVersion}) and `zwaveFirmwareBatch` (a batch firmware run; "requires Z-Wave JS" on the legacy stack).

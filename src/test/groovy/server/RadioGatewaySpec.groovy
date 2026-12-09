@@ -10,9 +10,9 @@ import spock.lang.Shared
 /**
  * Issue #257 hub_manage_radio gateway — full Z-Wave/Zigbee/Matter radio surface.
  *
- * Structural guards (gateway wiring, tool presence, annotation classification).
- * Per-tool behavior tests (endpoint paths, confirm gating) follow once the build
- * lands. radio dispatch reads location.hub, so wire a non-null TestLocation.
+ * Structural guards (gateway wiring, tool presence, annotation classification) and per-tool
+ * behaviour (endpoint paths, confirm gating, argument refusals). The channel-scan continuation
+ * lives in RadioScanMrtrSpec. Radio dispatch reads location.hub, so wire a non-null TestLocation.
  */
 class RadioGatewaySpec extends ToolSpecBase {
 
@@ -736,6 +736,55 @@ class RadioGatewaySpec extends ToolSpecBase {
         r.success == true
     }
 
+    def "hub_call_zigbee no longer offers channel_scan: the action is refused before any hub call"() {
+        given:
+        def action = script.getAllToolDefinitions().find { it.name == 'hub_call_zigbee' }.inputSchema.properties.action
+
+        when:
+        script.toolCallZigbee([action: 'channel_scan'])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message == "Unknown action 'channel_scan'. Valid: radio_reboot, rebuild_network."
+        action.enum == ['radio_reboot', 'rebuild_network']
+        !action.description.contains('channel_scan')
+        hubGet.calls.isEmpty()
+    }
+
+    def "dispatch: hub_call_zigbee channel_scan is refused without a hub call"() {
+        given:
+        settingsMap.enableWrite = true
+
+        when:
+        def response = mcpDriver.callTool('hub_call_zigbee', [action: 'channel_scan'])
+
+        then:
+        response.result.isError == true
+        JsonOutput.toJson(response).contains('channel_scan')
+        hubGet.calls.isEmpty()
+    }
+
+    def "includeChannelScan reads the scan endpoint with a 90 s timeout under result.channelScan"() {
+        given:
+        def timeouts = []
+        def mock = hubGet
+        script.metaClass.hubInternalGet = { String p, Map pp = [:], Integer t = 30 ->
+            if (p == '/hub/zigbeeChannelScanJson') timeouts << t
+            mock.call(p, pp)
+        }
+        hubGet.register('/hub/zigbeeDetails/json') { p -> JsonOutput.toJson([enabled: true]) }
+        hubGet.register('/hub/zigbeeChannelScanJson') { p ->
+            JsonOutput.toJson([[channel: 11, lastHopRssi: -70, lastHopLqi: 255, panId: 'A1B2', extendedPanId: '00124B0001020304']])
+        }
+
+        when:
+        def r = script.toolGetRadioDetails([radio: 'zigbee', includeChannelScan: true])
+
+        then:
+        r.channelScan*.channel == [11]
+        timeouts == [90]
+    }
+
     def "unknown radio actions throw IllegalArgumentException"() {
         when: script.toolCallZwave([action: 'bogus'])
         then: thrown(IllegalArgumentException)
@@ -904,17 +953,72 @@ class RadioGatewaySpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "hub_set_zigbee refuses enabled sent with pingDevice before switching the radio: enabled=#enabled"() {
+    def "hub_set_zigbee refuses more than one operation group before any hub call: #label"() {
+        given:
+        enableWrite()
+
         when:
-        script.toolSetZigbee([enabled: enabled, confirm: true, pingDevice: [deviceId: '5', enabled: true]])
+        script.toolSetZigbee(args + [confirm: true])
 
         then:
         def ex = thrown(IllegalArgumentException)
-        ex.message == 'enabled switches the whole Zigbee radio; send it on its own call, not with pingDevice.'
+        ex.message.startsWith('One operation per call; got [')
+        named.every { ex.message.contains(it) }
         hubGet.calls.isEmpty()
 
         where:
-        enabled << [true, false]
+        label                       | args                                                               | named
+        'enabled + pingDevice'      | [enabled: false, pingDevice: [deviceId: '5', enabled: true]]       | ['enabled', 'pingDevice']
+        'enabled + channel'         | [enabled: true, channel: 20, powerLevel: 8]                        | ['enabled', 'channel', 'powerLevel']
+        'channel + settings'        | [powerLevel: 8, pingInactive: true]                                | ['powerLevel', 'pingInactive']
+        'settings + pingDevice'     | [rebuildOnReboot: true, pingDevice: [deviceId: '5', enabled: true]] | ['rebuildOnReboot', 'pingDevice']
+        'enabled null + settings'   | [enabled: null, rebuildOnReboot: false]                            | ['enabled', 'rebuildOnReboot']
+        // A group's type error still loses to the group refusal: the order is groups, then types.
+        'string enabled + channel'  | [enabled: 'true', channel: 20, powerLevel: 8]                      | ['enabled', 'channel']
+    }
+
+    @spock.lang.Unroll
+    def "hub_set_zigbee refuses a non-boolean #name before any hub call or confirm check: #value"() {
+        when:
+        // No confirm and no backup: a refusal from the confirm gate would carry SAFETY CHECK text instead.
+        script.toolSetZigbee([(name): value])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message == "${name} must be a boolean (true or false), got: ${value}".toString()
+        hubGet.calls.isEmpty()
+
+        where:
+        name              | value
+        'enabled'         | 'true'
+        'enabled'         | 'false'
+        'enabled'         | 1
+        'enabled'         | null
+        'rebuildOnReboot' | 'true'
+        'pingInactive'    | 'true'
+        'pingInactive'    | 0
+    }
+
+    def "dispatch: hub_set_zigbee refusals change nothing: #label"() {
+        given:
+        enableWrite()
+
+        when:
+        def response = mcpDriver.callTool('hub_set_zigbee', args)
+
+        then:
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains(expected)
+        hubGet.calls.isEmpty()
+
+        where:
+        label                   | args                                                                            | expected
+        'string enabled'        | [enabled: 'true', confirm: true]                                                | 'enabled must be a boolean (true or false), got: true'
+        'null enabled'          | [enabled: null, confirm: true]                                                  | 'enabled must be a boolean (true or false), got: null'
+        'string rebuildOnReboot'| [rebuildOnReboot: 'true']                                                       | 'rebuildOnReboot must be a boolean (true or false), got: true'
+        'string pingInactive'   | [pingInactive: 'false']                                                         | 'pingInactive must be a boolean (true or false), got: false'
+        'enabled + pingDevice'  | [enabled: false, confirm: true, pingDevice: [deviceId: '5', enabled: true]]     | 'One operation per call; got ['
+        'settings + pingDevice' | [rebuildOnReboot: true, pingDevice: [deviceId: '5', enabled: true]]             | 'One operation per call; got ['
     }
 
     def "hub_set_zigbee settings refuses to fabricate an unspecified flag when current state lacks it"() {

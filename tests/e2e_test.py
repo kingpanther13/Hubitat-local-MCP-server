@@ -3709,6 +3709,9 @@ class TestRunner:
         # no-device hub (nothing to disrupt). Resilient to a Zigbee-less hub / relay 5xx.
         assert self._resilient_radio_write(
             "hub_call_zigbee", {"action": "rebuild_network"}, "hub_call_zigbee(rebuild_network)")
+        # channel_scan was removed (it only fetched the scan page); the scan runs through
+        # hub_get_radio_details(includeChannelScan=true), which this suite does not exercise live.
+        self._expect_tool_refusal("hub_call_zigbee", {"action": "channel_scan"}, "channel_scan")
 
     @test("diagnostics")
     def test_radio_details_matter_node_status(self) -> None:
@@ -3765,16 +3768,28 @@ class TestRunner:
         # device's keep-alive setting. Positive endpoint routing is covered in Spock.
         # The refusal itself is asserted (not just that the dispatch fired): with bypass ON the
         # gate passes and the native identity read must refuse; with bypass OFF the gate refuses.
-        # Bad shapes are refused before the device check and any radio call. enabled=True rides the
-        # combined call, so a regression that ran the enable branch would leave the radio as found.
+        # Bad shapes are refused before the device check and any radio call. enabled=False rides the
+        # combined call without confirm, so a regression that ran the disable branch stops at the
+        # confirm gate and leaves the radio as found.
         refusal = self._expect_tool_refusal(
             "hub_set_zigbee", {"pingDevice": {"deviceId": "0", "enabled": False, "device_id": "0"}},
             "Unknown pingDevice field(s): device_id")
         assert "Valid: deviceId, enabled" in refusal, f"pingDevice old-name refusal does not list the valid keys: {refusal[:300]}"
         self._expect_tool_refusal("hub_set_zigbee", {"pingDevice": {"deviceId": "0", "enabled": "true"}},
                                   "pingDevice.enabled must be a boolean")
-        self._expect_tool_refusal("hub_set_zigbee", {"enabled": True, "pingDevice": {"deviceId": "0", "enabled": False}},
-                                  "send it on its own call, not with pingDevice")
+        self._expect_tool_refusal("hub_set_zigbee", {"enabled": False, "pingDevice": {"deviceId": "0", "enabled": False}},
+                                  "One operation per call; got [")
+        self._expect_tool_refusal("hub_set_zigbee", {"rebuildOnReboot": True, "pingDevice": {"deviceId": "0", "enabled": False}},
+                                  "One operation per call; got [")
+        # A non-boolean is refused before any hub call. enabled is sent without confirm, so a
+        # regression that read "true" as false stops at the confirm gate instead of disabling the radio.
+        refusal = self._expect_tool_refusal("hub_set_zigbee", {"enabled": "true"},
+                                            "enabled must be a boolean (true or false), got: true")
+        assert "SAFETY CHECK" not in refusal, f"the type check must come before the confirm gate: {refusal[:300]}"
+        self._expect_tool_refusal("hub_set_zigbee", {"rebuildOnReboot": "true"},
+                                  "rebuildOnReboot must be a boolean (true or false), got: true")
+        self._expect_tool_refusal("hub_set_zigbee", {"pingInactive": "true"},
+                                  "pingInactive must be a boolean (true or false), got: true")
         args = {"pingDevice": {"deviceId": "0", "enabled": False}}
         try:
             result = self.client.call_tool("hub_set_zigbee", args)
