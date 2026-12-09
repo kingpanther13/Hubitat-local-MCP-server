@@ -6918,11 +6918,14 @@ def updated() {}
                 f"the kept-page reply lost its outcome: {first.get('completed')}"
             assert (first.get("page") or {}).get("name") == "keptPage" and not first.get("closed") and "oversizedNote" not in first, \
                 f"the page should still be kept: {sorted(first)}"
-            assert str(first.get("responseLimitNote")).startswith("This page is kept for the next call"), \
-                f"responseLimitNote should say the page is kept: {first.get('responseLimitNote')}"
+            assert str(first.get("responseLimitNote")).endswith("leaves out the page's messages."), \
+                f"only the page's messages should be left out: {first.get('responseLimitNote')}"
+            assert "messages" not in first and "fields" in first and "compact" not in first, \
+                f"the fields should stay whole, without the messages: {sorted(first)}"
 
             second = self._native_app("form", {"steps": [{"kind": "submit", "expectPage": "keptPage", "activate": "press||"}]},
                                       instance_id, tolerant=True)
+            assert not second.get("responseTooLarge"), f"the second kept-page reply was replaced for its size: {sorted(second)}"
             assert second.get("success") is True, f"a submit against the kept page failed: {sorted(second)}"
             title = next((str(c.get("title")) for c in second.get("controls") or [] if c.get("controlId") == "press||"), "")
             assert "pressed: 2" in title, f"the second press should run against the kept page: {title!r}"

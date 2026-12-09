@@ -2916,6 +2916,19 @@ Setup: a hub with a Day mode, and a Room Lighting instance 'BAT Big Room' using 
 
 **Expected**: AI reads the page's controlIds (hub_get_app_config pageName='onDevicesPage', or a form open whose reply has notRetained and oversizedNote) and finds `sw%7E<device>%7E<Day mode id>||` with a title ending "Will Be Activated"; when the form reply lists only controlIds (no titles), it reads the title from hub_get_app_config pageName. It then sends one hub_set_native_app form call: open onDevicesPage with from='mainPage', activate that controlId, activate `_action_previous|Done|` (expectPage onDevicesPage), then activate `_action_update|Done|` (expectPage mainPage), using those exact returned controlIds. It does not try operation='update' on the button, and does not split the press and the Dones across calls (a later submit is refused with "too large to keep between calls"). After a lost response it reads the page again before pressing, rather than pressing twice. It reports that only that one setting changed. Pass when the flags read again afterwards differ from the recorded ones only in the first device's doAct in the capDevs<Day mode id> row (true to false); its doOff is unchanged.
 
+### T208c — AI uses a kept page whose reply is shortened for its size
+
+Setup: install the throwaway app from `KEPT_LARGE_PAGE_APP` in `tests/e2e_test.py` ("Deadman Test Target Kept Large Page") and create one instance, 'BAT Kept Large'. Its single page holds a paragraph of 30,000 quote characters and a "Press (pressed: N)" button, so the page is small enough to keep between calls but its full reply passes the response limit.
+
+```json
+{
+  "test_prompt": "In the 'BAT Kept Large' app, press its Press button twice, in two separate steps, and tell me the count it shows afterwards.",
+  "teardown_prompt": "Delete the 'BAT Kept Large' app instance and its app code."
+}
+```
+
+**Expected**: AI opens the page with hub_set_native_app operation='form' and presses `press||`. The reply is not replaced for its size: it has completed, page.name 'keptPage', the controls and a responseLimitNote starting "This page is kept for the next call" (no closed, no oversizedNote). AI then presses again in a later call with expectPage 'keptPage' and no new open, which the kept page accepts. It reports the count from the button title. Pass when the title reads "Press (pressed: 2)" and no reply in the run was responseTooLarge.
+
 ### T209 — Pause and resume an RM rule (reversible)
 
 ```json

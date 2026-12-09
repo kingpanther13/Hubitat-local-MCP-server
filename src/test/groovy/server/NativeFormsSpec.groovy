@@ -533,26 +533,43 @@ class NativeFormsSpec extends ToolSpecBase {
         compacted.responseLimitNote.contains('compact form')
     }
 
-    def 'a kept page whose messages alone overflow drops just the messages, keeping its fields and requested options'() {
+    def 'a kept page whose messages alone overflow drops just the messages, keeping its fields whole'() {
         when:
         def reply = script._nfFitRetained([success: true, appId: 42, completed: [[kind: 'open', page: 'edit']], page: [name: 'edit', title: 'Edit'],
             fields: [[name: 'devices', title: 'Devices', type: 'capability.switch', description: 'd', options: (1..40).collect { [value: "${it}".toString(), label: "D${it}".toString()] }]],
             controls: [[controlId: 'b||', title: 'B', kind: 'button', submitOnChange: true]], messages: ['"' * 30000], unsupported: []], 'appId', ['devices'])
         then:
-        !reply.containsKey('messages')
-        reply.fields[0].options.size() == 40 && !reply.fields[0].containsKey('description')
-        reply.controls*.controlId == ['b||']
-        reply.responseLimitNote.endsWith('without its messages.')
+        !reply.containsKey('messages') && !reply.containsKey('compact')
+        reply.fields[0].options.size() == 40 && reply.fields[0].description == 'd'
+        reply.controls == [[controlId: 'b||', title: 'B', kind: 'button', submitOnChange: true]]
+        reply.responseLimitNote.endsWith("leaves out the page's messages.")
     }
 
-    def 'an oversized page reply that cannot be measured is returned unchanged, not turned into an error'() {
+    def 'an oversized page reply that cannot be measured gives the last-resort reply, which reaches the client'() {
         given:
         addButtons(260)
         script.metaClass._toolResultEnvelopeBytes = { Map r -> throw new IllegalStateException('unmeasurable') }
         when:
         def result = open()
+        def received = rendered(result)
         then:
-        result.success && result.compact == true && result.notRetained
+        result.success && result.completed == [[kind: 'open']] && result.page == [name: 'edit']
+        !result.containsKey('controls') && result.responseLimitNote.startsWith('This reply could not be measured')
+        !received.responseTooLarge && received.completed.size() == 1
+    }
+
+    def 'the last-resort reply keeps the page name, and leaves out a page name or backup key too long to use'() {
+        given:
+        Map reply = [success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], closed: true, compact: true,
+            notRetained: [reason: 'r'], fields: [], messages: [], unsupported: [], oversizedNote: 'N', controls: [[controlId: 'c', title: 'T']]]
+        when:
+        def named = script._nfFitReply(reply + [page: [name: 'edit'], backup: [backupKey: 'k', detail: 'B' * 150000]], 'appId')
+        def unnamed = script._nfFitReply(reply + [page: [name: 'p' * 201], backup: [backupKey: 'k' * 201, detail: 'B' * 150000]], 'appId')
+        then:
+        named.page == [name: 'edit'] && named.backup == [backupKey: 'k']
+        named.responseLimitNote.contains('the kind of each step that ran, the page name, the backup key')
+        !unnamed.containsKey('page') && !unnamed.containsKey('backup')
+        unnamed.responseLimitNote.contains('the kind of each step that ran, the label result')
     }
 
     def 'with access tokens hidden, a kept-page reply that fits comes back with the same content and no extra keys'() {
@@ -1749,7 +1766,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         reply == [success: false, appId: 42, partial: true, reopenRequired: true, remainingSteps: 1, createdAppId: 77, completed: [[kind: 'open']],
                   backup: [backupKey: 'rm-rule_42_x'], responseLimitNote: reply.responseLimitNote]
-        reply.responseLimitNote.contains('only the kind of each step that ran, the page name, the backup key')
+        reply.responseLimitNote.contains('only the kind of each step that ran, the backup key')
         !rendered(reply).responseTooLarge
     }
 
