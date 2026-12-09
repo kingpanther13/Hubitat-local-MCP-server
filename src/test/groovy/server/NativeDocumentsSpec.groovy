@@ -667,6 +667,54 @@ class NativeDocumentsSpec extends ToolSpecBase {
         events.empty
     }
 
+    // Live: a variable create followed by an action-type edit wrote the variable and a backup, then stopped at actType.1.
+    @spock.lang.Unroll
+    def 'an action edit that changes the stored type is refused before the backup and any write (useGateways=#useGateways)'() {
+        given:
+        settingsMap.useGateways = useGateways
+        def backups = backupsOn()
+        typedSettings.put('actType.1', 'messageActs')
+        Map localsBefore = new groovy.json.JsonSlurper().parseText(JsonOutput.toJson(nativeState.allLocalVars))
+        List changes = [[part: 'variable', value: [operation: 'create', name: 'lvI607', type: 'integer', value: 1]],
+                        [part: 'action', value: [id: '1', type: 'delayActs', subtype: 'getWaitRule', fields: [], expression: ['4']]]]
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: changes])
+        then:
+        result.success == false && result.partial == false
+        result.error == 'changes[1]: Action 1 is messageActs; an edit cannot change its type. Delete it and add the new action (set_rule_reference)'
+        backups.isEmpty()
+        events.empty
+        nativeState.allLocalVars == localsBefore
+        when: 'through dispatch the refusal is an isError result'
+        def response = mcpDriver.callTool('hub_set_rule', [operation: 'update', ruleId: 42, confirm: true, args: [changes: changes]])
+        def inner = mcpDriver.parseInner(response)
+        then:
+        response.result.isError == true
+        inner.success == false && inner.partial == false
+        inner.error.contains('an edit cannot change its type')
+        backups.isEmpty()
+        events.empty
+        nativeState.allLocalVars == localsBefore
+        where:
+        useGateways << [true, false]
+    }
+
+    def 'an action edit keeping its stored type, or one whose type was never stored, still goes through'() {
+        given:
+        def backups = backupsOn()
+        if (stored != null) typedSettings.put('actType.1', stored)
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [
+            [part: 'variable', value: [operation: 'create', name: 'lvI607', type: 'integer', value: 1]],
+            [part: 'action', value: logChange().value + [id: '1']]]])
+        then:
+        result.success
+        backups == [42]
+        events[0..1] == ['variable', 'action']
+        where:
+        stored << ['messageActs', null]
+    }
+
     def 'failed change stops and returns truthful partial outcomes'() {
         given:
         failAction = true
@@ -3252,6 +3300,7 @@ class NativeDocumentChild {
     Object actionLabel() { labelText('action') }
     Object getState() { stateOf() }
     Object getSetting(String name) { typedSettings.get(name) }
+    String getSettingType(String name) { typedSettings.containsKey(name) ? 'enum' : null }
     Map getAllLocalVars() { locals }
     Object broken() { brokenCheck() }
     // Runs after a press is recorded: a hub that times out on the press.

@@ -8878,6 +8878,16 @@ def updated() {}
         app_id, created = self._rm_rule("ActMut", [native_log("remove-me-marker")])
         try:
             marker = str(created["actions"][0]["id"])
+            # An edit that changes an existing action's type is refused before the backup and before the variable
+            # created ahead of it in the same batch.
+            before = self._rm_snapshot(app_id)
+            retyped = self._rm_call({"operation": "update", "ruleId": app_id, "confirm": True, "args": {"changes": [
+                native_change("variable", operation="create", name="e2eRetypeLocal", type="integer", value=1),
+                native_change("action", id=marker, type="switchActs", subtype="getOnOffSwitch",
+                              fields=[native_field("onOff.#", "bool", True)])]}})
+            assert "cannot change its type" in self._rm_refused(retyped) and retyped.get("partial") is False \
+                and "backup" not in retyped, retyped
+            assert self._rm_snapshot(app_id) == before, "a refused type change changed the rule"
             added = self._rm_update(app_id, [native_log("one"), native_log("two")])
             assert len(added["document"]["actions"]) == 3, added["document"]["actions"]
             removed = self._rm_update(app_id, [native_delete("action", marker)])

@@ -451,6 +451,11 @@ private void _ndPreflight(Long id, List changes, Map marked = null) {
                 def prior = projectedActions.get(value.id.toString())
                 if (!(prior instanceof Map)) throw new IllegalArgumentException('Native action does not exist')
                 if (value.subtype == 'getWaitEvents' && (!(prior.wait instanceof List) || prior.wait.size() != value.events.size())) throw new IllegalArgumentException('Editing waits currently requires the existing event count')
+                // Rule Machine's editor does not offer the type selector for an existing action, so the write would stop at
+                // it after the batch's earlier changes landed. A UI-saved row can lack its type; only a stored one is compared.
+                String typeName = "actType.${value.id}".toString()
+                def storedType = _nrSettings(id, [typeName]).get(typeName)?.value
+                if (storedType instanceof String && storedType && storedType != value.type) throw new IllegalArgumentException("Action ${value.id} is ${storedType}; an edit cannot change its type. Delete it and add the new action (set_rule_reference)".toString())
             }
             // Every condition an expression or a simple conditional action names must be in the batch's view.
             List named = change.part in ['expression', 'required'] ? value.tokens :
@@ -1034,7 +1039,7 @@ Writes require confirm=true and a recent hub backup. Automatic pre-edit recovery
 
 Each change is {part,value}. Supported parts:
 - condition or trigger: {id?,capability,fields:[{name,type,value}]}.
-- action: {id?,type,subtype,fields:[{name,type,value}],expression?,events?,condition?}. condition is an existing native condition ID for a Simple Conditional Action.
+- action: {id?,type,subtype,fields:[{name,type,value}],expression?,events?,condition?}. condition is an existing native condition ID for a Simple Conditional Action. An edit (with id) keeps the action's type: Rule Machine's editor does not offer the type for an existing action, so an edit whose type differs from the stored one is refused before any backup or write. To change it, delete the action and add the new one without id in the same batch; it is appended last, so move it with order in a later call.
 - expression: {id,tokens}, id 1 or more; required: {tokens} sets the Required Expression (expression 0, which an expression change refuses).
 - getWaitEvents actions accept events:[{capability,fields}] (1 through 16 native event rows); an edit preserves the event count. Duration fields remain native typed fields.
 - getWaitRule actions accept expression tokens, with optional native timeout/duration fields. New IF, ELSE-IF and Wait for Expression actions require expression tokens.
