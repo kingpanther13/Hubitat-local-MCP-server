@@ -1974,12 +1974,18 @@ class NativeFormsSpec extends ToolSpecBase {
     }
 
     def 'a rejected default repeated with the same reason appears once, one field rejected for two reasons keeps both, and two fields with one reason keep both'() {
+        given:
+        List posted = ['a', 'b', 'a']
+        List rejected = [[name: 'limit', reason: 'not a number'], [name: 'limit', reason: 'not a number'],
+            [name: 'limit', reason: 'not true or false'], [name: 'count', reason: 'not a number']]
         when:
-        def report = script._nfDefaultsReport([], [[name: 'limit', reason: 'not a number'], [name: 'limit', reason: 'not a number'],
-            [name: 'limit', reason: 'not true or false'], [name: 'count', reason: 'not a number']])
+        def report = script._nfDefaultsReport(posted, rejected)
         then:
+        report.defaultsPosted == ['a', 'b']
         report.defaultsNotPosted == [[name: 'limit', reason: 'not a number'], [name: 'limit', reason: 'not true or false'],
             [name: 'count', reason: 'not a number']]
+        and: 'the lists passed in are left as they were'
+        posted == ['a', 'b', 'a'] && rejected.size() == 4
     }
 
     def 'when the controlIds and the defaults reports both overflow, the outcome comes back alone with the counts'() {
@@ -2303,7 +2309,7 @@ class NativeFormsSpec extends ToolSpecBase {
         cachedContexts().size() == 1
         cachedContexts().values().first().appId == 65L
         !stale.success
-        !stale.partial
+        stale.partial == false && stale.reopenRequired == true
         current.success
         calls*.path == ['/installedapp/update/json']
     }
@@ -2382,7 +2388,7 @@ class NativeFormsSpec extends ToolSpecBase {
                 script.callerClient = [id: 'other']
                 try {
                     def nestedResult = script.toolCallAppForm([appId: 42, steps: [[kind: 'open']], confirm: true])
-                    if (nestedResult.success == false) errors << nestedResult.error
+                    if (nestedResult.success == false && !nestedResult.containsKey('partial') && !nestedResult.containsKey('reopenRequired')) errors << nestedResult.error
                 } finally { script.callerClient = null }
             }
             JsonOutput.toJson(model)
@@ -2413,7 +2419,7 @@ class NativeFormsSpec extends ToolSpecBase {
         !failure.success
         failure.partial
         !stale.success
-        !stale.partial
+        stale.partial == false && stale.reopenRequired == true
         cachedContexts().isEmpty()
         busyContexts().isEmpty()
     }

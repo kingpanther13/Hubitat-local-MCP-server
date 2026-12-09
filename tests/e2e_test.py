@@ -13801,7 +13801,8 @@ def updated() {}
                 assert changed.get("success") is True, f"the unused variable's {change} failed: {changed}"
                 other_stale = self.client.call_tool_failure("hub_set_rule", {"operation": "form", "ruleId": int(ren_rule),
                     "args": {"steps": [{"kind": "submit", "expectPage": reopened["page"]["name"]}]}, "confirm": True})
-                assert "Open the native form first" in str(other_stale.get("error")) and other_stale.get("reopenRequired") is True, \
+                assert "Open the native form first" in str(other_stale.get("error")) and other_stale.get("reopenRequired") is True \
+                    and other_stale.get("partial") is False, \
                     f"a kept page of a rule that does not use the variable survived its {change}: {other_stale}"
             moved = self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_get_variable", "args": {"name": ren_new}})
