@@ -1364,6 +1364,62 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
         !JsonOutput.toJson(result).contains('I607KEY')
     }
 
+    def 'a Device Info field holding a URL secret saves raw, echoes masked and says when masking hides the change'() {
+        given:
+        def model = fixture()
+        model.device.notes = 'http://u:OLDPW7@h.invalid/'
+        registerFixture(model, true)
+        def posts = stubPosts { path, body -> if (path == '/device/update') model.device.notes = body.notes; null }
+
+        when:
+        def result = script.toolUpdateDevice([deviceId: '10', fields: [notes: 'http://u:NEWPW7@h.invalid/']])
+
+        then:
+        result.success == true
+        !result.errors
+        result.changes == [[property: 'notes', oldValue: 'http://u:***redacted (password)***@h.invalid/',
+                            newValue: 'http://u:***redacted (password)***@h.invalid/', note: 'secret parts masked']]
+        posts.find { it.path == '/device/update' }.body.notes == 'http://u:NEWPW7@h.invalid/'
+        model.device.notes == 'http://u:NEWPW7@h.invalid/'
+        !JsonOutput.toJson(result).contains('PW7')
+    }
+
+    def 'a read-back mismatch hidden by masking says the text was masked'() {
+        given:
+        def model = fixture()
+        model.device.notes = 'http://u:OLDPW7@h.invalid/'
+        registerFixture(model, true)
+        stubPosts { path, body -> null }
+
+        when:
+        def result = script.toolUpdateDevice([deviceId: '10', fields: [notes: 'http://u:NEWPW7@h.invalid/']])
+
+        then:
+        result.errors*.error == ['Saved, but notes reads back as "http://u:***redacted (password)***@h.invalid/" (secret parts masked); inspect the device before retrying.']
+        !JsonOutput.toJson(result).contains('PW7')
+    }
+
+    @Unroll
+    def 'the configuration read masks a URL secret in a text preference while Hide is on (Hide #toggle)'() {
+        given:
+        settingsMap.redactCredentials = toggle
+        def model = fixture()
+        model.settings << [name: 'callbackUrl', type: 'text', value: 'http://h.invalid/?apikey=I607KEY#sig=I607SIG']
+        registerFixture(model, true)
+
+        when:
+        def entry = script.toolGetDevice('10', 'configuration').preferences.find { it.name == 'callbackUrl' }
+
+        then:
+        entry.value == shown
+        !entry.containsKey('redacted')
+
+        where:
+        toggle | shown
+        null   | 'http://h.invalid/?apikey=***redacted (password)***#sig=***redacted (password)***'
+        false  | 'http://h.invalid/?apikey=I607KEY#sig=I607SIG'
+    }
+
     def 'a refused section fails only its own fields'() {
         given:
         def model = fixture()

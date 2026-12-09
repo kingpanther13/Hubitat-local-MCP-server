@@ -3913,6 +3913,12 @@ class TestRunner:
             assert config_data.get("endpoint") == masked_url, f"configuration: {config_data}"
             self._expect_tool_refusal("hub_update_device", {"deviceId": dev_id, "fields": {"label": f"{label} ***redacted (password)***"}},
                                       "redaction marker")
+            # A Device Info field saves the raw URL; when masking makes the old and new values read alike, the change says so.
+            for notes in ("http://u:E2ENOTE1@h.invalid/", "http://u:E2ENOTE2@h.invalid/"):
+                noted = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"notes": notes}})
+            assert "E2ENOTE" not in json.dumps(noted) and not noted.get("errors") and \
+                [r.get("note") for r in noted.get("changes", []) if r.get("property") == "notes"] == ["secret parts masked"], \
+                f"a masked notes change must land and say the masking hid it: {noted}"
             # Writing a masked read back is refused, so the stored credential is never overwritten with the marker.
             # A value that merely contains a marker (a masked URL) is a masked read too.
             for edit in ({"fields": {"dataValues": {"userCode": "***redacted (password)***"}}},

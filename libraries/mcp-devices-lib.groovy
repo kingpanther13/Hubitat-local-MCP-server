@@ -987,9 +987,18 @@ private _deviceConfigurationPublicValue(value, key = '') {
         return copy
     }
     if (value instanceof List) return value.collect { _deviceConfigurationPublicValue(it) }
-    // A URL's user:password@ password and secret-named query parameters, as the app and rule reads mask them.
+    // A URL's user:password@ password and secret-named URL parameters (query, matrix, fragment), as the app and rule reads mask them.
     if (value instanceof CharSequence) return _ruleSecretsMasked(value.toString(), [names: [], codes: []])
     return value
+}
+
+// Masking can hide what differs between two values, so text that was masked says so.
+private String _deviceMaskedNote() { 'secret parts masked' }
+
+private String _deviceShownJson(value, key) {
+    def shown = _deviceConfigurationPublicValue(value, key)
+    String text = groovy.json.JsonOutput.toJson(shown)
+    shown == value ? text : "${text} (${_deviceMaskedNote()})".toString()
 }
 
 // Z-Wave Alliance manufacturer IDs. Canonical form is hex (e.g. 0x027A = Zooz), but Hubitat
@@ -3025,7 +3034,7 @@ private Map _applyDeviceEdit(deviceId, Map fj, Map fields, Map send, Map prefere
                     if (d.data instanceof Map && d.data.get(item.key)?.toString() == item.value) unchanged << "dataValue.${item.key}".toString()
                     else changes << [property: "dataValue.${item.key}", newValue: _deviceConfigurationPublicValue(item.value, item.key)]
                 }
-                else errors << [property: "dataValue.${item.key}", error: "Saved, but the data value reads back as ${groovy.json.JsonOutput.toJson(_deviceConfigurationPublicValue(actual.get(item.key), item.key))}; inspect device data before retrying."]
+                else errors << [property: "dataValue.${item.key}", error: "Saved, but the data value reads back as ${_deviceShownJson(actual.get(item.key), item.key)}; inspect device data before retrying."]
             }
             continue
         }
@@ -3036,13 +3045,16 @@ private Map _applyDeviceEdit(deviceId, Map fj, Map fields, Map send, Map prefere
         if (matches && (keepLink || _deviceEditReadable(name, fj) && _deviceEditValuesMatch(name, wanted, _deviceEditCurrentValue(name, fj)))) {
             unchanged << name
         } else if (matches) {
-            changes << [property: name, oldValue: _deviceConfigurationPublicValue(_deviceEditCurrentValue(name, fj), name),
-                        newValue: _deviceConfigurationPublicValue(name == 'room' ? (wanted ?: 'none') : wanted, name)]
+            def before = _deviceEditCurrentValue(name, fj)
+            def shown = name == 'room' ? (wanted ?: 'none') : wanted
+            def change = [property: name, oldValue: _deviceConfigurationPublicValue(before, name), newValue: _deviceConfigurationPublicValue(shown, name)]
+            if (change.oldValue == change.newValue && (change.oldValue != before || change.newValue != shown)) change.note = _deviceMaskedNote()
+            changes << change
         } else {
             def assistantError = specs[name].save == 'assistants' ?
                 assistantResults?.get(name.replace('Enabled', ''))?.reason : null
             errors << [property: name, error: assistantError ? "Assistant update failed: ${assistantError}" :
-                "Saved, but ${name} reads back as ${groovy.json.JsonOutput.toJson(_deviceConfigurationPublicValue(actual, name))}; inspect the device before retrying."]
+                "Saved, but ${name} reads back as ${_deviceShownJson(actual, name)}; inspect the device before retrying."]
         }
     }
     if (preferences) {

@@ -1777,7 +1777,7 @@ Map _rmBackupRuleSnapshot(Integer ruleId, String reason, boolean requireNativeEx
 
 // Password-typed and credential-named settings never reach a File Manager snapshot: their values are
 // dropped and their names returned, so a restore can leave the live value alone or ask for it to be re-entered.
-// hidden collects each dropped value -> the marker, for the text that can print it (_rmMaskSnapshotText).
+// hidden collects each dropped value -> the marker, for the text that can print it.
 private Set _rmRedactSnapshotPasswords(Map config, Map status, Map hidden = [:]) {
     Set names = [] as Set
     String marker = _appConfigRedactedMarker()
@@ -1802,13 +1802,22 @@ private Set _rmRedactSnapshotPasswords(Map config, Map status, Map hidden = [:])
 }
 
 // A page can print a dropped value in its own text (a paragraph quoting a password input), whatever the Hide
-// setting says. Restore reads only the page's input names and types, so the page's display text is masked as
-// hub_get_app_config masks it. Rule Machine replays a rule from its app state, so only another app's state is.
-private void _rmMaskSnapshotText(Map config, Map status, Map hidden, boolean ruleMachine) {
+// setting says, so the value is masked in the page's titles, descriptions, paragraphs and link URLs. Restore reads
+// the inputs' schema (name, type, range, pattern, default) and choices, which stay as stored. A Rule Machine rule's
+// or Button Rule's state is replayed by restore, so only another app's state is masked.
+private void _rmMaskSnapshotText(Map config, Map status, Map hidden, boolean ruleState) {
     if (!hidden) return
     Map mask = [names: [], codes: [], texts: hidden, textsOnly: true]
-    if (config?.configPage != null) config.configPage = _appConfigDisplayMasked(config.configPage, mask, null)
-    if (!ruleMachine && status != null) ['appState', 'eventSubscriptions', 'scheduledJobs'].each { key ->
+    Closure walk
+    walk = { node ->
+        if (node instanceof List) return node.collect { walk.call(it) }
+        if (!(node instanceof Map)) return node
+        node.collectEntries { k, v ->
+            [(k): v instanceof CharSequence ? (k in ['title', 'description', 'paragraph', 'url'] ? _ruleSecretsMasked(v, mask) : v) : (k == 'options' ? v : walk.call(v))]
+        }
+    }
+    if (config?.configPage != null) config.configPage = walk.call(config.configPage)
+    if (!ruleState && status != null) ['appState', 'eventSubscriptions', 'scheduledJobs'].each { key ->
         if (status.get(key) != null) status.put(key, _appConfigDisplayMasked(status.get(key), mask, key))
     }
 }
@@ -1917,7 +1926,8 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
     }
     Map hidden = [:]
     Set redacted = _rmRedactSnapshotPasswords(config, status instanceof Map ? status : null, hidden)
-    _rmMaskSnapshotText(config, status instanceof Map ? status : null, hidden, detectedAppType == "rule_machine")
+    _rmMaskSnapshotText(config, status instanceof Map ? status : null, hidden,
+        detectedAppType == "rule_machine" || _rmIsEditableRuleType(config?.app?.appType?.namespace, config?.app?.appType?.name))
 
     def snapshot = [
         schemaVersion: 1,
