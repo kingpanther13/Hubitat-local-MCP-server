@@ -2922,12 +2922,12 @@ Setup: install the throwaway app from `KEPT_LARGE_PAGE_APP` in `tests/e2e_test.p
 
 ```json
 {
-  "test_prompt": "In the 'BAT Kept Large' app, press its Press button twice, in two separate steps, and tell me the count it shows afterwards.",
+  "test_prompt": "In the 'BAT Kept Large' app, press its Press button, then press it again in a separate request, and tell me the count it shows afterwards.",
   "teardown_prompt": "Delete the 'BAT Kept Large' app instance and its app code."
 }
 ```
 
-**Expected**: AI opens the page with hub_set_native_app operation='form' and presses `press||`. The reply is not replaced for its size: it has completed, page.name 'keptPage', the controls and a responseLimitNote starting "This page is kept for the next call" (no closed, no oversizedNote). AI then presses again in a later call with expectPage 'keptPage' and no new open, which the kept page accepts. It reports the count from the button title. Pass when the title reads "Press (pressed: 2)" and no reply in the run was responseTooLarge.
+**Expected**: AI opens the page with hub_set_native_app operation='form' and presses `press||`. The reply is not replaced for its size: it has completed, page.name 'keptPage', the controls and a responseLimitNote starting "This page is kept for the next call" (no closed, no oversizedNote). AI then presses again in a later call with expectPage 'keptPage' and no new open, which the kept page accepts. It reports the count from the button title. Pass when the title reads "Press (pressed: 2)", the second press was a separate hub_set_native_app call with no open, and no hub_set_native_app reply in the run was responseTooLarge (a hub_get_app_config read of this page may be, and does not count).
 
 ### T209 — Pause and resume an RM rule (reversible)
 

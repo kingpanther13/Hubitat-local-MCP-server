@@ -553,7 +553,8 @@ class NativeFormsSpec extends ToolSpecBase {
         def result = open()
         def received = rendered(result)
         then:
-        result.success && result.completed == [[kind: 'open']] && result.page == [name: 'edit']
+        result.success && result.completed == [[kind: 'open', retained: false]] && result.page == [name: 'edit']
+        result.compact == true && result.notRetained && result.responseLimitNote.contains('in one call')
         !result.containsKey('controls') && result.responseLimitNote.startsWith('This reply could not be measured')
         !received.responseTooLarge && received.completed.size() == 1
     }
@@ -570,6 +571,18 @@ class NativeFormsSpec extends ToolSpecBase {
         named.responseLimitNote.contains('the kind of each step that ran, the page name, the backup key')
         !unnamed.containsKey('page') && !unnamed.containsKey('backup')
         unnamed.responseLimitNote.contains('the kind of each step that ran, the label result')
+    }
+
+    def 'a kept-page reply that fails while being fitted, after it measured too large, gives the last-resort reply'() {
+        given:
+        int calls = 0
+        script.metaClass._toolResultEnvelopeBytes = { Map r -> if (calls++ == 0) return 200000; throw new IllegalStateException('unmeasurable') }
+        Map page = [success: true, appId: 42, completed: [[kind: 'open', page: 'edit']], page: [name: 'edit'], fields: [], controls: [],
+            messages: ['m'], unsupported: []]
+        when:
+        def reply = script._nfFitRetained(page, 'appId', [])
+        then:
+        reply.responseLimitNote.startsWith('This reply could not be fitted') && reply.page == [name: 'edit'] && reply.completed == [[kind: 'open']]
     }
 
     def 'with access tokens hidden, a kept-page reply that fits comes back with the same content and no extra keys'() {
@@ -1765,7 +1778,7 @@ class NativeFormsSpec extends ToolSpecBase {
             createdAppId: 77, backup: [backupKey: 'rm-rule_42_x', detail: 'B' * 150000], error: 'boom'], 'appId')
         then:
         reply == [success: false, appId: 42, partial: true, reopenRequired: true, remainingSteps: 1, createdAppId: 77, completed: [[kind: 'open']],
-                  backup: [backupKey: 'rm-rule_42_x'], responseLimitNote: reply.responseLimitNote]
+                  backup: [backupKey: 'rm-rule_42_x'], error: 'boom', responseLimitNote: reply.responseLimitNote]
         reply.responseLimitNote.contains('only the kind of each step that ran, the backup key')
         !rendered(reply).responseTooLarge
     }
