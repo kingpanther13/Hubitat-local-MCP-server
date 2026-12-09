@@ -1069,6 +1069,94 @@ def test_a_server_5xx_re_runs_once_whether_or_not_the_reset_reaches_the_hub(monk
     assert runner._soft_passes == [f"isolated/probe: passed on retry after {reason}"]
 
 
+def test_a_re_run_that_cannot_clear_deferred_variables_fails_the_test_not_the_suite(monkeypatch):
+    runner = object.__new__(et.TestRunner)
+    runner.defer_native_deletes = True
+    runner.created_variable_names, runner.deferred_variable_names = [], ["BAT_E2E_v"]
+
+    def call_tool(tool, args):
+        raise et.RelayLostResponseError("504 Gateway Timeout")
+
+    runner.client = SimpleNamespace(_last_op=None, call_tool=call_tool)
+    runner.results, runner._soft_passes = [], []
+    runner.pace_seconds, runner._backups_on = 0, None
+    runner._reset_app_runtime_stats = lambda why: False
+    runner._settle_before_504_retry = lambda name, cause="relay 504": None
+    monkeypatch.setattr(et.time, "sleep", lambda s: None)
+    attempts = []
+
+    def probe():
+        attempts.append(1)
+        raise et._with_http_status(RuntimeError("500 Internal Server Error on tools/call"), 500)
+
+    runner.probe = probe
+    runner._run_one("isolated", "probe", "probe")
+    assert len(attempts) == 1
+    assert runner.results[0]["status"] == "fail" and "deferred variables not cleared" in runner.results[0]["message"]
+    assert runner.deferred_variable_names == ["BAT_E2E_v"]
+
+
+def _lost_write_client(send):
+    client = object.__new__(et.HubitatMcpClient)
+    client._last_op = "the write"
+    client._send = send
+    return client
+
+
+def test_a_lost_write_prints_the_servers_record_of_that_tool(capsys):
+    rows = [{"tool": "hub_manage_virtual_device", "status": "finished", "startedAt": 1000, "updatedAt": 9000},
+            {"tool": "hub_set_rule", "status": "finished", "startedAt": 1, "updatedAt": 2}]
+    info = {"content": [{"text": json.dumps({"recentWrites": rows})}]}
+    client = _lost_write_client(lambda method, params: info)
+    client._report_lost_write("hub_manage_virtual_device", 500, 10.3, 504)
+    out = capsys.readouterr().out
+    assert "[504-WRITE-RECORD] hub_manage_virtual_device: HTTP 504 after 10.3s, sent at 500" in out
+    assert '"startedAt": 1000' in out and "hub_set_rule" not in out
+    assert client._last_op == "the write"
+
+
+def test_a_failed_lost_write_lookup_is_reported_and_never_recurses(capsys):
+    calls = []
+
+    def send(method, params):
+        calls.append(params["name"])
+        client._report_lost_write("hub_get_info", 0, 1.0, 504)  # a nested report is skipped
+        raise et.RelayLostResponseError("504 Gateway Timeout")
+
+    client = _lost_write_client(send)
+    client._report_lost_write("hub_update_device", 0, 10.0, 504)
+    assert calls == ["hub_get_info"]
+    assert "hub_get_info failed: RelayLostResponseError" in capsys.readouterr().out
+
+
+def test_only_the_test_runner_turns_the_lost_write_report_on():
+    client = et.HubitatMcpClient("http://hub.invalid", "1", "unused")
+    assert client.report_lost_writes is False
+    et.TestRunner(client)
+    assert client.report_lost_writes is True
+
+
+def test_a_write_lost_to_a_5xx_reports_the_servers_record_before_raising(monkeypatch):
+    client = object.__new__(et.HubitatMcpClient)
+    client._request_id = 0
+    client._transport_retries = 0
+    client._http_leg_timings = []
+    client.endpoint = "https://example.invalid/mcp"
+    client.access_token = "secret"
+    client.verbose = False
+    reports = []
+    client.report_lost_writes = True
+    client._report_lost_write = lambda leaf, sent, waited, status: reports.append((leaf, status))
+    response = SimpleNamespace(status_code=504, reason="Gateway Timeout")
+    client.session = SimpleNamespace(post=lambda *args, **kwargs: response)
+    monkeypatch.setattr(et.time, "sleep", lambda _seconds: None)
+
+    with pytest.raises(et.RelayLostResponseError):
+        client._send("tools/call", {"name": "hub_manage_virtual_device",
+                                    "arguments": {"action": "create", "confirm": True}})
+    assert reports == [("hub_manage_virtual_device", 504)]
+
+
 def _variable_delete_runner(defer):
     runner = object.__new__(et.TestRunner)
     runner.defer_native_deletes = defer

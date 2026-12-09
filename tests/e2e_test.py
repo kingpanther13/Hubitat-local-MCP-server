@@ -662,6 +662,8 @@ class HubitatMcpClient:
         self.access_token = access_token
         self.verbose = verbose
         self._request_id = 0
+        # Off for bare clients; the test runner turns it on for its own (see _report_lost_write).
+        self.report_lost_writes = False
         # One reused connection for the whole run: HTTP keep-alive amortizes the TCP + TLS
         # handshake (~300-500ms each over the cloud relay) across every MCP call instead of
         # paying it per request.
@@ -729,6 +731,29 @@ class HubitatMcpClient:
             )
             headers["Mcp-Name"] = uri
         return headers
+
+    def _report_lost_write(self, leaf: str | None, sent_epoch_ms: int, waited_s: float, status: int) -> None:
+        """Print the server's own record of a write whose response was lost (hub_get_info recentWrites)
+        beside when this client sent it and how long it waited, so the log shows whether the server
+        started the write promptly and when it finished. Best effort: never raises."""
+        if getattr(self, "_reporting_lost_write", False):
+            return
+        self._reporting_lost_write = True
+        last_op = getattr(self, "_last_op", None)
+        retries = getattr(self, "_transport_retries", 0)
+        prefix = f"    [504-WRITE-RECORD] {leaf}: HTTP {status} after {waited_s:.1f}s, sent at {sent_epoch_ms}"
+        try:
+            # Raw _send, as the settle probe does, so the lookup stays out of this test's op timings.
+            result = self._send("tools/call", {"name": "hub_get_info", "arguments": {}})
+            info = json.loads(result["content"][0]["text"])
+            rows = [row for row in info.get("recentWrites") or [] if row.get("tool") == leaf]
+            print(f"{prefix}; server recentWrites for it: {json.dumps(rows[:3])}", flush=True)
+        except Exception as exc:
+            print(f"{prefix}; hub_get_info failed: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
+        finally:
+            # The lookup's own transport retries are not the run's.
+            self._last_op, self._transport_retries = last_op, retries
+            self._reporting_lost_write = False
 
     def _send(self, method: str, params: dict | None = None,
               headers: dict[str, str] | None = None) -> dict:
@@ -816,6 +841,7 @@ class HubitatMcpClient:
             resp = None
             try:
                 _http_started = time.monotonic()
+                _sent_epoch_ms = int(time.time() * 1000)
                 try:
                     resp = self.session.post(
                         self.endpoint,
@@ -836,6 +862,8 @@ class HubitatMcpClient:
                     if not replay_safe:
                         # Write: unknown-commit. Never replay the request; hand back the typed
                         # error so the caller can recover the result from the op journal.
+                        if getattr(self, "report_lost_writes", False):
+                            self._report_lost_write(leaf, _sent_epoch_ms, _http_elapsed, resp.status_code)
                         raise _with_http_status(RelayLostResponseError(
                             f"{resp.status_code} {resp.reason} on {method} (504-class: response lost)"), resp.status_code)
                     self._transport_retries += 1
@@ -1409,6 +1437,8 @@ def _discover_native_rule_parent_id(client, *, install_missing=None) -> int:
 class TestRunner:
     def __init__(self, client: HubitatMcpClient, verbose: bool = False):
         self.client = client
+        # A write whose response is lost prints the server's own record of it.
+        client.report_lost_writes = True
         self.verbose = verbose
         self.results: list[dict] = []  # {name, group, status, message, duration}
         # (app_id, health) the last RM write returned, so _assert_rule_healthy can assert on it without
@@ -2316,7 +2346,17 @@ class TestRunner:
         retry_reason = ""
         for attempt in (1, 2):
             if attempt == 2:
-                self._flush_deferred_variables()
+                try:
+                    self._flush_deferred_variables()
+                except Exception as exc:
+                    # The hub may still be down: fail this test, keep the deferred names for the
+                    # final purge, and let the suite go on.
+                    print(f"    FULL-FAILURE {name}: could not clear deferred variables before the re-run "
+                          f"after {retry_reason}: {exc}")
+                    self._record(name, group, "fail",
+                                 message=f"re-run after {retry_reason} blocked: deferred variables not cleared: {exc}"[:200],
+                                 duration=time.monotonic() - t0)
+                    return
             try:
                 method()
                 elapsed = time.monotonic() - t0
