@@ -288,10 +288,8 @@ private String _nfReloadPath(Long id, Map context) {
 
 // Returns null when the page was kept for later calls, or why it was not. A page past the per-page bounds still
 // runs for the rest of the current call, since each step works from the page the step before it returned; only
-// keeping it between calls is bounded, so the shared cache stays small. A page read before a drop of every app's
-// pages is not kept, so it holds no cache slot; its next submit is refused either way.
+// keeping it between calls is bounded, so the shared cache stays small.
 private Map _nfCache(String key, Map context) {
-    if (context.generation != NATIVE_FORM_GENERATION.get()) return null
     Map info = [fields: context.get('fields').size(), controls: context.controls.size()]
     if (info.get('fields') > 256 || info.controls > 256) return _nfNotRetained(key, context, [reason: 'more than 256 fields or controls'] + info)
     // Retain only execution descriptors. Titles, messages, values and option labels stay in the current response,
@@ -638,9 +636,14 @@ private Map _nfFit(Map result, String idKey, List optionsFor, shape) {
     } catch (Exception e) {
         // Only the class: the message of a failed serialization can quote the reply's own values.
         mcpLog('warn', 'rm-native', "Fitting a form reply to the response limit failed: ${e.class.name}".toString())
-        // The last resort reuses the helpers that may have thrown; if it throws too, the reply goes out as it is.
+        // The last resort reuses the helpers that may have thrown; if it throws too, the status keys and completed are
+        // kept without any helper, so the server's size guard cannot replace the step list.
         try { return known ? _nfMinimalReply(result, idKey, null, 'This reply could not be fitted to the response limit, so it keeps only') : result }
-        catch (Exception again) { return result }
+        catch (Exception again) {
+            mcpLog('warn', 'rm-native', "The last-resort form reply failed too: ${again.class.name}".toString())
+            return result.findAll { k, v -> k in ['success', idKey, 'partial', 'completed', 'remainingSteps', 'reopenRequired', 'closed', 'createdAppId', 'navigatedAppId'] } +
+                [responseLimitNote: 'This reply could not be fitted to the response limit, so it keeps only the status keys and the steps that ran. Inspect the app before acting again.']
+        }
     }
 }
 
@@ -922,7 +925,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 model = _nfPage(id, step.page)
             } else {
                 if (!context) throw new IllegalArgumentException(_nfNoContextError(key, id))
-                if (context.generation != generation) throw new IllegalArgumentException('This page was read before a hub variable was renamed or deleted, so its options may be stale; open it again')
+                if (context.generation != generation) throw new IllegalArgumentException("This page was read while a hub variable may have been renamed or deleted, so its options may be stale; open it again. See Native Rule Forms in hub_get_tool_guide(section='set_rule_reference').")
                 if (step.get('expectPage') != context.page.name) throw new IllegalArgumentException('expectPage does not match the last returned native page')
                 Map plan = _nfPrepare(id, context, step.get('fields') ?: [:], step.activate, toolName)
                 if (backup == null) backup = _nfBackup(id, nativeApp, context.page.name ?: null)

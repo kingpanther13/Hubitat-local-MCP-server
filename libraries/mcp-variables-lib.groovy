@@ -1078,6 +1078,8 @@ private Map _renameHubVariable(String name, newName, boolean force) {
         if (reason == null) updated << [id: rule.id, label: rule.label]
         else notUpdated << [id: rule.id, label: rule.label, reason: reason]
     }
+    // Again after the Done presses, which wrote to those rules without their form lock.
+    if (updated || notUpdated) _nfForgetAllApps(name)
     List stopped = users.rules.findAll { it.stopped }.collect { [id: it.id, label: it.label] }
     Map lists = [rulesUpdated: updated, rulesStopped: stopped, appsNotUpdated: users.others.collect { [id: it.id, label: it.label] }].findAll { k, v -> v }
     String events = "Change events from before the rename stay under variable:${name}; later ones are under variable:${target}."
