@@ -662,6 +662,8 @@ class HubitatMcpClient:
         self.access_token = access_token
         self.verbose = verbose
         self._request_id = 0
+        # Off for bare clients; the test runner turns it on for its own (see _report_lost_write).
+        self.report_lost_writes = False
         # One reused connection for the whole run: HTTP keep-alive amortizes the TCP + TLS
         # handshake (~300-500ms each over the cloud relay) across every MCP call instead of
         # paying it per request.
@@ -729,6 +731,29 @@ class HubitatMcpClient:
             )
             headers["Mcp-Name"] = uri
         return headers
+
+    def _report_lost_write(self, leaf: str | None, sent_epoch_ms: int, waited_s: float, status: int) -> None:
+        """Print the server's own record of a write whose response was lost (hub_get_info recentWrites)
+        beside when this client sent it and how long it waited, so the log shows whether the server
+        started the write promptly and when it finished. Best effort: never raises."""
+        if getattr(self, "_reporting_lost_write", False):
+            return
+        self._reporting_lost_write = True
+        last_op = getattr(self, "_last_op", None)
+        retries = getattr(self, "_transport_retries", 0)
+        prefix = f"    [504-WRITE-RECORD] {leaf}: HTTP {status} after {waited_s:.1f}s, sent at {sent_epoch_ms}"
+        try:
+            # Raw _send, as the settle probe does, so the lookup stays out of this test's op timings.
+            result = self._send("tools/call", {"name": "hub_get_info", "arguments": {}})
+            info = json.loads(result["content"][0]["text"])
+            rows = [row for row in info.get("recentWrites") or [] if row.get("tool") == leaf]
+            print(f"{prefix}; server recentWrites for it: {json.dumps(rows[:3])}", flush=True)
+        except Exception as exc:
+            print(f"{prefix}; hub_get_info failed: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
+        finally:
+            # The lookup's own transport retries are not the run's.
+            self._last_op, self._transport_retries = last_op, retries
+            self._reporting_lost_write = False
 
     def _send(self, method: str, params: dict | None = None,
               headers: dict[str, str] | None = None) -> dict:
@@ -816,6 +841,7 @@ class HubitatMcpClient:
             resp = None
             try:
                 _http_started = time.monotonic()
+                _sent_epoch_ms = int(time.time() * 1000)
                 try:
                     resp = self.session.post(
                         self.endpoint,
@@ -836,6 +862,9 @@ class HubitatMcpClient:
                     if not replay_safe:
                         # Write: unknown-commit. Never replay the request; hand back the typed
                         # error so the caller can recover the result from the op journal.
+                        if getattr(self, "report_lost_writes", False):
+                            # Read after call_tool has recorded this write's timings (see there).
+                            self._pending_lost_write = (leaf, _sent_epoch_ms, _http_elapsed, resp.status_code)
                         raise _with_http_status(RelayLostResponseError(
                             f"{resp.status_code} {resp.reason} on {method} (504-class: response lost)"), resp.status_code)
                     self._transport_retries += 1
@@ -883,6 +912,8 @@ class HubitatMcpClient:
         assert data is not None
         if chaos_fire:
             print(f"    [CHAOS] dropping the response of this {method} write (op committed hub-side)")
+            if getattr(self, "report_lost_writes", False):
+                self._pending_lost_write = (leaf, _sent_epoch_ms, _http_elapsed, 504)
             raise RelayLostResponseError(f"relay 504 timeout injected on {method}")
         self._log(f"<< {json.dumps(data)[:500]}")
 
@@ -1107,6 +1138,11 @@ class HubitatMcpClient:
             if _dur >= 7.5:
                 print(f"  [SLOW] {_dur:4.1f}s  {op_key}  ({self._active_test or '?'})"
                       f"{'' if _op_ok else '  [err/504]'}")
+            # Only now, so the lookup is neither a leg of this write nor part of its duration.
+            pending = getattr(self, "_pending_lost_write", None)
+            if pending:
+                self._pending_lost_write = None
+                self._report_lost_write(*pending)
 
     def _decode_tool_result(self, name: str, arguments: dict, result: dict) -> Any:
         # Check for tool-level error
@@ -1409,6 +1445,8 @@ def _discover_native_rule_parent_id(client, *, install_missing=None) -> int:
 class TestRunner:
     def __init__(self, client: HubitatMcpClient, verbose: bool = False):
         self.client = client
+        # A write whose response is lost prints the server's own record of it.
+        client.report_lost_writes = True
         self.verbose = verbose
         self.results: list[dict] = []  # {name, group, status, message, duration}
         # (app_id, health) the last RM write returned, so _assert_rule_healthy can assert on it without
@@ -2056,6 +2094,8 @@ class TestRunner:
                 lbl = d.get("label") or d.get("name") or ""
                 if label in lbl:
                     dev_id = str(d["id"])
+                    # The server names the device itself, so a later delete by network ID needs this.
+                    self._last_created_dni = str(d.get("deviceNetworkId") or "")
                     break
         return str(dev_id) if dev_id else ""
 
@@ -2215,13 +2255,13 @@ class TestRunner:
             # Diagnostics only: a failure here must never change the retry outcome.
             print(f"    [504-CONTEXT] {name}: capture failed: {exc_any}")
 
-    def _settle_before_504_retry(self, name: str) -> None:
+    def _settle_before_504_retry(self, name: str, cause: str = "relay 504") -> None:
         """After a relay 504, poll a trivial call until transport is responsive before re-running.
 
         Probe immediately because a dropped response does not prove the transport needs a fixed
         cooldown; only wait between probes while it is actually slow or unavailable.
         """
-        print(f"    [BACKOFF] {name}: relay 504 -- settling before the single re-run "
+        print(f"    [BACKOFF] {name}: {cause} -- settling before the single re-run "
               "(polling hub_get_info until it round-trips fast)")
         deadline = time.monotonic() + 30.0
         while time.monotonic() < deadline:
@@ -2309,13 +2349,24 @@ class TestRunner:
         #     aborts a sub-step, surfacing as a 500 the 504 path missed -- which is what cascaded
         #     the native_apps group into hard reds on the full lane. For the 5xx case we first
         #     reset the hub's per-app runtime statistics through the watchdog so the re-run
-        #     starts with the app's busy time cleared.
+        #     starts with the app's busy time cleared. When that reset fails too, the hub was not
+        #     answering at all, so the re-run waits for it as the 504 path does.
         # Both re-run the WHOLE test on its own fresh fixtures -- never a transport replay. A
         # second transient failure is then an honest red.
         retry_reason = ""
         for attempt in (1, 2):
             if attempt == 2:
-                self._flush_deferred_variables()
+                try:
+                    self._flush_deferred_variables()
+                except Exception as exc:
+                    # The hub may still be down: fail this test, keep the deferred names for the
+                    # final purge, and let the suite go on.
+                    print(f"    FULL-FAILURE {name}: could not clear deferred variables before the re-run "
+                          f"after {retry_reason}: {exc}")
+                    self._record(name, group, "fail",
+                                 message=f"re-run after {retry_reason} blocked: deferred variables not cleared: {exc}"[:200],
+                                 duration=time.monotonic() - t0)
+                    return
             try:
                 method()
                 elapsed = time.monotonic() - t0
@@ -2356,6 +2407,11 @@ class TestRunner:
                     if self._reset_app_runtime_stats(f"server 5xx on {name}: {es[:120]}"):
                         retry_reason = "limiter 5xx"
                         continue
+                    # The reset could not reach the hub either, so the hub itself was unresponsive:
+                    # wait for it the way a relay 504 does, then re-run once.
+                    retry_reason = "server 5xx (runtime-statistics reset failed)"
+                    self._settle_before_504_retry(name, cause="server 5xx and a failed reset")
+                    continue
                 if "504" in es and attempt == 1:
                     retry_reason = "relay 504"
                     print(f"    [RETRY] {name} failed on a relay 504 -- re-running the test once")

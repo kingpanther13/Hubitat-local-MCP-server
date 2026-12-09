@@ -1040,6 +1040,175 @@ def test_run_one_paces_once_after_terminal_result(monkeypatch, outcome, pace):
     assert runner.results[0]["status"] == {"retry": "pass"}.get(outcome, outcome)
 
 
+@pytest.mark.parametrize("reset_ok, settles, reason", [
+    pytest.param(True, [], "limiter 5xx", id="reset-works-re-runs-at-once"),
+    pytest.param(False, [("probe", "server 5xx and a failed reset")],
+                 "server 5xx (runtime-statistics reset failed)", id="reset-fails-settles-then-re-runs"),
+])
+def test_a_server_5xx_re_runs_once_whether_or_not_the_reset_reaches_the_hub(monkeypatch, reset_ok, settles, reason):
+    runner = object.__new__(et.TestRunner)
+    runner.client = SimpleNamespace(_last_op=None)
+    runner.results, runner._soft_passes = [], []
+    runner.pace_seconds, runner._backups_on = 0, None
+    runner._reset_app_runtime_stats = lambda why: reset_ok
+    seen_settles = []
+    runner._settle_before_504_retry = lambda name, cause="relay 504": seen_settles.append((name, cause))
+    monkeypatch.setattr(et.time, "sleep", lambda s: None)
+    attempts = []
+
+    def probe():
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise et._with_http_status(RuntimeError("500 Internal Server Error on tools/call"), 500)
+
+    runner.probe = probe
+    runner._run_one("isolated", "probe", "probe")
+    assert len(attempts) == 2
+    assert seen_settles == settles
+    assert runner.results[0]["status"] == "pass"
+    assert runner._soft_passes == [f"isolated/probe: passed on retry after {reason}"]
+
+
+def test_a_re_run_that_cannot_clear_deferred_variables_fails_the_test_not_the_suite(monkeypatch):
+    runner = object.__new__(et.TestRunner)
+    runner.defer_native_deletes = True
+    runner.created_variable_names, runner.deferred_variable_names = [], ["BAT_E2E_v"]
+
+    def call_tool(tool, args):
+        raise et.RelayLostResponseError("504 Gateway Timeout")
+
+    runner.client = SimpleNamespace(_last_op=None, call_tool=call_tool)
+    runner.results, runner._soft_passes = [], []
+    runner.pace_seconds, runner._backups_on = 0, None
+    runner._reset_app_runtime_stats = lambda why: False
+    runner._settle_before_504_retry = lambda name, cause="relay 504": None
+    monkeypatch.setattr(et.time, "sleep", lambda s: None)
+    attempts = []
+
+    def probe():
+        attempts.append(1)
+        raise et._with_http_status(RuntimeError("500 Internal Server Error on tools/call"), 500)
+
+    runner.probe = probe
+    runner._run_one("isolated", "probe", "probe")
+    assert len(attempts) == 1
+    assert runner.results[0]["status"] == "fail" and "deferred variables not cleared" in runner.results[0]["message"]
+    assert runner.deferred_variable_names == ["BAT_E2E_v"]
+
+
+def _lost_write_client(send):
+    client = object.__new__(et.HubitatMcpClient)
+    client._last_op = "the write"
+    client._send = send
+    return client
+
+
+def test_a_lost_write_prints_the_servers_record_of_that_tool(capsys):
+    rows = [{"tool": "hub_manage_virtual_device", "status": "finished", "startedAt": 1000, "updatedAt": 9000},
+            {"tool": "hub_set_rule", "status": "finished", "startedAt": 1, "updatedAt": 2}]
+    info = {"content": [{"text": json.dumps({"recentWrites": rows})}]}
+    client = _lost_write_client(lambda method, params: info)
+    client._report_lost_write("hub_manage_virtual_device", 500, 10.3, 504)
+    out = capsys.readouterr().out
+    assert "[504-WRITE-RECORD] hub_manage_virtual_device: HTTP 504 after 10.3s, sent at 500" in out
+    assert '"startedAt": 1000' in out and "hub_set_rule" not in out
+    assert client._last_op == "the write"
+
+
+def test_a_failed_lost_write_lookup_is_reported_and_never_recurses(capsys):
+    calls = []
+
+    def send(method, params):
+        calls.append(params["name"])
+        client._report_lost_write("hub_get_info", 0, 1.0, 504)  # a nested report is skipped
+        raise et.RelayLostResponseError("504 Gateway Timeout")
+
+    client = _lost_write_client(send)
+    client._report_lost_write("hub_update_device", 0, 10.0, 504)
+    assert calls == ["hub_get_info"]
+    assert "hub_get_info failed: RelayLostResponseError" in capsys.readouterr().out
+
+
+def test_only_the_test_runner_turns_the_lost_write_report_on():
+    client = et.HubitatMcpClient("http://hub.invalid", "1", "unused")
+    assert client.report_lost_writes is False
+    et.TestRunner(client)
+    assert client.report_lost_writes is True
+
+
+def test_a_write_lost_to_a_5xx_is_reported_after_its_own_timings_are_recorded(monkeypatch, capsys):
+    client = et.HubitatMcpClient("http://hub.invalid", "1", "unused")
+    client.report_lost_writes = True
+    client._gateway_members, client._gateway_route = {}, {}
+    client._read_only_catalog_tools = {"hub_get_info"}
+    clock = [100.0]
+    monkeypatch.setattr(et.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(et.time, "sleep", lambda _seconds: None)
+    posted = []
+
+    def post(*args, **kwargs):
+        name = kwargs["json"]["params"]["name"]
+        posted.append(name)
+        if name == "hub_manage_virtual_device":
+            clock[0] += 10.0
+            return SimpleNamespace(status_code=504, reason="Gateway Timeout")
+        clock[0] += 5.0  # the lookup takes time too, which must not count toward the write
+        info = {"recentWrites": [{"tool": "hub_manage_virtual_device", "status": "finished", "startedAt": 1}]}
+        return SimpleNamespace(status_code=200, reason="OK", raise_for_status=lambda: None,
+                               json=lambda: {"jsonrpc": "2.0", "id": 1, "result": _raw_tool_body(info)})
+
+    client.session = SimpleNamespace(post=post)
+    with pytest.raises(et.RelayLostResponseError):
+        client.call_tool("hub_manage_virtual_device", {"action": "create", "confirm": True})
+
+    assert posted == ["hub_manage_virtual_device", "hub_get_info"]
+    assert [leg[:2] for leg in client._last_http_legs] == [(10.0, 504)]
+    assert client._last_logical_elapsed == 10.0
+    assert client._last_op[0].startswith("hub_manage_virtual_device")
+    assert '[504-WRITE-RECORD] hub_manage_virtual_device: HTTP 504 after 10.0s' in capsys.readouterr().out
+
+
+def test_a_chaos_dropped_write_is_reported_like_a_real_lost_response(monkeypatch, capsys):
+    client = et.HubitatMcpClient("http://hub.invalid", "1", "unused")
+    client.report_lost_writes = True
+    client._gateway_members, client._gateway_route = {}, {}
+    client._read_only_catalog_tools = {"hub_get_info"}
+    monkeypatch.setenv("E2E_CHAOS_504", "1")
+    monkeypatch.setattr(et.time, "sleep", lambda _seconds: None)
+    posted = []
+
+    def post(*args, **kwargs):
+        name = kwargs["json"]["params"]["name"]
+        posted.append(name)
+        body = {"recentWrites": [{"tool": "hub_manage_virtual_device", "status": "finished"}]}             if name == "hub_get_info" else {"success": True}
+        return SimpleNamespace(status_code=200, reason="OK", raise_for_status=lambda: None,
+                               json=lambda: {"jsonrpc": "2.0", "id": 1, "result": _raw_tool_body(body)})
+
+    client.session = SimpleNamespace(post=post)
+    with pytest.raises(et.RelayLostResponseError, match="injected"):
+        client.call_tool("hub_manage_virtual_device", {"action": "create", "confirm": True})
+    assert posted == ["hub_manage_virtual_device", "hub_get_info"]
+    out = capsys.readouterr().out
+    assert "[CHAOS]" in out and "[504-WRITE-RECORD] hub_manage_virtual_device: HTTP 504" in out
+
+
+def test_a_switch_create_lost_to_a_504_recovers_the_servers_network_id(monkeypatch):
+    def call_tool(name, arguments):
+        if name == "hub_manage_virtual_device":
+            raise et.RelayLostResponseError("504 Gateway Timeout on tools/call (504-class: response lost)")
+        return {"devices": [{"id": "77", "label": "BAT_E2E_Sw_run", "deviceNetworkId": "mcp-virtual-1A2-9461"}]}
+
+    runner = object.__new__(et.TestRunner)
+    runner.client = SimpleNamespace(_last_op=None, call_tool=call_tool)
+    runner._last_created_dni = ""
+    runner.created_device_dnis = []
+    monkeypatch.setattr(et.time, "sleep", lambda s: None)
+    monkeypatch.setattr(et, "_run_artifact_suffix", lambda: "run")
+
+    assert runner._rm_disposable_switch("Sw") == ("77", "mcp-virtual-1A2-9461", "BAT_E2E_Sw_run")
+    assert runner.created_device_dnis == ["mcp-virtual-1A2-9461"]
+
+
 def _variable_delete_runner(defer):
     runner = object.__new__(et.TestRunner)
     runner.defer_native_deletes = defer
