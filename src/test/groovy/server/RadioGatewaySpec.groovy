@@ -713,6 +713,33 @@ class RadioGatewaySpec extends ToolSpecBase {
         e.message.contains('SAFETY CHECK FAILED')
     }
 
+    def "hub_set_zigbee enabled=true enables the radio without confirm"() {
+        given:
+        hubGet.register('/hub/zigbee/enable/true') { p -> 'ok' }
+
+        when:
+        def r = script.toolSetZigbee([enabled: true])
+
+        then:
+        r.success == true
+        r.enabled == true
+        hubGet.calls*.path == ['/hub/zigbee/enable/true']
+    }
+
+    def "hub_set_zigbee enabled=false with confirm and a fresh backup disables the radio"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/zigbee/enable/false') { p -> 'ok' }
+
+        when:
+        def r = script.toolSetZigbee([enabled: false, confirm: true])
+
+        then:
+        r.success == true
+        r.enabled == false
+        hubGet.calls*.path == ['/hub/zigbee/enable/false']
+    }
+
     def "hub_call_matter enable hits /hub/matter/enable/true with a reboot warning"() {
         given:
         hubGet.register('/hub/matter/enable/true') { p -> 'ok' }
@@ -745,7 +772,7 @@ class RadioGatewaySpec extends ToolSpecBase {
 
         then:
         def ex = thrown(IllegalArgumentException)
-        ex.message == "Unknown action 'channel_scan'. Valid: radio_reboot, rebuild_network."
+        ex.message == "Unknown action 'channel_scan'. Valid: radio_reboot, rebuild_network. For a channel scan use hub_get_radio_details(includeChannelScan=true)."
         action.enum == ['radio_reboot', 'rebuild_network']
         !action.description.contains('channel_scan')
         hubGet.calls.isEmpty()
@@ -760,7 +787,17 @@ class RadioGatewaySpec extends ToolSpecBase {
 
         then:
         response.result.isError == true
-        JsonOutput.toJson(response).contains('channel_scan')
+        def error = mcpDriver.parseInner(response).error
+        error.contains("Unknown action 'channel_scan'")
+        error.contains('hub_get_radio_details(includeChannelScan=true)')
+        hubGet.calls.isEmpty()
+    }
+
+    def "hub_call_zigbee without an action points a scan caller at hub_get_radio_details"() {
+        when: script.toolCallZigbee([:])
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message == 'action is required: radio_reboot or rebuild_network. For a channel scan use hub_get_radio_details(includeChannelScan=true).'
         hubGet.calls.isEmpty()
     }
 
@@ -774,7 +811,8 @@ class RadioGatewaySpec extends ToolSpecBase {
         }
         hubGet.register('/hub/zigbeeDetails/json') { p -> JsonOutput.toJson([enabled: true]) }
         hubGet.register('/hub/zigbeeChannelScanJson') { p ->
-            JsonOutput.toJson([[channel: 11, lastHopRssi: -70, lastHopLqi: 255, panId: 'A1B2', extendedPanId: '00124B0001020304']])
+            JsonOutput.toJson([[allowingJoin: false, channel: 11, extendedPanId: '00124B0001020304', lastHopLqi: 255,
+                                lastHopRssi: -70, nwkUpdateId: 0, panId: 'A1B2', stackProfile: 2]])
         }
 
         when:
@@ -782,7 +820,69 @@ class RadioGatewaySpec extends ToolSpecBase {
 
         then:
         r.channelScan*.channel == [11]
+        r.channelScan[0].keySet() == ['allowingJoin', 'channel', 'extendedPanId', 'lastHopLqi', 'lastHopRssi',
+                                      'nwkUpdateId', 'panId', 'stackProfile'] as Set
         timeouts == [90]
+    }
+
+    @spock.lang.Unroll
+    def "a failed channel scan is reported as an error, not as scan data, and the rest of the read stays: #label"() {
+        given:
+        hubGet.register('/hub/zigbeeDetails/json') { p -> JsonOutput.toJson([enabled: true, channel: 20]) }
+        hubGet.register('/hub/zigbeeChannelScanJson', responder)
+
+        when:
+        def r = script.toolGetRadioDetails([radio: 'zigbee', includeChannelScan: true])
+
+        then:
+        r.zigbeeData.channel == 20
+        r.channelScan instanceof Map
+        r.channelScan.keySet() == ['error', 'note'] as Set
+        r.channelScan.error.toString().startsWith(expected)
+        r.channelScan.note == 'Check that the Zigbee radio is enabled, then retry once.'
+        !r.channelScan.error.toString().contains('<html')
+
+        where:
+        label           | responder                                                  | expected
+        'fetch throws'  | { p -> throw new RuntimeException('Read timed out') }      | 'Failed to fetch /hub/zigbeeChannelScanJson: Read timed out'
+        'empty body'    | { p -> '' }                                                | '/hub/zigbeeChannelScanJson returned an unexpected shape'
+        'HTML body'     | { p -> '<html><body>Login</body></html>' }                 | '/hub/zigbeeChannelScanJson returned an unexpected shape'
+        'JSON object'   | { p -> JsonOutput.toJson([status: 'busy']) }               | '/hub/zigbeeChannelScanJson returned an unexpected shape'
+    }
+
+    @spock.lang.Unroll
+    def "hub_get_radio_details refuses a non-boolean includeChannelScan before any hub call: #value"() {
+        when:
+        script.toolGetRadioDetails([radio: 'zigbee', includeChannelScan: value])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message == "includeChannelScan must be a boolean (true or false), got: ${value}".toString()
+        hubGet.calls.isEmpty()
+
+        where:
+        value << ['true', 'false', 1, 0]
+    }
+
+    @spock.lang.Unroll
+    def "dispatch: a non-boolean includeChannelScan is refused without a scan through #outer"() {
+        given:
+        settingsMap.enableRead = true
+        settingsMap.useGateways = true
+        Map leafArgs = [radio: 'zigbee', includeChannelScan: 'true']
+        Map args = outer == 'hub_get_radio_details' ? leafArgs : [tool: 'hub_get_radio_details', args: leafArgs]
+
+        when:
+        def response = mcpDriver.callTool(outer, args)
+
+        then:
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains('includeChannelScan must be a boolean (true or false), got: true')
+        hubGet.calls.isEmpty()
+        runInMillisCalls.isEmpty()
+
+        where:
+        outer << ['hub_get_radio_details', 'hub_read_diagnostics', 'hub_manage_radio']
     }
 
     def "unknown radio actions throw IllegalArgumentException"() {
