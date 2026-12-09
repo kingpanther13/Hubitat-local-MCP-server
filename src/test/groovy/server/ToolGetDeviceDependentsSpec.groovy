@@ -314,7 +314,20 @@ class ToolGetDeviceDependentsSpec extends ToolSpecBase {
         e.message.contains('relationships.dependentsNextCursor')
 
         where:
-        cursor << ['500', '3']
+        cursor << ['500', '3', '99999999999']
+    }
+
+    def "a dependentsCursor inside the list pages from it"() {
+        given:
+        device('10', [appsUsing: [[id: 1], [id: 2], [id: 3]], appsUsingCount: 3])
+        script.metaClass.getAppsUsingDevice = { Long id -> [] }
+
+        when:
+        def r = relationships('10', '2')
+
+        then:
+        r.appsUsing*.id == [3]
+        r.dependentsTotal == 3
     }
 
     @spock.lang.Unroll

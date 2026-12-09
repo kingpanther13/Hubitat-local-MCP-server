@@ -1471,13 +1471,12 @@ private Map _deviceDependents(String deviceId, Map fj, dependentsCursor) {
         }
         count = Math.max(count as int, rows.size())
     }
-    def paged
-    try {
-        paged = _paginateList(rows, dependentsCursor, 100, 'hub_get_device dependents')
-    } catch (IllegalArgumentException e) {
-        // hub_get_device has its own cursor parameter, so name the one that was wrong.
-        throw new IllegalArgumentException("dependentsC${e.message.substring(1)}; use relationships.dependentsNextCursor, or '' for the first page".toString())
+    // Checked here because _paginateList's error names `cursor`, a different hub_get_device
+    // parameter. toolGetDevice has already refused anything but digits.
+    if (dependentsCursor && (dependentsCursor.length() > 9 || (dependentsCursor.toInteger() > 0 && dependentsCursor.toInteger() >= rows.size()))) {
+        throw new IllegalArgumentException("dependentsCursor ${dependentsCursor} is out of range (size=${rows.size()}); use relationships.dependentsNextCursor, or '' for the first page".toString())
     }
+    def paged = _paginateList(rows, dependentsCursor, 100, 'hub_get_device dependents')
     out.appsUsing = paged.page
     out.appsUsingCount = count
     // With appsUsingError the page list was dropped, so a mismatch says nothing about truncation.
