@@ -533,6 +533,36 @@ class NativeFormsSpec extends ToolSpecBase {
         compacted.responseLimitNote.contains('compact form')
     }
 
+    def 'a kept page whose messages alone overflow drops just the messages, keeping its fields and requested options'() {
+        when:
+        def reply = script._nfFitRetained([success: true, appId: 42, completed: [[kind: 'open', page: 'edit']], page: [name: 'edit', title: 'Edit'],
+            fields: [[name: 'devices', title: 'Devices', type: 'capability.switch', description: 'd', options: (1..40).collect { [value: "${it}".toString(), label: "D${it}".toString()] }]],
+            controls: [[controlId: 'b||', title: 'B', kind: 'button', submitOnChange: true]], messages: ['"' * 30000], unsupported: []], 'appId', ['devices'])
+        then:
+        !reply.containsKey('messages')
+        reply.fields[0].options.size() == 40 && !reply.fields[0].containsKey('description')
+        reply.controls*.controlId == ['b||']
+        reply.responseLimitNote.endsWith('without its messages.')
+    }
+
+    def 'an oversized page reply that cannot be measured is returned unchanged, not turned into an error'() {
+        given:
+        addButtons(260)
+        script.metaClass._toolResultEnvelopeBytes = { Map r -> throw new IllegalStateException('unmeasurable') }
+        when:
+        def result = open()
+        then:
+        result.success && result.compact == true && result.notRetained
+    }
+
+    def 'with access tokens hidden, a kept-page reply that fits comes back with the same content and no extra keys'() {
+        given:
+        settingsMap.redactAccessTokens = true
+        Map page = [success: true, appId: 42, completed: [[kind: 'open', page: 'edit']], page: [name: 'edit'], fields: [], controls: [], messages: ['m'], unsupported: []]
+        expect:
+        script._nfFitRetained(page, 'appId', []) == page
+    }
+
     def 'a kept page too large even in compact form takes the oversized steps with responseLimitNote and no one-call advice'() {
         when:
         def reply = script._nfFitRetained([success: true, appId: 42, completed: [[kind: 'open', page: 'edit']], page: [name: 'edit', title: 'Edit'],
@@ -1719,7 +1749,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         reply == [success: false, appId: 42, partial: true, reopenRequired: true, remainingSteps: 1, createdAppId: 77, completed: [[kind: 'open']],
                   backup: [backupKey: 'rm-rule_42_x'], responseLimitNote: reply.responseLimitNote]
-        reply.responseLimitNote.contains('only the kind of each step that ran, the backup key')
+        reply.responseLimitNote.contains('only the kind of each step that ran, the page name, the backup key')
         !rendered(reply).responseTooLarge
     }
 

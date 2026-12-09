@@ -6877,6 +6877,69 @@ def updated() {}
                 except (McpError, McpToolError, requests.HTTPError) as exc:
                     print(f"  [WARN] oversized form cleanup: delete code {code_id} failed: {exc}")
 
+    KEPT_LARGE_PAGE_APP: ClassVar[str] = """definition(name: "Deadman Test Target Kept Large Page", namespace: "mcptest",
+    author: "ci", description: "Throwaway app code whose small, kept page has a reply too large to send whole", category: "Utility",
+    iconUrl: "", iconX2Url: "")
+
+preferences { page(name: "keptPage") }
+
+def keptPage() {
+    dynamicPage(name: "keptPage", title: "Kept but large", install: true, uninstall: true) {
+        section {
+            paragraph "BIG " + ('"' * 30000)
+            input "press", "button", title: "Press (pressed: ${state.pressed ?: 0})"
+        }
+    }
+}
+
+def appButtonHandler(String name) { if (name == "press") state.pressed = (state.pressed ?: 0) + 1 }
+def installed() {}
+def updated() {}
+"""
+
+    @test("native_apps")
+    def test_set_native_app_form_kept_page_past_the_response_limit(self) -> None:
+        # A page small enough to keep between calls whose reply is still too large (a 30,000-quote paragraph): the
+        # server would replace the whole reply, losing completed, so the form shortens it and keeps the page's context;
+        # a later call then submits against that kept page without reopening it.
+        code_id = instance_id = None
+        try:
+            created = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"source": self.KEPT_LARGE_PAGE_APP, "confirm": True}})
+            code_id = created.get("appId")
+            assert code_id, f"creating the kept-page app code failed: {created}"
+            inst = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"codeAppId": code_id, "confirm": True}})
+            instance_id = inst.get("instanceAppId")
+            assert inst.get("committed") is True and instance_id, f"creating the kept-page app instance failed: {inst}"
+
+            first = self._native_app("form", {"steps": [{"kind": "open"}, {"kind": "submit", "expectPage": "keptPage", "activate": "press||"}]},
+                                     instance_id, tolerant=True)
+            assert not first.get("responseTooLarge"), f"the kept-page reply was replaced for its size: {sorted(first)}"
+            assert first.get("success") is True and [s.get("kind") for s in first.get("completed") or []] == ["open", "submit"], \
+                f"the kept-page reply lost its outcome: {first.get('completed')}"
+            assert (first.get("page") or {}).get("name") == "keptPage" and not first.get("closed") and "oversizedNote" not in first, \
+                f"the page should still be kept: {sorted(first)}"
+            assert str(first.get("responseLimitNote")).startswith("This page is kept for the next call"), \
+                f"responseLimitNote should say the page is kept: {first.get('responseLimitNote')}"
+
+            second = self._native_app("form", {"steps": [{"kind": "submit", "expectPage": "keptPage", "activate": "press||"}]},
+                                      instance_id, tolerant=True)
+            assert second.get("success") is True, f"a submit against the kept page failed: {sorted(second)}"
+            title = next((str(c.get("title")) for c in second.get("controls") or [] if c.get("controlId") == "press||"), "")
+            assert "pressed: 2" in title, f"the second press should run against the kept page: {title!r}"
+        finally:
+            if instance_id:
+                try:
+                    self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_delete_native_app", "args": {
+                        "appId": instance_id, "force": True, "confirm": True}})
+                except (McpError, McpToolError, requests.HTTPError) as exc:
+                    print(f"  [WARN] kept-page cleanup: delete instance {instance_id} failed: {exc}")
+            if code_id:
+                try:
+                    self.client.call_tool("hub_manage_code", {"tool": "hub_delete_item", "args": {
+                        "type": "app", "itemId": code_id, "confirm": True}})
+                except (McpError, McpToolError, requests.HTTPError) as exc:
+                    print(f"  [WARN] kept-page cleanup: delete code {code_id} failed: {exc}")
+
     LONG_ERROR_FORM_APP: ClassVar[str] = """definition(name: "Deadman Test Target Long Page Error", namespace: "mcptest",
     author: "ci", description: "Throwaway app code whose page fails with an error too long for one tool reply", category: "Utility",
     iconUrl: "", iconX2Url: "")

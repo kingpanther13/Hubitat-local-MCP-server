@@ -564,11 +564,16 @@ private Map _nfCompactPage(Map pub, List optionsFor) {
 // response, is returned in the first of these that fits: the outcome with the controls, their titles shortened to the
 // head and tail (a button's state is at the end of its title), and unsupported; that with the defaults reports as
 // counts; the outcome with only the controlIds and unsupported; that with the counts; the outcome without controlIds
-// and unsupported; that with the counts; and last the minimal reply. A page kept for the next call reaches this chain
-// through _nfFitRetained, with notes in responseLimitNote instead of oversizedNote. Measured after access-token
-// redaction, as the response sends it: the marker can be longer than a short token.
-private Map _nfFitReply(Map result, String idKey) {
-    if (_redactsAccessTokens()) result = _redactAccessTokens(result)
+// and unsupported; that with the counts; and last the minimal reply. A page kept for the next call takes these steps
+// too once its own steps are used up, with its notes in responseLimitNote instead of oversizedNote. Measured after
+// access-token redaction, as the response sends it: the marker can be longer than a short token. A failure to measure
+// returns the reply unchanged, since the steps it reports have already run.
+private Map _nfFitReply(Map result, String idKey, boolean redacted = false) {
+    try { return _nfFitReplyUnguarded(result, idKey, redacted) } catch (Exception unmeasured) { return result }
+}
+
+private Map _nfFitReplyUnguarded(Map result, String idKey, boolean redacted) {
+    if (!redacted && _redactsAccessTokens()) result = _redactAccessTokens(result)
     int budget = _nfReplyBudget()
     if (_toolResultEnvelopeBytes(result) <= budget) return result
     Map outcome = result.findAll { k, v -> k in ['success', idKey, 'completed', 'backup', 'closed', 'notRetained', 'compact', 'page', 'localVariablesError', 'defaultsPosted', 'defaultsNotPosted', 'labelRestored', 'note', 'fieldsNotLanded', 'error'] }
@@ -592,10 +597,11 @@ private Map _nfFitReply(Map result, String idKey) {
 }
 
 // A page kept for the next call can still make a reply too large: a large page, or defaults reports gathered on an
-// earlier, larger page in the same call. Its first steps keep the whole page (the defaults reports as counts, then the
-// page in its compact form, then both); past that it takes the same steps as a page too large to keep. The kept
-// context itself is unchanged, so the next submit works as usual. This runs on every ordinary reply, so a failure to
-// measure returns the reply unchanged rather than turning a successful call into an error.
+// earlier, larger page in the same call. Its first steps keep the whole page: the defaults reports as counts, the page
+// in compact form, then without its messages, each also with the counts when there are defaults reports; past that it
+// takes the same steps as a page too large to keep. The kept context itself is unchanged, so the next submit works as
+// usual. This runs on every ordinary reply, so a failure to measure returns the reply unchanged rather than turning a
+// successful call into an error.
 private Map _nfFitRetained(Map result, String idKey, List optionsFor) {
     try { return _nfFitRetainedUnguarded(result, idKey, optionsFor) } catch (Exception unmeasured) { return result }
 }
@@ -604,14 +610,19 @@ private Map _nfFitRetainedUnguarded(Map result, String idKey, List optionsFor) {
     if (_redactsAccessTokens()) result = _redactAccessTokens(result)
     int budget = _nfReplyBudget()
     if (_toolResultEnvelopeBytes(result) <= budget) return result
+    boolean reports = result.containsKey('defaultsPosted') || result.containsKey('defaultsNotPosted')
     String kept = 'This page is kept for the next call, but this reply would pass the response limit, so it'
+    String counts = ' and the defaults reports as counts'
     Map compactPage = _nfCompactPage(new LinkedHashMap(result), optionsFor) + [compact: true]
+    Map quiet = compactPage.findAll { k, v -> k != 'messages' }
     String compactNote = "${kept} gives the page in compact form (no field descriptions, long option lists or download contents; each control keeps only what a caller needs)".toString()
-    List candidates = [
-        _nfCountDefaults(result) + [responseLimitNote: "${kept} gives the defaults reports as counts.".toString()],
-        compactPage + [responseLimitNote: "${compactNote}.".toString()],
-        _nfCountDefaults(compactPage) + [responseLimitNote: "${compactNote} and the defaults reports as counts.".toString()]]
-    candidates.find { _toolResultEnvelopeBytes(it) <= budget } ?: _nfFitReply(compactPage, idKey)
+    String quietNote = "${compactNote}, without its messages".toString()
+    List candidates = (reports ? [_nfCountDefaults(result) + [responseLimitNote: "${kept} gives the defaults reports as counts.".toString()]] : []) +
+        [compactPage + [responseLimitNote: "${compactNote}.".toString()]] +
+        (reports ? [_nfCountDefaults(compactPage) + [responseLimitNote: "${compactNote}${counts}.".toString()]] : []) +
+        [quiet + [responseLimitNote: "${quietNote}.".toString()]] +
+        (reports ? [_nfCountDefaults(quiet) + [responseLimitNote: "${quietNote}${counts}.".toString()]] : [])
+    candidates.find { _toolResultEnvelopeBytes(it) <= budget } ?: _nfFitReplyUnguarded(quiet + [responseLimitNote: "${quietNote}.".toString()], idKey, true)
 }
 
 private int _nfReplyBudget() { _responseSizeLimitBytes() - 2048 }
@@ -633,12 +644,13 @@ private Map _nfMinimalReply(Map result, String idKey) {
     String what = shortened ? ", and shortens the ${shortened.join(' and ')}" : ''
     Map minimal = _nfCountDefaults(result.findAll { k, v -> k in ['success', idKey, 'partial', 'completed', 'remainingSteps', 'reopenRequired', 'backup', 'closed', 'notRetained', 'compact', 'fieldsNotLanded', 'labelRestored', 'navigatedAppId', 'navigatedPage', 'createdAppId', 'defaultsPosted', 'defaultsNotPosted'] }) +
         (result.page instanceof Map && result.page.name != null ? [page: [name: result.page.name]] : [:]) +
-        texts + [responseLimitNote: "Even the outcome is too long for the response limit, so this reply leaves out the page's title, content and other notes${what}; the steps listed in completed ran. Inspect the app before acting again.${advice}".toString()]
+        texts + [responseLimitNote: "Even the outcome is too long for the response limit, so this reply leaves out ${result.page instanceof Map ? "the page's title and content and " : ''}any other notes${what}; the steps listed in completed ran. Inspect the app before acting again.${advice}".toString()]
     if (_toolResultEnvelopeBytes(minimal) <= _nfReplyBudget()) return minimal
     Map lastResort = _nfCountDefaults(result.findAll { k, v -> k in ['success', idKey, 'partial', 'remainingSteps', 'reopenRequired', 'closed', 'createdAppId', 'navigatedAppId', 'navigatedPage', 'labelRestored', 'fieldsNotLanded', 'defaultsPosted', 'defaultsNotPosted'] })
     lastResort + [completed: (result.completed ?: []).collect { [kind: it.kind] }] +
+        (result.page instanceof Map && result.page.name != null ? [page: [name: result.page.name.toString().take(200)]] : [:]) +
         (result.backup instanceof Map && result.backup.backupKey instanceof CharSequence ? [backup: [backupKey: result.backup.backupKey.toString().take(200)]] : [:]) +
-        [responseLimitNote: 'Even the minimal reply is too long for the response limit, so this reply keeps only the kind of each step that ran, the backup key, the label result, the defaults counts and the short status keys. Inspect the app before acting again.']
+        [responseLimitNote: 'Even the minimal reply is too long for the response limit, so this reply keeps only the kind of each step that ran, the page name, the backup key, the label result, the defaults counts and the short status keys. Inspect the app before acting again.']
 }
 
 // The recovery point a form workflow takes before its first render: Rule Machine rules and Button
