@@ -3792,8 +3792,18 @@ class TestRunner:
                                   "One operation per call; got [")
         # A non-boolean is refused before any hub call. enabled is sent without confirm, so a
         # regression that read "true" as false stops at the confirm gate instead of disabling the radio.
-        # rebuildOnReboot and pingInactive share this check but have no safe live leg: the settings
-        # write reads any string as false, so a regression would turn a setting off. Spock covers them.
+        # rebuildOnReboot and pingInactive share this check. The settings write reads any string as
+        # false, so each leg runs only while its setting is already off and sends the other setting's
+        # current value: a regression that let the write through would change nothing.
+        zigbee = (self.client.call_tool("hub_get_radio_details", {"radio": "zigbee"}).get("zigbeeData") or {})
+        current = {"rebuildOnReboot": zigbee.get("rebuildNetworkOnReboot"),
+                   "pingInactive": zigbee.get("inactiveDevicePingEnabled")}
+        for name, other in (("rebuildOnReboot", "pingInactive"), ("pingInactive", "rebuildOnReboot")):
+            if current[name] is not False or not isinstance(current[other], bool):
+                print(f"    (skipped the {name} string leg: current settings {current})")
+                continue
+            self._expect_tool_refusal("hub_set_zigbee", {name: "false", other: current[other]},
+                                      f"{name} must be a boolean (true or false), got: false")
         refusal = self._expect_tool_refusal("hub_set_zigbee", {"enabled": "true"},
                                             "enabled must be a boolean (true or false), got: true")
         assert "SAFETY CHECK" not in refusal, f"the type check must come before the confirm gate: {refusal[:300]}"
