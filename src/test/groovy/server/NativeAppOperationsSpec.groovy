@@ -913,7 +913,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         sharedMap('NATIVE_FORM_OVERSIZED').keySet() == ['fifth:caller'] as Set
     }
 
-    def 'a button rule create refused before it writes drops only the calling caller form context of the controller'() {
+    def 'a button rule create refused before it writes drops only the calling caller form context and too-large record of the controller'() {
         given:
         controller()
         pages['/installedapp/configure/json/60'] = controllerPage([setButton('1 held'), addButton()])

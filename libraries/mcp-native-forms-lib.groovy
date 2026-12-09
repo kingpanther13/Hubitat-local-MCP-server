@@ -637,7 +637,7 @@ private Map _nfFit(Map result, String idKey, List optionsFor, shape) {
             if (field.value instanceof CharSequence && field.value.length() > 200) out.put('valueLength', out.remove('value').length())
             out
         }, messages: (result.messages ?: []).collect { _cutTextMiddle(it, 200, 100, 60, null) }]
-        String cut = "each field's description and long option list, any text value over 200 characters (given as valueLength), and the middle of each message over 360 characters"
+        String cut = "the middle of each message over 360 characters and any field's text value over 200 characters (given as valueLength; the fields are otherwise in compact form)"
         String shortened = 'shortens each control title over 64 characters to its first 20 and last 40'
         String dropped = "each control's title, kind, link page, confirmation, disabled flag and submitOnChange flag"
         _nfFirstFit([[page + titled, "${cut}, and ${shortened}"], [page + ids, "${cut}, and ${dropped}, and lists only its controlIds"],

@@ -6930,7 +6930,8 @@ def updated() {}
             assert "closed" not in result and result.get("notRetained") and result.get("compact") is True, \
                 f"the page should be reported as not kept and compact, and not closed: {sorted(result)}"
             # The fields and the page's messages come back before any control title is dropped.
-            assert [f.get("name") for f in result.get("fields") or []] == ["note1"], f"the text field was dropped: {result.get('fields')}"
+            assert [(f.get("name"), f.get("type")) for f in result.get("fields") or []] == [("note1", "text")], \
+                f"the text field was dropped or lost its compact form: {result.get('fields')}"
             assert "pressed: b7" in " ".join(map(str, result.get("messages") or [])), f"the page's status message was dropped: {result.get('messages')}"
             controls = {c.get("controlId"): c for c in result.get("controls") or []}
             b7 = str((controls.get("b7||") or {}).get("title"))
