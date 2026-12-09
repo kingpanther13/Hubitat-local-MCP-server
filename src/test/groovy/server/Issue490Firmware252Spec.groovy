@@ -13,8 +13,9 @@ import support.ToolSpecBase
  * subscriptions, cloud calls, Zigbee last-message, Z-Wave JS reads and writes, Z-Wave network
  * backup, the 2.5.2 Matter pairing request, firmware-service and batch flashes, full local
  * backups, network-share backups, cloud backup downloads, File Manager folders, deprecated
- * apps, platform app-usage lookup, bounded event windows, typed variable listing + atomic
- * increment, and the on-hub API documentation served through hub_get_tool_guide.
+ * apps, platform app-usage lookup, bounded event windows, typed variable listing, and the
+ * on-hub API documentation served through hub_get_tool_guide. Variable increments are covered
+ * in NativeHubVariablesSpec.
  */
 class Issue490Firmware252Spec extends ToolSpecBase {
 
@@ -1028,20 +1029,6 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         !r.partial
     }
 
-    def "an increment refused by the load limiter says so"() {
-        given:
-        script.metaClass.getGlobalVar = { String n -> [type: 'integer', value: 1] }
-        script.metaClass.addValueToGlobalVar = { String n, Object v -> throw new RuntimeException('App 38 generates excessive hub load') }
-
-        when:
-        def r = script.toolSetVariable([name: 'counter', increment: 1])
-
-        then:
-        r.success == false
-        r.note.contains('load limiter')
-        !r.note.contains('Hub Mesh')
-    }
-
     def "an unreadable network-share block does not mark the backup listing partial"() {
         given:
         backupStubs()
@@ -1703,119 +1690,6 @@ class Issue490Firmware252Spec extends ToolSpecBase {
 
         then:
         thrown(IllegalArgumentException)
-    }
-
-    def "increment adds to a Decimal variable"() {
-        given:
-        def current = [value: 1.5]
-        script.metaClass.getGlobalVar = { String n -> [type: 'bigdecimal', value: current.value] }
-        script.metaClass.addValueToGlobalVar = { String n, Object v -> current.value = current.value + (v as BigDecimal); true }
-
-        when:
-        def r = script.toolSetVariable([name: 'temp', increment: 0.25])
-
-        then:
-        r.success == true
-        r.value == 1.75
-        !r.containsKey('note')
-    }
-
-    def "an increment the hub refuses or throws on is a failed write, not a validation error"() {
-        given:
-        script.metaClass.getGlobalVar = { String n -> [type: 'integer', value: 1] }
-        script.metaClass.addValueToGlobalVar = { String n, Object v -> if (v == 1) return false; throw new RuntimeException('linked variable') }
-
-        when:
-        def refused = script.toolSetVariable([name: 'counter', increment: 1])
-        def threw = script.toolSetVariable([name: 'counter', increment: 2])
-
-        then:
-        refused.success == false
-        refused.error.contains('did not apply')
-        threw.success == false
-        threw.error.contains('linked variable')
-    }
-
-    def "a Number variable given a fractional increment says the hub rounded it"() {
-        given:
-        script.metaClass.getGlobalVar = { String n -> [type: 'integer', value: 1] }
-        script.metaClass.addValueToGlobalVar = { String n, Object v -> true }
-
-        when:
-        def r = script.toolSetVariable([name: 'counter', increment: 1.5])
-
-        then:
-        r.success == true
-        r.note.contains('rounded')
-    }
-
-    def "an unreadable variable is a failed increment with nothing written"() {
-        given:
-        def adds = []
-        script.metaClass.getGlobalVar = { String n -> throw new RuntimeException('busy') }
-        script.metaClass.addValueToGlobalVar = { String n, Object v -> adds << v; true }
-
-        when:
-        def r = script.toolSetVariable([name: 'counter', increment: 1])
-
-        then:
-        r.success == false
-        r.note.contains('Nothing was changed')
-        adds.isEmpty()
-    }
-
-    def "an increment whose read-back fails says the value is unverified"() {
-        given:
-        int reads = 0
-        script.metaClass.getGlobalVar = { String n -> if (++reads > 1) throw new RuntimeException('busy'); [type: 'integer', value: 1] }
-        script.metaClass.addValueToGlobalVar = { String n, Object v -> true }
-
-        when:
-        def r = script.toolSetVariable([name: 'counter', increment: 1])
-
-        then:
-        r.success == true
-        r.verified == false
-        r.note.contains('hub_get_variable')
-    }
-
-    def "increment adds atomically through addValueToGlobalVar"() {
-        given:
-        def adds = []
-        def current = [value: 10]
-        script.metaClass.getGlobalVar = { String n -> [type: 'integer', value: current.value] }
-        script.metaClass.addValueToGlobalVar = { String n, Object v -> adds << [n, v]; current.value = current.value + (v as int); true }
-
-        when:
-        def r = script.toolSetVariable([name: 'counter', increment: 5])
-
-        then:
-        r.success == true
-        adds == [['counter', 5]]
-        r.previousValue == 10
-        r.value == 15
-    }
-
-    @Unroll
-    def "increment is refused before any write: #label"() {
-        given:
-        script.metaClass.getGlobalVar = { String n -> var }
-        def adds = []
-        script.metaClass.addValueToGlobalVar = { String n, Object v -> adds << v; true }
-
-        when:
-        script.toolSetVariable([name: 'v'] + args)
-
-        then:
-        thrown(IllegalArgumentException)
-        adds.isEmpty()
-
-        where:
-        label              | var                              | args
-        'with value'       | [type: 'integer', value: 1]      | [increment: 1, value: '2']
-        'not a number'     | [type: 'integer', value: 1]      | [increment: 'abc']
-        'string variable'  | [type: 'string', value: 'x']     | [increment: 1]
-        'no hub variable'  | null                             | [increment: 1]
     }
 
     // ---------------- platform API docs ----------------
