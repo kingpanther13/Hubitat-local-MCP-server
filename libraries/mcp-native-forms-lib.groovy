@@ -526,9 +526,9 @@ private Map _nfMaskPage(Map pub, Map pageMask) {
 
 // A page too large to keep is also too large to return whole (a 300-control Room Lighting page is over 50,000
 // characters, more than some clients accept from one tool call), so each control keeps only what a caller needs to
-// use it (in some apps, Room Lighting among them, its title carries its current state), and each field drops its
-// description, a long option list that the caller did not ask for with optionsFor, and the content of a download-only
-// file.
+// use it (its title carries its state only where the app puts it there, as Room Lighting's per-mode activation buttons
+// do), and each field drops its description, a long option list that the caller did not ask for with optionsFor, and
+// the content of a download-only file.
 private Map _nfOversizedReply(Map pub, Map notRetained, List optionsFor) {
     if (!notRetained) return pub
     _nfCompactPage(pub, optionsFor) + [closed: true, notRetained: notRetained, compact: true,
