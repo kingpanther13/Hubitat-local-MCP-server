@@ -14968,6 +14968,11 @@ def updated() {}
             'auth="fakeAuthQ3"\n'
             r'clientSecret=\"fakeEscEq4\"' "\n"
             "{X-Client-Secret: fakeHdr5x9,status:401}\n"
+            # A bracket followed by more value is part of a header credential; one that closes a
+            # structure still ends it.
+            "X-Client-Secret: )fakeBrkLead9\n"
+            "X-Client-Secret: ab1)fakeBrkTail10\n"
+            "(see X-Client-Secret: ab1). Then\n"
             "Api-Key: sk-fake6\n"
             # Truncated escaped JSON whose value holds an escaped quote, at the end of the text.
             r'{\"clientSecret\":\"ab\\\"fakeTrunc7'
@@ -15059,11 +15064,13 @@ def updated() {}
         # padded password whose status code survives.
         for redacted in ('auth="<redacted>"', r'clientSecret=\"<redacted>\"',
                          "{X-Client-Secret: <redacted>,status:401}", "Api-Key: <redacted>",
-                         "password: <redacted> 401 Unauthorized"):
+                         "password: <redacted> 401 Unauthorized",
+                         "(see X-Client-Secret: <redacted>). Then"):
             assert redacted in report, f"{redacted!r} missing from the report: {report!r}"
         for leaked in ("fakeCapSecret654", "apedLEAK", "fakeFlagLeak1", "sk-fake12", "fakeUnclosed1",
                        "fakeEqFlag2", "fakeAuthQ3", "fakeEscEq4", "fakeHdr5x9", "sk-fake6",
-                       "fakeTrunc7", "fakeB64PadValue19", "fakePad401x", "fakeUnclosed8"):
+                       "fakeTrunc7", "fakeB64PadValue19", "fakePad401x", "fakeUnclosed8",
+                       "fakeBrkLead9", "fakeBrkTail10"):
             assert leaked not in report, (
                 f"credential {leaked!r} survived into the private-mode report: {report!r}")
 
@@ -15077,11 +15084,12 @@ def updated() {}
             "expected": "a long paste is scrubbed",
             "actual": "the call failed",
             # Agent-supplied fields reach the report, title, submit URL and result, so a
-            # credential in one is scrubbed there too.
+            # credential in one is scrubbed there too, before a backtick is flattened to a space.
             "llmClient": "hubitat-e2e-suite password=fakeField1",
-            "llmModel": "n/a token=fakeField2",
-            "failingTool": "hub_set_rule token=fakeField3",
-            "nativeAppId": "clientSecret=fakeField4",
+            "llmModel": "n/a token=`fakeField2`",
+            "failingTool": "hub_set_rule token=`fakeField3`",
+            # A value on the line after its key is joined to it by flattening, so it is caught after.
+            "nativeAppId": "12 password:\nfakeField4x",
             "verbatimToolCalls": "hub_get_logs({}) -> long output",
             "clientLogs": long_paste,
         })

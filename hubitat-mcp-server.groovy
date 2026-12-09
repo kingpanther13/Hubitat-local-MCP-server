@@ -2371,7 +2371,10 @@ def _decodeHeaderValue(String value) {
 // name/version/title are null when that message declared no clientInfo. On a read failure the
 // result carries an `error` key instead, so a caller can say so rather than reporting "no
 // client" as if nobody had connected.
-def mcpClientIdentity() {
+// A report scrubs the strings on both sides of the flattening, as _bugReportField does. Other
+// callers skip the scrub: it would cost every tool result.
+def mcpClientIdentity(boolean forReport = false) {
+    def clean = { v -> forReport && v != null ? _bugReportField(v) : _mcpClientString(v) }
     try {
         def body = request.JSON
         def messages = (body instanceof List) ? body : [body]
@@ -2382,12 +2385,12 @@ def mcpClientIdentity() {
         def chosen = valid.find { _mcpClientInfoFrom(it) != null } ?: valid[0]
         def params = (chosen.params instanceof Map) ? chosen.params : [:]
         def info = _mcpClientInfoFrom(chosen)
-        String name = info == null ? null : _mcpClientString(info["name"])
-        String version = info == null ? null : _mcpClientString(info["version"])
+        String name = info == null ? null : clean(info["name"])
+        String version = info == null ? null : clean(info["version"])
         Map client = [
             name: name,
             version: version,
-            title: info == null ? null : _mcpClientString(info["title"]),
+            title: info == null ? null : clean(info["title"]),
             // wrapper is derived, never carried: the verdict follows the current bridge list.
             wrapper: _mcpClientIsWrapper(name, version),
             protocolVersion: null,
@@ -2400,7 +2403,7 @@ def mcpClientIdentity() {
             // legacy-era client whatever header a dual-era probe put on it.
             client.era = "legacy"
             def requested = params["protocolVersion"]
-            client.requestedProtocolVersion = _mcpClientString(requested)
+            client.requestedProtocolVersion = clean(requested)
             client.protocolVersion = _mcpClientString(_negotiatedProtocolVersion(requested))
         } else {
             // Outside the handshake the header is the only version the request states, so a
@@ -2411,7 +2414,7 @@ def mcpClientIdentity() {
     } catch (Throwable e) {
         // The message can quote the request body (a parse error does), so it is flattened,
         // capped and credential-scrubbed before it reaches the log or a report.
-        String detail = "${e.class.simpleName}: ${_bugReportScrubSecrets(_mcpClientString(e.message))}".toString()
+        String detail = "${e.class.simpleName}: ${_bugReportField(e.message)}".toString()
         try {
             mcpLog("warn", "server", "MCP client identity read failed: ${detail}")
         } catch (Throwable ignored) {

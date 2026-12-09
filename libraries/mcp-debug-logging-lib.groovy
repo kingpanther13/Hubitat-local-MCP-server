@@ -208,7 +208,7 @@ def toolGenerateBugReport(args) {
     def allEntries = (history.entries ?: []).findAll { it.level == "error" || it.level == "warn" }
     def anchor = _bugReportResolveAnchor(args, allEntries)
     def scopedLogs = _bugReportScopedLogs(args, allEntries, anchor, windowMs)
-    def identity = mcpClientIdentity()
+    def identity = mcpClientIdentity(true)
     def env = _bugReportEnvironmentSummary(args, privacyMode, identity)
     def ruleInfo = _bugReportRuleInfo(args)
     def suggestedTitle = _bugReportSuggestedTitle(labelArgs, issueType)
@@ -632,9 +632,12 @@ private String _bugReportSubmitUrl(String issueType, String suggestedTitle, Map 
 }
 
 // Agent-supplied values are matched raw when scoping logs, so they are scrubbed only where they
-// are rendered.
+// are rendered. The text is scrubbed on both sides of the flattening: before it, because
+// flattening turns token=`abc` into token= abc (no longer read as a value) and the
+// 120-character cut can shorten a credential below a rule's length test; after it, because
+// flattening joins a value on the next line (password:\nhunter2) to its key.
 private String _bugReportField(value) {
-    return _bugReportScrubSecrets(_mcpClientString(value))
+    return _bugReportScrubSecrets(_mcpClientString(_bugReportScrubSecrets(value?.toString())))
 }
 
 private String _bugReportFormatLogEntry(entry) {
@@ -857,8 +860,11 @@ private String _bugReportScrubSecrets(String text) {
     // @ ! #) is missed; that is the price of leaving such prose readable. After a scheme word
     // (Bearer, Basic, Digest, Token) any value goes: the scheme shows it is a header value.
     // Authorization and Cookie headers have their own rules below.
-    // The value ends at whitespace, a quote or a closing bracket.
-    String hv = /[^\s"',;})\]]/
+    // The value ends at whitespace, a quote or a closing bracket that closes a structure. A run
+    // of closing brackets followed by more value (abc)def, abc]]def, a leading )abc) is part of
+    // the credential; a dot after it counts as more value only when another value character
+    // follows, so a sentence ending in "abc123)." keeps its bracket.
+    String hv = /(?:[^\s"',;})\]]|[})\]]++(?=[^\s"',;})\].]|\.[^\s"',;})\]]))/
     // A comma or semicolon inside the value is crossed, unless a space, the end of the text or the
     // next field follows it, so the rest of an inline object survives.
     String sep = /[,;](?=\S)(?!${nextField})/

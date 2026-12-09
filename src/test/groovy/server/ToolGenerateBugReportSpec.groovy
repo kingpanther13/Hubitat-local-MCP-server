@@ -75,11 +75,11 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
 
     /** Nothing is stored, so the caller's identity is stubbed at the seam the tool reads. */
     private void seedClient(Map record) {
-        script.metaClass.mcpClientIdentity = { -> [client: record] }
+        script.metaClass.mcpClientIdentity = { boolean forReport = false -> [client: record] }
     }
 
     private void seedClientReadFailure(String error) {
-        script.metaClass.mcpClientIdentity = { -> [client: null, error: error] }
+        script.metaClass.mcpClientIdentity = { boolean forReport = false -> [client: null, error: error] }
     }
 
     def "retained errors survive missing native history and supply explicit tool context"() {
@@ -607,6 +607,34 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         [result.report, result.suggestedTitle, url, result.failingTool, result.missingContext.toString()].every { !it.contains('fake') }
         result.failingTool == 'hub_set_rule token=<redacted>'
         result.missingContext.find { it.field == 'llmClient' }.ask.contains("'Claude password=<redacted>'")
+    }
+
+    @Unroll
+    def "an agent-supplied field is scrubbed before it is flattened and cut: #field"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([(field): value]))
+        String url = URLDecoder.decode(result.submitUrl as String, 'UTF-8')
+
+        then:
+        [result.report, result.suggestedTitle, url, result.failingTool, result.missingContext.toString()].every { !it?.contains(secret) }
+
+        where:
+        field         | value                                                      | secret
+        // Flattening turned the backtick into a space, and token= then a space is not a value.
+        'llmClient'   | 'Claude token=`fakeTick63`'                                | 'fakeTick63'
+        'llmModel'    | 'opus token=`fakeTick64`'                                  | 'fakeTick64'
+        'failingTool' | 'hub_set_rule token=`fakeTick65`'                          | 'fakeTick65'
+        'nativeAppId' | '12 token=`fakeTick66`'                                    | 'fakeTick66'
+        // The 120-character cut left a 15-character head the colon rule's length test passed over.
+        'llmClient'   | ('c' * 92) + ' clientSecret: fakeCut67aB3dE6gH9jK2mN5'    | 'fakeCut67'
+        // Flattening joins a value on the next line to its key, so the result is scrubbed again.
+        'llmClient'   | 'Claude password:\nfakeNext73x'                           | 'fakeNext73x'
+        'llmModel'    | 'opus X-Client-Secret:\r\nabc123fakeNext74'               | 'fakeNext74'
+        'failingTool' | 'hub_set_rule Authorization:\nBearer fakeNext75'          | 'fakeNext75'
     }
 
     def "a credential in the client's self-reported name is redacted"() {
@@ -1893,6 +1921,15 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         // Accepted cost: a spaced value after a flag cannot be told from padding, so it goes too.
         '{includeToken:true,responseStatusCode= 401}'  | 'responseStatusCode'     | '{includeToken: <redacted> 401}'
         'X-Auth-Token: Bearer abc'     | 'Bearer abc'         | 'X-Auth-Token: Bearer <redacted>'
+        // A bracket followed by more value is part of the credential, leading or inside it.
+        'X-Client-Secret: )fakeHdrLead68'      | 'fakeHdrLead68'  | 'X-Client-Secret: <redacted>'
+        'X-Client-Secret: abc123)fakeTail69'   | 'fakeTail69'     | 'X-Client-Secret: <redacted>'
+        'X-Client-Secret: abc123]fakeTail70'   | 'fakeTail70'     | 'X-Client-Secret: <redacted>'
+        'X-Client-Secret: abc123}fakeTail71 x' | 'fakeTail71'     | 'X-Client-Secret: <redacted> x'
+        'X-Client-Secret: abc)def).fakeTail72' | 'fakeTail72'     | 'X-Client-Secret: <redacted>'
+        'X-Client-Secret: ))fakeHdrLead76'     | 'fakeHdrLead76'  | 'X-Client-Secret: <redacted>'
+        'X-Client-Secret: abc123]]fakeTail77'  | 'fakeTail77'     | 'X-Client-Secret: <redacted>'
+        'X-Client-Secret: abc123)}fakeTail78'  | 'fakeTail78'     | 'X-Client-Secret: <redacted>'
     }
 
     @Unroll
@@ -1990,6 +2027,11 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         '"x-client-secret": "s3cretE1"'            | 's3cretE1'           | '"x-client-secret": "<redacted>"'
         '{X-Client-Secret: abc123,status:401}'     | 'abc123'             | '{X-Client-Secret: <redacted>,status:401}'
         '{X-Client-Secret: abc123,status=401}'     | 'abc123'             | '{X-Client-Secret: <redacted>,status=401}'
+        // A bracket that closes a structure still ends the value.
+        '{X-Client-Secret: abc123}, next'          | 'abc123'             | '{X-Client-Secret: <redacted>}, next'
+        '(see X-Client-Secret: abc123). Then'      | 'abc123'             | '(see X-Client-Secret: <redacted>). Then'
+        '[X-Auth-Token: abc123])'                  | 'abc123'             | '[X-Auth-Token: <redacted>])'
+        '{a:{X-Client-Secret: abc123}}'            | 'abc123'             | '{a:{X-Client-Secret: <redacted>}}'
         'password="abcLEAK4\\"  next'              | 'abcLEAK4'           | 'password="<redacted>  next'
         'password="abcLEAK7 next'                  | 'abcLEAK7'           | 'password="<redacted> next'
         'password=" abcLEAK8 next'                 | 'abcLEAK8'           | 'password="<redacted> next'
