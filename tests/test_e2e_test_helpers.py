@@ -1168,6 +1168,30 @@ def test_a_write_lost_to_a_5xx_is_reported_after_its_own_timings_are_recorded(mo
     assert '[504-WRITE-RECORD] hub_manage_virtual_device: HTTP 504 after 10.0s' in capsys.readouterr().out
 
 
+def test_a_chaos_dropped_write_is_reported_like_a_real_lost_response(monkeypatch, capsys):
+    client = et.HubitatMcpClient("http://hub.invalid", "1", "unused")
+    client.report_lost_writes = True
+    client._gateway_members, client._gateway_route = {}, {}
+    client._read_only_catalog_tools = {"hub_get_info"}
+    monkeypatch.setenv("E2E_CHAOS_504", "1")
+    monkeypatch.setattr(et.time, "sleep", lambda _seconds: None)
+    posted = []
+
+    def post(*args, **kwargs):
+        name = kwargs["json"]["params"]["name"]
+        posted.append(name)
+        body = {"recentWrites": [{"tool": "hub_manage_virtual_device", "status": "finished"}]}             if name == "hub_get_info" else {"success": True}
+        return SimpleNamespace(status_code=200, reason="OK", raise_for_status=lambda: None,
+                               json=lambda: {"jsonrpc": "2.0", "id": 1, "result": _raw_tool_body(body)})
+
+    client.session = SimpleNamespace(post=post)
+    with pytest.raises(et.RelayLostResponseError, match="injected"):
+        client.call_tool("hub_manage_virtual_device", {"action": "create", "confirm": True})
+    assert posted == ["hub_manage_virtual_device", "hub_get_info"]
+    out = capsys.readouterr().out
+    assert "[CHAOS]" in out and "[504-WRITE-RECORD] hub_manage_virtual_device: HTTP 504" in out
+
+
 def test_a_switch_create_lost_to_a_504_recovers_the_servers_network_id(monkeypatch):
     def call_tool(name, arguments):
         if name == "hub_manage_virtual_device":

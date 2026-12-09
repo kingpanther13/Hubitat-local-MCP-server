@@ -912,6 +912,8 @@ class HubitatMcpClient:
         assert data is not None
         if chaos_fire:
             print(f"    [CHAOS] dropping the response of this {method} write (op committed hub-side)")
+            if getattr(self, "report_lost_writes", False):
+                self._pending_lost_write = (leaf, _sent_epoch_ms, _http_elapsed, 504)
             raise RelayLostResponseError(f"relay 504 timeout injected on {method}")
         self._log(f"<< {json.dumps(data)[:500]}")
 
