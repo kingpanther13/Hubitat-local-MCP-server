@@ -1470,6 +1470,12 @@ class NativeHubVariablesSpec extends ToolSpecBase {
                 throw failure()
             }
         }
+        if (checkFails) {
+            script.metaClass.getGlobalVar = { String name ->
+                if (posts()) throw new IllegalStateException('SDK read unavailable')
+                variables[name]?.sdk
+            }
+        }
         when:
         script.toolDeleteHubVariable([confirm: true, name: 'Counter'])
         then:
@@ -1479,12 +1485,13 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         cleanup:
         ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_OVERSIZED'].each { formMap(it).clear() }
         where:
-        label                     | applied | failure                                        | kept                     | oversized
-        'it landed'               | true    | null                                           | []                       | []
-        'it answered 500'         | true    | { new HttpFailure(500, '{"message":"boom"}') } | []                       | []
-        'no reply came'           | true    | { new RuntimeException('Read timed out') }     | []                       | []
-        'it was refused'          | true    | { new HttpFailure(400, '{"message":"no"}') }   | ['a|50', 'b|50', 'a|77'] | ['c|77']
-        'the variable is still there' | false | null                                         | ['a|50', 'b|50', 'a|77'] | ['c|77']
+        label                         | applied | failure                                        | checkFails | kept                     | oversized
+        'it landed'                   | true    | null                                           | false      | []                       | []
+        'it answered 500'             | true    | { new HttpFailure(500, '{"message":"boom"}') } | false      | []                       | []
+        'no reply came'               | true    | { new RuntimeException('Read timed out') }     | false      | []                       | []
+        'the check after it failed'   | true    | null                                           | true       | []                       | []
+        'it was refused'              | true    | { new HttpFailure(400, '{"message":"no"}') }   | false      | ['a|50', 'b|50', 'a|77'] | ['c|77']
+        'the variable is still there' | false   | null                                           | false      | ['a|50', 'b|50', 'a|77'] | ['c|77']
     }
 
     def 'after Done a rule is reported when #label'() {
