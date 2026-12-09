@@ -1484,4 +1484,27 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
             'writable', 'reason', 'value', 'options', 'optionsReference', 'optionsStatus'] } }
         editable.find { it.name == 'maxEvents' }.subMap(['minimum', 'maximum']) == [minimum: 1, maximum: 2000]
     }
+
+    @Unroll
+    def 'an attribute or event value masks its URL secrets in summary reads and event rows (Hide #toggle)'() {
+        given:
+        settingsMap.redactCredentials = toggle
+        String url = 'http://u:I607ATTR@h.invalid/snap?token=I607ETOK&size=1'
+
+        when:
+        def attribute = script._devicePublicAttributeValue('image', url)
+        def line = script._listStateValue('image', url, toggle)
+        def row = script._mapBypassEventRow([name: 'image', value: url, descriptionText: "image is ${url}".toString(), date: 'd', isStateChange: true])
+        String shown = groovy.json.JsonOutput.toJson([attribute, line, row])
+
+        then:
+        shown.contains('I607ATTR') == !toggle
+        shown.contains('I607ETOK') == !toggle
+        shown.contains('size=1')
+        script._devicePublicAttributeValue('password', 'p') == (toggle ? '***redacted (password)***' : 'p')
+        script._devicePublicAttributeValue('level', 5) == 5
+
+        where:
+        toggle << [true, false]
+    }
 }

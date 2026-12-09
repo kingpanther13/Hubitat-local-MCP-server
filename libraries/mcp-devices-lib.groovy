@@ -756,9 +756,9 @@ private Map _mapBypassEventRow(evt) {
     boolean hidden = _redactsCredentials() && _deviceConfigurationSecretKey(evt.name)
     def row = [
         name: evt.name,
-        value: hidden && evt.value != null ? _appConfigRedactedMarker() : evt.value,
+        value: hidden && evt.value != null ? _appConfigRedactedMarker() : _deviceConfigurationPublicValue(evt.value),
         unit: evt.unit,
-        description: hidden && evt.descriptionText != null ? _appConfigRedactedMarker() : evt.descriptionText,
+        description: hidden && evt.descriptionText != null ? _appConfigRedactedMarker() : _deviceConfigurationPublicValue(evt.descriptionText),
         date: evt.date,
         isStateChange: evt.isStateChange
     ]
@@ -1216,10 +1216,11 @@ private _readBypassAttrValueFrom(Map fullJson, attribute) {
     return _nativeDeviceStateValue(entry)
 }
 
-// A credential-named attribute's value as a read returns it: masked while credentials are hidden,
-// when a wait on one is refused instead.
+// An attribute's value as a read returns it while credentials are hidden: a credential-named one masked whole,
+// any other with its URL secrets masked, as the details read does. A wait on a credential-named one is refused instead.
 private _devicePublicAttributeValue(name, value) {
-    return value != null && _redactsCredentials() && _deviceConfigurationSecretKey(name) ? _appConfigRedactedMarker() : value
+    if (value == null || !_redactsCredentials()) return value
+    return _deviceConfigurationSecretKey(name) ? _appConfigRedactedMarker() : _deviceConfigurationPublicValue(value)
 }
 
 private List _nativeReportedDeviceAttributes(Map d) {
