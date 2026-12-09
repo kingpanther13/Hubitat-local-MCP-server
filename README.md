@@ -352,7 +352,7 @@ Call a gateway with no arguments to see full parameter schemas. Call with `tool=
 | `hub_get_logs` | Read one tab, or a list of tabs, of the hub's Logs page with the hub's own field names (`mode`: `past` log history (default), `devices`/`apps` runtime stats, `cloudCalls`, `locationEvents`, `hubEvents` (reboots, low memory), `scheduledJobs`, `runningJobs`, `hubActions`), or the MCP log (`mode='mcp'`) and its status (`mode='status'`). Jobs, running jobs and hub actions name their owner app or device when the hub links one (system jobs have none). |
 | `hub_get_metrics` | Retrieve hub metrics with CSV trend history (read-only by default; does not record a new snapshot) |
 | `hub_get_memory_history` | Free OS memory and CPU load history with summary stats (Read master) |
-| `hub_get_device_health` | Find stale/offline devices |
+| `hub_get_device_health` | Find stale/offline devices; optionally the hub's Troubleshooting Center findings |
 | `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices) or Zigbee (channel, PAN ID, devices). `radio`: "zwave" or "zigbee"; omit for both. |
 | `hub_list_captured_states` | List saved device state snapshots |
 
@@ -546,7 +546,7 @@ Read tools are gated by the Read master; the delete and set-level writes by the 
 | `hub_get_metrics` | Retrieve hub metrics with CSV trend history (read-only by default; pass `recordSnapshot=true` to also record a new snapshot). (also in `hub_read_diagnostics`) |
 | `hub_get_memory_history` | Free OS memory and CPU load history with summary stats (Read master) (also in `hub_read_diagnostics`) |
 | `hub_call_gc` | Force JVM garbage collection; returns before/after free memory (Write master) |
-| `hub_get_device_health` | Find stale/offline devices (also in `hub_read_diagnostics`) |
+| `hub_get_device_health` | Find stale/offline devices; optionally the hub's Troubleshooting Center findings (also in `hub_read_diagnostics`) |
 | `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices) or Zigbee (channel, PAN ID, devices). `radio`: "zwave" or "zigbee"; omit for both. (also in `hub_read_diagnostics`, `hub_manage_radio`) |
 | `hub_list_captured_states` | List saved device state snapshots (also in `hub_read_diagnostics`) |
 | `hub_delete_captured_state` | Delete a captured device state snapshot. Omit `stateId` to delete all snapshots. |

@@ -2871,7 +2871,7 @@ These operations are too destructive for automated testing. Test manually with e
 | Flat core tools on `tools/list` | 13 |
 | Gateways on `tools/list` | 23 |
 | Total visible on `tools/list` | 36 |
-| Total distinct tools in codebase | 110 |
+| Total distinct tools in codebase | 109 |
 
 With Developer Mode on, `hub_update_package` joins the flat core tools, so a Developer Mode hub lists one more.
 
@@ -2941,7 +2941,7 @@ Tools in this section have mixed gate requirements. `hub_list_apps` (scope=insta
 }
 ```
 
-**Expected**: Calls `hub_get_device` with valid deviceId, `mode='details'` and `sections=['relationships']`. Returns `sections.relationships.appsUsing`, each row with `source` (`devicePage` or `platform`). AI lists app names/labels and can tell dashboard rows the user never added (`legacyDashboard`, `notAddedByUser`) from automations.
+**Expected**: Calls `hub_get_device` with valid deviceId, `mode='details'` and `sections=['relationships']`. Returns `sections.relationships.appsUsing`, each row with `source` (`devicePage` or `platform`). AI lists app names/labels and can tell legacy dashboard rows (`legacyDashboard`) and apps the hub created itself (`notAddedByUser`) from automations.
 
 ### T204 — Find apps using a fake device (error handling)
 
