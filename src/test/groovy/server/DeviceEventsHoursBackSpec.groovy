@@ -5,8 +5,8 @@ import support.ToolSpecBase
 
 /**
  * hub_list_device_events hoursBack (libraries/mcp-devices-lib.groovy: toolGetDeviceHistory,
- * _resolveSinceWindow): a fractional window works, and a value outside (0, 168] or not a
- * number is a validation error raised before any history read.
+ * _resolveSinceWindow): a fractional window works, a value outside (0, 168] or not a
+ * number is a validation error raised before any history read, and since makes hoursBack ignored.
  */
 class DeviceEventsHoursBackSpec extends ToolSpecBase {
 
@@ -54,6 +54,22 @@ class DeviceEventsHoursBackSpec extends ToolSpecBase {
 
         where:
         value << [0, -1, 168.5G, 500, '12']
+    }
+
+    def "hoursBack is ignored, not refused, when since is given (#value)"() {
+        given:
+        locationEvents()
+
+        when:
+        def result = script.toolGetDeviceHistory([since: script.now() - 30 * 60000L, hoursBack: value])
+
+        then:
+        result.events*.description == ['recent']
+        result.sinceMode == 'explicit'
+        !result.containsKey('hoursBack')
+
+        where:
+        value << [500, 0]
     }
 
     def "dispatch accepts a fractional hoursBack (useGateways=#useGateways)"() {

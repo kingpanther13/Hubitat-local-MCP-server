@@ -12,7 +12,8 @@ import support.ToolSpecBase
  * the source / legacyDashboard / notAddedByUser markers, the /hub2/appsList read only
  * when platform-only rows exist, parentApp identity-only redaction, count and countMismatch,
  * a malformed appsUsing, both lookups failing, dependentsCursor paging and its validation,
- * and the dispatch envelope in both catalog modes.
+ * the paging and lookup keys a fields selection keeps, an oversized read's continuation
+ * bound to its dependentsCursor, and the dispatch envelope in both catalog modes.
  */
 class ToolGetDeviceDependentsSpec extends ToolSpecBase {
 
@@ -218,6 +219,7 @@ class ToolGetDeviceDependentsSpec extends ToolSpecBase {
         then:
         r.appsUsingError.contains('not a list')
         r.appsUsing*.id == [5L]
+        !r.containsKey('countMismatch')
         result.sectionRead.relationships.status == 'partial'
     }
 
@@ -245,6 +247,74 @@ class ToolGetDeviceDependentsSpec extends ToolSpecBase {
         and: 'the last page has no next cursor'
         page2.appsUsing.size() == 50
         !page2.containsKey('dependentsNextCursor')
+    }
+
+    def "a fields selection keeps the paging keys of the dependents list"() {
+        given:
+        def apps = (0..<150).collect { i -> [id: i + 100, name: 'Rule-5.1', label: "Rule ${i}"] }
+        device('10', [appsUsing: apps, appsUsingCount: 150])
+        script.metaClass.getAppsUsingDevice = { Long id -> [] }
+
+        when:
+        def r = script.toolGetDevice('10', 'details', ['relationships'], ['appsUsing'], null, null, null, '').sections.relationships
+
+        then:
+        r.appsUsing.size() == 100
+        r.dependentsNextCursor == '100'
+        r.dependentsTotal == 150
+        !r.containsKey('appsUsingCount')
+    }
+
+    def "a fields selection keeps the lookup status when the platform lookup is missing"() {
+        given:
+        device('42', [appsUsing: [[id: 100, name: 'Rule-5.1', label: 'R']], appsUsingCount: 1])
+
+        when:
+        def r = script.toolGetDevice('42', 'details', ['relationships'], ['appsUsing']).sections.relationships
+
+        then:
+        r.appsUsing*.id == [100]
+        r.platformLookup == 'unavailable'
+    }
+
+    def "an oversized read continues only with the dependentsCursor it started with"() {
+        given: 'a dependents page too large for one result, so it comes back in fragments'
+        def apps = (0..<150).collect { i -> [id: i + 100, name: 'Rule-5.1', label: 'x' * 1500] }
+        device('10', [appsUsing: apps, appsUsingCount: 150])
+        script.metaClass.getAppsUsingDevice = { Long id -> [] }
+        def first = script.toolGetDevice('10', 'details', ['relationships'], null, null, null, null, '')
+        assert first.contentFormat == 'json-fragment' && first.nextCursor
+
+        when: 'the same arguments continue'
+        def next = script.toolGetDevice('10', 'details', ['relationships'], null, first.nextCursor, null, null, '')
+
+        then:
+        next.offset > 0
+
+        when: 'the cursor is reused with another dependentsCursor'
+        script.toolGetDevice('10', 'details', ['relationships'], null, first.nextCursor, null, null, '100')
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains('selection changed')
+    }
+
+    @spock.lang.Unroll
+    def "a dependentsCursor outside the list names dependentsCursor ('#cursor')"() {
+        given:
+        device('10', [appsUsing: [[id: 1], [id: 2], [id: 3]], appsUsingCount: 3])
+        script.metaClass.getAppsUsingDevice = { Long id -> [] }
+
+        when:
+        relationships('10', cursor)
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.startsWith('dependentsCursor ')
+        e.message.contains('relationships.dependentsNextCursor')
+
+        where:
+        cursor << ['500', '3']
     }
 
     @spock.lang.Unroll

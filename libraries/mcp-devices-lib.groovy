@@ -1362,6 +1362,12 @@ private _deviceDetailSelectedFields(String section, value, List fields) {
                 if (attributes) selected.declaredAttributes = attributes
             }
         }
+        // Paging and lookup-status keys describe the appsUsing list, so a field selection keeps them.
+        if (section == 'relationships') {
+            ['dependentsTotal', 'dependentsNextCursor', 'platformLookup', 'appListLookup', 'appsUsingError', 'countMismatch'].each { k ->
+                if (value.containsKey(k)) selected.put(k, value.get(k))
+            }
+        }
         return selected
     }
     if (value instanceof List) {
@@ -1373,7 +1379,7 @@ private _deviceDetailSelectedFields(String section, value, List fields) {
 }
 
 // getAppsUsingDevice(Long) from the app API, projected like the device page's appsUsing rows.
-// Null when the call fails.
+// Null when the call fails or returns something other than a list.
 private List _platformAppsUsingDevice(String deviceId) {
     try {
         def apps = getAppsUsingDevice(deviceId as Long)
@@ -1429,7 +1435,7 @@ private Map _deviceDependents(String deviceId, Map fj, dependentsCursor) {
     try {
         count = fj?.appsUsingCount != null ? (fj.appsUsingCount as Integer) : pageRows.size()
     } catch (NumberFormatException ignored) {
-        // A count like "42+" signals truncation; the list size is still usable.
+        // A non-numeric count falls back to the list size.
         mcpLog("warn", "installed-apps", "hub_get_device: non-numeric appsUsingCount '${fj?.appsUsingCount}' for device ${deviceId}; using appsUsing.size()=${pageRows.size()}")
         count = pageRows.size()
     }
@@ -1465,10 +1471,17 @@ private Map _deviceDependents(String deviceId, Map fj, dependentsCursor) {
         }
         count = Math.max(count as int, rows.size())
     }
-    def paged = _paginateList(rows, dependentsCursor, 100, 'hub_get_device dependents')
+    def paged
+    try {
+        paged = _paginateList(rows, dependentsCursor, 100, 'hub_get_device dependents')
+    } catch (IllegalArgumentException e) {
+        // hub_get_device has its own cursor parameter, so name the one that was wrong.
+        throw new IllegalArgumentException("dependentsC${e.message.substring(1)}; use relationships.dependentsNextCursor, or '' for the first page".toString())
+    }
     out.appsUsing = paged.page
     out.appsUsingCount = count
-    if (countMismatch) {
+    // With appsUsingError the page list was dropped, so a mismatch says nothing about truncation.
+    if (countMismatch && !out.appsUsingError) {
         out.countMismatch = "appsUsingCount=${fj?.appsUsingCount} but appsUsing carries ${pageRows.size()} entries -- firmware may be truncating".toString()
     }
     if (dependentsCursor != null) {
@@ -2537,7 +2550,8 @@ def _resolveSinceWindow(args, hoursBack) {
 
 def toolGetDeviceHistory(args) {
     def hoursBack = 24
-    if (args.hoursBack != null) {
+    // since bounds the window on its own, so hoursBack is ignored there rather than refused.
+    if (args.hoursBack != null && args.since == null) {
         if (!(args.hoursBack instanceof Number) || args.hoursBack <= 0 || args.hoursBack > 168) {
             throw new IllegalArgumentException("hoursBack must be a number greater than 0 and at most 168 (7 days), e.g. 0.5 for 30 minutes (got: ${_describeValueForError(args.hoursBack)})")
         }
