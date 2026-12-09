@@ -237,8 +237,8 @@ class ToolManageLogsSpec extends ToolSpecBase {
         result.entries.size() == 1
     }
 
-    def "hub_get_logs truncates messages when estimated JSON exceeds the 120KB cloud limit"() {
-        given: 'many entries with long messages so estimatedJsonSize trips the 120000-byte truncation guard'
+    def "hub_get_logs truncates messages when estimated JSON exceeds the 99,000-byte result cap"() {
+        given: 'many entries with long messages so estimatedJsonSize trips the 99,000-byte truncation guard'
         settingsMap.enableRead = true
         def longMsg = 'x' * 2000
         def lines = (1..200).collect { i ->
@@ -246,7 +246,7 @@ class ToolManageLogsSpec extends ToolSpecBase {
         }
         hubGet.register('/logs/past/json') { params -> JsonOutput.toJson(lines) }
 
-        when: 'limit=200 means ~200 entries × (2000 message + overhead) > 120000'
+        when: 'limit=200 means ~200 entries × (2000 message + overhead) > 99000'
         def result = script.toolGetHubLogs([limit: 200])
 
         then:
@@ -582,6 +582,9 @@ class ToolManageLogsSpec extends ToolSpecBase {
         'armed'        || ['hsmStatus']
         '^3$'          || ['variable:guestCount']
         'HUB VARIABLE' || ['variable:guestCount']
+        'variable:guestCount' || ['variable:guestCount']
+        '^variable:guestcount$' || ['variable:guestCount']
+        '^variable:guest$'      || []
     }
 
     def "hub_get_logs event since excludes the bookmarked instant and until bounds the window"() {
@@ -876,6 +879,28 @@ class ToolManageLogsSpec extends ToolSpecBase {
         result.attributeFilter == 'mode'
         result.count == 2
         result.events.every { it.name == 'mode' }
+    }
+
+    def "hub_list_device_events attribute variable:<name> returns only that hub variable's changes"() {
+        given: 'another variable whose value is the text variable:Count, and a longer name sharing the prefix'
+        hubGet.register('/logs/eventsJson') { params ->
+            '''[
+              {"name":"variable:Note","value":"variable:Count","descriptionText":"Note","isStateChange":true,"type":"API","date":"2026-06-02T20:19:00.000-0400"},
+              {"name":"variable:Count","value":"5","descriptionText":"Count","isStateChange":true,"type":"API","date":"2026-06-02T20:18:00.000-0400"},
+              {"name":"variable:Counter","value":"1","descriptionText":"Counter","isStateChange":true,"type":"API","date":"2026-06-02T20:17:30.000-0400"},
+              {"name":"variable:Count","value":"2","descriptionText":"Count","isStateChange":true,"type":"API","date":"2026-06-02T20:17:00.000-0400"}
+            ]'''
+        }
+
+        when:
+        def result = script.toolGetDeviceHistory([attribute: 'variable:Count'])
+        def bare = script.toolGetDeviceHistory([attribute: 'Count'])
+
+        then:
+        result.source == 'location'
+        result.events*.value == ['5', '2']
+        result.events.every { it.name == 'variable:Count' }
+        bare.count == 0
     }
 
     def "hub_list_device_events returns an error map when /logs/eventsJson fetch fails"() {

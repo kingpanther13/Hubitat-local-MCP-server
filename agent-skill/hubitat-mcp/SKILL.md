@@ -128,8 +128,8 @@ Each domain has its own gateway pair — call the gateway with no args for its s
 - `hub_list_device_events` default limit 10, max recommended 50
 - `hub_get_logs`: 100 log lines by default, `limit: 0` for all; page with `cursor`/`pageSize` and narrow with filters
 - Make tool calls sequentially, not in parallel (hub is single-threaded)
-- Every `tools/call` response is bounded by a 120KB size guard; an oversized response comes back as a `{responseTooLarge: true, ..., suggestion}` envelope — follow the per-tool `suggestion`, or opt into cursor pagination on list tools (`cursor: ""` for the first page, iterate `nextCursor` until absent)
-- For Hubitat Cloud connections, use `labelFilter`, `capabilityFilter`, `fields`, or pagination to stay under the response-size limit
+- Every `tools/call` response is bounded by a 99KB size guard; an oversized response comes back as a `{responseTooLarge: true, ..., suggestion}` envelope — follow the per-tool `suggestion`, or opt into cursor pagination on list tools (`cursor: ""` for the first page, iterate `nextCursor` until absent)
+- Use `labelFilter`, `capabilityFilter`, `fields`, or pagination to stay under the response-size limit
 
 ## On-Demand Reference
 

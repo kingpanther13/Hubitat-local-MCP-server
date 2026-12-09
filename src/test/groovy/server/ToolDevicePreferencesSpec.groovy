@@ -747,11 +747,11 @@ class ToolDevicePreferencesSpec extends ToolSpecBase {
         assembled.sections.state.large == full.deviceState.large
     }
 
-    def "fragment cursor completes its original snapshot while native state changes"() {
+    def "fragment cursor completes its original snapshot while native state changes (#pad)"() {
         given:
         addListedDevice()
         def full = fixture()
-        full.deviceState = [large: 'x' * 180000]
+        full.deviceState = [large: pad * 180000]
         registerFixture(DEVICE_ID, full)
         def first = script.toolGetDevice(DEVICE_ID, 'details', ['state'], ['large'])
         assert first.nextCursor
@@ -759,17 +759,29 @@ class ToolDevicePreferencesSpec extends ToolSpecBase {
 
         when:
         def chunks = [first.content]
+        def pages = [first]
         def cursor = first.nextCursor
         while (cursor) {
             def page = script.toolGetDevice(DEVICE_ID, 'details', ['state'], ['large'], cursor)
             chunks << page.content
+            pages << page
             cursor = page.nextCursor
         }
         def assembled = new JsonSlurper().parseText(chunks.join(''))
 
         then:
-        assembled.sections.state.large == 'x' * 180000
+        assembled.sections.state.large == pad * 180000
         hubGet.calls.count { it.path == "/device/fullJson/${DEVICE_ID}" } == 1
+
+        and: 'every page fits the result cap as sent and the relay limit once escaped again, so no page loses its cursor'
+        pages.every { page ->
+            String sent = JsonOutput.toJson(script.jsonRpcResult(0, [content: [[type: 'text', text: JsonOutput.toJson(page)]]]))
+            sent.getBytes('UTF-8').length <= script._responseSizeLimitBytes() &&
+                JsonOutput.toJson(sent).getBytes('UTF-8').length <= script._relayMessageLimitBytes()
+        }
+
+        where:
+        pad << ['x', '\\']
     }
 
     def "an empty cursor preserves the normal small configuration shape"() {
@@ -912,7 +924,7 @@ class ToolDevicePreferencesSpec extends ToolSpecBase {
         def snapshots = scriptStaticField('DEVICE_READ_SNAPSHOTS') as Map
 
         then:
-        next.offset == 18000
+        next.offset == 15000
         snapshots.size() <= 8
         snapshots.values().sum { it.content.length() } <= 2097152
 
@@ -944,7 +956,7 @@ class ToolDevicePreferencesSpec extends ToolSpecBase {
 
         then:
         retainedCharacters <= 2097152
-        continued.offset == 18000
+        continued.offset == 15000
 
         when: 'bounding selection metadata must preserve its argument binding'
         script.toolGetDevice(DEVICE_ID, 'details', ['state'], ['large'], newest.nextCursor)

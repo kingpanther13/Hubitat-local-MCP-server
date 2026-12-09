@@ -6,7 +6,7 @@ import support.ToolSpecBase
 /**
  * Issue #392: the documented no-section hub_get_tool_guide call -- "omit only to fetch the full
  * guide / discover the available keys" -- could never return content. The guide is ~188 KB against
- * the hub's 120,000-byte tools/call cap, so that call tripped the response-size guard and the
+ * the then 120,000-byte tools/call cap, so that call tripped the response-size guard and the
  * caller got NOTHING: no content, no key list, no way forward except reading the enum.
  *
  * It now pages. The cap assertions here go through handleMcpRequest, so they are measured by the

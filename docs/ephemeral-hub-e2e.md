@@ -9,7 +9,7 @@ verified dependency-only bot PRs skip it.
 
 ## Fast CI prerequisites
 
-On a PR, both OS and JVM, and the physical hub's labelled run (`hub-e2e.yml`), wait for Unit
+On a PR, the JVM hub and the physical hub's labelled run (`hub-e2e.yml`) wait for Unit
 Tests, PR Guard, Groovy 2.5 Spock, and the other fast workflows selected by the PR's changed paths.
 On a push to `main`, Unit Tests is the prerequisite. Manual stable and beta
 dispatches can run immediately, and so does a dispatch of `hub-e2e.yml`.
@@ -44,17 +44,24 @@ per-branch concurrency group, so a later commit cancels it, and it never cancels
 the resume workflow fails at startup and deferred runs stay deferred until their gate job is
 re-run by hand.
 
-## Two hub kinds
+## Hub kinds
 
-Every run tests two kinds of hub side by side, one matrix job per kind:
+The provider offers two kinds of hub, one matrix job per kind:
 
-- `os` is the more complete hub. It is slower, and its verdict matters most.
-- `jvm` is a lighter hub that finishes in about ten minutes. It is the early signal.
+- `jvm` is a lighter hub that finishes in about ten minutes. Every automatic run (PRs, pushes to
+  `main`) tests it.
+- `os` boots the hub's own OS image on an ARM runner. It is paused in automatic runs: GitHub's
+  ARM runner pool now includes Neoverse-V3 machines, which cannot run 32-bit ARM programs, so
+  its hub fails to boot on a share of runs. A manual dispatch of `hub-e2e-ephemeral.yml` or
+  `hub-e2e-ephemeral-beta.yml` with `include_os` tests it alongside `jvm`.
 
 Each kind has its own request job, `Request ephemeral hub (<kind>)`, and its own test job,
 `e2e (ephemeral hub, <kind>)`. Every per-run artifact name ends in `-<kind>`, so each test job
-waits only for its own kind's hub. A failure in one kind does not cancel the other. Both
-workflows list the kinds as `matrix: { kind: [os, jvm] }` and must keep the lists equal.
+waits only for its own kind's hub. A failure in one kind does not cancel the other. The PR
+request workflow lists `kind: [jvm]`; the dispatchable workflows read the kinds from
+`include_os`. The request workflow's kinds, its fast-CI pending loop included, must equal what
+the test workflow renders for PRs and pushes, or a test job waits for a hub that is never
+requested, or a hub boots that no test job uses.
 
 ## Two workflows
 
@@ -84,11 +91,11 @@ These steps describe hold mode, where the test run drives the hub. The default
 2. For a pull request, the request workflow's `gate` job applies the dependency-only bot
    exemption from `.github/scripts/lane_gate.js`, checks that both secrets are set and skips PRs
    that change no file `.github/scripts/hub_relevant_paths.json` lists for this lane. When the lane should not run, it uploads artifact
-   `ephemeral-hub-unavailable` with the reason, once for both kinds. Its `approve` job then
+   `ephemeral-hub-unavailable` with the reason, once for every kind. Its `approve` job then
    holds a first-time contributor's PR for [approval](#first-time-contributors), and its
    `Fast CI prerequisites` job checks [fast CI](#fast-ci-prerequisites). For a push or dispatch, the test workflow's own `request-hub` job does the secrets check
    and uploads `ephemeral-hub-unavailable-<kind>`.
-3. For a fork head, the `publish` job publishes its release files once, for both kinds, with
+3. For a fork head, the `publish` job publishes its release files once, for every kind, with
    `.github/scripts/publish_fork_bundle.sh`. `request-hub` waits until the revision's files are served. For a pull request it then finds the running
    `pull_request` test run for the same head SHA, waiting up to 10 minutes.
 4. It dispatches the external workflow with the public key, head SHA, head repository, the
@@ -114,7 +121,7 @@ closing and reopening the PR also restarts both workflows. To retry a push or di
 
 ## Provider-run suite
 
-The workflow-level value `EPHEMERAL_RUN_SUITE` selects the mode for both kinds. Both workflows
+The workflow-level value `EPHEMERAL_RUN_SUITE` selects the mode for every kind. Both workflows
 carry it and must keep it equal. It is `'true'` by default, and `'false'` restores hold mode.
 
 The shared script receives it as `RUN_SUITE` and the job's matrix kind as `HUB_KIND`, and
@@ -227,11 +234,12 @@ tests, `test_endpoint_access_toggles_block_their_own_transport` and
 ## Manual beta lane
 
 In Actions, select **Hub E2E (ephemeral beta test hub)** and choose **Run workflow**.
-This separate workflow requests the beta test channel for both hub kinds.
+This separate workflow requests the beta test channel for the `jvm` hub, and for the `os` hub too
+when `include_os` is checked.
 The provider must support the requested channel before it can be used.
 To test a PR branch, choose that branch in **Run workflow** (or use its name
 with `--ref` below). The branch must contain this workflow; update older PR
-branches from main first. One dispatch runs both beta jobs, JVM and OS.
+branches from main first. One dispatch runs the JVM beta job, plus the OS one with `include_os`.
 
 ```sh
 gh workflow run hub-e2e-ephemeral-beta.yml --ref main

@@ -1,6 +1,6 @@
 # Hubitat MCP Server
 
-A native [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that runs directly on your Hubitat Elevation hub. Instead of running a separate Node.js server on another machine, this runs natively on the hub itself — with a built-in rule engine and 111 MCP tools (36 on `tools/list` via category gateways).
+A native [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that runs directly on your Hubitat Elevation hub. Instead of running a separate Node.js server on another machine, this runs natively on the hub itself — with a built-in rule engine and 110 MCP tools (36 on `tools/list` via category gateways).
 
 > **BETA SOFTWARE**: This project is ~99% AI-generated ("vibe coded") using Claude. It's a work in progress — contributions and [bug reports](https://github.com/kingpanther13/Hubitat-local-MCP-server/issues) are welcome!
 
@@ -24,7 +24,7 @@ This app lets AI assistants like Claude control your Hubitat smart home through 
 
 > "What's the hub's health status?"
 
-Behind the scenes, the AI uses MCP tools to control devices, create automation rules, manage rooms, query system state, and administer the hub. The server exposes 111 tools total — 13 core tools are always visible, while the rest are organized behind 23 domain-named gateways to keep the tool list manageable. If your client handles long tool lists well, you can disable the gateways via the **Consolidate tools behind category gateways** setting and every tool is exposed individually instead. (Counts here describe the shipped catalog; the runtime count on `tools/list` varies based on enabled settings.)
+Behind the scenes, the AI uses MCP tools to control devices, create automation rules, manage rooms, query system state, and administer the hub. The server exposes 110 tools total — 13 core tools are always visible, while the rest are organized behind 23 domain-named gateways to keep the tool list manageable. If your client handles long tool lists well, you can disable the gateways via the **Consolidate tools behind category gateways** setting and every tool is exposed individually instead. (Counts here describe the shipped catalog; the runtime count on `tools/list` varies based on enabled settings.)
 
 ## Requirements
 
@@ -255,9 +255,9 @@ For free remote access without a Hubitat Cloud subscription:
 
 ## Features
 
-### MCP Tools (111 total — 36 on tools/list)
+### MCP Tools (110 total — 36 on tools/list)
 
-The server has 111 tools total. To keep the MCP `tools/list` manageable, **13 core tools** are always visible and the remaining tools are organized behind **23 domain-named gateways** (8 read-only `hub_read_*` gateways + 15 write-bearing `hub_manage_*` gateways). The AI sees 36 items on `tools/list` (13 + 23 gateways). A tool may appear under more than one gateway — read tools inside a mixed `hub_manage_*` gateway are also surfaced in a pure-read `hub_read_*` gateway. Each gateway's description includes tool summaries (always visible to the AI), and calling a gateway with no arguments returns full parameter schemas on demand.
+The server has 110 tools total. To keep the MCP `tools/list` manageable, **13 core tools** are always visible and the remaining tools are organized behind **23 domain-named gateways** (8 read-only `hub_read_*` gateways + 15 write-bearing `hub_manage_*` gateways). The AI sees 36 items on `tools/list` (13 + 23 gateways). A tool may appear under more than one gateway — read tools inside a mixed `hub_manage_*` gateway are also surfaced in a pure-read `hub_read_*` gateway. Each gateway's description includes tool summaries (always visible to the AI), and calling a gateway with no arguments returns full parameter schemas on demand.
 
 #### Core Tools (13) — Always visible on tools/list
 
@@ -395,13 +395,12 @@ Monitoring tools are gated by the Read master (ON by default). The network confi
 </details>
 
 <details>
-<summary><b>hub_read_variables</b> (3) — Hub variable reads (read-only)</summary>
+<summary><b>hub_read_variables</b> (2) — Hub variable reads (read-only)</summary>
 
 | Tool | Description |
 |------|-------------|
-| `hub_list_variables` | List all hub connector and rule engine variables |
+| `hub_list_variables` | List all hub variables (type, connector, Hub Mesh sharing) and rule engine variables |
 | `hub_get_variable` | Get a variable value and metadata; `includeDependents=true` also lists the apps that reference a hub variable (in-use registry) |
-| `hub_list_variable_changes` | Latest 200 subscribed hub-variable changes, retained across restarts |
 
 </details>
 
@@ -452,18 +451,17 @@ Monitoring tools are gated by the Read master (ON by default). The network confi
 </details>
 
 <details>
-<summary><b>hub_manage_variables</b> (8) — Hub variables</summary>
+<summary><b>hub_manage_variables</b> (7) — Hub variables</summary>
 
 | Tool | Description |
 |------|-------------|
-| `hub_list_variables` | List all hub connector and rule engine variables (also in `hub_read_variables`) |
-| `hub_get_variable` | Get a variable value and metadata; `includeDependents=true` lists the apps that reference it — a pre-delete/rename preview (also in `hub_read_variables`) |
-| `hub_set_variable` | Set a variable value |
+| `hub_list_variables` | List all hub variables (type, connector, Hub Mesh sharing) and rule engine variables (also in `hub_read_variables`) |
+| `hub_get_variable` | Get a variable value and metadata; `includeDependents=true` lists the apps that reference it — a pre-delete/rename preview; `includeHistory=true` adds its changes from the last 24 hours (also in `hub_read_variables`) |
+| `hub_set_variable` | Set a variable value (the hub checks it against the type), add to a Number/Decimal hub variable, or rename a hub variable |
 | `hub_create_variable` | Create a new hub variable |
 | `hub_delete_variable` | Permanently delete a hub variable (DESTRUCTIVE) |
 | `hub_create_connector` | Create a virtual-device connector for a hub variable |
 | `hub_delete_connector` | Remove the connector device for a hub variable |
-| `hub_list_variable_changes` | Latest 200 subscribed hub-variable changes, retained across restarts (also in `hub_read_variables`) |
 
 </details>
 
@@ -914,7 +912,7 @@ Requests use the fixed loopback address inside the hub, never the LAN or cloud e
 - **`hub_list_devices` with `format='detailed'`** — reads each listed device individually; page it with `limit`/`cursor` (20-30 per page). Summary, ids and context formats come from one Devices-page read and need no paging for speed; narrow with `labelFilter`/`capabilityFilter`/`roomFilter` and project with `fields=[...]` to keep responses small.
 - **Duration triggers** — Maximum of 2 hours (7200 seconds)
 - **Captured states** — Default limit of 20 (configurable 1-100 in settings)
-- **Hubitat Cloud responses** — 128KB maximum (AWS MQTT limit). Use pagination for large device lists.
+- **Tool responses** — about 99KB maximum on the LAN and through Hubitat Cloud alike. Use pagination for large device lists.
 - No real-time event streaming (MCP responses only)
 - Sunrise/sunset times are recalculated daily
 - **Per-app load limiter** — The hub refuses an app's calls ("generates excessive hub load") once this app's busy time since boot plus that of the app or device it calls (its own a second time when it calls itself) passes uptime × the hub's excessive-load threshold (stock 33 %), after 15 minutes of uptime. The server watches its own busy time, checks the hub's real count at half the limit, and resets the hub's app runtime statistics before it trips; when a call is refused anyway and the automatic reset is on, the statistics are reset and, once the reset answers, a refused read or retry-safe write is repeated once, unless half the request's time budget is spent. A device command the limiter drops can still report success, so the early reset is what protects device commands; read the device back to confirm. The reset clears the **Logs › App Stats** tab for every app, not only this one, and restarts every app's limiter count; Device Stats are not touched. The guard watches only this app's own total, so a busy app or device it calls can still trip the limiter first. The automatic reset can be turned off under Advanced settings ("Reset the hub's app runtime statistics automatically", default on) and only runs while the Write master is on. `hub_delete_logs(mode='appRuntimeStats', confirm=true)` resets them by hand.
@@ -974,7 +972,7 @@ Alternatively, the app's Device Access section has a **Bypass Device Allowlist**
 <details>
 <summary><b>hub_list_devices(format='detailed') fails over Hubitat Cloud</b></summary>
 
-Hubitat Cloud has a **128KB response size limit** (AWS MQTT limitation). Use pagination and server-side filtering to stay under the limit:
+Tool results are capped at about **99KB** on every connection (Hubitat Cloud drops larger responses). Use pagination and server-side filtering to stay under the limit:
 
 ```
 hub_list_devices(format='detailed', limit=25, cursor='')            // First 25 devices, then pass nextCursor
@@ -1043,7 +1041,7 @@ For easier bug reporting:
   > 4. Package request body, headers, and query params into pseudo-event for variable substitution
 
 - [x] **Hub variable change triggers** — *Closed differently than originally planned (issue #92).*
-  > Originally scoped as a `variable_change` trigger type for the legacy MCP rule engine. With the legacy engine now frozen and native Rule Machine providing variable triggers natively, the equivalent capability for MCP/AI consumers ships as observation tooling instead: the parent app subscribes to `variable:*` location events on install/update, buffers the last 200 changes in `atomicState.variableHistory`, and exposes them via `hub_list_variable_changes`. The `renameVariable(oldName, newName)` callback keeps the buffer consistent across UI renames. See PR closing #92 / #96.
+  > Originally scoped as a `variable_change` trigger type for the legacy MCP rule engine. With the legacy engine now frozen and native Rule Machine providing variable triggers natively, the equivalent capability for MCP/AI consumers ships as observation tooling instead: the parent app subscribes to `variable:*` location events on install/update, buffers the last 200 changes in `atomicState.variableHistory`, and exposes them via `get_variable_history`. The `renameVariable(oldName, newName)` callback keeps the buffer consistent across UI renames. See PR closing #92 / #96. That tool and its buffer were later removed (issue #561): the hub keeps the same changes in its own location-event history, read with `hub_list_device_events(attribute='variable:<name>')`.
 
 - [ ] **System start trigger** — `Difficulty: 2 | Effort: S`
   > *Feasible.* Hubitat supports `subscribe(location, "systemStart", handler)`. Add a `system_start` trigger type. After hub reboot, the app restores, `initialize()` → `subscribeToTriggers()` runs, and the systemStart event fires the rule. Minor edge case: the event may fire before all apps finish restoring — needs testing on hardware.
@@ -1080,7 +1078,7 @@ For easier bug reporting:
   > 1. Define tree data structure with `operator` and `operands` fields
   > 2. Implement recursive `evaluateConditionTree()` method
   > 3. Support both legacy flat format and new tree format (migration path)
-  > 4. Update `hub_create_custom_rule`/`hub_update_custom_rule` tool schemas
+  > 4. Update `custom_create_rule`/`custom_update_rule` tool schemas
   > 5. Update `describeCondition()` for recursive formatting
 
 - [ ] **Private Boolean per rule** — `Difficulty: 2 | Effort: S`
@@ -1149,13 +1147,13 @@ For easier bug reporting:
   > 4. Validate target rule exists via `getChildAppById()`
 
 - [ ] **File write/append/delete** — `Difficulty: 2 | Effort: S`
-  > *Feasible.* The parent already has `uploadHubFile()`/`downloadHubFile()` wrappers. New action types `file_write`, `file_append`, `file_delete` call parent methods. Append does a read-modify-write cycle (not atomic). Requires the Write master gate. Variable substitution in content enables dynamic log files.
+  > *Feasible.* The parent already has `uploadHubFile()`/`downloadHubFile()` wrappers. New action types `file_write`, `file_append`, `file_delete` call parent methods. Append does a read-modify-write cycle (not atomic). Requires Hub Admin Write gate. Variable substitution in content enables dynamic log files.
   >
   > **Implementation plan:**
   > 1. Add `file_write`, `file_append`, `file_delete` action types
   > 2. Child calls `parent.writeFileFromRule(fileName, content, mode)`
   > 3. Validate filenames against `[A-Za-z0-9._-]` pattern
-  > 4. Apply the Write master gate for safety
+  > 4. Apply Hub Admin Write gate for safety
 
 - [ ] **Music/siren control** — `Difficulty: 2 | Effort: S`
   > *Feasible.* Convenience wrappers around existing `device_command`. Hubitat has `capability.musicPlayer` (play, pause, stop, setVolume, playTrack) and `capability.alarm` (both, siren, strobe, off). The existing `speak` action demonstrates the pattern for TTS with volume. These would be ergonomic action types with built-in validation for the right capabilities.
@@ -1169,7 +1167,7 @@ For easier bug reporting:
   > *Already implemented.* The existing `device_command` action type accepts any device ID, command, and parameters via dynamic invocation (`device."${command}"(*params)`). This is the "any capability + command" feature.
 
 - [ ] **Disable/Enable a device** — `Difficulty: 1 | Effort: S`
-  > *Feasible (partially done).* The `hub_update_device` MCP tool already supports the `enabled` field via the internal `/device/disable` endpoint. A new `set_device_enabled` rule action type wraps the same call. Requires the Write master. Should warn if the target device is used in active rule triggers.
+  > *Feasible (partially done).* The `update_device` MCP tool already supports the `enabled` property via the internal `/device/disable` endpoint. A new `set_device_enabled` rule action type wraps the same call. Requires Hub Admin Write. Should warn if the target device is used in active rule triggers.
   >
   > **Implementation plan:**
   > 1. Add `set_device_enabled` action type with `deviceId` and `enabled` boolean
@@ -1184,8 +1182,8 @@ For easier bug reporting:
   > 2. Reuse `rampValue()` utility from fade actions
   > 3. For devices with `startLevelChange`/`stopLevelChange`, offer a hardware ramp option
 
-- [x] **Ping IP address (ICMP)** — folded into `hub_get_device_health` (issue #91).
-  > Rather than a standalone `ping_host` tool, ICMP ping was integrated into the existing `hub_get_device_health` tool via `pingHosts` (max 5 IPv4) and `pingCount` (1–5) parameters. Each host is pinged through `hubitat.helper.NetworkUtils.ping()` and reported under `pingResults` with `reachable`, `rttAvg`, `rttMin`, `rttMax`, `packetsTransmitted`, `packetsReceived`, `packetLoss`. The custom MCP rule engine is legacy-only, so no rule-action half was added.
+- [x] **Ping IP address (ICMP)** — folded into `device_health_check` (issue #91).
+  > Rather than a standalone `ping_host` tool, ICMP ping was integrated into the existing `device_health_check` tool via `pingHosts` (max 5 IPv4) and `pingCount` (1–5) parameters. Each host is pinged through `hubitat.helper.NetworkUtils.ping()` and reported under `pingResults` with `reachable`, `rttAvg`, `rttMin`, `rttMax`, `packetsTransmitted`, `packetsReceived`, `packetLoss`. The custom MCP rule engine is legacy-only, so no rule-action half was added.
 
 - [ ] **HTTP reachability check** — `Difficulty: 3 | Effort: M`
   > *Feasible — complementary to ICMP ping above.* An HTTP GET against a target URL still has value for hosts that don't respond to ICMP or when you need to verify HTTP-layer health, not just network reachability. Keep as a secondary action type alongside the native ping.
@@ -1213,7 +1211,7 @@ For easier bug reporting:
   > 5. Document that hub variables should use Hubitat's built-in connectors instead
 
 - [~] **Variable change events** — *Hub-variable half closed under issue #92; MCP-rule-engine half deferred (legacy engine frozen).*
-  > Hub-variable change observation now ships via `hub_list_variable_changes` (see "Hub variable change triggers" above). The MCP-rule-engine half — sending a `ruleVariableChanged` location event when `setRuleVariable()` writes — would require new code in the legacy child app, which is no longer being extended. New rule-variable consumers should use native Rule Machine, which has variable triggers built in.
+  > Hub-variable change observation shipped via `get_variable_history`, later removed (issue #561); the hub's location events replace it: `hub_list_device_events(attribute='variable:<name>')` (see "Hub variable change triggers" above). The MCP-rule-engine half — sending a `ruleVariableChanged` location event when `setRuleVariable()` writes — would require new code in the legacy child app, which is no longer being extended. New rule-variable consumers should use native Rule Machine, which has variable triggers built in.
 
 - [ ] **Local variable triggers** — `Difficulty: 2 | Effort: S`
   > *Feasible.* After `set_local_variable` or `variable_math` modifies a local variable, check for matching `local_variable_change` triggers and re-trigger asynchronously via `runIn(0, handler)`. High risk of infinite loops if a rule triggers itself — recommend only firing from external changes (another rule setting this rule's local variable via rule-to-rule control). The loop guard provides a safety net.
@@ -1230,31 +1228,31 @@ For easier bug reporting:
 
 > **Philosophy: prefer native Hubitat apps.** The MCP server was built to complement Hubitat, not replace it. These native apps (Room Lighting, Mode Manager, Button Controller, etc.) are well-maintained, have proper UIs, and are battle-tested. The MCP can already interact with the *effects* of these apps — it can read/set modes, control devices, trigger on device events, and see virtual devices they create.
 >
-> **The AI assistant is the wizard.** Rather than building dedicated wizard tools that generate MCP rules to replicate what native apps already do, the AI can compose rules on the fly using existing `hub_create_custom_rule` and the full rule engine. Dedicated MCP tooling for these patterns is **low priority** and would only be implemented if the MCP genuinely cannot interact with the native app's functionality in some way. Each item will be reviewed on a case-by-case basis.
+> **The AI assistant is the wizard.** Rather than building dedicated wizard tools that generate MCP rules to replicate what native apps already do, the AI can compose rules on the fly using existing `custom_create_rule` and the full rule engine. Dedicated MCP tooling for these patterns is **low priority** and would only be implemented if the MCP genuinely cannot interact with the native app's functionality in some way. Each item will be reviewed on a case-by-case basis.
 
 - [ ] **Room Lighting (room-centric lighting with vacancy mode)** — `Low priority`
-  > *Native app preferred.* Hubitat's built-in Room Lighting app handles this well. The MCP can already control all the same devices, trigger on motion events, and use `if_then_else` / `delay` / `cancel_delayed` to build equivalent logic via `hub_create_custom_rule` if needed. No dedicated MCP tool required unless a gap is identified where MCP cannot interact with Room Lighting's behavior.
+  > *Native app preferred.* Hubitat's built-in Room Lighting app handles this well. The MCP can already control all the same devices, trigger on motion events, and use `if_then_else` / `delay` / `cancel_delayed` to build equivalent logic via `custom_create_rule` if needed. No dedicated MCP tool required unless a gap is identified where MCP cannot interact with Room Lighting's behavior.
 
 - [ ] **Zone Motion Controller (multi-sensor zones)** — `Low priority`
-  > *Native app preferred.* Hubitat's built-in Zone Motion Controller creates a virtual motion device that aggregates multiple sensors. If the user adds this virtual device to MCP's selected devices, MCP can already see and trigger on it. The AI can also replicate the logic using `create_virtual_device` + `hub_create_custom_rule` with multi-device triggers if needed. Only implement if MCP cannot adequately interact with the native app's output device.
+  > *Native app preferred.* Hubitat's built-in Zone Motion Controller creates a virtual motion device that aggregates multiple sensors. If the user adds this virtual device to MCP's selected devices, MCP can already see and trigger on it. The AI can also replicate the logic using `create_virtual_device` + `custom_create_rule` with multi-device triggers if needed. Only implement if MCP cannot adequately interact with the native app's output device.
 
-- [x] **Mode Manager (automated mode changes)** — done (`hub_set_mode_manager` + `hub_list_modes.modeManager`)
-  > *Native app preferred.* Hubitat's built-in Mode Manager handles time-based and presence-based mode changes. The MCP can already read/manage modes via `hub_list_modes`/`hub_manage_mode`, trigger on `mode_change`, and build time/presence-triggered rules that activate a mode. Now also exposed directly: `hub_set_mode_manager` selects the manager and sets the Integrated Mode Manager's conditions, and `hub_list_modes` reports the active manager.
+- [ ] **Mode Manager (automated mode changes)** — `Low priority`
+  > *Native app preferred.* Hubitat's built-in Mode Manager handles time-based and presence-based mode changes. The MCP can already read/set modes via `get_modes`/`set_mode`, trigger on `mode_change`, and build time/presence-triggered rules that call `set_mode`. No dedicated tool needed unless a specific interaction gap is found.
 
 - [ ] **Button Controller (streamlined button-to-action mapping)** — `Low priority`
-  > *Native app preferred.* Hubitat's built-in Button Controller handles this natively. The MCP rule engine already has `button_event` triggers with full support for button numbers (1–20) and action types (pushed/held/doubleTapped/released). The AI can create these rules directly via `hub_create_custom_rule`. No dedicated tool needed.
+  > *Native app preferred.* Hubitat's built-in Button Controller handles this natively. The MCP rule engine already has `button_event` triggers with full support for button numbers (1–20) and action types (pushed/held/doubleTapped/released). The AI can create these rules directly via `custom_create_rule`. No dedicated tool needed.
 
 - [ ] **Thermostat Scheduler (schedule-based setpoints)** — `Low priority`
   > *Native app preferred.* Hubitat's built-in Thermostat Scheduler handles schedule-based setpoints. The MCP rule engine already has `time` triggers, `set_thermostat` actions, `mode` and `days_of_week` conditions — the AI can compose schedule rules directly. No dedicated tool needed unless MCP cannot interact with the native scheduler's effects.
 
 - [ ] **Lock Code Manager** — `Low priority — review needed`
-  > *May warrant a dedicated tool.* Hubitat's built-in Lock Code Manager handles code management via a UI. The MCP can already send lock code commands via `hub_call_device_command` (`setCode`, `deleteCode`) and read `lockCodes`/`lastCodeName` attributes, so basic interaction is possible today. However, the native app's internal code inventory and temporary code scheduling are not directly accessible. A dedicated tool may add value for programmatic code management if the native app's outputs prove insufficient. **Needs case-by-case review.**
+  > *May warrant a dedicated tool.* Hubitat's built-in Lock Code Manager handles code management via a UI. The MCP can already send lock code commands via `send_command` (`setCode`, `deleteCode`) and read `lockCodes`/`lastCodeName` attributes, so basic interaction is possible today. However, the native app's internal code inventory and temporary code scheduling are not directly accessible. A dedicated tool may add value for programmatic code management if the native app's outputs prove insufficient. **Needs case-by-case review.**
 
 - ~~[ ] **Groups and Scenes (Zigbee group messaging)**~~ — `Not feasible`
   > *Not feasible.* The `zigbee` object and `sendHubCommand()` with `Protocol.ZIGBEE` are only available in drivers, not apps. The MCP server is an app and cannot send raw Zigbee commands or manage Zigbee group IDs. Zigbee group management is handled by closed-source platform internals with no documented HTTP API endpoints.
   >
   > **Alternatives already available:**
-  > - **Leverage built-in Groups and Scenes app**: Guide users to create Zigbee groups via the built-in app, then control the resulting group activator device through MCP's `hub_call_device_command` (group activator devices are regular switch/dimmer devices that MCP can already control)
+  > - **Leverage built-in Groups and Scenes app**: Guide users to create Zigbee groups via the built-in app, then control the resulting group activator device through MCP's `send_command` (group activator devices are regular switch/dimmer devices that MCP can already control)
   > - **Software-level group control**: Create rules that send commands to multiple devices sequentially — already possible via multi-device rules or `device_command` actions
   > - **Scene capture/restore**: The existing `capture_state`/`restore_state` actions provide scene-like functionality across multiple devices
 
@@ -1272,17 +1270,17 @@ For easier bug reporting:
   > 4. Cache results in `state` to reduce API calls
 
 - [ ] **Install/uninstall packages via HPM** — `Difficulty: 4 | Effort: L`
-  > *Partially feasible.* HPM has no programmatic API — it's purely UI-driven. **Bypass approach**: fetch the package manifest JSON, download each app/driver source, and install via existing `hub_create_app`/`hub_create_driver` tools. However, packages installed this way won't appear in HPM's "Installed" list, creating a fragmented experience. Uninstall requires removing running app instances (not just code) via poorly documented `/installedapp/` endpoints.
+  > *Partially feasible.* HPM has no programmatic API — it's purely UI-driven. **Bypass approach**: fetch the package manifest JSON, download each app/driver source, and install via existing `install_app`/`install_driver` tools. However, packages installed this way won't appear in HPM's "Installed" list, creating a fragmented experience. Uninstall requires removing running app instances (not just code) via poorly documented `/installedapp/` endpoints.
   >
   > **Implementation plan:**
   > 1. Create `install_package` MCP tool using the bypass approach
   > 2. Fetch manifest → download sources → install via existing tools
   > 3. Track installed packages in File Manager for update checking
   > 4. Document the limitation: HPM won't know about these installations
-  > 5. For uninstall: `hub_delete_item` (type: app|driver) for code, investigate `/installedapp/disable` for instances
+  > 5. For uninstall: `delete_app`/`delete_driver` for code, investigate `/installedapp/disable` for instances
 
 - [ ] **Check for updates across installed packages** — `Difficulty: 3 | Effort: M`
-  > *Partially feasible.* For MCP-tracked packages (from the install tool above): fetch each manifest URL and compare versions -- same pattern as the existing `checkForUpdate()` for the MCP server itself. For HPM-managed packages: HPM's installed-package state IS readable via hub-internal endpoints (`/installedapp/statusJson/` + `/hub2/appsList`), as demonstrated by `hub_list_hpm_packages` (includeDrift=true; drift nests under a `drift` key). A `check_package_updates` tool could cross-reference HPM's recorded manifest URLs and versions against live manifest files to detect available updates.
+  > *Partially feasible.* For MCP-tracked packages (from the install tool above): fetch each manifest URL and compare versions -- same pattern as the existing `checkForUpdate()` for the MCP server itself. For HPM-managed packages: HPM's installed-package state IS readable via hub-internal endpoints (`/installedapp/statusJson/` + `/hub2/appsList`), as demonstrated by `list_hpm_packages` and `get_hpm_drift`. A `check_package_updates` tool could cross-reference HPM's recorded manifest URLs and versions against live manifest files to detect available updates.
   >
   > **Implementation plan:**
   > 1. Create `check_package_updates` MCP tool
@@ -1292,7 +1290,7 @@ For easier bug reporting:
   > 5. Handle fetch failures gracefully (GitHub rate limiting, network issues)
 
 - [ ] **Search for official integrations not yet enabled** — `Difficulty: 3 | Effort: M`
-  > *Partially feasible.* No documented endpoint for enumerating available built-in apps. The `hub_list_apps` tool returns user-installed app types, not built-in ones. **Practical approach**: maintain a hardcoded catalog of known official integrations (Hue Bridge, Sonos, Alexa, Google Home, HomeKit, etc.) and check which ones have running instances. The list only changes with firmware updates.
+  > *Partially feasible.* No documented endpoint for enumerating available built-in apps. The `list_hub_apps` tool returns user-installed app types, not built-in ones. **Practical approach**: maintain a hardcoded catalog of known official integrations (Hue Bridge, Sonos, Alexa, Google Home, HomeKit, etc.) and check which ones have running instances. The list only changes with firmware updates.
   >
   > **Implementation plan:**
   > 1. Create `list_available_integrations` MCP tool
@@ -1343,7 +1341,7 @@ For easier bug reporting:
   > 5. Create `get_dashboard_layout` / `update_dashboard_layout` tools for layout JSON read/write
   > 6. Create `delete_dashboard` tool: test `/installedapp/remove/{childId}` endpoint
   > 7. Add Dashboard parent app ID and access token to MCP app preferences
-  > 8. Requires the Write master gate for safety
+  > 8. Requires Hub Admin Write gate for safety
   > 9. **Phase 1**: Implement list + read/modify layout (known-working endpoints)
   > 10. **Phase 2**: Implement create/delete (requires empirical testing on hub hardware)
 
@@ -1358,7 +1356,7 @@ For easier bug reporting:
   >
   > **Implementation plan:**
   > 1. Add `import hubitat.helper.RMUtils` to parent app
-  > 2. Create `hub_list_rules` MCP tool
+  > 2. Create `list_rm_rules` MCP tool
   > 3. Call both `getRuleList("5.0")` and `getRuleList()` for full coverage
   > 4. Handle the case where Rule Machine is not installed
 
@@ -1389,7 +1387,7 @@ For easier bug reporting:
   > 2. Accept rule ID and boolean value, map to appropriate sendAction call
 
 - [x] **Hub variable bridge for cross-engine coordination** — `Difficulty: 2 | Effort: S`
-  > *Already ~90% implemented.* The existing `hub_set_variable`/`hub_get_variable` tools work with Hubitat's global connector variables via `getGlobalConnectorVariable()`/`setGlobalConnectorVariable()`. These are the same variables Rule Machine reads/writes. Variables set via MCP are immediately visible to RM and vice versa. To formalize: document the convention that shared variables should use hub connector variables.
+  > *Already ~90% implemented.* The existing `set_variable`/`get_variable` tools work with Hubitat's global connector variables via `getGlobalConnectorVariable()`/`setGlobalConnectorVariable()`. These are the same variables Rule Machine reads/writes. Variables set via MCP are immediately visible to RM and vice versa. To formalize: document the convention that shared variables should use hub connector variables.
 
 ---
 
@@ -1428,10 +1426,10 @@ For easier bug reporting:
 
 ### Advanced Automation Patterns
 
-> These patterns don't require new MCP tools — the AI assistant can already compose them using existing `hub_create_custom_rule`, `hub_set_variable`, `create_virtual_device`, and other tools. They're documented here as reference patterns showing what's achievable today with the current rule engine. No dedicated wizard tools are planned unless a specific gap is identified.
+> These patterns don't require new MCP tools — the AI assistant can already compose them using existing `custom_create_rule`, `set_variable`, `create_virtual_device`, and other tools. They're documented here as reference patterns showing what's achievable today with the current rule engine. No dedicated wizard tools are planned unless a specific gap is identified.
 
 - [ ] **Occupancy / room state machine** — `No new tools needed`
-  > *Already achievable.* The AI can compose this using existing primitives: a hub variable `roomState_<room>` holds state (vacant/occupied/engaged/checking). `device_event` triggers on motion/contact sensors feed into `if_then_else` chains with `set_variable` actions for state transitions. Duration-based triggers handle timeouts. Other rules check room state via `variable` conditions. No dedicated tool required — the AI can build this pattern on request using `hub_create_custom_rule` and `hub_set_variable`.
+  > *Already achievable.* The AI can compose this using existing primitives: a hub variable `roomState_<room>` holds state (vacant/occupied/engaged/checking). `device_event` triggers on motion/contact sensors feed into `if_then_else` chains with `set_variable` actions for state transitions. Duration-based triggers handle timeouts. Other rules check room state via `variable` conditions. No dedicated tool required — the AI can build this pattern on request using `custom_create_rule` and `set_variable`.
 
 - [ ] **Presence-based automation (first-to-arrive, last-to-leave)** — `No new tools needed`
   > *Already achievable.* The AI can compose this: a hub variable `homeCount` tracks present people. `device_event` triggers on presence sensors increment/decrement via `variable_math`. Rules with `variable` conditions fire when `homeCount` transitions 0→1 (first arrive) or 1→0 (last leave). All building blocks exist today.
@@ -1447,7 +1445,7 @@ For easier bug reporting:
 ### Monitoring & Diagnostics
 
 - [ ] **Device health watchdog** — `Difficulty: 2 | Effort: S`
-  > *Feasible.* The existing `hub_get_device_health` tool is on-demand only. Enhancement: add a scheduled background check (every 4–6 hours) that proactively detects stale/offline devices and low batteries. Push alerts via notification devices. Write results to a CSV for trend analysis. Fire a `mcpDeviceHealthAlert` location event for rule integration.
+  > *Feasible.* The existing `device_health_check` tool is on-demand only. Enhancement: add a scheduled background check (every 4–6 hours) that proactively detects stale/offline devices and low batteries. Push alerts via notification devices. Write results to a CSV for trend analysis. Fire a `mcpDeviceHealthAlert` location event for rule integration.
   >
   > **Implementation plan:**
   > 1. Add `schedule("0 0 */6 ? * *", "runHealthWatchdog")` to parent app
@@ -1461,7 +1459,7 @@ For easier bug reporting:
   > *Partially feasible (detection only).* Fetch Z-Wave node table via `/hub/zwaveDetails/json`, cross-reference with the device list, and identify nodes with no matching device or with failed states. Automated removal is not possible — ghost removal requires the hub's web UI Z-Wave Details page.
   >
   > **Implementation plan:**
-  > 1. Create `detect_zwave_ghosts` MCP tool (requires the Read master)
+  > 1. Create `detect_zwave_ghosts` MCP tool (requires Hub Admin Read)
   > 2. Fetch Z-Wave node table and device list
   > 3. Cross-reference: nodes with no deviceId or failed states are ghosts
   > 4. Return report with ghost nodes and recommended manual actions
@@ -1478,7 +1476,7 @@ For easier bug reporting:
   > 5. Note: computation-heavy analytics may time out with many devices
 
 - [x] **Hub performance trend monitoring** — `Difficulty: 1 | Effort: S`
-  > *Mostly already implemented.* The `hub_get_metrics` tool records snapshots to CSV, maintains a 500-point rolling window, returns configurable trend points, and includes threshold warnings. **Incremental enhancement:** add scheduled periodic sampling (every 4 hours) instead of only recording when the AI calls the tool. Add trend direction analysis (rate of change, declining memory detection).
+  > *Mostly already implemented.* The `get_set_hub_metrics` tool records snapshots to CSV, maintains a 500-point rolling window, returns configurable trend points, and includes threshold warnings. **Incremental enhancement:** add scheduled periodic sampling (every 4 hours) instead of only recording when the AI calls the tool. Add trend direction analysis (rate of change, declining memory detection).
   >
   > **Implementation plan (incremental):**
   > 1. Add `schedule("0 0 */4 ? * *", "recordPerformanceSnapshot")` to parent
@@ -1537,7 +1535,7 @@ For easier bug reporting:
   > **Implementation plan:**
   > 1. Test `/device/save` with `id=""` on actual hub hardware
   > 2. Discover built-in driver type IDs for Virtual Switch, Virtual Dimmer, etc.
-  > 3. Create `create_standalone_device` MCP tool (Write master required)
+  > 3. Create `create_standalone_device` MCP tool (Hub Admin Write required)
   > 4. Note: device won't auto-appear in MCP's device list without user selection
   > 5. Fallback: use existing `create_virtual_device` with `isComponent: false`
 
@@ -1578,7 +1576,7 @@ For easier bug reporting:
   > **Alternative: Pairing guidance tool** *(added below)*
 
 - [ ] **Device pairing guidance** *(alternative to active pairing)* — `Difficulty: 2 | Effort: S`
-  > *Feasible.* A `guide_device_pairing` tool that provides step-by-step textual instructions for using the Hubitat web UI to pair devices. After pairing, the AI can help configure the device (driver selection, room assignment, label, preferences) using existing MCP tools like `hub_update_device`, `hub_call_device_command`, and room management tools.
+  > *Feasible.* A `guide_device_pairing` tool that provides step-by-step textual instructions for using the Hubitat web UI to pair devices. After pairing, the AI can help configure the device (driver selection, room assignment, label, preferences) using existing MCP tools like `update_device`, `send_command`, and room management tools.
   >
   > **Implementation plan:**
   > 1. Create `guide_device_pairing` MCP tool
@@ -1592,7 +1590,7 @@ For easier bug reporting:
 
 > The following items have been determined to be not achievable due to platform constraints. They are listed here with explanations and the alternatives that have been added to the plan above.
 
-- ~~**Groups and Scenes (Zigbee group messaging)**~~ — The `zigbee` object and `sendHubCommand(Protocol.ZIGBEE)` are driver-only APIs. No HTTP endpoint exists for Zigbee group management. **→ Use software group commands or the built-in Groups and Scenes app's activator devices via `hub_call_device_command`**
+- ~~**Groups and Scenes (Zigbee group messaging)**~~ — The `zigbee` object and `sendHubCommand(Protocol.ZIGBEE)` are driver-only APIs. No HTTP endpoint exists for Zigbee group management. **→ Use software group commands or the built-in Groups and Scenes app's activator devices via `send_command`**
 
 - ~~**MQTT client (direct)**~~ — `interfaces.mqtt` is driver-only. No raw TCP sockets in apps. **→ Companion driver approach added as alternative**
 
@@ -1607,14 +1605,14 @@ For easier bug reporting:
 #### Phase 1: Quick Wins (Small effort, high value)
 1. **Rule Machine Interoperability** (list, control, trigger, booleans) — All use `RMUtils`, implement as 1–2 tools
 2. **Native hub variable change triggers** — `subscribe(location, "variable:<name>", handler)` + `addInUseGlobalVar()` registration
-3. **ICMP ping** — done; folded into `hub_get_device_health` via `pingHosts`/`pingCount` (issue #91)
+3. **ICMP ping** — done; folded into `device_health_check` via `pingHosts`/`pingCount` (issue #91)
 4. **Search HPM repositories** — Public GraphQL API, immediate discovery value
 5. **Rate limiting / throttling** — Pure in-app logic, enables safer notifications
 6. **System start trigger** — Single `subscribe()` call
 7. **Date range condition** — Follows existing condition patterns
 8. **Device health watchdog** — Add scheduled task to existing tool
 9. **Private Boolean per rule** — Cross-rule coordination via parent mediation
-10. **Disable/Enable a device action** — Wraps existing `hub_update_device` capability
+10. **Disable/Enable a device action** — Wraps existing `update_device` capability
 11. **File write/append/delete actions** — Wraps existing parent file methods
 12. **Music/siren control actions** — Convenience wrappers around `device_command`
 
@@ -1653,10 +1651,11 @@ For easier bug reporting:
 38. **Mode Manager** — Use native app; MCP already reads/sets modes
 39. **Button Controller** — Use native app; MCP already has `button_event` triggers
 40. **Thermostat Scheduler** — Use native app; MCP already has `set_thermostat` actions
-41. **Lock Code Manager** — Use native app; review if `hub_call_device_command` proves insufficient
+41. **Lock Code Manager** — Use native app; review if `send_command` proves insufficient
 
 </details>
 <!-- FUTURE_PLANS_END -->
+
 
 
 
@@ -1669,6 +1668,8 @@ For easier bug reporting:
 
 ## Version History
 
+- **v5.3.3** - test: re-run a 5xx-failed e2e test when the runtime-statistics reset cannot reach the hub; feat: hub variable tools on the Hub Variables page, with all three DateTime kinds. PRs: [#621](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/621), [#599](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/599)
+- **v5.3.2** - fix: one 99,000-byte tool-result cap on every transport; os ephemeral hub paused in automatic runs. PRs: [#617](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/617)
 - **v5.3.1** - ci: fork scan diffs a large file itself when GitHub omits its patch; fix(deps): update dependency net.bytebuddy:byte-buddy to v1.18.17-jdk5 ([#610](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/610), @app/renovate); refactor: every tool parameter is camelCase, with a guard against snake_case. PRs: [#611](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/611), [#610](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/610), [#601](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/601)
 - **v5.3.0** - feat: Rule Machine tools read the rule's own state and refuse calls that do nothing. PRs: [#594](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/594)
 - **v5.2.2** - ci: start ephemeral hub jobs after fast checks pass; ci: make the ephemeral fast-CI gate wait instead of deferring; ci: resume deferred hub runs from workflow_run and gate the physical e2e on fast CI; fix: hub_get_app_config hang on a raw '<'; hub_get_logs refusals name each mode's arguments. PRs: [#598](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/598), [#600](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/600), [#602](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/602), [#606](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/606)

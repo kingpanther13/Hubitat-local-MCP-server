@@ -324,9 +324,9 @@ class NativeDocumentsSpec extends ToolSpecBase {
         !locals.containsKey('actions')
     }
 
-    def 'hub_get_rule over the response cap keeps health first, pages the first part that does not fit and returns the rest whole'() {
+    def 'hub_get_rule over the response cap keeps health first, pages the first part that does not fit and returns the rest whole (#pad)'() {
         given: "twelve 10 KB string locals, more than one response holds"
-        nativeState.allLocalVars = (1..12).collectEntries { n -> [(String.format('big%02d', n)): [type: 'string', value: 'x' * 10000]] }
+        nativeState.allLocalVars = (1..12).collectEntries { n -> [(String.format('big%02d', n)): [type: 'string', value: pad * 10000]] }
         when:
         def first = script.toolGetNativeRule([ruleId: 42])
         List pages = [first]
@@ -344,6 +344,13 @@ class NativeDocumentsSpec extends ToolSpecBase {
         pages.size() > 1
         pages.every { it.health != null && script._ndEnvelopeBytes(it) <= script._responseSizeLimitBytes() - 1024 }
         pages.collectMany { it.localVariables*.name } == (1..12).collect { n -> String.format('big%02d', n) }
+        and: 'escaped once more, as the cloud relay carries it, every page stays under the relay limit too'
+        pages.every { page ->
+            String sent = groovy.json.JsonOutput.toJson(script.jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(page)]]]))
+            groovy.json.JsonOutput.toJson(sent).getBytes('UTF-8').length <= script._relayMessageLimitBytes()
+        }
+        where:
+        pad << ['x', '\\']
     }
 
     def 'over the cap, a row that does not fit beside the parts kept whole leaves those out too, and the health still comes first'() {
@@ -1984,7 +1991,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         result.trimmed.contains('hub_get_app_config(appId: 42, includeStatus: true)')
     }
 
-    def 'a detached worker holds a receipt to the cap of the transport its request came over, and to the relay cap when unknown'() {
+    def 'the tool-result cap is 99,000 bytes in a request, a detached slice and a background worker alike'() {
         given:
         def field = script.class.getDeclaredField('mrtrWorkerSliceStartedAt')
         field.accessible = true
@@ -1998,24 +2005,20 @@ class NativeDocumentsSpec extends ToolSpecBase {
         field.set(script, null)
         script._keepRequestSettings(null)
         where:
-        inWorker | snapshot                           | expected
-        false    | null                               | 131072 - 11072
-        true     | [requestSource: 'local']           | 131072 - 11072
-        true     | [requestSource: 'cloud']           | 99000
-        true     | [requestSource: null]              | 99000
-        true     | null                               | 99000
+        inWorker | snapshot                                                    | expected
+        false    | null                                                        | 99000
+        true     | [backupBeforeRuleEdits: 'true', backupEveryRuleWrite: null] | 99000
+        true     | null                                                        | 99000
     }
 
-    def 'the request snapshot a worker carries names the transport the request came over, and none without a request'() {
-        expect: 'a scheduled continuation has no request, so its worker falls to the relay cap'
-        script._requestSettingsSnapshot().requestSource == null
-        when: 'a call over each transport'
+    def 'the request snapshot a worker carries no transport, whatever the transport'() {
+        when:
         def seen = null
-        script.metaClass.toolUpdateRuleDocument = { Map args -> seen = script._requestSettingsSnapshot().requestSource; [success: true] }
+        script.metaClass.toolUpdateRuleDocument = { Map args -> seen = script._requestSettingsSnapshot(); [success: true] }
         mcpDriver.requestSource = source
         mcpDriver.callTool('hub_set_rule', [operation: 'update', ruleId: 42, confirm: true, args: [changes: [logChange()]]])
         then:
-        seen == source
+        !seen.containsKey('requestSource')
         where:
         source << ['local', 'cloud']
     }

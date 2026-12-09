@@ -662,6 +662,8 @@ class HubitatMcpClient:
         self.access_token = access_token
         self.verbose = verbose
         self._request_id = 0
+        # Off for bare clients; the test runner turns it on for its own (see _report_lost_write).
+        self.report_lost_writes = False
         # One reused connection for the whole run: HTTP keep-alive amortizes the TCP + TLS
         # handshake (~300-500ms each over the cloud relay) across every MCP call instead of
         # paying it per request.
@@ -729,6 +731,29 @@ class HubitatMcpClient:
             )
             headers["Mcp-Name"] = uri
         return headers
+
+    def _report_lost_write(self, leaf: str | None, sent_epoch_ms: int, waited_s: float, status: int) -> None:
+        """Print the server's own record of a write whose response was lost (hub_get_info recentWrites)
+        beside when this client sent it and how long it waited, so the log shows whether the server
+        started the write promptly and when it finished. Best effort: never raises."""
+        if getattr(self, "_reporting_lost_write", False):
+            return
+        self._reporting_lost_write = True
+        last_op = getattr(self, "_last_op", None)
+        retries = getattr(self, "_transport_retries", 0)
+        prefix = f"    [504-WRITE-RECORD] {leaf}: HTTP {status} after {waited_s:.1f}s, sent at {sent_epoch_ms}"
+        try:
+            # Raw _send, as the settle probe does, so the lookup stays out of this test's op timings.
+            result = self._send("tools/call", {"name": "hub_get_info", "arguments": {}})
+            info = json.loads(result["content"][0]["text"])
+            rows = [row for row in info.get("recentWrites") or [] if row.get("tool") == leaf]
+            print(f"{prefix}; server recentWrites for it: {json.dumps(rows[:3])}", flush=True)
+        except Exception as exc:
+            print(f"{prefix}; hub_get_info failed: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
+        finally:
+            # The lookup's own transport retries are not the run's.
+            self._last_op, self._transport_retries = last_op, retries
+            self._reporting_lost_write = False
 
     def _send(self, method: str, params: dict | None = None,
               headers: dict[str, str] | None = None) -> dict:
@@ -816,6 +841,7 @@ class HubitatMcpClient:
             resp = None
             try:
                 _http_started = time.monotonic()
+                _sent_epoch_ms = int(time.time() * 1000)
                 try:
                     resp = self.session.post(
                         self.endpoint,
@@ -836,6 +862,9 @@ class HubitatMcpClient:
                     if not replay_safe:
                         # Write: unknown-commit. Never replay the request; hand back the typed
                         # error so the caller can recover the result from the op journal.
+                        if getattr(self, "report_lost_writes", False):
+                            # Read after call_tool has recorded this write's timings (see there).
+                            self._pending_lost_write = (leaf, _sent_epoch_ms, _http_elapsed, resp.status_code)
                         raise _with_http_status(RelayLostResponseError(
                             f"{resp.status_code} {resp.reason} on {method} (504-class: response lost)"), resp.status_code)
                     self._transport_retries += 1
@@ -883,6 +912,8 @@ class HubitatMcpClient:
         assert data is not None
         if chaos_fire:
             print(f"    [CHAOS] dropping the response of this {method} write (op committed hub-side)")
+            if getattr(self, "report_lost_writes", False):
+                self._pending_lost_write = (leaf, _sent_epoch_ms, _http_elapsed, 504)
             raise RelayLostResponseError(f"relay 504 timeout injected on {method}")
         self._log(f"<< {json.dumps(data)[:500]}")
 
@@ -1107,6 +1138,11 @@ class HubitatMcpClient:
             if _dur >= 7.5:
                 print(f"  [SLOW] {_dur:4.1f}s  {op_key}  ({self._active_test or '?'})"
                       f"{'' if _op_ok else '  [err/504]'}")
+            # Only now, so the lookup is neither a leg of this write nor part of its duration.
+            pending = getattr(self, "_pending_lost_write", None)
+            if pending:
+                self._pending_lost_write = None
+                self._report_lost_write(*pending)
 
     def _decode_tool_result(self, name: str, arguments: dict, result: dict) -> Any:
         # Check for tool-level error
@@ -1409,6 +1445,8 @@ def _discover_native_rule_parent_id(client, *, install_missing=None) -> int:
 class TestRunner:
     def __init__(self, client: HubitatMcpClient, verbose: bool = False):
         self.client = client
+        # A write whose response is lost prints the server's own record of it.
+        client.report_lost_writes = True
         self.verbose = verbose
         self.results: list[dict] = []  # {name, group, status, message, duration}
         # (app_id, health) the last RM write returned, so _assert_rule_healthy can assert on it without
@@ -2056,6 +2094,8 @@ class TestRunner:
                 lbl = d.get("label") or d.get("name") or ""
                 if label in lbl:
                     dev_id = str(d["id"])
+                    # The server names the device itself, so a later delete by network ID needs this.
+                    self._last_created_dni = str(d.get("deviceNetworkId") or "")
                     break
         return str(dev_id) if dev_id else ""
 
@@ -2215,13 +2255,13 @@ class TestRunner:
             # Diagnostics only: a failure here must never change the retry outcome.
             print(f"    [504-CONTEXT] {name}: capture failed: {exc_any}")
 
-    def _settle_before_504_retry(self, name: str) -> None:
+    def _settle_before_504_retry(self, name: str, cause: str = "relay 504") -> None:
         """After a relay 504, poll a trivial call until transport is responsive before re-running.
 
         Probe immediately because a dropped response does not prove the transport needs a fixed
         cooldown; only wait between probes while it is actually slow or unavailable.
         """
-        print(f"    [BACKOFF] {name}: relay 504 -- settling before the single re-run "
+        print(f"    [BACKOFF] {name}: {cause} -- settling before the single re-run "
               "(polling hub_get_info until it round-trips fast)")
         deadline = time.monotonic() + 30.0
         while time.monotonic() < deadline:
@@ -2309,13 +2349,24 @@ class TestRunner:
         #     aborts a sub-step, surfacing as a 500 the 504 path missed -- which is what cascaded
         #     the native_apps group into hard reds on the full lane. For the 5xx case we first
         #     reset the hub's per-app runtime statistics through the watchdog so the re-run
-        #     starts with the app's busy time cleared.
+        #     starts with the app's busy time cleared. When that reset fails too, the hub was not
+        #     answering at all, so the re-run waits for it as the 504 path does.
         # Both re-run the WHOLE test on its own fresh fixtures -- never a transport replay. A
         # second transient failure is then an honest red.
         retry_reason = ""
         for attempt in (1, 2):
             if attempt == 2:
-                self._flush_deferred_variables()
+                try:
+                    self._flush_deferred_variables()
+                except Exception as exc:
+                    # The hub may still be down: fail this test, keep the deferred names for the
+                    # final purge, and let the suite go on.
+                    print(f"    FULL-FAILURE {name}: could not clear deferred variables before the re-run "
+                          f"after {retry_reason}: {exc}")
+                    self._record(name, group, "fail",
+                                 message=f"re-run after {retry_reason} blocked: deferred variables not cleared: {exc}"[:200],
+                                 duration=time.monotonic() - t0)
+                    return
             try:
                 method()
                 elapsed = time.monotonic() - t0
@@ -2356,6 +2407,11 @@ class TestRunner:
                     if self._reset_app_runtime_stats(f"server 5xx on {name}: {es[:120]}"):
                         retry_reason = "limiter 5xx"
                         continue
+                    # The reset could not reach the hub either, so the hub itself was unresponsive:
+                    # wait for it the way a relay 504 does, then re-run once.
+                    retry_reason = "server 5xx (runtime-statistics reset failed)"
+                    self._settle_before_504_retry(name, cause="server 5xx and a failed reset")
+                    continue
                 if "504" in es and attempt == 1:
                     retry_reason = "relay 504"
                     print(f"    [RETRY] {name} failed on a relay 504 -- re-running the test once")
@@ -2492,19 +2548,29 @@ class TestRunner:
         except (McpToolError, McpError) as exc:
             return "not found" in str(exc).lower()
 
-    def _hub_variable_visible_in_bulk(self, name: str) -> bool:
+    def _hub_variable_visible_in_bulk(self, name: str, *, strict: bool = False) -> bool:
         """True if `name` appears in hub_list_variables' bulk read.
 
         hub_list_variables is backed by getAllGlobalVars() -- the SAME surface the setVariable
         target validator consults -- so its hubVariables list is an exact proxy for what the
         validator sees (hub_get_variable uses a different single-name lookup that can lag the
-        bulk read differently). Returns False on any read error so the caller keeps polling."""
+        bulk read differently). By default a read error returns False so a polling caller keeps
+        polling. strict=True raises instead, for a "not left behind" assertion, which a failed
+        read would otherwise pass. Without a cursor the tool returns every hub variable."""
         try:
             result = self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_list_variables", "args": {}})
         except (McpToolError, McpError, requests.HTTPError):
+            if strict:
+                raise
             return False
-        hub_vars = (result or {}).get("hubVariables") or []
+        result = result or {}
+        hub_vars = result.get("hubVariables") or []
+        if strict:
+            assert result.get("success") is not False and "hubVariablesError" not in result, \
+                f"hub_list_variables could not read the hub variables: {str(result)[:400]}"
+            assert len(hub_vars) == result.get("totalHubVariables"), \
+                f"hub_list_variables returned {len(hub_vars)} of {result.get('totalHubVariables')} hub variables"
         return any((v or {}).get("name") == name for v in hub_vars)
 
     def _poll_mesh_shared(self, name: str, want: bool, timeout: float = 20.0) -> bool:
@@ -3428,6 +3494,12 @@ class TestRunner:
         """The transport the hub saw this suite's requests arrive over: 'cloud' or 'local'."""
         info = self.client.call_tool("hub_get_info", {})
         return ((info.get("mcpClient") or {}).get("client") or {}).get("source")
+
+    def _rule_subscription_names(self, app_id: Any) -> list[str]:
+        """The event names an app subscribes to, from hub_get_app_config's App Status lists."""
+        status = self.client.call_tool("hub_get_app_config", {"appId": str(app_id), "includeStatus": True})
+        assert "statusNote" not in status and isinstance(status.get("eventSubscriptions"), list), status
+        return [str(sub.get("name")) for sub in status["eventSubscriptions"] if isinstance(sub, dict)]
 
     def _expect_tool_refusal(self, name: str, args: dict, needle: str) -> str:
         """A refusal that fires before anything is written: an isError carrying `needle`. Returns its text."""
@@ -10790,13 +10862,25 @@ def updated() {}
             assert_exact_native_conditions(config, document, changes)
             assert_exact_native_actions(config, document, changes, messages)
             # Unpaged, a long rule's document can pass the response cap; hub_get_rule then pages the first part that does
-            # not fit, against the caller's own cap (the relay's is smaller), health first, never responseTooLarge.
+            # not fit, against the one 99,000-byte result cap, health first, never responseTooLarge. The read runs in a
+            # background worker, which once sized it against the LAN's 120,000 bytes.
             whole = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id)})
             shape = {key: whole.get(key) for key in ("pagedSection", "omittedSections", "page", "nextCursor", "responseTooLarge", "status")}
             assert not whole.get("responseTooLarge"), shape
             assert next(iter(whole)) == "health" and isinstance(whole.get("health"), dict), shape
+            assert len(json.dumps(whole, separators=(",", ":")).encode("utf-8")) <= 99000, shape
+            print(f"    unpaged hub_get_rule: paged={bool(whole.get('pagedSection'))}")
+            # The ephemeral lanes' workloads (48 and 72 actions) build a rule too large for one response, so they
+            # always reach the paged branch; the physical hub's smaller workload reads whole.
+            if int(os.environ.get("E2E_MRTR_ACTION_COUNT") or 0) >= 48:
+                assert whole.get("pagedSection"), shape
             if whole.get("pagedSection"):
                 assert whole.get("nextCursor"), shape
+                following = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": [whole["pagedSection"]],
+                                                                   "cursor": whole["nextCursor"]})
+                follow_shape = {key: following.get(key) for key in ("page", "nextCursor", "responseTooLarge", "success")}
+                assert not following.get("responseTooLarge") and following.get("success") is not False, follow_shape
+                assert isinstance(following.get("health"), dict) and following.get("page"), follow_shape
             else:
                 assert len(whole.get("actions") or []) == len(document["actions"]), shape
             self._assert_rule_healthy(app_id)
@@ -13160,6 +13244,13 @@ def updated() {}
         assert got.get("source") == "hub", f"created variable not visible in the hub namespace: {got}"
         assert got.get("value") == "round-trip-v1", f"hub variable value mismatch: {got}"
         assert got.get("type"), f"hub variable read-back carries no type metadata: {got}"
+        # A plain get reads no page, so it carries no page details; includeDependents adds them, and a
+        # local, unshared variable reads false for both Hub Mesh fields.
+        assert "meshShared" not in got and "appsUsing" not in got, f"a plain hub_get_variable read the page: {got}"
+        detailed = self.client.call_tool("hub_read_variables", {
+            "tool": "hub_get_variable", "args": {"name": var_name, "includeDependents": True}})
+        assert detailed.get("meshShared") is False and detailed.get("linked") is False and "detailsError" not in detailed, \
+            f"hub_get_variable(includeDependents) did not carry the Hub Variables page details: {detailed}"
 
         # DELETE -- response carries deleted/previousValue; the gone-check below binds
         # the real effect, so a relay 504 skips the response-shape assertions.
@@ -13179,6 +13270,8 @@ def updated() {}
             assert deleted.get("source") == "hub", f"delete resolved the wrong namespace: {deleted}"
             assert deleted.get("previousValue") == "round-trip-v1", \
                 f"delete did not report the previous value: {deleted}"
+            assert deleted.get("ruleEngineCopyDeleted") is False, \
+                f"a delete with no same-name rule-engine variable reported one: {deleted}"
 
         # Verify gone from BOTH namespaces (hub_get_variable searches hub first,
         # then falls back to rule_engine -- a not-found proves both are clean).
@@ -13190,25 +13283,271 @@ def updated() {}
         except (McpToolError, McpError) as exc:
             assert "not found" in str(exc).lower(), f"unexpected error after delete: {exc}"
 
-        # The delete must leave nothing armed on the Hub Variables page: a same-named variable
-        # created afterwards survives the page's next render (includeDependents renders it).
+        # A same-named variable can be created again right after the delete and keeps its value.
         recreated = self.client.call_tool("hub_manage_variables", {
             "tool": "hub_create_variable",
             "args": {"name": var_name, "type": "String", "value": "round-trip-v2", "confirm": True}})
         assert recreated.get("success") is True, f"re-creating {var_name} after its delete failed: {recreated}"
         dependents = self.client.call_tool("hub_read_variables", {
             "tool": "hub_get_variable", "args": {"name": var_name, "includeDependents": True}})
-        assert not dependents.get("dependentsError"), \
-            f"the dependents read did not render the Hub Variables page, so the check below proves nothing: {dependents}"
-        survived = self.client.call_tool("hub_manage_variables", {
-            "tool": "hub_get_variable", "args": {"name": var_name}})
-        assert survived.get("value") == "round-trip-v2", \
-            f"the re-created {var_name} did not survive a render of the Hub Variables page after the earlier delete: {survived}"
+        assert not dependents.get("dependentsError"), f"the dependents read of {var_name} failed: {dependents}"
+        assert dependents.get("value") == "round-trip-v2", \
+            f"the re-created {var_name} does not hold its new value: {dependents}"
         self._delete_variable_safe(var_name)
         if var_name in self.created_variable_names:
             self.created_variable_names.remove(var_name)
 
-        # Malformed suffixes must be rejected before the wizard creates anything.
+        # The hub checks the value against the type; its refusal reaches the caller and nothing is created.
+        # A JSON object or array is refused before anything is sent.
+        bad_value_name = f"{PREFIX}HubVar_BadValue"
+        self.created_variable_names.append(bad_value_name)
+        try:
+            refused_create = self._expect_tool_refusal("hub_create_variable", {
+                "name": bad_value_name, "type": "Number", "value": "abc", "confirm": True}, "Hub Variables create failed:")
+            assert "Nothing was changed" in refused_create, f"the hub's type refusal does not say nothing changed: {refused_create}"
+            assert not self._hub_variable_visible_in_bulk(bad_value_name, strict=True), "a refused create left a variable behind"
+            self._expect_tool_refusal("hub_create_variable", {
+                "name": bad_value_name, "type": "String", "value": ["a", "b"], "confirm": True},
+                "not a JSON object or array")
+            assert not self._hub_variable_visible_in_bulk(bad_value_name, strict=True), "a refused array value left a variable behind"
+        finally:
+            self._delete_variable_safe(bad_value_name)
+
+        # Boolean text in any case is accepted and reads back as the boolean; an empty String is a valid value.
+        for extra_name, extra_type, extra_value, expected in ((f"{PREFIX}HubVar_BoolText", "Boolean", "TRUE", True),
+                                                              (f"{PREFIX}HubVar_EmptyStr", "String", "", "")):
+            self.created_variable_names.append(extra_name)
+            try:
+                made_extra = self.client.call_tool("hub_manage_variables", {
+                    "tool": "hub_create_variable",
+                    "args": {"name": extra_name, "type": extra_type, "value": extra_value, "confirm": True}})
+                assert made_extra.get("success") is True, f"{extra_type} create from {extra_value!r} failed: {made_extra}"
+                read_extra = self.client.call_tool("hub_manage_variables", {
+                    "tool": "hub_get_variable", "args": {"name": extra_name}})
+                assert read_extra.get("value") == expected, f"{extra_type} {extra_value!r} read back wrong: {read_extra}"
+            finally:
+                self._delete_variable_safe(extra_name)
+
+        # A Decimal whose digits would exceed the hub's 1024-character limit is sent in exponent form, so the hub takes it.
+        tiny_name = f"{PREFIX}HubVar_TinyDec"
+        self.created_variable_names.append(tiny_name)
+        try:
+            made_tiny = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_create_variable",
+                "args": {"name": tiny_name, "type": "Decimal", "value": "1e-2000", "confirm": True}})
+            assert made_tiny.get("success") is True and made_tiny.get("source") == "hub", \
+                f"a Decimal create of 1e-2000 failed: {made_tiny}"
+        finally:
+            self._delete_variable_safe(tiny_name)
+
+        # A value that does not fit an existing hub variable's type is refused by the hub: the hub value
+        # stays, and no rule-engine variable of that name appears.
+        type_refusal = "The value does not match the variable type."
+        num_name = f"{PREFIX}HubVar_Num"
+        self.created_variable_names.append(num_name)
+        dec_name = None
+        try:
+            made = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_create_variable", "args": {"name": num_name, "type": "Number", "value": 3, "confirm": True}})
+            assert made.get("success") is True, f"Number fixture create failed: {made}"
+            self._expect_tool_refusal("hub_set_variable", {"name": num_name, "value": "abc"}, type_refusal)
+            kept = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_get_variable", "args": {"name": num_name}})
+            assert kept.get("source") == "hub" and kept.get("value") == 3, f"a refused set changed the hub variable: {kept}"
+            # A Number holds a Java Long, so a value past the int range is accepted and reads back whole.
+            big = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_set_variable", "args": {"name": num_name, "value": "3000000000"}})
+            assert big.get("success") is True and big.get("value") == 3000000000, f"a Long-range set failed: {big}"
+            big_read = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_get_variable", "args": {"name": num_name}})
+            assert big_read.get("value") == 3000000000, f"the Long-range value did not read back: {big_read}"
+            # A whole number written with a fraction is that number, as hub_create_variable takes it.
+            whole = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_set_variable", "args": {"name": num_name, "value": "5.0"}})
+            assert whole.get("success") is True and whole.get("value") == 5, f"a set of \"5.0\" on a Number failed: {whole}"
+            whole_read = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_get_variable", "args": {"name": num_name}})
+            assert whole_read.get("value") == 5, f"\"5.0\" did not read back as 5: {whole_read}"
+            restored = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_set_variable", "args": {"name": num_name, "value": 3}})
+            assert restored.get("success") is True and restored.get("value") == 3, f"setting the Number back failed: {restored}"
+            # Decimal and Boolean refuse a value of the wrong type too, leaving the stored value alone. The
+            # Decimal name is unique to this attempt, so its change events below can only be this run's.
+            dec_name = f"{PREFIX}HubVar_Dec_{_run_artifact_suffix()}_{time.time_ns() % 10**9}"
+            self.created_variable_names.append(dec_name)
+            made_dec = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_create_variable", "args": {"name": dec_name, "type": "Decimal", "value": 1.5, "confirm": True}})
+            assert made_dec.get("success") is True, f"Decimal fixture create failed: {made_dec}"
+            bool_name = self._ensure_perm_variables("sv_bool")["sv_bool"]
+            # A null value or a JSON object on a String hub variable is refused before anything is sent.
+            str_name = f"{PREFIX}HubVar_Str"
+            self.created_variable_names.append(str_name)
+            made_str = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_create_variable", "args": {"name": str_name, "type": "String", "value": "kept", "confirm": True}})
+            assert made_str.get("success") is True, f"String fixture create failed: {made_str}"
+            for target, wrong, needle in ((dec_name, "abc", type_refusal), (bool_name, "maybe", type_refusal),
+                                          (str_name, None, "needs a value"),
+                                          (str_name, {"text": "hi"}, "not a JSON object or array")):
+                before_wrong = self.client.call_tool("hub_manage_variables", {
+                    "tool": "hub_get_variable", "args": {"name": target}}).get("value")
+                self._expect_tool_refusal("hub_set_variable", {"name": target, "value": wrong}, needle)
+                after_wrong = self.client.call_tool("hub_manage_variables", {
+                    "tool": "hub_get_variable", "args": {"name": target}}).get("value")
+                assert after_wrong == before_wrong, f"a refused set changed {target}: {before_wrong} -> {after_wrong}"
+            listed = self.client.call_tool("hub_manage_variables", {"tool": "hub_list_variables", "args": {}})
+            assert num_name not in [v.get("name") for v in listed.get("ruleVariables") or []], \
+                f"a refused set created a rule-engine variable {num_name}"
+            # A Decimal set stores plain text, as the create does: the change event carries the stored text.
+            tiny_set = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_set_variable", "args": {"name": dec_name, "value": "0.0000001"}})
+            assert tiny_set.get("success") is True, f"a Decimal set of 0.0000001 failed: {tiny_set}"
+            dec_event = f"variable:{dec_name}"
+            deadline = time.time() + 10.0
+            dec_events: list = []
+            while time.time() < deadline:
+                dec_events = self.client.call_tool("hub_list_device_events", {
+                    "attribute": dec_event, "hoursBack": 1, "limit": 20}).get("events") or []
+                if any(r.get("value") == "0.0000001" for r in dec_events):
+                    break
+                time.sleep(1.0)
+            assert any(r.get("value") == "0.0000001" for r in dec_events), \
+                f"the Decimal set was not stored as plain text 0.0000001: {dec_events}"
+            assert not any(r.get("value") == "1E-7" for r in dec_events), f"the Decimal set stored 1E-7: {dec_events}"
+            # includeHistory returns the same events from hub_get_variable.
+            with_history = self.client.call_tool("hub_read_variables", {
+                "tool": "hub_get_variable", "args": {"name": dec_name, "includeHistory": True}})
+            history = with_history.get("history") or {}
+            assert "historyError" not in with_history and history.get("hoursBack") == 24, \
+                f"hub_get_variable(includeHistory) did not return its history block: {with_history}"
+            assert all(r.get("name") == dec_event for r in history.get("events") or []), \
+                f"includeHistory returned another variable's events: {history}"
+            assert any(r.get("value") == "0.0000001" for r in history.get("events") or []), \
+                f"includeHistory lacks this run's change to 0.0000001: {history}"
+        finally:
+            self._delete_variable_safe(num_name)
+            if dec_name is not None:
+                self._delete_variable_safe(dec_name)
+            self._delete_variable_safe(f"{PREFIX}HubVar_Str")
+
+        # newName renames a hub variable and keeps its value; a name already in use is refused by the hub.
+        # A running Rule Machine rule with a Variable trigger on it gets one Done, which moves its
+        # subscription from variable:<old> to variable:<new>.
+        ren_name = f"{PREFIX}HubVar_Ren_{_run_artifact_suffix()}_{time.time_ns() % 10**9}"
+        ren_new = f"{ren_name}_New"
+        ren_taken = f"{ren_name}_Taken"
+        self.created_variable_names.extend([ren_name, ren_new, ren_taken])
+        ren_rule = None
+        mesh_shared = False
+        try:
+            for made_name, made_value in ((ren_name, "before-rename"), (ren_taken, "taken")):
+                made_ren = self.client.call_tool("hub_manage_variables", {
+                    "tool": "hub_create_variable",
+                    "args": {"name": made_name, "type": "String", "value": made_value, "confirm": True}})
+                assert made_ren.get("success") is True, f"rename fixture {made_name} create failed: {made_ren}"
+            ren_rule = self._create_native_rule("VarRename", [native_change("trigger", capability="Variable", fields=[
+                native_field("xVar#", "enum", ren_name), native_field("ReltDev#", "enum", "*changed*")]),
+                native_log("var rename fixture")])
+            before_subs = self._rule_subscription_names(ren_rule)
+            assert f"variable:{ren_name}" in before_subs, f"the rename fixture rule does not subscribe to {ren_name}: {before_subs}"
+            renamed = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_set_variable", "args": {"name": ren_name, "newName": ren_new}})
+            assert renamed.get("success") is True and renamed.get("name") == ren_new and renamed.get("previousName") == ren_name, \
+                f"rename failed: {renamed}"
+            assert [str(r.get("id")) for r in renamed.get("rulesUpdated") or []] == [str(ren_rule)], \
+                f"the rename did not report the rule it updated: {renamed}"
+            after_subs = self._rule_subscription_names(ren_rule)
+            assert f"variable:{ren_new}" in after_subs and f"variable:{ren_name}" not in after_subs, \
+                f"the rule's subscription did not move to {ren_new}: {after_subs}"
+            moved = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_get_variable", "args": {"name": ren_new}})
+            assert moved.get("source") == "hub" and moved.get("value") == "before-rename", f"the renamed variable lost its value: {moved}"
+            assert self._hub_variable_absent(ren_name), f"{ren_name} is still present after its rename"
+            self._expect_tool_refusal("hub_set_variable", {"name": ren_new, "newName": ren_taken},
+                                      "A variable with this name already exists.")
+            kept_ren = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_get_variable", "args": {"name": ren_new}})
+            assert kept_ren.get("value") == "before-rename", f"a refused rename changed the variable: {kept_ren}"
+            self._expect_tool_refusal("hub_set_variable", {"name": ren_new, "newName": ren_taken, "value": "x"},
+                                      "newName runs on its own")
+            self._expect_tool_refusal("hub_set_variable", {"name": ren_new, "newName": "  "},
+                                      "newName must be a non-blank string")
+            # A rename to the current name is refused before any request; the hub would accept it as a no-op.
+            self._expect_tool_refusal("hub_set_variable", {"name": ren_new, "newName": ren_new},
+                                      "newName is the variable's current name; nothing to rename.")
+            # A name that is not a hub variable is refused before any hub request.
+            self._expect_tool_refusal("hub_set_variable", {"name": f"{ren_name}_NoSuchVar", "newName": f"{ren_name}_X"},
+                                      "newName renames hub variables only")
+            # The hub's own name rule refuses a bad new name; the variable keeps its name and value.
+            bad_rename = self._expect_tool_refusal("hub_set_variable", {"name": ren_new, "newName": f"{ren_name}[Bad]"},
+                                                   "Use a name of 1-255 characters")
+            assert "Nothing was changed" in bad_rename, f"the hub's name refusal does not say nothing changed: {bad_rename}"
+            kept_bad = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_get_variable", "args": {"name": ren_new}})
+            assert kept_bad.get("source") == "hub" and kept_bad.get("value") == "before-rename", \
+                f"a refused rename to a bad name changed the variable: {kept_bad}"
+            # A set with nothing to do names what it takes.
+            self._expect_tool_refusal("hub_set_variable", {"name": ren_new},
+                                      "Provide value, meshShared, or both (or increment or newName on its own).")
+            self._expect_tool_refusal("hub_set_variable", {"name": ren_new, "value": "x", "force": True},
+                                      "force applies only to a rename (newName)")
+            # Sharing over Hub Mesh lists the hub's Hub Mesh app among the variable's users; that app is
+            # not a Rule Machine rule, so a rename without force is refused and changes nothing.
+            if self.client.call_tool("hub_get_hub_mesh").get("hubMeshEnabled") is True:
+                shared = self.client.call_tool("hub_set_variable", {"name": ren_new, "meshShared": True})
+                mesh_shared = True
+                assert shared.get("meshShared") is True, f"sharing the rename fixture failed: {shared}"
+                deadline = time.time() + 10.0
+                users: list = []
+                while time.time() < deadline:
+                    users = (self.client.call_tool("hub_read_variables", {
+                        "tool": "hub_get_variable", "args": {"name": ren_new, "includeDependents": True}}).get("appsUsing") or [])
+                    if any(str(u.get("id")) != str(ren_rule) for u in users):
+                        break
+                    time.sleep(1.0)
+                assert any(str(u.get("id")) != str(ren_rule) for u in users), \
+                    f"the Hub Mesh app never appeared among {ren_new}'s users: {users}"
+                mesh_refusal = self._expect_tool_refusal("hub_set_variable", {"name": ren_new, "newName": f"{ren_name}_Mesh"},
+                                                         "not a Rule Machine rule")
+                assert "force=true" in mesh_refusal, f"the refusal does not say how to rename anyway: {mesh_refusal}"
+                assert not self._hub_variable_absent(ren_new), f"a refused rename removed {ren_new}"
+        finally:
+            if mesh_shared:
+                try:
+                    self.client.call_tool("hub_set_variable", {"name": ren_new, "meshShared": False})
+                except Exception as exc:
+                    print(f"[WARN] unsharing {ren_new} failed: {exc}")
+            if ren_rule is not None:
+                self._delete_native(ren_rule)
+            for n in (ren_name, ren_new, ren_taken):
+                self._delete_variable_safe(n)
+
+        # The hub checks names itself; its refusal (and its naming rules) reaches the caller.
+        bad_name = f"{PREFIX}HubVar[Bad]"
+        try:
+            refused_name = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_create_variable",
+                "args": {"name": bad_name, "type": "String", "value": "x", "confirm": True}})
+        except McpToolError as exc:
+            assert "Use a name of 1-255 characters" in str(exc) and "Nothing was changed" in str(exc), \
+                f"the hub's name refusal did not reach the caller: {exc}"
+        else:
+            raise AssertionError(f"a name with [ ] was not refused: {refused_name}")
+        assert not self._hub_variable_visible_in_bulk(bad_name, strict=True), "a refused name left a variable behind"
+
+        # A misspelt key in a bulk item fails that item by name, before anything is sent.
+        try:
+            typo_result = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_create_variable",
+                "args": {"variables": [{"nmae": f"{PREFIX}HubVar_Typo", "type": "String", "value": "x"}], "confirm": True}})
+        except McpToolError as exc:
+            typo = _tool_error_payload(exc)
+        else:
+            raise AssertionError(f"a bulk create with a failed item did not set isError: {typo_result}")
+        assert typo.get("createdCount") == 0 and typo.get("failedCount") == 1, f"bulk typo counts are wrong: {typo}"
+        assert "unknown key(s): nmae" in str((typo.get("results") or [{}])[0].get("error")), \
+            f"the bulk typo was not named: {typo}"
+
+        # Malformed suffixes must be rejected before anything is created.
         bad_dt_name = f"{PREFIX}HubVar_DT_Invalid"
         self.created_variable_names.append(bad_dt_name)
         try:
@@ -13221,12 +13560,19 @@ def updated() {}
                 assert "requires a valid date and time" in str(exc), f"unexpected DateTime error: {exc}"
             else:
                 raise AssertionError(f"malformed DateTime was not refused with isError: {bad_dt}")
-            assert not self._hub_variable_visible_in_bulk(bad_dt_name), "invalid DateTime created a variable"
+            assert not self._hub_variable_visible_in_bulk(bad_dt_name, strict=True), "invalid DateTime created a variable"
+            # A misspelt key in the {date, time} map is named, not dropped into a different kind.
+            self._expect_tool_refusal("hub_create_variable", {
+                "name": bad_dt_name, "type": "DateTime", "value": {"date": "2026-01-01", "tim": "12:30"},
+                "confirm": True}, "DateTime value accepts only the keys date and time; unknown: tim")
+            assert not self._hub_variable_visible_in_bulk(bad_dt_name, strict=True), "a DateTime map with an unknown key created a variable"
         finally:
             self._delete_variable_safe(bad_dt_name)
 
-        # DateTime keeps its time: a date-only commit stores the hub's 99:99 no-time sentinel.
-        dt_name = f"{PREFIX}HubVar_DT"
+        # A date-and-time create stores the full value; date-only and time-only are separate kinds, below.
+        # A name unique to this attempt, so the history check below cannot match an event left by an
+        # earlier run or by this test's own first try before the runner re-ran it.
+        dt_name = f"{PREFIX}HubVar_DT_{_run_artifact_suffix()}_{time.time_ns() % 10**9}"
         self.created_variable_names.append(dt_name)
         try:
             dw = self._soft_write(
@@ -13255,8 +13601,88 @@ def updated() {}
                 f"DateTime create changed the requested date or time: {dt_value}"
             assert actual_datetime.utcoffset() == expected_datetime.utcoffset(), \
                 f"DateTime offset does not match hub zone {hub_zone}: {dt_value}"
+            # hub_set_variable takes the same DateTime input as the create and stores it on the hub variable.
+            set_dt = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_set_variable", "args": {"name": dt_name, "value": "2026-03-05T08:15"}})
+            assert set_dt.get("success") is True and set_dt.get("source") == "hub", f"DateTime set failed: {set_dt}"
+            reread = str(self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_get_variable", "args": {"name": dt_name}}).get("value"))
+            assert reread.startswith("2026-03-05T08:15"), f"DateTime set did not land on the hub variable: {reread}"
+            listed_dt = self.client.call_tool("hub_read_variables", {"tool": "hub_list_variables", "args": {"type": "DateTime"}})
+            dt_row = next((v for v in listed_dt.get("hubVariables") or [] if v.get("name") == dt_name), None)
+            assert dt_row and dt_row.get("dateTimeKind") == "datetime", f"the list row lacks dateTimeKind: {dt_row}"
+            self._expect_tool_refusal("hub_set_variable", {"name": dt_name, "value": "10:00"}, "is a DateTime with date and time")
+            kept_dt = str(self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_get_variable", "args": {"name": dt_name}}).get("value"))
+            assert kept_dt == reread, f"a refused time-only value changed the date-and-time variable: {reread} -> {kept_dt}"
+            self._expect_tool_refusal("hub_set_variable", {"name": dt_name, "value": {"date": "2026-04-01", "tim": "10:00"}},
+                                      "DateTime value accepts only the keys date and time; unknown: tim")
+            kept_key = str(self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_get_variable", "args": {"name": dt_name}}).get("value"))
+            assert kept_key == reread, f"a refused unknown-key map changed the date-and-time variable: {reread} -> {kept_key}"
+            self._expect_tool_refusal("hub_set_variable", {"name": dt_name, "value": ["2026-04-01", "10:00"]},
+                                      "A DateTime value must be text or a {date, time} map, not a JSON array.")
+            kept_array = str(self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_get_variable", "args": {"name": dt_name}}).get("value"))
+            assert kept_array == reread, f"a refused JSON array changed the date-and-time variable: {reread} -> {kept_array}"
+            # The guide points change history at hub_list_device_events with the exact event name
+            # variable:<name>; hub_get_logs' pattern also matches other rows whose value holds that text.
+            event_name = f"variable:{dt_name}"
+            deadline = time.time() + 10.0
+            changes: list = []
+            while time.time() < deadline:
+                changes = self.client.call_tool("hub_list_device_events", {
+                    "attribute": event_name, "hoursBack": 1, "limit": 20}).get("events") or []
+                if any("2026-03-05T08:15" in str(r.get("value")) for r in changes):
+                    break
+                time.sleep(1.0)
+            assert changes and all(r.get("name") == event_name for r in changes), \
+                f"hub_list_device_events(attribute={event_name!r}) returned other events: {changes}"
+            assert any("2026-03-05T08:15" in str(r.get("value")) for r in changes), \
+                f"hub_list_device_events(attribute={event_name!r}) lacks the change to 2026-03-05T08:15: {changes}"
         finally:
             self._delete_variable_safe(dt_name)
+
+        # Date-only and time-only DateTime variables: the hub marks the missing part with 99:99:99.999-9999
+        # or 9999-99-99, and the reads name the kind.
+        date_name = f"{PREFIX}HubVar_DateOnly"
+        time_name = f"{PREFIX}HubVar_TimeOnly"
+        self.created_variable_names.extend([date_name, time_name])
+        try:
+            for kind_name, initial, kind, marker in ((date_name, "2026-03-05", "date", "2026-03-05T99:99:99.999-9999"),
+                                                     (time_name, "08:15", "time", "9999-99-99T08:15:")):
+                made_kind = self.client.call_tool("hub_manage_variables", {
+                    "tool": "hub_create_variable",
+                    "args": {"name": kind_name, "type": "DateTime", "value": initial, "confirm": True}})
+                assert made_kind.get("success") is True and made_kind.get("dateTimeKind") == kind, \
+                    f"{kind}-only DateTime create failed: {made_kind}"
+                read_kind = self.client.call_tool("hub_manage_variables", {
+                    "tool": "hub_get_variable", "args": {"name": kind_name}})
+                assert read_kind.get("dateTimeKind") == kind and str(read_kind.get("value")).startswith(marker), \
+                    f"{kind}-only DateTime read-back is wrong: {read_kind}"
+            # Each kind takes its own input and stores the marker form; another kind is refused, value unchanged.
+            for kind_name, new_value, stored_prefix, wrong, kind in (
+                    (date_name, "2026-04-01", "2026-04-01T99:99:99.999-9999", "2026-04-01T10:00", "date-only"),
+                    (time_name, "10:30", "9999-99-99T10:30:00.000", "2026-04-01", "time-only")):
+                set_kind = self.client.call_tool("hub_manage_variables", {
+                    "tool": "hub_set_variable", "args": {"name": kind_name, "value": new_value}})
+                assert set_kind.get("success") is True and str(set_kind.get("value")).startswith(stored_prefix), \
+                    f"{kind} DateTime set failed: {set_kind}"
+                before = self.client.call_tool("hub_manage_variables", {
+                    "tool": "hub_get_variable", "args": {"name": kind_name}})
+                assert str(before.get("value")).startswith(stored_prefix), f"{kind} DateTime set did not store {stored_prefix}: {before}"
+                self._expect_tool_refusal("hub_set_variable", {"name": kind_name, "value": wrong}, f"is a {kind} DateTime")
+                after = self.client.call_tool("hub_manage_variables", {
+                    "tool": "hub_get_variable", "args": {"name": kind_name}})
+                assert after.get("value") == before.get("value"), f"a refused {kind} set changed the value: {before} -> {after}"
+                # The stored form written back unchanged is accepted.
+                echoed = self.client.call_tool("hub_manage_variables", {
+                    "tool": "hub_set_variable", "args": {"name": kind_name, "value": before.get("value")}})
+                assert echoed.get("success") is True and str(echoed.get("value")).startswith(stored_prefix), \
+                    f"writing back the stored {kind} value failed: {echoed}"
+        finally:
+            self._delete_variable_safe(date_name)
+            self._delete_variable_safe(time_name)
 
     @test("hub_variables")
     def test_hub_variable_bulk_create_round_trip(self) -> None:
@@ -13323,34 +13749,51 @@ def updated() {}
             assert names[0] in typed_names and all(name not in typed_names for name in names[1:]), \
                 f"type=Number listing is wrong: {typed_names}"
             assert typed.get("ruleVariables") == [], "a typed listing must leave rule-engine variables out"
-            # increment adds atomically on the hub and reports both values. Right after the bulk
-            # create the platform load limiter can refuse the call: reset the runtime statistics,
-            # and retry only when the read-back shows the first attempt added nothing (a retry must
-            # never add twice). A refused call is retried after the reset and then after two short
-            # waits, which stay for runs whose reset fails (no watchdog): the busy budget grows with
-            # uptime, so a call just over the limit can clear without one.
-            inc = self.client.call_tool_result("hub_manage_variables", {
+            # increment reads the stored text and writes the sum on condition that the text is unchanged,
+            # reading again and retrying when the hub answers 409; it reports both values.
+            inc = self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_set_variable", "args": {"name": names[0], "increment": 5}})
-            for wait_s in (0, 10, 20):
-                if "excessive hub load" not in str(inc.get("error", "")):
-                    break
-                if wait_s == 0:
-                    self._reset_app_runtime_stats(f"increment: {inc.get('error')}")
-                else:
-                    time.sleep(wait_s)
-                now_val = self.client.call_tool("hub_manage_variables", {
-                    "tool": "hub_get_variable", "args": {"name": names[0]}}).get("value")
-                if now_val != 1:
-                    inc = {"success": now_val == 6, "previousValue": 1, "value": now_val}
-                    break
-                inc = self.client.call_tool_result("hub_manage_variables", {
-                    "tool": "hub_set_variable", "args": {"name": names[0], "increment": 5}})
             assert inc.get("success") is True and inc.get("previousValue") == 1 and inc.get("value") == 6, \
                 f"increment did not add 5 to 1: {inc}"
             self._expect_tool_refusal("hub_set_variable", {"name": names[1], "increment": 1}, "Number or Decimal hub variable")
+            self._expect_tool_refusal("hub_set_variable", {"name": names[0], "increment": 1.5}, "increment must be a whole number")
+            # An amount that writes out to more than 1024 digits is refused before any write.
+            self._expect_tool_refusal("hub_set_variable", {"name": names[0], "increment": "1e999999999"},
+                                      "longer than the 1024 characters")
+            # A sum past the Number range is refused and the stored value stays.
+            top = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_set_variable", "args": {"name": names[0], "value": "9223372036854775807"}})
+            assert top.get("success") is True and top.get("value") == 9223372036854775807, f"setting the Long maximum failed: {top}"
+            self._expect_tool_refusal("hub_set_variable", {"name": names[0], "increment": 1}, "leaves the Number range")
+            kept_top = self.client.call_tool("hub_manage_variables", {
+                "tool": "hub_get_variable", "args": {"name": names[0]}})
+            assert kept_top.get("value") == 9223372036854775807, f"a refused increment changed the Number: {kept_top}"
+
+            # A name the hub refuses fails only its own item, with the hub's naming message; the good
+            # item is still created.
+            good_name, bad_name = f"{PREFIX}BulkVar_E", f"{PREFIX}BulkVar[Bad]"
+            self.created_variable_names.append(good_name)
+            try:
+                mixed_result = self.client.call_tool("hub_manage_variables", {
+                    "tool": "hub_create_variable", "args": {"confirm": True, "variables": [
+                        {"name": good_name, "type": "String", "value": "ok"},
+                        {"name": bad_name, "type": "String", "value": "x"}]}})
+            except McpToolError as exc:
+                mixed = _tool_error_payload(exc)
+            else:
+                raise AssertionError(f"a bulk create with a refused item did not set isError: {mixed_result}")
+            assert mixed.get("createdCount") == 1 and mixed.get("failedCount") == 1, f"bulk counts are wrong: {mixed}"
+            refused_item = next((r for r in mixed.get("results") or [] if r.get("name") == bad_name), {})
+            assert "Use a name of 1-255 characters" in str(refused_item.get("error")), \
+                f"the hub's naming message did not reach the refused item: {mixed}"
+            assert str(refused_item.get("note") or "").startswith("Nothing was changed"), \
+                f"the refused item does not say nothing was changed: {mixed}"
+            assert self._hub_variable_visible_in_bulk(good_name, strict=True), f"the good item {good_name} was not created: {mixed}"
+            assert not self._hub_variable_visible_in_bulk(bad_name, strict=True), "a refused bulk name left a variable behind"
         finally:
             for n in names:
                 self._delete_variable_safe(n)
+            self._delete_variable_safe(f"{PREFIX}BulkVar_E")
 
     @test("hub_variables")
     def test_hub_variable_delete_refuses_rule_machine_consumer(self) -> None:
@@ -13378,10 +13821,10 @@ def updated() {}
 
     @test("hub_variables")
     def test_hub_get_variable_dependents_round_trip(self) -> None:
-        # hub_get_variable(includeDependents=true) answers "which apps reference this hub variable" by
-        # driving the Settings > Hub Variables "Show In Use Apps" reveal (the same in-use registry that
-        # gates hub_delete_variable). An RM rule that references the variable registers as a consumer;
-        # an unreferenced variable has none; an unknown name is a validation error.
+        # hub_get_variable(includeDependents=true) answers "which apps reference this hub variable" from
+        # the Hub Variables page's in-use registry (the same registry that gates hub_delete_variable).
+        # An RM rule that references the variable registers as a consumer; an unreferenced variable has
+        # none; an unknown name is a validation error.
         # The reference is a Variable TRIGGER (a single-page trigger reveal), NOT a setVariable action:
         # multi-step ACTION-editor reveals are the path issue #479 tears down on 4.4.5+, so a trigger
         # keeps this fixture robust regardless of the e2e client's protocol era.
@@ -13453,7 +13896,7 @@ def updated() {}
 
         def read() -> dict:
             return self.client.call_tool("hub_read_variables", {
-                "tool": "hub_get_variable", "args": {"name": var_name}})
+                "tool": "hub_get_variable", "args": {"name": var_name, "includeDependents": True}})
 
         try:
             created = self._soft_write(
@@ -13465,6 +13908,11 @@ def updated() {}
                 assert created["response"].get("success") is True, f"hub_create_connector failed: {created}"
             linked = read()
             assert linked.get("deviceId") is not None, f"no connector linked to {var_name}: {linked}"
+            assert linked.get("connectorType") == "Variable" and linked.get("connectorLabel"), \
+                f"hub_get_variable did not report the connector type and label: {linked}"
+            listed_conn = self.client.call_tool("hub_read_variables", {"tool": "hub_list_variables", "args": {"type": "Number"}})
+            conn_row = next((v for v in listed_conn.get("hubVariables") or [] if v.get("name") == var_name), None)
+            assert conn_row and conn_row.get("connectorType") == "Variable", f"the list row lacks connectorType: {conn_row}"
 
             removed = self._soft_write(
                 lambda: self.client.call_tool("hub_manage_variables", {
@@ -13477,6 +13925,7 @@ def updated() {}
                     f"the standing connector should keep this removal from being the hub's last: {removed}"
             cleared = read()
             assert cleared.get("deviceId") is None, f"connector still linked to {var_name}: {cleared}"
+            assert "connectorType" not in cleared, f"a removed connector still reports a type: {cleared}"
         finally:
             self._delete_variable_safe(var_name)
 
@@ -13548,6 +13997,15 @@ def updated() {}
             assert shared.get("meshShared") is True, f"share did not report meshShared=true: {shared}"
             assert self._poll_mesh_shared(var_name, want=True), \
                 f"{var_name} never appeared in hub_get_hub_mesh sharedHubVariables after sharing"
+            # Both reads show the share from the Hub Variables page; a shared variable is not a linked mirror.
+            detailed = self.client.call_tool("hub_read_variables", {
+                "tool": "hub_get_variable", "args": {"name": var_name, "includeDependents": True}})
+            assert detailed.get("meshShared") is True and detailed.get("linked") is False, \
+                f"hub_get_variable(includeDependents) did not show the share: {detailed}"
+            listed = self.client.call_tool("hub_read_variables", {"tool": "hub_list_variables", "args": {"type": "String"}})
+            row = next((v for v in listed.get("hubVariables") or [] if v.get("name") == var_name), None)
+            assert row and row.get("meshShared") is True and row.get("linked") is False, \
+                f"the hub_list_variables row did not show the share: {row}"
 
             # UNSHARE and assert the teardown caution rides the result note.
             unshared = self.client.call_tool("hub_set_variable", {"name": var_name, "meshShared": False})
@@ -14082,6 +14540,20 @@ def updated() {}
                         small = self.client.call_tool("hub_read_file", {"fileName": escaped, "length": 10000})
                         assert small.get("success") is True and small.get("chunkLength") == 10000, \
                             f"a 10000-character chunk of backslashes did not fit: {({k: small.get(k) for k in ('success', 'chunkLength', 'responseTooLarge')})}"
+                        # One 99,000-byte result cap on every transport: a backslash costs about four bytes
+                        # on the wire, so 28000 lands between 99,000 and the 120,000 the LAN once allowed.
+                        band = self.client.call_tool("hub_read_file", {"fileName": escaped, "length": 28000})
+                        assert band.get("responseTooLarge") is True and band.get("sizeLimitBytes") == 99000 \
+                            and 99000 < (band.get("estimatedBytes") or 0) < 120000, \
+                            f"a 28000-backslash chunk was not held to the 99,000-byte cap: {band}"
+                        # The cloud relay escapes the body once more (eight bytes a backslash), so 24000 is under
+                        # 99,000 on the wire but over the relay's 128,000; 15000 stays under both and arrives.
+                        relay = self.client.call_tool("hub_read_file", {"fileName": escaped, "length": 24000})
+                        assert relay.get("responseTooLarge") is True and relay.get("sizeLimitBytes") == 128000, \
+                            f"a 24000-backslash chunk was not held to the relay's 128,000-byte limit: {relay}"
+                        fits = self.client.call_tool("hub_read_file", {"fileName": escaped, "length": 15000})
+                        assert fits.get("success") is True and fits.get("chunkLength") == 15000, \
+                            f"a 15000-character chunk of backslashes did not fit the relay: {({k: fits.get(k) for k in ('success', 'chunkLength', 'responseTooLarge')})}"
                     finally:
                         try:
                             self.client.call_tool("hub_delete_file", {"fileName": escaped, "confirm": True})
@@ -14387,8 +14859,18 @@ def updated() {}
         result = self.client.call_tool("hub_manage_variables", {
             "tool": "hub_list_variables",
         })
-        # Should return a list or dict with variables
-        assert result is not None, "hub_list_variables returned None"
+        assert isinstance(result, dict) and isinstance(result.get("hubVariables"), list), \
+            f"hub_list_variables returned no hubVariables list: {str(result)[:400]}"
+        # Both reads behind the listing answered: the variable inventory and the Hub Variables page.
+        assert "hubVariablesError" not in result and "detailsError" not in result, \
+            f"hub_list_variables reported a failed read: {result.get('hubVariablesError') or result.get('detailsError')}"
+        # hub_list_variable_changes was removed; variable history is hub_list_device_events(attribute='variable:<name>').
+        try:
+            gone = self.client.call_tool("hub_list_variable_changes", {}, flat=True)
+        except McpError as exc:
+            assert "Unknown tool" in str(exc), f"the removed tool failed for another reason: {exc}"
+        else:
+            raise AssertionError(f"the removed hub_list_variable_changes still answered: {gone}")
 
     @test("system_tools")
     def test_get_hub_info(self) -> None:
@@ -15887,7 +16369,7 @@ def updated() {}
         """Enumerate File Manager names via cursor pagination -> (names, authoritative).
 
         A no-cursor hub_list_files returns the UNBOUNDED list, so on a file-heavy hub the
-        response trips the 120KB size guard and comes back as a responseTooLarge envelope
+        response trips the 99KB size guard and comes back as a responseTooLarge envelope
         with NO files key -- which naive callers misread as an authoritative empty listing
         (that false 'absent' verdict failed test_export_bundle on a hub whose file list had
         grown past the cap). Cursor pages (size 100) each stay under the guard, so this
@@ -15954,7 +16436,7 @@ def updated() {}
         def _list_files_once() -> tuple[list, bool]:
             # One paginated enumeration -> (names, authoritative). hub_list_files can fail under
             # peak load, a relay 504 is equally inconclusive, and a NO-CURSOR listing on a
-            # file-heavy hub trips the 120KB size guard into a responseTooLarge envelope that
+            # file-heavy hub trips the 99KB size guard into a responseTooLarge envelope that
             # reads as a false authoritative-empty.
             # The exact export name is unique, so filter on the hub before paginating;
             # _poll_export still compares the exact name because filter is substring-based.
@@ -16227,25 +16709,23 @@ def updated() {}
         ONLY place it is exercised live. Cap 1 + one slow bulk variable create saturates it,
         and the second write must be refused BEFORE dispatch -- the refusal is what proves
         the lease was taken, since nothing else on the wire reports an in-flight write.
-        Probes start as soon as the holder thread starts and then fire on a fixed interval, each
-        from its own client instance, so one slow relay round trip cannot leave the holder's
-        window unprobed. A probe refused by another probe (the refusal names hub_set_variable)
-        is ignored; only a refusal naming hub_create_variable counts. If a probe reaches the hub
-        first (the holder is refused instead), the holder is retried, up to three attempts, once
-        its fixtures are verified absent."""
+        Probes start after a head start and then fire every 0.1 s, each from its own client
+        instance, so one slow relay round trip cannot leave the holder's window unprobed. A probe
+        refused by another probe (the refusal names hub_set_variable) is ignored; only a refusal
+        naming hub_create_variable counts. The race can be lost two ways, and each is retried, up
+        to five attempts: a probe reaches the hub first (the holder is refused; retried once its
+        fixtures are verified absent), or the holder finishes before any probe lands. A fast hub
+        creates 120 variables in under 0.4 s, so the head start is searched between the two:
+        a longer one after a probe wins, a shorter one after the holder finishes unprobed. Each
+        attempt creates fresh names, so a retry never collides with an earlier attempt's variables."""
         suffix = _run_artifact_suffix()
-        items = write_cap_variable_items(f"{PREFIX}WriteCap_{suffix}")
-        slow_names = [item["name"] for item in items]
         probe_name = f"{PREFIX}WriteCapProbe_{suffix}"
-        print(f"    WRITE_CAP workload: {len(items)} real variable creates")
+        all_slow_names: list[str] = []
 
         bg = self._thread_client()
 
-        # Track before creating -- only the CI purge prefix-sweeps variables, so a crash between
-        # a create landing and a later append would strand them on the hub.
-        self.created_variable_names.extend(slow_names)
-
         slow: dict[str, Any] = {}
+        items: list[dict[str, str]] = []
         started = threading.Event()
 
         def _hold_the_slot() -> None:
@@ -16296,10 +16776,22 @@ def updated() {}
 
         refusal = None
         probes = 0
+        head_start = 0.0
+        too_early = 0.0            # longest head start at which a probe still beat the holder
+        too_late: float | None = None  # shortest head start at which the holder finished unprobed
+        attempts = 5
+        slow_names: list[str] = []
         try:
             self._create_variable(probe_name, "String", "idle")
             self._set_write_cap(1)
-            for attempt in range(1, 4):
+            for attempt in range(1, attempts + 1):
+                items = write_cap_variable_items(f"{PREFIX}WriteCap_{suffix}_{attempt}")
+                slow_names = [item["name"] for item in items]
+                print(f"    WRITE_CAP attempt {attempt} workload: {len(items)} real variable creates")
+                # Track before creating -- only the CI purge prefix-sweeps variables, so a crash between
+                # a create landing and a later append would strand them on the hub.
+                self.created_variable_names.extend(slow_names)
+                all_slow_names.extend(slow_names)
                 slow.clear()
                 started.clear()
                 bg.op_timings.clear()
@@ -16309,9 +16801,7 @@ def updated() {}
                 worker.start()
                 try:
                     assert started.wait(timeout=10), "the background write did not start"
-                    # Attempt 1 probes at once (a fast hub finishes the holder in under a second);
-                    # each retry gives the holder a longer head start for the relay-latency case.
-                    time.sleep(0.4 * (attempt - 1))
+                    time.sleep(head_start)
                     deadline = time.monotonic() + 60
                     while worker.is_alive() and not refused.is_set() and time.monotonic() < deadline:
                         probes += 1
@@ -16319,7 +16809,7 @@ def updated() {}
                                                  name=f"e2e-write-cap-probe-{probes}", daemon=True)
                         probe.start()
                         probe_threads.append(probe)
-                        refused.wait(0.5)
+                        refused.wait(0.1)
                 finally:
                     # Restore is a capped write, so the holder and every probe must finish first.
                     worker.join(timeout=180)
@@ -16327,7 +16817,7 @@ def updated() {}
                         probe.join(timeout=60)
                     with probe_lock:
                         self.client.op_timings.extend(bg.op_timings)
-                    print(f"    WRITE_CAP attempt={attempt} holder_elapsed={time.monotonic() - holder_started:.3f}s "
+                    print(f"    WRITE_CAP attempt={attempt} head_start={head_start:.3f}s holder_elapsed={time.monotonic() - holder_started:.3f}s "
                           f"probes={probes} holder_error={slow.get('error')!r}")
                 assert not worker.is_alive(), "the in-flight write never finished; the cap state is unknown"
                 assert not any(probe.is_alive() for probe in probe_threads), \
@@ -16337,7 +16827,7 @@ def updated() {}
                 if holder_refusals:
                     refusal = holder_refusals[0]
                 holder_error = slow.get("error")
-                if refusal is None and isinstance(holder_error, McpToolError) and attempt < 3:
+                if refusal is None and isinstance(holder_error, McpToolError) and attempt < attempts:
                     payload = _tool_error_payload(holder_error)
                     if payload.get("status") == "too_many_writes_in_flight":
                         inventory = self.client.call_tool_result("hub_read_variables", {
@@ -16345,8 +16835,19 @@ def updated() {}
                         blocker = write_cap_holder_retry_blocker(payload, inventory, slow_names)
                         if blocker is None:
                             print("    WRITE_CAP probe won the race; absent holder fixtures verified before retry")
+                            too_early = head_start
+                            # A bound at or below this one came from scheduling jitter; drop it and grow again.
+                            if too_late is not None and too_late <= too_early:
+                                too_late = None
+                            head_start = (too_early + too_late) / 2 if too_late is not None else too_early + 0.4
                             continue
                         print(f"    WRITE_CAP probe won the race; retry declined: {blocker}")
+                if refusal is None and "error" not in slow and (slow.get("response") or {}).get("success") is True \
+                        and attempt < attempts:
+                    print("    WRITE_CAP holder finished before any probe was refused; retrying with fresh names")
+                    too_late = head_start
+                    head_start = (too_early + too_late) / 2
+                    continue
                 break
             assert not worker.is_alive(), \
                 "the in-flight write never finished; the cap state is unknown"
@@ -16388,7 +16889,7 @@ def updated() {}
                   "while hub_create_variable held the slot")
         finally:
             self._set_write_cap(0)
-            for name in [probe_name, *slow_names]:
+            for name in [probe_name, *all_slow_names]:
                 self._delete_variable_safe(name)
 
     # -----------------------------------------------------------------------
@@ -18454,7 +18955,7 @@ def updated() {}
     @test("best_practice_gating")
     def test_guide_full_call_pages_instead_of_hitting_the_size_guard(self) -> None:
         """Issue #392: the documented no-section call used to return the responseTooLarge
-        envelope and nothing else -- ~188 KB of guide against a 120 KB cap. It now pages."""
+        envelope and nothing else -- ~188 KB of guide against the then 120 KB cap. It now pages."""
         first = self.client.call_tool("hub_get_tool_guide", {})
         assert isinstance(first, dict), f"unexpected shape: {first!r}"
         assert not first.get("responseTooLarge"), f"full-guide call still trips the size guard: {first!r}"
@@ -19742,7 +20243,7 @@ def updated() {}
         # Layer 9: File Manager files with the BAT_E2E_ prefix. hub_delete_file auto-backs-up
         # every non-backup file it deletes ("<base>_backup_<ts>.<ext>"), so BAT file litter
         # COMPOUNDS across runs unless the backups are swept too -- unswept, the hub's file
-        # list eventually outgrows the 120KB response guard and every no-cursor
+        # list eventually outgrows the 99KB response guard and every no-cursor
         # hub_list_files degrades to a responseTooLarge envelope (the false-'absent'
         # failure mode test_export_bundle hit). Two passes: originals first (each delete
         # spawns a fresh backup), then re-list and sweep the _backup_ files (deleting a

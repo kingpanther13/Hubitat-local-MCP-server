@@ -202,7 +202,7 @@ If MCP itself is broken:
 ## General Guidelines
 
 - **Make tool calls sequentially** - The Hubitat hub is single-threaded; parallel calls can cause timeouts
-- **Hubitat Cloud has a 128KB response limit** - Use pagination for large data
+- **Tool results are capped at about 99KB on every connection** - Use pagination for large data
 - **Duration triggers max out at 2 hours** (7200 seconds)
 - **Captured states default to 20 max** (configurable 1-100)
 - **Hub properties can throw on some firmware versions** - This is normal; the tools handle it gracefully
