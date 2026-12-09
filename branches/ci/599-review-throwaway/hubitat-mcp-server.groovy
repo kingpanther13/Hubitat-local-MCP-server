@@ -14470,9 +14470,8 @@ private void _attachHubVarHistory(Map found, String name) {
             if (read.truncated) history.truncated = true
             if (read.matchedCount != null) history.matchedCount = read.matchedCount
             if (read.timeFilterUnparseable != null) history.timeFilterUnparseable = read.timeFilterUnparseable
-            if (_hubVarHistoryFit(history)) {
-                found.historyNote = "Older changes were left out to fit the response; read them with hub_list_device_events(attribute='variable:${name}') with a smaller limit or a since/until window.".toString()
-            }
+            String note = "Older changes were left out to fit the response; read them with hub_list_device_events(attribute='variable:${name}') with a smaller limit or a since/until window.".toString()
+            if (_hubVarHistoryFit(found, history, note)) found.historyNote = note
             found.history = history
         }
     } catch (Exception e) {
@@ -14484,11 +14483,14 @@ private void _attachHubVarHistory(Map found, String name) {
         found.historyNote = "Retry, or read it with hub_list_device_events(attribute='variable:${name}'). See hub_get_tool_guide(section='variables').".toString()
     }
 }
-private int _hubVarHistoryBudgetBytes() { 50000 }
-private boolean _hubVarHistoryFit(Map history) {
+private int _hubVarHistoryBudgetBytes() { _responseSizeLimitBytes() - 4000 }
+private boolean _hubVarHistoryFit(Map found, Map history, String note) {
     List events = (history.events instanceof List) ? history.events : []
-    Closure fits = { n -> _resultFitBytes(groovy.json.JsonOutput.toJson(history + [events: events.take(n), count: n])) <= _hubVarHistoryBudgetBytes() }
-    if (fits(events.size())) return false
+    Closure bytes = { Map candidate ->
+        _resultFitBytes(groovy.json.JsonOutput.toJson(jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(candidate)]]])))
+    }
+    if (bytes(found + [history: history]) <= _hubVarHistoryBudgetBytes()) return false
+    Closure fits = { n -> bytes(found + [history: history + [events: events.take(n), count: n, truncated: true], historyNote: note]) <= _hubVarHistoryBudgetBytes() }
     int lo = 0, hi = events.size() - 1
     while (lo < hi) {
         int mid = (int) ((lo + hi + 1) / 2)
@@ -36853,7 +36855,7 @@ The hub records each hub-variable change as a location event named `variable:<na
 
 For an existing hub variable the tool sends the value to the hub's Hub Variables page, which checks it against the variable's type and refuses it when it does not fit: the result is `success:false` with the hub's reason in `error` (for example "The value does not match the variable type.", followed by what a Number, Decimal or Boolean takes) and nothing is changed. The value is text, a number, or `true`/`false`; the tool itself refuses null, a JSON object or a JSON array before anything is sent (a DateTime also takes a `{date, time}` map). The hub stores the text as sent, so the tool sends one canonical form: Number a whole number in the 64-bit (Java Long) range (`"+7"` is sent as `7`, and `5.0` or `"5.0"` as `5`, as `hub_create_variable` does; a fraction is refused by the hub), Decimal plain digits (`1e3` as `1000`, `0.0000001` as is; the exponent form only when the plain digits would exceed the hub's 1024-character limit), Boolean `true`/`false` in any case, String any text. A DateTime keeps its kind (see "DateTime kinds"), hub-local with offsets ignored and seconds dropped: a date-and-time variable takes `2026-03-05T08:15` or `{date, time}`, a date-only one `2026-03-05` or `{date}` (stored as `2026-03-05T99:99:99.999-9999`), a time-only one `08:15` or `{time}` (stored as `9999-99-99T08:15:00.000` plus the hub zone's current offset). Each also takes its own stored form, so a value read with `hub_get_variable` can be written back unchanged. A value of another kind is refused rather than changing the kind.
 
-The write carries the stored text the tool read just before it; if another write changed the variable in between, the hub changes nothing and the result says so: read the variable again, then retry. The result's `value` is the text the tool sent, which the hub stores as sent. If the variable was deleted or renamed after the tool's first read, the result says it no longer exists and nothing is changed. A variable linked from another hub over Hub Mesh is changed on its source hub, so a set on the mirror fails and changes nothing. A name that is not a hub variable is stored as a rule-engine variable.
+The write carries the stored text the tool read just before it; if another write changed the variable in between, the hub changes nothing and the result says so: read the variable again, then retry. The result's `value` is what the tool sent, in the variable's type as `hub_get_variable` returns it: a Number or Decimal is a JSON number and a Boolean a JSON boolean (`"+7"` comes back as `7`), a String or DateTime the stored text. If the variable was deleted or renamed after the tool's first read, the result says it no longer exists and nothing is changed. A variable linked from another hub over Hub Mesh is changed on its source hub, so a set on the mirror fails and changes nothing. A name that is not a hub variable is stored as a rule-engine variable.
 
 ### hub_set_variable: increment
 
