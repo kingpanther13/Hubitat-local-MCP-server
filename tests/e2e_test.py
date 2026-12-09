@@ -6843,7 +6843,8 @@ class TestRunner:
             assert setup["completed"][2].get("retained") is False, f"the all-modes page should be past the bounds: {setup['completed']}"
 
             opened = self._native_app_form(app_id, {"kind": "open", "page": "onDevicesPage", "from": "mainPage"})
-            assert opened.get("closed") is True and opened.get("compact") is True, f"oversized reply shape: {opened.get('notRetained')}"
+            # Nothing closed the form: a page too large to keep says notRetained, not closed.
+            assert "closed" not in opened and opened.get("compact") is True, f"oversized reply shape: {sorted(opened)}"
             assert "in one call" in str(opened.get("oversizedNote")), f"oversizedNote missing or changed: {opened.get('oversizedNote')}"
             # A compact page's fields drop their descriptions (schedTypeL has one) but keep their value and options.
             sched = self._native_app_field(opened, "schedTypeL")
@@ -6889,6 +6890,7 @@ def bigPage() {
     dynamicPage(name: "bigPage", title: "Oversized form", install: true, uninstall: true) {
         section {
             paragraph "pressed: ${state.pressed ?: 'none'}"
+            input "note1", "text", title: "Note", required: false
             (0..<300).each { i ->
                 input "b${i}", "button", title: "\\"B${i}\\" " + ('"q" ' * 60) + (state.pressed == "b${i}" ? "Is Pressed" : "Not Pressed")
             }
@@ -6904,9 +6906,10 @@ def updated() {}
     @test("native_apps")
     def test_set_native_app_form_reply_past_the_response_limit(self) -> None:
         # A page too large to keep whose compact reply would still pass the response limit: the server would replace
-        # the whole result, losing which steps ran, so the form returns the controls with their titles shortened to the
-        # head and tail instead. The throwaway app's page has 300 buttons with long, quote-heavy titles that end in
-        # the button's state, and records the button pressed.
+        # the whole result, losing which steps ran, so the form returns the fields, the messages and the controls with
+        # their titles shortened to the head and tail instead. The throwaway app's page has a text input, a status
+        # paragraph and 300 buttons with long, quote-heavy titles that end in the button's state, and records the
+        # button pressed.
         code_id = instance_id = None
         try:
             # A unique name, so a re-run after a lost create reply doesn't collide with the leftover class.
@@ -6924,8 +6927,11 @@ def updated() {}
             assert result.get("success") is True, f"native app form steps failed: {result}"
             assert (result.get("page") or {}).get("name") == "bigPage", f"the reply should name the page: {result.get('page')}"
             assert [s.get("kind") for s in result.get("completed") or []] == ["open", "submit"], f"completed lost a step: {result.get('completed')}"
-            assert result.get("closed") is True and result.get("notRetained") and result.get("compact") is True, \
-                f"the page should be reported as not kept and compact: {result}"
+            assert "closed" not in result and result.get("notRetained") and result.get("compact") is True, \
+                f"the page should be reported as not kept and compact, and not closed: {sorted(result)}"
+            # The fields and the page's messages come back before any control title is dropped.
+            assert [f.get("name") for f in result.get("fields") or []] == ["note1"], f"the text field was dropped: {result.get('fields')}"
+            assert "pressed: b7" in " ".join(map(str, result.get("messages") or [])), f"the page's status message was dropped: {result.get('messages')}"
             controls = {c.get("controlId"): c for c in result.get("controls") or []}
             b7 = str((controls.get("b7||") or {}).get("title"))
             assert len(controls) == 301 and "controlIds" not in result, \

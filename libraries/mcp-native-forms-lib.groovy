@@ -536,14 +536,14 @@ private Map _nfMaskPage(Map pub, Map pageMask) {
     pub
 }
 
-// A page too large to keep is also too large to return whole (a 300-control Room Lighting page is over 50,000
-// characters, more than some clients accept from one tool call), so each control keeps only what a caller needs to
-// use it (its title carries its state only where the app puts it there, as Room Lighting's per-mode activation buttons
-// do), and each field drops its description, a long option list that the caller did not ask for with optionsFor, and
-// the content of a download-only file.
+// A page too large to keep is often too large to return whole (a 300-control Room Lighting page is over 50,000
+// characters, more than some clients accept from one tool call), so it comes back compact: each control keeps only
+// what a caller needs to use it (its title carries its state only where the app puts it there, as Room Lighting's
+// per-mode activation buttons do), and each field drops its description, a long option list that the caller did not
+// ask for with optionsFor, and the content of a download-only file. The form is not closed: the page is not kept.
 private Map _nfOversizedReply(Map pub, Map notRetained, List optionsFor) {
     if (!notRetained) return pub
-    _nfCompactPage(pub, optionsFor) + [closed: true, notRetained: notRetained, compact: true,
+    _nfCompactPage(pub, optionsFor) + [notRetained: notRetained, compact: true,
            oversizedNote: "This page is too large to keep between calls, so it ran within this call only. To change it: ${_nfOneCallAdvice()}".toString()]
 }
 
@@ -581,9 +581,12 @@ private Map _nfCompactPage(Map pub, List optionsFor) {
 // - a page kept for the next call (a large page, or defaults reports gathered on an earlier, larger page in the same
 //   call): the whole page, the page without its messages, the page in compact form, then that without its messages;
 //   the kept context itself is unchanged, so the next submit works as usual;
-// - then, and for a page too large to keep: the outcome with the controls, their titles shortened to the head and
-//   tail (Room Lighting's per-mode activation buttons end in their state), and unsupported; the outcome with only the
-//   controlIds and unsupported; the outcome alone; and last the minimal reply;
+// - then, and for a page too large to keep: the outcome with each field's name, type, title and short value, the
+//   messages cut in the middle, the controls with their titles shortened to the head and tail (Room Lighting's per-mode
+//   activation buttons end in their state), and unsupported; the same with only the controlIds in place of the
+//   controls (a caller needs the fields to set them and the messages for the page's status, and a control is pressed
+//   by its controlId); the outcome with only the controlIds and unsupported; the outcome alone; and last the minimal
+//   reply;
 // - a reply with no page (a failed call, or a closed form): the counts, then the note cut, the error cut (the
 //   vendor's own message, so after the note), both, and last the minimal reply.
 // This runs on every reply, so a failure before the reply is known to be too large returns it unchanged rather than
@@ -621,16 +624,22 @@ private Map _nfFit(Map result, String idKey, List optionsFor, shape) {
                 [compact, summary], messages ? [trimmed, "${summary}, without its messages"] : null],
                 'responseLimitNote', 'This page is kept for the next call, but this reply would pass the response limit, so it', '.', fits)
             if (candidate) return candidate
-            result = trimmed
+            result = compact
         }
         Map outcome = result.findAll { k, v -> k in ['success', idKey, 'completed', 'backup', 'closed', 'notRetained', 'compact', 'page', 'localVariablesError', 'defaultsPosted', 'defaultsNotPosted', 'labelRestored', 'note', 'fieldsNotLanded', 'error'] }
-        List controls = result.controls.collect { Map control ->
-            control.title instanceof CharSequence ? control + [title: _cutTextMiddle(control.title, 20, 40, 4, '...')] : control
-        }
-        String dropped = "its fields, its messages and each control's title, kind, link page, confirmation, disabled flag and submitOnChange flag"
-        _nfFirstFit([[outcome + [controls: controls, unsupported: result.unsupported], 'its fields and messages and shortens each control title over 64 characters to its first 20 and last 40'],
-            [outcome + [controlIds: result.controls*.controlId, unsupported: result.unsupported], "${dropped}, and lists only its controlIds"],
-            [outcome, "${dropped}, even its controlIds and unsupported"]],
+        Closure title = { Map row -> row.title instanceof CharSequence ? row + [title: _cutTextMiddle(row.title, 20, 40, 4, '...')] : row }
+        List controls = result.controls.collect(title)
+        // A field keeps what a submit needs (its name and type) and its value, unless that is long text.
+        Map page = [fields: (result.get('fields') ?: []).collect { Map field ->
+            def longText = field.value instanceof CharSequence && field.value.length() > 200
+            title(field.findAll { k, v -> k in ['name', 'type', 'title', 'redacted', 'valueLength'] || (k == 'value' && !longText) }) + (longText ? [valueLength: field.value.length()] : [:])
+        }, messages: (result.messages ?: []).collect { _cutTextMiddle(it, 200, 100, 0, null) }]
+        String fieldsCut = "each field's description, options and any text value over 200 characters (given as valueLength), the middle of each message over 300 characters"
+        String dropped = "each control's title, kind, link page, confirmation, disabled flag and submitOnChange flag"
+        _nfFirstFit([[outcome + page + [controls: controls, unsupported: result.unsupported], "${fieldsCut}, and shortens each field and control title over 64 characters to its first 20 and last 40"],
+            [outcome + page + [controlIds: result.controls*.controlId, unsupported: result.unsupported], "${fieldsCut}, ${dropped}, and lists only its controlIds"],
+            [outcome + [controlIds: result.controls*.controlId, unsupported: result.unsupported], "its fields, its messages, ${dropped}, and lists only its controlIds"],
+            [outcome, "its fields, its messages, ${dropped}, even its controlIds and unsupported"]],
             result.oversizedNote ? 'oversizedNote' : 'responseLimitNote',
             "${result.oversizedNote ?: 'This page is kept for the next call.'} The page is too large to show within the response limit, so this reply leaves out",
             '; the steps listed in completed ran.', fits) ?: _nfMinimalReply(result, idKey, fits, null)

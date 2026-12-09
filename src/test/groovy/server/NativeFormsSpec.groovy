@@ -561,7 +561,7 @@ class NativeFormsSpec extends ToolSpecBase {
 
     def 'the last-resort reply keeps the page name, and leaves out a page name or backup key too long to use'() {
         given:
-        Map reply = [success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], closed: true, compact: true,
+        Map reply = [success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], compact: true,
             notRetained: [reason: 'r'], fields: [], messages: [], unsupported: [], oversizedNote: 'N', controls: [[controlId: 'c', title: 'T']]]
         when:
         def named = script._nfFitReply(reply + [page: [name: 'edit'], backup: [backupKey: 'k', detail: 'B' * 150000]], 'appId')
@@ -607,7 +607,7 @@ class NativeFormsSpec extends ToolSpecBase {
     def 'a fitter measures after hiding access tokens, so short tokens that grow when hidden cannot push the reply over'() {
         given:
         settingsMap.redactAccessTokens = true
-        Map result = [success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], closed: true, compact: true,
+        Map result = [success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], compact: true,
             notRetained: [reason: 'r'], page: [name: 'edit'], fields: [], unsupported: [], oversizedNote: 'N',
             messages: ['access_token=x ' * 2000], controls: (0..<300).collect { [controlId: "c${it}||".toString(), title: 'T' * 60] }]
         expect:
@@ -615,7 +615,7 @@ class NativeFormsSpec extends ToolSpecBase {
         when:
         def reply = script._nfFitReply(result, 'appId')
         then:
-        !reply.containsKey('messages')
+        reply.messages.size() == 1 && reply.messages[0].contains('characters cut to fit the response limit')
         script._toolResultEnvelopeBytes(script._redactAccessTokens(reply)) <= script._responseSizeLimitBytes() - 2048
     }
 
@@ -1591,7 +1591,7 @@ class NativeFormsSpec extends ToolSpecBase {
         result.success
         result.completed == [[kind: 'open', page: 'edit', retained: false], [kind: 'submit', page: 'edit', retained: false]]
         calls.find { it.path == '/installedapp/btn' }.body.name == 'b5'
-        result.closed == true
+        !result.containsKey('closed')
         result.compact == true
         result.oversizedNote.contains('in one call') && result.oversizedNote.contains('16 steps')
         !result.containsKey('note')
@@ -1666,13 +1666,17 @@ class NativeFormsSpec extends ToolSpecBase {
         result.success
         result.completed == [[kind: 'open', page: 'edit', retained: false], [kind: 'submit', page: 'edit', retained: false]]
         result.backup.skipped == true
-        result.closed == true && result.notRetained.controls > 256
+        !result.containsKey('closed') && result.notRetained.controls > 256
         result.page.name == 'edit'
         def b5 = result.controls.find { it.controlId == 'b5||' }
         b5.title.startsWith('"B5" ') && b5.title.endsWith('Will Be Activated') && b5.title.length() == 63
         result.controls.any { it.controlId.startsWith('_action_update') }
-        !result.containsKey('controlIds') && !result.containsKey('fields') && !result.containsKey('messages')
-        result.oversizedNote.contains('shortens each control title over 64 characters to its first 20 and last 40; the steps listed in completed ran.')
+        !result.containsKey('controlIds')
+        and: 'the fields and the messages are kept, each field with only what a submit needs and its value'
+        result.fields*.name.containsAll(['count', 'selection'])
+        result.fields.every { (it.keySet() - ['name', 'type', 'title', 'value', 'redacted', 'valueLength']).empty }
+        result.messages.contains('Message 5') && result.messages.contains('Message 299')
+        result.oversizedNote.contains('the middle of each message over 300 characters, and shortens each field and control title over 64 characters to its first 20 and last 40; the steps listed in completed ran.')
         result.compact == true
         !received.responseTooLarge
         received.completed.size() == 2
@@ -1689,7 +1693,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         result.success
         result.completed.size() == 2
-        result.containsKey('backup') && result.closed == true && result.notRetained
+        result.containsKey('backup') && !result.containsKey('closed') && result.notRetained
         result.page.name == 'edit'
         !result.containsKey('controlIds') && !result.containsKey('controls') && !result.containsKey('fields') && !result.containsKey('unsupported')
         result.oversizedNote.contains('even its controlIds and unsupported;')
@@ -1702,7 +1706,7 @@ class NativeFormsSpec extends ToolSpecBase {
     def 'the outcome keeps the defaults a submit posted'() {
         when:
         def reply = script._nfFitReply([success: true, appId: 42, completed: [[kind: 'submit', page: 'edit', retained: false]], backup: [skipped: true],
-            defaultsPosted: ['text'], defaultsNotPosted: [[name: 'x', reason: 'r']], closed: true, notRetained: [reason: 'r'], page: [name: 'edit'],
+            defaultsPosted: ['text'], defaultsNotPosted: [[name: 'x', reason: 'r']], notRetained: [reason: 'r'], page: [name: 'edit'],
             controls: (0..<1500).collect { [controlId: "c${it}_".toString() + ('n' * 20), title: 'T' * 60] }, fields: [], messages: [], oversizedNote: 'N'], 'appId')
         then:
         reply.defaultsPosted == ['text']
@@ -1754,7 +1758,7 @@ class NativeFormsSpec extends ToolSpecBase {
 
     def 'a reply whose kept text still passes the limit becomes the minimal reply, with the error cut and the one-call advice'() {
         given:
-        Map success = [success: false, ruleId: 42, completed: [[kind: 'submit', page: 'edit', retained: false]], backup: [skipped: true], closed: true,
+        Map success = [success: false, ruleId: 42, completed: [[kind: 'submit', page: 'edit', retained: false]], backup: [skipped: true],
             compact: true, notRetained: [reason: 'r'], fieldsNotLanded: ['label'], error: 'L' * 150000, page: [name: 'edit'],
             controls: [[controlId: 'c', title: 'T']], oversizedNote: 'Too large to keep; send its steps in one call.']
         Map failure = [success: false, appId: 42, partial: true, completed: [[kind: 'open', page: 'edit']], reopenRequired: true, remainingSteps: 1,
@@ -1763,7 +1767,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def done = script._nfFitReply(success, 'ruleId')
         def failed = script._nfFitPageless(failure, 'appId')
         then:
-        done.keySet() == ['success', 'ruleId', 'completed', 'page', 'backup', 'closed', 'notRetained', 'compact', 'fieldsNotLanded', 'error', 'responseLimitNote'] as Set
+        done.keySet() == ['success', 'ruleId', 'completed', 'page', 'backup', 'notRetained', 'compact', 'fieldsNotLanded', 'error', 'responseLimitNote'] as Set
         done.page == [name: 'edit']
         done.error.length() < 1100 && done.error.endsWith('L' * 300)
         done.responseLimitNote.endsWith(' Too large to keep; send its steps in one call.')
@@ -1805,13 +1809,13 @@ class NativeFormsSpec extends ToolSpecBase {
         given:
         List rejected = (0..<400).collect { [name: "field${it}_".toString() + ('n' * 100), reason: 'R' * 200] }
         when:
-        def reply = script._nfFitReply([success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], closed: true, compact: true,
+        def reply = script._nfFitReply([success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], compact: true,
             notRetained: [reason: 'r'], page: [name: 'edit'], defaultsNotPosted: rejected, unsupported: [],
             controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: 'H' * 22 + 'q' * 200 + 'Will Be Activated' + 'x' * 23] }, fields: [], oversizedNote: 'N'], 'appId')
         then:
         reply.controls.size() == 300 && reply.controls.every { it.title.length() == 63 && it.title.endsWith('Will Be Activated' + 'x' * 23) }
         reply.defaultsNotPostedCount == 400 && !reply.containsKey('controlIds')
-        reply.oversizedNote.endsWith('shortens each control title over 64 characters to its first 20 and last 40, and gives the defaults reports as counts; the steps listed in completed ran.')
+        reply.oversizedNote.endsWith('shortens each field and control title over 64 characters to its first 20 and last 40, and gives the defaults reports as counts; the steps listed in completed ran.')
     }
 
     def 'a middle cut hides an access token before cutting, so a cut cannot strip the label and keep the token'() {
@@ -1876,7 +1880,7 @@ class NativeFormsSpec extends ToolSpecBase {
 
     def 'the minimal reply cuts an error just over 1000 characters, keeps labelRestored and leaves a short note whole'() {
         when:
-        def reply = script._nfFitReply([success: true, ruleId: 42, completed: [[kind: 'submit', page: 'edit', retained: false]], closed: true, compact: true,
+        def reply = script._nfFitReply([success: true, ruleId: 42, completed: [[kind: 'submit', page: 'edit', retained: false]], compact: true,
             notRetained: [reason: 'r'], labelRestored: true, note: 'label put back', error: 'E' * 1200, localVariablesError: 'X' * 150000,
             page: [name: 'edit'], controls: [], oversizedNote: 'O'], 'ruleId')
         then:
@@ -1900,7 +1904,7 @@ class NativeFormsSpec extends ToolSpecBase {
         given:
         String emoji = new String(Character.toChars(0x1F4A1))
         when:
-        def reply = script._nfFitReply([success: true, appId: 42, completed: [], closed: true, compact: true, notRetained: [reason: 'r'], page: [name: 'edit'], oversizedNote: 'N',
+        def reply = script._nfFitReply([success: true, appId: 42, completed: [], compact: true, notRetained: [reason: 'r'], page: [name: 'edit'], oversizedNote: 'N',
             controls: [[controlId: 'a||', title: 'A' * 64], [controlId: 'b||', title: 'B' * 65], [controlId: 'c||'], [controlId: 'd||', title: 7],
                        [controlId: 'e||', title: 'E' * 19 + emoji + 'e' * 100]] + (0..<300).collect { [controlId: "x${it}||".toString(), title: 'X' * 400] }], 'appId')
         Map byId = reply.controls.collectEntries { [(it.controlId): it] }
@@ -1910,6 +1914,27 @@ class NativeFormsSpec extends ToolSpecBase {
         !byId['c||'].containsKey('title')
         byId['d||'].title == 7
         byId['e||'].title == 'E' * 19 + '...' + 'e' * 40
+    }
+
+    def 'a shortened oversized reply gives each field its name, type, title and short value, and cuts a long message in the middle'() {
+        when:
+        def reply = script._nfFitReply([success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], compact: true,
+            notRetained: [reason: 'r'], page: [name: 'edit'], oversizedNote: 'N', unsupported: [],
+            fields: [[name: 'note1', type: 'text', title: 'Note', value: 'hello', description: 'd', required: false],
+                     [name: 'body', type: 'textarea', title: 'T' * 100, value: 'v' * 201],
+                     [name: 'pick', type: 'enum', title: 'Pick', value: 'a', optionCount: 40],
+                     [name: 'devs', type: 'capability.switch', title: 'Devs', value: ['1', '2'], options: (1..32).collect { [value: "${it}".toString(), label: 'L'] }]],
+            messages: ['pressed: none', 'M' * 1000],
+            controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: 'T' * 400] }], 'appId')
+        Map byName = reply.fields.collectEntries { [(it.name): it] }
+        then:
+        byName.note1 == [name: 'note1', type: 'text', title: 'Note', value: 'hello']
+        byName.body == [name: 'body', type: 'textarea', title: 'T' * 20 + '...' + 'T' * 40, valueLength: 201]
+        byName.pick == [name: 'pick', type: 'enum', title: 'Pick', value: 'a']
+        byName.devs == [name: 'devs', type: 'capability.switch', title: 'Devs', value: ['1', '2']]
+        reply.messages[0] == 'pressed: none'
+        reply.messages[1].startsWith('M' * 200) && reply.messages[1].endsWith('M' * 100) && reply.messages[1].contains('[... 700 characters cut')
+        reply.controls.size() == 300
     }
 
     def 'measuring a failure reply that cannot be measured returns it unchanged'() {
@@ -1941,7 +1966,7 @@ class NativeFormsSpec extends ToolSpecBase {
     def 'both fallbacks keep a rule id, a lost label, the locals warning and the page title'() {
         given:
         Map base = [success: false, ruleId: 42, completed: [[kind: 'submit', page: 'edit', retained: false]], backup: [skipped: true],
-            fieldsNotLanded: ['label'], error: 'label lost', localVariablesError: 'locals unread', closed: true, compact: true,
+            fieldsNotLanded: ['label'], error: 'label lost', localVariablesError: 'locals unread', compact: true,
             notRetained: [reason: 'r'], page: [name: 'edit', title: 'Edit'], fields: [], messages: ['m'], unsupported: ['u'], oversizedNote: 'N']
         when:
         def withIds = script._nfFitReply(base + [controls: (0..<1500).collect { [controlId: "c${it}".toString(), title: 'T' * 60] }], 'ruleId')
@@ -1949,10 +1974,12 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         [withIds, alone].every { Map r ->
             r.success == false && r.ruleId == 42 && r.fieldsNotLanded == ['label'] && r.error == 'label lost' &&
-                r.localVariablesError == 'locals unread' && r.page == [name: 'edit', title: 'Edit'] && r.compact == true && !r.containsKey('messages')
+                r.localVariablesError == 'locals unread' && r.page == [name: 'edit', title: 'Edit'] && r.compact == true
         }
         withIds.controlIds.size() == 1500 && withIds.unsupported == ['u']
-        !alone.containsKey('controlIds')
+        and: 'the control titles go before the fields and messages do'
+        withIds.messages == ['m'] && withIds.fields == []
+        !alone.containsKey('controlIds') && !alone.containsKey('messages') && !alone.containsKey('fields')
     }
 
     def 'when the defaults reports are what overflows, they become counts and the controlIds stay; repeated rejections appear once'() {
@@ -1960,7 +1987,7 @@ class NativeFormsSpec extends ToolSpecBase {
         List rejected = (0..<400).collect { [name: "field${it}_".toString() + ('n' * 100), reason: 'R' * 200] }
         when:
         def report = script._nfDefaultsReport(['a', 'a'], rejected + rejected)
-        def reply = script._nfFitReply([success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], closed: true, compact: true,
+        def reply = script._nfFitReply([success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], compact: true,
             notRetained: [reason: 'r'], page: [name: 'edit'], controls: (0..<1500).collect { [controlId: "c${it}".toString(), title: 'T' * 60] }, fields: [], oversizedNote: 'N'] + report, 'appId')
         then:
         report.defaultsPosted == ['a']
@@ -1992,7 +2019,7 @@ class NativeFormsSpec extends ToolSpecBase {
         given:
         List rejected = (0..<400).collect { [name: "field${it}_".toString() + ('n' * 100), reason: 'R' * 200] }
         when:
-        def reply = script._nfFitReply([success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], closed: true, compact: true,
+        def reply = script._nfFitReply([success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], compact: true,
             notRetained: [reason: 'r'], page: [name: 'edit', title: 'Edit'], error: null, unsupported: ['u'], defaultsNotPosted: rejected,
             controls: (0..<1500).collect { [controlId: "c${it}_".toString() + ('n' * 80), title: 'T'] }, fields: [], oversizedNote: 'N'], 'appId')
         then:
@@ -2169,6 +2196,26 @@ class NativeFormsSpec extends ToolSpecBase {
         result.error.contains('too large to keep between calls')
         result.error.contains('in one call')
         result.error.contains('16 steps')
+        calls.size() == before
+    }
+
+    def 'a kept page that grows past the bounds on a later submit is no longer kept, and the next submit is refused before anything is sent'() {
+        given:
+        assert !open().containsKey('notRetained') && cachedContexts().size() == 1
+        addButtons(260)
+        when:
+        def grown = submit([count: 1])
+        int before = calls.size()
+        def next = submit([:], 'b5||')
+        then:
+        grown.success
+        grown.completed == [[kind: 'submit', page: 'edit', retained: false]]
+        grown.compact == true && grown.notRetained.controls > 256 && !grown.containsKey('closed')
+        grown.oversizedNote.contains('in one call')
+        cachedContexts().isEmpty()
+        !next.success
+        next.partial == false && next.reopenRequired == true
+        next.error.contains('too large to keep between calls')
         calls.size() == before
     }
 

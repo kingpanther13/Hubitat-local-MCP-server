@@ -1569,7 +1569,8 @@ int _resultFitBytes(String responseJson) {
 // The size, as _resultFitBytes counts it, of the tools/call response a tool result becomes: the result's JSON as
 // the text content, so its quotes are escaped again.
 int _toolResultEnvelopeBytes(Map result) {
-    // Measured as given: a fitter that needs the sent size redacts access tokens once before measuring.
+    // Measured as given, without access-token redaction: redacting on every measure would repeat it for each
+    // candidate reply, so a result that will be redacted is redacted once before it is measured.
     _resultFitBytes(groovy.json.JsonOutput.toJson(jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(result)]]])))
 }
 

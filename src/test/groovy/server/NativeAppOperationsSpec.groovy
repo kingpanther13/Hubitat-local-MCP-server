@@ -892,6 +892,43 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         posts*.body*.stateAttribute == ['setBut', null]
     }
 
+    def 'a button rule create that writes to the controller drops every caller form context and too-large record of it, and only it'() {
+        given:
+        controller()
+        apps[95L] = [id: 95L, parentAppId: 60L, appType: [namespace: 'hubitat', name: 'Button Rule-5.1'], label: 'B', disabled: false]
+        pages['/installedapp/configure/json/60'] = controllerPage([setButton('1 held'), addButton()])
+        replies['/installedapp/update/json'] = [openedRule(95L)]
+        sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()] = [appId: 60L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS')['other:caller'] = [appId: 60L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS')['third:caller'] = [appId: 61L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_OVERSIZED')['fourth:caller'] = [appId: 60L, page: 'mainPage', expires: Long.MAX_VALUE]
+        sharedMap('NATIVE_FORM_OVERSIZED')['fifth:caller'] = [appId: 61L, page: 'mainPage', expires: Long.MAX_VALUE]
+
+        when:
+        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'held'])
+
+        then:
+        result.success
+        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['third:caller'] as Set
+        sharedMap('NATIVE_FORM_OVERSIZED').keySet() == ['fifth:caller'] as Set
+    }
+
+    def 'a button rule create refused before it writes drops only the calling caller form context of the controller'() {
+        given:
+        controller()
+        pages['/installedapp/configure/json/60'] = controllerPage([setButton('1 held'), addButton()])
+        sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()] = [appId: 60L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS')['other:caller'] = [appId: 60L, page: [name: 'mainPage']]
+
+        when:
+        create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+
+        then:
+        thrown(IllegalArgumentException)
+        posts.isEmpty()
+        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['other:caller'] as Set
+    }
+
     def 'a button number the Add Button picker does not offer is refused after the page Cancel'() {
         given:
         controller()
