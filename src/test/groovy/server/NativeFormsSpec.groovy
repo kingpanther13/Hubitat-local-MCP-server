@@ -488,6 +488,77 @@ class NativeFormsSpec extends ToolSpecBase {
         reply.fieldsNotLanded == ['label'] && reply.labelRestored == true && reply.defaultsNotPostedCount == 1
     }
 
+    def 'a kept page whose reply would pass the limit is fitted, and its kept context still takes the next submit'() {
+        given:
+        script.metaClass._toolResultEnvelopeBytes = { Map r -> r.containsKey('responseLimitNote') ? 100 : 200000 }
+        when:
+        def opened = open()
+        then:
+        opened.success
+        opened.containsKey('responseLimitNote') && !opened.containsKey('oversizedNote') && !opened.containsKey('closed')
+        opened.page.name == 'edit'
+        when:
+        script.metaClass._toolResultEnvelopeBytes = { Map r -> 100 }
+        def next = submit([count: 3])
+        then:
+        next.success
+        next.completed == [[kind: 'submit', page: 'edit']]
+    }
+
+    def 'an ordinary kept-page reply that cannot be measured is returned unchanged, not turned into an error'() {
+        given:
+        script.metaClass._toolResultEnvelopeBytes = { Map r -> throw new IllegalStateException('unmeasurable') }
+        when:
+        def opened = open()
+        then:
+        opened.success
+        opened.page.name == 'edit' && !opened.containsKey('responseLimitNote')
+    }
+
+    def 'a kept page reply counts its defaults first, then compacts the page, keeping fields and controls'() {
+        given:
+        List rejected = (0..<400).collect { [name: "field${it}_".toString() + ('n' * 100), reason: 'R' * 200] }
+        Map page = [success: true, appId: 42, completed: [[kind: 'submit', page: 'edit']], page: [name: 'edit', title: 'Edit'],
+            fields: [[name: 'f1', title: 'F1', type: 'text', description: 'd']], controls: [[controlId: 'b||', title: 'B', kind: 'button', submitOnChange: true]],
+            messages: ['m'], unsupported: []]
+        Map described = page + [fields: (0..<300).collect { [name: "f${it}".toString(), title: 'F', type: 'text', description: 'D' * 400] }]
+        when:
+        def counted = script._nfFitRetained(page + [defaultsNotPosted: rejected], 'appId', [])
+        def compacted = script._nfFitRetained(described, 'appId', [])
+        then:
+        script._nfFitRetained(page, 'appId', []).is(page)
+        counted.defaultsNotPostedCount == 400 && counted.fields == page.fields && counted.controls == page.controls
+        counted.responseLimitNote.contains('defaults reports as counts') && !counted.containsKey('oversizedNote')
+        compacted.compact == true && compacted.fields.size() == 300 && compacted.fields.every { !it.containsKey('description') }
+        compacted.responseLimitNote.contains('compact form')
+    }
+
+    def 'a kept page too large even in compact form takes the oversized steps with responseLimitNote and no one-call advice'() {
+        when:
+        def reply = script._nfFitRetained([success: true, appId: 42, completed: [[kind: 'open', page: 'edit']], page: [name: 'edit', title: 'Edit'],
+            fields: [], messages: [], unsupported: [],
+            controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: 'T' * 400, kind: 'button', submitOnChange: true] }], 'appId', [])
+        then:
+        reply.controls.size() == 300 && reply.controls.every { it.title.length() == 63 }
+        reply.responseLimitNote.startsWith('This page is kept for the next call.')
+        !reply.containsKey('oversizedNote') && !reply.responseLimitNote.contains('in one call')
+    }
+
+    def 'a fitter measures after hiding access tokens, so short tokens that grow when hidden cannot push the reply over'() {
+        given:
+        settingsMap.redactAccessTokens = true
+        Map result = [success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], closed: true, compact: true,
+            notRetained: [reason: 'r'], page: [name: 'edit'], fields: [], unsupported: [], oversizedNote: 'N',
+            messages: ['access_token=x ' * 2000], controls: (0..<300).collect { [controlId: "c${it}||".toString(), title: 'T' * 60] }]
+        expect:
+        script._toolResultEnvelopeBytes(result) < script._responseSizeLimitBytes() - 2048
+        when:
+        def reply = script._nfFitReply(result, 'appId')
+        then:
+        !reply.containsKey('messages')
+        script._toolResultEnvelopeBytes(script._redactAccessTokens(reply)) <= script._responseSizeLimitBytes() - 2048
+    }
+
     def 'local app handoff refuses accompanying fields without discarding them'() {
         given:
         model.configPage.sections[0].input << [element: 'paragraph', description:
@@ -1632,7 +1703,8 @@ class NativeFormsSpec extends ToolSpecBase {
         def done = script._nfFitReply(success, 'ruleId')
         def failed = script._nfFitPageless(failure, 'appId')
         then:
-        done.keySet() == ['success', 'ruleId', 'completed', 'backup', 'closed', 'notRetained', 'compact', 'fieldsNotLanded', 'error', 'responseLimitNote'] as Set
+        done.keySet() == ['success', 'ruleId', 'completed', 'page', 'backup', 'closed', 'notRetained', 'compact', 'fieldsNotLanded', 'error', 'responseLimitNote'] as Set
+        done.page == [name: 'edit']
         done.error.length() < 1100 && done.error.endsWith('L' * 300)
         done.responseLimitNote.contains('in one call')
         failed.keySet() == ['success', 'appId', 'partial', 'completed', 'remainingSteps', 'reopenRequired', 'backup', 'createdAppId', 'defaultsNotPostedCount', 'error', 'responseLimitNote'] as Set

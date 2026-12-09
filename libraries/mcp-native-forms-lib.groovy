@@ -530,6 +530,12 @@ private Map _nfMaskPage(Map pub, Map pageMask) {
 // caller did not ask for with optionsFor, and the content of a download-only file.
 private Map _nfOversizedReply(Map pub, Map notRetained, List optionsFor) {
     if (!notRetained) return pub
+    _nfCompactPage(pub, optionsFor) + [closed: true, notRetained: notRetained, compact: true,
+           oversizedNote: "This page is too large to keep between calls, so it ran within this call only. To change it: ${_nfOneCallAdvice()}".toString()]
+}
+
+// Replaces the page's controls and fields with their compact forms, in place.
+private Map _nfCompactPage(Map pub, List optionsFor) {
     pub.controls = pub.controls.collect { Map control ->
         Map out = [controlId: control.controlId, title: control.title]
         if (control.kind != 'button') out.kind = control.kind
@@ -550,8 +556,7 @@ private Map _nfOversizedReply(Map pub, Map notRetained, List optionsFor) {
         }
         out
     })
-    pub + [closed: true, notRetained: notRetained, compact: true,
-           oversizedNote: "This page is too large to keep between calls, so it ran within this call only. To change it: ${_nfOneCallAdvice()}".toString()]
+    pub
 }
 
 // Past the response limit the server replaces the whole result, which would lose which steps already ran (a button
@@ -559,8 +564,11 @@ private Map _nfOversizedReply(Map pub, Map notRetained, List optionsFor) {
 // response, is returned in the first of these that fits: the outcome with the controls, their titles shortened to the
 // head and tail (a button's state is at the end of its title), and unsupported; that with the defaults reports as
 // counts; the outcome with only the controlIds and unsupported; that with the counts; the outcome without controlIds
-// and unsupported; that with the counts; and last the minimal reply.
+// and unsupported; that with the counts; and last the minimal reply. A page kept for the next call reaches this chain
+// through _nfFitRetained, with notes in responseLimitNote instead of oversizedNote. Measured after access-token
+// redaction, as the response sends it: the marker can be longer than a short token.
 private Map _nfFitReply(Map result, String idKey) {
+    if (_redactsAccessTokens()) result = _redactAccessTokens(result)
     int budget = _nfReplyBudget()
     if (_toolResultEnvelopeBytes(result) <= budget) return result
     Map outcome = result.findAll { k, v -> k in ['success', idKey, 'completed', 'backup', 'closed', 'notRetained', 'compact', 'page', 'localVariablesError', 'defaultsPosted', 'defaultsNotPosted', 'labelRestored', 'note', 'fieldsNotLanded', 'error'] }
@@ -568,17 +576,42 @@ private Map _nfFitReply(Map result, String idKey) {
         control.title instanceof CharSequence ? control + [title: _cutTextMiddle(control.title, 20, 40, 4, '...')] : control
     }, unsupported: result.unsupported]
     Map ids = [controlIds: result.controls*.controlId, unsupported: result.unsupported]
-    String shortened = "${result.oversizedNote} The page is too large to show within the response limit, so this reply leaves out its fields and messages and shortens each control title over 64 characters to its first 20 and last 40".toString()
-    String note = "${result.oversizedNote} The page is too large to show within the response limit, so this reply leaves out its fields, its messages and each control's title, kind, link page, confirmation, disabled flag and submitOnChange flag".toString()
+    String noteKey = result.oversizedNote ? 'oversizedNote' : 'responseLimitNote'
+    String lead = result.oversizedNote ?: 'This page is kept for the next call.'
+    String shortened = "${lead} The page is too large to show within the response limit, so this reply leaves out its fields and messages and shortens each control title over 64 characters to its first 20 and last 40".toString()
+    String note = "${lead} The page is too large to show within the response limit, so this reply leaves out its fields, its messages and each control's title, kind, link page, confirmation, disabled flag and submitOnChange flag".toString()
     String ran = '; the steps listed in completed ran.'
     List candidates = [
-        outcome + titled + [oversizedNote: "${shortened}${ran}".toString()],
-        _nfCountDefaults(outcome) + titled + [oversizedNote: "${shortened}, and gives the defaults reports as counts${ran}".toString()],
-        outcome + ids + [oversizedNote: "${note}, and lists only its controlIds${ran}".toString()],
-        _nfCountDefaults(outcome) + ids + [oversizedNote: "${note}, lists only its controlIds and gives the defaults reports as counts${ran}".toString()],
-        outcome + [oversizedNote: "${note}, even its controlIds and unsupported${ran}".toString()],
-        _nfCountDefaults(outcome) + [oversizedNote: "${note}, even its controlIds and unsupported, and gives the defaults reports as counts${ran}".toString()]]
+        outcome + titled + [(noteKey): "${shortened}${ran}".toString()],
+        _nfCountDefaults(outcome) + titled + [(noteKey): "${shortened}, and gives the defaults reports as counts${ran}".toString()],
+        outcome + ids + [(noteKey): "${note}, and lists only its controlIds${ran}".toString()],
+        _nfCountDefaults(outcome) + ids + [(noteKey): "${note}, lists only its controlIds and gives the defaults reports as counts${ran}".toString()],
+        outcome + [(noteKey): "${note}, even its controlIds and unsupported${ran}".toString()],
+        _nfCountDefaults(outcome) + [(noteKey): "${note}, even its controlIds and unsupported, and gives the defaults reports as counts${ran}".toString()]]
     candidates.find { _toolResultEnvelopeBytes(it) <= budget } ?: _nfMinimalReply(result, idKey)
+}
+
+// A page kept for the next call can still make a reply too large: a large page, or defaults reports gathered on an
+// earlier, larger page in the same call. Its first steps keep the whole page (the defaults reports as counts, then the
+// page in its compact form, then both); past that it takes the same steps as a page too large to keep. The kept
+// context itself is unchanged, so the next submit works as usual. This runs on every ordinary reply, so a failure to
+// measure returns the reply unchanged rather than turning a successful call into an error.
+private Map _nfFitRetained(Map result, String idKey, List optionsFor) {
+    try { return _nfFitRetainedUnguarded(result, idKey, optionsFor) } catch (Exception unmeasured) { return result }
+}
+
+private Map _nfFitRetainedUnguarded(Map result, String idKey, List optionsFor) {
+    if (_redactsAccessTokens()) result = _redactAccessTokens(result)
+    int budget = _nfReplyBudget()
+    if (_toolResultEnvelopeBytes(result) <= budget) return result
+    String kept = 'This page is kept for the next call, but this reply would pass the response limit, so it'
+    Map compactPage = _nfCompactPage(new LinkedHashMap(result), optionsFor) + [compact: true]
+    String compactNote = "${kept} gives the page in compact form (no field descriptions, long option lists or download contents; each control keeps only what a caller needs)".toString()
+    List candidates = [
+        _nfCountDefaults(result) + [responseLimitNote: "${kept} gives the defaults reports as counts.".toString()],
+        compactPage + [responseLimitNote: "${compactNote}.".toString()],
+        _nfCountDefaults(compactPage) + [responseLimitNote: "${compactNote} and the defaults reports as counts.".toString()]]
+    candidates.find { _toolResultEnvelopeBytes(it) <= budget } ?: _nfFitReply(compactPage, idKey)
 }
 
 private int _nfReplyBudget() { _responseSizeLimitBytes() - 2048 }
@@ -599,7 +632,8 @@ private Map _nfMinimalReply(Map result, String idKey) {
     List shortened = texts.findAll { k, v -> (v ?: '').count(cutMark) > (result.get(k)?.toString() ?: '').count(cutMark) }.keySet().toList()
     String what = shortened ? ", and shortens the ${shortened.join(' and ')}" : ''
     Map minimal = _nfCountDefaults(result.findAll { k, v -> k in ['success', idKey, 'partial', 'completed', 'remainingSteps', 'reopenRequired', 'backup', 'closed', 'notRetained', 'compact', 'fieldsNotLanded', 'labelRestored', 'navigatedAppId', 'navigatedPage', 'createdAppId', 'defaultsPosted', 'defaultsNotPosted'] }) +
-        texts + [responseLimitNote: "Even the outcome is too long for the response limit, so this reply leaves out its page and other notes${what}; the steps listed in completed ran. Inspect the app before acting again.${advice}".toString()]
+        (result.page instanceof Map && result.page.name != null ? [page: [name: result.page.name]] : [:]) +
+        texts + [responseLimitNote: "Even the outcome is too long for the response limit, so this reply leaves out the page's title, content and other notes${what}; the steps listed in completed ran. Inspect the app before acting again.${advice}".toString()]
     if (_toolResultEnvelopeBytes(minimal) <= _nfReplyBudget()) return minimal
     Map lastResort = _nfCountDefaults(result.findAll { k, v -> k in ['success', idKey, 'partial', 'remainingSteps', 'reopenRequired', 'closed', 'createdAppId', 'navigatedAppId', 'navigatedPage', 'labelRestored', 'fieldsNotLanded', 'defaultsPosted', 'defaultsNotPosted'] })
     lastResort + [completed: (result.completed ?: []).collect { [kind: it.kind] }] +
@@ -628,6 +662,7 @@ private Map _nfFitPageless(Map result, String idKey) {
 }
 
 private Map _nfFitPagelessUnguarded(Map result, String idKey) {
+    if (_redactsAccessTokens()) result = _redactAccessTokens(result)
     int budget = _nfReplyBudget()
     if (_toolResultEnvelopeBytes(result) <= budget) return result
     Map counted = _nfCountDefaults(result)
@@ -882,8 +917,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
             }
         }
         Map result = [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]) + (context ? _nfOversizedReply(_nfMaskPage(_nfPublic(context, optionsFor), _nfPageMask(id, nativeApp, pageLock, context, pageSettings)), notRetained, optionsFor) : [closed: true]) + _nfLabelReport(labelOutcome)
-        // A reply whose page is kept between calls is not fitted here.
-        context ? (notRetained ? _nfFitReply(result, idKey) : result) : _nfFitPageless(result, idKey)
+        context ? (notRetained ? _nfFitReply(result, idKey) : _nfFitRetained(result, idKey, optionsFor)) : _nfFitPageless(result, idKey)
     } catch (Exception failure) {
         // The page's own error text can quote a stored value (RM's "For input string" quotes the setting it failed on),
         // so it is masked as the page would be.
