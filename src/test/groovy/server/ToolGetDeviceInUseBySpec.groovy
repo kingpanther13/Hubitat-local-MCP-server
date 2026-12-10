@@ -15,7 +15,7 @@ import support.ToolSpecBase
  * the paging and lookup keys a fields selection keeps, an oversized read's continuation
  * bound to its dependentsCursor, and the dispatch envelope in both catalog modes.
  */
-class ToolGetDeviceDependentsSpec extends ToolSpecBase {
+class ToolGetDeviceInUseBySpec extends ToolSpecBase {
 
     private void device(String id, Map extra = [:]) {
         childDevicesList << [id: id, label: 'Kitchen Switch', name: 'Generic Switch']
