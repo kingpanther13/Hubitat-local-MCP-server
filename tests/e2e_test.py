@@ -8887,11 +8887,11 @@ def updated() {}
                 ("subtype", "getLogMsg", [native_change("action", id=marker, type="messageActs", subtype="getNotifyMsg", fields=[])]),
             ):
                 retyped = self._rm_call({"operation": "update", "ruleId": app_id, "confirm": True, "args": {"changes": [
-                    native_change("variable", operation="create", name="e2eRetypeLocal", type="integer", value=1)] + edits}})
+                    native_change("variable", operation="create", name="e2eRetypeLocal", type="integer", value=1), *edits]}})
                 refused = self._rm_refused(retyped)
-                assert "keeps an action's type and subtype" in refused and "is %s," % stored in refused, (label, retyped)
+                assert "keeps an action's type and subtype" in refused and f"is {stored}," in refused, (label, retyped)
                 assert retyped.get("partial") is False and "backup" not in retyped, (label, retyped)
-                assert self._rm_snapshot(app_id) == before, "a refused %s change changed the rule" % label
+                assert self._rm_snapshot(app_id) == before, f"a refused {label} change changed the rule"
             added = self._rm_update(app_id, [native_log("one"), native_log("two")])
             assert len(added["document"]["actions"]) == 3, added["document"]["actions"]
             removed = self._rm_update(app_id, [native_delete("action", marker)])
