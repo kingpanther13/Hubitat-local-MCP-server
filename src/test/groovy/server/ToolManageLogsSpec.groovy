@@ -2791,7 +2791,7 @@ class ToolManageLogsSpec extends ToolSpecBase {
         [patterns: ['validation', 'saved']]                        || ['Validation error in hub_get_logs', 'settings saved']
         [patterns: ['server', 'saved'], patternMode: 'all']        || ['settings saved']
         [pattern: 'VALIDATION', patterns: ['saved']]               || ['Validation error in hub_get_logs', 'settings saved']
-        [pattern: 'server', patterns: ['saved'], patternMode: 'all'] || ['settings saved']
+        [pattern: 'server', patterns: ['hub_'], patternMode: 'all']  || ['Validation error in hub_get_logs']
         [pattern: 'hub_', level: 'warn']                           || ['hub_set_variable started']
         [pattern: 'no such line']                                  || []
         [pattern: 'error in\\x20hub_|\\07']                       || ['Validation error in hub_get_logs']

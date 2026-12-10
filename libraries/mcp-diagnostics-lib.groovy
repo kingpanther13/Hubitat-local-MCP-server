@@ -635,8 +635,9 @@ private Map _logsOwner(link) {
     return [type: m.group(1) == "device/edit" ? "device" : "app", id: m.group(2) as Integer]
 }
 
-// pattern counts as one more entry of patterns; all of them combine by patternMode ('any' default,
-// 'all'). A row matches a regex when any of its tab's searchable fields does.
+// pattern counts as one more entry of patterns and they combine by patternMode ('any' default, 'all');
+// pattern used to be required on its own, so sending both usually matched nothing. A row matches a
+// regex when any of its tab's searchable fields does.
 private Map _logsPatterns(Map args) {
     if (args.pattern != null && !(args.pattern instanceof String)) {
         throw new IllegalArgumentException("pattern must be a string (got ${args.pattern instanceof List ? 'list' : 'non-string'})")
@@ -686,7 +687,7 @@ private Long _logsRowTime(Map row) {
 }
 
 // since/until for past and the event tabs: a relative age ('90s', '30m', '2h', '7d'; a leading '-' is
-// allowed; at most 30 days), ISO-8601 with an offset or Z, epoch milliseconds, or a time without a
+// ignored, since clients write ages either way; at most 30 days), ISO-8601 with an offset or Z, epoch milliseconds, or a time without a
 // zone, read in the hub's own time zone because that is how current past rows give their time.
 private Date _logsTimeArg(String name, value) {
     if (value == null) return null
@@ -3004,7 +3005,7 @@ def _getAllToolDefinitions_partDiagnostics() {
                     deviceId: [type: "string", description: "Numeric device id to scope past logs, stats or jobs to."],
                     appId: [type: "string", description: "Numeric app id, the same way."],
                     pattern: [type: "string", maxLength: 100, description: "Case-insensitive regex over the row's name, and its message, methodName, descriptionText or value where it has one; mcp: component and message. No backreferences."],
-                    patterns: [type: "array", items: [type: "string", maxLength: 100], description: "More regexes; with pattern, all combine by patternMode."],
+                    patterns: [type: "array", items: [type: "string", maxLength: 100], description: "More regexes; pattern and patterns combine by patternMode."],
                     patternMode: [type: "string", enum: ["any", "all"], description: "Default any."],
                     since: [type: ["string", "integer"], description: "past and events: rows after this time, so a returned time never repeats. '90s', '30m', '2h', '7d', a time as rows show it (no zone = hub time), ISO-8601 with a zone, or epoch ms."],
                     until: [type: ["string", "integer"], description: "Rows at or before this time."],
