@@ -637,8 +637,11 @@ private String _bugReportSubmitUrl(String issueType, String suggestedTitle, Map 
 // flattening turns token=`abc` into token= abc (no longer read as a value); after it, because
 // flattening joins a value on the next line (password:\nhunter2) to its key. The 120-character
 // cut comes last, so it cannot shorten a credential below a rule's length test.
+// A report renders a field in up to four places, each scrubbing it twice, so the text is first
+// cut to 1000 characters: a 1 MB field took over three minutes on a hub. A credential the cut
+// splits sits far past the 120 characters that show.
 private String _bugReportField(value) {
-    String s = _bugReportScrubSecrets(_mcpClientString(_bugReportScrubSecrets(value?.toString()), null))
+    String s = _bugReportScrubSecrets(_mcpClientString(_bugReportScrubSecrets(value?.toString()?.take(1000)), null))
     return _mcpClientString(s)
 }
 
@@ -857,14 +860,18 @@ private String _bugReportScrubSecrets(String text) {
     // password=" hunter2 is not left whole.
     out = out.replaceAll(/(?i)(${keyed}\\?["'])(?![ \t]*<redacted>)[ \t]*\S+/, '$1<redacted>')
     // A header name (X-Client-Secret:, X-Auth-Token:, a bare Api-Key:) is not prose, but a
-    // hyphenated word in a sentence ("the one-time-token: expired") looks the same. So the value
-    // must look like a credential: a digit or a marker (= + / _ ~, an inner dot, or an inner
-    // closing bracket), or 16+ characters -- looser than the 16+-with-a-digit-or-marker gate the
-    // bare-key colon rule uses below. A value of up to 15 characters with no digit or marker
-    // (letters, `-`, and punctuation such as @ ! #) is missed; that is the price of leaving such
-    // prose readable. After a scheme word (Bearer, Basic, Digest, Token) any value goes: the
-    // scheme shows it is a header value. Authorization and Cookie headers have their own rules
-    // below.
+    // hyphenated word in a sentence ("the one-time-token: expired") looks the same. An `X-` name
+    // ending in secret, password or a two-word key (api-key, access-key, secret-key, private-key)
+    // names nothing but a credential, so its value goes whatever it looks like, a flag aside (the
+    // strongHeader rule); so does prose after one ("X-Client-Secret: not set" loses "not"). Any
+    // other header's value must look like a credential: a digit or a marker (= + / _ ~, an inner
+    // dot, or an inner closing bracket), or 16+ characters -- looser than the
+    // 16+-with-a-digit-or-marker gate the bare-key colon rule uses below. A value of up to 15
+    // characters with no digit or marker (letters, `-`, and punctuation such as @ ! #) is missed
+    // under any name strongHeader does not take (a token name, a bare Api-Key:, a name with no
+    // `X-`), the price of leaving "X-Request-Token: missing" readable. After a scheme word (Bearer, Basic, Digest, Token) any
+    // value goes: the scheme shows it is a header value. Authorization and Cookie headers have
+    // their own rules below.
     // A comma or semicolon inside the value is crossed, unless a space, the end of the text or the
     // next field follows it, so the rest of an inline object survives.
     String sep = /[,;](?=\S)(?!${nextField})/
@@ -876,6 +883,13 @@ private String _bugReportScrubSecrets(String text) {
     // `plain` is a value with no credential marker, so `shaped` asks for anything else, or length.
     String plain = /[^\s"',;})\]0-9=+\/_~.]*+(?:\.(?!${hv}))?+/
     String shaped = /(?:(?!${plain}(?:${sep}${plain})*+(?!${hv}|${sep}))|(?=(?:${hv}|${sep}){16}))/
+    // The name starts at `X-` with no word character or hyphen before it. The loop over its parts
+    // is possessive (a backtracking group loop overflows the stack on a long hyphenated run) and
+    // cannot give a part back, so a lookahead stops it before a two-word key such as Api-Key.
+    // A bare scheme word is not taken as the value: its credential may be on the next line,
+    // which flattening joins to it before the second scrub.
+    String strongHeader = /(?<![\w-])x-(?:(?!(?:api|access|secret|private)-key\b(?!-))[a-z0-9_]++-)*+[a-z0-9_]*?(?:secret|password|passwd|pwd|api-?key|access-?key|secret-?key|private-?key)/
+    out = out.replaceAll(/(?i)(${strongHeader})[ \t]*:[ \t]*((?:Bearer|Basic|Digest|Token)[ \t]+(?!<redacted>)|${notFlag}(?!<redacted>)(?!(?:Bearer|Basic|Digest|Token)(?![\w-])))${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')
     // The match starts at the hyphen before the key and the name before it stays in place, so a
     // name of any length is caught and a long hyphenated run costs linear time.
     out = out.replaceAll(/(?i)((?<=[A-Za-z0-9-])-(?:${named})|(?:(?<![\w-])|(?<=-))api-key)[ \t]*:[ \t]*((?:Bearer|Basic|Digest|Token)[ \t]+(?!<redacted>)|${notFlag}(?!<redacted>)${shaped})${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')

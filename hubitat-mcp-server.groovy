@@ -2413,7 +2413,7 @@ def mcpClientIdentity(boolean forReport = false) {
         return [client: client]
     } catch (Throwable e) {
         // The message can quote the request body (a parse error does), so it is flattened,
-        // capped and credential-scrubbed before it reaches the log or a report.
+        // cut and credential-scrubbed before it reaches the log or a report.
         String detail = "${e.class.simpleName}: ${forReport ? _bugReportField(e.message) : _bugReportScrubSecrets(_mcpClientString(e.message))}".toString()
         try {
             mcpLog("warn", "server", "MCP client identity read failed: ${detail}")

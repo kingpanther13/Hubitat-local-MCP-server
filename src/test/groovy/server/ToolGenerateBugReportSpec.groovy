@@ -638,9 +638,48 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'llmClient'   | 'Claude password:\nfakeNext73x'                           | 'fakeNext73x'
         'llmModel'    | 'opus X-Client-Secret:\r\nabc123fakeNext74'               | 'fakeNext74'
         'failingTool' | 'hub_set_rule Authorization:\nBearer fakeNext75'          | 'fakeNext75'
+        // A bare scheme word is not the value, so the credential on the next line is still caught.
+        'llmModel'    | 'opus X-Client-Secret: Bearer\nfakeNext88'               | 'fakeNext88'
+        'failingTool' | 'hub_set_rule X-Api-Key: Basic\r\nfakeNext89'            | 'fakeNext89'
         // A next-line value near the cut: the cut comes after the last scrub, not before it.
         'llmClient'   | ('c' * 92) + ' clientSecret:\nfakeNxCut79aB3dE6gH9jK2mN5' | 'fakeNxCut79'
         'llmModel'    | ('m' * 107) + ' password:\nfakeP80xyz'                  | 'fakeP'
+    }
+
+    def "an agent-supplied field scrubbed twice keeps its scheme word"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([failingTool: 'X-API-Key: Bearer fakeBr90']))
+
+        then:
+        result.failingTool == 'X-API-Key: Bearer <redacted>'
+    }
+
+    def "a long agent-supplied field is cut to 1000 characters before it is scrubbed"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+        String big = 'f' * 1_000_000
+
+        when:
+        long started = System.currentTimeMillis()
+        def result = script.toolGenerateBugReport(baseArgs([
+            llmModel: 'opus token=fakeBig86 ' + big, failingTool: 'hub_set_rule token=fakeBig87 ' + big]))
+        long elapsed = System.currentTimeMillis() - started
+        String url = URLDecoder.decode(result.submitUrl as String, 'UTF-8')
+
+        then: 'the head is scrubbed and shown in every place the field renders'
+        result.report.contains('opus token=<redacted> fff')
+        result.failingTool.startsWith('hub_set_rule token=<redacted> fff')
+        result.suggestedTitle.contains('hub_set_rule token=<redacted>')
+        url.contains('hub_set_rule token=<redacted>')
+        [result.report, result.suggestedTitle, url].every { !it.contains('fakeBig86') && !it.contains('fakeBig87') }
+
+        and: 'two 1 MB fields cost about what two 1000-character ones do'
+        elapsed < 5000
     }
 
     def "the report reads the client identity in its scrubbing mode"() {
@@ -1970,6 +2009,20 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'X-' + 'a' * 64 + '-Secret: fakeLongName81' | 'fakeLongName81' | 'X-' + 'a' * 64 + '-Secret: <redacted>'
         'X-' + 'a' * 65 + '-Secret: fakeLongName82' | 'fakeLongName82' | 'X-' + 'a' * 65 + '-Secret: <redacted>'
         'X-' + 'a' * 200 + '-Api-Key: fakeLongName83' | 'fakeLongName83' | 'X-' + 'a' * 200 + '-Api-Key: <redacted>'
+        // An X- header named for a secret, password or two-word key loses any value but a flag.
+        'X-Client-Secret: fakeShort!'          | 'fakeShort!'     | 'X-Client-Secret: <redacted>'
+        'x-api-key: fakeKeyAb'                 | 'fakeKeyAb'      | 'x-api-key: <redacted>'
+        'X-API-Key: Bearer fakeBrAb'           | 'fakeBrAb'       | 'X-API-Key: Bearer <redacted>'
+        'X-Client-Password: fakePw'            | 'fakePw'         | 'X-Client-Password: <redacted>'
+        'X-ClientSecret: fakeCmAb'             | 'fakeCmAb'       | 'X-ClientSecret: <redacted>'
+        '{X-Client-Secret: fakeObj},status:401' | 'fakeObj'       | '{X-Client-Secret: <redacted>},status:401'
+        'X-Secret-Key: fakeSkAb'               | 'fakeSkAb'       | 'X-Secret-Key: <redacted>'
+        'X-Access-Key: fakeAkAb'               | 'fakeAkAb'       | 'X-Access-Key: <redacted>'
+        'X-Client-Pwd: fakePwdAb'              | 'fakePwdAb'      | 'X-Client-Pwd: <redacted>'
+        'X-Client_Secret: fakeUsAb'            | 'fakeUsAb'       | 'X-Client_Secret: <redacted>'
+        'X-Api-Key-Secret: fakeKsAb'           | 'fakeKsAb'       | 'X-Api-Key-Secret: <redacted>'
+        // The cost: prose after one loses its next word.
+        'X-Client-Secret: notyet setup'        | 'notyet'         | 'X-Client-Secret: <redacted> setup'
     }
 
     @Unroll
@@ -2000,6 +2053,9 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'the one-time-token: expired yesterday',
             'X-Request-Token: missing',
             'non-secret: rotated',
+            // Only a name that starts at X- loses a value of any shape.
+            'linux-secret: rotated',
+            'max-password: short',
             'the api-key: missing from the request',
             'X-Request-Token: notconfiguredxx',
             'X-Request-Token: missing.',
@@ -2138,7 +2194,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
 
         where:
         payload << [
-            // Every row but the last is kept only by the flag exemption.
+            // Every row but `wifiPassword: short` is kept only by the flag exemption.
             'wifi_password=null',
             'client_secret=false',
             '{wifiPassword:null,status:401}',
@@ -2155,6 +2211,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'includeToken=true,status="401"',
             "includeToken=true,status='ok'",
             'wifiPassword: short',
+            'X-Client-Secret: true',
         ]
     }
 
@@ -2180,6 +2237,8 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'dotted'                      | 'a.'
         'hyphenated'                  | 'a-'
         'underscore (already fast)'   | 'x_'
+        'one X- header name'          | 'X-a-'
+        'many X- header names'        | ' X-a'
     }
 
     @Unroll

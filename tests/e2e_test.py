@@ -14974,6 +14974,11 @@ def updated() {}
             "X-Client-Secret: ab1)fakeBrkTail10\n"
             "(see X-Client-Secret: ab1). Then\n"
             "Api-Key: sk-fake6\n"
+            # An X- header named for a secret or key loses a short value with no digit or marker;
+            # a token header with a prose value keeps it.
+            "X-Client-Secret: fakeShort!\n"
+            "x-api-key: fakeLowKey\n"
+            "X-Request-Token: missing\n"
             # Truncated escaped JSON whose value holds an escaped quote, at the end of the text.
             r'{\"clientSecret\":\"ab\\\"fakeTrunc7'
         )
@@ -15055,8 +15060,10 @@ def updated() {}
                          "password: <redacted>", "X-API-Key: <redacted>",
                          'password="<redacted> next'):
             assert redacted in report, f"{redacted!r} missing from the report: {report!r}"
-        assert "the one-time-token: expired yesterday" in report, (
-            f"a hyphenated word in prose was redacted as a header: {report!r}")
+        for kept in ("the one-time-token: expired yesterday", "X-Request-Token: missing"):
+            assert kept in report, f"{kept!r} was redacted as a header credential: {report!r}"
+        assert "X-Client-Secret: <redacted>\nx-api-key: <redacted>" in report, (
+            f"a short X- header credential was not redacted: {report!r}")
         for kept in ("{includeToken: true,responseStatusCode=401}", 'includeToken=true,status="401"'):
             assert kept in report, f"a flag and the field after it were redacted as a credential: {report!r}"
         # Also a short quoted value after a prose key, an escaped-quote value after `=`, a header
@@ -15071,7 +15078,7 @@ def updated() {}
         for leaked in ("fakeCapSecret654", "apedLEAK", "fakeFlagLeak1", "sk-fake12", "fakeUnclosed1",
                        "fakeEqFlag2", "fakeAuthQ3", "fakeEscEq4", "fakeHdr5x9", "sk-fake6",
                        "fakeTrunc7", "fakeB64PadValue19", "fakePad401x", "fakeUnclosed8",
-                       "fakeBrkLead9", "fakeBrkTail10"):
+                       "fakeBrkLead9", "fakeBrkTail10", "fakeShort!", "fakeLowKey"):
             assert leaked not in report, (
                 f"credential {leaked!r} survived into the private-mode report: {report!r}")
 
@@ -15116,8 +15123,12 @@ def updated() {}
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {
                 "name": "hub_report_issue",
+                # A one-line field is cut to 1000 characters before it is scrubbed, and a scheme
+                # word alone is not taken as a header's value, so the next line is still caught.
                 "arguments": {"issueType": "bug", "title": "E2E self-report probe",
-                              "expected": "n/a", "actual": "n/a", "verbatimToolCalls": "n/a"},
+                              "expected": "n/a", "actual": "n/a", "verbatimToolCalls": "n/a",
+                              "llmModel": "opus token=fakeBig5 " + "m" * 1001,
+                              "failingTool": "hub_set_rule X-Client-Secret: Bearer\nfakeBig6"},
                 "_meta": {
                     "io.modelcontextprotocol/clientInfo": {
                         "name": "hubitat-e2e-probe token=`fakeSelf1`", "version": "9.9.9",
@@ -15133,6 +15144,9 @@ def updated() {}
         assert "fakeSelf1" not in self_blob, f"the client's self-reported name leaked: {self_blob[:800]!r}"
         assert "hubitat-e2e-probe token=<redacted>" in (self_result.get("report") or ""), (
             f"the scrubbed client name is missing from the report: {self_blob[:800]!r}")
+        assert "fakeBig5" not in self_blob and "- **Model:** opus token=<redacted> mmm" in self_result.get("report", ""), (
+            f"a long llmModel was not cut and scrubbed: {self_blob[:800]!r}")
+        assert "fakeBig6" not in self_blob, f"a credential after a scheme word leaked: {self_blob[:800]!r}"
 
         # Public mode withholds both pasted sections outright, credentials or not, and
         # includeRawLogs=true cannot opt them back in.
