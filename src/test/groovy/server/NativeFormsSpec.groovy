@@ -2141,6 +2141,32 @@ class NativeFormsSpec extends ToolSpecBase {
         stale = "This page was read while a hub variable may have been renamed or deleted, so its options may be stale; open it again. See Native Rule Forms in hub_get_tool_guide(section='set_rule_reference')."
     }
 
+    def 'a submit already past the generation check when every caller\'s pages are dropped still posts, and the page it returns is refused at the next submit'() {
+        given: 'the drop lands while the submit is posting'
+        assert open().success
+        boolean dropOnPost = true
+        script.metaClass.hubInternalPostFormRaw = { String path, String encoded, int timeout = 420, boolean retry = false ->
+            calls << [path: path, body: decodeForm(encoded)]
+            if (dropOnPost && path == '/installedapp/update/json') {
+                dropOnPost = false
+                script._nfForgetAllApps('v')
+            }
+            [status: 200, data: JsonOutput.toJson(model)]
+        }
+        when:
+        def raced = submit([count: 1])
+        int keptAfterRace = cachedContexts().size()
+        def next = submit([count: 2])
+        then:
+        raced.success && raced.completed == [[kind: 'submit', page: 'edit']]
+        keptAfterRace == 1
+        next.success == false && next.error == stale
+        next.reopenRequired == true && next.partial == false && next.completed == []
+        calls.count { it.path == '/installedapp/update/json' } == 1
+        where:
+        stale = "This page was read while a hub variable may have been renamed or deleted, so its options may be stale; open it again. See Native Rule Forms in hub_get_tool_guide(section='set_rule_reference')."
+    }
+
     def 'a field the kept page does not have is refused without asking for a reopen, and the page is still submitted against after'() {
         given:
         assert open().success
