@@ -1677,7 +1677,7 @@ class NativeFormsSpec extends ToolSpecBase {
         result.fields.find { it.name == 'count' }.range == '0..10'
         result.fields.every { !it.containsKey('description') }
         result.messages.contains('Message 5') && result.messages.contains('Message 299')
-        result.oversizedNote.contains('leaves out the middle of each message over 360 characters and any field\'s text value over 200 characters (given as valueLength; the fields are otherwise in compact form), and shortens each control title over 64 characters to its first 20 and last 40; the steps listed in completed ran.')
+        result.oversizedNote.contains('leaves out any field\'s text value over 200 characters (given as valueLength; the fields are otherwise in compact form) and the middle of each message over 360 characters, and shortens each control title over 64 characters to its first 20 and last 40; the steps listed in completed ran.')
         result.compact == true
         !received.responseTooLarge
         received.completed.size() == 2
@@ -1958,16 +1958,18 @@ class NativeFormsSpec extends ToolSpecBase {
         ids.oversizedNote.endsWith("leaves out its fields, its messages and each control's title, kind, link page, confirmation, disabled flag and submitOnChange flag, and lists only its controlIds; the steps listed in completed ran.")
     }
 
-    def 'a kept rule page whose fields overflow takes the shortened-controls step with its own lead, and counts the defaults when they overflow too'() {
-        given:
+    def 'a kept rule page whose fields and messages overflow takes the shortened-controls step with its own lead, and counts the defaults when they overflow too'() {
+        given: 'a page within the bounds a kept page has (no more than 256 fields or controls)'
         List rejected = (0..<400).collect { [name: "field${it}_".toString() + ('n' * 100), reason: 'R' * 200] }
         when:
         def reply = script._nfFitRetained([success: true, ruleId: 42, completed: [[kind: 'submit', page: 'edit']], page: [name: 'edit'],
-            unsupported: [], messages: ['m'], defaultsNotPosted: rejected,
-            fields: (0..<600).collect { [name: "f${it}".toString(), type: 'text', value: 'v' * 190] },
-            controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: 'T' * 400, kind: 'button', submitOnChange: true] }], 'ruleId', [])
+            unsupported: [], messages: (0..<300).collect { 'M' * 350 }, defaultsNotPosted: rejected,
+            fields: (0..<200).collect { [name: "f${it}".toString(), type: 'text', value: 'v' * 190] },
+            controls: (0..<200).collect { [controlId: "b${it}||".toString(), title: 'H' * 22 + 'q' * 300 + 'Will Be Activated', kind: 'button', submitOnChange: true] }], 'ruleId', [])
         then:
-        reply.ruleId == 42 && reply.controls.size() == 300 && !reply.containsKey('fields') && !reply.containsKey('messages')
+        reply.ruleId == 42 && reply.controls.size() == 200 && !reply.containsKey('fields') && !reply.containsKey('messages')
+        reply.controls.every { it.keySet() == ['controlId', 'title'] as Set && it.title == 'H' * 20 + '...' + 'q' * 23 + 'Will Be Activated' }
+        reply.compact == true
         reply.defaultsNotPostedCount == 400 && !reply.containsKey('defaultsNotPosted')
         reply.responseLimitNote == 'This page is kept for the next call. The page is too large to show within the response limit, so this reply leaves out its fields and messages and shortens each control title over 64 characters to its first 20 and last 40, and gives the defaults reports as counts; the steps listed in completed ran.'
         !reply.containsKey('oversizedNote')
@@ -2015,6 +2017,7 @@ class NativeFormsSpec extends ToolSpecBase {
         withIds.controlIds.size() == 1500 && withIds.unsupported == ['u']
         and: 'the control titles go before the fields and messages do'
         withIds.messages == ['m'] && withIds.fields == []
+        withIds.oversizedNote.endsWith("leaves out any field's text value over 200 characters (given as valueLength; the fields are otherwise in compact form) and the middle of each message over 360 characters, and each control's title, kind, link page, confirmation, disabled flag and submitOnChange flag, and lists only its controlIds; the steps listed in completed ran.")
         !alone.containsKey('controlIds') && !alone.containsKey('messages') && !alone.containsKey('fields')
     }
 

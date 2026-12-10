@@ -6930,8 +6930,9 @@ def updated() {}
             assert "closed" not in result and result.get("notRetained") and result.get("compact") is True, \
                 f"the page should be reported as not kept and compact, and not closed: {sorted(result)}"
             # The fields and the page's messages come back before any control title is dropped.
-            assert [(f.get("name"), f.get("type")) for f in result.get("fields") or []] == [("note1", "text")], \
-                f"the text field was dropped or lost its compact form: {result.get('fields')}"
+            fields = result.get("fields") or []
+            assert [(f.get("name"), f.get("type")) for f in fields] == [("note1", "text")] and all("description" not in f for f in fields), \
+                f"the text field was dropped or is not in compact form: {fields}"
             assert "pressed: b7" in " ".join(map(str, result.get("messages") or [])), f"the page's status message was dropped: {result.get('messages')}"
             controls = {c.get("controlId"): c for c in result.get("controls") or []}
             b7 = str((controls.get("b7||") or {}).get("title"))
@@ -6940,8 +6941,9 @@ def updated() {}
             assert b7.startswith('"B7" ') and b7.endswith("Is Pressed") and len(b7) <= 63, \
                 f"b7's shortened title should keep its state at the end: {b7!r}"
             assert str((controls.get("b8||") or {}).get("title")).endswith("Not Pressed"), f"b8's title lost its state: {controls.get('b8||')}"
-            assert "shortens each control title" in str(result.get("oversizedNote")), \
-                f"oversizedNote should say the titles were shortened: {result.get('oversizedNote')}"
+            note = str(result.get("oversizedNote"))
+            assert "shortens each control title" in note and "the fields are otherwise in compact form" in note, \
+                f"oversizedNote should say the titles were shortened and the fields kept: {note}"
             status = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance_id, "summary": True, "includeStatus": True}})
             pressed = {row.get("name"): row.get("value") for row in status.get("appState") or []}.get("pressed")
             assert pressed == "b7", f"the pressed button did not run: state.pressed={pressed!r}"
