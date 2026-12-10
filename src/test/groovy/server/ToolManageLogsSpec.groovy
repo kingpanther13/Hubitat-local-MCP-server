@@ -707,7 +707,7 @@ class ToolManageLogsSpec extends ToolSpecBase {
         'past'           | [since: '31d']                  || '30d cap'
         'past'           | [since: '43201m']               || '30d cap'
         'past'           | [since: '2592001s']             || '30d cap'
-        'past'           | [since: '+2h']                  || 'Cannot parse since'
+        'past'           | [since: '+2h']                  || "use a relative age like '90s', '30m', '2h' or '1d'"
         'past'           | [since: '- 2h']                 || 'Cannot parse since'
         'past'           | [since: '--2h']                 || 'Cannot parse since'
         'locationEvents' | [since: '999999999999999d']     || '30d cap'

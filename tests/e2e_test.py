@@ -15847,6 +15847,11 @@ def updated() {}
         for since in ("90s", "-12h"):
             recent = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {"mode": "past", "since": since, "pageSize": 1}})
             assert isinstance(recent.get("entries"), list), f"past logs since {since}: {recent}"
+        # A count past 30 days in seconds hits the cap, and a '+' sign is refused with the formats hint.
+        self._expect_tool_refusal("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {"mode": "past", "since": "2592001s"}},
+                                  "exceeds the 30d cap")
+        self._expect_tool_refusal("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {"mode": "past", "since": "+2h"}},
+                                  "use a relative age like '90s'")
 
     @test("system_tools")
     def test_delete_logs_mcp_starts_a_new_log(self) -> None:

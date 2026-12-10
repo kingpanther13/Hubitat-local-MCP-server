@@ -635,9 +635,9 @@ private Map _logsOwner(link) {
     return [type: m.group(1) == "device/edit" ? "device" : "app", id: m.group(2) as Integer]
 }
 
-// pattern counts as one more entry of patterns and they combine by patternMode ('any' default, 'all');
-// pattern used to be required on its own, so sending both usually matched nothing. A row matches a
-// regex when any of its tab's searchable fields does.
+// pattern counts as one more entry of patterns, so a client sending both gets their union ('any', the
+// default) or intersection ('all'), never an implicit AND of the two arguments. A row matches a regex
+// when any of its tab's searchable fields does.
 private Map _logsPatterns(Map args) {
     if (args.pattern != null && !(args.pattern instanceof String)) {
         throw new IllegalArgumentException("pattern must be a string (got ${args.pattern instanceof List ? 'list' : 'non-string'})")
@@ -686,9 +686,10 @@ private Long _logsRowTime(Map row) {
     return row.date != null ? _parseSinceArg(row.date)?.time : null
 }
 
-// since/until for past and the event tabs: a relative age ('90s', '30m', '2h', '7d'; a leading '-' is
-// ignored, since clients write ages either way; at most 30 days), ISO-8601 with an offset or Z, epoch milliseconds, or a time without a
-// zone, read in the hub's own time zone because that is how current past rows give their time.
+// since/until for past and the event tabs: a relative age ('90s', '30m', '2h', '7d'; a leading '-'
+// is ignored, since clients write ages either way; at most 30 days), ISO-8601 with an offset or Z,
+// epoch milliseconds, or a time without a zone, read in the hub's own time zone because that is how
+// current past rows give their time.
 private Date _logsTimeArg(String name, value) {
     if (value == null) return null
     if (!(value instanceof String) && !(value instanceof Number)) {
