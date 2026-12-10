@@ -635,8 +635,8 @@ private Map _logsOwner(link) {
     return [type: m.group(1) == "device/edit" ? "device" : "app", id: m.group(2) as Integer]
 }
 
-// pattern must match; patterns combine by patternMode ('any' default, 'all'). A row matches a regex
-// when any of its tab's searchable fields does.
+// pattern counts as one more entry of patterns; all of them combine by patternMode ('any' default,
+// 'all'). A row matches a regex when any of its tab's searchable fields does.
 private Map _logsPatterns(Map args) {
     if (args.pattern != null && !(args.pattern instanceof String)) {
         throw new IllegalArgumentException("pattern must be a string (got ${args.pattern instanceof List ? 'list' : 'non-string'})")
@@ -664,15 +664,14 @@ private Map _logsPatterns(Map args) {
             throw new IllegalArgumentException("Invalid regex ${label} '${p}': ${e.message}")
         }
     }
-    List list = []
+    List list = args.pattern != null ? [compile("pattern", args.pattern)] : []
     (args.patterns ?: []).eachWithIndex { p, int i -> list << compile("patterns[${i}]", p) }
-    return [single: args.pattern != null ? compile("pattern", args.pattern) : null, list: list, all: patternMode == "all"]
+    return [list: list, all: patternMode == "all"]
 }
 
 private boolean _logsRowMatches(Map row, List fields, Map patterns) {
     List texts = fields.collect { row[it] == null ? "" : row[it].toString() }
     def hit = { java.util.regex.Pattern p -> texts.any { p.matcher(it).find() } }
-    if (patterns.single != null && !hit(patterns.single)) return false
     if (!patterns.list) return true
     return patterns.all ? patterns.list.every(hit) : patterns.list.any(hit)
 }
@@ -686,19 +685,19 @@ private Long _logsRowTime(Map row) {
     return row.date != null ? _parseSinceArg(row.date)?.time : null
 }
 
-// since/until for past and the event tabs: a relative age ('30m', '2h', '7d'; at most 30 days),
-// ISO-8601 with an offset or Z, epoch milliseconds, or a time without a zone, read in the hub's own
-// time zone because that is how current past rows give their time.
+// since/until for past and the event tabs: a relative age ('90s', '30m', '2h', '7d'; a leading '-' is
+// allowed; at most 30 days), ISO-8601 with an offset or Z, epoch milliseconds, or a time without a
+// zone, read in the hub's own time zone because that is how current past rows give their time.
 private Date _logsTimeArg(String name, value) {
     if (value == null) return null
     if (!(value instanceof String) && !(value instanceof Number)) {
         throw new IllegalArgumentException("${name} must be a string or epoch milliseconds")
     }
     String s = value.toString().trim()
-    String formats = "use a relative age like '30m', '2h' or '1d', a time like '2026-06-23 10:00:00' (hub time) or '2026-06-23T16:00:00Z', or epoch milliseconds"
-    def rel = s =~ /^(\d+)([mhd])$/
+    String formats = "use a relative age like '90s', '30m', '2h' or '1d', a time like '2026-06-23 10:00:00' (hub time) or '2026-06-23T16:00:00Z', or epoch milliseconds"
+    def rel = s =~ /^-?(\d+)([smhd])$/
     if (rel.matches()) {
-        long unitMs = [m: 60000L, h: 3600000L, d: 86400000L][rel.group(2)] as Long
+        long unitMs = [s: 1000L, m: 60000L, h: 3600000L, d: 86400000L][rel.group(2)] as Long
         // Compare the count before multiplying: a huge count would overflow into a future time.
         if (rel.group(1).length() > 9 || rel.group(1).toLong() > (30L * 86400000L).intdiv(unitMs)) {
             throw new IllegalArgumentException("${name} exceeds the 30d cap (got '${s}'); use an ISO-8601 time for older bounds")
@@ -1070,7 +1069,7 @@ private Map _pastLogs(Map args, Map query) {
     }
     // The rows are already filtered above (the hub scoped the read), so _logsPage only limits and
     // pages them here.
-    Map out = [mode: "past"] + _logsPage("past", entries, query + [patterns: [single: null, list: []], since: null, until: null, deviceId: null, appId: null])
+    Map out = [mode: "past"] + _logsPage("past", entries, query + [patterns: [list: []], since: null, until: null, deviceId: null, appId: null])
     out.total = rows.size()
     if (unparseable > 0) out.timeFilterUnparseable = unparseable
     if (fetchedAt != null) out.snapshot = [fetchedAt: fetchedAt, ageMs: Math.max(0L, now() - (fetchedAt as Long))]
@@ -3005,9 +3004,9 @@ def _getAllToolDefinitions_partDiagnostics() {
                     deviceId: [type: "string", description: "Numeric device id to scope past logs, stats or jobs to."],
                     appId: [type: "string", description: "Numeric app id, the same way."],
                     pattern: [type: "string", maxLength: 100, description: "Case-insensitive regex over the row's name, and its message, methodName, descriptionText or value where it has one; mcp: component and message. No backreferences."],
-                    patterns: [type: "array", items: [type: "string", maxLength: 100], description: "More regexes, combined by patternMode."],
+                    patterns: [type: "array", items: [type: "string", maxLength: 100], description: "More regexes; with pattern, all combine by patternMode."],
                     patternMode: [type: "string", enum: ["any", "all"], description: "Default any."],
-                    since: [type: ["string", "integer"], description: "past and events: rows after this time, so a returned time never repeats. '30m', '2h', '7d', a time as rows show it (no zone = hub time), ISO-8601 with a zone, or epoch ms."],
+                    since: [type: ["string", "integer"], description: "past and events: rows after this time, so a returned time never repeats. '90s', '30m', '2h', '7d', a time as rows show it (no zone = hub time), ISO-8601 with a zone, or epoch ms."],
                     until: [type: ["string", "integer"], description: "Rows at or before this time."],
                     sortBy: [type: "string", enum: ["pct", "count", "total", "stateSize", "name"], description: "devices and apps only: row order, default pct (% busy)."],
                     limit: [type: "integer", description: "Max rows; 0 = all."],
