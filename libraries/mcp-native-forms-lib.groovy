@@ -340,10 +340,10 @@ void _nfForgetApp(Object id, Boolean all) {
 
 // Drops every caller's kept pages of every app, after a change any page may list: a hub variable renamed or deleted
 // leaves every variable selector's options stale, not only those of the apps that use it. It holds no form lock, so
-// it first advances the generation. A kept page carries the generation its step read when the step started, so a page
-// whose step started before the drop (one read before it, or one a submit got back after passing its check before
-// it) is refused at every submit step that starts after the drop, until it is opened again; the submit step that
-// passed its check before the drop still posts.
+// it first advances the generation. A kept page carries the generation its step read when the step started, so every
+// page from a step that started before the drop (an open whose read spans it, or the page a submit got back) is
+// refused at every submit step that starts after the drop, until it is opened again; a submit step that started
+// before the drop still posts.
 void _nfForgetAllApps(String name) {
     NATIVE_FORM_GENERATION.incrementAndGet()
     int dropped = NATIVE_FORM_CONTEXTS.size()
@@ -920,8 +920,8 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
     List defaultsNotPosted = []
     boolean attempted = false
     // Set once this call has discarded the caller's kept page (an open) or found none usable for a submit (none,
-    // expired, too large to keep, another app's, or read before a hub variable drop), so an error before any step ran
-    // still says to open the page again.
+    // expired, too large to keep, another app's, or from a step that started before a hub variable drop), so an error
+    // before any step ran still says to open the page again.
     boolean reopen = false
     Long createdId = null
     Map navigation = null

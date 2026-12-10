@@ -2141,7 +2141,7 @@ class NativeFormsSpec extends ToolSpecBase {
         stale = "This page was read while a hub variable may have been renamed or deleted, so its options may be stale; open it again. See Native Rule Forms in hub_get_tool_guide(section='set_rule_reference')."
     }
 
-    def 'a submit already past the generation check when every caller\'s pages are dropped still posts, and the page it returns is refused at the next submit'() {
+    def 'a submit already under way when every caller\'s pages are dropped still posts, and the page it returns is refused at the next submit'() {
         given: 'the drop lands while the submit is posting'
         model.configPage.sections[0].input << [element: 'input', name: 'luxOff', type: 'number', defaultValue: 100]
         assert open().success
@@ -2160,6 +2160,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def next = submit([count: 2])
         then:
         raced.success && raced.completed == [[kind: 'submit', page: 'edit']]
+        raced.defaultsPosted == ['luxOff']
         keptAfterRace == 1
         next.success == false && next.error == stale
         next.reopenRequired == true && next.partial == false && next.completed == []
