@@ -6945,6 +6945,8 @@ def updated() {}
                                                            "p2": "temp", "p3": "pw1"}}, instance_id)
             assert first.get("success") is True, f"setting the password failed: {first}"
             # The recovery point of an app that is not a rule names it as an app; its stored key stays rm-rule_.
+            assert str((first.get("backup") or {}).get("backupKey", "")).startswith("rm-rule_"), \
+                f"the update took no backup to check: {first.get('backup')}"
             scope = str((first.get("backup") or {}).get("rollbackScope"))
             assert (first.get("backup") or {}).get("appId") == int(instance_id) and "ruleId" not in first["backup"] and \
                 f"app {instance_id} " in scope and "rule" not in scope, f"a user app's update backup is worded as a rule: {first.get('backup')}"
@@ -8584,6 +8586,10 @@ def updated() {}
             after = self._native_rule_document(edit_id)
             assert after.get("actions") == edit_doc.get("actions"), (edit_doc.get("actions"), after.get("actions"))
             assert after.get("health", {}).get("broken") is True, after
+            # The repair path stays open: a form on the broken rule opens, taking its recovery point first (the
+            # run's cleanup sweeps the mcp-rm-backup file), and nothing is submitted.
+            opened = self._native_app_form(edit_id, {"kind": "open"})
+            assert str((opened.get("backup") or {}).get("backupKey", "")).startswith(f"rm-rule_{edit_id}_"), opened.get("backup")
         finally:
             self._delete_native(app_id)
             for extra_id in (edit_id, cond_id):

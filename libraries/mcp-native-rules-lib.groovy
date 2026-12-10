@@ -2847,10 +2847,11 @@ private boolean _rmReusableBackupFileMatches(Map entry, Integer ruleId) {
 }
 
 
-// The baseline of an app that is not a rule, so the reply names it as an app; its stored entry keeps the rm-rule key
-// and type that listing, restore, retention and reuse go by.
+// The baseline of any app other than a Rule Machine 5.1 rule or Button Rule. The reply's appId and rollbackScope name it
+// as an app, while the stored entry (and the type the reply echoes) keeps the rm-rule key and type that listing,
+// restore, retention and reuse go by.
 Map _rmBackupBeforeEdit(Integer appId, String reason, String activePage = null) {
-    def reused = _withBackupLock("rule ${appId} baseline (${reason})") { _rmBackupBeforeEditLocked(appId, reason) }
+    def reused = _withBackupLock("app ${appId} baseline (${reason})") { _rmBackupBeforeEditLocked(appId, reason) }
     Map backup = reused ?: _rmBackupRuleSnapshot(appId, reason, false, null, activePage)
     String at = formatTimestamp(backup.timestamp as Long)
     backup.remove('ruleId')
@@ -2859,22 +2860,22 @@ Map _rmBackupBeforeEdit(Integer appId, String reason, String activePage = null) 
 }
 
 
-private Map _rmBackupBeforeEditLocked(Integer ruleId, String reason) {
+private Map _rmBackupBeforeEditLocked(Integer appId, String reason) {
     if (_effectiveBackupSetting('backupEveryRuleWrite') == 'true') return null
 
     def mfst = _itemBackupManifest()
-    def recent = _rmRecentRuleBackup(mfst, ruleId, now())
+    def recent = _rmRecentRuleBackup(mfst, appId, now())
     // Checked before any manifest repair or unlink, so the refusal's "Nothing was changed" holds.
-    if (recent != null && getAppByAppId(ruleId as Long) == null) {
-        throw new IllegalArgumentException("No rule/app with id ${ruleId} exists on this hub. Nothing was changed. Use hub_list_rules for valid ids. See hub_get_tool_guide(section='builtin_app_tools_crud').")
+    if (recent != null && getAppByAppId(appId as Long) == null) {
+        throw new IllegalArgumentException("No rule/app with id ${appId} exists on this hub. Nothing was changed. Use hub_list_rules for valid ids. See hub_get_tool_guide(section='builtin_app_tools_crud').")
     }
 
-    boolean staleRecent = recent != null && !_rmReusableBackupFileMatches(recent.value as Map, ruleId)
+    boolean staleRecent = recent != null && !_rmReusableBackupFileMatches(recent.value as Map, appId)
     if (staleRecent) {
         def staleFile = recent.value?.fileName?.toString()
-        mcpLog("warn", "rm-native", "Recent backup ${recent.key} for rule ${ruleId} is missing or does not match its manifest; discarding the stale handle and taking a fresh baseline")
+        mcpLog("warn", "rm-native", "Recent backup ${recent.key} for app ${appId} is missing or does not match its manifest; discarding the stale handle and taking a fresh baseline")
         try { unlinkItemBackupManifestFile(staleFile, recent.key?.toString()) }
-        catch (Exception unlinkErr) { mcpLog("warn", "rm-native", "Could not unlink the stale backup handle ${recent.key} for rule ${ruleId}: ${unlinkErr.message}; a fresh baseline is taken but the stale entry remains in the manifest") }
+        catch (Exception unlinkErr) { mcpLog("warn", "rm-native", "Could not unlink the stale backup handle ${recent.key} for app ${appId}: ${unlinkErr.message}; a fresh baseline is taken but the stale entry remains in the manifest") }
         recent = null
     }
 
@@ -2882,7 +2883,7 @@ private Map _rmBackupBeforeEditLocked(Integer ruleId, String reason) {
         // Repair only a validated handle: trimming to protect a handle that is then
         // discarded would evict one live rollback point for nothing.
         _repairItemBackupRetention(mfst, recent.key.toString(), recent.value as Map, null)
-        mcpLog("info", "rm-native", "Reusing recent backup ${recent.key} for rule ${ruleId} (${reason}); restoring it reverts every edit since ${formatTimestamp(recent.value.timestamp as Long)}")
+        mcpLog("info", "rm-native", "Reusing recent backup ${recent.key} for app ${appId} (${reason}); restoring it reverts every edit since ${formatTimestamp(recent.value.timestamp as Long)}")
         return [backupKey: recent.key, baselineReused: true] + new LinkedHashMap(recent.value as Map)
     }
 
@@ -3322,12 +3323,13 @@ private Map _naUpdate(Long id, Map args) {
     List notPosted = []
     try {
         if (_rmIsEditableRuleType(nativeApp.appType?.namespace, nativeApp.appType?.name)) {
-            // The rule's Done would save it as it stands, so one already broken, or whose health cannot be read, is refused first.
+            // The rule's Done would save it as it stands, so one already broken, or whose health cannot be read, is refused
+            // first. The health read calls the rule's own methods but renders no page.
             Map rows = [:]
-            Map refusal = _ndHealthRefusal(id, _rmCheckRuleHealth(id.toInteger(), rows), rows, 'appId')
+            Map refusal = _rmHealthRefusal(id, _rmCheckRuleHealth(id.toInteger(), rows), rows, 'hub_set_native_app')
             if (refusal) return refusal
         }
-        // Before any render, since rendering runs app code; a refused call leaves this baseline, which the next write reuses for an hour.
+        // Before any render, since rendering runs app code; a call refused after this point leaves this baseline, which the next write reuses for an hour.
         backup = _nfBackup(id, nativeApp, page)
         Map context
         String root = null
@@ -3462,7 +3464,7 @@ A button_rule takes args:{appType:"button_rule",controllerId,buttonNumber,event}
 
 operation:"update" with args:{fields:{input name:value},page?} opens the page (the default page, or page), sets the fields and presses that page's Done. hub_get_app_config shows a page's inputs, their values and, under page.hrefs, the pages it links to. A sub-page's Done returns to the root page, whose Done then commits the app and re-initializes it, as the browser's Done does; learning the root page's name renders the app's default page first, so a stateful wizard whose default page resets its progress is driven with operation:'form' and open.from instead. The read-back renders the page that was written. A page that names both a next and a done page has that Done pressed, which the hub answers by saving and rendering the page again (committed:false). A submitOnChange input posts the page first, as the browser does, and the Done is pressed on the page that post renders; if that page asks for a required input it revealed, the call stops before the Done, reports partial and says what was saved. Inputs not given keep their stored values; unset inputs with a page default save that default (defaultsPosted). Device inputs take device IDs (a list for a multiple input) or the {id:label} map hub_get_app_config returns; a multi-select enum takes a list; a mode input takes mode IDs as the page's options list them. A field the page does not render, a button, a disabled input, a bad value or device ID, or a required input left empty is refused before anything is written. An input that appears only after another choice needs that choice saved by an earlier update, or a form workflow. The result reports fieldsApplied and fieldsNotLanded (with success:false) from one read-back after the Done, and committed:false when the app's own Done did not run: with a note when the page renders none, and with success:false and the reason as error when the hub rendered the page again instead of accepting the Done (fieldsApplied still lists what it stored). A written input that the page no longer renders after the save, and that the app did not store, is listed under fieldsConsumed without failing the call: the app's own code used the value (a table editor adding a row, for one), so read the page to see the effect.
 
-An update of a Rule Machine rule or Button Rule first reads its health and, before any backup or write, refuses one that is already broken, or whose broken flag, compiled state or marked rows cannot be read (broken, brokenRows and checkErrors say why): repair it with operation:"form" or in the Hubitat UI. Each update first takes a recovery point, before it renders any page: an exact export for a Rule Machine rule, otherwise a File Manager baseline of the app, reused for one hour unless every-write backups are on, and none while pre-edit backups are off. backup.backupKey restores it with hub_restore_backup.
+An update of a Rule Machine rule or Button Rule first reads its health and, before any backup or write, refuses one that is already broken, or whose broken flag, compiled state or marked rows cannot be read: broken and checkErrors say why, plus brokenRows for a broken rule. Repair a broken rule with operation:"form" or in the Hubitat UI; read an unreadable one again with hub_get_rule. Each update then takes a recovery point, before it renders any page: an exact export for a Rule Machine rule, otherwise a File Manager baseline of the app, reused for one hour unless every-write backups are on, and none while pre-edit backups are off. backup.backupKey restores it with hub_restore_backup.
 
 ### form
 

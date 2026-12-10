@@ -982,7 +982,8 @@ class NativeDocumentsSpec extends ToolSpecBase {
                               [kind: 'trigger', id: '6', setting: 'reltDevice6', text: 'Hall switch turns on'],
                               [kind: 'trigger', id: '6', setting: 'tDev6', text: 'Hall switch turns on']]
         result.error == "Rule 42 is already broken: trigger 5 ('Porch switch turns on'); trigger 6 ('Hall switch turns on'); no change was written."
-        result.note.contains("operation:'form'")
+        result.ruleId == 42L && !result.containsKey('appId')
+        result.note == "Repair the broken rows first: open the rule with hub_set_rule(operation:'form') or in the Hubitat UI and replace or remove what refers to the missing device or variable, then retry. hub_get_rule lists the broken rows; see hub_get_tool_guide(section='set_rule_reference')."
         backups.isEmpty()
         events.empty
         renders.isEmpty()
@@ -1167,7 +1168,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         !result.success
         !result.partial
         result.broken == false
-        result.error == "Rule 42's marked rows could not be read before the write, so a newly marked row would go unnoticed; no change was written."
+        result.error == "Rule 42's marked rows could not be read before the write, so the rule's health is not known; no change was written."
         result.checkErrors.any { it == "the rule's settings went unread, so brokenRows was not listed" }
         backups.isEmpty()
         events.empty
@@ -1247,9 +1248,10 @@ class NativeDocumentsSpec extends ToolSpecBase {
         !result.success
         !result.partial
         result.broken == false
-        result.error == "Rule 42's marked rows could not be read before the write, so a newly marked row would go unnoticed; no change was written."
+        result.error == "Rule 42's marked rows could not be read before the write, so the rule's health is not known; no change was written."
         result.checkErrors.any { it == "the rule's settings went unread, so brokenRows was not listed" }
-        result.note.contains('brokenRows')
+        result.ruleId == 42L && !result.containsKey('appId')
+        result.note == "checkErrors says why. Check that the hub answers with hub_get_info, then read the rule with hub_get_rule: send the update once its health reads broken:false and lists disabledActions and brokenRows. If it stays unreadable, check the rule in the Hubitat UI or with hub_set_rule(operation:'form') before editing it. See hub_get_tool_guide(section='set_rule_reference')."
         backups.isEmpty()
         events.empty
     }

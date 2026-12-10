@@ -1436,7 +1436,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.broken == health.broken
         result.checkErrors == health.checkErrors
         result.error == error
-        result.note.contains("operation:'form'")
+        result.note.contains("hub_set_native_app(operation:'form')") && !result.note.contains('hub_set_rule')
+        result.note.endsWith("hub_get_tool_guide(section='set_native_app_reference').")
         gets == ['health:91']
         posts.isEmpty()
 
@@ -1446,7 +1447,32 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'a broken Button Rule'  | 'Button Rule-5.1' | [broken: true, disabledActions: null, brokenRows: [], checkErrors: []]                         | []                                            || 'Rule 91 is already broken; no change was written.'
         'an unread broken flag' | 'Rule-5.1'        | [broken: null, disabledActions: [], brokenRows: [], checkErrors: ["the rule's broken() check failed (boom)"]] | [] || "Rule 91's broken flag could not be read before the write, so whether it is already broken is unknown; no change was written."
         'an unread state'       | 'Rule-5.1'        | [broken: false, disabledActions: null, brokenRows: [], checkErrors: ['compiled-state read failed: boom']] | [] || "Rule 91's compiled state could not be read before the write, so it is not known to be intact; no change was written."
-        'unread marked rows'    | 'Rule-5.1'        | [broken: false, disabledActions: [], brokenRows: null, checkErrors: ['labels: boom']]          | null                                          || "Rule 91's marked rows could not be read before the write, so a newly marked row would go unnoticed; no change was written."
+        'unread marked rows'    | 'Rule-5.1'        | [broken: false, disabledActions: [], brokenRows: null, checkErrors: ['labels: boom']]          | null                                          || "Rule 91's marked rows could not be read before the write, so the rule's health is not known; no change was written."
+    }
+
+    @Unroll
+    def 'an update whose rule health read throws writes nothing and takes no backup: #label'() {
+        given:
+        settingsMap.backupBeforeRuleEdits = true
+        existing(91L, 'Rule-5.1')
+        ruleHealth([:], null)
+        script.metaClass._rmCheckRuleHealth = { Integer id, Map marked = null -> gets << "health:${id}".toString(); throw failure }
+
+        when:
+        def result = null
+        Exception raised = null
+        try { result = update(91L, [fields: [comments: 'x']]) } catch (IllegalArgumentException e) { raised = e }
+
+        then:
+        rethrown == (raised != null)
+        rethrown ? raised.message == 'App 91 is gone' : (result.success == false && result.partial == false && result.note.startsWith('Nothing was written.'))
+        gets == ['health:91']
+        posts.isEmpty()
+
+        where:
+        label                      | failure                                      || rethrown
+        'a validation refusal'     | new IllegalArgumentException('App 91 is gone') || true
+        'a runtime failure'        | new RuntimeException('status read timed out')  || false
     }
 
     def 'a rule whose page marks a row without being broken is updated, its health read before the backup'() {
