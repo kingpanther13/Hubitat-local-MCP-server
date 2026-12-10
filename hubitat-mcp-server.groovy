@@ -5887,12 +5887,12 @@ def getGatewayConfig() {
             description: "The hub's Logs page and MCP log settings: log history, device/app runtime stats, cloud calls, location and hub events, scheduled and running jobs, hub actions, the MCP log, deleting a scheduled job, and the MCP log level. (Device and app event history: use hub_list_device_events.)",
             tools: ["hub_get_logs", "hub_delete_logs", "hub_set_log_level"],
             summaries: [
-                hub_get_logs: "Read Logs page tabs or the MCP log. Args: mode (one tab or a list: past default, devices, apps, cloudCalls, locationEvents, hubEvents, scheduledJobs, runningJobs, hubActions, mcp, status), level, deviceId|appId, pattern/patterns, since/until, sortBy (devices/apps only), limit, cursor, pageSize (50 per tab when several are listed); each mode takes its own subset",
+                hub_get_logs: "Read Logs page tabs or the MCP log. Args: mode (one tab or a list: past default, devices, apps, cloudCalls, locationEvents, hubEvents, scheduledJobs, runningJobs, hubActions, mcp, status), level or minLevel, summary, fresh, deviceId|appId, pattern/patterns, since/until, sortBy (devices/apps only), limit, cursor, pageSize (50 per tab when several are listed); each mode takes its own subset",
                 hub_delete_logs: "Clear the MCP log, delete one scheduled job like the Logs page's Delete button, or reset the hub's app runtime statistics (the per-app load limiter's busy counter); past logs have no delete, only the reboot's log purge: hub_reboot(confirm=true, purgeLogs=true). Args: mode (mcp|scheduledJobs|appRuntimeStats), jobId, confirm",
                 hub_set_log_level: "Set minimum log level threshold. Args: level (debug/info/warn/error)"
             ],
             searchHints: [
-                hub_get_logs: "errors warnings trace syslog recent device app regex time window since until performance stats slow cpu busy hog state size cloud calls location events mode hsm hub events reboot low memory scheduled jobs cron timer recurring running hub actions mcp internal status",
+                hub_get_logs: "errors warnings severity count summary fresh trace syslog recent device app regex time window since until performance stats slow cpu busy hog state size cloud calls location events mode hsm hub events reboot low memory scheduled jobs cron timer recurring running hub actions mcp internal status",
                 hub_delete_logs: "wipe reset clear mcp log remove cancel unschedule scheduled job timer app runtime stats busy excessive hub load limiter",
                 hub_set_log_level: "verbosity debug trace quiet"
             ]
@@ -5959,7 +5959,7 @@ def getGatewayConfig() {
             description: "Read-only hub health, logs, and diagnostics: the Logs page (log history, runtime stats, cloud calls, location and hub events, jobs, hub actions), the MCP log, hub metrics, free-memory/CPU history, device health/staleness, Z-Wave/Zigbee radio details, and saved state snapshots. All operations are read-only; the matching writes (gc, Z-Wave repair, clear the MCP log, delete a scheduled job, set log level, delete snapshots) live in hub_manage_logs / hub_manage_diagnostics.",
             tools: ["hub_get_logs", "hub_get_metrics", "hub_get_memory_history", "hub_get_device_health", "hub_get_radio_details", "hub_list_captured_states"],
             summaries: [
-                hub_get_logs: "Read Logs page tabs or the MCP log. Args: mode (one tab or a list: past default, devices, apps, cloudCalls, locationEvents, hubEvents, scheduledJobs, runningJobs, hubActions, mcp, status), level, deviceId|appId, pattern/patterns, since/until, sortBy (devices/apps only), limit, cursor, pageSize (50 per tab when several are listed); each mode takes its own subset",
+                hub_get_logs: "Read Logs page tabs or the MCP log. Args: mode (one tab or a list: past default, devices, apps, cloudCalls, locationEvents, hubEvents, scheduledJobs, runningJobs, hubActions, mcp, status), level or minLevel, summary, fresh, deviceId|appId, pattern/patterns, since/until, sortBy (devices/apps only), limit, cursor, pageSize (50 per tab when several are listed); each mode takes its own subset",
                 hub_get_metrics: "Get hub metrics (memory, temp, DB) with CSV trend history + the hub's own health alerts (radio offline, backup failures, low memory, DB bloat, safeMode). Read-only by default; pass recordSnapshot=true to also append a snapshot to the File Manager. Args: recordSnapshot?, trendPoints?",
                 hub_get_memory_history: "Get free OS memory and CPU load history with summary stats. Args: limit",
                 hub_get_device_health: "Check device staleness; run network diagnostics (ICMP-ping arbitrary IPs, traceroute to one IPv4, WAN download speedtest); and/or blink the hub identify-LED. Args: staleHours, includeHealthy, pingHosts, pingCount, tracerouteHost, speedtest, identifyHub",
@@ -11676,7 +11676,8 @@ String _guideSectionServed(String key, String body) {
     return lines.join("\n") + "\n\n" + (body ?: '')
 }
 
-// Map a (write) tool to the hub_get_tool_guide section that documents IT (issue #299). This is the
+// Map a tool to the hub_get_tool_guide section that documents IT (issue #299); a read-only tool
+// gets only the hint, since the gate and the key-publishing sections skip reads. This is the
 // reactive hint's whole point: on an error, point the LLM at the FAILING tool's own reference, not
 // a generic page -- so where a section splits into sub-keys, the hint names the SUB-key that holds
 // the failing tool's own block, not the parent. Keys are real
@@ -11711,7 +11712,7 @@ def _guideSectionForTool(toolName) {
               'hub_update_firmware', 'hub_call_destructive_ops']) return 'hub_admin_write_destructive'
     if (t in ['hub_update_app', 'hub_update_driver', 'hub_update_library', 'hub_create_app', 'hub_create_driver',
               'hub_create_library', 'hub_update_package']) return 'hub_admin_write_code'
-    if (t == 'hub_report_issue') return 'performance_diagnostics'
+    if (t in ['hub_report_issue', 'hub_get_logs']) return 'performance_diagnostics'
     return null
 }
 
@@ -12639,6 +12640,12 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 - Returns free memory before and after GC in KB (`beforeFreeMemoryKB`, `afterFreeMemoryKB`).
 - Reports the reclaimed amount as `deltaKB` plus a `memoryReclaimed` boolean (true when free memory increased); both are present only when both readings succeeded.
 
+### hub_get_logs
+
+- `minLevel` (past and mcp) keeps rows at that level or more severe, in the order trace, debug, info, warn, error; a row whose level is none of these is left out. It replaces `level`: passing both (other than `level: 'all'`) is refused.
+- `summary: true` (past and mcp) returns counts instead of rows, over every row that passes the other filters (level or minLevel, pattern/patterns, since/until, deviceId/appId, component, ruleId); limit, cursor and pageSize do not apply, and a non-empty cursor is refused. past returns `total` and `matched`, mcp `totalStored` and `matched`; both add `byLevel` (lowercase level to count) and `bySource` (past: the row's `name`, mcp: its `component`), busiest first and at most 50, with `sourcesOmitted` counting the rest; a row with no level or source counts under `""`.
+- The stats and job tabs (devices, apps, scheduledJobs, runningJobs, hubActions) share one read of the Logs page, kept for 30 s, and past over a budgeted transport keeps its background read for 30 s too; the `snapshot` block shows when a read was taken. With `fresh: true` those modes use a kept read only if it is about 5 seconds old at most, and otherwise read again, which over a budgeted transport can answer `in_progress` like any other read; repeat promptly after an `in_progress` answer, because a repeat more than about 5 s after the read lands reads again. cloudCalls, locationEvents and hubEvents are read on every call, and mcp is served live from the app's own log, not cached; none of them takes `fresh`. `fresh` and `summary` take no cursor page: pass `fresh` with cursor `''`, then follow nextCursor without it, since later pages reuse the first page's read while it is kept (30 s). A mode list already returns first pages, so it takes no cursor.
+
 ### hub_report_issue
 
 With the opt-in advanced setting "Keep recent errors for bug reports" (off by default), reports include up to ten recent server errors kept in app state (they survive native log rollover), in a section ahead of the native log history. With it off, reports read errors from the native log history only. On a bug report with no `failingTool`, the newest retained error inside the report's log window that names a tool supplies it for the title and the prefilled form field only; the result marks it `failingToolSource: "retained_error"`, and the log scope stays whatever the caller passed. Privacy controls also apply to retained errors; hub_delete_logs(mode='mcp') clears them.
@@ -13214,7 +13221,7 @@ def getToolGuideSubSections() {
             performance_overview: [],
             performance_devices: ["hub_list_devices", "hub_list_device_events", "hub_get_device",
                                   "hub_get_compatible_devices"],
-            performance_diagnostics: ["hub_get_radio_details", "hub_get_metrics", "hub_report_issue"]
+            performance_diagnostics: ["hub_get_radio_details", "hub_get_metrics", "hub_report_issue", "hub_get_logs"]
         ],
         builtin_app_tools: [
             builtin_app_tools_overview: [],

@@ -448,10 +448,14 @@ private Map _hubReadSnapshot(Map query, Map args, Map deviceRead) {
             // Health permits serial 30s traceroute + 90s speedtest + inventory/ping work.
             // Retention outlasts those HTTP deadlines; it is not a worker cancellation timer.
             long pendingTtl = value.work?.tool == "hub_get_device_health" ? 240000L : 90000L
-            long ttl = value.pending == true ? pendingTtl : 30000L
+            // fresh (hub_get_logs): the slot for this call's scope (deviceId/appId) counts only while
+            // about 5 s old. Not for a device read, whose continuation slot keeps its replay TTL.
+            long ttl = value.pending == true ? pendingTtl :
+                (deviceRead == null && args?.fresh == true && entry.key == key ? 5000L : 30000L)
             // Readers protect normal TTL expiry. A leaked counter must not reserve
             // one of the eight slots forever: recover after ten minutes in this
-            // phase. Worker completion resets at, preserving the full replay TTL;
+            // phase. Worker completion resets at, preserving the full replay TTL
+            // (except a fresh call's own slot, which expires after 5 s);
             // fetchId fencing prevents an expired worker publishing into a new slot.
             long age = now() - (value.at as Long)
             age >= 600000L || (age >= ttl && ((value.readers ?: 0) as Integer) == 0)
@@ -602,17 +606,18 @@ def _runNativeLogFetchBody(Map job = [:]) {
 // status (see toolGetHubLogs).
 private Map _logsModeArgs() {
     List shared = ["pattern", "patterns", "patternMode", "limit", "cursor", "pageSize"]
+    List jobs = shared + ["deviceId", "appId", "fresh"]
     return [
-        past: shared + ["level", "deviceId", "appId", "since", "until"],
-        devices: shared + ["deviceId", "sortBy"],
-        apps: shared + ["appId", "sortBy"],
+        past: shared + ["level", "minLevel", "summary", "fresh", "deviceId", "appId", "since", "until"],
+        devices: shared + ["deviceId", "sortBy", "fresh"],
+        apps: shared + ["appId", "sortBy", "fresh"],
         cloudCalls: shared + ["appId"],
         locationEvents: shared + ["since", "until"],
         hubEvents: shared + ["since", "until"],
-        scheduledJobs: shared + ["deviceId", "appId"],
-        runningJobs: shared + ["deviceId", "appId"],
-        hubActions: shared + ["deviceId", "appId"],
-        mcp: ["level", "component", "ruleId", "pattern", "patterns", "patternMode", "limit", "cursor"],
+        scheduledJobs: jobs,
+        runningJobs: jobs,
+        hubActions: jobs,
+        mcp: ["level", "minLevel", "summary", "component", "ruleId", "pattern", "patterns", "patternMode", "limit", "cursor"],
         status: []
     ]
 }
@@ -745,9 +750,7 @@ private Map _logsQuery(Map args, String mode) {
     if (args.sortBy != null && !(args.sortBy in ["pct", "count", "total", "stateSize", "name"])) {
         throw new IllegalArgumentException("sortBy must be one of pct, count, total, stateSize, name (got '${args.sortBy}')")
     }
-    if (args.level != null && !(args.level.toString().toLowerCase() in ["trace", "debug", "info", "warn", "error", "all"])) {
-        throw new IllegalArgumentException("level must be one of trace, debug, info, warn, error, all (got '${args.level}')")
-    }
+    List levels = _logsLevelArgs(args)
     Map patterns = _logsPatterns(args)
     Date since = _logsTimeArg("since", args.since)
     Date until = _logsTimeArg("until", args.until)
@@ -765,10 +768,59 @@ private Map _logsQuery(Map args, String mode) {
     else if (mode in ["past", "locationEvents", "hubEvents"]) limit = 100
     else limit = 0
     return [patterns: patterns, since: since, until: until, limit: limit, deviceId: deviceId, appId: appId,
-            sortBy: args.sortBy ?: "pct", level: args.level?.toString()?.toLowerCase(),
+            sortBy: args.sortBy ?: "pct", level: levels,
             // pageSize alone starts paging from the first row.
             cursor: args.cursor != null ? args.cursor : (args.pageSize != null ? "" : null),
             pageSize: args.pageSize != null ? (args.pageSize as Integer) : 100]
+}
+
+// The levels a past or mcp row may have, or null for every row. minLevel keeps its level and each more
+// severe one, so a row whose level is none of these never passes it. Also holds the summary and fresh
+// checks, the cursor refusals included, since every mode that takes either of them passes through here.
+private List _logsLevelArgs(Map args) {
+    for (String flag in ["summary", "fresh"]) {
+        def value = args[flag]
+        if (value != null && !(value instanceof Boolean)) {
+            throw new IllegalArgumentException("${flag} must be true or false (got '${value.toString().take(40)}').")
+        }
+    }
+    List levels = ["trace", "debug", "info", "warn", "error"]
+    String level = args.level?.toString()?.toLowerCase()
+    if (level != null && !(level in levels + ["all"])) {
+        throw new IllegalArgumentException("level must be one of trace, debug, info, warn, error, all (got '${args.level}')")
+    }
+    // Truthy, not non-null: a mode list passes cursor '' to every tab, which is a first page.
+    if (args.fresh == true && args.cursor) {
+        throw new IllegalArgumentException("fresh applies to the first page only: call with cursor '' (or none), then follow nextCursor without fresh")
+    }
+    if (args.summary == true && args.cursor) {
+        throw new IllegalArgumentException("summary returns counts, not pages: drop cursor")
+    }
+    if (args.minLevel == null) return level && level != "all" ? [level] : null
+    if (level && level != "all") throw new IllegalArgumentException("level and minLevel are mutually exclusive: set only one")
+    int at = levels.indexOf(args.minLevel.toString().toLowerCase())
+    if (at < 0) throw new IllegalArgumentException("minLevel must be one of trace, debug, info, warn, error (got '${args.minLevel}')")
+    return levels.drop(at)
+}
+
+// summary: counts over every row that passed the filters, in place of the rows. Levels are lowercased
+// because the hub writes past rows as WARN/INFO while the MCP log writes warn/info. Sources are capped
+// at 50 to bound the response, busiest first with ties by name so the order is stable.
+private Map _logsSummary(List rows, String sourceField) {
+    Map byLevel = [:]
+    Map bySource = [:]
+    for (Map row in rows) {
+        String lv = row.level?.toString()?.toLowerCase() ?: ""
+        String src = row[sourceField]?.toString() ?: ""
+        byLevel.put(lv, ((byLevel[lv] ?: 0) as int) + 1)
+        bySource.put(src, ((bySource[src] ?: 0) as int) + 1)
+    }
+    List ranked = bySource.entrySet().sort { a, b -> b.value <=> a.value ?: a.key <=> b.key }
+    Map top = [:]
+    for (e in ranked.take(50)) top.put(e.key, e.value)
+    Map out = [byLevel: byLevel, bySource: top]
+    if (ranked.size() > 50) out.sourcesOmitted = ranked.size() - 50
+    return out
 }
 
 private void _logsCheckPageSize(pageSize) {
@@ -1059,7 +1111,7 @@ private Map _pastLogs(Map args, Map query) {
         if (entry == null) continue
         boolean hubLocal = entry.remove("hubLocalTime") == true
         entry.remove("sourceId")
-        if (query.level && query.level != "all" && entry.level?.toLowerCase() != query.level) continue
+        if (query.level != null && !(entry.level?.toLowerCase() in query.level)) continue
         if (!_logsRowMatches(entry, fields, query.patterns)) continue
         if (query.since != null || query.until != null) {
             Date at = _pastLogTime(entry, hubLocal ? hubZone : TimeZone.getTimeZone("UTC"))
@@ -1068,23 +1120,31 @@ private Map _pastLogs(Map args, Map query) {
         }
         entries << entry
     }
-    // The rows are already filtered above (the hub scoped the read), so _logsPage only limits and
-    // pages them here.
-    Map out = [mode: "past"] + _logsPage("past", entries, query + [patterns: [single: null, list: []], since: null, until: null, deviceId: null, appId: null])
+    // The rows are already filtered above (the hub scoped the read), so a summary counts them as they
+    // are and _logsPage only limits and pages them.
+    Map out = [mode: "past"] + (args.summary == true ? [matched: entries.size()] + _logsSummary(entries, "name") :
+        _logsPage("past", entries, query + [patterns: [single: null, list: []], since: null, until: null, deviceId: null, appId: null]))
     out.total = rows.size()
     if (unparseable > 0) out.timeFilterUnparseable = unparseable
     if (fetchedAt != null) out.snapshot = [fetchedAt: fetchedAt, ageMs: Math.max(0L, now() - (fetchedAt as Long))]
+    if (args.summary == true) {
+        _pastLogsNoiseNote(out, entries.count { _isBenignRmInternalNoise(it.message) } as int)
+        return out
+    }
     if ((out.entries.sum(0) { (it.message?.length() ?: 0) + (it.name?.length() ?: 0) + 120 } as int) > _responseSizeLimitBytes()) {
         out.entries.each { it.message = it.message?.take(200) }
         out.truncated = true
         out.note = "Log messages truncated to fit response size limit"
     }
-    int noise = out.entries.count { _isBenignRmInternalNoise(it.message) }
+    _pastLogsNoiseNote(out, out.entries.count { _isBenignRmInternalNoise(it.message) } as int)
+    return out
+}
+
+private void _pastLogsNoiseNote(Map out, int noise) {
     if (noise > 0) {
         out.benignRmNoiseCount = noise
         out.benignRmNoiseNote = "${noise} of these entr${noise == 1 ? 'y is' : 'ies are'} known-benign RM-internal noise (RM 5.1's own 'periodic' method logging an NPE on params.n while it renders the periodic sub-page during a periodic-trigger build). NON-FATAL, NOT an MCP-tool failure -- the trigger bakes correctly. Safe to ignore."
     }
-    return out
 }
 
 private Date _pastLogTime(Map entry, TimeZone zone) {
@@ -1313,11 +1373,12 @@ private Map _logsJsonProvenance(Map snap) {
             budgeted: _logsJsonUsesBackgroundFetch()]
 }
 
-private Map _logsJsonFreshSnapshot() {
+// withinFiveSeconds: hub_get_logs fresh, which accepts a snapshot only while about 5 s old.
+private Map _logsJsonFreshSnapshot(boolean withinFiveSeconds) {
     synchronized (LOGS_JSON_SNAPSHOT) {
         def snap = LOGS_JSON_SNAPSHOT.snapshot
         if (snap instanceof Map && snap.at instanceof Long
-                && now() - (snap.at as Long) < _logsJsonSnapshotTtlMs()) return snap
+                && now() - (snap.at as Long) < (withinFiveSeconds ? 5000L : _logsJsonSnapshotTtlMs())) return snap
         return null
     }
 }
@@ -1398,11 +1459,13 @@ private Map _logsJsonRecentFetchError() {
 }
 
 // Resolve the snapshot for one request. Exactly one of:
-//   [state: "ready", snapshot: ...]   a snapshot inside its TTL (fetched inline when unbudgeted)
+//   [state: "ready", snapshot: ...]   a snapshot inside its TTL (5 s when the caller passed fresh;
+//                                     fetched inline when unbudgeted)
 //   [state: "pending"]                a budgeted request whose worker has not landed yet
 //   [state: "failed", error: ...]     the most recent worker failure; a retry is already scheduled
 def _logsJsonSnapshot(Map args) {
-    def fresh = _logsJsonFreshSnapshot()
+    boolean wantFresh = args?.fresh == true
+    def fresh = _logsJsonFreshSnapshot(wantFresh)
     if (fresh != null) return [state: "ready", snapshot: fresh]
     if (!_logsJsonUsesBackgroundFetch()) return [state: "ready", snapshot: _logsJsonFetchAndPublish()]
     def failure = _logsJsonRecentFetchError()
@@ -1416,7 +1479,7 @@ def _logsJsonSnapshot(Map args) {
     // remainingBudget bounds the loop even when the clock does not advance between pauses.
     long remainingBudget = Math.max(0L, deadline - now())
     while (true) {
-        fresh = _logsJsonFreshSnapshot()
+        fresh = _logsJsonFreshSnapshot(wantFresh)
         if (fresh != null) return [state: "ready", snapshot: fresh]
         failure = _logsJsonRecentFetchError()
         if (failure != null) return [state: "failed", error: failure.message]
@@ -2995,12 +3058,15 @@ def _getAllToolDefinitions_partDiagnostics() {
     def defs = { [
         [
             name: "hub_get_logs",
-            description: """Read tabs of the hub's Logs page, one or a list, or the MCP app's own log. The stats and job tabs are cached for 30 s.""",
+            description: """Read tabs of the hub's Logs page, one or a list, or the MCP app's own log. The stats and job tabs are cached for 30 s; fresh accepts a read about 5 s old at most. See hub_get_tool_guide(section='performance_diagnostics').""",
             inputSchema: [
                 type: "object",
                 properties: [
                     mode: [anyOf: [[type: "string", enum: _logsModeArgs().keySet() as List], [type: "array", items: [type: "string", enum: _logsModeArgs().keySet() as List]]], default: "past", description: "A Logs page tab, or a list of them. past = log history; devices/apps = runtime stats; locationEvents = mode, HSM and variable changes; hubEvents = reboots and low memory; mcp = this app's own log; status = its level. A list takes only arguments every listed tab accepts."],
                     level: [type: "string", enum: ["trace", "debug", "info", "warn", "error", "all"], description: "past and mcp."],
+                    minLevel: [type: "string", enum: ["trace", "debug", "info", "warn", "error"], description: "past and mcp: this level and more severe. Not with level."],
+                    summary: [type: "boolean", description: "past and mcp: counts byLevel and bySource over every matching row, instead of rows (not the devices/apps summary block)."],
+                    fresh: [type: "boolean", description: "past, stats and job tabs: use a cached read only if about 5 s old at most."],
                     deviceId: [type: "string", description: "Numeric device id to scope past logs, stats or jobs to."],
                     appId: [type: "string", description: "Numeric app id, the same way."],
                     pattern: [type: "string", maxLength: 100, description: "Case-insensitive regex over the row's name, and its message, methodName, descriptionText or value where it has one; mcp: component and message. No backreferences."],

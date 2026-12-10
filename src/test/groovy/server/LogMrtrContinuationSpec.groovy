@@ -99,6 +99,48 @@ class LogMrtrContinuationSpec extends ToolSpecBase {
         hubGet.calls.size() == 1
     }
 
+    def "a fresh past read uses the background read only while it is at most 5 s old"() {
+        given:
+        def reads = new AtomicLong(0)
+        hubGet.register('/logs/past/json') { params ->
+            JsonOutput.toJson(["2026-09-06 12:00:00.000\tINFO\tapp|42|Example|read ${reads.incrementAndGet()}".toString()])
+        }
+        def plain = [tool: 'hub_get_logs', args: [appId: '42']]
+        def fresh = [tool: 'hub_get_logs', args: [appId: '42', fresh: true]]
+        def first = call('hub_read_diagnostics', plain)
+        script.runNativeLogFetch(runInMillisCalls[0][2].data as Map)
+        assert mcpDriver.parseInner(call('hub_read_diagnostics', plain, first.result.requestState)).entries[0].message.endsWith('read 1')
+
+        when: 'a fresh call while the read is young'
+        def young = call('hub_read_diagnostics', fresh)
+
+        then: 'served from it, no new read'
+        young.result.resultType == 'complete'
+        mcpDriver.parseInner(young).entries[0].message.endsWith('read 1')
+        runInMillisCalls.size() == 1
+
+        when: 'a fresh call 5 s later, and its continuation before the new read lands'
+        long at = script.now()
+        NOW_OVERRIDE.set({ -> at + 5000L })
+        def pending = call('hub_read_diagnostics', fresh)
+        def waiting = call('hub_read_diagnostics', fresh, pending.result.requestState)
+
+        then: 'one new read in the same slot, which the continuation waits on'
+        pending.result.resultType == 'input_required'
+        waiting.result.resultType == 'input_required'
+        runInMillisCalls.size() == 2
+        runInMillisCalls[1][2].data.key == '402:app:42'
+
+        when:
+        script.runNativeLogFetch(runInMillisCalls[1][2].data as Map)
+        def served = call('hub_read_diagnostics', fresh, waiting.result.requestState ?: pending.result.requestState)
+
+        then:
+        served.result.resultType == 'complete'
+        mcpDriver.parseInner(served).entries[0].message.endsWith('read 2')
+        reads.get() == 2
+    }
+
     def "failed native workers do not repeat and the next call can recover"() {
         given:
         hubGet.register('/logs/past/json') { params -> throw new IllegalStateException('503 unavailable') }

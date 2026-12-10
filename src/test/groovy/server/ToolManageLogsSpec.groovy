@@ -127,6 +127,170 @@ class ToolManageLogsSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
+    private static final String MIXED_PAST = JsonOutput.toJson([
+        'App 1\tdebug\tDebug msg\t2026-04-19 10:00:00.000\ttype',
+        'App 1\tinfo\tInfo msg\t2026-04-19 10:00:01.000\ttype',
+        'App 2\twarn\tWarn msg\t2026-04-19 10:00:02.000\ttype',
+        'App 2\terror\tError msg\t2026-04-19 10:00:03.000\ttype',
+        'App 2\terror\tError two\t2026-04-19 10:00:04.000\ttype',
+        'App 3\tfatal\tOdd level\t2026-04-19 10:00:05.000\ttype'
+    ])
+
+    def "hub_get_logs minLevel keeps that level and the more severe ones, never an unknown level"() {
+        given:
+        hubGet.register('/logs/past/json') { params -> MIXED_PAST }
+
+        when:
+        def result = script.toolGetHubLogs([minLevel: minLevel, level: level])
+
+        then:
+        result.entries*.level == expected
+        result.matched == expected.size()
+
+        where:
+        minLevel | level || expected
+        'warn'   | null  || ['error', 'error', 'warn']
+        'error'  | 'all' || ['error', 'error']
+        'trace'  | null  || ['error', 'error', 'warn', 'info', 'debug']
+        'WARN'   | null  || ['error', 'error', 'warn']
+    }
+
+    @spock.lang.Unroll
+    def "hub_get_logs via dispatch takes minLevel (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        hubGet.register('/logs/past/json') { params -> MIXED_PAST }
+
+        when:
+        def response = mcpDriver.callTool('hub_get_logs', [mode: 'past', minLevel: 'warn'])
+
+        then:
+        !response.result.isError
+        mcpDriver.parseInner(response).entries*.level == ['error', 'error', 'warn']
+
+        where:
+        useGateways << [true, false]
+    }
+
+    def "hub_get_logs summary counts every filtered past row by level and source, ignoring limit and pageSize"() {
+        given:
+        hubGet.register('/logs/past/json') { params -> MIXED_PAST }
+
+        when:
+        def result = script.toolGetHubLogs([summary: true, minLevel: 'info', limit: 1, pageSize: 1, cursor: ''])
+
+        then:
+        result.mode == 'past'
+        result.total == 6
+        result.matched == 4
+        result.byLevel == [info: 1, warn: 1, error: 2]
+        result.bySource == ['App 2': 3, 'App 1': 1]
+        (result.bySource.keySet() as List) == ['App 2', 'App 1']
+        !result.containsKey('entries')
+        !result.containsKey('nextCursor')
+        !result.containsKey('sourcesOmitted')
+    }
+
+    def "hub_get_logs summary keeps the 50 busiest sources and counts the rest"() {
+        given:
+        hubGet.register('/logs/past/json') { params ->
+            JsonOutput.toJson((1..60).collectMany { n ->
+                (1..(n == 7 ? 3 : 1)).collect { "Src ${String.format('%02d', n)}\tinfo\tm\t2026-04-19 10:00:00.000\ttype".toString() }
+            })
+        }
+
+        when:
+        def result = script.toolGetHubLogs([mode: 'past', summary: true])
+
+        then:
+        result.matched == 62
+        result.bySource.size() == 50
+        (result.bySource.keySet() as List)[0..1] == ['Src 07', 'Src 01']
+        result.sourcesOmitted == 10
+        result.byLevel.values().sum() == result.matched
+    }
+
+    @spock.lang.Unroll
+    def "hub_get_logs via dispatch returns a past summary (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        hubGet.register('/logs/past/json') { params -> MIXED_PAST }
+
+        when:
+        def inner = mcpDriver.parseInner(mcpDriver.callTool('hub_get_logs', [summary: true, pattern: 'error']))
+
+        then:
+        inner.matched == 2
+        inner.byLevel == [error: 2]
+        inner.bySource == ['App 2': 2]
+
+        where:
+        useGateways << [true, false]
+    }
+
+    def "hub_get_logs minLevel with summary counts current-firmware rows by lowercase level, a sourceless row under ''"() {
+        given:
+        hubGet.register('/logs/past/json') { params ->
+            JsonOutput.toJson([
+                '2026-04-19 10:00:00.000\tWARN\tapp|1|X|first warning',
+                '2026-04-19 10:00:01.000\tINFO\tapp|1|X|info line',
+                '2026-04-19 10:00:02.000\tERROR\tdev|7|Lamp|failed',
+                '2026-04-19 10:00:03.000\tWARN\tplain warning with no source prefix',
+                '2026-04-19 10:00:04.000\tDEBUG\tapp|1|X|debug line'
+            ])
+        }
+
+        when:
+        def result = script.toolGetHubLogs([mode: 'past', minLevel: 'warn', summary: true])
+
+        then:
+        result.total == 5
+        result.matched == 3
+        result.byLevel == [warn: 2, error: 1]
+        result.bySource == ['': 1, Lamp: 1, X: 1]
+        !result.containsKey('entries')
+    }
+
+    def "hub_get_logs past summary counts the benign RM noise among the matched rows"() {
+        given:
+        hubGet.register('/logs/past/json') { params ->
+            JsonOutput.toJson([
+                "Rule 1606\terror\tjava.lang.NullPointerException: Cannot get property 'n' on null object on line 1576 (method periodic)\t2026-04-19 10:00:01.000\ttype",
+                'App 1\tinfo\tordinary message\t2026-04-19 10:00:00.000\ttype'
+            ])
+        }
+
+        when:
+        def result = script.toolGetHubLogs([mode: 'past', summary: true])
+
+        then:
+        result.matched == 2
+        result.byLevel == [error: 1, info: 1]
+        result.benignRmNoiseCount == 1
+        result.benignRmNoiseNote.contains('NON-FATAL')
+        !result.containsKey('entries')
+    }
+
+    def "hub_get_logs with past and mcp listed takes summary and minLevel for both"() {
+        given:
+        hubGet.register('/logs/past/json') { params ->
+            JsonOutput.toJson(['2026-09-06 12:00:00.000\tWARN\tapp|1|A|careful', '2026-09-06 12:00:01.000\tINFO\tapp|1|A|hello'])
+        }
+        // The harness keeps the MCP log at error, so only error lines are stored.
+        2.times { script.mcpLog('error', 'server', "mcp failure ${it}") }
+
+        when:
+        def result = script.toolGetHubLogs([mode: ['past', 'mcp'], summary: true, minLevel: 'warn'])
+
+        then:
+        result.modes.keySet() as List == ['past', 'mcp']
+        result.modes.past.byLevel == [warn: 1]
+        result.modes.mcp.byLevel == [error: 2]
+        result.modes.mcp.bySource == [server: 2]
+        !result.modes.past.containsKey('entries')
+        !result.modes.mcp.containsKey('entries')
+    }
+
     def "hub_get_logs pattern searches the source name and the message (case-insensitive)"() {
         given:
         settingsMap.enableRead = true
@@ -515,7 +679,7 @@ class ToolManageLogsSpec extends ToolSpecBase {
         [mode: ['locationEvents', 'scheduledJobs'], deviceId: '5']        || "do not apply to log mode 'locationEvents'"
         [mode: ['apps', 'hubEvents'], sortBy: 'pct']                      || 'sortBy applies to devices, apps. A list of modes takes only arguments every listed mode accepts'
         [mode: ['mcp', 'status'], pattern: 'x']                           || "Parameters pattern do not apply to log mode 'status', which takes pageSize."
-        [mode: ['mcp', 'status'], pageSize: 5, since: '1h']               || "Parameters since do not apply to log mode 'mcp', which takes level, component, ruleId, pattern, patterns, patternMode, limit, cursor, pageSize."
+        [mode: ['mcp', 'status'], pageSize: 5, since: '1h']               || "Parameters since do not apply to log mode 'mcp', which takes level, minLevel, summary, component, ruleId, pattern, patterns, patternMode, limit, cursor, pageSize."
         [mode: ['hubEvents', 'locationEvents'], cursor: '']               || 'cursor pages one mode'
         [mode: ['hubEvents', 'nope']]                                     || 'Invalid log mode: nope'
         [mode: []]                                                        || 'at least one tab'
@@ -722,6 +886,46 @@ class ToolManageLogsSpec extends ToolSpecBase {
         'past'           | [since: '2026-13-01T00:00:00Z'] || 'no such date and time'
         'past'           | [since: '30']                   || "Cannot read since='30' as a time"
         'past'           | [until: 30]                     || "Cannot read until='30' as a time"
+        'past'           | [level: 'warn', minLevel: 'info'] || 'level and minLevel are mutually exclusive: set only one'
+        'mcp'            | [level: 'error', minLevel: 'warn'] || 'level and minLevel are mutually exclusive: set only one'
+        'past'           | [minLevel: 'all']               || "minLevel must be one of trace, debug, info, warn, error (got 'all')"
+        'mcp'            | [minLevel: 'fatal']             || "minLevel must be one of trace, debug, info, warn, error (got 'fatal')"
+        'past'           | [summary: true, cursor: '5']    || 'summary returns counts, not pages: drop cursor'
+        'mcp'            | [summary: true, cursor: '5']    || 'summary returns counts, not pages: drop cursor'
+        'past'           | [fresh: true, cursor: '5']      || "fresh applies to the first page only: call with cursor '' (or none), then follow nextCursor without fresh"
+        'scheduledJobs'  | [fresh: true, cursor: '100']    || "fresh applies to the first page only: call with cursor '' (or none), then follow nextCursor without fresh"
+        'past'           | [summary: 'true']               || "summary must be true or false (got 'true')."
+        'mcp'            | [summary: 'true']               || "summary must be true or false (got 'true')."
+        'past'           | [fresh: 1]                      || "fresh must be true or false (got '1')."
+        'devices'        | [fresh: 1]                      || "fresh must be true or false (got '1')."
+        'devices'        | [minLevel: 'warn']              || "minLevel applies to past, mcp"
+        'scheduledJobs'  | [summary: true]                 || "summary applies to past, mcp"
+        'mcp'            | [fresh: true]                   || "fresh applies to past, devices, apps, scheduledJobs, runningJobs, hubActions"
+        'cloudCalls'     | [fresh: true]                   || "Parameters fresh do not apply to log mode 'cloudCalls'"
+    }
+
+    @spock.lang.Unroll
+    def "via dispatch: hub_get_logs refuses #args as a tool error before reading anything (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+
+        when:
+        def response = mcpDriver.callTool('hub_get_logs', args)
+
+        then:
+        response.error == null
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains(says)
+        hubGet.calls.empty
+
+        where:
+        [args, says, useGateways] << [[
+            [[level: 'warn', minLevel: 'info'], 'level and minLevel are mutually exclusive'],
+            [[mode: 'mcp', summary: true, cursor: '5'], 'summary returns counts, not pages: drop cursor'],
+            [[mode: 'scheduledJobs', fresh: true, cursor: '100'], "then follow nextCursor without fresh"],
+            [[mode: 'mcp', summary: 'true'], "summary must be true or false (got 'true')."],
+            [[mode: 'hubEvents', minLevel: 'warn'], "Parameters minLevel do not apply to log mode 'hubEvents'"]
+        ], [true, false]].combinations().collect { [it[0][0], it[0][1], it[1]] }
     }
 
     def "via dispatch: a hub_get_logs filter from an older catalog is refused, not ignored"() {
@@ -2007,6 +2211,72 @@ class ToolManageLogsSpec extends ToolSpecBase {
         fetches.get() == 2
     }
 
+    def "fresh uses a /logs/json snapshot only while it is at most 5 s old, refetching inline when unbudgeted"() {
+        given:
+        def fetches = new java.util.concurrent.atomic.AtomicInteger(0)
+        hubGet.register('/logs/json') { params -> fetches.incrementAndGet(); logsJsonWithJobs(fetches.get()) }
+        def virtualNow = new java.util.concurrent.atomic.AtomicLong(1234567890000L)
+        NOW_OVERRIDE.set({ -> virtualNow.get() })
+
+        when:
+        def cached = script.toolGetHubLogs([mode: 'scheduledJobs'])
+        virtualNow.addAndGet(4999L)
+        def young = script.toolGetHubLogs([mode: 'scheduledJobs', fresh: true])
+        virtualNow.addAndGet(1L)
+        def refetched = script.toolGetHubLogs([mode: 'scheduledJobs', fresh: true])
+        def after = script.toolGetHubLogs([mode: 'apps'])
+
+        then: 'a 4.999 s old snapshot serves fresh; at 5 s fresh fetches again, and plain reads share the new one'
+        cached.count == 1
+        young.count == 1
+        young.snapshot.ageMs == 4999L
+        refetched.count == 2
+        refetched.snapshot.ageMs == 0L
+        fetches.get() == 2
+        after.snapshot.fetchedAt == refetched.snapshot.fetchedAt
+        runInMillisCalls.isEmpty()
+    }
+
+    @spock.lang.Unroll
+    def "a relay-bound fresh read past 5 s schedules the background fetch, and its repeat waits on that fetch (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        settingsMap.relayBudgetMs = 6000
+        script.metaClass._isCloudRequest = { -> true }
+        def fetches = new java.util.concurrent.atomic.AtomicInteger(0)
+        hubGet.register('/logs/json') { params -> fetches.incrementAndGet(); logsJsonWithJobs(fetches.get()) }
+        def virtualNow = new java.util.concurrent.atomic.AtomicLong(1234567890000L)
+        NOW_OVERRIDE.set({ -> virtualNow.get() })
+        PAUSE_EXECUTION_OVERRIDE.set({ Long ms -> virtualNow.addAndGet(ms) })
+        mcpDriver.callTool('hub_get_logs', [mode: 'scheduledJobs'])
+        script.runLogsJsonFetch(runInMillisCalls[0][2].data as Map)
+        virtualNow.addAndGet(5000L)
+
+        when: 'inside the 30 s TTL a plain read is served from the cache, a fresh one is not'
+        def cached = mcpDriver.parseInner(mcpDriver.callTool('hub_get_logs', [mode: 'scheduledJobs']))
+        def pending = mcpDriver.parseInner(mcpDriver.callTool('hub_get_logs', [mode: 'scheduledJobs', fresh: true]))
+        def repeat = mcpDriver.parseInner(mcpDriver.callTool('hub_get_logs', [mode: 'scheduledJobs', fresh: true]))
+
+        then: 'one new fetch, which the repeat waits on'
+        cached.count == 1
+        pending.status == 'in_progress'
+        repeat.status == 'in_progress'
+        runInMillisCalls.size() == 2
+
+        when: 'it lands'
+        script.runLogsJsonFetch(runInMillisCalls[1][2].data as Map)
+        def served = mcpDriver.parseInner(mcpDriver.callTool('hub_get_logs', [mode: 'scheduledJobs', fresh: true]))
+
+        then:
+        served.count == 2
+        served.snapshot.ageMs < 5000L
+        fetches.get() == 2
+        runInMillisCalls.size() == 2
+
+        where:
+        useGateways << [true, false]
+    }
+
     def "a relay-bound legacy hub_get_logs job read schedules the background fetch, answers in_progress, then serves the landed snapshot"() {
         given:
         settingsMap.relayBudgetMs = 6000
@@ -2652,6 +2922,55 @@ class ToolManageLogsSpec extends ToolSpecBase {
         then:
         result.count == 1
         result.entries[0].message == 'e1'
+    }
+
+    def "hub_get_logs mcp takes minLevel and summary"() {
+        given:
+        seedDebugLogHistory([
+            entries: [
+                [timestamp: 1L, level: 'debug', component: 'server', message: 'd1'],
+                [timestamp: 2L, level: 'warn',  component: 'rules',  message: 'w1'],
+                [timestamp: 3L, level: 'error', component: 'rules',  message: 'e1'],
+                [timestamp: 4L, level: 'error', component: 'server', message: 'e2']
+            ],
+            config: [logLevel: 'debug', maxEntries: 100]
+        ])
+
+        when:
+        def rows = script.toolGetHubLogs([mode: 'mcp', minLevel: 'warn'])
+        def summary = script.toolGetHubLogs([mode: 'mcp', minLevel: 'warn', summary: true, limit: 1])
+
+        then:
+        rows.entries*.message == ['w1', 'e1', 'e2']
+        summary.totalStored == 4
+        summary.matched == 3
+        summary.byLevel == [warn: 1, error: 2]
+        summary.bySource == [rules: 2, server: 1]
+        !summary.containsKey('entries')
+    }
+
+    @spock.lang.Unroll
+    def "hub_get_logs via dispatch returns an mcp summary (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        seedDebugLogHistory([
+            entries: [
+                [timestamp: 1L, level: 'info',  component: 'server', message: 'i1'],
+                [timestamp: 2L, level: 'error', component: 'rules',  message: 'e1']
+            ],
+            config: [logLevel: 'debug', maxEntries: 100]
+        ])
+
+        when:
+        def inner = mcpDriver.parseInner(mcpDriver.callTool('hub_get_logs', [mode: 'mcp', summary: true]))
+
+        then:
+        inner.matched == 2
+        inner.byLevel == [info: 1, error: 1]
+        inner.bySource == [rules: 1, server: 1]
+
+        where:
+        useGateways << [true, false]
     }
 
     def "hub_get_logs filters by ruleId"() {

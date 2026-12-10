@@ -15654,6 +15654,41 @@ def updated() {}
         assert second["fetchedAt"] >= first["fetchedAt"], f"snapshot moved backwards: {second} vs {first}"
         if second["fetchedAt"] == first["fetchedAt"]:
             assert second["ageMs"] >= first["ageMs"], f"snapshot age moved backwards: {second} vs {first}"
+        # fresh answers from a read at most about 5 s old.
+        def read(args: dict) -> dict:
+            # Over a budgeted transport a past read with no kept read for its scope answers
+            # in_progress first; ask again until its background read lands.
+            for _ in range(10):
+                out = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": args})
+                if out.get("status") != "in_progress":
+                    return out
+                time.sleep(1)
+            return out
+        fresh = read({"mode": "scheduledJobs", "fresh": True, "cursor": ""})
+        assert isinstance(fresh.get("entries"), list), f"fresh jobs read: {fresh}"
+        assert 0 <= fresh["snapshot"]["ageMs"] < 5000, f"fresh must not answer from an older snapshot: {fresh['snapshot']}"
+        self._expect_tool_refusal("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {
+            "mode": "scheduledJobs", "fresh": True, "cursor": "100"}}, "fresh applies to the first page only")
+        # past: the same for its background read (only a budgeted read reports a snapshot), plus
+        # minLevel and summary over every matching row.
+        fresh_past = read({"mode": "past", "fresh": True, "limit": 1})
+        assert isinstance(fresh_past.get("entries"), list), f"fresh past read: {fresh_past}"
+        if "snapshot" in fresh_past:
+            assert 0 <= fresh_past["snapshot"]["ageMs"] < 5000, f"fresh past read too old: {fresh_past['snapshot']}"
+        severe = read({"mode": "past", "minLevel": "warn", "limit": 50})
+        assert isinstance(severe.get("entries"), list), f"past minLevel read: {severe}"
+        assert all((e.get("level") or "").lower() in ("warn", "error") for e in severe["entries"]), \
+            f"minLevel warn must keep only warn and error rows: {severe}"
+        summary = read({"mode": "past", "summary": True, "minLevel": "info", "limit": 1})
+        assert "entries" not in summary and summary["matched"] <= summary["total"], f"past summary: {summary}"
+        assert sum(summary["byLevel"].values()) == summary["matched"], f"byLevel must count every matching row: {summary}"
+        assert {k.lower() for k in summary["byLevel"]} <= {"info", "warn", "error"}, f"summary must honour minLevel: {summary}"
+        assert len(summary["bySource"]) <= 50 and \
+            sum(summary["bySource"].values()) <= summary["matched"], f"bySource: {summary}"
+        assert ("sourcesOmitted" in summary) == (sum(summary["bySource"].values()) < summary["matched"]), \
+            f"sourcesOmitted must appear exactly when bySource is capped: {summary}"
+        counts = list(summary["bySource"].values())
+        assert counts == sorted(counts, reverse=True), f"bySource must list the busiest source first: {summary}"
 
     @test("system_tools")
     def test_get_logs_location_and_hub_events(self) -> None:
@@ -15746,6 +15781,25 @@ def updated() {}
         # A backreference is the one regex form whose matching time the hub does not bound.
         self._expect_tool_refusal("hub_read_diagnostics", {
             "tool": "hub_get_logs", "args": {"mode": "mcp", "pattern": "(a+)+\\1"}}, "(a backreference)")
+        # minLevel keeps that level and the more severe ones; summary counts every matching row instead.
+        # It expects rows because each refusal above logged a warning.
+        severe = self.client.call_tool("hub_read_diagnostics", {
+            "tool": "hub_get_logs", "args": {"mode": "mcp", "minLevel": "warn", "limit": 0}})
+        assert severe.get("entries") and all(e.get("level") in ("warn", "error") for e in severe["entries"]), \
+            f"minLevel warn must keep the refusals' lines and nothing below warn: {severe}"
+        summary = self.client.call_tool("hub_read_diagnostics", {
+            "tool": "hub_get_logs", "args": {"mode": "mcp", "minLevel": "warn", "summary": True, "limit": 1}})
+        assert "entries" not in summary and sum(summary["byLevel"].values()) == summary["matched"], f"mcp summary: {summary}"
+        assert summary["matched"] >= len(severe["entries"]) and summary["matched"] <= summary["totalStored"], \
+            f"summary ignores limit and counts every matching row: {summary} vs {len(severe['entries'])} rows"
+        assert sum(summary["bySource"].values()) == summary["matched"], f"bySource is per component: {summary}"
+        for args, needle in (({"mode": "past", "level": "warn", "minLevel": "info"}, "level and minLevel are mutually exclusive"),
+                             ({"mode": "mcp", "summary": True, "cursor": "5"}, "summary returns counts, not pages: drop cursor"),
+                             ({"mode": "mcp", "minLevel": "fatal"}, "minLevel must be one of"),
+                             ({"mode": "mcp", "summary": "true"}, "summary must be true or false"),
+                             ({"mode": "hubEvents", "minLevel": "warn"}, "minLevel applies to past, mcp"),
+                             ({"mode": "mcp", "fresh": True}, "Parameters fresh do not apply to log mode 'mcp'")):
+            self._expect_tool_refusal("hub_read_diagnostics", {"tool": "hub_get_logs", "args": args}, needle)
         # Past logs are not this tool's to delete: the refusal names hub_reboot instead of rebooting.
         self._expect_tool_refusal("hub_manage_logs", {"tool": "hub_delete_logs", "args": {"mode": "past", "confirm": True}},
                                   "hub_reboot(confirm=true, purgeLogs=true)")
