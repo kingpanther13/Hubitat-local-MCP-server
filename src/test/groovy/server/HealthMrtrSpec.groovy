@@ -343,30 +343,32 @@ class HealthMrtrSpec extends ToolSpecBase {
         RADIO                  | 'LAN'
     }
 
+    // A one-response tools/call: the modern era through scan(), a legacy era (null = headerless) directly.
+    private Map oneCall(String version, Map args) {
+        if (version == '2026-07-28') return scan(null, RADIO, args)
+        if (version != null) mcpDriver.pushHeaders(['MCP-Protocol-Version': version])
+        mcpDriver.pushBody([jsonrpc: '2.0', id: ++mcpDriver.lastSentId, method: 'tools/call',
+            params: [name: RADIO, arguments: args]])
+        script.handleMcpRequest()
+        mcpDriver.parseResponseJson() as Map
+    }
+
     def 'a radio read runs inline in one response: #label'() {
         given:
         script.metaClass._isCloudRequest = { cloud }
         settingsMap.relayBudgetMs = relayBudgetMs
         settingsMap.remove('lanBudgetMs')
+        hubGet.register('/hub/zwaveDetails/json') { JsonOutput.toJson([enabled: true]) }
 
         when:
-        def response
-        if (version == '2026-07-28') {
-            response = scan(null, RADIO, args)
-        } else {
-            if (version != null) mcpDriver.pushHeaders(['MCP-Protocol-Version': version])
-            mcpDriver.pushBody([jsonrpc: '2.0', id: ++mcpDriver.lastSentId, method: 'tools/call',
-                params: [name: RADIO, arguments: args]])
-            script.handleMcpRequest()
-            response = mcpDriver.parseResponseJson() as Map
-        }
+        def response = oneCall(version, args)
         def payload = mcpDriver.parseInner(response)
 
         then: 'legacy-era results carry no resultType'
         response.result.resultType == (version == '2026-07-28' ? 'complete' : null)
         response.result.requestState == null
         response.result.isError != true
-        payload.zigbeeData.channel == 20
+        payload.zigbeeData?.channel == (args.radio == 'zwave' ? null : 20)
         payload.channelScan*.channel == (scans ? [11, 15] : null)
         hubGet.calls*.path.count(SCAN_PATH) == scans
         scanTimeouts == (scans ? [90] : [])
@@ -377,12 +379,34 @@ class HealthMrtrSpec extends ToolSpecBase {
 
         where:
         label                      | cloud | relayBudgetMs | version      | args                                         | scans
-        'no relay budget'          | true  | 0             | '2026-07-28' | SCAN                                         | 1
         'LAN without lanBudgetMs'  | false | 6000          | '2026-07-28' | SCAN                                         | 1
-        'legacy headerless'        | true  | 6000          | null         | SCAN                                         | 1
-        'legacy 2025-11-25'        | true  | 6000          | '2025-11-25' | SCAN                                         | 1
+        'LAN legacy headerless'    | false | 6000          | null         | SCAN                                         | 1
         'no includeChannelScan'    | true  | 6000          | '2026-07-28' | [radio: 'zigbee']                            | 0
         'includeChannelScan false' | true  | 6000          | '2026-07-28' | [radio: 'zigbee', includeChannelScan: false] | 0
+        // No scan runs for a Z-Wave read, so nothing is refused.
+        'Z-Wave over cloud legacy' | true  | 6000          | null         | [radio: 'zwave', includeChannelScan: true]   | 0
+    }
+
+    // The cloud relay drops a one-response scan long before it ends, so such a call is refused before it starts one.
+    def 'a cloud channel scan that cannot continue is refused before any hub call: #label'() {
+        given:
+        settingsMap.relayBudgetMs = relayBudgetMs
+
+        when:
+        def response = oneCall(version, args)
+
+        then:
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.startsWith("A Zigbee channel scan takes about 20 seconds and cannot be answered over the cloud by this client. Call the hub's LAN address, or use an MCP 2026-07-28 client with the cloud time budget on.")
+        hubGet.calls.empty
+        runInMillisCalls.empty
+
+        where:
+        label                | relayBudgetMs | version      | args
+        'no relay budget'    | 0             | '2026-07-28' | SCAN
+        'legacy headerless'  | 6000          | null         | SCAN
+        'legacy 2025-11-25'  | 6000          | '2025-11-25' | SCAN
+        'omitted radio'      | 6000          | null         | [includeChannelScan: true]
     }
 
     def 'a channel scan that lands inside the first observe window answers complete in one response'() {

@@ -8,15 +8,19 @@ def toolGetRadioDetails(args) {
     // A truthy non-boolean (even the string "false") would start a scan, and inline: the background read
     // takes only a literal true.
     def scan = args.includeChannelScan
-    if (scan != null && !(scan instanceof Boolean)) {
-        // The name rides the shared message template, which costs the class constant pool less than a new literal.
-        String name = "includeChannelScan"
-        throw new IllegalArgumentException("${name} must be a boolean (true or false), got: ${scan}")
-    }
     // Normalize case so clients that capitalize the arg (e.g. "Matter") still dispatch.
     def radio = args.radio?.toString()?.toLowerCase()
-    if (radio != null && !(radio in ["zwave", "zigbee", "matter"]))
-        throw new IllegalArgumentException("radio must be 'zwave', 'zigbee', or 'matter' (or omit for both Z-Wave and Zigbee)")
+    // The name rides the shared message template, and one throw serves every refusal: both cost the class
+    // constant pool less than separate literals and throws.
+    String name = "includeChannelScan"
+    // __reqT0 reaches this leaf only on the one-response path (a continuation reads the background snapshot,
+    // and the background worker drops the key). Over the cloud relay that response is dropped long before a
+    // scan ends, so the call is refused before the scan starts.
+    String refusal = scan != null && !(scan instanceof Boolean) ? "${name} must be a boolean (true or false), got: ${scan}" :
+        radio != null && !(radio in ["zwave", "zigbee", "matter"]) ? "radio must be 'zwave', 'zigbee', or 'matter' (or omit for both Z-Wave and Zigbee)" :
+        scan && radio != "zwave" && radio != "matter" && args.__reqT0 != null && _isCloudRequest() ?
+            "A Zigbee channel scan takes about 20 seconds and cannot be answered over the cloud by this client. Call the hub's LAN address, or use an MCP 2026-07-28 client with the cloud time budget on." : null
+    if (refusal) throw new IllegalArgumentException(refusal)
     def result
     if (radio == "zwave") result = toolGetZwaveDetails(args)
     else if (radio == "zigbee") result = toolGetZigbeeDetails(args)
@@ -2060,15 +2064,18 @@ def toolSetZwave(args) {
     def hasEnabled = args.containsKey("enabled")
     def hasConfig = (args.region != null || args.longRangeChannel != null)
     def hasStack = args.zwaveJs != null
-    if (!hasEnabled && !hasConfig && !hasStack) {
-        throw new IllegalArgumentException("Specify enabled (true/false), region + longRangeChannel, or zwaveJs (true/false).")
-    }
-    if (hasStack && (hasEnabled || hasConfig)) {
-        throw new IllegalArgumentException("zwaveJs switches the Z-Wave stack and reboots the hub; send it on its own call, without enabled/region/longRangeChannel.")
-    }
+    def enabled = args.enabled
+    String name = "enabled"
+    // Each branch returns, so a second group would be dropped unread; a string "true" would read as
+    // false and take the disable path. One throw serves every refusal, which costs the class constant pool less.
+    String refusal = !hasEnabled && !hasConfig && !hasStack ? "Specify enabled (true/false), region + longRangeChannel, or zwaveJs (true/false)." :
+        hasStack && (hasEnabled || hasConfig) ? "zwaveJs switches the Z-Wave stack and reboots the hub; send it on its own call, without enabled/region/longRangeChannel." :
+        hasEnabled && hasConfig ? "One operation per call; got ${args.keySet().intersect([name, "region", "longRangeChannel"])}." :
+        hasEnabled && !(enabled instanceof Boolean) ? "${name} must be a boolean (true or false), got: ${enabled}" :
+        hasStack && !(args.zwaveJs instanceof Boolean) ? "zwaveJs must be true (switch to Z-Wave JS) or false (switch back to the legacy stack)." : null
+    if (refusal) throw new IllegalArgumentException(refusal)
 
     if (hasStack) {
-        if (!(args.zwaveJs instanceof Boolean)) throw new IllegalArgumentException("zwaveJs must be true (switch to Z-Wave JS) or false (switch back to the legacy stack).")
         requireDestructiveConfirm(args.confirm)
         boolean toJs = (args.zwaveJs == true)
         // The running stack decides: the same stack is a no-op (so a repeat never reboots twice),
@@ -2103,7 +2110,6 @@ def toolSetZwave(args) {
     }
 
     if (hasEnabled) {
-        boolean enabled = (args.enabled == true)
         if (!enabled) requireDestructiveConfirm(args.confirm)
         try {
             def resp = _radioGet("/hub/zwave/enable/${enabled}")
@@ -2183,12 +2189,11 @@ def toolSetZigbee(args) {
 
     if (hasPingDevice) {
         def pd = _zwArgObject(args.pingDevice, "pingDevice", ["deviceId", "enabled"])
-        if (pd.deviceId == null || pd.enabled == null) {
-            throw new IllegalArgumentException("pingDevice requires {deviceId, enabled} -- toggle keep-alive pinging for one Zigbee device.")
-        }
-        if (!(pd.enabled instanceof Boolean)) {
-            throw new IllegalArgumentException("pingDevice.enabled must be a boolean (true or false), got: ${pd.enabled}")
-        }
+        // A string "true" would otherwise read as false and turn pinging off.
+        def on = pd.enabled
+        String refusal = pd.deviceId == null || on == null ? "pingDevice requires {deviceId, enabled} -- toggle keep-alive pinging for one Zigbee device." :
+            !(on instanceof Boolean) ? "pingDevice.enabled must be a boolean (true or false), got: ${on}" : null
+        if (refusal) throw new IllegalArgumentException(refusal)
         _requireDeviceToolAccess(pd.deviceId)
         if (!(_fetchDeviceFullJson(pd.deviceId)?.device instanceof Map)) {
             return [success: false, isError: true,
@@ -2196,7 +2201,6 @@ def toolSetZigbee(args) {
                 note: "Use the numeric Hubitat device ID and verify the device exists before retrying."]
         }
         try {
-            boolean on = (pd.enabled == true)
             def resp = _radioGet("/hub/zigbee/updatePingDevice/${java.net.URLEncoder.encode(pd.deviceId.toString(), 'UTF-8')}/${on}")
             mcpLog("info", "hub-admin", "Zigbee keep-alive ping ${on ? 'on' : 'off'} for device ${pd.deviceId} via MCP")
             return [success: true, radio: "zigbee", pingDevice: [deviceId: pd.deviceId.toString(), enabled: on],
@@ -3110,7 +3114,7 @@ def _getAllToolDefinitions_partDiagnostics() {
                     nodeId: [type: "string", description: "Per-node status for this id (Z-Wave, or Matter commissioning with radio='matter').[[FLAT_TRIM]] On Z-Wave JS it adds the interview details and link-test status.[[/FLAT_TRIM]]"],
                     includeStatus: [type: "boolean", description: "Attach lifecycle status pollers under result.status. Default false.[[FLAT_TRIM]] Repair, join, exclude, antenna test, node replace, Zigbee, Z-Wave JS readiness, Z-Wave local backup, batch firmware.[[/FLAT_TRIM]]"],
                     includeLogs: [type: "boolean", description: "Matter chip-tool logs under result.matterLogs.[[FLAT_TRIM]] Default false.[[/FLAT_TRIM]]"],
-                    includeChannelScan: [type: "boolean", description: "Run a fresh Zigbee channel energy scan (about 20 seconds) into result.channelScan. Send one at a time: an overlapping scan returns partial results.[[FLAT_TRIM]] Zigbee or omitted radio only. On MCP 2026-07-28 over a time-budgeted transport the call returns a requestState to continue with; over the cloud that waits about 40 seconds, then ends in slow_read_timeout and the scan's rows are lost. Other clients wait for the whole scan in one response, which works over the LAN but not the cloud relay. A failed scan returns channelScan.error and channelScan.note. Default false.[[/FLAT_TRIM]]"],
+                    includeChannelScan: [type: "boolean", description: "Run a fresh Zigbee channel energy scan (about 20 seconds) into result.channelScan. Send one at a time: an overlapping scan returns partial results.[[FLAT_TRIM]] Zigbee or omitted radio only. On MCP 2026-07-28 over a time-budgeted transport the call returns a requestState to continue with; over the cloud that waits about 40 seconds, then ends in slow_read_timeout and the scan's rows are lost. Other clients wait for the whole scan in one response over the LAN; over the cloud relay their call is refused before any scan starts. A failed scan returns channelScan.error and channelScan.note. Default false.[[/FLAT_TRIM]]"],
                     includeSmartStart: [type: "boolean", description: "Z-Wave SmartStart list under result.smartStart.[[FLAT_TRIM]] Default false.[[/FLAT_TRIM]]"],
                     includeFirmware: [type: "boolean", description: "Attach firmware-eligible Z-Wave devices + files under result.firmware. Default false.[[FLAT_TRIM]] With nodeId also that node's targets, offered updates (updateId), progress, and batch candidates.[[/FLAT_TRIM]]"],
                     includeDevices: [type: "boolean", description: "[[FLAT_TRIM]]Attach Zigbee devices with their last-message time under result.zigbeeDevices. Default false.[[/FLAT_TRIM]]"],

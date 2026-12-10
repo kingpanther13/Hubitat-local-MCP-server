@@ -726,18 +726,21 @@ class RadioGatewaySpec extends ToolSpecBase {
         hubGet.calls*.path == ['/hub/zigbee/enable/true']
     }
 
-    def "hub_set_zigbee enabled=false with confirm and a fresh backup disables the radio"() {
+    def "hub_set_#radio enabled=false with confirm and a fresh backup disables the radio"() {
         given:
         enableWrite()
-        hubGet.register('/hub/zigbee/enable/false') { p -> 'ok' }
+        hubGet.register("/hub/${radio}/enable/false".toString()) { p -> 'ok' }
 
         when:
-        def r = script.toolSetZigbee([enabled: false, confirm: true])
+        def r = script."toolSet${radio.capitalize()}"([enabled: false, confirm: true])
 
         then:
         r.success == true
         r.enabled == false
-        hubGet.calls*.path == ['/hub/zigbee/enable/false']
+        hubGet.calls*.path == ["/hub/${radio}/enable/false".toString()]
+
+        where:
+        radio << ['zigbee', 'zwave']
     }
 
     def "hub_call_matter enable hits /hub/matter/enable/true with a reboot warning"() {
@@ -1181,6 +1184,34 @@ class RadioGatewaySpec extends ToolSpecBase {
         'string pingInactive'   | [pingInactive: 'false']                                                         | 'pingInactive must be a boolean (true or false), got: false'
         'enabled + pingDevice'  | [enabled: false, confirm: true, pingDevice: [deviceId: '5', enabled: true]]     | 'One operation per call; got ['
         'settings + pingDevice' | [rebuildOnReboot: true, pingDevice: [deviceId: '5', enabled: true]]             | 'One operation per call; got ['
+    }
+
+    // A string "true" used to read as false and disable the radio, and a region sent with enabled was dropped unread.
+    @spock.lang.Unroll
+    def "dispatch: hub_set_zwave refuses #label before any hub call or confirm check"() {
+        given:
+        enableWrite()
+
+        when:
+        def response = mcpDriver.callTool('hub_set_zwave', args)
+        String error = mcpDriver.parseInner(response).error
+
+        then:
+        response.result.isError == true
+        error.startsWith(expected)
+        args.keySet().findAll { it != 'confirm' }.every { error.contains(it) }
+        !error.contains('SAFETY CHECK')
+        hubGet.calls.isEmpty()
+
+        where:
+        label                        | args                                  | expected
+        'string enabled'             | [enabled: 'true']                     | 'enabled must be a boolean (true or false), got: true'
+        'string enabled with confirm'| [enabled: 'true', confirm: true]      | 'enabled must be a boolean (true or false), got: true'
+        'numeric enabled'            | [enabled: 1]                          | 'enabled must be a boolean (true or false), got: 1'
+        'null enabled'               | [enabled: null]                       | 'enabled must be a boolean (true or false), got: null'
+        'enabled + region'           | [enabled: false, region: 'EU']        | 'One operation per call; got ['
+        'enabled + longRangeChannel' | [enabled: true, longRangeChannel: 1]  | 'One operation per call; got ['
+        'zwaveJs alone rule kept'    | [zwaveJs: true, enabled: true]        | 'zwaveJs switches the Z-Wave stack and reboots the hub; send it on its own call'
     }
 
     def "hub_set_zigbee settings refuses to fabricate an unspecified flag when current state lacks it"() {
