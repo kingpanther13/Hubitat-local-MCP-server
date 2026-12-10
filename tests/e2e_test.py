@@ -699,8 +699,6 @@ class HubitatMcpClient:
         # actually observed. Kept as a list so repeated intentional refusals
         # authorize the same number of matching log lines, no more.
         self._expected_validation_logs: list[str] = []
-        # Mask token for safe logging: show first 4 chars only
-        self._masked_token = access_token[:4] + "..." if len(access_token) > 4 else "****"
 
     def _log(self, msg: str) -> None:
         if self.verbose:
@@ -20830,15 +20828,13 @@ def main() -> None:
     # Refused before anything is built: this runner (every mode, --cleanup-only included) sweeps
     # and pins settings, and it does that on the sacrificial test hub only.
     refuse_unless_ci_test_hub(config["hub_url"])
-    masked_token = config["access_token"][:4] + "..." \
-        if len(config["access_token"]) > 4 else "****"
-
     print("=" * 60)
     print("Hubitat MCP Server — E2E Test Runner")
     print("=" * 60)
     print(f"  Hub:   {hub_label(config['hub_url'])}")
     print(f"  App:   {config['app_id']}")
-    print(f"  Token: {masked_token}")
+    # Only whether it is set: GitHub masks the whole secret in logs, not a slice of it.
+    print(f"  Token: {'set' if config['access_token'] else 'missing'}")
     print()
 
     client = HubitatMcpClient(
