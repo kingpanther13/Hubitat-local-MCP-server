@@ -832,6 +832,13 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         later.baselineReused == false
         files.size() == 2
         !second.containsKey('retention')
+
+        and: 'the reply names the app, while the stored entry keeps the rm-rule key and type that restore and listing go by'
+        [first, second, later].every { it.appId == 504 && !it.containsKey('ruleId') && !it.rollbackScope.contains('rule') }
+        first.rollbackScope == "Restoring this baseline returns app 504 to its state at ${script.formatTimestamp(first.timestamp as Long)}.".toString()
+        second.rollbackScope == "Restoring this baseline reverts every edit to app 504 since ${script.formatTimestamp(first.timestamp as Long)}.".toString()
+        first.backupKey.startsWith('rm-rule_504_')
+        backupIndex[first.backupKey].type == 'rm-rule' && backupIndex[first.backupKey].ruleId == 504
     }
 
     def "a reused baseline refuses a rule that no longer exists, without rendering its page"() {

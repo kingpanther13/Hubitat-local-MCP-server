@@ -1408,6 +1408,103 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         posts.isEmpty()
     }
 
+    // _rmCheckRuleHealth's shape: broken, disabledActions and brokenRows are null when unread, and marked gets the rows read.
+    private void ruleHealth(Map health, List rows) {
+        script.metaClass._rmCheckRuleHealth = { Integer id, Map marked = null ->
+            gets << "health:${id}".toString()
+            if (marked != null && rows != null) marked.rows = rows
+            [ok: false, unreadable: false, disabledTriggers: [], issues: []] + health
+        }
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason, boolean strict = false, String key = null, String page = null ->
+            gets << "backup:${id}".toString(); [backupKey: "rm-rule_${id}_x".toString()]
+        }
+    }
+
+    @Unroll
+    def 'an update of a rule that is already broken, or whose health cannot be read, is refused before its backup and any render: #label'() {
+        given:
+        settingsMap.backupBeforeRuleEdits = true
+        existing(91L, type)
+        ruleHealth(health, rows)
+
+        when:
+        def result = update(91L, [fields: [comments: 'x']])
+
+        then:
+        result.success == false && result.partial == false
+        result.appId == 91L && !result.containsKey('ruleId')
+        result.broken == health.broken
+        result.checkErrors == health.checkErrors
+        result.error == error
+        result.note.contains("operation:'form'")
+        gets == ['health:91']
+        posts.isEmpty()
+
+        where:
+        label                   | type              | health                                                                                         | rows                                          || error
+        'a broken rule'         | 'Rule-5.1'        | [broken: true, disabledActions: [], brokenRows: [[kind: 'trigger', id: '5', setting: 'tDev5', text: 'Porch switch turns on']], checkErrors: []] | [[kind: 'trigger', id: '5']] || "Rule 91 is already broken: trigger 5 ('Porch switch turns on'); no change was written."
+        'a broken Button Rule'  | 'Button Rule-5.1' | [broken: true, disabledActions: null, brokenRows: [], checkErrors: []]                         | []                                            || 'Rule 91 is already broken; no change was written.'
+        'an unread broken flag' | 'Rule-5.1'        | [broken: null, disabledActions: [], brokenRows: [], checkErrors: ["the rule's broken() check failed (boom)"]] | [] || "Rule 91's broken flag could not be read before the write, so whether it is already broken is unknown; no change was written."
+        'an unread state'       | 'Rule-5.1'        | [broken: false, disabledActions: null, brokenRows: [], checkErrors: ['compiled-state read failed: boom']] | [] || "Rule 91's compiled state could not be read before the write, so it is not known to be intact; no change was written."
+        'unread marked rows'    | 'Rule-5.1'        | [broken: false, disabledActions: [], brokenRows: null, checkErrors: ['labels: boom']]          | null                                          || "Rule 91's marked rows could not be read before the write, so a newly marked row would go unnoticed; no change was written."
+    }
+
+    def 'a rule whose page marks a row without being broken is updated, its health read before the backup'() {
+        given:
+        settingsMap.backupBeforeRuleEdits = true
+        existing(91L, 'Rule-5.1')
+        ruleHealth([broken: false, disabledActions: [], brokenRows: [[kind: 'condition', id: '4', setting: 'rDev_4', text: 'Lamp is on']], checkErrors: []], [[kind: 'condition', id: '4']])
+        List inputs = [input('comments', 'text')]
+        pages['/installedapp/configure/json/91'] = [page(91L, inputs), page(91L, inputs, [settings: [comments: 'x']])]
+
+        when:
+        def result = update(91L, [fields: [comments: 'x']])
+
+        then:
+        result.success
+        result.fieldsApplied == ['comments']
+        result.backup.backupKey == 'rm-rule_91_x'
+        gets.take(3) == ['health:91', 'backup:91', '/installedapp/configure/json/91']
+        posts.size() == 1
+    }
+
+    def 'a Notifier update reads no rule health'() {
+        given:
+        existing(70L)
+        ruleHealth([broken: true, disabledActions: [], brokenRows: [], checkErrors: []], [])
+        pages['/installedapp/configure/json/70'] = [page(70L, notifierInputs(), [settings: [origLabel: 'N']]),
+            page(70L, notifierInputs(), [settings: [origLabel: 'N', logging: 'true']])]
+
+        when:
+        def result = update(70L, [fields: [logging: true]])
+
+        then:
+        result.success
+        !gets.any { it.startsWith('health:') }
+    }
+
+    @Unroll
+    def 'an update of a broken rule through dispatch is an isError result with nothing written (useGateways=#useGateways)'() {
+        given:
+        settingsMap.useGateways = useGateways
+        existing(91L, 'Rule-5.1')
+        ruleHealth([broken: true, disabledActions: [], brokenRows: [], checkErrors: []], [])
+
+        when:
+        def response = mcpDriver.callTool('hub_set_native_app', [operation: 'update', appId: 91, args: [fields: [comments: 'x']], confirm: true])
+        def inner = mcpDriver.parseInner(response)
+
+        then:
+        response.result.isError == true
+        inner.success == false && inner.partial == false && inner.broken == true
+        inner.error == 'Rule 91 is already broken; no change was written.'
+        gets == ['health:91']
+        posts.isEmpty()
+
+        where:
+        useGateways << [true, false]
+    }
+
     def 'a button rule takes its backup before the first controller render'() {
         given:
         controller()

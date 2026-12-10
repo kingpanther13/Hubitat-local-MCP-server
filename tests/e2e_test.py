@@ -6944,6 +6944,10 @@ def updated() {}
                                                            "doorLedPin": "13", "lockErrorCode": "E42",
                                                            "p2": "temp", "p3": "pw1"}}, instance_id)
             assert first.get("success") is True, f"setting the password failed: {first}"
+            # The recovery point of an app that is not a rule names it as an app; its stored key stays rm-rule_.
+            scope = str((first.get("backup") or {}).get("rollbackScope"))
+            assert (first.get("backup") or {}).get("appId") == int(instance_id) and "ruleId" not in first["backup"] and \
+                f"app {instance_id} " in scope and "rule" not in scope, f"a user app's update backup is worded as a rule: {first.get('backup')}"
             # Credential-named text inputs: the form result masks them like hub_get_app_config does.
             form = self._native_app_form(instance_id, {"kind": "open"})
             shown = {f["name"]: f.get("value") for f in form.get("fields", []) if f["name"] in ("apiKey", "disarmPin")}
@@ -8572,6 +8576,11 @@ def updated() {}
             assert [(row.get("kind"), row.get("id")) for row in refused.get("brokenRows") or []] == [("trigger", "1")], refused
             assert "operation:'form'" in str(refused.get("note")), refused
             assert self._rm_backup_keys(edit_id) == backups_before, "a refused update took a backup"
+            # hub_set_native_app's update asks the same check before its backup, so Done never saves the broken rule.
+            native = self._native_app("update", {"fields": {"comments": "not written"}}, edit_id, refused=True)
+            assert "already broken: trigger 1 (" in str(native.get("error")) and native.get("partial") is False, native
+            assert native.get("appId") == int(edit_id) and native.get("broken") is True and "backup" not in native, native
+            assert self._rm_backup_keys(edit_id) == backups_before, "a refused native update took a backup"
             after = self._native_rule_document(edit_id)
             assert after.get("actions") == edit_doc.get("actions"), (edit_doc.get("actions"), after.get("actions"))
             assert after.get("health", {}).get("broken") is True, after

@@ -781,6 +781,30 @@ private String _ndFailureNote(boolean landed, boolean created, int stage = 0) {
     (written + recovery + " See hub_get_tool_guide(section='set_rule_reference').").toString()
 }
 
+// Why an edit of a rule is refused before its backup and any write, or null when it may go ahead; idKey is the id key
+// of the calling tool's results. A rule that is already broken is refused here, not reported broken after the write;
+// hub_get_rule reports the same health, so the read and the refusal agree. Only broken() refuses: a row Rule Machine's
+// page marks without calling the rule broken is editable in the Hubitat UI too.
+private Map _ndHealthRefusal(Long id, Map beforeHealth, Map marked, String idKey) {
+    if (beforeHealth.broken == true) {
+        String rows = beforeHealth.brokenRows ? ': ' + beforeHealth.brokenRows.collect { "${it.kind} ${it.id}" + (it.text ? " ('${it.text}')" : '') }.unique().join('; ') : ''
+        return [success: false, partial: false, (idKey): id, broken: true, brokenRows: beforeHealth.brokenRows, checkErrors: beforeHealth.checkErrors,
+            error: "Rule ${id} is already broken${rows}; no change was written.".toString(),
+            note: "Repair the broken rows first: open the rule with hub_set_rule(operation:'form') or in the Hubitat UI and replace or remove what refers to the missing device or variable, then retry. hub_get_rule lists the broken rows; see hub_get_tool_guide(section='set_rule_reference').".toString()]
+    }
+    // disabledActions stays null only when the rule's compiled state went unread or is malformed; the writes
+    // verify against that same state, so a rule whose state cannot be read is not edited either. Unread marked
+    // rows would let a newly marked row go unnoticed.
+    boolean unread = beforeHealth.broken == null || beforeHealth.disabledActions == null || beforeHealth.brokenRows == null || !marked.containsKey('rows')
+    if (!unread) return null
+    String why = beforeHealth.broken == null ? "broken flag could not be read before the write, so whether it is already broken is unknown" :
+        beforeHealth.disabledActions == null ? "compiled state could not be read before the write, so it is not known to be intact" :
+        "marked rows could not be read before the write, so a newly marked row would go unnoticed"
+    [success: false, partial: false, (idKey): id, broken: beforeHealth.broken, checkErrors: beforeHealth.checkErrors,
+        error: "Rule ${id}'s ${why}; no change was written.".toString(),
+        note: "checkErrors says why. Check that the hub answers with hub_get_info, then read the rule with hub_get_rule: send the update once its health reads broken:false and lists disabledActions and brokenRows. If it stays unreadable, check the rule in the Hubitat UI or with hub_set_rule(operation:'form') before editing it. See hub_get_tool_guide(section='set_rule_reference')."]
+}
+
 Map toolUpdateRuleDocument(Map args) {
     Long id = _ndId(args.ruleId)
     List changes = _ndChanges(args.changes)
@@ -792,31 +816,11 @@ Map toolUpdateRuleDocument(Map args) {
     try {
         _nrHandle(id)
         if (getAppByAppId(id)?.disabled == true) throw new IllegalArgumentException('Enable the native rule before editing its document')
-        // A rule that is already broken is refused here, not reported broken after the write; hub_get_rule reports the
-        // same health, so the read and the refusal agree. Only broken() refuses: a row Rule Machine's page marks
-        // without calling the rule broken is editable in the Hubitat UI, so the write is checked for new marks instead.
         // The health check's marked rows and conditions in use serve the batch check and the write's baseline, so the
         // rule's labels and settings are read once before the write.
         Map marked = [:]
-        Map beforeHealth = _rmCheckRuleHealth(id as Integer, marked)
-        if (beforeHealth.broken == true) {
-            String rows = beforeHealth.brokenRows ? ': ' + beforeHealth.brokenRows.collect { "${it.kind} ${it.id}" + (it.text ? " ('${it.text}')" : '') }.unique().join('; ') : ''
-            return [success: false, partial: false, ruleId: id, broken: true, brokenRows: beforeHealth.brokenRows, checkErrors: beforeHealth.checkErrors,
-                error: "Rule ${id} is already broken${rows}; no change was written.".toString(),
-                note: "Repair the broken rows first: open the rule with hub_set_rule(operation:'form') or in the Hubitat UI and replace or remove what refers to the missing device or variable, then retry. hub_get_rule lists the broken rows; see hub_get_tool_guide(section='set_rule_reference').".toString()]
-        }
-        // disabledActions stays null only when the rule's compiled state went unread or is malformed; the writes below
-        // verify against that same state, so a rule whose state cannot be read is not edited either. Unread marked
-        // rows would let a newly marked row go unnoticed.
-        boolean unread = beforeHealth.broken == null || beforeHealth.disabledActions == null || beforeHealth.brokenRows == null || !marked.containsKey('rows')
-        if (unread) {
-            String why = beforeHealth.broken == null ? "broken flag could not be read before the write, so whether it is already broken is unknown" :
-                beforeHealth.disabledActions == null ? "compiled state could not be read before the write, so it is not known to be intact" :
-                "marked rows could not be read before the write, so a newly marked row would go unnoticed"
-            return [success: false, partial: false, ruleId: id, broken: beforeHealth.broken, checkErrors: beforeHealth.checkErrors,
-                error: "Rule ${id}'s ${why}; no change was written.".toString(),
-                note: "checkErrors says why. Check that the hub answers with hub_get_info, then read the rule with hub_get_rule: send the update once its health reads broken:false and lists disabledActions and brokenRows. If it stays unreadable, check the rule in the Hubitat UI or with hub_set_rule(operation:'form') before editing it. See hub_get_tool_guide(section='set_rule_reference')."]
-        }
+        Map refusal = _ndHealthRefusal(id, _rmCheckRuleHealth(id as Integer, marked), marked, 'ruleId')
+        if (refusal) return refusal
         try { _ndPreflight(id, changes, marked) }
         catch (Exception failure) { return [success: false, partial: false, ruleId: id, error: failure.message?.toString()] }
         Map backup
