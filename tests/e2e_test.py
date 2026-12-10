@@ -3710,8 +3710,7 @@ class TestRunner:
         assert self._resilient_radio_write(
             "hub_call_zigbee", {"action": "rebuild_network"}, "hub_call_zigbee(rebuild_network)")
         # channel_scan was removed (it only fetched the scan page); the scan runs through
-        # hub_get_radio_details(includeChannelScan=true). No leg here runs a scan: a live scan drives
-        # the test hub's Zigbee radio, which the repo rules treat as ask-first. Spock covers the
+        # hub_get_radio_details(includeChannelScan=true). No leg here runs a scan; Spock covers the
         # scan and its continuation.
         refusal = self._expect_tool_refusal("hub_call_zigbee", {"action": "channel_scan"},
                                             "Unknown action 'channel_scan'")
@@ -3793,19 +3792,38 @@ class TestRunner:
         # A non-boolean is refused before any hub call. enabled is sent without confirm, so a
         # regression that read "true" as false stops at the confirm gate instead of disabling the radio.
         # rebuildOnReboot and pingInactive share this check. The settings write reads any string as
-        # false, so a refusal that failed would turn a setting off: each leg sends both settings and
-        # writes the values it read back before failing.
-        zigbee = (self.client.call_tool("hub_get_radio_details", {"radio": "zigbee"}).get("zigbeeData") or {})
+        # false, so a refusal that failed would turn a setting off: each leg sends both settings, and
+        # if it is not refused it restores the values it read first, then fails.
+        try:
+            details = self.client.call_tool("hub_get_radio_details", {"radio": "zigbee"})
+        except McpToolError:
+            details = None
+        except (McpError, requests.HTTPError) as exc:
+            if not any(code in str(exc) for code in ("502", "503", "504")):
+                raise
+            details = None
+        zigbee = details.get("zigbeeData") if isinstance(details, dict) else None
+        zigbee = zigbee if isinstance(zigbee, dict) else {}
         current = {"rebuildOnReboot": zigbee.get("rebuildNetworkOnReboot"),
                    "pingInactive": zigbee.get("inactiveDevicePingEnabled")}
-        # A hub without a Zigbee radio exposes neither setting, so there is nothing to send back.
-        for name in (current if all(isinstance(value, bool) for value in current.values()) else ()):
-            try:
-                self._expect_tool_refusal("hub_set_zigbee", {**current, name: str(current[name]).lower()},
-                                          f"{name} must be a boolean (true or false), got: {str(current[name]).lower()}")
-            except AssertionError:
-                self.client.call_tool("hub_set_zigbee", dict(current))
-                raise
+        if all(isinstance(value, bool) for value in current.values()):
+            for name in current:
+                sent = str(current[name]).lower()
+                try:
+                    self._expect_tool_refusal("hub_set_zigbee", {**current, name: sent},
+                                              f"{name} must be a boolean (true or false), got: {sent}")
+                except Exception:
+                    try:
+                        self.client.call_tool("hub_set_zigbee", dict(current))
+                    except Exception as restore_error:
+                        print(f"    hub_set_zigbee: restoring {current} failed: {restore_error}")
+                    raise
+        else:
+            # A hub that does not expose both settings (or whose read failed) gets single-key legs: the
+            # type check fires before any hub read, and such a hub has no settings to change.
+            for name in current:
+                self._expect_tool_refusal("hub_set_zigbee", {name: "true"},
+                                          f"{name} must be a boolean (true or false), got: true")
         refusal = self._expect_tool_refusal("hub_set_zigbee", {"enabled": "true"},
                                             "enabled must be a boolean (true or false), got: true")
         assert "SAFETY CHECK" not in refusal, f"the type check must come before the confirm gate: {refusal[:300]}"

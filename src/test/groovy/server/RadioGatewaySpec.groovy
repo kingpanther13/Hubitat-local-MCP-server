@@ -763,18 +763,22 @@ class RadioGatewaySpec extends ToolSpecBase {
         r.success == true
     }
 
-    def "hub_call_zigbee no longer offers channel_scan: the action is refused before any hub call"() {
-        given:
+    def "hub_call_zigbee's schema no longer offers channel_scan"() {
+        when:
         def action = script.getAllToolDefinitions().find { it.name == 'hub_call_zigbee' }.inputSchema.properties.action
 
+        then:
+        action.enum == ['radio_reboot', 'rebuild_network']
+        !action.description.contains('channel_scan')
+    }
+
+    def "hub_call_zigbee refuses a channel_scan action before any hub call"() {
         when:
         script.toolCallZigbee([action: 'channel_scan'])
 
         then:
         def ex = thrown(IllegalArgumentException)
         ex.message == "Unknown action 'channel_scan'. Valid: radio_reboot, rebuild_network. For a channel scan use hub_get_radio_details(includeChannelScan=true)."
-        action.enum == ['radio_reboot', 'rebuild_network']
-        !action.description.contains('channel_scan')
         hubGet.calls.isEmpty()
     }
 
@@ -825,11 +829,18 @@ class RadioGatewaySpec extends ToolSpecBase {
         timeouts == [90]
     }
 
+    static final String SCAN_FAILED_NOTE = 'A scan may still be running: wait a minute before another scan, and check that the Zigbee radio is enabled.'
+    static final String SCAN_GENERIC_ERROR = '/hub/zigbeeChannelScanJson returned an unexpected shape'
+
     @spock.lang.Unroll
     def "a failed channel scan is reported as an error, not as scan data, and the rest of the read stays: #label"() {
         given:
         hubGet.register('/hub/zigbeeDetails/json') { p -> JsonOutput.toJson([enabled: true, channel: 20]) }
         hubGet.register('/hub/zigbeeChannelScanJson', responder)
+        List warnings = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null ->
+            if (level == 'warn') warnings << message
+        }
 
         when:
         def r = script.toolGetRadioDetails([radio: 'zigbee', includeChannelScan: true])
@@ -838,16 +849,67 @@ class RadioGatewaySpec extends ToolSpecBase {
         r.zigbeeData.channel == 20
         r.channelScan instanceof Map
         r.channelScan.keySet() == ['error', 'note'] as Set
-        r.channelScan.error.toString().startsWith(expected)
-        r.channelScan.note == 'Check that the Zigbee radio is enabled, then retry once.'
-        !r.channelScan.error.toString().contains('<html')
+        r.channelScan.error == error
+        r.channelScan.note == SCAN_FAILED_NOTE
+        !r.channelScan.error.toString().toLowerCase().contains('<html')
+        !r.channelScan.error.toString().toLowerCase().contains('<!doctype')
+        warnings == ["hub_get_radio_details failed: ${error}${detail}".toString()]
 
         where:
-        label           | responder                                                  | expected
-        'fetch throws'  | { p -> throw new RuntimeException('Read timed out') }      | 'Failed to fetch /hub/zigbeeChannelScanJson: Read timed out'
-        'empty body'    | { p -> '' }                                                | '/hub/zigbeeChannelScanJson returned an unexpected shape'
-        'HTML body'     | { p -> '<html><body>Login</body></html>' }                 | '/hub/zigbeeChannelScanJson returned an unexpected shape'
-        'JSON object'   | { p -> JsonOutput.toJson([status: 'busy']) }               | '/hub/zigbeeChannelScanJson returned an unexpected shape'
+        label               | responder                                                         | error                                                          | detail
+        'fetch throws'      | { p -> throw new RuntimeException('Read timed out') }             | 'Failed to fetch /hub/zigbeeChannelScanJson: Read timed out'    | ''
+        'empty body'        | { p -> '' }                                                       | SCAN_GENERIC_ERROR                                             | ' (empty body: )'
+        'HTML body'         | { p -> '<html><body>Login</body></html>' }                        | SCAN_GENERIC_ERROR                                             | ' (String: <html><body>Login</body></html>)'
+        'DOCTYPE body'      | { p -> '<!DOCTYPE html><title>Error</title>' }                    | SCAN_GENERIC_ERROR                                             | ' (String: <!DOCTYPE html><title>Error</title>)'
+        // Markup anywhere, not only at the start, keeps the generic message.
+        'late markup'       | { p -> 'x' * 300 + '<html>' }                                     | SCAN_GENERIC_ERROR                                             | " (String: ${'x' * 200})"
+        'short text'        | { p -> 'Zigbee radio is busy' }                                   | 'Zigbee radio is busy'                                         | ' (String: Zigbee radio is busy)'
+        'long text'         | { p -> 'y' * 300 }                                                | 'y' * 200                                                      | " (String: ${'y' * 200})"
+        'JSON object'       | { p -> JsonOutput.toJson([status: 'busy']) }                      | '{"status":"busy"}'                                            | ' (Map: {"status":"busy"})'
+        'JSON with error'   | { p -> JsonOutput.toJson([error: 'Radio offline']) }              | 'Radio offline'                                                | ''
+    }
+
+    // What a hub without a Zigbee radio returns from the scan endpoint is not yet captured; today an
+    // empty row list is handed back as the scan itself, with no error.
+    def "an empty channel scan row list is returned as the scan"() {
+        given:
+        hubGet.register('/hub/zigbeeDetails/json') { p -> JsonOutput.toJson([enabled: true, channel: 20]) }
+        hubGet.register('/hub/zigbeeChannelScanJson') { p -> '[]' }
+
+        when:
+        def r = script.toolGetRadioDetails([radio: 'zigbee', includeChannelScan: true])
+
+        then:
+        r.channelScan == []
+        r.zigbeeData.channel == 20
+    }
+
+    @spock.lang.Unroll
+    def "the channel scan runs only for a Zigbee or omitted radio: #label"() {
+        given:
+        hubGet.register('/hub/zwaveDetails/json') { p -> JsonOutput.toJson([enabled: true]) }
+        hubGet.register('/hub/zigbeeDetails/json') { p -> JsonOutput.toJson([enabled: true, channel: 20]) }
+        hubGet.register('/hub/matterDetails/json') { p -> JsonOutput.toJson([enabled: true]) }
+        hubGet.register('/hub/zigbeeChannelScanJson') { p -> JsonOutput.toJson([[channel: 11]]) }
+        Map args = [includeChannelScan: true]
+        if (radio != null) args.radio = radio
+
+        when:
+        def r = script.toolGetRadioDetails(args)
+
+        then:
+        hubGet.calls*.path.count('/hub/zigbeeChannelScanJson') == scans
+        r.channelScan == (scans ? [[channel: 11]] : null)
+        // The scan lands at the top level in both shapes, beside zigbeeData or the zwave/zigbee pair.
+        scans == 0 || (radio == null ? r.zigbee instanceof Map && r.zwave instanceof Map : r.zigbeeData instanceof Map)
+        script._deviceSnapshotRead('hub_get_radio_details', args) == (scans == 1)
+
+        where:
+        label     | radio    | scans
+        'zigbee'  | 'zigbee' | 1
+        'omitted' | null     | 1
+        'zwave'   | 'zwave'  | 0
+        'matter'  | 'matter' | 0
     }
 
     @spock.lang.Unroll

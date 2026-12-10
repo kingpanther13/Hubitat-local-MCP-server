@@ -5,7 +5,8 @@ library(name: "McpDiagnosticsLib", namespace: "mcp", author: "kingpanther13", de
 // `case X:` label is rejected by the hub's Groovy parser (ambiguous
 // parameterless-closure vs open-block) even though hubitat_ci's parser accepts it.
 def toolGetRadioDetails(args) {
-    // Any non-boolean (even the string "false") would run the scan inline, outside the background read.
+    // A truthy non-boolean (even the string "false") would start a scan, and inline: the background read
+    // takes only a literal true.
     def scan = args.includeChannelScan
     if (scan != null && !(scan instanceof Boolean)) {
         // The name rides the shared message template, which costs the class constant pool less than a new literal.
@@ -23,7 +24,7 @@ def toolGetRadioDetails(args) {
     // OMIT (both-shape) is deliberately Z-Wave + Zigbee only -- Matter is opt-in
     // via radio="matter" so existing callers that omit radio keep their shape.
     else result = [zwave: toolGetZwaveDetails(args), zigbee: toolGetZigbeeDetails(args)]
-    _attachRadioIncludes(result, args)
+    _attachRadioIncludes(result, args, radio)
     return result
 }
 
@@ -34,12 +35,11 @@ def toolGetRadioDetails(args) {
 // its mixed pollers) always attach when requested so a both-shape call still sees
 // them. Errors are recorded per-include rather than thrown -- an absent radio or
 // older firmware should not fail the whole read.
-private void _attachRadioIncludes(result, args) {
+private void _attachRadioIncludes(result, args, String radio) {
     if (!(result instanceof Map)) return
 
     // Per-node state, radio-aware: Matter -> per-node commissioning poller; otherwise
-    // the Z-Wave node-state read (plain text; "Done" when idle). Encode the id.
-    def radio = args?.radio?.toString()?.toLowerCase()
+    // the Z-Wave node-state read (plain text; "Done" when idle). Encode the id. radio arrives lower-cased.
     def nodeId = args?.nodeId?.toString()?.trim()
     def zwData = null
     if (result.zwaveData instanceof Map) zwData = result.zwaveData
@@ -63,7 +63,9 @@ private void _attachRadioIncludes(result, args) {
 
     if (radio == "matter") result.wifiCredentials = _radioGetSafe("/hub/matter/wifiCredentials")
 
-    if (args?.includeDevices && radio != "matter" && radio != "zwave") result.zigbeeDevices = _zigbeeDeviceActivity()
+    // The Zigbee includes run for radio='zigbee' or an omitted radio; a Z-Wave or Matter read asked for no Zigbee work.
+    boolean zigbee = radio != "matter" && radio != "zwave"
+    if (args?.includeDevices && zigbee) result.zigbeeDevices = _zigbeeDeviceActivity()
 
     if (args?.backupJobId) {
         result.zwaveBackupJob = _radioGetSafe("/hub/zwave/localBackup/job/${URLEncoder.encode(args.backupJobId.toString(), 'UTF-8')}")
@@ -97,13 +99,22 @@ private void _attachRadioIncludes(result, args) {
 
     // The hub runs a fresh Zigbee energy scan on every GET of this endpoint (about 20 s, up to a minute).
     // Anything but a row list is a failed scan; never hand back an error page as scan data.
-    if (args?.includeChannelScan) {
+    if (args?.includeChannelScan && zigbee) {
         String path = "/hub/zigbeeChannelScanJson"
         def scan = _radioGetSafe(path, null, 90)
         if (!(scan instanceof List)) {
-            def error = (scan instanceof Map ? scan.error : null) ?: "${path} returned an unexpected shape"
-            mcpLog("warn", "hub-admin", "${error}")
-            scan = [error: error, note: "Check that the Zigbee radio is enabled, then retry once."]
+            def error = scan instanceof Map ? scan.error : null
+            String text = ""
+            if (!error) {
+                String body = scan instanceof Map ? groovy.json.JsonOutput.toJson(scan) : scan ?: ""
+                text = body.take(200)
+                // The hub's own words help; a login or error page (any markup) does not.
+                error = text && !(body =~ /<[^>]+>/) ? text : "${path} returned an unexpected shape"
+                text = " (${scan instanceof Map ? "Map" : scan ? "String" : "empty body"}: ${text})"
+            }
+            String tool = "hub_get_radio_details"
+            mcpLog("warn", "hub-admin", "${tool} failed: ${error}${text}")
+            scan = [error: error, note: "A scan may still be running: wait a minute before another scan, and check that the Zigbee radio is enabled."]
         }
         result.channelScan = scan
     }
@@ -462,9 +473,9 @@ private Map _hubReadSnapshot(Map query, Map args, Map deviceRead) {
     synchronized (NATIVE_LOG_SNAPSHOTS) {
         NATIVE_LOG_SNAPSHOTS.entrySet().findAll { entry ->
             Map value = entry.value as Map
-            // Health permits serial 30s traceroute + 90s speedtest + inventory/ping work. A radio worker runs the
-            // whole radio read: its details fetches, the 90s scan fetch and any other includes. Retention outlasts
-            // those HTTP deadlines; it is not a worker cancellation timer.
+            // Health permits serial 30s traceroute + 90s speedtest + inventory/ping work; a radio read's 90s scan
+            // fetch plus its usual detail reads fit in the same 240s. This is retention, not a worker cancellation
+            // timer: a worker that publishes after a sweep finds no slot with its fetchId and drops the result.
             long pendingTtl = value.work?.tool in ["hub_get_device_health", "hub_get_radio_details"] ? 240000L : 90000L
             long ttl = value.pending == true ? pendingTtl : 30000L
             // Readers protect normal TTL expiry. A leaked counter must not reserve
@@ -2147,7 +2158,7 @@ def toolSetZigbee(args) {
     if ([hasEnabled, hasChannel, hasSettings, hasPingDevice].count(true) > 1) {
         throw new IllegalArgumentException("One operation per call; got ${args.keySet().intersect(["enabled", "channel", "powerLevel", "rebuildOnReboot", "pingInactive", "pingDevice"])}.")
     }
-    // A string "true" would otherwise read as false: it would disable the radio or clear a setting.
+    // A string "true" would otherwise read as false: it would take the disable path or clear a setting.
     for (String name in ["enabled", "rebuildOnReboot", "pingInactive"]) {
         def value = args[name]
         if ((value != null || (name == "enabled" && hasEnabled)) && !(value instanceof Boolean)) {
@@ -3099,7 +3110,7 @@ def _getAllToolDefinitions_partDiagnostics() {
                     nodeId: [type: "string", description: "Per-node status for this id (Z-Wave, or Matter commissioning with radio='matter').[[FLAT_TRIM]] On Z-Wave JS it adds the interview details and link-test status.[[/FLAT_TRIM]]"],
                     includeStatus: [type: "boolean", description: "Attach lifecycle status pollers under result.status. Default false.[[FLAT_TRIM]] Repair, join, exclude, antenna test, node replace, Zigbee, Z-Wave JS readiness, Z-Wave local backup, batch firmware.[[/FLAT_TRIM]]"],
                     includeLogs: [type: "boolean", description: "Matter chip-tool logs under result.matterLogs.[[FLAT_TRIM]] Default false.[[/FLAT_TRIM]]"],
-                    includeChannelScan: [type: "boolean", description: "Run a fresh Zigbee channel energy scan (about 20 seconds, up to a minute) into result.channelScan. Send one at a time: an overlapping scan returns partial results.[[FLAT_TRIM]] On MCP 2026-07-28 over a time-budgeted transport the call answers in_progress and continues with requestState; other clients wait for the whole scan. Default false.[[/FLAT_TRIM]]"],
+                    includeChannelScan: [type: "boolean", description: "Run a fresh Zigbee channel energy scan (about 20 seconds) into result.channelScan. Send one at a time: an overlapping scan returns partial results.[[FLAT_TRIM]] Zigbee or omitted radio only. On MCP 2026-07-28 over a time-budgeted transport the call returns a requestState to continue with; over the cloud that waits about 40 seconds, then ends in slow_read_timeout and the scan's rows are lost. Other clients wait for the whole scan in one response, which works over the LAN but not the cloud relay. A failed scan returns channelScan.error and channelScan.note. Default false.[[/FLAT_TRIM]]"],
                     includeSmartStart: [type: "boolean", description: "Z-Wave SmartStart list under result.smartStart.[[FLAT_TRIM]] Default false.[[/FLAT_TRIM]]"],
                     includeFirmware: [type: "boolean", description: "Attach firmware-eligible Z-Wave devices + files under result.firmware. Default false.[[FLAT_TRIM]] With nodeId also that node's targets, offered updates (updateId), progress, and batch candidates.[[/FLAT_TRIM]]"],
                     includeDevices: [type: "boolean", description: "[[FLAT_TRIM]]Attach Zigbee devices with their last-message time under result.zigbeeDevices. Default false.[[/FLAT_TRIM]]"],

@@ -3380,8 +3380,8 @@ def _lanBudgetMs() {
 }
 
 // Positive budgets have a 6000 ms floor on both transports so eight Logs-page observation
-// slices cover the native fetch's 30 s timeout. A channel scan's 90 s fetch is not covered: a scan
-// that outlasts the eight slices ends in slow_read_timeout. Zero (off) passes through unchanged.
+// slices cover the native fetch's 30 s timeout (a channel scan's longer fetch is not covered:
+// see _logsJsonObserveWaitMs). Zero (off) passes through unchanged.
 private long _flooredBudgetMs(long configuredMs) {
     return configuredMs > 0L ? Math.max(6000L, configuredMs) : configuredMs
 }
@@ -3401,9 +3401,9 @@ def _maxConcurrentWrites() {
 }
 
 // The leaves that consume the __reqT0 request-start clock: partial-commit and serial-dispatch
-// loops that pause under the budget, the Logs-page reads and the snapshot reads (_mrtrSnapshotReadTools,
-// a radio read only with a channel scan) that observe their background worker under it, and the legacy
-// hub_list_devices page that ends early under it. Only these ever see the key; strict-arg leaves must not.
+// loops that pause under the budget, the Logs-page reads and the snapshot reads (_mrtrSnapshotReadTools;
+// for a radio read, only one with a channel scan) that observe their background worker under it, and the
+// legacy hub_list_devices page that ends early under it. Only these ever see the key; strict-arg leaves must not.
 def _budgetAwareTools() {
     return ["hub_call_rule", "hub_clone_native_app",
             "hub_import_native_app", "hub_call_device_command",
@@ -3424,12 +3424,11 @@ def _mrtrWriteTools() {
 }
 
 // Reads whose hub fetch can outrun the relay: it grows with hub (or rule) size, or is a Zigbee
-// channel scan, which the hub runs afresh on each read (about 20 s, up to a minute). They continue
-// under the same requestState contract as the writes above but never hold a write lease, never
-// count toward the write cap, and store no payload in their terminal record (a replay re-runs
-// the read from its cached snapshot; a snapshot read whose snapshot has expired refuses instead of
-// reading the hub again, so replaying a finished channel scan never starts a second scan). The leaf
-// itself answers status: "in_progress" while its background fetch is still running. Every member must also be in getReadOnlyToolNames().
+// channel scan. They continue under the same requestState contract as the writes above but never
+// hold a write lease, never count toward the write cap, and store no payload in their terminal
+// record: a replay re-reads the cached snapshot, and refuses once it has expired rather than read
+// the hub again (so a replay never starts a second scan).
+// Every member must also be in getReadOnlyToolNames().
 def _mrtrReadTools() {
     return ["hub_get_logs", "hub_get_info",
             "hub_report_issue", "hub_get_custom_rule", "hub_get_device", "hub_list_devices",
@@ -3442,11 +3441,14 @@ def _mrtrReadTools() {
 private Set _mrtrSnapshotReadTools() { ["hub_get_device", "hub_list_devices", "hub_get_device_health", "hub_list_rules", "hub_get_rule", "hub_get_radio_details"] as Set }
 
 // A waitFor runs inline on the request clock, so a budgeted transport ends it by the deadline. Only a
-// channel scan makes a radio read slow; every other radio read stays inline.
+// channel scan makes a radio read slow, and it runs only for a Zigbee or omitted radio (_attachRadioIncludes);
+// every other radio read stays inline. The radio match is exact to save constant-pool entries: a
+// capitalised "ZWave" still goes to the background, where it runs no scan and usually finishes within the first leg.
 private boolean _deviceSnapshotRead(leaf, leafArgs) {
     String tool = leaf?.toString()
     return _mrtrSnapshotReadTools().contains(tool) && !(leafArgs instanceof Map && leafArgs.waitFor != null) &&
-        (tool != "hub_get_radio_details" || (leafArgs instanceof Map && leafArgs.includeChannelScan == true))
+        (tool != "hub_get_radio_details" || (leafArgs instanceof Map && leafArgs.includeChannelScan == true &&
+            !(leafArgs.radio in ["zwave", "matter"])))
 }
 
 private def _executeWithDeviceReadContext(tool, Map args, Map context, boolean bpsChecked = false) {
@@ -4551,7 +4553,7 @@ private Map _mrtrCommitSlice(String stateId, Map rec, Map claim, Map executionAr
                     note: leaf == "hub_get_device_health" ?
                         "The health check may still be running, including any requested identify LED blink. Do not automatically retry: that starts another health check. This requestState only replays this timeout. Wait for the hub's probes to settle before deciding whether to run fewer probes." :
                         leaf == "hub_get_radio_details" ?
-                        "No hub state was changed. The channel scan may still be running, and an overlapping scan returns partial results; wait a minute before calling again." :
+                        "No hub state was changed. The channel scan may still be running, and an overlapping scan returns partial results; wait a minute before calling again. A scan slower than the cloud path's ~40 seconds should be run over the LAN endpoint." :
                         _mrtrSnapshotReadTools().contains(leaf) ?
                         "No hub state was changed. The background read may still be running. Start a fresh call with a smaller selection; if this repeats, inspect hub performance." :
                         "No hub state was changed. The log fetch is still running and its result is cached once it lands; repeat the identical call. If this repeats, inspect the hub's Logs page for a slow or failing fetch.",
@@ -12610,7 +12612,7 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 - includeTopology shape (Z-Wave/Zigbee only): Z-Wave returns nodes+connectors plus the raw route table; Zigbee returns children+neighbors+routes.
 - nodeId result location: Z-Wave node state lands under result.nodeState (plain text; 'Done' when idle); Matter commissioning status (radio='matter') lands under result.matterPairStatus.
 - includeStatus (result.status) contents: Z-Wave repair stage, heal-running flag, exclusion status, join discovery, antenna-test progress, node-replace status/info, and Zigbee network status (panId/extendedPanId/networkState). Matter commissioning status is per-node instead: radio='matter' + nodeId.
-- includeChannelScan: each read runs a fresh Zigbee energy scan (about 20 seconds, up to a minute) into result.channelScan. Send one at a time: an overlapping scan returns partial results. A client on MCP 2026-07-28 over a time-budgeted transport (the cloud relay by default; the LAN only when a LAN budget is set) gets status `in_progress` and continues with the returned requestState; other clients wait for the whole scan inline. A failed scan returns `channelScan.error` and `channelScan.note`; the rest of the read still returns.
+- includeChannelScan: each read runs a fresh Zigbee energy scan into result.channelScan, only for radio='zigbee' or an omitted radio (radio='zwave' or 'matter' runs none). A scan takes about 20 seconds (the hub's own page says about a minute). Send one at a time: an overlapping scan returns partial results. A client on MCP 2026-07-28 over a time-budgeted transport (the cloud relay by default; the LAN only when a LAN budget is set) receives a requestState and continues with it; over the cloud that path waits about 40 seconds, after which the read ends in `slow_read_timeout` and the scan's rows are lost. Other clients wait for the whole scan in one response, which works over the LAN but not over the cloud relay. A failed scan returns `channelScan.error` and `channelScan.note`; the rest of the read still returns.
 - includeSmartStart: each entry's nodeDSK feeds hub_call_zwave action='smartstart_delete'.
 - includeFirmware: shape {devices:[{nodeId,label}], files}; feeds hub_call_destructive_ops firmware actions. With nodeId it adds `firmware.node`: `details` (the device's firmware targets), `available` (updates the hub's firmware service offers, each with an updateId), `progress`, and `batchCandidates` (other nodes a batch run can include, Z-Wave JS).
 - includeStatus also carries `zwaveJs` (Z-Wave JS readiness, version and interview progress), `zwaveLocalBackup` ({available, entitled, firmwareVersion, zwaveJSVersion}) and `zwaveFirmwareBatch` (a batch firmware run; "requires Z-Wave JS" on the legacy stack).

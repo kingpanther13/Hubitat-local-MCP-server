@@ -8,7 +8,7 @@ import support.ToolSpecBase
 
 /**
  * hub_get_radio_details(includeChannelScan=true): the hub runs a fresh Zigbee energy scan on every
- * GET of /hub/zigbeeChannelScanJson (about 20 s on a hardware hub, up to a minute). A request that
+ * GET of /hub/zigbeeChannelScanJson (16-20 s measured on a hardware hub). A request that
  * carries the 2026-07-28 headers AND whose transport has a non-zero budget (relayBudgetMs over the
  * cloud, lanBudgetMs on the LAN) serves it from a background snapshot and continues; a legacy-era
  * request, an unbudgeted transport and every other radio read run inline.
@@ -52,7 +52,10 @@ class RadioScanMrtrSpec extends ToolSpecBase {
          lastHopRssi: rssi, nwkUpdateId: 0, panId: panId, stackProfile: 2]
     }
 
-    private static final String RADIO_TIMEOUT_NOTE = 'No hub state was changed. The channel scan may still be running, and an overlapping scan returns partial results; wait a minute before calling again.'
+    private static final String EXPIRED_MESSAGE = 'Invalid params: Invalid or expired requestState'
+    private static final String CHANGED_MESSAGE = 'Invalid params: requestState is not valid for this tool call.'
+
+    private static final String RADIO_TIMEOUT_NOTE = "No hub state was changed. The channel scan may still be running, and an overlapping scan returns partial results; wait a minute before calling again. A scan slower than the cloud path's ~40 seconds should be run over the LAN endpoint."
 
     // Continues until the clock passes elapsedMs after the first call started, or the call ends.
     private List continueUntil(Map args, String token, long startedAt, long elapsedMs) {
@@ -192,9 +195,10 @@ class RadioScanMrtrSpec extends ToolSpecBase {
         hubGet.calls.empty
     }
 
-    def 'a scan that lands about 20 s in completes within the continuation slices'() {
+    def 'a scan still running after 20 s of continuation legs is returned complete by the next leg'() {
         given:
         Map args = [radio: 'zigbee', includeChannelScan: true]
+        long window = script._logsJsonObserveWaitMs()
         long startedAt = clock.get()
         String token = call('hub_get_radio_details', args).result.requestState
         assert token != null
@@ -205,9 +209,11 @@ class RadioScanMrtrSpec extends ToolSpecBase {
         finish(queued)
         def complete = call('hub_get_radio_details', args, token)
 
-        then:
+        then: 'the first call and four continuations (4.5 s each over the cloud) pass 20 s'
+        window == 4500L
         legs.size() == 4
-        clock.get() - startedAt == 22500L   // the worker lands on the fifth 4.5 s window
+        clock.get() - startedAt == window * (legs.size() + 1)
+        clock.get() - startedAt >= 20000L
         legs.every { it.result.resultType == 'input_required' }
         complete.result.resultType == 'complete'
         complete.result.isError != true
@@ -232,8 +238,10 @@ class RadioScanMrtrSpec extends ToolSpecBase {
         legs.last().result.isError == true
         result.status == 'slow_read_timeout'
         result.note == RADIO_TIMEOUT_NOTE
-        legs.size() == 8
-        clock.get() - startedAt == 40500L   // nine 4.5 s cloud observe windows: the first call and eight continuations
+        legs.size() == script._mrtrMaxContinuationSlices()
+        // The first call and every continuation slice each wait one cloud observe window: about 40 s.
+        clock.get() - startedAt == script._logsJsonObserveWaitMs() * (script._mrtrMaxContinuationSlices() + 1)
+        clock.get() - startedAt == 40500L
         hubGet.calls.empty
     }
 
@@ -254,7 +262,7 @@ class RadioScanMrtrSpec extends ToolSpecBase {
         def payload = mcpDriver.parseInner(complete)
         payload.zigbeeData.channel == 20
         payload.channelScan.error == '/hub/zigbeeChannelScanJson returned an unexpected shape'
-        payload.channelScan.note == 'Check that the Zigbee radio is enabled, then retry once.'
+        payload.channelScan.note == 'A scan may still be running: wait a minute before another scan, and check that the Zigbee radio is enabled.'
     }
 
     @spock.lang.Unroll
@@ -297,7 +305,139 @@ class RadioScanMrtrSpec extends ToolSpecBase {
         then:
         first.result.requestState != null
         second.result.requestState != null
+        first.result.requestState != second.result.requestState
         queued.size() == 2
         hubGet.calls*.path.count('/hub/zigbeeChannelScanJson') == 2
+    }
+
+    def 'a scan that lands inside the first observe window answers complete in one response'() {
+        given:
+        RUN_IN_MILLIS_OVERRIDE.set({ List scheduled ->
+            runInMillisCalls << scheduled
+            finish(scheduled)
+        })
+
+        when:
+        def response = call('hub_get_radio_details', [radio: 'zigbee', includeChannelScan: true])
+
+        then:
+        response.result.resultType == 'complete'
+        response.result.requestState == null
+        response.result.isError != true
+        mcpDriver.parseInner(response).channelScan*.channel == [11, 15]
+        runInMillisCalls.size() == 1
+        hubGet.calls*.path.count('/hub/zigbeeChannelScanJson') == 1
+    }
+
+    def 'replaying a finished scan returns the same rows without a new scan, and is refused once its snapshot expires'() {
+        given:
+        Map args = [radio: 'zigbee', includeChannelScan: true]
+        String token = call('hub_get_radio_details', args).result.requestState
+        finish(runInMillisCalls[0])
+        long fetchedAt = clock.get()
+        def complete = call('hub_get_radio_details', args, token)
+        assert complete.result.resultType == 'complete'
+
+        when: 'within the 30 s snapshot TTL'
+        clock.set(fetchedAt + 20000L)
+        def replay = call('hub_get_radio_details', args, token)
+
+        then:
+        replay.result.resultType == 'complete'
+        mcpDriver.parseInner(replay).channelScan == mcpDriver.parseInner(complete).channelScan
+        hubGet.calls*.path.count('/hub/zigbeeChannelScanJson') == 1
+
+        when: 'past the TTL'
+        clock.set(fetchedAt + 30001L)
+        def expired = call('hub_get_radio_details', args, token)
+
+        then:
+        expired.result == null
+        expired.error.code == -32602
+        expired.error.message == EXPIRED_MESSAGE
+        hubGet.calls*.path.count('/hub/zigbeeChannelScanJson') == 1
+        runInMillisCalls.size() == 1
+    }
+
+    def 'a continuation that changes the arguments is refused without a hub call: #label'() {
+        given:
+        String token = call('hub_get_radio_details', [radio: 'zigbee', includeChannelScan: true]).result.requestState
+        assert token != null
+
+        when:
+        def changed = call('hub_get_radio_details', args, token)
+
+        then:
+        changed.result == null
+        changed.error.code == -32602
+        changed.error.message == CHANGED_MESSAGE
+        hubGet.calls.empty
+        runInMillisCalls.size() == 1
+
+        where:
+        label           | args
+        'flag false'    | [radio: 'zigbee', includeChannelScan: false]
+        'flag dropped'  | [radio: 'zigbee']
+    }
+
+    def 'a queued scan worker issues no scan once #gate is revoked after the first leg'() {
+        given:
+        Map args = [radio: 'zigbee', includeChannelScan: true]
+        String token = call('hub_read_diagnostics', args).result.requestState
+        assert token != null
+
+        when:
+        if (gate == 'the Read master') settingsMap.enableRead = false
+        if (gate == 'the tool override') settingsMap.disabled_tools = ['hub_get_radio_details']
+        finish(runInMillisCalls[0])
+        def denied = call('hub_read_diagnostics', args, token)
+
+        then:
+        hubGet.calls.empty
+        denied.error == null
+        denied.result.isError == true
+        mcpDriver.parseInner(denied).error == error
+
+        where:
+        gate                | error
+        'the Read master'   | "Read tools are disabled. Enable 'Read Tools' in MCP Rule Server app settings to use hub_get_radio_details."
+        'the tool override' | 'hub_get_radio_details is disabled in Advanced settings (Per-tool Overrides). Re-enable it in MCP Rule Server app settings.'
+
+    }
+
+    def 'over the LAN with no LAN budget a channel scan runs inline in one response'() {
+        given:
+        script.metaClass._isCloudRequest = { false }
+        settingsMap.remove('lanBudgetMs')
+
+        when:
+        def response = call('hub_get_radio_details', [radio: 'zigbee', includeChannelScan: true])
+
+        then:
+        response.result.resultType == 'complete'
+        response.result.requestState == null
+        mcpDriver.parseInner(response).channelScan*.channel == [11, 15]
+        runInMillisCalls.empty
+        scanTimeouts == [90]
+    }
+
+    def 'over the LAN with a LAN budget a channel scan continues'() {
+        given:
+        script.metaClass._isCloudRequest = { false }
+        settingsMap.lanBudgetMs = 6000
+        Map args = [radio: 'zigbee', includeChannelScan: true]
+
+        when:
+        def first = call('hub_get_radio_details', args)
+        String token = first.result.requestState
+        finish(runInMillisCalls[0])
+        def complete = call('hub_get_radio_details', args, token)
+
+        then:
+        first.result.resultType == 'input_required'
+        token != null
+        complete.result.resultType == 'complete'
+        mcpDriver.parseInner(complete).channelScan*.channel == [11, 15]
+        scanTimeouts == [90]
     }
 }
