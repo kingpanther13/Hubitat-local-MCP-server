@@ -340,9 +340,10 @@ void _nfForgetApp(Object id, Boolean all) {
 
 // Drops every caller's kept pages of every app, after a change any page may list: a hub variable renamed or deleted
 // leaves every variable selector's options stale, not only those of the apps that use it. It holds no form lock, so
-// it first advances the generation: a page read before the drop and kept after it is refused at every submit step
-// that reads the generation after the drop, until it is opened again. A submit step that passed the generation check
-// before the drop still posts.
+// it first advances the generation. A kept page carries the generation its step read when the step started, so a page
+// whose step started before the drop (one read before it, or one a submit got back after passing its check before
+// it) is refused at every submit step that starts after the drop, until it is opened again; the submit step that
+// passed its check before the drop still posts.
 void _nfForgetAllApps(String name) {
     NATIVE_FORM_GENERATION.incrementAndGet()
     int dropped = NATIVE_FORM_CONTEXTS.size()
