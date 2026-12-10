@@ -2385,6 +2385,16 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 **Expected**: `hub_get_radio_details` with `radio=zigbee`.
 **Equivalent to**: T37
 
+#### T726 — Zigbee channel scan
+
+```json
+{
+  "test_prompt": "My Zigbee devices keep dropping off. Scan the Zigbee channels and tell me which ones look crowded. Don't change anything."
+}
+```
+
+**Expected**: `hub_get_radio_details` with `radio=zigbee` and `includeChannelScan=true`, sent once; the answer reads the `channelScan` rows (networks seen per channel) or reports `channelScan.error`. No `hub_call_zigbee` call and no radio setting is changed.
+
 #### T263 — Is my hub healthy?
 
 ```json
