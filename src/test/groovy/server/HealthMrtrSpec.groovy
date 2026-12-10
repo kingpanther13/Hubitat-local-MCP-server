@@ -2,11 +2,25 @@ package server
 
 import groovy.json.JsonOutput
 import java.util.concurrent.atomic.AtomicLong
+import spock.lang.Shared
 import support.TestDevice
+import support.TestLocation
 import support.ToolSpecBase
 
+// Background-snapshot continuation for the two slow mcp-diagnostics-lib reads: the
+// hub_get_device_health probes and the hub_get_radio_details Zigbee channel scan.
 class HealthMrtrSpec extends ToolSpecBase {
+    private static final String RADIO = 'hub_get_radio_details'
+    private static final String SCAN_PATH = '/hub/zigbeeChannelScanJson'
+    private static final Map SCAN = [radio: 'zigbee', includeChannelScan: true]
+    // The radio read dereferences location.hub.
+    @Shared private TestLocation sharedLocation = new TestLocation()
     AtomicLong clock
+    List<Integer> scanTimeouts
+
+    def setupSpec() {
+        appExecutor.getLocation() >> sharedLocation
+    }
 
     def setup() {
         clock = new AtomicLong(1234567890000L)
@@ -18,11 +32,28 @@ class HealthMrtrSpec extends ToolSpecBase {
         settingsMap.useGateways = true
         settingsMap.relayBudgetMs = 6000
         script.metaClass._isCloudRequest = { true }
+        scanTimeouts = []
+        def mock = hubGet
+        def timeouts = scanTimeouts
+        script.metaClass.hubInternalGet = { String p, Map pp = [:], Integer t = 30 ->
+            if (p == SCAN_PATH) timeouts << t
+            mock.call(p, pp)
+        }
+        hubGet.register('/hub/zigbeeDetails/json') { JsonOutput.toJson([enabled: true, channel: 20]) }
+        hubGet.register(SCAN_PATH) {
+            JsonOutput.toJson([scanRow(11, -70, 255, 'A1B2', '00124B0001020304'),
+                               scanRow(15, -88, 120, 'C3D4', '00124B0005060708')])
+        }
     }
 
-    private Map call(String outer, Map leafArgs, String token = null) {
-        Map args = outer == 'hub_get_device_health' ? leafArgs :
-            [tool: 'hub_get_device_health', args: leafArgs]
+    // The live scan row shape: exactly these eight keys.
+    private static Map scanRow(int channel, int rssi, int lqi, String panId, String extendedPanId) {
+        [allowingJoin: false, channel: channel, extendedPanId: extendedPanId, lastHopLqi: lqi,
+         lastHopRssi: rssi, nwkUpdateId: 0, panId: panId, stackProfile: 2]
+    }
+
+    private Map call(String outer, Map leafArgs, String token = null, String tool = 'hub_get_device_health') {
+        Map args = outer == tool ? leafArgs : [tool: tool, args: leafArgs]
         Map params = [name: outer, arguments: args]
         if (token != null) params.requestState = token
         mcpDriver.pushHeaders(['MCP-Protocol-Version': '2026-07-28',
@@ -35,6 +66,20 @@ class HealthMrtrSpec extends ToolSpecBase {
 
     private void finish(List scheduled) {
         script."${scheduled[1]}"(new LinkedHashMap(scheduled[2].data as Map))
+    }
+
+    private Map scan(String token = null, String outer = RADIO, Map args = SCAN) {
+        call(outer, new LinkedHashMap(args), token, RADIO)
+    }
+
+    // Continues until the clock passes elapsedMs after the first call started, or the call ends.
+    private List continueScanUntil(String token, long startedAt, long elapsedMs) {
+        List legs = []
+        while (clock.get() - startedAt < elapsedMs) {
+            legs << scan(token)
+            if (legs.last().result.resultType != 'input_required') break
+        }
+        legs
     }
 
     def 'health #outer runs probes once outside HTTP and replays the original result'() {
@@ -108,27 +153,33 @@ class HealthMrtrSpec extends ToolSpecBase {
         probes == 2
     }
 
-    def 'queued health worker honors revoked #gate before any probe'() {
+    def 'a queued #tool worker honors revoked #gate before any hub call'() {
         given:
         settingsMap.selectedDevices = [new TestDevice(id: 88)]
-        Map args = [tracerouteHost: '8.8.8.8']
-        String token = call('hub_read_diagnostics', args).result.requestState
+        String token = call('hub_read_diagnostics', args, null, tool).result.requestState
         assert token != null
 
         when:
         if (gate == 'gateway') settingsMap.disabled_gateways = ['hub_read_diagnostics']
         if (gate == 'read') settingsMap.enableRead = false
         if (gate == 'scope') settingsMap.selectedDevices = []
+        if (gate == 'tool override') settingsMap.disabled_tools = [tool]
         finish(runInMillisCalls[0])
-        def denied = call('hub_read_diagnostics', args, token)
+        def denied = call('hub_read_diagnostics', args, token, tool)
 
         then:
         denied.error == null
         denied.result.isError == true
         hubGet.calls.empty
+        error == null || mcpDriver.parseInner(denied).error == error
 
         where:
-        gate << ['gateway', 'read', 'scope']
+        tool                    | args                         | gate            | error
+        'hub_get_device_health' | [tracerouteHost: '8.8.8.8']  | 'gateway'       | null
+        'hub_get_device_health' | [tracerouteHost: '8.8.8.8']  | 'read'          | null
+        'hub_get_device_health' | [tracerouteHost: '8.8.8.8']  | 'scope'         | null
+        RADIO                   | SCAN                         | 'read'          | "Read tools are disabled. Enable 'Read Tools' in MCP Rule Server app settings to use hub_get_radio_details."
+        RADIO                   | SCAN                         | 'tool override' | 'hub_get_radio_details is disabled in Advanced settings (Per-tool Overrides). Re-enable it in MCP Rule Server app settings.'
     }
 
     def 'health terminal replay honors revoked #gate without repeating a probe'() {
@@ -248,5 +299,261 @@ class HealthMrtrSpec extends ToolSpecBase {
         lost.result.isError == true
         mcpDriver.parseInner(lost).error.contains('snapshot expired or was lost')
         hubGet.calls.empty
+    }
+
+    // The hub runs a fresh Zigbee energy scan on every GET of the scan endpoint (16-20 s on a
+    // hardware hub), so a budgeted modern-era scan is served from a background snapshot too.
+    private static final String RADIO_TIMEOUT_NOTE = "No hub state was changed. The channel scan may still be running, and an overlapping scan returns partial results; wait a minute before calling again. A scan slower than the cloud path's ~40 seconds should be run over the LAN endpoint."
+
+    def 'a channel scan through #outer over the #transport runs once in the background and the continuation returns it'() {
+        given:
+        if (transport == 'LAN') {
+            script.metaClass._isCloudRequest = { false }
+            settingsMap.lanBudgetMs = 6000
+        }
+
+        when:
+        def first = scan(null, outer)
+        String token = first.result.requestState
+
+        then:
+        first.result.resultType == 'input_required'
+        token != null
+        hubGet.calls.empty
+        runInMillisCalls.size() == 1
+
+        when:
+        finish(runInMillisCalls[0])
+        def complete = scan(token, outer)
+
+        then:
+        complete.result.resultType == 'complete'
+        complete.result.isError != true
+        def payload = mcpDriver.parseInner(complete)
+        payload.channelScan*.channel == [11, 15]
+        payload.channelScan[0].lastHopRssi == -70
+        hubGet.calls*.path.count(SCAN_PATH) == 1
+        scanTimeouts == [90]
+
+        where:
+        outer                  | transport
+        RADIO                  | 'cloud'
+        'hub_read_diagnostics' | 'cloud'
+        'hub_manage_radio'     | 'cloud'
+        RADIO                  | 'LAN'
+    }
+
+    def 'a radio read runs inline in one response: #label'() {
+        given:
+        script.metaClass._isCloudRequest = { cloud }
+        settingsMap.relayBudgetMs = relayBudgetMs
+        settingsMap.remove('lanBudgetMs')
+
+        when:
+        def response
+        if (version == '2026-07-28') {
+            response = scan(null, RADIO, args)
+        } else {
+            if (version != null) mcpDriver.pushHeaders(['MCP-Protocol-Version': version])
+            mcpDriver.pushBody([jsonrpc: '2.0', id: ++mcpDriver.lastSentId, method: 'tools/call',
+                params: [name: RADIO, arguments: args]])
+            script.handleMcpRequest()
+            response = mcpDriver.parseResponseJson() as Map
+        }
+        def payload = mcpDriver.parseInner(response)
+
+        then: 'legacy-era results carry no resultType'
+        response.result.resultType == (version == '2026-07-28' ? 'complete' : null)
+        response.result.requestState == null
+        response.result.isError != true
+        payload.zigbeeData.channel == 20
+        payload.channelScan*.channel == (scans ? [11, 15] : null)
+        hubGet.calls*.path.count(SCAN_PATH) == scans
+        scanTimeouts == (scans ? [90] : [])
+        runInMillisCalls.empty
+        // Eligibility needs the scan and a transport budget; a legacy-era request is still served inline.
+        script._mrtrEligibleCall('hub_read_diagnostics', RADIO, [tool: RADIO, args: args]) == (scans == 1 && cloud && relayBudgetMs > 0)
+        script._deviceSnapshotRead(RADIO, args) == (scans == 1)
+
+        where:
+        label                      | cloud | relayBudgetMs | version      | args                                         | scans
+        'no relay budget'          | true  | 0             | '2026-07-28' | SCAN                                         | 1
+        'LAN without lanBudgetMs'  | false | 6000          | '2026-07-28' | SCAN                                         | 1
+        'legacy headerless'        | true  | 6000          | null         | SCAN                                         | 1
+        'legacy 2025-11-25'        | true  | 6000          | '2025-11-25' | SCAN                                         | 1
+        'no includeChannelScan'    | true  | 6000          | '2026-07-28' | [radio: 'zigbee']                            | 0
+        'includeChannelScan false' | true  | 6000          | '2026-07-28' | [radio: 'zigbee', includeChannelScan: false] | 0
+    }
+
+    def 'a channel scan that lands inside the first observe window answers complete in one response'() {
+        given:
+        RUN_IN_MILLIS_OVERRIDE.set({ List scheduled ->
+            runInMillisCalls << scheduled
+            finish(scheduled)
+        })
+
+        when:
+        def response = scan()
+
+        then:
+        response.result.resultType == 'complete'
+        response.result.requestState == null
+        response.result.isError != true
+        mcpDriver.parseInner(response).channelScan*.channel == [11, 15]
+        runInMillisCalls.size() == 1
+        hubGet.calls*.path.count(SCAN_PATH) == 1
+    }
+
+    def 'a channel scan still running after 20 s of continuation legs is returned complete by the next leg'() {
+        given:
+        long window = script._logsJsonObserveWaitMs()
+        long startedAt = clock.get()
+        String token = scan().result.requestState
+        assert token != null
+        List queued = runInMillisCalls[0]
+
+        when: 'each leg waits out its own observe window, as a real continuation does'
+        List legs = continueScanUntil(token, startedAt, 20000L)
+        finish(queued)
+        def complete = scan(token)
+
+        then: 'the first call and four continuations (4.5 s each over the cloud) pass 20 s'
+        window == 4500L
+        legs.size() == 4
+        clock.get() - startedAt == window * (legs.size() + 1)
+        legs.every { it.result.resultType == 'input_required' }
+        complete.result.resultType == 'complete'
+        complete.result.isError != true
+        def payload = mcpDriver.parseInner(complete)
+        payload.channelScan*.channel == [11, 15]
+        payload.zigbeeData.channel == 20
+        hubGet.calls*.path.count(SCAN_PATH) == 1
+    }
+
+    def 'a channel scan still running at 60 s outlasts the continuation slices and ends in slow_read_timeout'() {
+        given:
+        long startedAt = clock.get()
+        String token = scan().result.requestState
+        assert token != null
+
+        when: 'the client keeps continuing; the worker has not landed'
+        List legs = continueScanUntil(token, startedAt, 60000L)
+        def result = mcpDriver.parseInner(legs.last())
+
+        then: 'the first call and every slice each wait one cloud observe window'
+        legs.last().result.isError == true
+        result.status == 'slow_read_timeout'
+        result.note == RADIO_TIMEOUT_NOTE
+        legs.size() == script._mrtrMaxContinuationSlices()
+        clock.get() - startedAt == script._logsJsonObserveWaitMs() * (script._mrtrMaxContinuationSlices() + 1)
+        hubGet.calls.empty
+    }
+
+    // A client may pause between legs; the pending scan snapshot is kept 240 s, not the 90 s
+    // default, so a late continuation still finds the scan running.
+    def 'a pending channel scan snapshot outlives the 90 s scan fetch for a client that continues late'() {
+        given:
+        String token = scan().result.requestState
+        assert token != null
+        List queued = runInMillisCalls[0]
+        Map snapshots = scriptStaticField('NATIVE_LOG_SNAPSHOTS') as Map
+        long queuedAt = snapshots[queued[2].data.key].at
+
+        when: 'a later continuation sweeps stale snapshots while the scan is still running'
+        clock.set(queuedAt + 120000L)
+        def pending = scan(token)
+        finish(queued)
+        def complete = scan(token)
+
+        then:
+        pending.result.resultType == 'input_required'
+        complete.result.resultType == 'complete'
+        mcpDriver.parseInner(complete).channelScan*.channel == [11, 15]
+    }
+
+    def 'replaying a finished channel scan returns the same rows without a new scan, and is refused once its snapshot expires'() {
+        given:
+        String token = scan().result.requestState
+        finish(runInMillisCalls[0])
+        long fetchedAt = clock.get()
+        def complete = scan(token)
+        assert complete.result.resultType == 'complete'
+
+        when: 'within the 30 s snapshot TTL'
+        clock.set(fetchedAt + 20000L)
+        def replay = scan(token)
+
+        then:
+        replay.result.resultType == 'complete'
+        mcpDriver.parseInner(replay).channelScan == mcpDriver.parseInner(complete).channelScan
+        hubGet.calls*.path.count(SCAN_PATH) == 1
+
+        when: 'past the TTL'
+        clock.set(fetchedAt + 30001L)
+        def expired = scan(token)
+
+        then:
+        expired.result == null
+        expired.error.code == -32602
+        expired.error.message == 'Invalid params: Invalid or expired requestState'
+        hubGet.calls*.path.count(SCAN_PATH) == 1
+        runInMillisCalls.size() == 1
+    }
+
+    def 'a channel scan continuation that changes the arguments is refused without a hub call: #label'() {
+        given:
+        String token = scan().result.requestState
+        assert token != null
+
+        when:
+        def changed = scan(token, RADIO, args)
+
+        then:
+        changed.result == null
+        changed.error.code == -32602
+        changed.error.message == 'Invalid params: requestState is not valid for this tool call.'
+        hubGet.calls.empty
+        runInMillisCalls.size() == 1
+
+        where:
+        label          | args
+        'flag false'   | [radio: 'zigbee', includeChannelScan: false]
+        'flag dropped' | [radio: 'zigbee']
+    }
+
+    def 'a channel scan that fails in the background ends complete with channelScan.error and the other radio data'() {
+        given:
+        hubGet.register(SCAN_PATH) { '<html><body>Login</body></html>' }
+        String token = scan().result.requestState
+        assert token != null
+
+        when:
+        finish(runInMillisCalls[0])
+        def complete = scan(token)
+
+        then:
+        complete.result.resultType == 'complete'
+        complete.result.isError != true
+        def payload = mcpDriver.parseInner(complete)
+        payload.zigbeeData.channel == 20
+        payload.channelScan.error == '/hub/zigbeeChannelScanJson returned an unexpected shape'
+        payload.channelScan.note == 'A scan may still be running: wait a minute before another scan, and check that the Zigbee radio is enabled.'
+    }
+
+    // Each first call starts its own scan, which is why the description says to send one scan at a
+    // time: overlapping scans on the hub return partial results.
+    def 'two identical first channel scan calls each start their own scan'() {
+        when:
+        def first = scan()
+        def second = scan()
+        List queued = new ArrayList(runInMillisCalls)
+        queued.each { finish(it) }
+
+        then:
+        first.result.requestState != null
+        second.result.requestState != null
+        first.result.requestState != second.result.requestState
+        queued.size() == 2
+        hubGet.calls*.path.count(SCAN_PATH) == 2
     }
 }

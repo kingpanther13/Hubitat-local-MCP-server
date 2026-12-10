@@ -12,7 +12,7 @@ import spock.lang.Shared
  *
  * Structural guards (gateway wiring, tool presence, annotation classification) and per-tool
  * behaviour (endpoint paths, confirm gating, argument refusals). The channel-scan continuation
- * lives in RadioScanMrtrSpec. Radio dispatch reads location.hub, so wire a non-null TestLocation.
+ * lives in HealthMrtrSpec. Radio dispatch reads location.hub, so wire a non-null TestLocation.
  */
 class RadioGatewaySpec extends ToolSpecBase {
 
