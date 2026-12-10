@@ -2110,7 +2110,7 @@ class NativeFormsSpec extends ToolSpecBase {
         cachedContexts().isEmpty()
     }
 
-    def 'a page read while every caller\'s pages are dropped is refused at every submit until reopened, in a later call or the same one, and asks for the reopen'() {
+    def 'a page read while every caller\'s pages are dropped is refused at every submit that starts after the drop until reopened, in a later call or the same one, and asks for the reopen'() {
         given: 'the drop lands while the open is reading its page, so the open holds a page read before it'
         boolean dropOnRead = true
         script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30, boolean retry = false ->
