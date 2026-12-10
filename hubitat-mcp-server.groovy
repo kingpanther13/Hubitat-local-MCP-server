@@ -5901,7 +5901,7 @@ def getGatewayConfig() {
             description: "Health monitoring, diagnostics, and radio details: hub metrics, memory history, garbage collection, device health, radio info, and state snapshots. (Z-Wave/Zigbee/Matter radio writes — repair, inclusion, config, reset — live in hub_manage_radio. Custom-rule diagnostics: use hub_get_custom_rule with detailed=true.)",
             tools: ["hub_get_metrics", "hub_get_memory_history", "hub_call_gc", "hub_get_device_health", "hub_get_radio_details", "hub_list_captured_states", "hub_delete_captured_state"],
             summaries: [
-                hub_get_metrics: "Get hub metrics (memory, temp, DB) with CSV trend history + the hub's own health alerts (radio offline, backup failures, low memory, DB bloat, safeMode). Read-only by default; recordSnapshot=true also persists a snapshot. Args: recordSnapshot, trendPoints",
+                hub_get_metrics: "Get hub metrics (memory, CPU load, temp, DB) with CSV trend history + the hub's own health alerts (radio offline, backup failures, low memory, DB bloat, safeMode). Read-only by default; recordSnapshot=true also persists a snapshot. Args: recordSnapshot, trendPoints, includeTableRowCounts",
                 hub_get_memory_history: "Get free OS memory and CPU load history. Returns most recent entries with summary stats. Args: limit (default 100, 0 for all). Requires Read master",
                 hub_call_gc: "Force JVM garbage collection to reclaim memory. Returns before/after free memory. Requires the Write master",
                 hub_get_device_health: "Check device staleness; run network diagnostics: ICMP-ping arbitrary IPs (router, NAS, server), traceroute to one IPv4, WAN download speedtest; and/or blink the hub identify-LED. Args: staleHours, includeHealthy, pingHosts (max 5 IPv4), pingCount (1-5), tracerouteHost (IPv4), speedtest (bool), identifyHub",
@@ -5960,7 +5960,7 @@ def getGatewayConfig() {
             tools: ["hub_get_logs", "hub_get_metrics", "hub_get_memory_history", "hub_get_device_health", "hub_get_radio_details", "hub_list_captured_states"],
             summaries: [
                 hub_get_logs: "Read Logs page tabs or the MCP log. Args: mode (one tab or a list: past default, devices, apps, cloudCalls, locationEvents, hubEvents, scheduledJobs, runningJobs, hubActions, mcp, status), level, deviceId|appId, pattern/patterns, since/until, sortBy (devices/apps only), limit, cursor, pageSize (50 per tab when several are listed); each mode takes its own subset",
-                hub_get_metrics: "Get hub metrics (memory, temp, DB) with CSV trend history + the hub's own health alerts (radio offline, backup failures, low memory, DB bloat, safeMode). Read-only by default; pass recordSnapshot=true to also append a snapshot to the File Manager. Args: recordSnapshot?, trendPoints?",
+                hub_get_metrics: "Get hub metrics (memory, CPU load, temp, DB) with CSV trend history + the hub's own health alerts (radio offline, backup failures, low memory, DB bloat, safeMode). Read-only by default; pass recordSnapshot=true to also append a snapshot to the File Manager. Args: recordSnapshot?, trendPoints?, includeTableRowCounts?",
                 hub_get_memory_history: "Get free OS memory and CPU load history with summary stats. Args: limit",
                 hub_get_device_health: "Check device staleness; run network diagnostics (ICMP-ping arbitrary IPs, traceroute to one IPv4, WAN download speedtest); and/or blink the hub identify-LED. Args: staleHours, includeHealthy, pingHosts, pingCount, tracerouteHost, speedtest, identifyHub",
                 hub_get_radio_details: "Z-Wave and/or Zigbee radio info (firmware, channel, PAN/home ID, device count), or Matter fabric/device details. Args: radio (zwave|zigbee|matter, omit for Z-Wave+Zigbee)",
@@ -8714,7 +8714,6 @@ def _probeUrl(String url, long maxBytes) {
     return out
 }
 
-// Bytes as MB with one decimal, rounded up, so a size just over a limit never prints as the limit.
 // A hub status reading as a number (the /hub/advanced endpoints answer plain text), else the text.
 def _hubNumber(raw) {
     String s = raw?.toString()?.trim()
@@ -8724,6 +8723,27 @@ def _hubNumber(raw) {
     return s
 }
 
+// The hub reports its database size in MB (its own alerts render it as "<n>m"). An empty reply or a
+// threshold that is not a positive number reads "unavailable", and without a readable threshold there
+// is no local warning; the hub's own alerts (HUB_LARGE_DATABASE and its siblings) still flag a large
+// database, in hub_get_metrics healthAlerts and hub_get_info(includeHealthAlerts=true).
+def _putDatabaseSize(out) {
+    def sizeMB = "unavailable"
+    try {
+        def raw = hubInternalGet("/hub/advanced/databaseSize")?.trim()
+        if (raw) sizeMB = _hubNumber(raw)
+    } catch (Exception e) { mcpLog("debug", "monitoring", "databaseSize unreadable: ${e.message}") }
+    def limit = "unavailable"
+    try {
+        def n = _hubNumber(hubInternalGet("/hub/advanced/databaseAlertThreshold"))
+        if (n instanceof Number && n > 0) limit = n
+    } catch (Exception e) { mcpLog("debug", "monitoring", "databaseAlertThreshold unreadable: ${e.message}") }
+    out.databaseSizeMB = sizeMB
+    out.databaseAlertThresholdMB = limit
+    if (sizeMB instanceof Number && limit instanceof Number && sizeMB > limit) out.databaseWarning = "LARGE DATABASE: ${sizeMB} MB, over the hub's ${limit} MB alert threshold. Consider cleaning up old data."
+}
+
+// Bytes as MB with one decimal, rounded up, so a size just over a limit never prints as the limit.
 String _mbText(long bytes) {
     long tenths = (bytes * 10L + 1048575L).intdiv(1048576L)
     return tenths % 10L == 0L ? "${tenths.intdiv(10L)} MB".toString() : "${tenths.intdiv(10L)}.${tenths % 10L} MB".toString()
@@ -12620,7 +12640,8 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 - **Cursor pagination (staleDevices):** page size 100. Omit the cursor to get all stale devices in one response (subject to the response-size guard). unknownDevices and healthyDevices are always returned in full alongside the page.
 
 ### hub_get_metrics (hub metrics + the hub's own health alerts)
-- `current` snapshot fields: timestamp, timestampEpoch, freeMemoryKB, internalTempC, databaseSizeMB (the hub reports its database size in MB), uptimeSeconds, uptimeFormatted; the readings are numbers (a reading the hub did not answer with a number stays as its text). `current` also carries locally-derived warning notes when thresholds are crossed: memoryWarning (<50 MB free), temperatureWarning (>70 °C), databaseWarning (>500 MB) — with softer memoryNote/temperatureNote variants below those thresholds.
+- `current` snapshot fields: timestamp, timestampEpoch, freeMemoryKB, internalTempC, databaseSizeMB (the hub reports its database size in MB), databaseAlertThresholdMB (the hub's own large-database alert threshold), cpuLoad1min / cpuLoad5min / cpuLoad15min (load averages), cpuCount (processors), uptimeSeconds, uptimeFormatted; the readings are numbers (a reading the hub did not answer with a number stays as its text; one it could not read is "unavailable"). `current` also carries locally-derived warning notes when thresholds are crossed: memoryWarning (<50 MB free), temperatureWarning (>70 °C), databaseWarning (database over the hub's own alert threshold; absent when that threshold is unreadable) — with softer memoryNote/temperatureNote variants below those thresholds.
+- `includeTableRowCounts=true` adds `tableRowCounts`: [{name, sizeBytes, rows}] per database table in the hub's order (largest first), leaving out empty tables, which `tablesEmpty` counts; `tableRowsSkipped` counts lines of the hub's table list that could not be read; "unavailable" when the hub's table list cannot be read or lists no tables.
 - `trends`: recent history points {timestamp, timestampEpoch, freeMemoryKB, internalTempC, databaseSizeMB, uptimeSeconds}. `trendPoints` chooses how many (default 10, max 50). `trendPointsAvailable` = total rows on file; `historyFile` = the CSV name in File Manager (mcp-performance-history.csv); `trendNote` says when there are no points or the newest is over a day old, and `trendRowsSkipped` counts history rows that could not be read.
 - Trend history is sparse/stale: the hub never auto-samples, so points exist only from earlier recordSnapshot=true calls and reset if that CSV is cleared. Call recordSnapshot=true periodically to build a trend — it appends one row to the performance-history CSV (rolling 500-row window) and is the tool's ONLY write side-effect (default false = read-only).
 - `healthAlerts`: the hub's own active health alerts (the hub's alert feed on firmware 2.5.2.129 and later, /hub2/hubData before that) — {safeMode, active (currently-firing alerts: the alert item keys on 2.5.2.129 and later, flags such as hubLowMemory / zwaveOffline / localBackupFailed / weakZigbee before that), items (2.5.2.129+: key, message, version, dismissible), details (the hub's full alert data + message strings, with spammyDeviceDetails when present)}. Covers radio offline, backup failures, low memory, DB bloat, weak mesh, and safeMode. Complements the locally-derived warnings on `current` (and may differ in threshold from them). null if /hub2/hubData was unreadable.

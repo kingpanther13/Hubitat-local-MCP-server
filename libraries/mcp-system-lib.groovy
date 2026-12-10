@@ -222,16 +222,7 @@ def toolGetHubInfo(args = null) {
         }
     } catch (Exception e) { info.internalTempCelsius = "unavailable" }
 
-    // The hub reports its database size in MB (its own alerts render it as "<n>m").
-    try {
-        def dbSize = hubInternalGet("/hub/advanced/databaseSize")
-        if (dbSize) {
-            info.databaseSizeMB = _hubNumber(dbSize)
-            if (info.databaseSizeMB instanceof Number && info.databaseSizeMB > 500) {
-                info.databaseWarning = "LARGE DATABASE: ${info.databaseSizeMB} MB. Consider cleaning up old data."
-            }
-        }
-    } catch (Exception e) { info.databaseSizeMB = "unavailable" }
+    _putDatabaseSize(info)
 
     // Native log history can be temporarily unavailable independently of these stats.
     info.mcpServerVersion = currentVersion()
