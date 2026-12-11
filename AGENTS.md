@@ -9,9 +9,9 @@ Instructions for AI coding agents working on this repo.
 - If a chapter and this file disagree, this file wins. Fix the chapter.
 - Reviewers follow [`REVIEW.MD`](REVIEW.MD). Human contributors start at [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
-## When in doubt, ask
+## When in doubt, read, then ask
 
-When you are unsure about anything, ask the user: what a request or a rule means, whether a fix belongs in this PR, how large a change should be, whether an action is safe, which of two readings was intended. Do not assume, and do not answer the question for them.
+When you are unsure about anything (what a request or a rule means, whether a fix belongs in this PR, how large a change should be, whether an action is safe), first read every doc that covers it: this file, the chapter for the area, and the docs they link. If the request and these instructions still leave it unclear, ask the user. Do not assume, and do not answer the question for them. Do not ask a question the docs already answer, or one asked only for the sake of asking.
 
 ## Commands
 
@@ -99,7 +99,7 @@ Read [docs/agents/github-workflow.md](docs/agents/github-workflow.md) before edi
 - A small or medium fix found during the work goes into the current PR. That a problem was there before your change is not a reason to skip it: fixing such problems is the point of this rule.
 - For a large fix (a broad surface, a separate subsystem, a much bigger review), state the finding and ask the user whether to fix it here or elsewhere. The user decides scope, not the agent.
 - Do not defer a real problem on your own. Wording such as "out of scope", "follow-up", "pre-existing", "non-blocking", "tracking issue" or "separate concern" does not settle anything: fix the problem, or name it and ask.
-- When in doubt whether something is small enough to fix here, ask the user.
+- When the docs leave it unclear whether something is small enough to fix here, ask the user.
 
 ## Boundaries
 
