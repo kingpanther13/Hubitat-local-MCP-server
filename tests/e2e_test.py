@@ -8499,6 +8499,17 @@ def updated() {}
             values = self._rm_values(app_id)
             branches = {k.split(".", 1)[1] for k, v in values.items() if k.startswith("actSubType.") and v in ("getElse", "getEndIf")}
             assert len(branches) == 2, values
+            # Rule Machine stores no type on an END-IF, and its page has no type input, so an edit of it is refused
+            # before the backup and before the variable created earlier in the batch is written.
+            end_if = next(row for row in branches if values["actSubType." + row] == "getEndIf")
+            assert not values.get("actType." + end_if), values
+            before = self._rm_snapshot(app_id)
+            edited = self._rm_call({"operation": "update", "ruleId": app_id, "confirm": True, "args": {"changes": [
+                native_change("variable", operation="create", name="e2eEndIfLocal", type="integer", value=1),
+                native_change("action", id=end_if, type="condActs", subtype="getEndIf", fields=[])]}})
+            assert f"Action {end_if} has no type" in self._rm_refused(edited), edited
+            assert edited.get("partial") is False and "backup" not in edited, edited
+            assert self._rm_snapshot(app_id) == before, "a refused END-IF edit changed the rule"
             exported = self.client.call_tool("hub_export_native_app", {"sourceAppId": app_id})
             assert exported.get("success") is True, exported
             document = json.loads(exported["jsonContent"])
@@ -8711,6 +8722,18 @@ def updated() {}
             assert [k for k, v in values.items() if re.fullmatch(r"tstate-\d+", k) and v == "on"] == ["tstate" + slot], values
             assert str(values["stays" + slot]).lower() == "true", values
             assert [int(values[name + slot]) for name in ("SHours", "SMins", "SSecs")] == [0, 5, 0], values
+            # An edit of a wait added earlier in the same batch keeps its event count; one that changes it is refused
+            # before the backup and before the batch's variable and new wait are written.
+            before = self._rm_snapshot(app_id)
+            predicted = str(max(int(row["id"]) for row in doc["actions"]) + 1)
+            event = self._rm_wait_event(switch)
+            recount = self._rm_call({"operation": "update", "ruleId": app_id, "confirm": True, "args": {"changes": [
+                native_change("variable", operation="create", name="e2eWaitLocal", type="integer", value=1),
+                native_change("action", type="delayActs", subtype="getWaitEvents", fields=[], events=[event]),
+                native_change("action", id=predicted, type="delayActs", subtype="getWaitEvents", fields=[], events=[event, event])]}})
+            assert "requires the existing event count" in self._rm_refused(recount), recount
+            assert recount.get("partial") is False and "backup" not in recount, recount
+            assert self._rm_snapshot(app_id) == before, "a refused wait recount changed the rule"
         finally:
             self._delete_native(app_id)
 
@@ -8878,8 +8901,8 @@ def updated() {}
         app_id, created = self._rm_rule("ActMut", [native_log("remove-me-marker")])
         try:
             marker = str(created["actions"][0]["id"])
-            # An edit that changes an action's type or subtype (an existing action, or one added earlier in the same
-            # batch) is refused before the backup is taken and before the variable created earlier in the batch is written.
+            # An edit that changes an existing action's type or subtype is refused before the backup is taken and before
+            # the variable created earlier in the batch is written.
             before = self._rm_snapshot(app_id)
             for label, stored, edits in (
                 ("type", "messageActs", [native_change("action", id=marker, type="switchActs", subtype="getOnOffSwitch",

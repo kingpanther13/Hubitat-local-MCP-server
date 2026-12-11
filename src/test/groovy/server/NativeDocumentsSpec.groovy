@@ -29,7 +29,8 @@ class NativeDocumentsSpec extends ToolSpecBase {
         pageBody = null
         failAction = false
         broken = false
-        typedSettings = [:]
+        // Rule Machine stores the type of every action row except ELSE, END-IF and END-REP.
+        typedSettings = ['actType.3': 'messageActs', 'actType.1': 'messageActs']
         lifecycle = [stopped: false, paused: false]
         nativeState = [actionList: ['3', '1'], actions: ['3': [method: 'getLogMsg'], '1': [method: 'getLogMsg']],
                        capabsfalse: ['4': 'Switch is on'], capabstrue: ['5': 'Switch changed'], eval: ['0': ['4']], ndx: 6, actNdx: 4,
@@ -644,8 +645,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         given:
         settingsMap.remove('backupBeforeRuleEdits')
         script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason, boolean strict -> events << 'backup'; [backupKey: 'unexpected'] }
-        // A new action allocates its id only when written, so a later edit by id of the same kind is left to
-        // the write; a condition edit after a new action is still checked against the rule's conditions.
+        // A condition edit after a new action is still checked against the rule's conditions.
         def missing = [part: 'condition', value: [id: '99', capability: 'Switch',
             fields: [[name: 'rDev_#', type: 'capability.switch', value: ['7']], [name: 'state_#', type: 'enum', value: 'on']]]]
         when:
@@ -674,7 +674,6 @@ class NativeDocumentsSpec extends ToolSpecBase {
         settingsMap.useGateways = useGateways
         def backups = backupsOn()
         typedSettings.put('actType.1', 'messageActs')
-        Map localsBefore = new groovy.json.JsonSlurper().parseText(JsonOutput.toJson(nativeState.allLocalVars))
         List changes = [[part: 'variable', value: [operation: 'create', name: 'lvI607', type: 'integer', value: 1]],
                         [part: 'action', value: [id: '1', type: 'delayActs', subtype: 'getWaitRule', fields: [], expression: ['4']]]]
         when:
@@ -684,7 +683,6 @@ class NativeDocumentsSpec extends ToolSpecBase {
         result.error == "changes[1]: Action 1 is messageActs, not delayActs; an edit keeps an action's type and subtype. Delete it and add the new action without id; see hub_get_tool_guide(section='set_rule_reference')"
         backups.isEmpty()
         events.empty
-        nativeState.allLocalVars == localsBefore
         when: 'through dispatch the refusal is an isError result'
         def response = mcpDriver.callTool('hub_set_rule', [operation: 'update', ruleId: 42, confirm: true, args: [changes: changes]])
         def inner = mcpDriver.parseInner(response)
@@ -694,7 +692,6 @@ class NativeDocumentsSpec extends ToolSpecBase {
         inner.error.contains("an edit keeps an action's type and subtype")
         backups.isEmpty()
         events.empty
-        nativeState.allLocalVars == localsBefore
         where:
         useGateways << [true, false]
     }
@@ -705,7 +702,6 @@ class NativeDocumentsSpec extends ToolSpecBase {
         given:
         def backups = backupsOn()
         typedSettings.put('actType.1', 'messageActs')
-        Map localsBefore = new groovy.json.JsonSlurper().parseText(JsonOutput.toJson(nativeState.allLocalVars))
         when:
         def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes:
             [[part: 'variable', value: [operation: 'create', name: 'lvI607', type: 'integer', value: 1]]] + batch])
@@ -715,15 +711,18 @@ class NativeDocumentsSpec extends ToolSpecBase {
         result.error.contains("an edit keeps an action's type and subtype")
         backups.isEmpty()
         events.empty
-        nativeState.allLocalVars == localsBefore
         where:
         batch << [
             [[part: 'action', value: [id: '1', type: 'messageActs', subtype: 'getNotifyMsg', fields: []]]],
             [logChange(), [part: 'action', value: [id: '4', type: 'delayActs', subtype: 'getWaitRule', fields: [], expression: ['4']]]],
-            [logChange(), [part: 'action', value: [id: '4', type: 'messageActs', subtype: 'getNotifyMsg', fields: []]]]]
+            [logChange(), [part: 'action', value: [id: '4', type: 'messageActs', subtype: 'getNotifyMsg', fields: []]]],
+            // An END-IF the batch added has no type, so only its subtype is compared.
+            [[part: 'action', value: [type: 'condActs', subtype: 'getIfThen', fields: [], expression: ['4']]], [part: 'terminator', value: [subtype: 'endIf']],
+             [part: 'action', value: [id: '5', type: 'condActs', subtype: 'getElse', fields: []]]]]
         prefix << ['changes[1]: Action 1 is getLogMsg, not getNotifyMsg',
                    'changes[2]: Action 4 is messageActs, not delayActs',
-                   'changes[2]: Action 4 is getLogMsg, not getNotifyMsg']
+                   'changes[2]: Action 4 is getLogMsg, not getNotifyMsg',
+                   'changes[3]: Action 5 is getEndIf, not getElse']
     }
 
     def 'an action added earlier in the batch can be edited when type and subtype stay'() {
@@ -734,12 +733,13 @@ class NativeDocumentsSpec extends ToolSpecBase {
         then:
         result.success
         backups == [42]
+        events.findAll { it == 'action' } == ['action', 'action']
     }
 
-    def 'an action edit keeping its stored type, or one whose type was never stored, still goes through'() {
+    def 'an action edit keeping its stored type still goes through'() {
         given:
         def backups = backupsOn()
-        if (stored != null) typedSettings.put('actType.1', stored)
+        typedSettings.put('actType.1', 'messageActs')
         when:
         def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [
             [part: 'variable', value: [operation: 'create', name: 'lvI607', type: 'integer', value: 1]],
@@ -748,8 +748,47 @@ class NativeDocumentsSpec extends ToolSpecBase {
         result.success
         backups == [42]
         events[0..1] == ['variable', 'action']
+    }
+
+    // Live: an edit of an END-IF (no stored type) after a variable create wrote the variable and a backup, then stopped
+    // at actType.N, which the page does not expose.
+    def 'an edit of an action with no stored type is refused before any write (#label)'() {
+        given:
+        def backups = backupsOn()
+        typedSettings.remove('actType.1')
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [
+            [part: 'variable', value: [operation: 'create', name: 'lvI607', type: 'integer', value: 1]],
+            [part: 'action', value: logChange().value + [id: '1'] + edit]]])
+        then:
+        result.success == false && result.partial == false
+        result.error.startsWith('changes[1]: Action 1 has no type (an ELSE, END-IF or END-REP row), so it cannot be edited.')
+        backups.isEmpty()
+        events.empty
         where:
-        stored << ['messageActs', null]
+        label              | edit
+        'same subtype'     | [:]
+        'another subtype'  | [subtype: 'getNotifyMsg', fields: []]
+    }
+
+    // Live: [variable create, add a 1-event wait, edit it by its predicted id with 2 events] wrote the variable, the
+    // wait and a backup, then stopped at the event count.
+    def 'an edit of a wait added earlier in the batch keeps its event count'() {
+        given:
+        def backups = backupsOn()
+        Map wait = [part: 'action', value: [type: 'delayActs', subtype: 'getWaitEvents', fields: [], events: [[capability: 'Switch', fields: []]]]]
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [
+            [part: 'variable', value: [operation: 'create', name: 'lvI607', type: 'integer', value: 1]], wait,
+            [part: 'action', value: wait.value + [id: '4', events: wait.value.events * count]]]])
+        then:
+        result.success == ok
+        ok || (result.partial == false && result.error == 'changes[2]: Editing waits currently requires the existing event count' && events.empty)
+        ok == !backups.isEmpty()
+        where:
+        count | ok
+        2     | false
+        1     | true
     }
 
     def 'failed change stops and returns truthful partial outcomes'() {
@@ -2504,6 +2543,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         nativeState.capabsfalse = ['4': 'Switch is on', '8': 'Switch is off']
         nativeState.actionList = ['3', '1']
         nativeState.actions = ['3': [method: 'getLogMsg'], '1': [method: 'getOnOffSwitch', cond: '8']]
+        typedSettings.put('actType.1', 'switchActs')
         when:
         script._ndPreflight(42L, script._ndChanges([
             [part: 'delete', value: [part: 'action', id: '1']],
@@ -2729,6 +2769,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         nativeState.actionList = ['1', '2', '3']
         nativeState.actions = ['1': [method: 'getIfThen', rule: 1], '2': [method: 'getLogMsg'], '3': [method: 'getEndIf']]
         nativeState.eval = ['1': ['1']]
+        typedSettings.putAll(['actType.1': 'condActs', 'actType.2': 'messageActs'])
         when:
         script._ndPreflight(42L, script._ndChanges([
             [part: 'action', value: [id: '1', type: 'condActs', subtype: 'getIfThen', fields: [], expression: ['2']]],
@@ -2757,6 +2798,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         Map marked = [inUse: ['8']]
         nativeState.capabsfalse = ['4': 'Switch is on', '8': 'Switch is off']
         nativeState.actions = ['3': [method: 'getLogMsg'], '1': [method: 'getOnOffSwitch', cond: '8']]
+        typedSettings.put('actType.1', 'switchActs')
         when:
         script._ndPreflight(42L, script._ndChanges([
             [part: 'action', value: [id: '1', type: 'switchActs', subtype: 'getOnOffSwitch', condition: '4', fields: []]],
@@ -2777,6 +2819,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         nativeState.actionList = ['1', '2']
         nativeState.actions = ['1': [method: 'getIfThen', rule: 1], '2': [method: 'getEndIf']]
         nativeState.eval = ['0': [], '1': ['1']]
+        typedSettings.put('actType.1', 'condActs')
         when:
         script._ndPreflight(42L, script._ndChanges([
             [part: 'action', value: [id: '1', type: 'condActs', subtype: 'getIfThen', fields: [], expression: ['1']]],
@@ -2902,6 +2945,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         given:
         nativeState.actionList = ['3', '1']
         nativeState.actions = ['3': [method: 'getLogMsg'], '1': [method: 'getWaitEvents', wait: [7]]]
+        typedSettings.put('actType.1', 'delayActs')
         Map edit = [part: 'action', value: [id: '1', type: 'delayActs', subtype: 'getWaitEvents', fields: [], events: [[capability: 'Switch', fields: []]]]]
         when:
         script._ndPreflight(42L, script._ndChanges([edit, edit]))
@@ -3213,6 +3257,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         [[part: 'delete', value: [part: 'action', id: '3']]] | 'Native action does not exist'
         [[part: 'order', value: [ids: ['3']]]] | 'exact permutation'
         [[part: 'terminator', value: [subtype: 'endIf']]] | 'END-IF'
+        [logChange(), [part: 'action', value: [id: '1', type: 'messageActs', subtype: 'getNotifyMsg', fields: []]]] | 'Action 1 is getLogMsg, not getNotifyMsg'
     }
 
     def 'create uses native child identity label and actual Done installation'() {

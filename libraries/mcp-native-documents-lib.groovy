@@ -451,12 +451,14 @@ private void _ndPreflight(Long id, List changes, Map marked = null) {
                 boolean stored = _ndKnownRow(rows.action, value.id.toString(), 'Native action does not exist')
                 def prior = projectedActions.get(value.id.toString())
                 if (stored && !(prior instanceof Map)) throw new IllegalArgumentException('Native action does not exist')
-                if (stored && value.subtype == 'getWaitEvents' && (!(prior.wait instanceof List) || prior.wait.size() != value.events.size())) throw new IllegalArgumentException('Editing waits currently requires the existing event count')
+                if (value.subtype == 'getWaitEvents' && (!(prior?.wait instanceof List) || prior.wait.size() != value.events.size())) throw new IllegalArgumentException('Editing waits currently requires the existing event count')
                 // Rule Machine's editor shows no type or subtype selector for an action that exists, one added earlier in
-                // this batch included, so the write would stop there after the batch's earlier changes landed. An ELSE or
-                // END-IF saved from the UI has no stored type, so only a stored type is compared.
+                // this batch included, so the write would stop there after the batch's earlier changes landed. The type is
+                // compared with the stored one (the batch's for an action it added) and the subtype with the action's method.
+                // An ELSE, END-IF or END-REP row stores no type and its page has no type input, so any edit of it is refused.
                 String typeName = "actType.${value.id}".toString()
                 def type = stored ? _nrSettings(id, [typeName]).get(typeName)?.value : prior?.type
+                if (stored && !(type instanceof String && type)) throw new IllegalArgumentException("Action ${value.id} has no type (an ELSE, END-IF or END-REP row), so it cannot be edited. Delete it and add the new action without id; see hub_get_tool_guide(section='set_rule_reference')".toString())
                 def keptAs = type instanceof String && type && type != value.type ? type :
                     (prior instanceof Map && prior.method && value.subtype && prior.method != value.subtype ? prior.method : null)
                 if (keptAs) throw new IllegalArgumentException("Action ${value.id} is ${keptAs}, not ${keptAs == type ? value.type : value.subtype}; an edit keeps an action's type and subtype. Delete it and add the new action without id; see hub_get_tool_guide(section='set_rule_reference')".toString())
@@ -468,9 +470,9 @@ private void _ndPreflight(Long id, List changes, Map marked = null) {
             // Rule Machine marks a condition whose device is gone once an expression or action names it, which would fail the write after it lands.
             def gone = named.find { it?.toString() in emptied }
             if (gone != null) throw new IllegalArgumentException("${change.part == 'action' ? 'Action' : 'Expression'} names condition ${gone}, whose device is gone, so Rule Machine would mark it broken; name another condition, or give condition ${gone} a device first (earlier in the same batch works)".toString())
-            // An action edit that leaves out condition keeps the action's simple condition (the write sends it), so that
-            // gate is checked too. (An expression gate on a condition whose device is gone already makes
-            // Rule Machine call the rule broken, which the update refuses before this runs.)
+            // An action edit that leaves out condition keeps the action's simple condition (the write sends it), so
+            // that gate is checked too. (An expression gate on a condition whose device is gone already makes Rule
+            // Machine call the rule broken, which the update refuses before this runs.)
             def kept = change.part == 'action' && value.containsKey('id') ? projectedActions.get(value.id.toString()) : null
             if (kept instanceof Map && !value.containsKey('condition') && kept.cond?.toString() in emptied) {
                 throw new IllegalArgumentException("Action ${value.id} stays gated on condition ${kept.cond}, whose device is gone, so Rule Machine would mark it broken; move it to another condition in this change, or give condition ${kept.cond} a device first (earlier in the same batch works)".toString())
@@ -504,7 +506,9 @@ private void _ndPreflight(Long id, List changes, Map marked = null) {
                 def prior = projectedActions.get(actionId)
                 // Merge over the prior record so a second edit of the same existing row still sees its wait events and condition.
                 Map record = (prior instanceof Map ? [:] + prior : [:]) + [method: method]
+                // A later edit of an action added in this batch is checked against these.
                 if (change.part == 'action') record.type = value.type
+                if (change.part == 'action' && value.subtype == 'getWaitEvents' && value.events instanceof List) record.wait = value.events
                 if (change.part == 'action' && value.containsKey('condition')) record.cond = value.condition.toString()
                 if (change.part == 'action' && value.expression instanceof List) record.tokens = value.expression
                 projectedActions.put(actionId, record)
@@ -1044,7 +1048,7 @@ Writes require confirm=true and a recent hub backup. Automatic pre-edit recovery
 
 Each change is {part,value}. Supported parts:
 - condition or trigger: {id?,capability,fields:[{name,type,value}]}.
-- action: {id?,type,subtype,fields:[{name,type,value}],expression?,events?,condition?}. condition is an existing native condition ID for a Simple Conditional Action. An edit (with id) keeps the action's type and subtype, also for an action added earlier in the same batch; one that changes either is refused before any backup or write. To change them, delete the action and add the new one without id; it is appended last, so move it with order in a later call (order cannot follow new actions in the same batch).
+- action: {id?,type,subtype,fields:[{name,type,value}],expression?,events?,condition?}. condition is an existing native condition ID for a Simple Conditional Action. An edit (with id) keeps the action's type and subtype, also for an action added earlier in the same batch; one that changes either is refused before any backup or write, and so is any edit of an ELSE, END-IF or END-REP row. To change them, delete the action and add the new one without id; it is appended last, so move it with order in a later call (order cannot follow new actions in the same batch).
 - expression: {id,tokens}, id 1 or more; required: {tokens} sets the Required Expression (expression 0, which an expression change refuses).
 - getWaitEvents actions accept events:[{capability,fields}] (1 through 16 native event rows); an edit preserves the event count. Duration fields remain native typed fields.
 - getWaitRule actions accept expression tokens, with optional native timeout/duration fields. New IF, ELSE-IF and Wait for Expression actions require expression tokens.
