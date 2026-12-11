@@ -7,7 +7,7 @@ and [#230](https://github.com/kingpanther13/Hubitat-local-MCP-server/issues/230)
 ## The problem: CI Groovy ≠ hub Groovy
 
 Hubitat Elevation runs **Groovy 2.4.x** (antlr2 parser). The unit-test harness runs **Groovy 3.0**
-(`eighty20results/hubitat_ci` + `spock-core:2.3-groovy-3.0`). Groovy 3.0's Parrot parser and runtime
+(`eighty20results/hubitat_ci` + `spock-core:2.5-groovy-3.0`). Groovy 3.0's Parrot parser and runtime
 are more permissive than the hub's, so code can be fully green in CI yet fail on a real hub. Two
 distinct failure classes:
 
@@ -45,7 +45,7 @@ closest viable runtime** (it still defaults to the antlr2 parser, unlike 3.0's P
   tag (artifact lands at `build:unspecified`); not on Maven Central. Unusable as-is.
 - **eighty20results/hubitat_ci** — the root lane's fork; Groovy 3.0, wrong runtime for this lane.
 
-`spock-core:2.3-groovy-2.5` is the **same Spock version (2.3)** the root lane uses, just the
+`spock-core:2.5-groovy-2.5` is the **same Spock version (2.5)** the root lane uses, just the
 Groovy-2.5 binding — so the existing Spock 2.x spec corpus compiles unchanged (no JUnit4 down-port,
 no `@TempDir` rewrite). The only real differences are the Groovy 2.5-vs-3.0 language/runtime and the
 joelwetzel-vs-eighty20results harness API.
@@ -56,7 +56,7 @@ Everything new lives under `ci/groovy2x-spock/`. The root `build.gradle`, `src/t
 scaffold, and all existing workflows stay **byte-untouched**.
 
 - **Isolated Gradle build** (`ci/groovy2x-spock/build.gradle`, own `settings.gradle`) — joelwetzel +
-  `groovy-all:2.5.23` + `spock-core:2.3-groovy-2.5` + the same transitive mirrors the root build
+  `groovy-all:2.5.23` + `spock-core:2.5-groovy-2.5` + the same transitive mirrors the root build
   needs (`http-builder`, `quartz`, `chromecast`), JDK 11 toolchain, and the Groovy-2.5 `--add-opens`
   block (which eighty20results dropped because Groovy 3 is module-aware).
 - **Live specs, referenced read-only** — an `importSpecs` `Sync` task copies the entire

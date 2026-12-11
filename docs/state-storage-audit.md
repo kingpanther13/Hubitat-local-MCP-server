@@ -1,6 +1,6 @@
 # Durable app-state inventory
 
-This inventory covers `hubitat-mcp-server.groovy` and all 19 libraries it includes. It records the retained `state` and `atomicState` surface, including the two keys reached through the dynamic write-state helpers. Count limits and enforcement caveats come from source; no byte sizes below are live-hub measurements or synthetic estimates.
+This inventory covers `hubitat-mcp-server.groovy` and all 23 libraries it includes. It records the retained `state` and `atomicState` surface, including the two keys reached through the dynamic write-state helpers. Count limits and enforcement caveats come from source; no byte sizes below are live-hub measurements or synthetic estimates.
 
 | Key | Purpose and owner | Count / byte growth | Mutation frequency | Why durable |
 | --- | --- | --- | --- | --- |
