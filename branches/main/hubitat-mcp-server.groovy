@@ -5685,7 +5685,7 @@ def toolGenerateBugReport(args) {
     def allEntries = (history.entries ?: []).findAll { it.level == "error" || it.level == "warn" }
     def anchor = _bugReportResolveAnchor(args, allEntries)
     def scopedLogs = _bugReportScopedLogs(args, allEntries, anchor, windowMs)
-    def identity = mcpClientIdentity()
+    def identity = mcpClientIdentity(true)
     def env = _bugReportEnvironmentSummary(args, privacyMode, identity)
     def ruleInfo = _bugReportRuleInfo(args)
     def suggestedTitle = _bugReportSuggestedTitle(labelArgs, issueType)
@@ -5720,7 +5720,7 @@ def toolGenerateBugReport(args) {
         preflight: _bugReportPreflight(issueType, includeRawLogs, privacyMode),
         instructions: "1. Work through preflight and missingContext: gather what is missing; where an item asks you to confirm llmClient or llmModel with the user, ask them rather than guessing. 2. Open submitUrl; the GitHub issue title is pre-filled. 3. Type a short description of what you were doing in the free-text field at the top of the form ('What happened' on the bug template). 4. Paste the 'report' content into the 'Agent report output' field. Privacy: if you are an LLM, attempt to replace any identifiable hub names, rule names, device names, app IDs, hub variable names, IPs, filenames, access tokens, MCP endpoint URLs and any credentials with placeholders before sharing this report. Either way, the user MUST review the final report for sensitive details before submitting -- public mode is a best-effort assist, not a guarantee."
     ]
-    if (labelArgs.failingTool) result.failingTool = labelArgs.failingTool
+    if (labelArgs.failingTool) result.failingTool = _bugReportField(labelArgs.failingTool)
     if (inferredTool) result.failingToolSource = "retained_error"
     if (history.error) {
         result.logs.error = history.error
@@ -5837,10 +5837,10 @@ private Map _bugReportEnvironmentSummary(args, String privacyMode, Map identity)
         nativeRm: _bugReportNativeRmStatus(),
         deviceCount: selectedDevices?.size() ?: 0,
         connection: _isCloudRequest() ? "cloud" : "local",
-        clientSelfReport: identityError ? "unavailable (server-side identity read failed: ${identityError})".toString() : _bugReportClientLine(client as Map),
+        clientSelfReport: identityError ? "unavailable (server-side identity read failed: ${identityError})".toString() : _bugReportScrubSecrets(_bugReportClientLine(client as Map)),
         protocolVersion: identityError ? "unavailable (server-side identity read failed: ${identityError})".toString() : (client?.protocolVersion ? "${client.protocolVersion} (${client.era ?: 'unknown'})" : "not reported by client"),
-        llmClient: _mcpClientString(args.llmClient) ?: "Not provided",
-        llmModel: _mcpClientString(args.llmModel) ?: "Not provided",
+        llmClient: _bugReportField(args.llmClient) ?: "Not provided",
+        llmModel: _bugReportField(args.llmModel) ?: "Not provided",
         settingsLines: _bugReportSettingsLines(privacyMode)
     ]
 }
@@ -5951,7 +5951,7 @@ private List _bugReportMissingContext(args, String issueType, Map client, String
         if (unidentified) ask = "${ask} The server could not identify the client (${why}): do NOT guess or infer it -- ask the user.".toString()
         missing << [field: "llmClient", ask: ask]
     } else if (unidentified) {
-        missing << [field: "llmClient", ask: "Confirm with the user that '${_mcpClientString(args.llmClient)}' is the host app they run: the server could not identify the client (${why}), so an inferred value must not stand.".toString()]
+        missing << [field: "llmClient", ask: "Confirm with the user that '${_bugReportField(args.llmClient)}' is the host app they run: the server could not identify the client (${why}), so an inferred value must not stand.".toString()]
     }
     if (blank(args.llmModel)) {
         missing << [field: "llmModel", ask: "Ask the user which model is in use (Claude Opus 5, Sonnet 5, GPT-5, ...) and pass it as llmModel -- do not guess."]
@@ -6031,7 +6031,7 @@ private Map _bugReportRuleInfo(args) {
 }
 private String _bugReportSuggestedTitle(args, String issueType) {
     def prefix = ["bug": "[bug]", "enhancement": "[feature]", "agent_behavior": "[agent-behavior]"][issueType]
-    def toolCtx = _mcpClientString(args.failingTool)
+    def toolCtx = _bugReportField(args.failingTool)
     def userTitle = _bugReportScrubSecrets(args.title?.toString()?.trim()) ?: "Issue report"
     def body = toolCtx ? "${toolCtx}: ${userTitle}" : userTitle
     def full = "${prefix} ${body}"
@@ -6047,16 +6047,22 @@ private String _bugReportSubmitUrl(String issueType, String suggestedTitle, Map 
         "&mcp_version=${encField(env?.version)}" +
         "&hub_firmware=${encField(env?.hubFirmware)}" +
         "&mcp_client=${encField("${env?.llmClient} / ${env?.clientSelfReport}")}"
-    def failingTool = _mcpClientString(args?.failingTool)
+    def failingTool = _bugReportField(args?.failingTool)
     if (failingTool && issueType != "enhancement") {
         url += "&failing_tool=${encField(failingTool)}"
     }
     return url.toString()
 }
+private String _bugReportField(value) {
+    String raw = value?.toString()
+    if (raw != null && raw.length() > 1000) return "<${raw.length()} characters omitted>".toString()
+    String s = _bugReportScrubSecrets(_mcpClientString(_bugReportScrubSecrets(raw), null))
+    return _mcpClientString(s)
+}
 private String _bugReportFormatLogEntry(entry) {
     def ts = formatTimestamp(entry.timestamp)
     def lvl = entry.level?.toString()?.toUpperCase()
-    def tool = entry.details?.tool ? " [tool=${entry.details.tool}]" : ""
+    def tool = entry.details?.tool ? " [tool=${_bugReportField(entry.details.tool)}]" : ""
     def ruleRef = entry.ruleId ? " (Rule: ${entry.ruleId})" : ""
     def benignTag = _isBenignRmInternalNoise(entry.message) ? " [KNOWN-BENIGN RM-internal noise — non-fatal, not an MCP bug]" : ""
     return "[${ts}] ${lvl}${tool}: ${_bugReportScrubSecrets(entry.message?.toString())}${ruleRef}${benignTag}"
@@ -6078,8 +6084,8 @@ private String _bugReportBuildMarkdown(Map params) {
     def expectedActualHeader = issueType == "enhancement" ? "## Request" : (issueType == "agent_behavior" ? "## Agent Behavior" : "## Bug Description")
     def relevantLines = scopedLogs.relevant.collect { _bugReportFormatLogEntry(it) }
     def otherLines = scopedLogs.includedUnrelated ? scopedLogs.other.collect { _bugReportFormatLogEntry(it) } : []
-    def failingTool = _mcpClientString(args.failingTool)
-    def nativeAppId = _mcpClientString(args.nativeAppId)
+    def failingTool = _bugReportField(args.failingTool)
+    def nativeAppId = _bugReportField(args.nativeAppId)
     def failingToolLine = failingTool ? "- **Failing tool:** ${failingTool}${params.inferredTool ? ' (inferred from the newest retained error; not stated by the reporter)' : ''}\n" : ""
     def nativeAppLine = nativeAppId ? "- **Native RM app id:** ${nativeAppId}\n" : ""
     def reproSection = args.stepsToReproduce ? "\n### Steps to Reproduce\n${_bugReportWrap(_bugReportScrubSecrets(args.stepsToReproduce.toString()))}\n" : ""
@@ -6185,16 +6191,26 @@ private String _bugReportScrubSecrets(String text) {
     String pwSuffixes = "Password|Passwd|Pwd"
     String camel = "${compoundHead}Secret|Token|${pwSuffixes}|ApiKey|AccessKey|SecretKey|PrivateKey))"
     String pwKeys = "password|passwd|pwd|${compoundHead}${pwSuffixes}))"
-    String named = "access_token|refresh_token|id_token|auth_token|authtoken|access_key|accesskey|secret_key|secretkey|private_key|privatekey|api_key|apikey|x-api-key|client_secret|${camel}|secret|${pwKeys}|token|bearer"
+    String named = "access_token|refresh_token|id_token|auth_token|authtoken|access_key|accesskey|secret_key|secretkey|private_key|privatekey|api_key|apikey|api-key|client_secret|${camel}|secret|${pwKeys}|token|bearer"
     String keys = "${named}|signature|sig|auth|key|authorization|cookie"
     String narrowKeys = "${named}|signature|authorization|cookie"
-    String prefix = /(?:[\w.-]*[_.-])?/
-    String notFlag = /(?!(?:true|false|null)(?![^\s,;&}\])"']))/
-    String out = text.replaceAll(/(?i)(?<![\w-])(${prefix}(?:${keys}))=${notFlag}[^&\s"']+/, '$1=<redacted>')
-    out = out.replaceAll(/(?i)(?<![\w-])(\\?["']?${prefix}(?:${narrowKeys})\\?["']?[ \t]*[:=][ \t]*)(\\?["'])(?:(?!\2)(?:\\[^\r\n]|[^\\\r\n]))*\2/, '$1$2<redacted>$2')
-    out = out.replaceAll(/(?i)(?<![\w-])((?:[A-Za-z0-9]+-)+(?:${named}))[ \t]*:[ \t]*((?:(?:Bearer|Basic|Digest|Token)[ \t]+)?)${notFlag}(?!<redacted>)[^\s"']+/, '$1: $2<redacted>')
-    out = out.replaceAll(/(?i)(?<![\w-])(${prefix}(?:${narrowKeys}))[ \t]*:[ \t]*(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1: <redacted>')
-    out = out.replaceAll(/(?i)(?<![\w-])(${prefix}(?:${pwKeys}))[ \t]*:[ \t]*${notFlag}(?!<redacted>)[^\s"']{6,}/, '$1: <redacted>')
+    String start = /(?:(?<![\w-])|(?<=[_.-]))/
+    String nextField = /["']?[\w.-]+["']?[ \t]*(?::|=(?=[^=\s,;&}\])]))/
+    String notFlag = /(?!(?:true|false|null)(?:(?![^\s"'&}\])])|[,;](?:(?!\S)|[ \t]*${nextField})))/
+    String out = text.replaceAll(/(?i)${start}(${keys})=${notFlag}(?!\\["'])[^&\s"']+/, '$1=<redacted>')
+    out = out.replaceAll(/(?i)${start}((?:\\")?(?:${narrowKeys})\\"[ \t]*:[ \t]*\\")(?:\\\\(?:\\.|[^\\\r\n])|\\[^"\\\r\n]|[^\\"\r\n])*+(\\"|(?![^\r\n]))/, '$1<redacted>$2')
+    String keyed = /(?:${start}\\?["']?(?:${narrowKeys})\\?["']?[ \t]*[:=][ \t]*|(?<![\w.-])\\?["']?(?:sig|auth|key)\\?["']?=)/
+    out = out.replaceAll(/(?i)(${keyed})(\\?["'])(?:(?!\2)(?:\\[^\r\n]|[^\\\r\n]))*+\2/, '$1$2<redacted>$2')
+    out = out.replaceAll(/(?i)(${keyed}\\?["'])(?![ \t]*<redacted>)[ \t]*\S+/, '$1<redacted>')
+    String sep = /[,;](?=\S)(?!${nextField})/
+    String hv = /(?:[^\s"',;})\]]|[})\]]++(?=[^\s"',;})\].]|\.[^\s"',;})\]]|${sep}))/
+    String plain = /[^\s"',;})\]0-9=+\/_~.]*+(?:\.(?!${hv}))?+/
+    String shaped = /(?:(?!${plain}(?:${sep}${plain})*+(?!${hv}|${sep}))|(?=(?:${hv}|${sep}){16}))/
+    String strongHeader = /(?<![\w-])x-(?:(?!(?:api|access|secret|private)-key\b(?!-))[a-z0-9_]++-)*+[a-z0-9_]*?(?:secret|password|passwd|pwd|api-?key|access-?key|secret-?key|private-?key)/
+    out = out.replaceAll(/(?i)(${strongHeader})[ \t]*:[ \t]*((?:Bearer|Basic|Digest|Token)[ \t]+(?!<redacted>)|${notFlag}(?!<redacted>)(?!(?:Bearer|Basic|Digest|Token)(?=\s|\z)))${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')
+    out = out.replaceAll(/(?i)((?<=[A-Za-z0-9-])-(?:${named})|(?:(?<![\w-])|(?<=-))api-key)[ \t]*:[ \t]*((?:Bearer|Basic|Digest|Token)[ \t]+(?!<redacted>)|${notFlag}(?!<redacted>)${shaped})${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')
+    out = out.replaceAll(/(?i)${start}(${narrowKeys})(\\?["']?)[ \t]*:[ \t]*${notFlag}(?:(?:true|false|null)[,;](?=\S))?(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1$2: <redacted>')
+    out = out.replaceAll(/(?i)${start}(${pwKeys})[ \t]*:[ \t]*${notFlag}(?!<redacted>)[^\s"']{6,}/, '$1: <redacted>')
     out = out.replaceAll(/(?i)((?:Proxy-)?Authorization:[ \t]*(?:Bearer|Basic|Digest|Token)[ \t]+)[^\s"']+/, '$1<redacted>')
     out = out.replaceAll(/(?i)((?:Proxy-)?Authorization:[ \t]*)(?!(?:Bearer|Basic|Digest|Token)\b)[^\s"']+/, '$1<redacted>')
     out = out.replaceAll(/(?i)((?:Set-)?Cookie:[ \t]*)[^"'\r\n]+/, '$1<redacted>')
@@ -29040,7 +29056,8 @@ def _decodeHeaderValue(String value) {
         return null
     }
 }
-def mcpClientIdentity() {
+def mcpClientIdentity(boolean forReport = false) {
+    def clean = { v -> forReport && v != null ? _bugReportField(v) : _mcpClientString(v) }
     try {
         def body = request.JSON
         def messages = (body instanceof List) ? body : [body]
@@ -29049,12 +29066,12 @@ def mcpClientIdentity() {
         def chosen = valid.find { _mcpClientInfoFrom(it) != null } ?: valid[0]
         def params = (chosen.params instanceof Map) ? chosen.params : [:]
         def info = _mcpClientInfoFrom(chosen)
-        String name = info == null ? null : _mcpClientString(info["name"])
-        String version = info == null ? null : _mcpClientString(info["version"])
+        String name = info == null ? null : clean(info["name"])
+        String version = info == null ? null : clean(info["version"])
         Map client = [
             name: name,
             version: version,
-            title: info == null ? null : _mcpClientString(info["title"]),
+            title: info == null ? null : clean(info["title"]),
             wrapper: _mcpClientIsWrapper(name, version),
             protocolVersion: null,
             requestedProtocolVersion: null,
@@ -29064,14 +29081,14 @@ def mcpClientIdentity() {
         if (chosen.method == "initialize") {
             client.era = "legacy"
             def requested = params["protocolVersion"]
-            client.requestedProtocolVersion = _mcpClientString(requested)
+            client.requestedProtocolVersion = clean(requested)
             client.protocolVersion = _mcpClientString(_negotiatedProtocolVersion(requested))
         } else {
             client.protocolVersion = _requestHeader("MCP-Protocol-Version")
         }
         return [client: client]
     } catch (Throwable e) {
-        String detail = "${e.class.simpleName}: ${_bugReportScrubSecrets(_mcpClientString(e.message))}".toString()
+        String detail = "${e.class.simpleName}: ${forReport ? _bugReportField(e.message) : _bugReportScrubSecrets(_mcpClientString(e.message))}".toString()
         try {
             mcpLog("warn", "server", "MCP client identity read failed: ${detail}")
         } catch (Throwable ignored) {
@@ -29100,10 +29117,10 @@ private boolean _mcpClientIsWrapper(String name, String version) {
 private boolean _openAiClientRequest() {
     return mcpClientIdentity()?.client?.name == "openai-mcp"
 }
-private String _mcpClientString(value) {
+private String _mcpClientString(value, Integer maxChars = 120) {
     if (value == null) return null
     String s = value.toString().replaceAll(/[\r\n\t`]/, " ").replaceAll(/ {2,}/, " ").trim()
-    if (s.length() > 120) s = s.substring(0, 120)
+    if (maxChars != null && s.length() > maxChars) s = s.substring(0, maxChars)
     return s.isEmpty() ? null : s
 }
 def processJsonRpcMessage(msg) {
