@@ -2960,21 +2960,28 @@ class NativeDocumentsSpec extends ToolSpecBase {
         when:
         def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [
             [part: 'action', value: [type: 'delayActs', subtype: 'getWaitRule', expression: ['4'], fields: []]],
-            [part: 'action', value: [type: 'switchActs', subtype: 'getOnOffSwitch', condition: '4', fields: []]]
+            [part: 'action', value: [type: 'switchActs', subtype: 'getOnOffSwitch', condition: '4', fields: []]],
+            [part: 'action', value: [type: 'repeatActs', subtype: 'getWhile', expression: ['4'], fields: []]],
+            [part: 'terminator', value: [subtype: 'endRep']]
         ], confirm: true])
         then:
         result.success
-        received*.subtype == ['getWaitRule', 'getOnOffSwitch']
+        received*.subtype == ['getWaitRule', 'getOnOffSwitch', 'getWhile']
         received[0].expression == ['4']
         received[1].condition == '4'
+        received[2].expression == ['4']
     }
 
-    def 'new wait expression without tokens refuses before any mutation'() {
+    def 'new #subtype without expression tokens refuses before any mutation'() {
         when:
-        script.toolUpdateRuleDocument([ruleId: 42, changes: [[part: 'action', value: [type: 'delayActs', subtype: 'getWaitRule', fields: []]]], confirm: true])
+        script.toolUpdateRuleDocument([ruleId: 42, changes: [[part: 'action', value: [type: type, subtype: subtype, fields: []]]], confirm: true])
         then:
         thrown(IllegalArgumentException)
         events.empty
+        where:
+        type         | subtype
+        'delayActs'  | 'getWaitRule'
+        'repeatActs' | 'getWhile'
     }
 
     def 'a condition Rule Machine does not list as in use passes the batch check, whatever an unticked Conditional Trigger still names'() {

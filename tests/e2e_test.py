@@ -8820,6 +8820,16 @@ def updated() {}
             self._rm_assert_stored(values, condition, {"rDev": [switch], "rCustomAttr": "switch", "state": "on"}, sep="_")
             page = self._rm_page(app_id)
             assert "fired" in page and "Broken Condition" not in page, page[:600]
+            # Repeat While takes the same expression tokens, on create and on edit.
+            looped = self._rm_update(app_id, [native_change("action", type="repeatActs", subtype="getWhile", expression=[condition],
+                                                            fields=[native_field("repeatSecond.#", "decimal", 10)]),
+                                              native_log("looping"), native_change("terminator", subtype="endRep")])["document"]
+            while_id = next(str(row["id"]) for row in looped["actions"] if row["value"]["method"] == "getWhile")
+            assert [row["value"]["method"] for row in looped["actions"]][-3:] == ["getWhile", "getLogMsg", "getEndRepeat"], looped["actions"]
+            self._rm_update(app_id, [native_change("action", id=while_id, type="repeatActs", subtype="getWhile", expression=[condition],
+                                                   fields=[native_field("repeatSecond.#", "decimal", 20)])])
+            page = self._rm_page(app_id)
+            assert "looping" in page and "END-REP" in page and "Broken Condition" not in page, page[:600]
         finally:
             self._delete_native(app_id)
 
