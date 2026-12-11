@@ -1384,6 +1384,26 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
         !JsonOutput.toJson(result).contains('PW7')
     }
 
+    def 'a change whose access token is masked by Hide access tokens says so (#hide)'() {
+        given:
+        settingsMap.redactAccessTokens = hide
+        def model = fixture()
+        model.device.notes = 'http://h.invalid/?access_token=OLD607'
+        registerFixture(model, true)
+        stubPosts { path, body -> if (path == '/device/update') model.device.notes = body.notes; null }
+
+        when:
+        def result = script.toolUpdateDevice([deviceId: '10', fields: [notes: 'http://h.invalid/?access_token=NEW607']])
+
+        then: 'the renderer masks the token later, so the note is set here'
+        result.success == true
+        result.changes.size() == 1
+        result.changes[0].containsKey('note') == hide
+
+        where:
+        hide << [true, false]
+    }
+
     def 'a change says it was masked when only one side holds a secret'() {
         given:
         def model = fixture()

@@ -1022,10 +1022,15 @@ private _deviceConfigurationPublicValue(value, key = '') {
 // Masked text says so: the marker can hide what differs between two values, or that the value changed at all.
 private String _deviceMaskedNote() { 'secret parts masked' }
 
+// The result renderer masks access tokens after this, so a token it will mask counts as masked here.
+private boolean _deviceShownMasked(shown, raw) {
+    shown != raw || (_redactsAccessTokens() && _redactAccessTokens(shown) != shown)
+}
+
 private String _deviceShownJson(value, key) {
     def shown = _deviceConfigurationPublicValue(value, key)
     String text = groovy.json.JsonOutput.toJson(shown)
-    shown == value ? text : "${text} (${_deviceMaskedNote()})".toString()
+    _deviceShownMasked(shown, value) ? "${text} (${_deviceMaskedNote()})".toString() : text
 }
 
 // Z-Wave Alliance manufacturer IDs. Canonical form is hex (e.g. 0x027A = Zooz), but Hubitat
@@ -3073,7 +3078,7 @@ private Map _applyDeviceEdit(deviceId, Map fj, Map fields, Map send, Map prefere
                     if (d.data instanceof Map && d.data.get(item.key)?.toString() == item.value) unchanged << "dataValue.${item.key}".toString()
                     else {
                         def change = [property: "dataValue.${item.key}", newValue: _deviceConfigurationPublicValue(item.value, item.key)]
-                        if (change.newValue != item.value) change.note = _deviceMaskedNote()
+                        if (_deviceShownMasked(change.newValue, item.value)) change.note = _deviceMaskedNote()
                         changes << change
                     }
                 }
@@ -3091,7 +3096,7 @@ private Map _applyDeviceEdit(deviceId, Map fj, Map fields, Map send, Map prefere
             def before = _deviceEditCurrentValue(name, fj)
             def shown = name == 'room' ? (wanted ?: 'none') : wanted
             def change = [property: name, oldValue: _deviceConfigurationPublicValue(before, name), newValue: _deviceConfigurationPublicValue(shown, name)]
-            if (change.oldValue != before || change.newValue != shown) change.note = _deviceMaskedNote()
+            if (_deviceShownMasked(change.oldValue, before) || _deviceShownMasked(change.newValue, shown)) change.note = _deviceMaskedNote()
             changes << change
         } else {
             def assistantError = specs[name].save == 'assistants' ?
@@ -3245,7 +3250,7 @@ private void _verifyDevicePreferenceWrite(String name, Map setting, List changes
     }
     if (_devicePreferenceMatches(model, name, setting)) {
         def change = [property: "preference.${name}", newValue: _devicePreferenceIsSecret(entry) ? [type: entry.type, value: _appConfigRedactedMarker()] : _deviceConfigurationPublicValue(setting)]
-        if (change.newValue != setting) change.note = _deviceMaskedNote()
+        if (_deviceShownMasked(change.newValue, setting)) change.note = _deviceMaskedNote()
         changes << change
     } else {
         errors << [property: "preference.${name}", stage: "verify", status: "mismatch", error: "Saved, but the preference reads back as a different value. Inspect the device configuration before retrying."]

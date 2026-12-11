@@ -3922,6 +3922,23 @@ class TestRunner:
             listed_notes = self.client.call_tool("hub_list_devices", {"deviceIds": [dev_id], "fields": ["notes"]})
             assert [d.get("notes") for d in listed_notes.get("devices", [])] == ["http://u:***redacted (password)***@h.invalid/"], \
                 f"hub_list_devices must return notes with the URL password masked: {listed_notes}"
+            # A URL password holding ';token=' is masked whole, its start included.
+            split_pw = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"notes": "http://u:E2EVIS;token=E2ESEC@h.invalid/"}})
+            split_listed = self.client.call_tool("hub_list_devices", {"deviceIds": [dev_id], "fields": ["notes"]})
+            assert split_pw.get("success") is True and not re.search(r"E2EVIS|E2ESEC", json.dumps([split_pw, split_listed])) and \
+                [d.get("notes") for d in split_listed.get("devices", [])] == ["http://u:***redacted (password)***@h.invalid/"], \
+                f"a URL password holding ';token=' must be masked whole: {split_pw} {split_listed}"
+            # With Hide access tokens on, a change that shows a masked access token says so as well.
+            try:
+                self.client.call_tool("hub_manage_mcp", {"tool": "hub_update_mcp_settings",
+                                                         "args": {"settings": {"redactAccessTokens": True}, "confirm": True}})
+                tok_noted = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"notes": "http://h.invalid/?access_token=E2ENOTETK"}})
+                assert tok_noted.get("success") is True and "E2ENOTETK" not in json.dumps(tok_noted) and \
+                    [r.get("note") for r in tok_noted.get("changes", []) if r.get("property") == "notes"] == ["secret parts masked"], \
+                    f"a change showing a masked access token must say it was masked: {tok_noted}"
+            finally:
+                self.client.call_tool("hub_manage_mcp", {"tool": "hub_update_mcp_settings",
+                                                         "args": {"settings": {"redactAccessTokens": False}, "confirm": True}})
             # Writing a masked read back is refused, so the stored credential is never overwritten with the marker.
             # A value that merely contains a marker (a masked URL) is a masked read too.
             for edit in ({"fields": {"dataValues": {"userCode": "***redacted (password)***"}}},

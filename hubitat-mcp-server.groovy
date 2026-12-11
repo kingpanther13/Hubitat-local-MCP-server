@@ -10579,6 +10579,11 @@ private Object _ruleSecretsMasked(Object value, Map lock) {
         // URL's own query (?next=http://h/?apikey=X) is judged parameter by parameter in the same single pass, at any
         // depth and in linear time.
         String text = node.toString()
+        // A URL's own password (scheme://user:password@host), run to the authority's last '@' so p@ss is masked whole; a
+        // raw '/' in it cannot be told from the path, so that one stays. It runs before the parameter scan, which would otherwise end a
+        // password holding ';token=' or '&key=' at its '@' and leave its start visible. The user name stays, and an email address has
+        // no '://'. The scheme is capped at 32 characters, so each letter of a long word is tried over at most 32 characters.
+        if (credentials) text = text.replaceAll(/([A-Za-z][\w+.\-]{0,31}:\/\/[^\s:\/@?#"'<>]*:)[^\s\/?#"'<>]+(?=@)/) { all, pre -> "${pre}${marker}".toString() }
         if (credentials) {
             def pair = text =~ /([?&;#])([^=&;\s"'<>#?]+)=([^&;\s"'<>#?]*)/
             def stop = text =~ /[&\s"'<>#]/
@@ -10597,10 +10602,6 @@ private Object _ruleSecretsMasked(Object value, Map lock) {
             }
             text = out.append(text.substring(pos)).toString()
         }
-        // A URL's own password (scheme://user:password@host), run to the authority's last '@' so p@ss is masked whole; a
-        // raw '/' in it cannot be told from the path, so that one stays. The user name stays, and an email address has
-        // no '://'. The scheme is capped at 32 characters, so each letter of a long word is tried over at most 32 characters.
-        if (credentials) text = text.replaceAll(/([A-Za-z][\w+.\-]{0,31}:\/\/[^\s:\/@?#"'<>]*:)[^\s\/?#"'<>]+(?=@)/) { all, pre -> "${pre}${marker}".toString() }
         // In page text, where a PIN sits among other words.
         if (credentials && text =~ /\s/) lock.codes.each { code -> text = text.replaceAll('(?<![\\w.])' + java.util.regex.Pattern.quote(code) + '(?![\\w.])', marker) }
         // Values masked elsewhere in the same response, which a page can print run together with other text. One under
