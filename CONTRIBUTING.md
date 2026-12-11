@@ -94,8 +94,8 @@ If your PR changes tool behaviour, run the relevant existing BAT scenarios and r
 
 ### PR review flow
 
-- Gemini Code Assist's automated reviews are sunset (Google retired the bot's review activities; it is disabled in [`.gemini/config.yaml`](.gemini/config.yaml)). A replacement review bot is TBD; [`.gemini/styleguide.md`](.gemini/styleguide.md) remains the review checklist reviewers apply.
-- The three custom checks (Release Notes presence, title-prefix / Type-of-change agreement, prefix-matches-diff) are suggestions, not hard blocks.
+- CodeRabbit reviews each push automatically, following [`REVIEW.MD`](REVIEW.MD) (wired up in [`.coderabbit.yaml`](.coderabbit.yaml)). Gemini Code Assist is sunset and disabled in [`.gemini/config.yaml`](.gemini/config.yaml).
+- The custom checks in `REVIEW.MD` (Release Notes presence, title prefix, tool-design conventions and the like) are suggestions, not hard blocks. `REVIEW.MD` lists the few kinds of finding that can block.
 - The maintainer makes the final call on merge.
 
 ## Things to avoid

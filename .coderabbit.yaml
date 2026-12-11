@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# Only what differs from the CodeRabbit web settings. Without inheritance, every key this file
+# leaves out would fall back to CodeRabbit's defaults instead of the web settings.
+inheritance: true
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    # AGENTS.md and CLAUDE.md are read by default. REVIEW.md is too, but file names are
+    # case-sensitive, so this repo's REVIEW.MD needs its own entry.
+    filePatterns:
+      - "**/REVIEW.MD"
