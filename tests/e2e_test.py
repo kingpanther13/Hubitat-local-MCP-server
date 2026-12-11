@@ -699,8 +699,6 @@ class HubitatMcpClient:
         # actually observed. Kept as a list so repeated intentional refusals
         # authorize the same number of matching log lines, no more.
         self._expected_validation_logs: list[str] = []
-        # Mask token for safe logging: show first 4 chars only
-        self._masked_token = access_token[:4] + "..." if len(access_token) > 4 else "****"
 
     def _log(self, msg: str) -> None:
         if self.verbose:
@@ -833,9 +831,8 @@ class HubitatMcpClient:
         last_exc: Exception | None = None
         data: dict | None = None
         resp = None
-        # The ~119KB flat catalog is the largest response the relay carries, so it sits
-        # nearest the time ceiling and 504'd through all three attempts. Pure read: extra
-        # attempts cost only time.
+        # The flat catalog (about 111 KB) is the largest response the relay carries, so it sits
+        # nearest the time ceiling. Pure read: extra attempts cost only time.
         _attempts = 6 if method == "tools/list" else 3
         for attempt in range(_attempts):
             resp = None
@@ -2922,12 +2919,12 @@ class TestRunner:
         rooms = self.client.call_tool("hub_list_rooms", flat=True)
         assert isinstance(rooms, dict) and "rooms" in rooms, f"flat hub_list_rooms dispatch failed: {rooms!r}"
 
-    # DISABLED (kept for future use, not deleted): this one test flips the hub to flat mode,
-    # and its flat tools/list reproducibly 504s on the e2e hub -- costing ~342s per run (the
-    # single most expensive test in the suite) before failing. Flat mode itself is not in
-    # doubt: the unit lane builds, measures and marker-checks the flat catalog on every push,
-    # and test_flat_leaf_dispatch_still_works proves flat leaf dispatch without flipping the
-    # hub. Re-enable by restoring the @test decorator below.
+    # DISABLED (kept for future use, not deleted): when this test was written its flat tools/list
+    # 504'd on every run, ~342s each, at about 119 KB, probably by escaping past the relay's
+    # 128,000-byte limit. The catalog is now about 111 KB (120 KB escaped) and
+    # test_metadata_after_mode_switch reads it over the relay; the unit lane builds, measures and
+    # marker-checks it on every push, and test_flat_leaf_dispatch_still_works proves flat leaf
+    # dispatch without flipping the hub. Re-enable by restoring the @test decorator below.
     # @test("infrastructure")
     def test_flat_mode_round_trip(self) -> None:
         """Issue #319: flat mode is a real client mode with behaviors the gateway-mode
@@ -3000,10 +2997,13 @@ class TestRunner:
 
     @test("infrastructure")
     def test_metadata_after_mode_switch(self) -> None:
-        # Explicit wire names avoid fetching the oversized flat tools/list catalog.
+        # Explicit wire names keep the calls from depending on the catalog read below.
         try:
             self.client.call_tool("hub_update_mcp_settings",
                 {"settings": {"useGateways": False}, "confirm": True}, flat=True)
+            # The flat catalog is larger than other cloud responses may be; it must still arrive whole.
+            names = {t.get("name") for t in self.client.list_tools().get("tools", [])}
+            assert "hub_list_rooms" in names and "hub_read_rooms" not in names, sorted(names)[:20]
             rooms = self.client.call_tool("hub_list_rooms", flat=True)
             assert isinstance(rooms, dict) and "rooms" in rooms, rooms
             try:
@@ -20953,15 +20953,13 @@ def main() -> None:
     # Refused before anything is built: this runner (every mode, --cleanup-only included) sweeps
     # and pins settings, and it does that on the sacrificial test hub only.
     refuse_unless_ci_test_hub(config["hub_url"])
-    masked_token = config["access_token"][:4] + "..." \
-        if len(config["access_token"]) > 4 else "****"
-
     print("=" * 60)
     print("Hubitat MCP Server — E2E Test Runner")
     print("=" * 60)
     print(f"  Hub:   {hub_label(config['hub_url'])}")
     print(f"  App:   {config['app_id']}")
-    print(f"  Token: {masked_token}")
+    # Only whether it is set: GitHub masks the whole secret in logs, not a slice of it.
+    print(f"  Token: {'set' if config['access_token'] else 'missing'}")
     print()
 
     client = HubitatMcpClient(

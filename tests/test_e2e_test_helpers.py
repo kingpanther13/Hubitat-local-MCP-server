@@ -185,16 +185,22 @@ def test_health_probes_require_completed_bounded_transport(method, failure):
         invoke()
 
 
-@pytest.mark.parametrize("failure", [None, "flip", "read", "restore"])
-def test_metadata_mode_switch_is_registered_and_restores_without_catalog(monkeypatch, failure):
+@pytest.mark.parametrize("failure", [None, "flip", "list", "read", "restore"])
+def test_metadata_mode_switch_is_registered_and_restores(monkeypatch, failure):
     name = "test_metadata_after_mode_switch"
     assert ("infrastructure", name, name) in et.TEST_REGISTRY
     client = et.HubitatMcpClient("http://hub.invalid", "1", "unused")
-    gateway, restores, missing, searches = True, 0, 0, 0
+    gateway, restores, missing, searches, lists = True, 0, 0, 0, 0
 
     def send(method, params=None, **_kwargs):
-        nonlocal gateway, restores, missing, searches
-        assert method == "tools/call", "mode regression must not fetch tools/list"
+        nonlocal gateway, restores, missing, searches, lists
+        if method == "tools/list":
+            assert not gateway, "only the flat catalog is read"
+            lists += 1
+            if failure == "list":
+                raise et.McpError("Response too large")
+            return {"tools": [{"name": "hub_list_rooms"}, {"name": "hub_get_info"}]}
+        assert method == "tools/call"
         tool, args = params["name"], params["arguments"]
         if tool == "hub_update_mcp_settings":
             wanted = args["settings"]["useGateways"]
@@ -226,12 +232,12 @@ def test_metadata_mode_switch_is_registered_and_restores_without_catalog(monkeyp
     monkeypatch.setattr(et.time, "sleep", lambda _seconds: None)
     runner = object.__new__(et.TestRunner)
     runner.client = client
-    if failure in {"flip", "read"}:
-        with pytest.raises(et.McpError, match=r"lost mode-change response|flat read failure"):
+    if failure in {"flip", "list", "read"}:
+        with pytest.raises(et.McpError, match=r"lost mode-change response|Response too large|flat read failure"):
             getattr(runner, name)()
     else:
         getattr(runner, name)()
-        assert (missing, searches) == (2, 1)
+        assert (missing, searches, lists) == (2, 1, 1)
     assert gateway
     assert restores == (2 if failure == "restore" else 1)
 
