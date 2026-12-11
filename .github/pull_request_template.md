@@ -47,4 +47,4 @@
 - [ ] Live-tested on a physical hub, with the tested commit and results under Testing, or a note there asking a maintainer to run it (required before merge for any change to code a hub runs — see [CONTRIBUTING.md](CONTRIBUTING.md#live-testing-on-a-physical-hub))
 - [ ] Relevant existing live-hub BAT scenarios run, with the tested revision and results recorded (or an explicit pending-execution note); scenarios added/updated only for missing coverage (see `tests/BAT-v2.md`)
 - [ ] Documentation updated if user-facing behaviour or tool surface changed
-- [ ] New/renamed MCP tools follow `AGENTS.md` Tool Design Rules (naming, annotations, schema)
+- [ ] New/renamed MCP tools follow the tool design rules in `docs/agents/tool-design.md` (naming, annotations, schema)

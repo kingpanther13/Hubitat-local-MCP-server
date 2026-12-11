@@ -34,7 +34,7 @@
 # must already exist -- the watchdog cannot create one, and the hub drops a String variable created
 # empty, so create it with "{}"):
 #   {"by":"<who>","since":<epoch_ms>,"until":<epoch_ms>}
-# Empty string or {} = released. See protocol in CLAUDE.md / issue #77 for context.
+# Empty string or {} = released. See docs/testing.md (e2e architecture) / issue #77 for context.
 
 set -euo pipefail
 

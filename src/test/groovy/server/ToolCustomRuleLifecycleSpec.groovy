@@ -21,7 +21,7 @@ class ToolCustomRuleLifecycleSpec extends ToolSpecBase {
 
     def "hub_create_custom_rule schema enums stay in lockstep with the create-path validators"() {
         // Issue #258 moved the trigger/condition/action type lists OUT of the description
-        // prose and INTO items.properties.type.enum (the structural home per AGENTS.md "use
+        // prose and INTO items.properties.type.enum (the structural home per docs/agents/tool-design.md "use
         // enum for a fixed set"). The create path (toolCreateRule/toolUpdateRule in this lib)
         // gates every type through validateTrigger/validateCondition/validateAction in
         // hubitat-mcp-server.groovy. This guard reads those validators' ACTUAL `case` labels

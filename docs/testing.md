@@ -652,7 +652,7 @@ The `requests` line is not optional in a clean venv and is deliberately *not* in
 
 ### `pull_request_target`: what the SDK leg does and doesn't exercise in-PR
 
-The e2e job runs on `pull_request_target`, so the **workflow file** always comes from `main` while the **checkout** is the PR head (see AGENTS.md § *e2e CI: `pull_request_target` trigger*). Both halves of this leg — the `pip install -r tests/sdk-conformance-requirements.txt` line and the **SDK conformance** step — are in `main`, so **every PR's auto e2e run reaches the step**: main's step definition, running the PR's checked-out `tests/sdk_conformance_test.py`. Changing the SCRIPT is exercised in-PR; iterate normally.
+The e2e job runs on `pull_request_target`, so the **workflow file** always comes from `main` while the **checkout** is the PR head (see [e2e CI](#e2e-ci-pull_request_target-trigger--how-to-validate-workflow-changes) below). Both halves of this leg — the `pip install -r tests/sdk-conformance-requirements.txt` line and the **SDK conformance** step — are in `main`, so **every PR's auto e2e run reaches the step**: main's step definition, running the PR's checked-out `tests/sdk_conformance_test.py`. Changing the SCRIPT is exercised in-PR; iterate normally.
 
 Changing the STEP is not. Adding, removing, renaming, or re-conditioning it (or the install line) is a workflow-FILE change, and the auto run executes main's file — so it must be validated the documented way:
 

@@ -149,7 +149,7 @@ Device tools (`hub_list_devices` with `scope='owned'` to list only MCP-managed v
 
 Every new tool requires changes in exactly three places:
 
-**Design rules first** (see `AGENTS.md` § Tool design rules for full rationale and citations):
+**Design rules first** (see `docs/agents/tool-design.md` for full rationale and citations):
 
 0a. **Tool name follows the design rules** — `hub_` service prefix, verb from the allowed vocabulary, `manage_` only on gateways (or the narrow flat-multi-action exception), verb-noun order.
 0b. **All four annotation hints set explicitly** — `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`. Defaults for unannotated tools are the cautious posture; explicit is safer than implicit.
@@ -194,7 +194,7 @@ For write tools, include safety warnings and mandatory pre-flight checklists."""
 ]
 ```
 
-**Canonical example with annotations (new tools follow this shape; no `outputSchema` — publication has been removed, see AGENTS.md § Schema design):**
+**Canonical example with annotations (new tools follow this shape; no `outputSchema` — publication has been removed, see `docs/agents/tool-design.md` § Schema design):**
 
 ```groovy
 [
@@ -220,13 +220,13 @@ in the room — it surfaces stale-state warnings the device-level tools don't.""
 ]
 ```
 
-Full rationale and citations: `AGENTS.md` § Tool design rules.
+Full rationale and citations: `docs/agents/tool-design.md`.
 
 Rules:
 - `inputSchema` root is always `type: "object"` with `properties`
 - `required` array is only present when there are required params
 - No-argument tools use `properties: [:]`
-- No `outputSchema` or `structuredContent`: tool results are returned as JSON text in `content` (AGENTS.md § Schema design)
+- No `outputSchema` or `structuredContent`: tool results are returned as JSON text in `content` (`docs/agents/tool-design.md` § Schema design)
 - Descriptions should include usage guidance for the AI (this text is what the LLM sees when deciding which tool to call)
 - Write tools must have strong safety warnings in their descriptions with mandatory pre-flight checklists
 

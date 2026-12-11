@@ -255,9 +255,11 @@ knowledge_base:
   code_guidelines:
     enabled: true
     # AGENTS.md, CLAUDE.md and REVIEW.md are read by default. File names are case-sensitive,
-    # so this repo's REVIEW.MD needs its own entry.
+    # so this repo's REVIEW.MD needs its own entry. The chapters AGENTS.md links are listed so
+    # reviews see the tool design, permission, protocol and library rules.
     filePatterns:
       - '**/REVIEW.MD'
+      - 'docs/agents/*.md'
   learnings:
     scope: auto
     approval_delay: 0
