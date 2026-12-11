@@ -11,7 +11,7 @@ Read this before editing anything under `.github/workflows/` or `.github/scripts
 
 ## Security boundaries
 
-- `hub-e2e.yml` uses `pull_request_target` on purpose, so a fork PR can use the shared test hub. The `approve` environment gates it for authors who are not trusted, and that approval click is the security boundary for the hub credentials: an approved run executes the PR's scripts, tests and pip requirements with the hub URLs in scope. Do not "fix" a red status by restricting the trigger to same-repo branches.
+- `hub-e2e.yml` uses `pull_request_target` on purpose, so a fork PR can use the shared test hub. The `approve` job puts authors who are not trusted behind the `e2e-approval` environment, and that approval click is the security boundary for the hub credentials: an approved run executes the PR's scripts, tests and pip requirements with the hub URLs in scope. Do not "fix" a red status by restricting the trigger to same-repo branches.
 - `fork-scan` posts, before approval is asked for, the added lines in executed files that make network calls, read the environment or change a dependency. It fails, and so never offers approval, for a change to `tests/sdk-conformance-requirements.txt` and for a watched file it cannot read.
 - `post_e2e_gate.sh` is not used by the `e2e` job itself. That job checks out the PR head, so a fork would supply its own copy.
 - The ephemeral lane is split in two so PR code never runs under `pull_request_target`. Never check out or run PR code in `hub-e2e-ephemeral-request.yml`. Never add a secret, a write permission or an Actions cache to the `e2e` job of `hub-e2e-ephemeral.yml`.

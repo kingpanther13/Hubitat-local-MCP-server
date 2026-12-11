@@ -724,6 +724,49 @@ def test_check_doc_links_numbers_repeated_headings(monkeypatch, tmp_path):
     assert pr_guard.check_doc_links() == []
 
 
+def test_check_doc_links_checks_reference_style_links(monkeypatch, tmp_path):
+    """`[text][label]` and `[label][]` are resolved through their definitions."""
+    _docs_tree(
+        tmp_path,
+        "# Root\n\nSee [testing][t], [gone][] and [undefined][nowhere].\n\n[t]: docs/testing.md#testing\n[gone]: docs/gone.md\n",
+        **{"docs__testing.md": "# Testing\n"},
+    )
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    errors = pr_guard.check_doc_links()
+    assert len(errors) == 1 and "docs/gone.md" in errors[0]
+
+
+def test_check_doc_links_closes_a_fence_only_on_a_matching_fence(monkeypatch, tmp_path):
+    """A shorter or different fence inside a block does not end it, and a real link after the block is checked."""
+    _docs_tree(
+        tmp_path,
+        "# Root\n\n````markdown\n```\n[inside](docs/gone.md)\n```\n~~~\n[still inside](docs/gone.md)\n````\n\n[after](docs/also-gone.md)\n",
+    )
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    errors = pr_guard.check_doc_links()
+    assert len(errors) == 1 and "docs/also-gone.md" in errors[0]
+
+
+def test_check_doc_links_decodes_percent_escapes(monkeypatch, tmp_path):
+    _docs_tree(
+        tmp_path,
+        "# Root\n\n[spaced](docs/my%20notes.md#my-heading)\n",
+        **{"docs__my notes.md": "# My heading\n"},
+    )
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    assert pr_guard.check_doc_links() == []
+
+
+def test_check_agent_chapters_linked_accepts_a_dot_slash_link(monkeypatch, tmp_path):
+    _docs_tree(
+        tmp_path,
+        "# Root\n\nRead [tool design](./docs/agents/tool-design.md) and [perms][p].\n\n[p]: docs/agents/permissions.md\n",
+        **{"docs__agents__tool-design.md": "# Tool design\n", "docs__agents__permissions.md": "# Permissions\n"},
+    )
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    assert pr_guard.check_agent_chapters_linked() == []
+
+
 def test_check_agent_chapters_linked_flags_an_orphan(monkeypatch, tmp_path):
     _docs_tree(
         tmp_path,

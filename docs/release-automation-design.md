@@ -130,8 +130,8 @@ Serializes all post-merge automation runs (version bumps AND futureplans→READM
    - **Multiple release labels**: fail the workflow (ambiguous intent).
 2. **Determine current version** from the latest git tag matching `v*.*.*`. Fall back to reading `packageManifest.json` `version` if no tags exist.
 3. **Compute next version** per the label. Minor bumps reset patch to zero; major bumps reset minor and patch to zero.
-4. **Gather PRs merged since the last tag** via `git log <last-tag>..HEAD --merges --format=%s` and parse the PR number from each subject: `Merge pull request #NN` for a merge commit, `Title (#NN)` for a squash merge. Fallback to the triggering PR (from env) if no prior tag exists.
-5. **For each PR**, fetch metadata + commit list via `gh pr view <N> --json number,title,url,author,commits`. Build a markdown bullet per PR with two parts:
+4. **Gather PRs merged since the last tag** via `git log <last-tag>..HEAD --format=%s` and parse the PR number from each subject: `Merge pull request #NN` for a merge commit, `Title (#NN)` for a squash merge. Fallback to the triggering PR (from env) if no prior tag exists.
+5. **For each PR**, fetch metadata and the description via `gh pr view <N> --json number,title,url,author,body`. Build a markdown bullet per PR with two parts:
    - Title line: `- <PR title> ([#NN](url), @author)`
    - Release notes (optional): the bulleted items under the PR body's `## Release Notes` heading, nested under the title line. A PR with no such section, or with prose and no bullets, contributes its title alone; the unbulleted case also emits a warning.
 6. **Rewrite all three version strings** to the new version.

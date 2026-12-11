@@ -20,6 +20,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -187,23 +188,56 @@ def check_agents_size() -> list[str]:
     return errors
 
 
-_FENCE = re.compile(r"^(```|~~~)")
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _INLINE_CODE = re.compile(r"`[^`\n]*`")
 _LINK = re.compile(r"(?<!\!)\[[^\]\n]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+_REF_USE = re.compile(r"(?<!\!)\[([^\]\n]+)\]\[([^\]\n]*)\]")
+_REF_DEF = re.compile(r"^ {0,3}\[([^\]\n]+)\]:\s*<?([^\s>]+)>?")
 _HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*#*\s*$")
 
 
 def _prose_lines(text: str) -> list[str]:
-    """The lines of a Markdown document outside fenced code blocks, inline code removed."""
+    """The lines of a Markdown document outside fenced code blocks.
+
+    A fence closes only on a line of the same character, at least as long as the
+    opening one and with nothing after it, so a shorter or different fence shown
+    inside a block does not end it.
+    """
     out: list[str] = []
-    fenced = False
+    fence: tuple[str, int] | None = None
     for line in text.replace("\r\n", "\n").split("\n"):
-        if _FENCE.match(line.lstrip()):
-            fenced = not fenced
-            continue
-        if not fenced:
+        m = _FENCE.match(line)
+        if fence is None:
+            # An opening backtick fence cannot have a backtick in its info string.
+            if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+                fence = (m.group(1)[0], len(m.group(1)))
+                continue
             out.append(line)
+        elif m and m.group(1)[0] == fence[0] and len(m.group(1)) >= fence[1] and not m.group(2).strip():
+            fence = None
     return out
+
+
+def _link_targets(text: str) -> list[str]:
+    """Every link destination used in a document: inline links, and reference-style
+    links resolved through their `[label]: destination` definitions."""
+    lines = _prose_lines(text)
+    definitions = {m.group(1).strip().lower(): m.group(2) for line in lines if (m := _REF_DEF.match(line))}
+    targets: list[str] = []
+    for line in lines:
+        prose = _INLINE_CODE.sub("", line)
+        targets += _LINK.findall(prose)
+        for label_text, label in _REF_USE.findall(prose):
+            target = definitions.get((label or label_text).strip().lower())
+            if target:
+                targets.append(target)
+    return targets
+
+
+def _split_target(target: str) -> tuple[str, str]:
+    """A local link's file path and anchor, each percent-decoded once."""
+    path, _, anchor = target.partition("#")
+    return unquote(path), unquote(anchor)
 
 
 def _heading_anchors(text: str) -> set[str]:
@@ -231,42 +265,49 @@ def _checked_docs() -> list[Path]:
 def check_doc_links() -> list[str]:
     """Every local link and heading anchor in AGENTS.md, docs/ and the PR template resolves.
 
-    Links inside inline code and fenced blocks are skipped. The PR template's
-    links are read from the repo root: its text is used as a PR body, not
-    viewed from .github/.
+    Inline and reference-style links are both checked. Links inside inline code
+    and fenced blocks are skipped. The PR template's links are read from the repo
+    root: its text is used as a PR body, not viewed from .github/.
     """
     errors: list[str] = []
     template = ROOT / ".github" / "pull_request_template.md"
     for doc in _checked_docs():
-        text = doc.read_text(encoding="utf-8")
         base = ROOT if doc == template else doc.parent
         rel = doc.relative_to(ROOT).as_posix()
-        for line in _prose_lines(text):
-            for target in _LINK.findall(_INLINE_CODE.sub("", line)):
-                if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target):
-                    continue  # http:, https:, mailto:
-                path, _, anchor = target.partition("#")
-                dest = doc if not path else (base / path)
-                if not dest.exists():
-                    errors.append(f"{rel}: link to '{target}' points at a file that does not exist.")
-                    continue
-                if anchor and dest.is_file() and dest.suffix.lower() == ".md":
-                    if anchor.lower() not in _heading_anchors(dest.read_text(encoding="utf-8")):
-                        errors.append(f"{rel}: link to '{target}' names a heading that does not exist.")
+        for target in _link_targets(doc.read_text(encoding="utf-8")):
+            if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target):
+                continue  # http:, https:, mailto:
+            path, anchor = _split_target(target)
+            dest = doc if not path else (base / path)
+            if not dest.exists():
+                errors.append(f"{rel}: link to '{target}' points at a file that does not exist.")
+                continue
+            if anchor and dest.is_file() and dest.suffix.lower() == ".md":
+                if anchor.lower() not in _heading_anchors(dest.read_text(encoding="utf-8")):
+                    errors.append(f"{rel}: link to '{target}' names a heading that does not exist.")
     return errors
 
 
 def check_agent_chapters_linked() -> list[str]:
-    """Every chapter under docs/agents/ is linked from the root AGENTS.md, so none is orphaned."""
+    """Every chapter under docs/agents/ is linked from the root AGENTS.md, so none is orphaned.
+
+    Links are compared by the file they resolve to, so `docs/agents/x.md` and
+    `./docs/agents/x.md` both count.
+    """
     agents = ROOT / "AGENTS.md"
     chapters = ROOT / "docs" / "agents"
     if not agents.exists() or not chapters.exists():
         return []
-    linked = {t.partition("#")[0] for line in _prose_lines(agents.read_text(encoding="utf-8"))
-              for t in _LINK.findall(_INLINE_CODE.sub("", line))}
+    linked = set()
+    for target in _link_targets(agents.read_text(encoding="utf-8")):
+        if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target):
+            continue
+        path, _ = _split_target(target)
+        if path:
+            linked.add((ROOT / path).resolve())
     return [
         f"docs/agents/{c.name} is not linked from AGENTS.md. Add a line saying when to read it."
-        for c in sorted(chapters.glob("*.md")) if f"docs/agents/{c.name}" not in linked
+        for c in sorted(chapters.glob("*.md")) if c.resolve() not in linked
     ]
 
 
