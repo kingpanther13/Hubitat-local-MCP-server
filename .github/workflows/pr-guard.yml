@@ -29,10 +29,18 @@ jobs:
           python-version: '3.x'
       - name: Run PR guard
         env:
-          # The base the checked-out merge commit was built on: a re-run after a release lands
-          # on the base would otherwise read the release bump as this PR's change.
-          BASE_REF: ${{ github.event.pull_request.base.sha || format('origin/{0}', env.BASE_BRANCH) }}
-        run: python .github/scripts/pr_guard.py
+          # Used on a dispatch. On a PR the event's base SHA is the base as of the PR's last
+          # update, which is older than the checked-out merge commit once a release lands.
+          EVENT_BASE: ${{ github.event.pull_request.base.sha || format('origin/{0}', env.BASE_BRANCH) }}
+        run: |
+          # A PR run checks out the merge commit; its first parent is the base it was built on.
+          # An older base reads a release bump on the base as this PR's change.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git rev-parse -q --verify HEAD^2 >/dev/null; then
+            BASE_REF=$(git rev-parse HEAD^1)
+          else
+            BASE_REF="$EVENT_BASE"
+          fi
+          BASE_REF="$BASE_REF" python .github/scripts/pr_guard.py
       - name: Install check-jsonschema
         if: ${{ !cancelled() }}
         run: pip install check-jsonschema==0.40.0
