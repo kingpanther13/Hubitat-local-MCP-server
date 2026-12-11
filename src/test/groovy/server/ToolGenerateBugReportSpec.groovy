@@ -658,27 +658,34 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         result.failingTool == 'X-API-Key: Bearer <redacted>'
     }
 
-    def "a long agent-supplied field is cut to 1000 characters before it is scrubbed"() {
+    def "an agent-supplied field longer than 1000 characters is replaced whole"() {
         given:
         sharedLocation.hub = new TestHub()
         seedLogs([])
+        // A cut would end this quoted value early, and the unclosed-quote rule then redacts only
+        // its first word.
+        String quoted = 'hub_set_rule password="fakeQ93 fakeQ94' + ('q' * 1000) + '"'
         String big = 'f' * 1_000_000
 
         when:
         long started = System.currentTimeMillis()
         def result = script.toolGenerateBugReport(baseArgs([
-            llmModel: 'opus token=fakeBig86 ' + big, failingTool: 'hub_set_rule token=fakeBig87 ' + big]))
+            nativeAppId: '12 token=fakeBig86 ' + big, failingTool: quoted,
+            llmModel: ('m' * 983) + ' token=fakeAt1000']))
         long elapsed = System.currentTimeMillis() - started
         String url = URLDecoder.decode(result.submitUrl as String, 'UTF-8')
 
-        then: 'the head is scrubbed and shown in every place the field renders'
-        result.report.contains('opus token=<redacted> fff')
-        result.failingTool.startsWith('hub_set_rule token=<redacted> fff')
-        result.suggestedTitle.contains('hub_set_rule token=<redacted>')
-        url.contains('hub_set_rule token=<redacted>')
-        [result.report, result.suggestedTitle, url].every { !it.contains('fakeBig86') && !it.contains('fakeBig87') }
+        then: 'over 1000 characters, the value is replaced in every place it renders'
+        result.failingTool == "<${quoted.length()} characters omitted>"
+        result.report.contains("<${'12 token=fakeBig86 '.length() + big.length()} characters omitted>")
+        url.contains("<${quoted.length()} characters omitted>")
+        [result.report, result.suggestedTitle, url, result.failingTool].every {
+            !it.contains('fakeBig86') && !it.contains('fakeQ9') }
 
-        and: 'two 1 MB fields cost about what two 1000-character ones do'
+        and: 'at exactly 1000 characters it is still shown, not replaced'
+        result.report.contains('m' * 100)
+
+        and: 'two 1 MB fields cost about what two short ones do'
         elapsed < 5000
     }
 
@@ -2021,6 +2028,9 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'X-Client-Pwd: fakePwdAb'              | 'fakePwdAb'      | 'X-Client-Pwd: <redacted>'
         'X-Client_Secret: fakeUsAb'            | 'fakeUsAb'       | 'X-Client_Secret: <redacted>'
         'X-Api-Key-Secret: fakeKsAb'           | 'fakeKsAb'       | 'X-Api-Key-Secret: <redacted>'
+        // A scheme word with more value glued on is the value, not a scheme.
+        'X-Client-Secret: Bearer!fakeGlAb'     | 'fakeGlAb'       | 'X-Client-Secret: <redacted>'
+        'X-API-Key: Token@fakeGlCd'            | 'fakeGlCd'       | 'X-API-Key: <redacted>'
         // The cost: prose after one loses its next word.
         'X-Client-Secret: notyet setup'        | 'notyet'         | 'X-Client-Secret: <redacted> setup'
     }

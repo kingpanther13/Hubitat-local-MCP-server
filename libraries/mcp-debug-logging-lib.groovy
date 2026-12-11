@@ -637,11 +637,14 @@ private String _bugReportSubmitUrl(String issueType, String suggestedTitle, Map 
 // flattening turns token=`abc` into token= abc (no longer read as a value); after it, because
 // flattening joins a value on the next line (password:\nhunter2) to its key. The 120-character
 // cut comes last, so it cannot shorten a credential below a rule's length test.
-// A report renders a field in up to four places, each scrubbing it twice, so the text is first
-// cut to 1000 characters: a 1 MB field took over three minutes on a hub. A credential the cut
-// splits sits far past the 120 characters that show.
+// A report renders a field in up to four places, each scrubbing it twice: a 1 MB field took over
+// three minutes on a hub. Only 120 characters show, so a value over 1000 is replaced whole. A cut
+// before the scrub could end a quoted credential early, and the unclosed-quote rule then hides
+// only its first word.
 private String _bugReportField(value) {
-    String s = _bugReportScrubSecrets(_mcpClientString(_bugReportScrubSecrets(value?.toString()?.take(1000)), null))
+    String raw = value?.toString()
+    if (raw != null && raw.length() > 1000) return "<${raw.length()} characters omitted>".toString()
+    String s = _bugReportScrubSecrets(_mcpClientString(_bugReportScrubSecrets(raw), null))
     return _mcpClientString(s)
 }
 
@@ -886,10 +889,10 @@ private String _bugReportScrubSecrets(String text) {
     // The name starts at `X-` with no word character or hyphen before it. The loop over its parts
     // is possessive (a backtracking group loop overflows the stack on a long hyphenated run) and
     // cannot give a part back, so a lookahead stops it before a two-word key such as Api-Key.
-    // A bare scheme word is not taken as the value: its credential may be on the next line,
-    // which flattening joins to it before the second scrub.
+    // A scheme word alone before whitespace is not taken as the value: its credential may be on
+    // the next line, which flattening joins to it before the second scrub.
     String strongHeader = /(?<![\w-])x-(?:(?!(?:api|access|secret|private)-key\b(?!-))[a-z0-9_]++-)*+[a-z0-9_]*?(?:secret|password|passwd|pwd|api-?key|access-?key|secret-?key|private-?key)/
-    out = out.replaceAll(/(?i)(${strongHeader})[ \t]*:[ \t]*((?:Bearer|Basic|Digest|Token)[ \t]+(?!<redacted>)|${notFlag}(?!<redacted>)(?!(?:Bearer|Basic|Digest|Token)(?![\w-])))${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')
+    out = out.replaceAll(/(?i)(${strongHeader})[ \t]*:[ \t]*((?:Bearer|Basic|Digest|Token)[ \t]+(?!<redacted>)|${notFlag}(?!<redacted>)(?!(?:Bearer|Basic|Digest|Token)(?=\s|\z)))${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')
     // The match starts at the hyphen before the key and the name before it stays in place, so a
     // name of any length is caught and a long hyphenated run costs linear time.
     out = out.replaceAll(/(?i)((?<=[A-Za-z0-9-])-(?:${named})|(?:(?<![\w-])|(?<=-))api-key)[ \t]*:[ \t]*((?:Bearer|Basic|Digest|Token)[ \t]+(?!<redacted>)|${notFlag}(?!<redacted>)${shaped})${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')

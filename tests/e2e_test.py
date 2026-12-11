@@ -15123,8 +15123,8 @@ def updated() {}
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {
                 "name": "hub_report_issue",
-                # A one-line field is cut to 1000 characters before it is scrubbed, and a scheme
-                # word alone is not taken as a header's value, so the next line is still caught.
+                # A one-line field over 1000 characters is replaced whole, and a scheme word alone
+                # is not taken as a header's value, so the next line is still caught.
                 "arguments": {"issueType": "bug", "title": "E2E self-report probe",
                               "expected": "n/a", "actual": "n/a", "verbatimToolCalls": "n/a",
                               "llmModel": "opus token=fakeBig5 " + "m" * 1001,
@@ -15144,8 +15144,8 @@ def updated() {}
         assert "fakeSelf1" not in self_blob, f"the client's self-reported name leaked: {self_blob[:800]!r}"
         assert "hubitat-e2e-probe token=<redacted>" in (self_result.get("report") or ""), (
             f"the scrubbed client name is missing from the report: {self_blob[:800]!r}")
-        assert "fakeBig5" not in self_blob and "- **Model:** opus token=<redacted> mmm" in self_result.get("report", ""), (
-            f"a long llmModel was not cut and scrubbed: {self_blob[:800]!r}")
+        assert "fakeBig5" not in self_blob and "- **Model:** <1021 characters omitted>" in self_result.get("report", ""), (
+            f"an oversized llmModel was not replaced whole: {self_blob[:800]!r}")
         assert "fakeBig6" not in self_blob, f"a credential after a scheme word leaked: {self_blob[:800]!r}"
 
         # Public mode withholds both pasted sections outright, credentials or not, and
