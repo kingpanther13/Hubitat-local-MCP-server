@@ -1,6 +1,6 @@
 # Tool design
 
-Rules for every MCP tool added or renamed. Moved from `AGENTS.md`.
+Rules for every MCP tool added or renamed. `AGENTS.md` carries the short form; this chapter carries the detail and the reasons.
 
 
 These rules apply to every MCP tool added or renamed. Cached MCP clients refresh their tool list on update — no deprecation aliases are shipped.

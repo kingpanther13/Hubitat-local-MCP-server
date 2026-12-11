@@ -1,6 +1,6 @@
 # Library modules (`#include`)
 
-Moved from `AGENTS.md`.
+Read this before adding a library or moving code into one.
 
 
 The server is being split out of the single `hubitat-mcp-server.groovy` monolith into Groovy `#include` libraries under `libraries/`. `#include` is a **textual paste**: the library body is inlined into the app's compiled class at parse time (no method boundary, no separate runtime), so library methods, `state`/`atomicState`, and string-literal `subscribe`/`schedule` handlers all resolve as if written in the app. Read this before adding or moving code into a library.

@@ -1,6 +1,6 @@
 # Permission model
 
-Moved from `AGENTS.md`.
+How a tool call is allowed or refused. Read this before changing who may call what.
 
 
 Every MCP tool is gated. The layers, from broadest to narrowest:
