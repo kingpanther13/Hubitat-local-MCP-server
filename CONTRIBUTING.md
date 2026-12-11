@@ -103,7 +103,7 @@ If your PR changes tool behaviour, run the relevant existing BAT scenarios and r
 
 ### PR review flow
 
-- CodeRabbit reviews each push automatically, following [`REVIEW.MD`](REVIEW.MD) (wired up in [`.coderabbit.yaml`](.coderabbit.yaml)). Gemini Code Assist is sunset and disabled in [`.gemini/config.yaml`](.gemini/config.yaml).
+- CodeRabbit reviews each push automatically, following [`REVIEW.MD`](REVIEW.MD) (wired up in [`.coderabbit.yaml`](.coderabbit.yaml)).
 - All reviews have been done with AI assistance and as such are likely to contain errors, please live verify everything before fixing. Pushback is OK and expected. This covers the maintainers' reviews as well as CodeRabbit's.
 - The custom checks in `REVIEW.MD` (Release Notes presence, title prefix, tool-design conventions and the like) are suggestions, not hard blocks. `REVIEW.MD` lists the few kinds of finding that can block.
 - A PR that changes code a hub runs merges only after a live test on a physical hub, run by you or by a maintainer (see [Live testing on a physical hub](#live-testing-on-a-physical-hub)).
