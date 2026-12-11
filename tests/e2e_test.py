@@ -3655,6 +3655,13 @@ class TestRunner:
         # No confirm on the stack switch and cc_command: if their shape check regressed, the confirm
         # gate still refuses. local_backup_keys has no confirm gate; its key check alone refuses it.
         self._expect_tool_refusal("hub_set_zwave", {"zwaveJs": True, "region": "US"}, "send it on its own call")
+        # Sent without confirm: if the type check regressed, "true" would read as false and stop at
+        # the confirm gate. enabled=False with region is safe for the same reason: the enabled branch
+        # runs first and returns, so a regression reaches the confirm gate, never the region write.
+        refusal = self._expect_tool_refusal("hub_set_zwave", {"enabled": "true"},
+                                            "enabled must be a boolean (true or false), got: true")
+        assert "SAFETY CHECK" not in refusal, f"the type check must come before the confirm gate: {refusal[:300]}"
+        self._expect_tool_refusal("hub_set_zwave", {"enabled": False, "region": "US"}, "One operation per call; got [")
         self._expect_tool_refusal("hub_call_zwave", {"action": "cc_command", "nodeId": "abc",
                                                      "cc": {"commandClass": 37, "methodName": "get"}},
                                   "decimal Z-Wave node number")
@@ -3705,10 +3712,56 @@ class TestRunner:
 
     @test("diagnostics")
     def test_call_zigbee_rebuild_network(self) -> None:
+        # One live channel scan, sent BEFORE the rebuild: a rebuild in progress keeps the radio busy
+        # with no way to tell when it ends, which could fail the scan or the Zigbee details read.
+        # The client follows requestState, so the scan ends as its rows, a failed-scan map (a hub
+        # without a working Zigbee radio), or slow_read_timeout once the continuation runs out.
+        plain = self.client.call_tool("hub_get_radio_details", {"radio": "zigbee"})
+        had_details = isinstance(plain, dict) and isinstance(plain.get("zigbeeData"), dict)
+        try:
+            result = self.client.call_tool("hub_get_radio_details", {"radio": "zigbee", "includeChannelScan": True})
+        except McpToolError as exc:
+            assert "slow_read_timeout" in str(exc) and "wait a minute" in str(exc), f"channel scan failed: {exc}"
+            result = None
+        except (McpError, requests.HTTPError) as exc:
+            if not any(code in str(exc) for code in ("502", "503", "504")):
+                raise
+            print(f"    channel scan: response lost to relay 5xx (acceptable): {str(exc)[:160]}")
+            result = None
+        if result is not None:
+            scan = result.get("channelScan") if isinstance(result, dict) else None
+            row_keys = {"allowingJoin", "channel", "extendedPanId", "lastHopLqi", "lastHopRssi",
+                        "nwkUpdateId", "panId", "stackProfile"}
+            assert (isinstance(scan, list) and all(isinstance(row, dict) and set(row) == row_keys for row in scan)) \
+                or (isinstance(scan, dict) and "error" in scan and "note" in scan), f"unexpected channelScan: {str(scan)[:400]}"
+            assert not had_details or isinstance(result.get("zigbeeData"), dict), \
+                f"the scan read dropped zigbeeData: {str(result)[:400]}"
+        # A legacy-era client over the cloud relay cannot receive a 20-second scan, so the call is
+        # refused before any scan starts. On a LAN endpoint the same call would run a scan inline.
+        if "cloud.hubitat.com" in self.client.hub_url:
+            legacy = LegacyEraClient(self.client, verbose=self.verbose)
+            try:
+                legacy.call_tool("hub_get_radio_details", {"radio": "zigbee", "includeChannelScan": True})
+                raise AssertionError("a legacy cloud channel scan must be refused")
+            except McpToolError as exc:
+                expectation = _tool_validation_log_expectation(exc.content_text)
+                if expectation is not None:
+                    self.client._expected_validation_logs.append(expectation)
+                assert "cannot be answered over the cloud by this client" in str(exc), f"wrong refusal: {exc}"
         # hub_call_zigbee(rebuild_network): non-idempotent mesh rebuild. Safe to trigger on a
         # no-device hub (nothing to disrupt). Resilient to a Zigbee-less hub / relay 5xx.
         assert self._resilient_radio_write(
             "hub_call_zigbee", {"action": "rebuild_network"}, "hub_call_zigbee(rebuild_network)")
+        # channel_scan was removed (it only fetched the scan page); the scan runs through
+        # hub_get_radio_details(includeChannelScan=true), above.
+        refusal = self._expect_tool_refusal("hub_call_zigbee", {"action": "channel_scan"},
+                                            "Unknown action 'channel_scan'")
+        assert "hub_get_radio_details(includeChannelScan=true)" in refusal, \
+            f"channel_scan refusal does not point at the replacement: {refusal[:300]}"
+        # A non-boolean includeChannelScan is refused before any hub call. 0 is falsy, so a
+        # regression that dropped the check would read it as no scan, never start one.
+        self._expect_tool_refusal("hub_get_radio_details", {"radio": "zigbee", "includeChannelScan": 0},
+                                  "includeChannelScan must be a boolean (true or false), got: 0")
 
     @test("diagnostics")
     def test_radio_details_matter_node_status(self) -> None:
@@ -3765,16 +3818,57 @@ class TestRunner:
         # device's keep-alive setting. Positive endpoint routing is covered in Spock.
         # The refusal itself is asserted (not just that the dispatch fired): with bypass ON the
         # gate passes and the native identity read must refuse; with bypass OFF the gate refuses.
-        # Bad shapes are refused before the device check and any radio call. enabled=True rides the
-        # combined call, so a regression that ran the enable branch would leave the radio as found.
+        # Bad shapes are refused before the device check and any radio call. enabled=False rides the
+        # combined call without confirm, so a regression that ran the disable branch stops at the
+        # confirm gate and leaves the radio as found.
         refusal = self._expect_tool_refusal(
             "hub_set_zigbee", {"pingDevice": {"deviceId": "0", "enabled": False, "device_id": "0"}},
             "Unknown pingDevice field(s): device_id")
         assert "Valid: deviceId, enabled" in refusal, f"pingDevice old-name refusal does not list the valid keys: {refusal[:300]}"
         self._expect_tool_refusal("hub_set_zigbee", {"pingDevice": {"deviceId": "0", "enabled": "true"}},
                                   "pingDevice.enabled must be a boolean")
-        self._expect_tool_refusal("hub_set_zigbee", {"enabled": True, "pingDevice": {"deviceId": "0", "enabled": False}},
-                                  "send it on its own call, not with pingDevice")
+        self._expect_tool_refusal("hub_set_zigbee", {"enabled": False, "pingDevice": {"deviceId": "0", "enabled": False}},
+                                  "One operation per call; got [")
+        self._expect_tool_refusal("hub_set_zigbee", {"rebuildOnReboot": True, "pingDevice": {"deviceId": "0", "enabled": False}},
+                                  "One operation per call; got [")
+        # A non-boolean is refused before any hub call. enabled is sent without confirm, so a
+        # regression that read "true" as false stops at the confirm gate instead of disabling the radio.
+        # rebuildOnReboot and pingInactive share this check. The settings write reads any string as
+        # false, so a refusal that failed would turn a setting off: each leg sends both settings, and
+        # if it is not refused it restores the values it read first, then fails.
+        try:
+            details = self.client.call_tool("hub_get_radio_details", {"radio": "zigbee"})
+        except McpToolError:
+            details = None
+        except (McpError, requests.HTTPError) as exc:
+            if not any(code in str(exc) for code in ("502", "503", "504")):
+                raise
+            details = None
+        zigbee = details.get("zigbeeData") if isinstance(details, dict) else None
+        zigbee = zigbee if isinstance(zigbee, dict) else {}
+        current = {"rebuildOnReboot": zigbee.get("rebuildNetworkOnReboot"),
+                   "pingInactive": zigbee.get("inactiveDevicePingEnabled")}
+        if all(isinstance(value, bool) for value in current.values()):
+            for name in current:
+                sent = str(current[name]).lower()
+                try:
+                    self._expect_tool_refusal("hub_set_zigbee", {**current, name: sent},
+                                              f"{name} must be a boolean (true or false), got: {sent}")
+                except Exception:
+                    try:
+                        self.client.call_tool("hub_set_zigbee", dict(current))
+                    except Exception as restore_error:
+                        print(f"    hub_set_zigbee: restoring {current} failed: {restore_error}")
+                    raise
+        else:
+            # A hub that does not expose both settings (or whose read failed) gets single-key legs: the
+            # type check fires before any hub read, and such a hub has no settings to change.
+            for name in current:
+                self._expect_tool_refusal("hub_set_zigbee", {name: "true"},
+                                          f"{name} must be a boolean (true or false), got: true")
+        refusal = self._expect_tool_refusal("hub_set_zigbee", {"enabled": "true"},
+                                            "enabled must be a boolean (true or false), got: true")
+        assert "SAFETY CHECK" not in refusal, f"the type check must come before the confirm gate: {refusal[:300]}"
         args = {"pingDevice": {"deviceId": "0", "enabled": False}}
         try:
             result = self.client.call_tool("hub_set_zigbee", args)
