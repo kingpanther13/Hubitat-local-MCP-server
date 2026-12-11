@@ -85,13 +85,16 @@ Read [docs/agents/github-workflow.md](docs/agents/github-workflow.md) before edi
 - Open the PR as a draft. Only its author marks it ready.
 - Aim for 1,000 to 2,000 added lines, tests included. This is a target, not a limit: do not hold back a needed change to meet it.
 - Several issues on the same tool go in one PR. When the changes are too large for that, open them as stacked PRs with `gh stack`, which needs branches in this repo, not a fork.
+- When in doubt about a PR's size, or whether to split or stack it, ask the user.
 - After a review, fix every finding that is real. A small finding left over at approval goes into the next push if another push is coming for any reason; it is never left behind because it was called a nit.
 
 ## Boy Scout rule and scope
 
-- Fix the small things you notice in a file you are already editing, and anything one or two files away that your change makes wrong: stale comments, dead pointers, weak assertions. Name the extra fixes in the PR's Changes section.
-- For a large fix (a broad surface, a separate subsystem, a much bigger review), state the finding and ask the user whether to fix it here or elsewhere. The user decides scope.
-- When unsure, treat the problem as part of the current work and say so. Do not set a real problem aside on your own.
+- Leave the code better than you found it. Fix the small things you notice in a file you are already editing, and anything one or two files away that your change makes wrong: stale comments, dead pointers, weak assertions. Name the extra fixes in the PR's Changes section.
+- A small or medium fix found during the work goes into the current PR. That a problem was there before your change is not a reason to skip it: fixing such problems is the point of this rule.
+- For a large fix (a broad surface, a separate subsystem, a much bigger review), state the finding and ask the user whether to fix it here or elsewhere. The user decides scope, not the agent.
+- Do not defer a real problem on your own. Wording such as "out of scope", "follow-up", "pre-existing", "non-blocking", "tracking issue" or "separate concern" does not settle anything: fix the problem, or name it and ask.
+- When unsure, treat the problem as part of the current work and say so.
 
 ## Boundaries
 
