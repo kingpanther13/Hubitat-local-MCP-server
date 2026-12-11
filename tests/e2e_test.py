@@ -9706,6 +9706,23 @@ def updated() {}
             self._rm_delete_device(odd_dni)
             self._rm_delete_device(url_dni)
             self._rm_delete_device(word_dni)
+            # Rule Machine saves a line's text only when the line is edited, so after a device rename the read takes
+            # each line's text from Rule Machine itself: the new name, never the saved old one.
+            moved_id, moved_dni, old_label = self._rm_disposable_switch("RenameOld")
+            new_label = old_label.replace("RenameOld", "RenameNew")
+            moved = self._rm_ids(self._rm_update(app_id, [self._rm_switch_condition(moved_id), self._rm_switch_trigger(moved_id),
+                                                          self._rm_switch_action(moved_id)]))
+            renamed = self.client.call_tool("hub_update_device", {"deviceId": moved_id, "fields": {"label": new_label}, "confirm": True})
+            assert renamed.get("success") is True, renamed
+            live = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["conditions", "triggers", "actions"]})
+            assert live["health"]["broken"] is False, live["health"]
+            action_rows = {str(row["id"]): row for row in live.get("actions") or []}
+            lines = [str((live.get("conditions") or {}).get(moved[0])), str((live.get("triggers") or {}).get(moved[1])),
+                     str(action_rows.get(moved[2], {}).get("label"))]
+            assert all(new_label in line and old_label not in line for line in lines), lines
+            assert all("label" not in (row.get("value") or {}) for row in action_rows.values()), action_rows
+            self._rm_update(app_id, [native_delete("action", moved[2]), native_delete("condition", moved[0]), native_delete("trigger", moved[1])])
+            self._rm_delete_device(moved_dni)
             # Once a conditional action's device is deleted its condition renders "**Broken Condition**", which
             # Rule Machine does not call broken: the rule stays editable, until an edit of the gated action itself.
             gone_id, gone_dni, _ = self._rm_disposable_switch("CondGone")
@@ -9721,6 +9738,8 @@ def updated() {}
             assert not any("{" in str(row.get("text") or "") or "mdl-data-table" in str(row.get("text") or "")
                            for row in health.get("brokenRows") or []), health.get("brokenRows")
             assert "Broken Condition" in self._rm_page(app_id), "deleting the device did not break its condition"
+            gone_text = (self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["conditions"]}).get("conditions") or {}).get(str(gone))
+            assert gone_text == "**Broken Condition**", gone_text
             # An unrelated edit is written, and reports the rows already marked before it.
             unrelated = self._rm_update(app_id, [native_log("unrelated")])
             assert any(str(row.get("id")) == str(gone) for row in unrelated.get("brokenRowsBefore") or []), unrelated

@@ -20,10 +20,15 @@ class NativeDocumentsSpec extends ToolSpecBase {
     Map typedSettings
     List statusSettings
     Map labels
+    // Rule Machine's per-line text, by 'conditionLabelN:<id>:<trigger>' or 'thisActionLabel:<id>', and each call made.
+    Map lineTexts
+    List labelCalls
 
     void setup() {
         statusSettings = []
         labels = [:]
+        lineTexts = [:]
+        labelCalls = []
         events = []
         renders = []
         pageBody = null
@@ -48,6 +53,11 @@ class NativeDocumentsSpec extends ToolSpecBase {
             child.brokenCheck = { -> spec.broken }
             child.labelText = { String kind -> def text = spec.labels.get(kind); (text instanceof Closure ? text() : text) ?: '' }
             child.stateOf = { -> spec.nativeState }
+            child.lineText = { String method, List args ->
+                spec.labelCalls << ([method] + args)
+                def text = spec.lineTexts.get(([method] + args).join(':'))
+                text instanceof Closure ? text() : text
+            }
             child
         }
         script.metaClass._nrState = { Long id -> [:] + nativeState }
@@ -83,6 +93,8 @@ class NativeDocumentsSpec extends ToolSpecBase {
     def 'paged native reads concatenate complete ordered actions maps and typed settings without persistence'() {
         given:
         nativeState.capabsfalse = ['9': 'nine', '2': 'two', '10': 'ten']
+        lineTexts = ['conditionLabelN:9:false': 'nine', 'conditionLabelN:2:false': 'two', 'conditionLabelN:10:false': 'ten',
+                     'thisActionLabel:3': 'Log: three', 'thisActionLabel:1': 'Log: one']
         // The mapped transport probes header support before dispatching a tool.
         script.jsonRpcResult(0, [:])
         def beforeAtomic = [:] + atomicStateMap
@@ -1461,6 +1473,9 @@ class NativeDocumentsSpec extends ToolSpecBase {
         nativeState.capabstrue = ['5': 'cam http://192.0.2.1/?token=N15TRIG changed']
         nativeState.actions = ['3': [method: 'getLogMsg', text: 'Lock: setCode(1, 482913, Guest)'], '1': [method: 'getHTTPGet', url: 'http://h/x?sig=N15ACT']]
         nativeState.eval = ['0': ['4'], '7': ['http://h/?key=N15EXPR']]
+        // Rule Machine's live line text prints the same secrets.
+        lineTexts = ['conditionLabelN:4:false': 'cam http://192.0.2.1/?apikey=N15KEY is on', 'conditionLabelN:5:true': 'cam http://192.0.2.1/?token=N15TRIG changed',
+                     'thisActionLabel:3': 'Lock: setCode(1, 482913, Guest)', 'thisActionLabel:1': 'GET http://h/x?sig=N15ACT']
         // The lock-code parameters come from the health's status read, which carries the settings.
         statusSettings = [[name: 'cCmd.3', type: 'enum', value: 'setCode', deviceIdsForDeviceList: [], deviceList: null],
                           [name: 'cpVal2.3', type: 'text', value: '482913', deviceIdsForDeviceList: [], deviceList: null]]
@@ -1470,6 +1485,9 @@ class NativeDocumentsSpec extends ToolSpecBase {
         then:
         ['N15KEY', 'N15TRIG', 'N15ACT', 'N15EXPR', '482913'].every { text.contains(it) == !redact }
         document.conditions['4'] == (redact ? 'cam http://192.0.2.1/?apikey=***redacted (password)*** is on' : 'cam http://192.0.2.1/?apikey=N15KEY is on')
+        document.actions*.label.every { it instanceof String }
+        document.actions[0].label.contains('482913') == !redact
+        document.actions[1].label.contains('N15ACT') == !redact
         where:
         redact << [true, false]
     }
@@ -1480,6 +1498,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         settingsMap.enableRead = true
         settingsMap.useGateways = useGateways
         nativeState.capabsfalse = ['4': 'cam http://192.0.2.1/?apikey=N15KEY is on']
+        lineTexts = ['conditionLabelN:4:false': 'cam http://192.0.2.1/?apikey=N15KEY is on']
         when:
         def response = useGateways ? mcpDriver.callTool('hub_read_rules', [tool: 'hub_get_rule', args: [ruleId: 42, sections: ['conditions']]]) :
             mcpDriver.callTool('hub_get_rule', [ruleId: 42, sections: ['conditions']])
@@ -1569,6 +1588,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
             [name: 'cpVal2.3', type: 'text', multiple: false, value: '482913']]]) }
         nativeState.capabsfalse = ['4': 'cam http://192.0.2.1/?apikey=N15KEY is on']
         nativeState.actions = ['3': [method: 'getDefinedAction', text: 'Lock: setCode(1, 482913, Guest)'], '1': [method: 'getLogMsg']]
+        lineTexts = ['conditionLabelN:4:false': 'cam http://192.0.2.1/?apikey=N15KEY is on', 'thisActionLabel:3': 'Lock: setCode(1, 482913, Guest)']
         when:
         def document = script.toolGetRuleDocument([ruleId: 42, localVariables: true] + (sections ? [sections: sections] : [:]))
         String text = JsonOutput.toJson(document)
@@ -2196,6 +2216,218 @@ class NativeDocumentsSpec extends ToolSpecBase {
         result.success == true
         labelReads == 2
         !result.document.containsKey('health')
+    }
+
+    // Rule Machine saves a line's text only when the line is edited, so after a device rename the saved strings are stale.
+    private void staleRule() {
+        nativeState.actions = ['3': [method: 'getLogMsg', indent: 0], '1': [method: 'getLogMsg', indent: 1, label: 'Log: Old name']]
+        nativeState.capabsfalse = ['4': 'Old name is on']
+        nativeState.capabstrue = ['5': 'Old name turns on']
+        lineTexts = ['conditionLabelN:4:false': 'New name is on', 'conditionLabelN:5:true': 'New name turns on',
+                     'thisActionLabel:3': 'On: New name', 'thisActionLabel:1': "\tLog: 'New name'"]
+    }
+
+    def 'a read takes each line text from Rule Machine, not the saved strings'() {
+        given:
+        staleRule()
+        when:
+        def document = script.toolGetRuleDocument([ruleId: 42, sections: ['actions', 'conditions', 'triggers']])
+        then:
+        document.conditions == ['4': 'New name is on']
+        document.triggers == ['5': 'New name turns on']
+        document.actions == [[id: '3', label: 'On: New name', value: [method: 'getLogMsg', indent: 0]],
+                             [id: '1', label: "Log: 'New name'", value: [method: 'getLogMsg', indent: 1]]]
+        nativeState.actions['1'].label == 'Log: Old name'
+        labelCalls.findAll { it[0] == 'conditionLabelN' } as Set == [['conditionLabelN', '4', false], ['conditionLabelN', '5', true]] as Set
+        labelCalls.findAll { it[0] == 'thisActionLabel' } == [['thisActionLabel', '3'], ['thisActionLabel', '1']]
+    }
+
+    def 'a page of the actions labels every action in order, so the nesting indent is right'() {
+        given:
+        staleRule()
+        when:
+        def page = script.toolGetRuleDocument([ruleId: 42, sections: ['actions'], cursor: '1', limit: 1])
+        then:
+        page.actions == [[id: '1', label: "Log: 'New name'", value: [method: 'getLogMsg', indent: 1]]]
+        labelCalls == [['thisActionLabel', '3'], ['thisActionLabel', '1']]
+    }
+
+    def 'the markup Rule Machine wraps a disabled or broken line in is removed'() {
+        given:
+        staleRule()
+        lineTexts['thisActionLabel:1'] = "<span style='color:red;font-style:italic'>\tLog: 'New name'</span>"
+        lineTexts['conditionLabelN:4:false'] = "<span class='text-hubitat-danger'>**Broken Condition**</span>"
+        when:
+        def document = script.toolGetRuleDocument([ruleId: 42, sections: ['actions', 'conditions']])
+        then:
+        document.actions[1].label == "Log: 'New name'"
+        document.conditions == ['4': '**Broken Condition**']
+    }
+
+    def 'angle brackets in a device label stay, as only Rule Machine\'s span markup is removed'() {
+        given:
+        staleRule()
+        lineTexts['conditionLabelN:4:false'] = 'Sw <5> x is on'
+        lineTexts['thisActionLabel:3'] = "<span style='color:red;font-style:italic'>On: Sw <5> x</span>"
+        when:
+        def document = script.toolGetRuleDocument([ruleId: 42, sections: ['actions', 'conditions']])
+        then:
+        document.conditions == ['4': 'Sw <5> x is on']
+        document.actions[0].label == 'On: Sw <5> x'
+    }
+
+    def 'a condition or trigger Rule Machine draws as nothing reads as its editor marker'() {
+        given:
+        staleRule()
+        lineTexts['conditionLabelN:4:false'] = ''
+        lineTexts['conditionLabelN:5:true'] = ''
+        when:
+        def document = script.toolGetRuleDocument([ruleId: 42, sections: ['conditions', 'triggers']])
+        then:
+        document.conditions == ['4': '**Broken Condition**']
+        document.triggers == ['5': '**Broken Trigger**']
+    }
+
+    def 'a line whose text Rule Machine cannot give keeps its saved text, an action its saved label, with one warning per read'() {
+        given:
+        staleRule()
+        nativeState.actionList = ['3', '1', '6']
+        nativeState.actions['3'].label = 'On: Old name'
+        nativeState.actions['6'] = [method: 'getLogMsg', indent: 0]
+        // Rule Machine's exception text can quote a stored value.
+        lineTexts['conditionLabelN:4:false'] = { -> throw new IllegalStateException('PIN 482913') }
+        lineTexts['conditionLabelN:5:true'] = 42
+        lineTexts['thisActionLabel:3'] = { -> throw new IllegalStateException('PIN 482913') }
+        List logs = []
+        script.metaClass.mcpLog = { String level, String component, String msg -> logs << [level: level, component: component, msg: msg] }
+        when:
+        def document = script.toolGetRuleDocument([ruleId: 42, sections: ['actions', 'conditions', 'triggers']])
+        then:
+        document.success == null
+        document.conditions == ['4': 'Old name is on']
+        document.triggers == ['5': 'Old name turns on']
+        document.actions == [[id: '3', label: 'On: Old name', value: [method: 'getLogMsg', indent: 0]],
+                             [id: '1', label: "Log: 'New name'", value: [method: 'getLogMsg', indent: 1]],
+                             [id: '6', value: [method: 'getLogMsg', indent: 0]]]
+        logs.size() == 1
+        logs[0].level == 'warn' && logs[0].component == 'rm-native'
+        ['Rule 42', '4 line(s)', 'trigger:5', 'condition:4', 'action:3', 'action:6', 'java.lang.IllegalStateException', 'the saved text is used where there is one'].every { logs[0].msg.contains(it) }
+        !logs[0].msg.contains('482913')
+    }
+
+    def 'a settings-only read makes no label calls'() {
+        when:
+        def document = script.toolGetRuleDocument([ruleId: 42, sections: ['settings']])
+        then:
+        document.settings*.name as Set == ['count', 'flag'] as Set
+        labelCalls.empty
+    }
+
+    def 'a Button Rule read takes its trigger text from Rule Machine, where the saved text is blank'() {
+        given:
+        script.metaClass.getAppByAppId = { Long id -> [id: 42L, parentAppId: 28L, appType: [namespace: 'hubitat', name: 'Button Rule-5.1'], installed: true] }
+        nativeState = [buttonRule: true, isButtonRule: true, trigDevs: ['7'], capabstrue: ['1': ' '], actionList: [], actions: [:]]
+        def spec = this
+        script.metaClass._nrHandle = { Long id ->
+            def child = new NativeDocumentButtonChild(events, lifecycle, nativeState, typedSettings)
+            child.lineText = { String method, List args -> spec.labelCalls << ([method] + args); method == 'conditionLabelN' && args == ['1', true] ? 'Btn button 1 pushed' : null }
+            child
+        }
+        when:
+        def document = script.toolGetRuleDocument([ruleId: 42, sections: ['triggers']])
+        then:
+        document.triggers == ['1': 'Btn button 1 pushed']
+        nativeState.capabstrue == ['1': ' ']
+    }
+
+    def 'the label methods\' state changes are put back, and only theirs'() {
+        given:
+        staleRule()
+        nativeState.actLabelIndent = 0
+        nativeState.nestedLabel = ['a']
+        nativeState.broken = false
+        nativeState.inUseConds = '[4]'
+        nativeState.lastActivity = 1
+        List patches = []
+        script.metaClass._nrStatePatch = { Long id, Map put, List remove = [] -> patches << [put: put, remove: remove]; [:] }
+        lineTexts['thisActionLabel:1'] = { ->
+            nativeState.actLabelIndent = 1
+            nativeState.nestedLabel << 'b'
+            nativeState.broken = true
+            nativeState.inUseConds = '[4, 5]'
+            nativeState.nestedElse = true
+            // The running rule updates its own keys meanwhile.
+            nativeState.lastActivity = 2
+            "\tLog: 'New name'"
+        }
+        when:
+        def document = script.toolGetRuleDocument([ruleId: 42, sections: ['actions']])
+        then:
+        document.actions[1].label == "Log: 'New name'"
+        patches == [[put: [actLabelIndent: 0, nestedLabel: ['a'], broken: false, inUseConds: '[4]'], remove: ['nestedElse']]]
+    }
+
+    def 'a label state that cannot be put back fails the read, naming the keys'() {
+        given:
+        staleRule()
+        nativeState.actLabelIndent = 0
+        List logs = []
+        script.metaClass.mcpLog = { String level, String component, String msg -> logs << [level: level, msg: msg] }
+        script.metaClass._nrStatePatch = { Long id, Map put, List remove = [] -> throw new IllegalStateException('save failed') }
+        lineTexts['thisActionLabel:1'] = { -> nativeState.actLabelIndent = 1; "Log: 'New name'" }
+        when:
+        def document = script.toolGetRuleDocument([ruleId: 42, sections: ['actions']])
+        then:
+        document.success == false
+        document.error.contains("Rule Machine's line-label state keys [actLabelIndent] could not be put back on rule 42")
+        logs.any { it.level == 'error' && it.msg.contains('[actLabelIndent]') }
+    }
+
+    def 'when the labelling and the restore both fail, the labelling failure is the one reported'() {
+        given:
+        staleRule()
+        nativeState.actLabelIndent = 0
+        List logs = []
+        // The one warning of the read fails, so the label phase throws after a label call changed state.
+        script.metaClass.mcpLog = { String level, String component, String msg ->
+            if (level == 'warn') throw new IllegalStateException('label phase failed')
+            logs << [level: level, msg: msg]
+        }
+        script.metaClass._nrStatePatch = { Long id, Map put, List remove = [] -> throw new IllegalStateException('save failed') }
+        lineTexts['thisActionLabel:1'] = { -> nativeState.actLabelIndent = 1; null }
+        when:
+        def document = script.toolGetRuleDocument([ruleId: 42, sections: ['actions']])
+        then:
+        document.success == false
+        document.error.contains('label phase failed')
+        !document.error.contains('could not be put back')
+        logs.any { it.level == 'error' && it.msg.contains("line-label state keys [actLabelIndent] could not be put back") }
+    }
+
+    def 'a read whose label methods change nothing writes no state'() {
+        given:
+        staleRule()
+        nativeState.actLabelIndent = 0
+        List patches = []
+        script.metaClass._nrStatePatch = { Long id, Map put, List remove = [] -> patches << put; [:] }
+        when:
+        script.toolGetRuleDocument([ruleId: 42, sections: ['actions', 'conditions', 'triggers']])
+        then:
+        labelCalls.size() == 4
+        patches.empty
+    }
+
+    def 'a write returns its document with Rule Machine line text'() {
+        given:
+        staleRule()
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
+        then:
+        result.success == true
+        result.document.conditions == ['4': 'New name is on']
+        result.document.triggers == ['5': 'New name turns on']
+        result.document.actions*.label == ['On: New name', "Log: 'New name'"]
+        !result.document.actions[1].value.containsKey('label')
     }
 
     def 'a broken health result does not fail the document read'() {
@@ -3250,6 +3482,10 @@ class NativeDocumentChild {
     Object triggerLabel() { labelText('trigger') }
     Object conditionLabel() { labelText('condition') }
     Object actionLabel() { labelText('action') }
+    // The per-line label methods the rule's editor calls: conditionLabelN(id, true) draws a trigger, (id, false) a condition.
+    Closure lineText = { String method, List args -> null }
+    Object conditionLabelN(Object id, Object trigger) { lineText('conditionLabelN', [id, trigger]) }
+    Object thisActionLabel(Object id) { lineText('thisActionLabel', [id]) }
     Object getState() { stateOf() }
     Object getSetting(String name) { typedSettings.get(name) }
     Map getAllLocalVars() { locals }
