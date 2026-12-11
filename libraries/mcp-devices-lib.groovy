@@ -136,7 +136,8 @@ private Map _listDevicesOptions(Map args) {
         }
         stateFilter = [:]
         args.stateFilter.each { k, v -> stateFilter.put(k.toString(), v.toString()) }
-        // Matching a hidden value would confirm a guess at it, one call per guess.
+        // A credential-named attribute reads whole as the marker, so a match on it would confirm a guess at its value,
+        // one call per guess; it is refused. Any other attribute is compared as a read shows it (see the listing).
         List hidden = _redactsCredentials() ? stateFilter.keySet().findAll { _deviceConfigurationSecretKey(it) } as List : []
         if (hidden) {
             throw new IllegalArgumentException("stateFilter cannot match ${hidden.join(', ')}: credential-named attributes are hidden while 'Hide passwords and credentials' is on.")
@@ -265,7 +266,9 @@ def toolListDevices(Map args) {
     String lf = opts.labelFilter?.toLowerCase()
     String cf = opts.capabilityFilter
     String rf = opts.roomFilter
-    Map stateFilter = opts.stateFilter
+    // With credentials hidden, the filter value and the attribute are both compared with their URL secrets masked, so a
+    // guessed secret matches the same devices whether it is right or not, and a value copied from a read still matches.
+    Map stateFilter = opts.stateFilter?.collectEntries { k, v -> [(k): _listStateValue(k, v, opts.redact)] }
     Long staleMs = opts.staleHours != null ? (long) (opts.staleHours * 3600000L) : null
     Long sinceMs = opts.sinceDate?.time
     long nowMs = now()
@@ -282,7 +285,7 @@ def toolListDevices(Map args) {
         } else if (cf != null) continue
         if (opts.disabled != null && candidate.disabled != opts.disabled) continue
         if (rf != null && !rf.equalsIgnoreCase(candidate.roomName ?: "")) continue
-        if (stateFilter != null && stateFilter.any { k, v -> candidate.currentStates.get(k) != v }) continue
+        if (stateFilter != null && stateFilter.any { k, v -> _listStateValue(k, candidate.currentStates.get(k), opts.redact) != v }) continue
         if (staleMs != null || sinceMs != null) {
             // A device that never reported counts as stale and as not changed; an activity value
             // that does not parse is unknown, so neither filter keeps it.
@@ -395,7 +398,7 @@ private Map _listDeviceRecord(Map rec, Map opts, List attrNames, Map caps, Map b
     if (f.contains("mcpManaged") && childIds.contains(rec.id)) row.mcpManaged = true
     if (f.contains("linked") && rec.linked) row.linked = true
     if (f.contains("tags") && rec.tags) row.tags = rec.tags
-    if (f.contains("notes")) row.notes = rec.notes
+    if (f.contains("notes")) row.notes = _deviceConfigurationPublicValue(rec.notes)
     if (f.contains("source")) row.source = rec.source
     for (key in ["orphan", "user", "defaultCurrentState", "meshEnabled", "homekit", "showOnHome", "dashboardTypes", "defaultIcon", "remoteDeviceUrl"]) {
         if (f.contains(key)) row.put(key, rec.get(key))
@@ -751,14 +754,14 @@ private String _bypassDeviceLabel(Map fj, deviceId) {
 // Map one /device/eventsJson row (description <- descriptionText; the ISO date string passes
 // through). Single source for both the recent-N (toolGetDeviceEvents) and the windowed
 // (_deviceHistoryBypass) branches. type/producedBy/triggered are added only when the hub supplies them.
+// While credentials are hidden, a credential-named event's value and description read the marker (the
+// description repeats the value), and any other event's have their URL secrets masked.
 private Map _mapBypassEventRow(evt) {
-    // The description text repeats a credential value, so it is hidden with the value.
-    boolean hidden = _redactsCredentials() && _deviceConfigurationSecretKey(evt.name)
     def row = [
         name: evt.name,
-        value: hidden && evt.value != null ? _appConfigRedactedMarker() : _deviceConfigurationPublicValue(evt.value),
+        value: _devicePublicAttributeValue(evt.name, evt.value),
         unit: evt.unit,
-        description: hidden && evt.descriptionText != null ? _appConfigRedactedMarker() : _deviceConfigurationPublicValue(evt.descriptionText),
+        description: _devicePublicAttributeValue(evt.name, evt.descriptionText),
         date: evt.date,
         isStateChange: evt.isStateChange
     ]
@@ -988,11 +991,15 @@ private _deviceConfigurationPublicValue(value, key = '') {
     }
     if (value instanceof List) return value.collect { _deviceConfigurationPublicValue(it) }
     // A URL's user:password@ password and secret-named URL parameters (query, matrix, fragment), as the app and rule reads mask them.
-    if (value instanceof CharSequence) return _ruleSecretsMasked(value.toString(), [names: [], codes: []])
+    // Both need an '=' or an '@', so text with neither skips the regex passes.
+    if (value instanceof CharSequence) {
+        String text = value.toString()
+        return text.indexOf('=') < 0 && text.indexOf('@') < 0 ? value : _ruleSecretsMasked(text, [names: [], codes: []])
+    }
     return value
 }
 
-// Masking can hide what differs between two values, so text that was masked says so.
+// Masked text says so: the marker can hide what differs between two values, or that the value changed at all.
 private String _deviceMaskedNote() { 'secret parts masked' }
 
 private String _deviceShownJson(value, key) {
@@ -1578,7 +1585,7 @@ def toolGetDevice(deviceId, mode = 'summary', sections = null, fields = null, cu
                 note: 'Check the native Devices page and retry.']
     }
     if (selectedMode == 'summary') {
-        // The summary comes from the wait's last read, so it agrees with waitFor.finalValue.
+        // The summary comes from the wait's last read and both mask URL secrets alike, so it agrees with waitFor.finalValue.
         Map wait = waitSpec ? _waitForRun(waitSpec, [deviceId.toString()], false, full, reqT0) : null
         Map result
         try {
@@ -2260,6 +2267,10 @@ def _waitForCore(Map spec, List ids, boolean page, first, Long deadlineMs) {
     List readError = (0..<n).collect { false }
     def last = page ? [:] : first
     def pending = first
+    // A value with masked secret parts is reported and compared masked, against the expected values masked the same
+    // way, so a wait cannot confirm a guessed secret: a right and a wrong guess read alike.
+    boolean redact = _redactsCredentials()
+    Set maskedMatchSet = redact ? spec.matchSet.collect { _deviceConfigurationPublicValue(it) } as Set : null
     // The whole any/all condition must hold continuously for stableForMs; a miss restarts the window.
     Long conditionTrueSince = null
     boolean pastDeadline = false
@@ -2297,13 +2308,19 @@ def _waitForCore(Map spec, List ids, boolean page, first, Long deadlineMs) {
         polledCount++
         for (int i = 0; i < n; i++) {
             def v = values[i]
+            boolean hiding = false
+            if (redact && v instanceof CharSequence) {
+                def shown = _deviceConfigurationPublicValue(v)
+                hiding = shown.toString() != v.toString()
+                if (hiding) values[i] = v = shown
+            }
             if (v != null) {
                 everNonNull[i] = true
                 String cur = v.toString()
                 if (lastNonNull[i] != null && cur != lastNonNull[i]) sawChange[i] = true
                 lastNonNull[i] = cur
             }
-            def eval = _evalAttrCondition(v, comparator, spec.matchSet, spec.numericThreshold, spec.betweenLow, spec.betweenHigh)
+            def eval = _evalAttrCondition(v, comparator, hiding ? maskedMatchSet : spec.matchSet, spec.numericThreshold, spec.betweenLow, spec.betweenHigh)
             matched[i] = eval[0]
             if (eval[1]) sawNumeric[i] = true
         }
@@ -2495,8 +2512,8 @@ def toolGetDeviceHistory(args) {
             if (untilDate != null && evtDate != null && evtDate.after(untilDate)) continue
             appResults << [
                 name: evt.name,
-                value: evt.value,
-                description: evt.descriptionText,
+                value: _devicePublicAttributeValue(evt.name, evt.value),
+                description: _devicePublicAttributeValue(evt.name, evt.descriptionText),
                 date: evt.date
             ]
             if (appResults.size() >= limit) break
@@ -2583,9 +2600,9 @@ def toolGetDeviceHistory(args) {
                 if (untilDate != null && evtDate != null && evtDate.after(untilDate)) continue
                 locResults << [
                     name: evt.name,
-                    value: evt.value,
+                    value: _devicePublicAttributeValue(evt.name, evt.value),
                     unit: evt.unit,
-                    description: evt.descriptionText,
+                    description: _devicePublicAttributeValue(evt.name, evt.descriptionText),
                     date: evt.date,
                     type: evt.type,
                     isStateChange: evt.isStateChange,
@@ -3033,7 +3050,11 @@ private Map _applyDeviceEdit(deviceId, Map fj, Map fields, Map send, Map prefere
             for (item in wanted) {
                 if (actual instanceof Map && actual.get(item.key)?.toString() == item.value) {
                     if (d.data instanceof Map && d.data.get(item.key)?.toString() == item.value) unchanged << "dataValue.${item.key}".toString()
-                    else changes << [property: "dataValue.${item.key}", newValue: _deviceConfigurationPublicValue(item.value, item.key)]
+                    else {
+                        def change = [property: "dataValue.${item.key}", newValue: _deviceConfigurationPublicValue(item.value, item.key)]
+                        if (change.newValue != item.value) change.note = _deviceMaskedNote()
+                        changes << change
+                    }
                 }
                 else errors << [property: "dataValue.${item.key}", error: "Saved, but the data value reads back as ${_deviceShownJson(actual.get(item.key), item.key)}; inspect device data before retrying."]
             }
@@ -3049,7 +3070,7 @@ private Map _applyDeviceEdit(deviceId, Map fj, Map fields, Map send, Map prefere
             def before = _deviceEditCurrentValue(name, fj)
             def shown = name == 'room' ? (wanted ?: 'none') : wanted
             def change = [property: name, oldValue: _deviceConfigurationPublicValue(before, name), newValue: _deviceConfigurationPublicValue(shown, name)]
-            if (change.oldValue == change.newValue && (change.oldValue != before || change.newValue != shown)) change.note = _deviceMaskedNote()
+            if (change.oldValue != before || change.newValue != shown) change.note = _deviceMaskedNote()
             changes << change
         } else {
             def assistantError = specs[name].save == 'assistants' ?
@@ -3202,7 +3223,9 @@ private void _verifyDevicePreferenceWrite(String name, Map setting, List changes
         return
     }
     if (_devicePreferenceMatches(model, name, setting)) {
-        changes << [property: "preference.${name}", newValue: _devicePreferenceIsSecret(entry) ? [type: entry.type, value: _appConfigRedactedMarker()] : _deviceConfigurationPublicValue(setting)]
+        def change = [property: "preference.${name}", newValue: _devicePreferenceIsSecret(entry) ? [type: entry.type, value: _appConfigRedactedMarker()] : _deviceConfigurationPublicValue(setting)]
+        if (change.newValue != setting) change.note = _deviceMaskedNote()
+        changes << change
     } else {
         errors << [property: "preference.${name}", stage: "verify", status: "mismatch", error: "Saved, but the preference reads back as a different value. Inspect the device configuration before retrying."]
     }

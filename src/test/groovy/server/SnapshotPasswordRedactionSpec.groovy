@@ -84,13 +84,14 @@ class SnapshotPasswordRedactionSpec extends ToolSpecBase {
                     [name: 'brokerPw', type: 'password', title: 'Password', value: 'hunter42x'],
                     [name: 'note', type: 'text', title: 'Note', description: 'was hunter42x', value: 'plain hunter42x'],
                     [name: 'mode', type: 'enum', options: ['hunter42x', 'b'], value: 'hunter42x']],
-                    body: [[element: 'paragraph', description: 'Broker login: hunter42x'], [element: 'href', name: 'hunter42x', url: 'http://h.invalid/?u=hunter42x']]]]],
+                    body: [[element: 'paragraph', description: 'Broker login: hunter42x'], [element: 'href', name: 'hunter42x', url: 'http://h.invalid/?u=hunter42x'],
+                        [element: 'label', text: 'Saved hunter42x']]]]],
                 settings: [brokerPw: 'hunter42x', note: 'plain hunter42x', mode: 'hunter42x'],
                 childApps: []])
         }
         hubGet.register('/installedapp/statusJson/81') { params ->
             JsonOutput.toJson([installedApp: [id: 81], appState: [[name: 'lastLogin', value: 'sent hunter42x'], [name: 'url', value: 'http://u:pw9@h.invalid/?token=t1']],
-                eventSubscriptions: [], scheduledJobs: [[handler: 'poll', data: [msg: 'hunter42x']]],
+                eventSubscriptions: [[name: 'login', handler: 'onLogin', data: 'hunter42x']], scheduledJobs: [[handler: 'poll', data: [msg: 'hunter42x']]],
                 appSettings: [[name: 'brokerPw', type: 'password', value: 'hunter42x'], [name: 'note', type: 'text', value: 'plain hunter42x'], [name: 'mode', type: 'enum', value: 'hunter42x']]])
         }
 
@@ -105,6 +106,7 @@ class SnapshotPasswordRedactionSpec extends ToolSpecBase {
         page.sections[0].title == "Login ${marker}".toString()
         page.sections[0].body[0].description == "Broker login: ${marker}".toString()
         page.sections[0].body[1].url == "http://h.invalid/?u=${marker}".toString()
+        page.sections[0].body[2].text == "Saved ${marker}".toString()
         page.sections[0].input[1].description == "was ${marker}".toString()
 
         and: "names, types and choices stay, and so does every setting value restore replays"
@@ -118,9 +120,33 @@ class SnapshotPasswordRedactionSpec extends ToolSpecBase {
         snap.statusJson.appState.find { it.name == 'lastLogin' }.value == "sent ${marker}".toString()
         snap.statusJson.appState.find { it.name == 'url' }.value == 'http://u:pw9@h.invalid/?token=t1'
         snap.statusJson.scheduledJobs[0].data.msg == marker
+        snap.statusJson.eventSubscriptions[0] == [name: 'login', handler: 'onLogin', data: marker]
 
         where:
         toggle << [null, false]
+    }
+
+    def "another app's state stored as a map of name to value is masked by the dropped value"() {
+        given:
+        List uploads = []
+        script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads << new String(b, 'UTF-8') }
+        hubGet.register('/installedapp/configure/json/87') { params ->
+            JsonOutput.toJson([app: [id: 87, name: 'Broker', label: 'Broker', trueLabel: 'Broker', installed: true, appType: [name: 'Broker', namespace: 'someDeveloper']],
+                configPage: [name: 'p', sections: [[input: [[name: 'brokerPw', type: 'password', value: 'hunter43y']]]]],
+                settings: [brokerPw: 'hunter43y'], childApps: []])
+        }
+        hubGet.register('/installedapp/statusJson/87') { params ->
+            JsonOutput.toJson([installedApp: [id: 87], appState: [lastLogin: 'sent hunter43y', session: [user: 'u', pw: 'hunter43y'], count: 3],
+                appSettings: [[name: 'brokerPw', type: 'password', value: 'hunter43y']]])
+        }
+
+        when:
+        script._rmBackupRuleSnapshot(87, 'pre-update')
+        def snap = new JsonSlurper().parseText(uploads[0])
+
+        then:
+        !uploads[0].contains('hunter43y')
+        snap.statusJson.appState == [lastLogin: 'sent ***redacted (password)***', session: [user: 'u', pw: '***redacted (password)***'], count: 3]
     }
 
     def "a Rule Machine rule's stored state is kept as restore replays it"() {

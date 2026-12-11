@@ -1802,9 +1802,10 @@ private Set _rmRedactSnapshotPasswords(Map config, Map status, Map hidden = [:])
 }
 
 // A page can print a dropped value in its own text (a paragraph quoting a password input), whatever the Hide
-// setting says, so the value is masked in the page's titles, descriptions, paragraphs and link URLs. Restore reads
-// the inputs' schema (name, type, range, pattern, default) and choices, which stay as stored. A Rule Machine rule's
-// or Button Rule's state is replayed by restore, so only another app's state is masked.
+// setting says, so the value is masked in the page's titles, descriptions, paragraphs, text and link URLs. Restore
+// reads the inputs' schema (name, type, range, pattern, default) and choices, which stay as stored. An app can also
+// keep the value in its state, event subscriptions or scheduled jobs. Those of a Rule Machine rule or Button Rule
+// stay as stored, because restore replays that state; another app's are masked.
 private void _rmMaskSnapshotText(Map config, Map status, Map hidden, boolean ruleState) {
     if (!hidden) return
     Map mask = [names: [], codes: [], texts: hidden, textsOnly: true]
@@ -1813,7 +1814,7 @@ private void _rmMaskSnapshotText(Map config, Map status, Map hidden, boolean rul
         if (node instanceof List) return node.collect { walk.call(it) }
         if (!(node instanceof Map)) return node
         node.collectEntries { k, v ->
-            [(k): v instanceof CharSequence ? (k in ['title', 'description', 'paragraph', 'url'] ? _ruleSecretsMasked(v, mask) : v) : (k == 'options' ? v : walk.call(v))]
+            [(k): v instanceof CharSequence ? (k in ['title', 'description', 'paragraph', 'text', 'url'] ? _ruleSecretsMasked(v, mask) : v) : (k == 'options' ? v : walk.call(v))]
         }
     }
     if (config?.configPage != null) config.configPage = walk.call(config.configPage)

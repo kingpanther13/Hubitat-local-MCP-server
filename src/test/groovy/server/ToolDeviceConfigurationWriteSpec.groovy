@@ -1310,7 +1310,7 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
 
         then:
         result.success == true
-        result.changes as Set == [[property: 'dataValue.userCode', newValue: '***redacted (password)***'],
+        result.changes as Set == [[property: 'dataValue.userCode', newValue: '***redacted (password)***', note: 'secret parts masked'],
                                   [property: 'dataValue.firmware', newValue: '1.2']] as Set
         !groovy.json.JsonOutput.toJson(result).contains('4321')
     }
@@ -1332,7 +1332,7 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
 
         then: "the read-back compares the stored value, so the write is a change, not an error"
         result.success == true
-        result.changes == [[property: 'dataValue.endpoint', newValue: shown]]
+        result.changes == [[property: 'dataValue.endpoint', newValue: shown] + (hidden ? [note: 'secret parts masked'] : [:])]
         details.sections.data.endpoint == shown
         configuration.editableFields.find { it.name == 'dataValues' }.value.endpoint == shown
         text.contains('I607PASS') == !hidden
@@ -1360,7 +1360,7 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
 
         then:
         result.success == true
-        result.changes == [[property: 'preference.callbackUrl', newValue: [type: 'text', value: 'http://h.invalid/?apikey=***redacted (password)***']]]
+        result.changes == [[property: 'preference.callbackUrl', newValue: [type: 'text', value: 'http://h.invalid/?apikey=***redacted (password)***'], note: 'secret parts masked']]
         !JsonOutput.toJson(result).contains('I607KEY')
     }
 
@@ -1382,6 +1382,22 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
         posts.find { it.path == '/device/update' }.body.notes == 'http://u:NEWPW7@h.invalid/'
         model.device.notes == 'http://u:NEWPW7@h.invalid/'
         !JsonOutput.toJson(result).contains('PW7')
+    }
+
+    def 'a change says it was masked when only one side holds a secret'() {
+        given:
+        def model = fixture()
+        model.device.notes = 'plain'
+        registerFixture(model, true)
+        stubPosts { path, body -> if (path == '/device/update') model.device.notes = body.notes; null }
+
+        when:
+        def result = script.toolUpdateDevice([deviceId: '10', fields: [notes: 'http://u:NEWPW8@h.invalid/']])
+
+        then:
+        result.success == true
+        result.changes == [[property: 'notes', oldValue: 'plain', newValue: 'http://u:***redacted (password)***@h.invalid/', note: 'secret parts masked']]
+        !JsonOutput.toJson(result).contains('NEWPW8')
     }
 
     def 'a read-back mismatch hidden by masking says the text was masked'() {

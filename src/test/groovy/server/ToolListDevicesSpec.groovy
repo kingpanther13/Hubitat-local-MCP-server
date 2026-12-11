@@ -402,6 +402,52 @@ class ToolListDevicesSpec extends ToolSpecBase {
         script.toolListDevices([stateFilter: [lockCodes: '{"1":{"code":"1234"}}']]).devices*.id == ['1']
     }
 
+    @Unroll
+    def "a stateFilter on an attribute holding a URL secret matches a right and a wrong guess alike while Hide is on (Hide #hide)"() {
+        given:
+        settingsMap.redactCredentials = hide
+        String stored = 'http://u:I607GPW@h.invalid/snap?token=I607GTOK&size=1'
+        settingsMap.selectedDevices = [makeDevice(id: 1, attrValues: [image: stored])]
+
+        expect:
+        script.toolListDevices([stateFilter: [image: stored]]).devices*.id == ['1']
+        script.toolListDevices([stateFilter: [image: 'http://u:WRONG@h.invalid/snap?token=NOPE&size=1']]).devices*.id == (hide ? ['1'] : [])
+        script.toolListDevices([stateFilter: [image: 'http://u:I607GPW@h.invalid/snap?token=I607GTOK&size=2']]).devices*.id == []
+        script.toolListDevices([stateFilter: [image: 'http://u:***redacted (password)***@h.invalid/snap?token=***redacted (password)***&size=1']]).devices*.id == (hide ? ['1'] : [])
+
+        where:
+        hide << [true, false]
+    }
+
+    @Unroll
+    def "notes and a multi-device waitFor read a URL secret masked (Hide #hide)"() {
+        given:
+        settingsMap.redactCredentials = hide
+        settingsMap.bypassDeviceAllowlist = true
+        String url = 'http://u:I607NPW@h.invalid/?apikey=I607NKEY'
+        hubGet.register('/hub2/devicesList') { JsonOutput.toJson([devices: [
+            [data: [id: 1, name: 'Cam', disabled: false, roomName: 'Den', notes: "feed ${url}".toString(), currentStates: [[key: 'image', value: url]]]]
+        ]]) }
+        String shown = hide ? 'http://u:***redacted (password)***@h.invalid/?apikey=***redacted (password)***' : url
+
+        when:
+        def notes = script.toolListDevices([fields: ['notes']])
+        def right = script.toolListDevices([deviceIds: ['1'], attributeNames: ['image'], waitFor: [attribute: 'image', expectedValue: url, timeoutMs: 100, pollIntervalMs: 50]])
+        def wrong = script.toolListDevices([deviceIds: ['1'], waitFor: [attribute: 'image', expectedValue: 'http://u:WRONG@h.invalid/?apikey=NOPE', timeoutMs: 100, pollIntervalMs: 50]])
+
+        then:
+        notes.devices[0].notes == "feed ${shown}".toString()
+        right.waitFor.devices[0].finalValue == shown
+        right.waitFor.converged == true
+        wrong.waitFor.devices[0].finalValue == shown
+        wrong.waitFor.converged == hide
+        right.devices[0].currentStates.image == shown
+        JsonOutput.toJson([notes.devices, right.devices, right.waitFor.devices, wrong.waitFor.devices]).contains('I607N') == !hide
+
+        where:
+        hide << [true, false]
+    }
+
     def "a page entry with an unparseable activity is excluded from the activity filters and named"() {
         given: 'the bypass authorizes a hand-built page: one entry never active, one with garbage activity'
         settingsMap.bypassDeviceAllowlist = true
