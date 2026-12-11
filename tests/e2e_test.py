@@ -7431,9 +7431,12 @@ def updated() {}
         return values
 
     def _rm_snapshot(self, app_id: Any) -> dict:
+        # Action labels are left out: Rule Machine draws some from the whole settings map (EcoMode Offset from a
+        # variable), whose order moves when its pages are posted, while the actions and settings are unchanged.
         doc = self._native_rule_document(app_id)
-        return {"document": {key: doc.get(key) for key in ("actions", "conditions", "triggers", "expressions", "variables")},
-                "settings": self._rm_settings(app_id)}
+        document = {key: doc.get(key) for key in ("conditions", "triggers", "expressions", "variables")}
+        document["actions"] = [{key: value for key, value in row.items() if key != "label"} for row in doc.get("actions") or []]
+        return {"document": document, "settings": self._rm_settings(app_id)}
 
     def _rm_call(self, args: dict) -> dict:
         """hub_set_rule, with a refusal (validation or runtime, always an isError result) returned as its payload."""
