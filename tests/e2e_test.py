@@ -13973,6 +13973,27 @@ def updated() {}
             events = self.client.call_tool("hub_list_device_events", {"attribute": f"variable:{var_name}", "limit": 5}).get("events") or []
             assert any(e.get("value") == masked_url and masked_url in str(e.get("description")) for e in events) and \
                 "E2ECONN" not in json.dumps(events), f"the variable's location events must show the URL masked: {events}"
+            # With Hide access tokens on, a URL's access_token= is compared masked as well, so a right and a wrong guess match
+            # alike, and an accessToken attribute cannot be filtered on.
+            tok_url = "http://h.invalid/?access_token=E2ECONNTK&x=1"
+            wrong_tok_url = tok_url.replace("E2ECONNTK", "E2EWRONG")
+            self.client.call_tool("hub_manage_variables", {"tool": "hub_set_variable", "args": {"name": var_name, "value": tok_url}})
+            try:
+                # Inside the try: a write that lands with its response lost still gets the setting turned back off.
+                self.client.call_tool("hub_manage_mcp", {"tool": "hub_update_mcp_settings",
+                                                         "args": {"settings": {"redactAccessTokens": True}, "confirm": True}})
+                tok_wait = self.client.call_tool("hub_get_device", {"deviceId": conn_dev, "waitFor": {
+                    "attribute": attr, "expectedValue": wrong_tok_url, "timeoutMs": 8000, "pollIntervalMs": 500}})
+                assert (tok_wait.get("waitFor") or {}).get("converged") is True, \
+                    f"a wrong access-token guess must converge as a right one does: {tok_wait.get('waitFor')}"
+                for guess in (tok_url, wrong_tok_url):
+                    hit = self.client.call_tool("hub_list_devices", {"deviceIds": [conn_dev], "stateFilter": {attr: guess}})
+                    assert [str(d.get("id")) for d in hit.get("devices") or []] == [conn_dev], \
+                        f"stateFilter must match a right and a wrong access-token guess alike: {hit}"
+                self._expect_tool_refusal("hub_list_devices", {"stateFilter": {"accessToken": "E2ECONNTK"}}, "Hide access tokens")
+            finally:
+                self.client.call_tool("hub_manage_mcp", {"tool": "hub_update_mcp_settings",
+                                                         "args": {"settings": {"redactAccessTokens": False}, "confirm": True}})
 
             removed = self._soft_write(
                 lambda: self.client.call_tool("hub_manage_variables", {

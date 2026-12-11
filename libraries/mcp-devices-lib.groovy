@@ -136,11 +136,11 @@ private Map _listDevicesOptions(Map args) {
         }
         stateFilter = [:]
         args.stateFilter.each { k, v -> stateFilter.put(k.toString(), v.toString()) }
-        // A credential-named attribute reads whole as the marker, so a match on it would confirm a guess at its value,
-        // one call per guess; it is refused. Any other attribute is compared as a read shows it (see the listing).
-        List hidden = _redactsCredentials() ? stateFilter.keySet().findAll { _deviceConfigurationSecretKey(it) } as List : []
+        // A hidden attribute (credential-named, or an access token) would confirm a guess at its value, one call per
+        // guess, so it is refused. Any other attribute is compared as a read shows it (see the listing).
+        List hidden = stateFilter.keySet().findAll { _deviceAttributeHidden(it) } as List
         if (hidden) {
-            throw new IllegalArgumentException("stateFilter cannot match ${hidden.join(', ')}: credential-named attributes are hidden while 'Hide passwords and credentials' is on.")
+            throw new IllegalArgumentException("stateFilter cannot match ${hidden.join(', ')}: ${_hiddenAttributeReason()}")
         }
     }
     for (argName in ["attributeNames", "fields"]) {
@@ -203,7 +203,7 @@ private Map _listDevicesOptions(Map args) {
         roomFilter: args.roomFilter ?: null, disabled: args.disabled, staleHours: args.staleHours,
         stateFilter: stateFilter ?: null, sinceDate: sinceDate,
         attributeNames: args.attributeNames ?: null, limit: args.limit != null ? (Math.min(args.limit as long, (long) Integer.MAX_VALUE) as int) : 0,
-        cursor: args.cursor?.toString(), redact: _redactsCredentials(), deviceIds: deviceIds,
+        cursor: args.cursor?.toString(), redact: _redactsCredentials(), redactTokens: _redactsAccessTokens(), deviceIds: deviceIds,
         waitFor: args.waitFor != null ? _waitForSpec(args.waitFor, true, 60000, 200) : null]
     // Epoch-ms input echoes as canonical ISO, so the echo is always a timestamp string.
     if (sinceDate != null) {
@@ -268,7 +268,7 @@ def toolListDevices(Map args) {
     String rf = opts.roomFilter
     // With credentials hidden, the filter value and the attribute are both compared with their URL secrets masked, so a
     // guessed secret matches the same devices whether it is right or not, and a value copied from a read still matches.
-    Map stateFilter = opts.stateFilter?.collectEntries { k, v -> [(k): _listStateValue(k, v, opts.redact)] }
+    Map stateFilter = opts.stateFilter?.collectEntries { k, v -> [(k): _stateFilterValue(k, v, opts)] }
     Long staleMs = opts.staleHours != null ? (long) (opts.staleHours * 3600000L) : null
     Long sinceMs = opts.sinceDate?.time
     long nowMs = now()
@@ -285,7 +285,7 @@ def toolListDevices(Map args) {
         } else if (cf != null) continue
         if (opts.disabled != null && candidate.disabled != opts.disabled) continue
         if (rf != null && !rf.equalsIgnoreCase(candidate.roomName ?: "")) continue
-        if (stateFilter != null && stateFilter.any { k, v -> _listStateValue(k, candidate.currentStates.get(k), opts.redact) != v }) continue
+        if (stateFilter != null && stateFilter.any { k, v -> _stateFilterValue(k, candidate.currentStates.get(k), opts) != v }) continue
         if (staleMs != null || sinceMs != null) {
             // A device that never reported counts as stale and as not changed; an activity value
             // that does not parse is unknown, so neither filter keeps it.
@@ -443,6 +443,26 @@ private Map _listDeviceRecord(Map rec, Map opts, List attrNames, Map caps, Map b
 
 private _listStateValue(String name, value, boolean redact) {
     return redact ? _devicePublicAttributeValue(name, value) : value
+}
+
+// The response masks access tokens only after the filter has run, so the comparison masks them itself.
+private _stateFilterValue(String name, value, Map opts) {
+    return _deviceComparedValue(_listStateValue(name, value, opts.redact), false, opts.redactTokens == true)
+}
+
+// A value compared by stateFilter or waitFor, masked as a read shows it, so a right and a wrong guess at a secret read alike.
+private _deviceComparedValue(value, boolean credentials, boolean tokens) {
+    def v = credentials ? _deviceConfigurationPublicValue(value) : value
+    return tokens && v instanceof CharSequence ? _redactAccessTokens(v.toString()) : v
+}
+
+// A hidden attribute reads whole as a marker, so a filter or wait on it would confirm a guess at its value.
+private boolean _deviceAttributeHidden(name) {
+    return (_redactsCredentials() && _deviceConfigurationSecretKey(name)) || (_redactsAccessTokens() && name?.toString() ==~ /(?i)access_?token/)
+}
+
+private String _hiddenAttributeReason() {
+    return "credential-named attributes are hidden while 'Hide passwords and credentials' is on, and access tokens while 'Hide access tokens' is on."
 }
 
 private Map _emptyDeviceList(String format, String message) {
@@ -2187,8 +2207,8 @@ def _evalAttrCondition(value, comparator, matchSet, numericThreshold, betweenLow
 
 // A wait for a hidden value would confirm a guess at it, one call per guess.
 private void _refuseCredentialPoll(attribute) {
-    if (attribute != null && _redactsCredentials() && _deviceConfigurationSecretKey(attribute)) {
-        throw new IllegalArgumentException("Cannot wait for a value of ${attribute}: credential-named attributes are hidden while 'Hide passwords and credentials' is on.")
+    if (attribute != null && _deviceAttributeHidden(attribute)) {
+        throw new IllegalArgumentException("Cannot wait for a value of ${attribute}: ${_hiddenAttributeReason()}")
     }
 }
 
@@ -2270,7 +2290,8 @@ def _waitForCore(Map spec, List ids, boolean page, first, Long deadlineMs) {
     // A value with masked secret parts is reported and compared masked, against the expected values masked the same
     // way, so a wait cannot confirm a guessed secret: a right and a wrong guess read alike.
     boolean redact = _redactsCredentials()
-    Set maskedMatchSet = redact ? spec.matchSet.collect { _deviceConfigurationPublicValue(it) } as Set : null
+    boolean tokens = _redactsAccessTokens()
+    Set maskedMatchSet = (redact || tokens) ? spec.matchSet.collect { _deviceComparedValue(it, redact, tokens) } as Set : null
     // The whole any/all condition must hold continuously for stableForMs; a miss restarts the window.
     Long conditionTrueSince = null
     boolean pastDeadline = false
@@ -2309,8 +2330,8 @@ def _waitForCore(Map spec, List ids, boolean page, first, Long deadlineMs) {
         for (int i = 0; i < n; i++) {
             def v = values[i]
             boolean hiding = false
-            if (redact && v instanceof CharSequence) {
-                def shown = _deviceConfigurationPublicValue(v)
+            if ((redact || tokens) && v instanceof CharSequence) {
+                def shown = _deviceComparedValue(v, redact, tokens)
                 hiding = shown.toString() != v.toString()
                 if (hiding) values[i] = v = shown
             }

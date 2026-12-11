@@ -448,6 +448,65 @@ class ToolListDevicesSpec extends ToolSpecBase {
         hide << [true, false]
     }
 
+    @Unroll
+    def "a URL access token is compared masked by stateFilter and waitFor while access tokens are hidden (#hiddenBy)"() {
+        given:
+        settingsMap.redactCredentials = false
+        settingsMap.redactAccessTokens = hiddenBy == 'Hide access tokens'
+        if (hiddenBy == 'a client token') script.callerClient = [id: 'c1']
+        settingsMap.bypassDeviceAllowlist = true
+        String url = 'http://h.invalid/x?access_token=I607TOKA&size=1'
+        String wrongUrl = 'http://h.invalid/x?access_token=WRONG&size=1'
+        hubGet.register('/hub2/devicesList') { JsonOutput.toJson([devices: [
+            [data: [id: 1, name: 'Cam', disabled: false, roomName: 'Den', currentStates: [[key: 'image', value: url], [key: 'accessToken', value: 'I607TOKB']]]]
+        ]]) }
+
+        when:
+        def right = script.toolListDevices([stateFilter: [image: url]])
+        def wrong = script.toolListDevices([stateFilter: [image: wrongUrl]])
+        def waitRight = script.toolListDevices([deviceIds: ['1'], waitFor: [attribute: 'image', expectedValue: url, timeoutMs: 100, pollIntervalMs: 50]])
+        def waitWrong = script.toolListDevices([deviceIds: ['1'], waitFor: [attribute: 'image', expectedValue: wrongUrl, timeoutMs: 100, pollIntervalMs: 50]])
+
+        then: 'a right and a wrong guess at the token read alike'
+        right.devices*.id == ['1']
+        wrong.devices*.id == ['1']
+        waitRight.waitFor.converged == true
+        waitWrong.waitFor.converged == true
+
+        when: 'an attribute named accessToken reads whole as the marker, so a filter or wait on it is refused'
+        script.toolListDevices([stateFilter: [accessToken: 'I607TOKB']])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('accessToken') && ex.message.contains('Hide access tokens')
+
+        when:
+        script.toolListDevices([deviceIds: ['1'], waitFor: [attribute: 'accessToken', expectedValue: 'I607TOKB', timeoutMs: 100, pollIntervalMs: 50]])
+
+        then:
+        thrown(IllegalArgumentException)
+
+        cleanup:
+        script.callerClient = null
+
+        where:
+        hiddenBy << ['Hide access tokens', 'a client token']
+    }
+
+    def "a URL access token is compared as stored while access tokens are shown"() {
+        given:
+        settingsMap.redactAccessTokens = false
+        settingsMap.bypassDeviceAllowlist = true
+        String url = 'http://h.invalid/x?access_token=I607TOKA&size=1'
+        hubGet.register('/hub2/devicesList') { JsonOutput.toJson([devices: [
+            [data: [id: 1, name: 'Cam', disabled: false, roomName: 'Den', currentStates: [[key: 'image', value: url]]]]
+        ]]) }
+
+        expect:
+        script.toolListDevices([stateFilter: [image: url]]).devices*.id == ['1']
+        script.toolListDevices([stateFilter: [image: 'http://h.invalid/x?access_token=WRONG&size=1']]).devices*.id == []
+    }
+
     def "a page entry with an unparseable activity is excluded from the activity filters and named"() {
         given: 'the bypass authorizes a hand-built page: one entry never active, one with garbage activity'
         settingsMap.bypassDeviceAllowlist = true
