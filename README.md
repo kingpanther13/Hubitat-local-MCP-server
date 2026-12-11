@@ -1668,6 +1668,7 @@ For easier bug reporting:
 
 ## Version History
 
+- **v5.3.4** - fix: close the bug-report secret scrubber's leaks and over-redaction left from #601. PRs: [#614](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/614)
 - **v5.3.3** - test: re-run a 5xx-failed e2e test when the runtime-statistics reset cannot reach the hub; feat: hub variable tools on the Hub Variables page, with all three DateTime kinds. PRs: [#621](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/621), [#599](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/599)
 - **v5.3.2** - fix: one 99,000-byte tool-result cap on every transport; os ephemeral hub paused in automatic runs. PRs: [#617](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/617)
 - **v5.3.1** - ci: fork scan diffs a large file itself when GitHub omits its patch; fix(deps): update dependency net.bytebuddy:byte-buddy to v1.18.17-jdk5 ([#610](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/610), @app/renovate); refactor: every tool parameter is camelCase, with a guard against snake_case. PRs: [#611](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/611), [#610](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/610), [#601](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/601)
