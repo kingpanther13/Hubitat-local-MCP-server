@@ -9,6 +9,10 @@ Instructions for AI coding agents working on this repo.
 - If a chapter and this file disagree, this file wins. Fix the chapter.
 - Reviewers follow [`REVIEW.MD`](REVIEW.MD). Human contributors start at [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
+## When in doubt, ask
+
+When you are unsure about anything, ask the user: what a request or a rule means, whether a fix belongs in this PR, how large a change should be, whether an action is safe, which of two readings was intended. Do not assume, and do not answer the question for them.
+
 ## Commands
 
 ```bash
@@ -72,7 +76,8 @@ Read [docs/testing.md](docs/testing.md) before writing a spec or an e2e test. It
 - A change a client could observe on a live hub adds or updates a `tests/e2e_test.py` scenario in the same PR.
 - Add to an existing spec file or e2e test before creating a new one.
 - A stub returns what the real hub returns, checked against a live response.
-- A change to code a hub runs is tested live on a physical hub before merge, with what was run, the result and the tested commit in the PR's Testing section. A contributor who cannot run it says so there and a maintainer runs it. Say plainly what was and was not tested live.
+- Live testing is mandatory. A change to code a hub runs is tested live on a physical hub before merge, with what was run, the result and the tested commit in the PR's Testing section. A contributor who cannot run it says so there and a maintainer runs it. Say plainly what was and was not tested live.
+- Live-verify every review finding before acting on it, including a claim that a comment or docstring is inaccurate. A finding that has not been verified live means nothing yet, and one that cannot be verified or reproduced is probably not a real finding: say so and push back instead of changing code for it.
 - Never claim tests, lint or CI are green without a fresh run on the current head.
 
 Read [docs/agents/github-workflow.md](docs/agents/github-workflow.md) before editing a workflow, an e2e script or the watchdog. A mistake there can expose the test hub's credentials or leave the required gate unreported. A pending `Full e2e (runs with label)` status is the gate waiting for a label that only the maintainer adds.
@@ -94,7 +99,7 @@ Read [docs/agents/github-workflow.md](docs/agents/github-workflow.md) before edi
 - A small or medium fix found during the work goes into the current PR. That a problem was there before your change is not a reason to skip it: fixing such problems is the point of this rule.
 - For a large fix (a broad surface, a separate subsystem, a much bigger review), state the finding and ask the user whether to fix it here or elsewhere. The user decides scope, not the agent.
 - Do not defer a real problem on your own. Wording such as "out of scope", "follow-up", "pre-existing", "non-blocking", "tracking issue" or "separate concern" does not settle anything: fix the problem, or name it and ask.
-- When unsure, treat the problem as part of the current work and say so.
+- When in doubt whether something is small enough to fix here, ask the user.
 
 ## Boundaries
 

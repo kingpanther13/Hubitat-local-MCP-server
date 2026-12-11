@@ -105,6 +105,7 @@ If your PR changes tool behaviour, run the relevant existing BAT scenarios and r
 
 - CodeRabbit reviews each push automatically, following [`REVIEW.MD`](REVIEW.MD) (wired up in [`.coderabbit.yaml`](.coderabbit.yaml)).
 - All reviews have been done with AI assistance and as such are likely to contain errors, please live verify everything before fixing. Pushback is OK and expected. This covers the maintainers' reviews as well as CodeRabbit's.
+- A review finding counts only once it has been verified live, and that includes a claim that a comment or docstring is wrong. Reproduce a finding on a hub before changing code for it. If it cannot be verified or reproduced, it is probably not a real finding: say so in the thread.
 - The custom checks in `REVIEW.MD` (Release Notes presence, title prefix, tool-design conventions and the like) are suggestions, not hard blocks. `REVIEW.MD` lists the few kinds of finding that can block.
 - A PR that changes code a hub runs merges only after a live test on a physical hub, run by you or by a maintainer (see [Live testing on a physical hub](#live-testing-on-a-physical-hub)).
 - The maintainer makes the final call on merge.

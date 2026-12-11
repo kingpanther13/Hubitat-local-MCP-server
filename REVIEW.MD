@@ -10,6 +10,12 @@ The very first review comment you post on any PR must begin with this exact sent
 
 This is a hard requirement. Authors should know up front to check a finding on a live hub before changing code for it, and that pushback is welcome and respected.
 
+## Verify before you raise
+
+Live testing is mandatory on this project, and it applies to review findings as much as to code. Verify every finding before you raise it: reproduce it with a real tool call on a hub, and check a claim that a comment or docstring is inaccurate against what the code actually does. Say in the finding what you ran and what happened.
+
+A finding that has not been verified live means nothing until someone verifies it. A finding that cannot be verified or reproduced is probably not a legitimate finding: do not raise it as fact. If you cannot run anything yourself, say plainly that the finding is unverified, so the author reproduces it before changing any code.
+
 ## Which findings can block
 
 Most findings are advisory: phrase them as suggestions and let the author decide. Naming, wording, description and style suggestions, the custom checks below, and tool-design conventions never justify a "Request changes" review on their own. Label documentation-only and wording findings as nitpicks, not Minor or Major: the maintainer batches them rather than restart the full e2e run for one sentence.
