@@ -13950,7 +13950,8 @@ def updated() {}
             # The connector's attribute reads the URL with its secrets masked, waitFor.finalValue included, and a wrong
             # guess at the password converges as the right one does, so a wait cannot confirm a guess.
             conn_dev = str(linked["deviceId"])
-            attr = linked.get("attribute") or "variable"
+            # The connector reports its type as "Variable"; the device attribute itself is lower-case.
+            attr = "variable"
             self.client.call_tool("hub_manage_variables", {"tool": "hub_set_variable", "args": {"name": var_name, "value": url}})
             for guess in (url, "http://u:WRONGGUESS@h.invalid/?token=NOPE&x=1"):
                 waited = self.client.call_tool("hub_get_device", {"deviceId": conn_dev, "waitFor": {
@@ -13962,7 +13963,7 @@ def updated() {}
                 assert shown == masked_url, f"the summary must show {attr} masked: {waited}"
                 assert "E2ECONN" not in json.dumps({k: v for k, v in waited.items() if k != "waitFor"} | {"finalValue": block.get("finalValue")}), \
                     f"hub_get_device returned the URL secret in clear: {waited}"
-            listed_wait = self.client.call_tool("hub_list_devices", {"deviceIds": [conn_dev], "waitFor": {
+            listed_wait = self.client.call_tool("hub_list_devices", {"deviceIds": [conn_dev], "attributeNames": [attr], "waitFor": {
                 "attribute": attr, "expectedValue": url, "timeoutMs": 8000, "pollIntervalMs": 500}})
             rows = (listed_wait.get("waitFor") or {}).get("devices") or []
             assert [r.get("finalValue") for r in rows] == [masked_url] and \
