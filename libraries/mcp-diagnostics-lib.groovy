@@ -419,7 +419,7 @@ private def _deviceReadSnapshot(String tool, Map args, Map context) {
                 outerTool: context.outerTool ?: tool,
                 args: workArgs, client: callerClient]
     // Rule reads do not consult the device selection, so they carry no scope and a selection change leaves them
-    // current; a read that does must carry the device scope.
+    // current. A tool is safe in this list only if nothing it returns depends on which devices are selected.
     work.scope = tool in ["hub_list_rules", "hub_get_rule"] ? "" : _deviceReadAccessScope()
     Map snapshot = _hubReadSnapshot(null, args, work)
     if (work.scope && work.scope != _deviceReadAccessScope()) {
@@ -571,8 +571,10 @@ def _runNativeLogFetchBody(Map job = [:]) {
             int bytes = text.getBytes("UTF-8").length
             int limit = _responseSizeLimitBytes()
             boolean fits = bytes <= limit
-            if (!fits) text = groovy.json.JsonOutput.toJson(
-                _responseTooLargeEnvelope(work.tool.toString(), bytes, limit, payload))
+            // Redact before the envelope cuts error and note: a token split by the cut escapes the redaction that
+            // runs on the replayed envelope.
+            if (!fits) text = groovy.json.JsonOutput.toJson(_responseTooLargeEnvelope(work.tool.toString(), bytes, limit,
+                _redactsAccessTokens() ? _redactAccessTokens(payload) : payload))
             // The hub's JSON parser sorts keys, so the leaf's top-level order (hub_get_rule's health first) is kept beside the text.
             result = [text: text, scope: work.scope, keys: fits && payload instanceof Map ? payload.keySet().collect { it.toString() } : null]
         } else {

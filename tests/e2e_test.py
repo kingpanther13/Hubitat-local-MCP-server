@@ -3937,8 +3937,8 @@ class TestRunner:
                 f"both the enable and the data value must report as changes: {re_enabled}"
             # A write whose result is over the 99,000-byte cap (the change echoes the value) still reports its
             # outcome, without isError (call_tool raises on one), and steers to a read-back instead of a repeat. The
-            # value keeps the request under the relay's 128,000-byte message limit; the fixture device and the value
-            # go with it in the finally below.
+            # value is sized just past the cap, to keep the request small; the fixture device and the value go with
+            # it in the finally below.
             big = "Q" * 105000
             cut = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"dataValues": {"bigValue": big}}})
             assert cut.get("responseTooLarge") is True and cut.get("success") is True, \
