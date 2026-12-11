@@ -378,6 +378,49 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         success << [true, false]
     }
 
+    def "an oversized read result keeps success:true and the read's own advice, with no isError"() {
+        given:
+        script.metaClass.toolReadFile = { Map readArgs -> [success: true, fileName: 'big.txt', content: 'x' * 120000] }
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 103, method: 'tools/call',
+            params: [name: 'hub_read_file', arguments: [fileName: 'big.txt']]])
+
+        when:
+        script.handleMcpRequest()
+
+        then:
+        def response = mcpDriver.parseResponseJson()
+        response.result.isError != true
+        def inner = new groovy.json.JsonSlurper().parseText(response.result.content[0].text)
+        inner.responseTooLarge == true
+        inner.success == true
+        !inner.containsKey('content')
+        inner.suggestion == script._responseTooLargeSuggestion('hub_read_file')
+    }
+
+    def "the too-large envelope is cut from the token-redacted result, so a token split by the 300-character cut never leaks"() {
+        given:
+        settingsMap.enableWrite = true
+        settingsMap.redactAccessTokens = true
+        script.metaClass.toolUpdateDevice = { Map updateArgs ->
+            [success: false, deviceId: '88', changes: [[property: 'dataValue.big', newValue: 'Q' * 200000]],
+             error: 'E' * 270 + '{"accessToken":"' + 'S' * 40 + '"}']
+        }
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 104, method: 'tools/call',
+            params: [name: 'hub_update_device', arguments: [deviceId: '88', fields: [dataValues: [big: 'Q']]]]])
+
+        when:
+        script.handleMcpRequest()
+
+        then:
+        def response = mcpDriver.parseResponseJson()
+        response.result.isError == true
+        def inner = new groovy.json.JsonSlurper().parseText(response.result.content[0].text)
+        inner.responseTooLarge == true
+        inner.error.length() == 300
+        inner.error.contains('***redacted')
+        !response.result.content[0].text.contains('SSS')
+    }
+
     def "a result over 99,000 bytes, or one escaping past 128,000 as the relay carries it, is held over the LAN as well as the cloud (#pad)"() {
         given: "a hub_list_rooms result between 99,000 bytes and the 120,000 the LAN guard once allowed, or an escape-heavy one under 99,000"
         def padding = pad * 80
@@ -811,7 +854,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         'hub_manage_devices'  | 'narrow your query'
     }
 
-    def "the too-large envelope keeps only boolean outcomes, up to four short scalar ids and a cut error (#label)"() {
+    def "the too-large envelope keeps only boolean outcomes, isError, a short status, up to four short scalar ids and cut error and note (#label)"() {
         expect:
         Map envelope = script._responseTooLargeEnvelope('hub_update_device', 1, 1, input)
         (envelope.keySet() - ['responseTooLarge', 'truncated', 'estimatedBytes', 'sizeLimitBytes', 'tool', 'suggestion']) == kept as Set
@@ -819,13 +862,35 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         where:
         label                 | input                                                                  | kept
         'five ids'            | [aId: 1, bId: 2, cId: 3, dId: 4, eId: 5]                               | ['aId', 'bId', 'cId', 'dId']
-        'long key'            | [('k' * 31 + 'Id'): 1, shortId: 2]                                     | ['shortId']
+        '32- and 33-char key' | [('k' * 30 + 'Id'): 1, ('k' * 31 + 'Id'): 2]                           | ['k' * 30 + 'Id']
+        'outcomes beside ids' | [success: true, partial: true, aId: 1, bId: 2, cId: 3, dId: 4, eId: 5] | ['success', 'partial', 'aId', 'bId', 'cId', 'dId']
+        '32-char status'      | [status: 's' * 32]                                                     | ['status']
+        '33-char status'      | [status: 's' * 33]                                                     | []
+        'status not a string' | [status: [state: 'in_progress']]                                       | []
+        'note'                | [note: 'n' * 400]                                                      | ['note']
+        'note not a string'   | [note: [text: 'n']]                                                    | []
+        'isError true'        | [isError: true, error: 'boom']                                         | ['isError', 'error']
+        'isError false'       | [isError: false]                                                       | []
         'non-scalar id'       | [listId: [1, 2], mapId: [a: 1], numId: 3]                              | ['numId']
         'string outcome'      | [success: 'true', partial: 'false']                                    | []
         '64 and 65 chars'     | [okId: 'x' * 64, longId: 'x' * 65]                                     | ['okId']
         'error string'        | [success: false, error: 'boom']                                        | ['success', 'error']
         'error not a string'  | [error: [code: 1]]                                                     | []
         'not a map'           | ['a', 'b']                                                             | []
+    }
+
+    def "the too-large envelope keeps an in-progress write's status, partial outcome and isError, and caps error and note at 300"() {
+        when:
+        Map envelope = script._responseTooLargeEnvelope('hub_update_device', 1, 1,
+            [success: false, partial: true, isError: true, status: 'in_progress', error: 'E' * 400, note: 'N' * 400])
+
+        then:
+        envelope.success == false
+        envelope.partial == true
+        envelope.isError == true
+        envelope.status == 'in_progress'
+        envelope.error == 'E' * 300
+        envelope.note == 'N' * 300
     }
 
     def "_responseTooLargeSuggestion for hub_get_rule never suggests the health-only read, which a rule with large locals cannot fit"() {

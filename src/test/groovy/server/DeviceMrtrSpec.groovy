@@ -343,6 +343,51 @@ class DeviceMrtrSpec extends ToolSpecBase {
         success << [true, false]
     }
 
+    def "an oversized background read is cut from the token-redacted result, so a token split by the cut never leaks"() {
+        given:
+        settingsMap.redactAccessTokens = true
+        script.metaClass.toolGetNativeRule = { Map ruleArgs ->
+            clock.addAndGet(12000L)
+            [success: false, ruleId: 7, actions: ['1': 'x' * 120000],
+             error: 'E' * 270 + '{"accessToken":"' + 'S' * 40 + '"}']
+        }
+        Map args = [tool: 'hub_get_rule', args: [ruleId: 7]]
+
+        when:
+        String token = call('hub_read_rules', args).result.requestState
+        finish(runInMillisCalls[0])
+        def done = call('hub_read_rules', args, token)
+        def inner = mcpDriver.parseInner(done)
+
+        then:
+        done.result.isError == true
+        inner.responseTooLarge == true
+        inner.error.length() == 300
+        inner.error.contains('***redacted')
+        !groovy.json.JsonOutput.toJson(done).contains('SSS')
+    }
+
+    def "an oversized background read carries isError from a result that set only isError"() {
+        given:
+        script.metaClass.toolGetNativeRule = { Map ruleArgs ->
+            clock.addAndGet(12000L)
+            [isError: true, ruleId: 7, actions: ['1': 'x' * 120000]]
+        }
+        Map args = [tool: 'hub_get_rule', args: [ruleId: 7]]
+
+        when:
+        String token = call('hub_read_rules', args).result.requestState
+        finish(runInMillisCalls[0])
+        def done = call('hub_read_rules', args, token)
+        def inner = mcpDriver.parseInner(done)
+
+        then:
+        done.result.isError == true
+        inner.responseTooLarge == true
+        inner.isError == true
+        !inner.containsKey('success')
+    }
+
     def "a hub_get_rule continuation from one client cannot be continued by another"() {
         given:
         script.metaClass.toolGetNativeRule = { Map ruleArgs -> clock.addAndGet(12000L); [health: [ok: true], ruleId: 7, localVariables: []] }
@@ -482,6 +527,7 @@ class DeviceMrtrSpec extends ToolSpecBase {
             reads++; [id: '88', label: 'private-device-profile']
         }
         script.metaClass.toolListDevices = { Map listArgs -> reads++; [devices: [[id: '88', label: 'private-device-profile']]] }
+        script.metaClass.toolDeviceHealthCheck = { Map healthArgs -> reads++; [staleDevices: [[id: '88', label: 'private-device-profile']]] }
         String token = call(tool, args).result.requestState
         assert token != null
 
@@ -498,9 +544,10 @@ class DeviceMrtrSpec extends ToolSpecBase {
         !groovy.json.JsonOutput.toJson(denied).contains('private-device-profile')
 
         where:
-        tool               | args
-        'hub_get_device'   | [deviceId: '88']
-        'hub_list_devices' | [:]
+        tool                    | args
+        'hub_get_device'        | [deviceId: '88']
+        'hub_list_devices'      | [:]
+        'hub_get_device_health' | [:]
     }
 
     def "device read cannot replay a cached profile after scope is revoked"() {
