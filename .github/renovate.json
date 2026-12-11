@@ -12,7 +12,7 @@
   "semanticCommits": "enabled",
   "semanticCommitType": "chore",
   "prBodyNotes": [
-    "## Type of change\n\n- [x] `chore` — dependency maintenance\n\n## Release Notes\n\n## Testing\n\nDependency updates require review and the applicable repository checks before merging. Groovy/JDK compatibility restrictions are documented in `docs/dependency-updates.md`."
+    "## Type of change\n\n- [x] `chore` — dependency maintenance\n\n## Release Notes\n\n## Testing\n\nDependency updates require review and the applicable repository checks before merging."
   ],
   "packageRules": [
     {

@@ -62,9 +62,13 @@ runtime is Groovy 2.4.x, so a 3.0-green can still hide hub failures:
   the harness used before the eighty20results migration; Apache 2.0), catching 2.x-vs-3.0 **runtime**
   divergence (issue #230). A REQUIRED status check (`groovy2x-spock` in the `main-required-checks`
   ruleset), not informational -- it references the specs read-only and carries its own
-  joelwetzel-shaped `HarnessSpec`/`RuleHarnessSpec` under `ci/groovy2x-spock/scaffold/`. See
-  [docs/groovy2x-spock-lane.md](groovy2x-spock-lane.md). Run locally with
-  `./gradlew -p ci/groovy2x-spock test`.
+  joelwetzel-shaped `HarnessSpec`/`RuleHarnessSpec` under `ci/groovy2x-spock/scaffold/`, so a change to
+  either harness base is made in both copies. Two specs are excluded from this lane because they use
+  API only the Groovy 3.0 harness has (`ToolManageVirtualDeviceSpec`, `RMUtilsSandboxInterceptionSpec`).
+  A failure that appears only here is a real Groovy 2.x difference: investigate it, do not dismiss it.
+  Like the other required checks it has no `paths:` filter, because a filtered workflow that does not
+  trigger never reports and the PR would wait on it forever. Run locally with
+  `./gradlew -p ci/groovy2x-spock test` (the lane targets JDK 11).
 
 ## Test-hub watchdog maintenance
 

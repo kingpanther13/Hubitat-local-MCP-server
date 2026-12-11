@@ -2,6 +2,8 @@
 
 This inventory covers `hubitat-mcp-server.groovy` and all 23 libraries it includes. It records the retained `state` and `atomicState` surface, including the two keys reached through the dynamic write-state helpers. Count limits and enforcement caveats come from source; no byte sizes below are live-hub measurements or synthetic estimates.
 
+The key list was checked against a physical hub running server 5.3.3: the app held 18 persisted keys, 788 bytes as JSON in total, and every one of them is in the table below. That hub is a lightly used test hub with no client tokens or fallback variables, so the total is a floor, not a typical size.
+
 | Key | Purpose and owner | Count / byte growth | Mutation frequency | Why durable |
 | --- | --- | --- | --- | --- |
 | `state.accessToken` | Platform-created OAuth token(s); parent | One platform-sized string per token (comma-joined once per-client tokens exist; the first is the main one; rewritten without empty entries after a revoke) | Install and explicit UI rotation | MCP endpoint authentication must survive executions and reloads. |
