@@ -89,7 +89,7 @@ Every new MCP tool needs both a direct-call (unit) test and a dispatch-envelope 
 
 ### Live testing on a physical hub
 
-A PR that changes code a hub runs (the server app, the rule app or a library) must be tested live on a physical Hubitat hub before it merges. Install the PR's build on the hub, exercise the changed behaviour through an MCP client, and record in the PR's **Testing** section what you ran, what happened and the commit you tested. This is a hands-on test of the change itself, on top of the automated CI runs.
+A PR that changes code a hub runs (the server app, the rule app or a library) must be tested live on a physical Hubitat hub before it merges. Install the PR's build on the hub, exercise the changed behaviour through an MCP client, and record in the PR's **Testing** section what you ran, what happened and the commit you tested. This is a hands-on test of the change itself, in addition to the automated CI runs, and is essentially the same exercise as BAT testing (next section): an MCP client driving the tools on a real hub.
 
 If you cannot or would rather not do this (no spare hub, or a change you do not want to try on the hub that runs your home), say so in the Testing section and a maintainer will run the live test before merge.
 
