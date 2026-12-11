@@ -8082,185 +8082,187 @@ def toolSetZigbee(args) {
     }
 }
 def toolCallZwave(args) {
-    def action = args.action?.toString()
-    if (!action) throw new IllegalArgumentException("action is required. See hub_get_tool_guide for the full action list.")
-    def nodeId = args.nodeId?.toString()?.trim()
-    def needsNode = action in ["repair_node", "node_refresh", "node_rediscover", "node_reinitialize", "node_remove", "node_replace"]
-    if (needsNode && !nodeId) {
-        throw new IllegalArgumentException("nodeId is required for action '${action}'.")
-    }
-    try {
-        def resp
-        switch (action) {
-            case "repair_start":
-                resp = _radioGetSafe("/hub/zwaveRepair2", [resetStats: false, maxHealth: 10])
-                if (resp instanceof Map && resp.error) {
-                    mcpLog("debug", "hub-admin", "zwaveRepair2 missed (${resp.error}); trying legacy /hub/zwaveRepair")
-                    resp = _radioGet("/hub/zwaveRepair")
-                }
-                return [success: true, action: action,
-                        message: "Z-Wave network repair started (runs in the background).",
-                        duration: "Typically 5-30 minutes depending on network size.",
-                        warning: "Z-Wave devices may be temporarily unresponsive during repair. Do not start another repair until this one completes.",
-                        note: "Poll hub_get_radio_details(includeStatus=true) for repair stage.", response: resp]
-            case "repair_cancel":
-                resp = _radioGet("/hub/zwaveCancelRepair")
-                return [success: true, action: action, message: "Z-Wave repair cancel requested.", response: resp]
-            case "repair_node":
-                resp = _radioGet("/hub/zwaveNodeRepair2", [zwaveNodeId: nodeId])
-                return [success: true, action: action, nodeId: nodeId, message: "Per-node Z-Wave repair started for node ${nodeId}.", response: resp]
-            case "inclusion_start":
-                resp = _radioGet("/hub/startZwaveJoin")
-                return [success: true, action: action,
-                        message: "Z-Wave inclusion (join) started. Put the device into pairing mode now.",
-                        note: "Poll hub_get_radio_details(includeStatus=true). For S2 devices, follow with grant_keys / grant_code once the hub requests them.", response: resp]
-            case "inclusion_stop":
-                resp = _radioGet("/hub/stopJoin")
-                return [success: true, action: action, message: "Z-Wave inclusion stopped.", response: resp]
-            case "grant_keys":
-                if (!(args.securityKeys instanceof Map)) throw new IllegalArgumentException("grant_keys requires securityKeys: a map of S2 grant booleans (e.g. {S2AccessControl:true, S2Authenticated:true, S2Unauthenticated:false, S0Unauthenticated:false}).")
-                resp = _radioPost("/hub/zwave/securityKeys", groovy.json.JsonOutput.toJson(args.securityKeys))
-                return [success: true, action: action, message: "S2 security key grants submitted.", response: resp]
-            case "grant_code":
-                if (!(args.securityCode instanceof Map)) throw new IllegalArgumentException("grant_code requires securityCode: a map (e.g. {accept:true, securityCode:'12345'}).")
-                resp = _radioPost("/hub/zwave/securityCode", groovy.json.JsonOutput.toJson(args.securityCode))
-                return [success: true, action: action, message: "S2 DSK / security code submitted.", response: resp]
-            case "exclusion_start":
-                requireDestructiveConfirm(args.confirm)
-                resp = _radioGet("/hub/zwaveExclude")
-                return [success: true, action: action,
-                        message: "Z-Wave exclusion started. Activate the device to remove it from the mesh.",
-                        warning: "Exclusion unpairs a device from the hub. Triggering a generic exclusion can remove a device from ANOTHER controller too.",
-                        note: "Poll hub_get_radio_details(includeStatus=true) for exclusion status.", response: resp]
-            case "exclusion_stop":
-                resp = _radioGet("/hub/stopZWaveExclude")
-                return [success: true, action: action, message: "Z-Wave exclusion stopped.", response: resp]
-            case "node_refresh":
-                resp = _radioPost("/hub/zwave/refreshNodeStatus", [zwaveNodeId: nodeId])
-                return [success: true, action: action, nodeId: nodeId, message: "Refreshed status for node ${nodeId}.", response: resp]
-            case "node_rediscover":
-                resp = _radioPost("/hub/zwave/discoverDevice", [zwaveNodeId: nodeId])
-                return [success: true, action: action, nodeId: nodeId, message: "Rediscovery started for node ${nodeId}.", response: resp]
-            case "node_reinitialize":
-                resp = _radioPost("/hub/zwave/nodeReinitialize", [zwaveNodeId: nodeId])
-                return [success: true, action: action, nodeId: nodeId, message: "Reinitialize started for node ${nodeId}.", response: resp]
-            case "refresh_stats":
-                resp = _radioGet("/hub/zwaveNodeDetailGet")
-                return [success: true, action: action, message: "Z-Wave statistics refresh requested.", response: resp]
-            case "node_replace":
-                resp = _radioPost("/hub2/zwave/nodeReplace", groovy.json.JsonOutput.toJson([zwaveNodeId: nodeId]))
-                return [success: true, action: action, nodeId: nodeId,
-                        message: "Node replace started for node ${nodeId}.",
-                        note: "Poll hub_get_radio_details(includeStatus=true) (status.zwaveNodeReplace) and add the replacement device; abort with action='node_replace_stop'.", response: resp]
-            case "node_replace_stop":
-                resp = _radioPost("/hub/zwave/nodeReplace/stop")
-                return [success: true, action: action, message: "Z-Wave node replace stopped.", response: resp]
-            case "node_remove":
-                requireDestructiveConfirm(args.confirm)
-                resp = _radioPost("/hub/zwave/nodeRemove", [zwaveNodeId: nodeId])
-                return [success: true, action: action, nodeId: nodeId,
-                        message: "Failed-node removal requested for node ${nodeId}.",
-                        warning: "This force-removes a non-responding node from the Z-Wave mesh; it does not gracefully exclude a live device.", response: resp]
-            case "antenna_test_start":
-                if (!nodeId) throw new IllegalArgumentException("antenna_test_start requires nodeId (the device to test against).")
-                resp = _radioGet("/hub/zwave2/startAntennaTest", [node: nodeId])
-                return [success: true, action: action, nodeId: nodeId, message: "Z-Wave antenna test started.", response: resp]
-            case "antenna_test_continue":
-                resp = _radioGet("/hub/zwave2/antennaTestContinue")
-                return [success: true, action: action, message: "Z-Wave antenna test continued.", response: resp]
-            case "reinterview":
-                if (!nodeId) throw new IllegalArgumentException("reinterview requires nodeId.")
-                resp = _radioGet("/hub/zwave2/reinterview", [node: nodeId])
-                if (resp instanceof Map && (resp.success == false || resp.error)) return [success: false, action: action, nodeId: nodeId, error: "The hub did not start the re-interview: ${_radioReason(resp)}", response: resp]
-                return [success: true, action: action, nodeId: nodeId, message: "Z-Wave JS re-interview started for node ${nodeId}.",
-                        note: "Watch interviewComplete / interviewStage on the node in hub_get_radio_details(radio='zwave'). Z-Wave JS only.", response: resp]
-            case "link_test_start":
-                if (!nodeId) throw new IllegalArgumentException("link_test_start requires nodeId.")
-                def lt = _zwArgObject(args.linkTest, "linkTest", ["rounds", "intervalMs"])
-                int rounds = (lt.rounds != null) ? _zwIntArg(lt.rounds, "linkTest.rounds") : 10
-                int intervalMs = (lt.intervalMs != null) ? _zwIntArg(lt.intervalMs, "linkTest.intervalMs") : 1000
-                if (rounds < 1 || intervalMs < 0) throw new IllegalArgumentException("rounds must be at least 1 and intervalMs 0 or more.")
-                Integer ltNode = _zwNodeNumber(nodeId)
-                requireDestructiveConfirm(args.confirm)
-                resp = _radioPost("/hub/zwave2/linkReliability/start", groovy.json.JsonOutput.toJson([nodeId: ltNode, rounds: rounds, intervalMs: intervalMs]))
-                if (_radioRefused(resp)) {
-                    return [success: false, action: action, nodeId: nodeId, error: "The hub did not start the link test: ${(resp instanceof Map && resp.status) ? resp.status : _radioReason(resp)}", response: resp]
-                }
-                return [success: true, action: action, nodeId: nodeId, rounds: rounds, intervalMs: intervalMs,
-                        message: "Link reliability test started for node ${nodeId}.",
-                        warning: "The test switches the device on and off and may leave it in a different state.",
-                        note: "Read results with hub_get_radio_details(radio='zwave', nodeId=${nodeId}) (linkReliability). Z-Wave JS only.", response: resp]
-            case "link_test_stop":
-                if (!nodeId) throw new IllegalArgumentException("link_test_stop requires nodeId.")
-                resp = _radioPost("/hub/zwave2/linkReliability/abort", groovy.json.JsonOutput.toJson([nodeId: _zwNodeNumber(nodeId)]))
-                if (_radioRefused(resp)) return [success: false, action: action, nodeId: nodeId, error: "The hub did not stop the link test: ${(resp instanceof Map && resp.status) ? resp.status : _radioReason(resp)}", response: resp]
-                return [success: true, action: action, nodeId: nodeId, message: "Link reliability test stop requested.", response: resp]
-            case "cc_command":
-                if (!nodeId) throw new IllegalArgumentException("cc_command requires nodeId.")
-                def cc = _zwArgObject(args.cc, "cc", ["commandClass", "methodName", "endpoint", "args"])
-                if (cc.commandClass == null || !cc.methodName) throw new IllegalArgumentException("cc_command requires cc={commandClass (numeric id), methodName, endpoint?, args?}, from the node's commandClasses in hub_get_radio_details(radio='zwave', nodeId=N).")
-                if (cc.args != null && !(cc.args instanceof List)) throw new IllegalArgumentException("cc.args must be an array of the method's arguments, in order (or a one-element array holding an object for object-style methods).")
-                def ccBody = [nodeId: _zwNodeNumber(nodeId), endpoint: (cc.endpoint != null ? _zwIntArg(cc.endpoint, "cc.endpoint") : 0),
-                              commandClass: _zwIntArg(cc.commandClass, "cc.commandClass"), methodName: cc.methodName.toString(), args: (cc.args ?: [])]
-                requireDestructiveConfirm(args.confirm)
-                resp = _radioPost("/hub/zwave2/ccCommand", groovy.json.JsonOutput.toJson(ccBody))
-                if (_radioRefused(resp)) {
-                    return [success: false, action: action, nodeId: nodeId, error: "Command failed: ${_radioReason(resp)}", response: resp]
-                }
-                return [success: true, action: action, nodeId: nodeId, message: "Command ${cc.methodName} sent to node ${nodeId}.", response: resp]
-            case "local_backup_create":
-                resp = _radioPost("/hub/zwave/localBackup/create")
-                if (!(resp instanceof Map) || resp.success != true) {
-                    return [success: false, action: action, error: "The hub did not start a Z-Wave backup: ${_radioReason(resp)}",
-                            note: "Z-Wave local backup needs Z-Wave JS and the Full Local Backup subscription; status.zwaveLocalBackup in hub_get_radio_details(includeStatus=true) shows both."]
-                }
-                return [success: true, action: action, jobId: resp.jobId, message: "Z-Wave network backup started.",
-                        note: "Poll hub_get_radio_details(backupJobId='${resp.jobId}') until stage is DONE, then save it with action='local_backup_download'.", response: resp]
-            case "local_backup_download":
-                if (!args.jobId) throw new IllegalArgumentException("local_backup_download requires jobId (the jobId from local_backup_create).")
-                if (!args.confirm) throw new IllegalArgumentException("local_backup_download writes the network backup (with its security keys) to File Manager: pass confirm=true.")
-                return _zwaveBackupDownload(args.jobId.toString())
-            case "local_backup_import":
-                if (!args.backupUrl) throw new IllegalArgumentException("local_backup_import requires backupUrl: an http(s) URL to a Hubitat or Z-Wave JS UI backup, archive, or raw NVM file.")
-                if (!args.confirm) throw new IllegalArgumentException("local_backup_import fetches backupUrl and uploads it to the hub: pass confirm=true.")
-                return _zwaveBackupImport(args.backupUrl.toString())
-            case "local_backup_keys":
-                if (!args.importId) throw new IllegalArgumentException("local_backup_keys requires importId (the importId from local_backup_import).")
-                if (!(args.securityKeys instanceof Map)) throw new IllegalArgumentException("local_backup_keys requires securityKeys: {S0_Legacy, S2_Unauthenticated, S2_Authenticated, S2_AccessControl} as 32-hex-digit strings, plus optional longRange: {S2_Authenticated, S2_AccessControl}.")
-                if (args.securityKeys.longRange != null && !(args.securityKeys.longRange instanceof Map)) {
-                    throw new IllegalArgumentException("securityKeys.longRange must be an object: {S2_Authenticated, S2_AccessControl}.")
-                }
-                def lrKeys = args.securityKeys.longRange ?: [:]
-                def mainKeys = args.securityKeys.findAll { k, v -> k != "longRange" }
-                _zwValidateNetworkKeys(mainKeys, ["S0_Legacy", "S2_Unauthenticated", "S2_Authenticated", "S2_AccessControl"], "securityKeys", ["longRange"])
-                _zwValidateNetworkKeys(lrKeys, ["S2_Authenticated", "S2_AccessControl"], "securityKeys.longRange")
-                def keyBody = [securityKeys: _zwNormalizeKeys(mainKeys), securityKeysLongRange: _zwNormalizeKeys(lrKeys)]
-                resp = _radioPost("/hub/zwave/localBackup/securityKeys/${URLEncoder.encode(args.importId.toString(), 'UTF-8')}", groovy.json.JsonOutput.toJson(keyBody))
-                if (!(resp instanceof Map) || resp.success != true) {
-                    return [success: false, action: action, error: "The hub did not accept the security keys: ${_radioReason(resp)}"]
-                }
-                return [success: true, action: action, importId: args.importId.toString(), report: resp.report,
-                        message: "Security keys saved for the imported backup.",
-                        note: "Restore it with hub_call_destructive_ops(target='zwave', action='local_backup_restore', importId=...)."]
-            case "smartstart_delete":
-                if (!args.nodeDsk) throw new IllegalArgumentException("smartstart_delete requires nodeDsk (the DSK from hub_get_radio_details(includeSmartStart=true)).")
-                resp = _radioPost("/mobileapi/zwave/smartstart/delete", groovy.json.JsonOutput.toJson([nodeDSK: args.nodeDsk.toString()]))
-                return [success: true, action: action, message: "SmartStart entry deleted.", response: resp]
-            default:
-                throw new IllegalArgumentException("Unknown action '${action}'. See hub_get_tool_guide for valid Z-Wave actions.")
+    return { wrapped ->
+        def action = args.action?.toString()
+        if (!action) throw new IllegalArgumentException("action is required. See hub_get_tool_guide for the full action list.")
+        def nodeId = args.nodeId?.toString()?.trim()
+        def needsNode = action in ["repair_node", "node_refresh", "node_rediscover", "node_reinitialize", "node_remove", "node_replace"]
+        if (needsNode && !nodeId) {
+            throw new IllegalArgumentException("nodeId is required for action '${action}'.")
         }
-    } catch (IllegalArgumentException iae) {
-        throw iae
-    } catch (Exception e) {
-        mcpLogError("hub-admin", "hub_call_zwave action '${action}' failed", e)
-        def zwJsOnly = action in ["reinterview", "link_test_start", "link_test_stop", "cc_command", "local_backup_create", "local_backup_download", "local_backup_import", "local_backup_keys"]
-        def note = "Check Hub Security credentials and that the radio is enabled."
-        if (zwJsOnly) {
-            def details = _radioGetSafe("/hub/zwaveDetails/json")
-            if (details instanceof Map && details.zwaveJS == false) note = "This action needs the Z-Wave JS stack, and this hub runs the legacy stack (hub_set_zwave(zwaveJs=true) switches it)."
+        try {
+            def resp
+            switch (action) {
+                case "repair_start":
+                    resp = _radioGetSafe("/hub/zwaveRepair2", [resetStats: false, maxHealth: 10])
+                    if (resp instanceof Map && resp.error) {
+                        mcpLog("debug", "hub-admin", "zwaveRepair2 missed (${resp.error}); trying legacy /hub/zwaveRepair")
+                        resp = _radioGet("/hub/zwaveRepair")
+                    }
+                    return [success: true, action: action,
+                            message: "Z-Wave network repair started (runs in the background).",
+                            duration: "Typically 5-30 minutes depending on network size.",
+                            warning: "Z-Wave devices may be temporarily unresponsive during repair. Do not start another repair until this one completes.",
+                            note: "Poll hub_get_radio_details(includeStatus=true) for repair stage.", response: resp]
+                case "repair_cancel":
+                    resp = _radioGet("/hub/zwaveCancelRepair")
+                    return [success: true, action: action, message: "Z-Wave repair cancel requested.", response: resp]
+                case "repair_node":
+                    resp = _radioGet("/hub/zwaveNodeRepair2", [zwaveNodeId: nodeId])
+                    return [success: true, action: action, nodeId: nodeId, message: "Per-node Z-Wave repair started for node ${nodeId}.", response: resp]
+                case "inclusion_start":
+                    resp = _radioGet("/hub/startZwaveJoin")
+                    return [success: true, action: action,
+                            message: "Z-Wave inclusion (join) started. Put the device into pairing mode now.",
+                            note: "Poll hub_get_radio_details(includeStatus=true). For S2 devices, follow with grant_keys / grant_code once the hub requests them.", response: resp]
+                case "inclusion_stop":
+                    resp = _radioGet("/hub/stopJoin")
+                    return [success: true, action: action, message: "Z-Wave inclusion stopped.", response: resp]
+                case "grant_keys":
+                    if (!(args.securityKeys instanceof Map)) throw new IllegalArgumentException("grant_keys requires securityKeys: a map of S2 grant booleans (e.g. {S2AccessControl:true, S2Authenticated:true, S2Unauthenticated:false, S0Unauthenticated:false}).")
+                    resp = _radioPost("/hub/zwave/securityKeys", groovy.json.JsonOutput.toJson(args.securityKeys))
+                    return [success: true, action: action, message: "S2 security key grants submitted.", response: resp]
+                case "grant_code":
+                    if (!(args.securityCode instanceof Map)) throw new IllegalArgumentException("grant_code requires securityCode: a map (e.g. {accept:true, securityCode:'12345'}).")
+                    resp = _radioPost("/hub/zwave/securityCode", groovy.json.JsonOutput.toJson(args.securityCode))
+                    return [success: true, action: action, message: "S2 DSK / security code submitted.", response: resp]
+                case "exclusion_start":
+                    requireDestructiveConfirm(args.confirm)
+                    resp = _radioGet("/hub/zwaveExclude")
+                    return [success: true, action: action,
+                            message: "Z-Wave exclusion started. Activate the device to remove it from the mesh.",
+                            warning: "Exclusion unpairs a device from the hub. Triggering a generic exclusion can remove a device from ANOTHER controller too.",
+                            note: "Poll hub_get_radio_details(includeStatus=true) for exclusion status.", response: resp]
+                case "exclusion_stop":
+                    resp = _radioGet("/hub/stopZWaveExclude")
+                    return [success: true, action: action, message: "Z-Wave exclusion stopped.", response: resp]
+                case "node_refresh":
+                    resp = _radioPost("/hub/zwave/refreshNodeStatus", [zwaveNodeId: nodeId])
+                    return [success: true, action: action, nodeId: nodeId, message: "Refreshed status for node ${nodeId}.", response: resp]
+                case "node_rediscover":
+                    resp = _radioPost("/hub/zwave/discoverDevice", [zwaveNodeId: nodeId])
+                    return [success: true, action: action, nodeId: nodeId, message: "Rediscovery started for node ${nodeId}.", response: resp]
+                case "node_reinitialize":
+                    resp = _radioPost("/hub/zwave/nodeReinitialize", [zwaveNodeId: nodeId])
+                    return [success: true, action: action, nodeId: nodeId, message: "Reinitialize started for node ${nodeId}.", response: resp]
+                case "refresh_stats":
+                    resp = _radioGet("/hub/zwaveNodeDetailGet")
+                    return [success: true, action: action, message: "Z-Wave statistics refresh requested.", response: resp]
+                case "node_replace":
+                    resp = _radioPost("/hub2/zwave/nodeReplace", groovy.json.JsonOutput.toJson([zwaveNodeId: nodeId]))
+                    return [success: true, action: action, nodeId: nodeId,
+                            message: "Node replace started for node ${nodeId}.",
+                            note: "Poll hub_get_radio_details(includeStatus=true) (status.zwaveNodeReplace) and add the replacement device; abort with action='node_replace_stop'.", response: resp]
+                case "node_replace_stop":
+                    resp = _radioPost("/hub/zwave/nodeReplace/stop")
+                    return [success: true, action: action, message: "Z-Wave node replace stopped.", response: resp]
+                case "node_remove":
+                    requireDestructiveConfirm(args.confirm)
+                    resp = _radioPost("/hub/zwave/nodeRemove", [zwaveNodeId: nodeId])
+                    return [success: true, action: action, nodeId: nodeId,
+                            message: "Failed-node removal requested for node ${nodeId}.",
+                            warning: "This force-removes a non-responding node from the Z-Wave mesh; it does not gracefully exclude a live device.", response: resp]
+                case "antenna_test_start":
+                    if (!nodeId) throw new IllegalArgumentException("antenna_test_start requires nodeId (the device to test against).")
+                    resp = _radioGet("/hub/zwave2/startAntennaTest", [node: nodeId])
+                    return [success: true, action: action, nodeId: nodeId, message: "Z-Wave antenna test started.", response: resp]
+                case "antenna_test_continue":
+                    resp = _radioGet("/hub/zwave2/antennaTestContinue")
+                    return [success: true, action: action, message: "Z-Wave antenna test continued.", response: resp]
+                case "reinterview":
+                    if (!nodeId) throw new IllegalArgumentException("reinterview requires nodeId.")
+                    resp = _radioGet("/hub/zwave2/reinterview", [node: nodeId])
+                    if (resp instanceof Map && (resp.success == false || resp.error)) return [success: false, action: action, nodeId: nodeId, error: "The hub did not start the re-interview: ${_radioReason(resp)}", response: resp]
+                    return [success: true, action: action, nodeId: nodeId, message: "Z-Wave JS re-interview started for node ${nodeId}.",
+                            note: "Watch interviewComplete / interviewStage on the node in hub_get_radio_details(radio='zwave'). Z-Wave JS only.", response: resp]
+                case "link_test_start":
+                    if (!nodeId) throw new IllegalArgumentException("link_test_start requires nodeId.")
+                    def lt = _zwArgObject(args.linkTest, "linkTest", ["rounds", "intervalMs"])
+                    int rounds = (lt.rounds != null) ? _zwIntArg(lt.rounds, "linkTest.rounds") : 10
+                    int intervalMs = (lt.intervalMs != null) ? _zwIntArg(lt.intervalMs, "linkTest.intervalMs") : 1000
+                    if (rounds < 1 || intervalMs < 0) throw new IllegalArgumentException("rounds must be at least 1 and intervalMs 0 or more.")
+                    Integer ltNode = _zwNodeNumber(nodeId)
+                    requireDestructiveConfirm(args.confirm)
+                    resp = _radioPost("/hub/zwave2/linkReliability/start", groovy.json.JsonOutput.toJson([nodeId: ltNode, rounds: rounds, intervalMs: intervalMs]))
+                    if (_radioRefused(resp)) {
+                        return [success: false, action: action, nodeId: nodeId, error: "The hub did not start the link test: ${(resp instanceof Map && resp.status) ? resp.status : _radioReason(resp)}", response: resp]
+                    }
+                    return [success: true, action: action, nodeId: nodeId, rounds: rounds, intervalMs: intervalMs,
+                            message: "Link reliability test started for node ${nodeId}.",
+                            warning: "The test switches the device on and off and may leave it in a different state.",
+                            note: "Read results with hub_get_radio_details(radio='zwave', nodeId=${nodeId}) (linkReliability). Z-Wave JS only.", response: resp]
+                case "link_test_stop":
+                    if (!nodeId) throw new IllegalArgumentException("link_test_stop requires nodeId.")
+                    resp = _radioPost("/hub/zwave2/linkReliability/abort", groovy.json.JsonOutput.toJson([nodeId: _zwNodeNumber(nodeId)]))
+                    if (_radioRefused(resp)) return [success: false, action: action, nodeId: nodeId, error: "The hub did not stop the link test: ${(resp instanceof Map && resp.status) ? resp.status : _radioReason(resp)}", response: resp]
+                    return [success: true, action: action, nodeId: nodeId, message: "Link reliability test stop requested.", response: resp]
+                case "cc_command":
+                    if (!nodeId) throw new IllegalArgumentException("cc_command requires nodeId.")
+                    def cc = _zwArgObject(args.cc, "cc", ["commandClass", "methodName", "endpoint", "args"])
+                    if (cc.commandClass == null || !cc.methodName) throw new IllegalArgumentException("cc_command requires cc={commandClass (numeric id), methodName, endpoint?, args?}, from the node's commandClasses in hub_get_radio_details(radio='zwave', nodeId=N).")
+                    if (cc.args != null && !(cc.args instanceof List)) throw new IllegalArgumentException("cc.args must be an array of the method's arguments, in order (or a one-element array holding an object for object-style methods).")
+                    def ccBody = [nodeId: _zwNodeNumber(nodeId), endpoint: (cc.endpoint != null ? _zwIntArg(cc.endpoint, "cc.endpoint") : 0),
+                                  commandClass: _zwIntArg(cc.commandClass, "cc.commandClass"), methodName: cc.methodName.toString(), args: (cc.args ?: [])]
+                    requireDestructiveConfirm(args.confirm)
+                    resp = _radioPost("/hub/zwave2/ccCommand", groovy.json.JsonOutput.toJson(ccBody))
+                    if (_radioRefused(resp)) {
+                        return [success: false, action: action, nodeId: nodeId, error: "Command failed: ${_radioReason(resp)}", response: resp]
+                    }
+                    return [success: true, action: action, nodeId: nodeId, message: "Command ${cc.methodName} sent to node ${nodeId}.", response: resp]
+                case "local_backup_create":
+                    resp = _radioPost("/hub/zwave/localBackup/create")
+                    if (!(resp instanceof Map) || resp.success != true) {
+                        return [success: false, action: action, error: "The hub did not start a Z-Wave backup: ${_radioReason(resp)}",
+                                note: "Z-Wave local backup needs Z-Wave JS and the Full Local Backup subscription; status.zwaveLocalBackup in hub_get_radio_details(includeStatus=true) shows both."]
+                    }
+                    return [success: true, action: action, jobId: resp.jobId, message: "Z-Wave network backup started.",
+                            note: "Poll hub_get_radio_details(backupJobId='${resp.jobId}') until stage is DONE, then save it with action='local_backup_download'.", response: resp]
+                case "local_backup_download":
+                    if (!args.jobId) throw new IllegalArgumentException("local_backup_download requires jobId (the jobId from local_backup_create).")
+                    if (!args.confirm) throw new IllegalArgumentException("local_backup_download writes the network backup (with its security keys) to File Manager: pass confirm=true.")
+                    return _zwaveBackupDownload(args.jobId.toString())
+                case "local_backup_import":
+                    if (!args.backupUrl) throw new IllegalArgumentException("local_backup_import requires backupUrl: an http(s) URL to a Hubitat or Z-Wave JS UI backup, archive, or raw NVM file.")
+                    if (!args.confirm) throw new IllegalArgumentException("local_backup_import fetches backupUrl and uploads it to the hub: pass confirm=true.")
+                    return _zwaveBackupImport(args.backupUrl.toString())
+                case "local_backup_keys":
+                    if (!args.importId) throw new IllegalArgumentException("local_backup_keys requires importId (the importId from local_backup_import).")
+                    if (!(args.securityKeys instanceof Map)) throw new IllegalArgumentException("local_backup_keys requires securityKeys: {S0_Legacy, S2_Unauthenticated, S2_Authenticated, S2_AccessControl} as 32-hex-digit strings, plus optional longRange: {S2_Authenticated, S2_AccessControl}.")
+                    if (args.securityKeys.longRange != null && !(args.securityKeys.longRange instanceof Map)) {
+                        throw new IllegalArgumentException("securityKeys.longRange must be an object: {S2_Authenticated, S2_AccessControl}.")
+                    }
+                    def lrKeys = args.securityKeys.longRange ?: [:]
+                    def mainKeys = args.securityKeys.findAll { k, v -> k != "longRange" }
+                    _zwValidateNetworkKeys(mainKeys, ["S0_Legacy", "S2_Unauthenticated", "S2_Authenticated", "S2_AccessControl"], "securityKeys", ["longRange"])
+                    _zwValidateNetworkKeys(lrKeys, ["S2_Authenticated", "S2_AccessControl"], "securityKeys.longRange")
+                    def keyBody = [securityKeys: _zwNormalizeKeys(mainKeys), securityKeysLongRange: _zwNormalizeKeys(lrKeys)]
+                    resp = _radioPost("/hub/zwave/localBackup/securityKeys/${URLEncoder.encode(args.importId.toString(), 'UTF-8')}", groovy.json.JsonOutput.toJson(keyBody))
+                    if (!(resp instanceof Map) || resp.success != true) {
+                        return [success: false, action: action, error: "The hub did not accept the security keys: ${_radioReason(resp)}"]
+                    }
+                    return [success: true, action: action, importId: args.importId.toString(), report: resp.report,
+                            message: "Security keys saved for the imported backup.",
+                            note: "Restore it with hub_call_destructive_ops(target='zwave', action='local_backup_restore', importId=...)."]
+                case "smartstart_delete":
+                    if (!args.nodeDsk) throw new IllegalArgumentException("smartstart_delete requires nodeDsk (the DSK from hub_get_radio_details(includeSmartStart=true)).")
+                    resp = _radioPost("/mobileapi/zwave/smartstart/delete", groovy.json.JsonOutput.toJson([nodeDSK: args.nodeDsk.toString()]))
+                    return [success: true, action: action, message: "SmartStart entry deleted.", response: resp]
+                default:
+                    throw new IllegalArgumentException("Unknown action '${action}'. See hub_get_tool_guide for valid Z-Wave actions.")
+            }
+        } catch (IllegalArgumentException iae) {
+            throw iae
+        } catch (Exception e) {
+            mcpLogError("hub-admin", "hub_call_zwave action '${action}' failed", e)
+            def zwJsOnly = action in ["reinterview", "link_test_start", "link_test_stop", "cc_command", "local_backup_create", "local_backup_download", "local_backup_import", "local_backup_keys"]
+            def note = "Check Hub Security credentials and that the radio is enabled."
+            if (zwJsOnly) {
+                def details = _radioGetSafe("/hub/zwaveDetails/json")
+                if (details instanceof Map && details.zwaveJS == false) note = "This action needs the Z-Wave JS stack, and this hub runs the legacy stack (hub_set_zwave(zwaveJs=true) switches it)."
+            }
+            return [success: false, action: action, error: "Z-Wave action '${action}' failed: ${e.message}", note: note]
         }
-        return [success: false, action: action, error: "Z-Wave action '${action}' failed: ${e.message}", note: note]
-    }
+    }.call(null)
 }
 private Map _zwFirmwareStartResult(String action, resp, nodeId) {
     if (_radioRefused(resp, true)) {
@@ -21507,243 +21509,245 @@ private Map _rmLegacyNativeRecovery(Map snapshot) {
     adapted
 }
 private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean preserveRuleId = true, String backupKey = null) {
-    def fileName = entry.fileName
-    Map snapshot = preparedSnapshot != null ? preparedSnapshot : _rmReadBackupSnapshot(entry)
-    if (!snapshot.containsKey('captureFormat') && preserveRuleId) {
-        Map adapted = _rmLegacyNativeRecovery(snapshot)
-        if (adapted != null && getAppByAppId(_ndId(snapshot.ruleId)) != null) return _rmRestoreNativeEdit(adapted, backupKey)
-    }
-    if (snapshot.containsKey('captureFormat')) {
-        if (snapshot.captureFormat != 'native-rule-edit-v1') throw new IllegalArgumentException('Unsupported native recovery format')
-        _rmDecodeRuleExport(_ndId(snapshot.ruleId).toString().toInteger(), snapshot.nativeExport)
-        if (preserveRuleId) {
-            if (getAppByAppId(_ndId(snapshot.ruleId)) != null) return _rmRestoreNativeEdit(snapshot, backupKey)
-            def inventory = _collectLiveApps()
-            if (!(inventory instanceof Map) || inventory.keySet().any { it.toString() == snapshot.ruleId.toString() }) throw new IllegalArgumentException('The original native rule could not be confirmed absent; nothing was restored')
+    return { wrapped ->
+        def fileName = entry.fileName
+        Map snapshot = preparedSnapshot != null ? preparedSnapshot : _rmReadBackupSnapshot(entry)
+        if (!snapshot.containsKey('captureFormat') && preserveRuleId) {
+            Map adapted = _rmLegacyNativeRecovery(snapshot)
+            if (adapted != null && getAppByAppId(_ndId(snapshot.ruleId)) != null) return _rmRestoreNativeEdit(adapted, backupKey)
         }
-    }
-    def savedId = snapshot.ruleId as Integer
-    def savedSettings = (snapshot?.configJson?.settings ?: [:]) as Map
-    def savedLabel = snapshot?.appLabel
-    def savedAppType = snapshot?.appType ?: "rule_machine"
-    String savedTypeName = snapshot?.appTypeName?.toString() ?: snapshot?.configJson?.app?.appType?.name?.toString()
-    if (savedAppType == "rule_machine" && savedTypeName && !(savedTypeName ==~ /Rule-[0-9.]+/) &&
-            !_appTypeRegistry().values().any { it.appName == savedTypeName }) savedAppType = "app"
-    if (savedAppType == "visual_rule") {
-        return _vrbRestoreFromSnapshot(snapshot, fileName?.toString())
-    }
-    _requireUnprotectedAppMutation(savedId, "restore settings for")
-    def exists = true
-    try {
-        _rmFetchConfigJson(savedId)
-    } catch (Exception e) {
-        def liveApps = _collectLiveApps()
-        if (liveApps == null || liveApps.containsKey(savedId)) {
-            String detail = liveApps == null ? "the app inventory could not confirm its absence" : "it is still present in the app inventory"
-            mcpLog("warn", "rm-native", "Restore target ${savedId} could not be inspected (${e.message}); ${detail}")
-            return [success: false, type: "rm-rule", ruleId: savedId, originalRuleId: savedId,
-                    error: "Cannot restore rule ${savedId}: its configuration could not be read and ${detail}.",
-                    note: "No replacement was created and no settings were changed. Inspect hub_list_apps and hub_get_app_config(appId=${savedId}), then retry when the rule is readable or its deletion is confirmed."]
+        if (snapshot.containsKey('captureFormat')) {
+            if (snapshot.captureFormat != 'native-rule-edit-v1') throw new IllegalArgumentException('Unsupported native recovery format')
+            _rmDecodeRuleExport(_ndId(snapshot.ruleId).toString().toInteger(), snapshot.nativeExport)
+            if (preserveRuleId) {
+                if (getAppByAppId(_ndId(snapshot.ruleId)) != null) return _rmRestoreNativeEdit(snapshot, backupKey)
+                def inventory = _collectLiveApps()
+                if (!(inventory instanceof Map) || inventory.keySet().any { it.toString() == snapshot.ruleId.toString() }) throw new IllegalArgumentException('The original native rule could not be confirmed absent; nothing was restored')
+            }
         }
-        exists = false
-    }
-    def reg = savedAppType == "app" ? [:] : _appTypeRegistry()[savedAppType]
-    if (reg == null) {
-        throw new IllegalArgumentException("Backup references unknown appType '${savedAppType}'. Supported: ${_appTypeRegistry().keySet().join(', ')}")
-    }
-    if (savedAppType == "app" && !exists) {
-        return [success: false, type: "rm-rule", originalRuleId: savedId,
-                error: "App ${savedId} no longer exists and its type '${savedTypeName}' is not a built-in app type, so this backup cannot recreate it. Nothing was created.".toString(),
-                note: "Reinstall the app from its app code, then set its settings again from this backup (hub_get_backup shows them) with hub_set_native_app(operation:'update'). See hub_get_tool_guide(section='set_native_app_reference')."]
-    }
-    String nativeSkipped = null
-    def priorCopy = _rmPriorNativeCopy(entry, savedId, exists, fileName?.toString())
-    if (priorCopy && (!exists || !preserveRuleId)) return priorCopy
-    if ((!preserveRuleId || !exists) && snapshot?.nativeExport) {
-        if (savedAppType != "rule_machine") {
-            nativeSkipped = "App Cloner restore is used for Rule Machine rules only"
-        } else {
-            def nativeOut = _rmRestoreViaNativeImport(snapshot, savedId, exists, fileName?.toString(), backupKey)
-            if (nativeOut?.fallback && snapshot.captureFormat == 'native-rule-edit-v1') return [success: false, type: 'rm-rule', originalRuleId: savedId, error: "Exact native recovery is unavailable: ${nativeOut.fallback}".toString()]
-            if (nativeOut?.fallback) nativeSkipped = nativeOut.fallback.toString()
-            else return nativeOut
+        def savedId = snapshot.ruleId as Integer
+        def savedSettings = (snapshot?.configJson?.settings ?: [:]) as Map
+        def savedLabel = snapshot?.appLabel
+        def savedAppType = snapshot?.appType ?: "rule_machine"
+        String savedTypeName = snapshot?.appTypeName?.toString() ?: snapshot?.configJson?.app?.appType?.name?.toString()
+        if (savedAppType == "rule_machine" && savedTypeName && !(savedTypeName ==~ /Rule-[0-9.]+/) &&
+                !_appTypeRegistry().values().any { it.appName == savedTypeName }) savedAppType = "app"
+        if (savedAppType == "visual_rule") {
+            return _vrbRestoreFromSnapshot(snapshot, fileName?.toString())
         }
-    }
-    def ruleId
-    if (exists) {
-        ruleId = savedId
-        _rmRejectDisabledAppEdit(ruleId, "restore")
-    } else {
-        def parentId = _discoverParentAppId(savedAppType)
-        _requireUnprotectedAppMutation(parentId, "restore a child app under")
-        ruleId = _rmCreateChildApp(parentId, "hubitat", reg.appName)
+        _requireUnprotectedAppMutation(savedId, "restore settings for")
+        def exists = true
         try {
-            def firstPage = _rmFetchConfigJson(ruleId)
-            def firstSchema = _rmCollectInputSchema(firstPage?.configPage)
-            def seedBody = _rmBuildSettingsBody(ruleId, [origLabel: savedLabel ?: "restored-app-${savedId}"], firstSchema)
-            hubInternalPostForm("/installedapp/update/json", seedBody)
+            _rmFetchConfigJson(savedId)
         } catch (Exception e) {
-            try { _rmForceDeleteApp(ruleId) } catch (Exception ce) {
-                mcpLog("warn", "rm-native", "_rmRestoreFromBackup: orphan cleanup of newly-created app ${ruleId} failed after recreate error (${ce.message}) -- app may be left in an empty-label state; clean up manually via hub_delete_native_app(appId=${ruleId})")
+            def liveApps = _collectLiveApps()
+            if (liveApps == null || liveApps.containsKey(savedId)) {
+                String detail = liveApps == null ? "the app inventory could not confirm its absence" : "it is still present in the app inventory"
+                mcpLog("warn", "rm-native", "Restore target ${savedId} could not be inspected (${e.message}); ${detail}")
+                return [success: false, type: "rm-rule", ruleId: savedId, originalRuleId: savedId,
+                        error: "Cannot restore rule ${savedId}: its configuration could not be read and ${detail}.",
+                        note: "No replacement was created and no settings were changed. Inspect hub_list_apps and hub_get_app_config(appId=${savedId}), then retry when the rule is readable or its deletion is confirmed."]
             }
-            throw new IllegalArgumentException("Restore failed during app recreate (appType=${savedAppType}): ${e.message}")
+            exists = false
         }
-    }
-    def savedSchema = _rmCollectInputSchema(snapshot?.configJson?.configPage) ?: [:]
-    snapshot?.statusJson?.appSettings?.each { s ->
-        def n = s?.name?.toString()
-        if (n && !savedSchema.containsKey(n)) {
-            savedSchema.put(n, [
-                name: n,
-                type: s?.type?.toString(),
-                multiple: s?.multiple == true
-            ])
+        def reg = savedAppType == "app" ? [:] : _appTypeRegistry()[savedAppType]
+        if (reg == null) {
+            throw new IllegalArgumentException("Backup references unknown appType '${savedAppType}'. Supported: ${_appTypeRegistry().keySet().join(', ')}")
         }
-    }
-    def replaySettings = savedSettings.findAll { k, v -> savedSchema.get(k.toString())?.type != "button" }
-    def skippedButtons = (savedSettings.keySet() - replaySettings.keySet()).collect { it.toString() }.sort()
-    def liveDeviceIds = [:]
-    snapshot?.statusJson?.appSettings?.each { st ->
-        def n = st?.name?.toString()
-        if (n && st?.deviceIdsForDeviceList instanceof List && st.deviceIdsForDeviceList) liveDeviceIds.put(n, st.deviceIdsForDeviceList)
-    }
-    def skippedMaps = []
-    def deviceGone = [:]
-    def skippedDevices = []
-    replaySettings = replaySettings.collectEntries { k, v ->
-        String key = k.toString()
-        boolean isPicker = _isDevicePickerType(savedSchema.get(key)?.type)
-        if (!isPicker) {
-            if (v instanceof Map) { skippedMaps << key; return [:] }
-            return [(key): v]
+        if (savedAppType == "app" && !exists) {
+            return [success: false, type: "rm-rule", originalRuleId: savedId,
+                    error: "App ${savedId} no longer exists and its type '${savedTypeName}' is not a built-in app type, so this backup cannot recreate it. Nothing was created.".toString(),
+                    note: "Reinstall the app from its app code, then set its settings again from this backup (hub_get_backup shows them) with hub_set_native_app(operation:'update'). See hub_get_tool_guide(section='set_native_app_reference')."]
         }
-        def ids = liveDeviceIds.containsKey(key) ? liveDeviceIds.get(key) : _devicePickerIds(v)
-        if (ids instanceof List) {
-            ids = ids.collect { it?.toString() }
-            def gone = ids.findAll { _rmDeviceGone(it, deviceGone) }
-            if (gone) {
-                skippedDevices << [key: key, ids: gone]
-                ids = ids - gone
-                if (!ids) return [:]
+        String nativeSkipped = null
+        def priorCopy = _rmPriorNativeCopy(entry, savedId, exists, fileName?.toString())
+        if (priorCopy && (!exists || !preserveRuleId)) return priorCopy
+        if ((!preserveRuleId || !exists) && snapshot?.nativeExport) {
+            if (savedAppType != "rule_machine") {
+                nativeSkipped = "App Cloner restore is used for Rule Machine rules only"
+            } else {
+                def nativeOut = _rmRestoreViaNativeImport(snapshot, savedId, exists, fileName?.toString(), backupKey)
+                if (nativeOut?.fallback && snapshot.captureFormat == 'native-rule-edit-v1') return [success: false, type: 'rm-rule', originalRuleId: savedId, error: "Exact native recovery is unavailable: ${nativeOut.fallback}".toString()]
+                if (nativeOut?.fallback) nativeSkipped = nativeOut.fallback.toString()
+                else return nativeOut
             }
         }
-        return [(key): ids]
-    }
-    boolean isRm = savedAppType == "rule_machine"
-    def settingsCleared = []
-    def clearMiss = null
-    def commitMiss = null
-    String step = "settings replay"
-    try {
-        _rmUpdateAppSettings(ruleId, replaySettings, savedSchema)
-        if (exists && !isRm) {
-            try { settingsCleared = _rmClearSettingsNotInBackup(ruleId, savedSettings, _rmRedactedSettings(snapshot)) } catch (Exception clearExc) {
-                mcpLog("warn", "rm-native", "restore of app ${ruleId}: emptying settings the backup did not have failed (${clearExc.message})")
-                clearMiss = clearExc.message ?: clearExc.toString()
+        def ruleId
+        if (exists) {
+            ruleId = savedId
+            _rmRejectDisabledAppEdit(ruleId, "restore")
+        } else {
+            def parentId = _discoverParentAppId(savedAppType)
+            _requireUnprotectedAppMutation(parentId, "restore a child app under")
+            ruleId = _rmCreateChildApp(parentId, "hubitat", reg.appName)
+            try {
+                def firstPage = _rmFetchConfigJson(ruleId)
+                def firstSchema = _rmCollectInputSchema(firstPage?.configPage)
+                def seedBody = _rmBuildSettingsBody(ruleId, [origLabel: savedLabel ?: "restored-app-${savedId}"], firstSchema)
+                hubInternalPostForm("/installedapp/update/json", seedBody)
+            } catch (Exception e) {
+                try { _rmForceDeleteApp(ruleId) } catch (Exception ce) {
+                    mcpLog("warn", "rm-native", "_rmRestoreFromBackup: orphan cleanup of newly-created app ${ruleId} failed after recreate error (${ce.message}) -- app may be left in an empty-label state; clean up manually via hub_delete_native_app(appId=${ruleId})")
+                }
+                throw new IllegalArgumentException("Restore failed during app recreate (appType=${savedAppType}): ${e.message}")
             }
         }
-        step = "the closing Done"
-        def done = _rmSubmitMainPageDone(ruleId)
-        if (done?.done != true) commitMiss = done?.reason ?: "the page's Done did not commit"
-    } catch (Exception e) {
-        mcpLog("error", "rm-native", "restore of rule ${ruleId} from ${fileName} failed during ${step}: ${e.message}")
-        boolean ruleForm = savedAppType in ['rule_machine', 'button_rule']
-        String formCall = ruleForm ? "hub_set_rule(operation:\"form\", ruleId:${ruleId}" : "hub_set_native_app(operation:\"form\", appId:${ruleId}"
-        return [
-            success: false,
+        def savedSchema = _rmCollectInputSchema(snapshot?.configJson?.configPage) ?: [:]
+        snapshot?.statusJson?.appSettings?.each { s ->
+            def n = s?.name?.toString()
+            if (n && !savedSchema.containsKey(n)) {
+                savedSchema.put(n, [
+                    name: n,
+                    type: s?.type?.toString(),
+                    multiple: s?.multiple == true
+                ])
+            }
+        }
+        def replaySettings = savedSettings.findAll { k, v -> savedSchema.get(k.toString())?.type != "button" }
+        def skippedButtons = (savedSettings.keySet() - replaySettings.keySet()).collect { it.toString() }.sort()
+        def liveDeviceIds = [:]
+        snapshot?.statusJson?.appSettings?.each { st ->
+            def n = st?.name?.toString()
+            if (n && st?.deviceIdsForDeviceList instanceof List && st.deviceIdsForDeviceList) liveDeviceIds.put(n, st.deviceIdsForDeviceList)
+        }
+        def skippedMaps = []
+        def deviceGone = [:]
+        def skippedDevices = []
+        replaySettings = replaySettings.collectEntries { k, v ->
+            String key = k.toString()
+            boolean isPicker = _isDevicePickerType(savedSchema.get(key)?.type)
+            if (!isPicker) {
+                if (v instanceof Map) { skippedMaps << key; return [:] }
+                return [(key): v]
+            }
+            def ids = liveDeviceIds.containsKey(key) ? liveDeviceIds.get(key) : _devicePickerIds(v)
+            if (ids instanceof List) {
+                ids = ids.collect { it?.toString() }
+                def gone = ids.findAll { _rmDeviceGone(it, deviceGone) }
+                if (gone) {
+                    skippedDevices << [key: key, ids: gone]
+                    ids = ids - gone
+                    if (!ids) return [:]
+                }
+            }
+            return [(key): ids]
+        }
+        boolean isRm = savedAppType == "rule_machine"
+        def settingsCleared = []
+        def clearMiss = null
+        def commitMiss = null
+        String step = "settings replay"
+        try {
+            _rmUpdateAppSettings(ruleId, replaySettings, savedSchema)
+            if (exists && !isRm) {
+                try { settingsCleared = _rmClearSettingsNotInBackup(ruleId, savedSettings, _rmRedactedSettings(snapshot)) } catch (Exception clearExc) {
+                    mcpLog("warn", "rm-native", "restore of app ${ruleId}: emptying settings the backup did not have failed (${clearExc.message})")
+                    clearMiss = clearExc.message ?: clearExc.toString()
+                }
+            }
+            step = "the closing Done"
+            def done = _rmSubmitMainPageDone(ruleId)
+            if (done?.done != true) commitMiss = done?.reason ?: "the page's Done did not commit"
+        } catch (Exception e) {
+            mcpLog("error", "rm-native", "restore of rule ${ruleId} from ${fileName} failed during ${step}: ${e.message}")
+            boolean ruleForm = savedAppType in ['rule_machine', 'button_rule']
+            String formCall = ruleForm ? "hub_set_rule(operation:\"form\", ruleId:${ruleId}" : "hub_set_native_app(operation:\"form\", appId:${ruleId}"
+            return [
+                success: false,
+                type: "rm-rule",
+                ruleId: ruleId,
+                originalRuleId: savedId,
+                failedStep: step,
+                restoredVia: "settingsReplay",
+                nativeImportSkipped: nativeSkipped,
+                error: "Restore applied partially; failed during ${step}: ${e.message}",
+                note: (step == "settings replay"
+                    ? "Rule ${ruleId} exists but may have incomplete settings. Inspect with hub_get_app_config(appId=${ruleId}) and compare against hub_get_backup(backupKey) before retrying."
+                    : "The settings were replayed but the app's Done did not run, so its subscriptions may still reflect the pre-restore state: press Done in the app, or run ${formCall}, args:{steps:[{kind:\"open\"},{kind:\"submit\",expectPage:\"<returned page>\",activate:\"_action_update|Done|\"}]}, confirm:true).").toString()
+            ]
+        }
+        def out = [
+            success: true,
             type: "rm-rule",
             ruleId: ruleId,
             originalRuleId: savedId,
-            failedStep: step,
+            recreated: !exists,
             restoredVia: "settingsReplay",
-            nativeImportSkipped: nativeSkipped,
-            error: "Restore applied partially; failed during ${step}: ${e.message}",
-            note: (step == "settings replay"
-                ? "Rule ${ruleId} exists but may have incomplete settings. Inspect with hub_get_app_config(appId=${ruleId}) and compare against hub_get_backup(backupKey) before retrying."
-                : "The settings were replayed but the app's Done did not run, so its subscriptions may still reflect the pre-restore state: press Done in the app, or run ${formCall}, args:{steps:[{kind:\"open\"},{kind:\"submit\",expectPage:\"<returned page>\",activate:\"_action_update|Done|\"}]}, confirm:true).").toString()
+            backupFile: fileName,
+            settingsApplied: replaySettings.keySet().toList(),
+            settingsSkipped: skippedButtons.collect { key -> [key: key, reason: "button input excluded from replay"] }
+                + skippedMaps.collect { key -> [key: key, reason: "map value without a device-picker schema; not replayable through the settings endpoint"] }
+                + skippedDevices.collect { sd -> [key: sd.key, reason: "device(s) ${sd.ids.join(', ')} no longer exist on the hub; left out of the replay".toString()] },
+            note: exists ? "Settings restored in place." : "Rule was deleted; recreated with new id ${ruleId} and replayed settings."
         ]
-    }
-    def out = [
-        success: true,
-        type: "rm-rule",
-        ruleId: ruleId,
-        originalRuleId: savedId,
-        recreated: !exists,
-        restoredVia: "settingsReplay",
-        backupFile: fileName,
-        settingsApplied: replaySettings.keySet().toList(),
-        settingsSkipped: skippedButtons.collect { key -> [key: key, reason: "button input excluded from replay"] }
-            + skippedMaps.collect { key -> [key: key, reason: "map value without a device-picker schema; not replayable through the settings endpoint"] }
-            + skippedDevices.collect { sd -> [key: sd.key, reason: "device(s) ${sd.ids.join(', ')} no longer exist on the hub; left out of the replay".toString()] },
-        note: exists ? "Settings restored in place." : "Rule was deleted; recreated with new id ${ruleId} and replayed settings."
-    ]
-    if (settingsCleared) {
-        out.settingsCleared = settingsCleared
-        out.note = "${out.note} Settings the app gained after the backup were emptied: ${settingsCleared.join(', ')}.".toString()
-    }
-    if (clearMiss) {
-        out.partial = true
-        out.note = "${out.note} Settings the app gained after the backup could not be emptied (${clearMiss}); compare hub_get_app_config(appId=${ruleId}, includeSettings=true) with hub_get_backup.".toString()
-    }
-    if (commitMiss) {
-        out.success = false
-        out.partial = true
-        out.error = "Settings were replayed, but the app's closing Done did not commit: ${commitMiss}".toString()
-        out.note = "${out.note} Open the app and click Done so its subscriptions match the restored settings.".toString()
-    }
-    if (nativeSkipped) {
-        out.nativeImportSkipped = nativeSkipped
-        out.note = "${out.note} The backup's App Cloner copy was not used: ${nativeSkipped}.".toString()
-    }
-    if (skippedDevices) {
-        out.partial = true
-        out.note = "${out.note} Device(s) deleted since the backup were left out: ${skippedDevices.collect { "${it.key} (${it.ids.join(', ')})" }.join(', ')}. Pick replacements using the native device choices returned by hub_set_rule if the rule needs them.".toString()
-    }
-    if (skippedMaps) {
-        out.partial = true
-        out.note = "${out.note} ${skippedMaps.size()} saved setting(s) could NOT be replayed (see settingsSkipped): ${skippedMaps.join(', ')}. Inspect with hub_get_app_config(appId=${ruleId}) and set them by hand if the rule needs them.".toString()
-    }
-    def reOutcome = [:]
-    def structure = [:]
-    if (isRm) {
-        try {
-            reOutcome = _rmRestoreRequiredExpression(ruleId, snapshot)
-        } catch (Exception reExc) {
-            reOutcome = [requiredExpressionRestored: false, requiredExpressionError: reExc.message ?: reExc.toString()]
+        if (settingsCleared) {
+            out.settingsCleared = settingsCleared
+            out.note = "${out.note} Settings the app gained after the backup were emptied: ${settingsCleared.join(', ')}.".toString()
         }
-        try {
-            structure = _rmReconcileRuleStructure(ruleId, snapshot)
-        } catch (Exception stExc) {
-            structure = [structureRestored: false, structureError: stExc.message ?: stExc.toString()]
+        if (clearMiss) {
+            out.partial = true
+            out.note = "${out.note} Settings the app gained after the backup could not be emptied (${clearMiss}); compare hub_get_app_config(appId=${ruleId}, includeSettings=true) with hub_get_backup.".toString()
         }
-    }
-    if (reOutcome) out.putAll(reOutcome)
-    if (structure) out.putAll(structure)
-    _rmReportPasswords(out, snapshot, ruleId as Integer)
-    if (out.leftoverConditionIds && structure?.removedConditionIds) {
-        def gone = (structure.removedConditionIds as List)*.toString()
-        out.leftoverConditionIds = (out.leftoverConditionIds as List).findAll { !gone.contains(it.toString()) }
-        if (!out.leftoverConditionIds) out.remove("leftoverConditionIds")
-    }
-    if (structure?.structureRestored == false) {
-        out.success = false
-        out.partial = true
-        out.error = "Settings were restored, but the rule's triggers/actions do not match the backup: ${structure.structureError}".toString()
-        out.note = "${out.note} Triggers and actions live in Rule Machine state, which a settings replay cannot rebuild -- rebuild the missing structures with hub_set_rule trigger/action changes, checking hub_get_app_config(appId=${ruleId}) against hub_get_backup.".toString()
-    } else if (structure?.removedTriggers || structure?.removedActions || structure?.removedConditionIds) {
-        out.note = "${out.note} Removed what the backup did not have (triggers ${structure.removedTriggers ?: []}, actions ${structure.removedActions ?: []}, conditions ${structure.removedConditionIds ?: []}).".toString()
-    }
-    if (reOutcome?.requiredExpressionRestored == false) {
-        out.success = false
-        out.partial = true
-        out.error = [out.error, "Settings were restored, but the rule's Required Expression does not match the backup: ${reOutcome.requiredExpressionError}"].findAll { it }.join(" ").toString()
-        out.note = "${out.note} The Required Expression was NOT restored -- inspect it with hub_get_app_config(appId=${ruleId}) and rebuild it with hub_set_rule required tokens.".toString()
-    } else if (reOutcome?.requiredExpressionRemoved == true) {
-        out.note = "${out.note} The backup had no Required Expression, so the rule's expression was removed.".toString()
-    } else if (reOutcome?.requiredExpressionRestored == true) {
-        out.note = "${out.note} Required Expression confirmed to match the backup.".toString()
-    }
-    return out
+        if (commitMiss) {
+            out.success = false
+            out.partial = true
+            out.error = "Settings were replayed, but the app's closing Done did not commit: ${commitMiss}".toString()
+            out.note = "${out.note} Open the app and click Done so its subscriptions match the restored settings.".toString()
+        }
+        if (nativeSkipped) {
+            out.nativeImportSkipped = nativeSkipped
+            out.note = "${out.note} The backup's App Cloner copy was not used: ${nativeSkipped}.".toString()
+        }
+        if (skippedDevices) {
+            out.partial = true
+            out.note = "${out.note} Device(s) deleted since the backup were left out: ${skippedDevices.collect { "${it.key} (${it.ids.join(', ')})" }.join(', ')}. Pick replacements using the native device choices returned by hub_set_rule if the rule needs them.".toString()
+        }
+        if (skippedMaps) {
+            out.partial = true
+            out.note = "${out.note} ${skippedMaps.size()} saved setting(s) could NOT be replayed (see settingsSkipped): ${skippedMaps.join(', ')}. Inspect with hub_get_app_config(appId=${ruleId}) and set them by hand if the rule needs them.".toString()
+        }
+        def reOutcome = [:]
+        def structure = [:]
+        if (isRm) {
+            try {
+                reOutcome = _rmRestoreRequiredExpression(ruleId, snapshot)
+            } catch (Exception reExc) {
+                reOutcome = [requiredExpressionRestored: false, requiredExpressionError: reExc.message ?: reExc.toString()]
+            }
+            try {
+                structure = _rmReconcileRuleStructure(ruleId, snapshot)
+            } catch (Exception stExc) {
+                structure = [structureRestored: false, structureError: stExc.message ?: stExc.toString()]
+            }
+        }
+        if (reOutcome) out.putAll(reOutcome)
+        if (structure) out.putAll(structure)
+        _rmReportPasswords(out, snapshot, ruleId as Integer)
+        if (out.leftoverConditionIds && structure?.removedConditionIds) {
+            def gone = (structure.removedConditionIds as List)*.toString()
+            out.leftoverConditionIds = (out.leftoverConditionIds as List).findAll { !gone.contains(it.toString()) }
+            if (!out.leftoverConditionIds) out.remove("leftoverConditionIds")
+        }
+        if (structure?.structureRestored == false) {
+            out.success = false
+            out.partial = true
+            out.error = "Settings were restored, but the rule's triggers/actions do not match the backup: ${structure.structureError}".toString()
+            out.note = "${out.note} Triggers and actions live in Rule Machine state, which a settings replay cannot rebuild -- rebuild the missing structures with hub_set_rule trigger/action changes, checking hub_get_app_config(appId=${ruleId}) against hub_get_backup.".toString()
+        } else if (structure?.removedTriggers || structure?.removedActions || structure?.removedConditionIds) {
+            out.note = "${out.note} Removed what the backup did not have (triggers ${structure.removedTriggers ?: []}, actions ${structure.removedActions ?: []}, conditions ${structure.removedConditionIds ?: []}).".toString()
+        }
+        if (reOutcome?.requiredExpressionRestored == false) {
+            out.success = false
+            out.partial = true
+            out.error = [out.error, "Settings were restored, but the rule's Required Expression does not match the backup: ${reOutcome.requiredExpressionError}"].findAll { it }.join(" ").toString()
+            out.note = "${out.note} The Required Expression was NOT restored -- inspect it with hub_get_app_config(appId=${ruleId}) and rebuild it with hub_set_rule required tokens.".toString()
+        } else if (reOutcome?.requiredExpressionRemoved == true) {
+            out.note = "${out.note} The backup had no Required Expression, so the rule's expression was removed.".toString()
+        } else if (reOutcome?.requiredExpressionRestored == true) {
+            out.note = "${out.note} Required Expression confirmed to match the backup.".toString()
+        }
+        return out
+    }.call(null)
 }
 List _rmClearSettingsNotInBackup(Integer appId, Map savedSettings, Collection keep = []) {
     def status = _rmFetchStatusJson(appId)
@@ -31556,451 +31560,453 @@ def _cleanupRetiredToolState() {
     }
 }
 def getGatewayConfig() {
-    def cached = _toolMetadataGet("getGatewayConfig")
-    if (cached != null) return cached
-    def built = [
-        hub_manage_custom_rules: [
-            description: "Legacy MCP custom-rule engine (sandbox rules that fire as installed apps but are NOT visible in Hubitat's RM UI): create, read, update, delete, test, export, import, and clone. Write ops (create/delete/export/import/clone) require the Custom Rule Engine toggle ON in MCP settings; when OFF only get/test (and the enabled toggle via update) work. For native Rule Machine rules visible in the hub UI use hub_manage_rule_machine / hub_manage_native_rules_and_apps instead. Read-only views are also in hub_read_rules.",
-            tools: ["hub_get_custom_rule", "hub_create_custom_rule", "hub_update_custom_rule", "hub_delete_custom_rule", "hub_test_custom_rule", "hub_export_custom_rule", "hub_import_custom_rule", "hub_clone_custom_rule"],
-            summaries: [
-                hub_get_custom_rule: "List custom rules (omit ruleId) or get one rule's detail; detailed=true (with ruleId) adds diagnostics. Args: ruleId?, detailed?, cursor?",
-                hub_create_custom_rule: "Create a new MCP custom (sandbox) rule. Args: name, triggers, actions, conditions?, enabled?",
-                hub_update_custom_rule: "Update a custom rule (enabled toggle, or structural changes when the engine toggle is ON). Args: ruleId, enabled?|name?|triggers?|conditions?|actions?",
-                hub_delete_custom_rule: "Permanently delete a custom rule (auto-backs up first). Args: ruleId, confirm=true",
-                hub_test_custom_rule: "Dry-run a custom rule without executing actions. Args: ruleId",
-                hub_export_custom_rule: "Export a custom rule to JSON and save it to the hub File Manager. Args: ruleId, saveAs? (filename)",
-                hub_import_custom_rule: "Import a custom rule from exported JSON (creates a NEW rule, fresh ruleId). Args: exportData (the export OBJECT from hub_export_custom_rule), name? (override), deviceMapping? (remap old->new device IDs for cross-hub import)",
-                hub_clone_custom_rule: "Clone an existing custom rule (starts disabled). Args: ruleId, name? (name for the clone; defaults to 'Copy of <original>')"
+    return { wrapped ->
+        def cached = _toolMetadataGet("getGatewayConfig")
+        if (cached != null) return cached
+        def built = [
+            hub_manage_custom_rules: [
+                description: "Legacy MCP custom-rule engine (sandbox rules that fire as installed apps but are NOT visible in Hubitat's RM UI): create, read, update, delete, test, export, import, and clone. Write ops (create/delete/export/import/clone) require the Custom Rule Engine toggle ON in MCP settings; when OFF only get/test (and the enabled toggle via update) work. For native Rule Machine rules visible in the hub UI use hub_manage_rule_machine / hub_manage_native_rules_and_apps instead. Read-only views are also in hub_read_rules.",
+                tools: ["hub_get_custom_rule", "hub_create_custom_rule", "hub_update_custom_rule", "hub_delete_custom_rule", "hub_test_custom_rule", "hub_export_custom_rule", "hub_import_custom_rule", "hub_clone_custom_rule"],
+                summaries: [
+                    hub_get_custom_rule: "List custom rules (omit ruleId) or get one rule's detail; detailed=true (with ruleId) adds diagnostics. Args: ruleId?, detailed?, cursor?",
+                    hub_create_custom_rule: "Create a new MCP custom (sandbox) rule. Args: name, triggers, actions, conditions?, enabled?",
+                    hub_update_custom_rule: "Update a custom rule (enabled toggle, or structural changes when the engine toggle is ON). Args: ruleId, enabled?|name?|triggers?|conditions?|actions?",
+                    hub_delete_custom_rule: "Permanently delete a custom rule (auto-backs up first). Args: ruleId, confirm=true",
+                    hub_test_custom_rule: "Dry-run a custom rule without executing actions. Args: ruleId",
+                    hub_export_custom_rule: "Export a custom rule to JSON and save it to the hub File Manager. Args: ruleId, saveAs? (filename)",
+                    hub_import_custom_rule: "Import a custom rule from exported JSON (creates a NEW rule, fresh ruleId). Args: exportData (the export OBJECT from hub_export_custom_rule), name? (override), deviceMapping? (remap old->new device IDs for cross-hub import)",
+                    hub_clone_custom_rule: "Clone an existing custom rule (starts disabled). Args: ruleId, name? (name for the clone; defaults to 'Copy of <original>')"
+                ],
+                searchHints: [
+                    hub_get_custom_rule: "read fetch inspect list show custom mcp sandbox rule automation diagnostics",
+                    hub_create_custom_rule: "add new custom mcp sandbox rule automation",
+                    hub_update_custom_rule: "modify edit change enable disable custom mcp sandbox rule automation",
+                    hub_delete_custom_rule: "remove automation custom mcp sandbox",
+                    hub_test_custom_rule: "simulate preview validate check automation custom",
+                    hub_export_custom_rule: "save download share automation custom file manager persist",
+                    hub_import_custom_rule: "load upload restore automation custom",
+                    hub_clone_custom_rule: "copy duplicate automation custom"
+                ]
             ],
-            searchHints: [
-                hub_get_custom_rule: "read fetch inspect list show custom mcp sandbox rule automation diagnostics",
-                hub_create_custom_rule: "add new custom mcp sandbox rule automation",
-                hub_update_custom_rule: "modify edit change enable disable custom mcp sandbox rule automation",
-                hub_delete_custom_rule: "remove automation custom mcp sandbox",
-                hub_test_custom_rule: "simulate preview validate check automation custom",
-                hub_export_custom_rule: "save download share automation custom file manager persist",
-                hub_import_custom_rule: "load upload restore automation custom",
-                hub_clone_custom_rule: "copy duplicate automation custom"
-            ]
-        ],
-        hub_manage_variables: [
-            description: "Manage hub variables (every type: Number, Decimal, String, Boolean, DateTime), their connector devices, and rule-engine variables. Full read/write CRUD via the Hub Variable API and the hub's Hub Variables page.",
-            tools: ["hub_list_variables", "hub_get_variable", "hub_set_variable", "hub_create_variable", "hub_delete_variable", "hub_create_connector", "hub_delete_connector"],
-            summaries: [
-                hub_list_variables: "List all hub variables (with type, connector and Hub Mesh sharing) and rule-engine variables. Args: type, cursor",
-                hub_get_variable: "Get a variable's value + metadata (type, deviceId, attribute). includeDependents=true also lists the apps that reference a hub variable plus its connector and Hub Mesh details; includeHistory=true adds its changes from the last 24 hours. Other windows: hub_list_device_events(attribute='variable:<name>'), no deviceId/appId. Args: name, includeDependents?, includeHistory?",
-                hub_set_variable: "Set an existing variable's value (the hub checks it against the type), add to a Number/Decimal hub variable, or rename a hub variable. Falls back to rule_engine namespace when no hub var matches. meshShared shares a hub variable over Hub Mesh. Args: name, value | increment | newName (+force?), meshShared?",
-                hub_create_variable: "Create a new hub variable, or several at once. Single: name, type (Number|Decimal|String|Boolean|DateTime), value, confirm=true. Bulk: variables=[{name,type,value},...], confirm=true (mutually exclusive with the single form)",
-                hub_delete_variable: "Permanently delete a variable (DESTRUCTIVE — also removes its connector if any). Args: name, confirm=true, [force=true if apps or rules use it]",
-                hub_create_connector: "Create a virtual-device connector for an existing hub variable. connectorType picks a device type the hub offers for it (Number/Decimal: Dimmer|Variable|Volume|ColorTemp|Humidity|Illuminance; default Variable). Args: name, connectorType?, confirm=true",
-                hub_delete_connector: "Remove the connector device for a hub variable (variable itself unchanged). Args: name, confirm=true, [force=true if apps use it]"
+            hub_manage_variables: [
+                description: "Manage hub variables (every type: Number, Decimal, String, Boolean, DateTime), their connector devices, and rule-engine variables. Full read/write CRUD via the Hub Variable API and the hub's Hub Variables page.",
+                tools: ["hub_list_variables", "hub_get_variable", "hub_set_variable", "hub_create_variable", "hub_delete_variable", "hub_create_connector", "hub_delete_connector"],
+                summaries: [
+                    hub_list_variables: "List all hub variables (with type, connector and Hub Mesh sharing) and rule-engine variables. Args: type, cursor",
+                    hub_get_variable: "Get a variable's value + metadata (type, deviceId, attribute). includeDependents=true also lists the apps that reference a hub variable plus its connector and Hub Mesh details; includeHistory=true adds its changes from the last 24 hours. Other windows: hub_list_device_events(attribute='variable:<name>'), no deviceId/appId. Args: name, includeDependents?, includeHistory?",
+                    hub_set_variable: "Set an existing variable's value (the hub checks it against the type), add to a Number/Decimal hub variable, or rename a hub variable. Falls back to rule_engine namespace when no hub var matches. meshShared shares a hub variable over Hub Mesh. Args: name, value | increment | newName (+force?), meshShared?",
+                    hub_create_variable: "Create a new hub variable, or several at once. Single: name, type (Number|Decimal|String|Boolean|DateTime), value, confirm=true. Bulk: variables=[{name,type,value},...], confirm=true (mutually exclusive with the single form)",
+                    hub_delete_variable: "Permanently delete a variable (DESTRUCTIVE — also removes its connector if any). Args: name, confirm=true, [force=true if apps or rules use it]",
+                    hub_create_connector: "Create a virtual-device connector for an existing hub variable. connectorType picks a device type the hub offers for it (Number/Decimal: Dimmer|Variable|Volume|ColorTemp|Humidity|Illuminance; default Variable). Args: name, connectorType?, confirm=true",
+                    hub_delete_connector: "Remove the connector device for a hub variable (variable itself unchanged). Args: name, confirm=true, [force=true if apps use it]"
+                ],
+                searchHints: [
+                    hub_list_variables: "show all global state connector",
+                    hub_get_variable: "read fetch lookup global state which apps use reference depend on dependents consumers in use before rename delete history changes",
+                    hub_set_variable: "write update change store global state increment add subtract counter rename",
+                    hub_create_variable: "add new hub variable global",
+                    hub_delete_variable: "remove drop destroy purge cleanup orphan stranded BAT_ stale variable",
+                    hub_create_connector: "expose hub variable as virtual device switch dimmer",
+                    hub_delete_connector: "unlink delete connector device variable"
+                ]
             ],
-            searchHints: [
-                hub_list_variables: "show all global state connector",
-                hub_get_variable: "read fetch lookup global state which apps use reference depend on dependents consumers in use before rename delete history changes",
-                hub_set_variable: "write update change store global state increment add subtract counter rename",
-                hub_create_variable: "add new hub variable global",
-                hub_delete_variable: "remove drop destroy purge cleanup orphan stranded BAT_ stale variable",
-                hub_create_connector: "expose hub variable as virtual device switch dimmer",
-                hub_delete_connector: "unlink delete connector device variable"
-            ]
-        ],
-        hub_manage_rooms: [
-            description: "Manage hub rooms by id: list, read one, create, rename or set a room's devices, and delete. Reads are also in hub_read_rooms.",
-            tools: ["hub_list_rooms", "hub_get_room", "hub_create_room", "hub_delete_room", "hub_update_room"],
-            summaries: [
-                hub_list_rooms: "List rooms (id, name, device ids). Args: cursor?",
-                hub_get_room: "Read one room's devices and their current states. Args: roomId",
-                hub_create_room: "Create a room, optionally with devices. Args: name, deviceIds?, confirm=true",
-                hub_delete_room: "Permanently delete a room; its devices become unassigned. Args: roomId, confirm=true",
-                hub_update_room: "Rename a room and/or replace its full device list. Args: roomId, name?, deviceIds?, confirm=true"
+            hub_manage_rooms: [
+                description: "Manage hub rooms by id: list, read one, create, rename or set a room's devices, and delete. Reads are also in hub_read_rooms.",
+                tools: ["hub_list_rooms", "hub_get_room", "hub_create_room", "hub_delete_room", "hub_update_room"],
+                summaries: [
+                    hub_list_rooms: "List rooms (id, name, device ids). Args: cursor?",
+                    hub_get_room: "Read one room's devices and their current states. Args: roomId",
+                    hub_create_room: "Create a room, optionally with devices. Args: name, deviceIds?, confirm=true",
+                    hub_delete_room: "Permanently delete a room; its devices become unassigned. Args: roomId, confirm=true",
+                    hub_update_room: "Rename a room and/or replace its full device list. Args: roomId, name?, deviceIds?, confirm=true"
+                ],
+                searchHints: [
+                    hub_list_rooms: "show all locations areas groups",
+                    hub_get_room: "view read one location area group room devices states",
+                    hub_create_room: "add new location area group",
+                    hub_delete_room: "remove location area group",
+                    hub_update_room: "change rename name move assign unassign devices location area group"
+                ]
             ],
-            searchHints: [
-                hub_list_rooms: "show all locations areas groups",
-                hub_get_room: "view read one location area group room devices states",
-                hub_create_room: "add new location area group",
-                hub_delete_room: "remove location area group",
-                hub_update_room: "change rename name move assign unassign devices location area group"
-            ]
-        ],
-        hub_manage_destructive_ops: [
-            description: "DESTRUCTIVE hub operations: reboot, shutdown, permanent device deletion, radio network/fabric resets + firmware flashes, network disconnects, and cloud-controller disable. All operations are irreversible or cause significant downtime — confirm with user first.",
-            tools: ["hub_reboot", "hub_shutdown", "hub_delete_device", "hub_call_destructive_ops"],
-            summaries: [
-                hub_reboot: "Reboot the hub (DISRUPTIVE, 1-3 min downtime), optionally rebuilding the database or purging past logs. To install a pending hub firmware update instead, use hub_update_firmware. Args: confirm=true, rebuildDatabase, purgeLogs",
-                hub_shutdown: "Power OFF the hub (EXTREME, requires physical restart). Args: confirm=true",
-                hub_delete_device: "Permanently delete any device (MOST DESTRUCTIVE, no undo). Args: deviceId, confirm=true",
-                hub_call_destructive_ops: "Destructive ops by target: radio reset/firmware (target=zwave|zigbee|matter), network disconnect (target=network, disconnect_wifi|disconnect_ethernet), or cloud controller disable/enable (target=cloud). Args: target, action, confirm=true"
+            hub_manage_destructive_ops: [
+                description: "DESTRUCTIVE hub operations: reboot, shutdown, permanent device deletion, radio network/fabric resets + firmware flashes, network disconnects, and cloud-controller disable. All operations are irreversible or cause significant downtime — confirm with user first.",
+                tools: ["hub_reboot", "hub_shutdown", "hub_delete_device", "hub_call_destructive_ops"],
+                summaries: [
+                    hub_reboot: "Reboot the hub (DISRUPTIVE, 1-3 min downtime), optionally rebuilding the database or purging past logs. To install a pending hub firmware update instead, use hub_update_firmware. Args: confirm=true, rebuildDatabase, purgeLogs",
+                    hub_shutdown: "Power OFF the hub (EXTREME, requires physical restart). Args: confirm=true",
+                    hub_delete_device: "Permanently delete any device (MOST DESTRUCTIVE, no undo). Args: deviceId, confirm=true",
+                    hub_call_destructive_ops: "Destructive ops by target: radio reset/firmware (target=zwave|zigbee|matter), network disconnect (target=network, disconnect_wifi|disconnect_ethernet), or cloud controller disable/enable (target=cloud). Args: target, action, confirm=true"
+                ],
+                searchHints: [
+                    hub_reboot: "restart reset power cycle boot rebuild database purge delete past logs",
+                    hub_shutdown: "power off turn off stop halt",
+                    hub_delete_device: "remove ghost orphan zwave zigbee stuck failed pairing",
+                    hub_call_destructive_ops: "reset wipe zwave zigbee matter network fabric exclude all firmware flash chip radio ota brick factory disconnect wifi ethernet cloud disable alexa google dashboard subscription"
+                ]
             ],
-            searchHints: [
-                hub_reboot: "restart reset power cycle boot rebuild database purge delete past logs",
-                hub_shutdown: "power off turn off stop halt",
-                hub_delete_device: "remove ghost orphan zwave zigbee stuck failed pairing",
-                hub_call_destructive_ops: "reset wipe zwave zigbee matter network fabric exclude all firmware flash chip radio ota brick factory disconnect wifi ethernet cloud disable alexa google dashboard subscription"
-            ]
-        ],
-        hub_read_apps_code: [
-            description: "Read-only inspection of installed apps, drivers, libraries, code bundles, code backups, and HPM packages: list apps (by code type or running instance), list drivers, view Groovy source, list installed bundles, browse code backups, inspect an installed app's config/pages, and list HPM-tracked packages. All operations are read-only; writes live in hub_manage_code.",
-            tools: ["hub_list_apps", "hub_list_drivers", "hub_get_source", "hub_list_libraries", "hub_list_bundles", "hub_list_backups", "hub_get_backup", "hub_list_device_dependents", "hub_get_app_config", "hub_list_hpm_packages"],
-            summaries: [
-                hub_list_apps: "List installed apps. scope='types' (all app TYPES: community + built-in, each with its menu tab) or 'instances' (running apps with parent/child tree). Args: scope, filter?, nameFilter?, includeHidden?, cursor?",
-                hub_list_drivers: "List device driver types. include='user' (default) = user-installed; include='all' = full catalog (system+virtual+user), paged 50 at a time, each id usable with hub_create_device. Args: include?, nameFilter?, cursor?",
-                hub_get_source: "Get app/driver/library Groovy source with chunked reading. Args: type (app|driver|library), id, offset?, length?",
-                hub_list_libraries: "List installed Groovy libraries (id, name, namespace, version). Pair with hub_get_source(type='library', id) to read source. Args: cursor?",
-                hub_list_bundles: "List installed code bundles (the Bundle-Manager containers HPM delivers code in; distinct from Libraries Code). Returns id, name, namespace, sourceUrl, the code ids it stored (codeIds) and a contains summary of their names. Find a bundle id for hub_delete_bundle/hub_export_bundle. Args: cursor?",
-                hub_list_backups: "List backups. scope=source (code) | hub_local | hub_cloud | hub | all (hub scopes also return the automatic-backup schedule and network-share settings). Args: scope?, cursor?",
-                hub_get_backup: "Get source from a backup. Args: backupKey",
-                hub_list_device_dependents: "List all apps that reference a device (Room Lighting, Rule Machine, Groups, etc.). Args: deviceId",
-                hub_get_app_config: "Read an installed app's configuration page (sections, inputs, current values), its form controls and the pages it links to (page.hrefs). Works for Rule Machine, Room Lighting, Basic Rules, HPM, etc. includeStatus adds the app's state, subscriptions and scheduled jobs. Args: appId, pageName?, includeSettings?, includeStatus?, summary?",
-                hub_list_hpm_packages: "List all HPM-tracked packages (name, version, beta flag, apps, drivers, files). includeDrift=true surfaces missing-required/orphan components. Args: hpmAppId?, includeDrift?, packageFilter?"
+            hub_read_apps_code: [
+                description: "Read-only inspection of installed apps, drivers, libraries, code bundles, code backups, and HPM packages: list apps (by code type or running instance), list drivers, view Groovy source, list installed bundles, browse code backups, inspect an installed app's config/pages, and list HPM-tracked packages. All operations are read-only; writes live in hub_manage_code.",
+                tools: ["hub_list_apps", "hub_list_drivers", "hub_get_source", "hub_list_libraries", "hub_list_bundles", "hub_list_backups", "hub_get_backup", "hub_list_device_dependents", "hub_get_app_config", "hub_list_hpm_packages"],
+                summaries: [
+                    hub_list_apps: "List installed apps. scope='types' (all app TYPES: community + built-in, each with its menu tab) or 'instances' (running apps with parent/child tree). Args: scope, filter?, nameFilter?, includeHidden?, cursor?",
+                    hub_list_drivers: "List device driver types. include='user' (default) = user-installed; include='all' = full catalog (system+virtual+user), paged 50 at a time, each id usable with hub_create_device. Args: include?, nameFilter?, cursor?",
+                    hub_get_source: "Get app/driver/library Groovy source with chunked reading. Args: type (app|driver|library), id, offset?, length?",
+                    hub_list_libraries: "List installed Groovy libraries (id, name, namespace, version). Pair with hub_get_source(type='library', id) to read source. Args: cursor?",
+                    hub_list_bundles: "List installed code bundles (the Bundle-Manager containers HPM delivers code in; distinct from Libraries Code). Returns id, name, namespace, sourceUrl, the code ids it stored (codeIds) and a contains summary of their names. Find a bundle id for hub_delete_bundle/hub_export_bundle. Args: cursor?",
+                    hub_list_backups: "List backups. scope=source (code) | hub_local | hub_cloud | hub | all (hub scopes also return the automatic-backup schedule and network-share settings). Args: scope?, cursor?",
+                    hub_get_backup: "Get source from a backup. Args: backupKey",
+                    hub_list_device_dependents: "List all apps that reference a device (Room Lighting, Rule Machine, Groups, etc.). Args: deviceId",
+                    hub_get_app_config: "Read an installed app's configuration page (sections, inputs, current values), its form controls and the pages it links to (page.hrefs). Works for Rule Machine, Room Lighting, Basic Rules, HPM, etc. includeStatus adds the app's state, subscriptions and scheduled jobs. Args: appId, pageName?, includeSettings?, includeStatus?, summary?",
+                    hub_list_hpm_packages: "List all HPM-tracked packages (name, version, beta flag, apps, drivers, files). includeDrift=true surfaces missing-required/orphan components. Args: hpmAppId?, includeDrift?, packageFilter?"
+                ],
+                searchHints: [
+                    hub_list_apps: "show installed applications integrations apps list code types running instances builtin user parent child tree",
+                    hub_list_drivers: "show installed device handlers types driver catalog built-in system virtual user deviceTypeId include all create device",
+                    hub_get_source: "view read application driver library groovy code namespace include",
+                    hub_list_libraries: "list show installed groovy libraries code namespace include shared modules discover library id",
+                    hub_list_bundles: "list show installed bundles bundle manager hpm package zip containers code delivery discover bundle id apps drivers libraries",
+                    hub_list_backups: "list show backups code source whole hub database local cloud full backup restore points schedule frequency automatic daily time when backups run network share smb nas",
+                    hub_get_backup: "view read saved previous version revision",
+                    hub_list_device_dependents: "which apps use device reference inUseBy appsUsing dependencies affected by",
+                    hub_get_app_config: "read inspect app configuration page settings inputs values rule machine room lighting hpm mode manager page names sub-pages pageName multi-page navigation discover hrefs buttons controls disabled actions",
+                    hub_list_hpm_packages: "package manager HPM tracked installed manifest version inventory community apps drivers drift orphan missing required"
+                ]
             ],
-            searchHints: [
-                hub_list_apps: "show installed applications integrations apps list code types running instances builtin user parent child tree",
-                hub_list_drivers: "show installed device handlers types driver catalog built-in system virtual user deviceTypeId include all create device",
-                hub_get_source: "view read application driver library groovy code namespace include",
-                hub_list_libraries: "list show installed groovy libraries code namespace include shared modules discover library id",
-                hub_list_bundles: "list show installed bundles bundle manager hpm package zip containers code delivery discover bundle id apps drivers libraries",
-                hub_list_backups: "list show backups code source whole hub database local cloud full backup restore points schedule frequency automatic daily time when backups run network share smb nas",
-                hub_get_backup: "view read saved previous version revision",
-                hub_list_device_dependents: "which apps use device reference inUseBy appsUsing dependencies affected by",
-                hub_get_app_config: "read inspect app configuration page settings inputs values rule machine room lighting hpm mode manager page names sub-pages pageName multi-page navigation discover hrefs buttons controls disabled actions",
-                hub_list_hpm_packages: "package manager HPM tracked installed manifest version inventory community apps drivers drift orphan missing required"
-            ]
-        ],
-        hub_manage_backup: [
-            description: "Hub-database backup management plus source-code backup restore: list/restore/delete local + cloud whole-hub backups, restore an uploaded external backup, and restore source-code backups. Creating a backup and setting the automatic-backup schedule is the core hub_create_backup tool (kept top-level as the pre-flight for destructive ops); hub_list_backups (hub scopes) reports the current schedule. Hub-DB restore/delete are destructive — a hub-DB restore REBOOTS the hub — and need confirm + a recent backup. The read tools (hub_list_backups/hub_get_backup) are also in hub_read_apps_code.",
-            tools: ["hub_list_backups", "hub_get_backup", "hub_restore_backup", "hub_delete_backup"],
-            summaries: [
-                hub_list_backups: "List backups. scope=source (code) | hub_local | hub_cloud | hub | all (hub scopes also return the automatic-backup schedule and network-share settings). Args: scope?, cursor?",
-                hub_get_backup: "Get source from a code backup. Args: backupKey",
-                hub_restore_backup: "Restore a code/rule backup (scope=source + backupKey), an edited rule snapshot (scope=source + sourceFile), or the whole hub DB (hub_local + fileName | hub_cloud + cloudBackupPassword | hub_uploaded + backupUrl -- REBOOTS). Args: scope?, backupKey?/sourceFile?/fileName?/cloudBackupPassword?/backupUrl?, fullRestore?, confirm",
-                hub_delete_backup: "Delete a whole-hub DB backup. Args: location (local|cloud), fileName?/path?, confirm"
+            hub_manage_backup: [
+                description: "Hub-database backup management plus source-code backup restore: list/restore/delete local + cloud whole-hub backups, restore an uploaded external backup, and restore source-code backups. Creating a backup and setting the automatic-backup schedule is the core hub_create_backup tool (kept top-level as the pre-flight for destructive ops); hub_list_backups (hub scopes) reports the current schedule. Hub-DB restore/delete are destructive — a hub-DB restore REBOOTS the hub — and need confirm + a recent backup. The read tools (hub_list_backups/hub_get_backup) are also in hub_read_apps_code.",
+                tools: ["hub_list_backups", "hub_get_backup", "hub_restore_backup", "hub_delete_backup"],
+                summaries: [
+                    hub_list_backups: "List backups. scope=source (code) | hub_local | hub_cloud | hub | all (hub scopes also return the automatic-backup schedule and network-share settings). Args: scope?, cursor?",
+                    hub_get_backup: "Get source from a code backup. Args: backupKey",
+                    hub_restore_backup: "Restore a code/rule backup (scope=source + backupKey), an edited rule snapshot (scope=source + sourceFile), or the whole hub DB (hub_local + fileName | hub_cloud + cloudBackupPassword | hub_uploaded + backupUrl -- REBOOTS). Args: scope?, backupKey?/sourceFile?/fileName?/cloudBackupPassword?/backupUrl?, fullRestore?, confirm",
+                    hub_delete_backup: "Delete a whole-hub DB backup. Args: location (local|cloud), fileName?/path?, confirm"
+                ],
+                searchHints: [
+                    hub_list_backups: "list show backups code source whole hub database local cloud full backup restore points schedule frequency automatic daily time when backups run network share smb nas",
+                    hub_get_backup: "view read saved previous version revision source",
+                    hub_restore_backup: "restore revert roll back code rule whole hub database full backup radios files disaster recovery migration upload reboot",
+                    hub_delete_backup: "delete remove prune hub database backup local cloud free space recovery point"
+                ]
             ],
-            searchHints: [
-                hub_list_backups: "list show backups code source whole hub database local cloud full backup restore points schedule frequency automatic daily time when backups run network share smb nas",
-                hub_get_backup: "view read saved previous version revision source",
-                hub_restore_backup: "restore revert roll back code rule whole hub database full backup radios files disaster recovery migration upload reboot",
-                hub_delete_backup: "delete remove prune hub database backup local cloud free space recovery point"
-            ]
-        ],
-        hub_manage_code: [
-            description: "Install, update, and delete hub apps, drivers, libraries, and code bundles (install/delete/export). All operations modify hub code and require Write master. Read-only counterparts (hub_get_source, list_*) live in the hub_read_apps_code gateway.",
-            tools: ["hub_create_app", "hub_create_driver", "hub_update_app", "hub_update_driver", "hub_delete_item", "hub_create_library", "hub_update_library", "hub_install_bundle", "hub_delete_bundle", "hub_export_bundle"],
-            summaries: [
-                hub_create_app: "Install new app code (source|sourceFile|importUrl), OR with codeAppId=<id> create a running instance from already-installed code (mutually exclusive). To save context prefer importUrl (hub fetches the source itself) or hub_write_file + sourceFile; inline source for stubs only. confirm=true",
-                hub_create_driver: "Install new driver. To save context prefer importUrl (hub fetches the source) or hub_write_file + sourceFile; inline source for stubs only. For 1: source|sourceFile|importUrl. For >1: USE BULK (single round-trip: installs=[{source|sourceFile|importUrl},...]). confirm=true",
-                hub_update_app: "Modify existing app code (CRITICAL), and/or enable OAuth on it. To save context prefer importUrl (hub fetches the source itself) or hub_write_file + sourceFile over inline source. Args: appId, source|sourceFile|importUrl|resave, oauth ({enabled,clientId?,clientSecret?,refreshSecret?} -- enable/configure OAuth, returns the clientId/secret), confirm=true",
-                hub_update_driver: "Modify existing driver code (CRITICAL). For 1 driver: driverId+source|sourceFile|importUrl|resave. For >1 drivers: USE BULK (single round-trip: updates=[{driverId,sourceFile|importUrl},...]). To save context prefer importUrl (hub fetches) or hub_write_file + sourceFile over inline. confirm=true",
-                hub_delete_item: "Permanently delete an app/driver/library (DESTRUCTIVE, auto-backs up). Args: type (app|driver|library), itemId, confirm=true",
-                hub_create_library: "Install new Groovy library (#include namespace.Name). To save context prefer importUrl (hub fetches the source) or hub_write_file + sourceFile; inline source for stubs only. Args: source|sourceFile|importUrl, confirm=true",
-                hub_update_library: "Modify existing library code. To save context prefer importUrl (hub fetches) or hub_write_file + sourceFile over inline. Args: libraryId, source|sourceFile|importUrl|resave, confirm=true",
-                hub_install_bundle: "Install a code bundle (.zip) from a URL the way HPM does (hub fetches+unpacks into Libraries/Apps/Drivers Code); returns the new bundleId. Args: importUrl (zip), installer?, confirm=true",
-                hub_delete_bundle: "Delete an installed code bundle by id (DESTRUCTIVE). Its code stays in Code unless deleteCode=true (each item backed up first; in-use code is kept, listed in codeKept). Args: bundleId (from hub_list_bundles), deleteCode?, confirm=true",
-                hub_export_bundle: "Export an installed bundle's .zip to the File Manager (downloadable at /local/<file>). Args: bundleId (from hub_list_bundles), saveAs?"
+            hub_manage_code: [
+                description: "Install, update, and delete hub apps, drivers, libraries, and code bundles (install/delete/export). All operations modify hub code and require Write master. Read-only counterparts (hub_get_source, list_*) live in the hub_read_apps_code gateway.",
+                tools: ["hub_create_app", "hub_create_driver", "hub_update_app", "hub_update_driver", "hub_delete_item", "hub_create_library", "hub_update_library", "hub_install_bundle", "hub_delete_bundle", "hub_export_bundle"],
+                summaries: [
+                    hub_create_app: "Install new app code (source|sourceFile|importUrl), OR with codeAppId=<id> create a running instance from already-installed code (mutually exclusive). To save context prefer importUrl (hub fetches the source itself) or hub_write_file + sourceFile; inline source for stubs only. confirm=true",
+                    hub_create_driver: "Install new driver. To save context prefer importUrl (hub fetches the source) or hub_write_file + sourceFile; inline source for stubs only. For 1: source|sourceFile|importUrl. For >1: USE BULK (single round-trip: installs=[{source|sourceFile|importUrl},...]). confirm=true",
+                    hub_update_app: "Modify existing app code (CRITICAL), and/or enable OAuth on it. To save context prefer importUrl (hub fetches the source itself) or hub_write_file + sourceFile over inline source. Args: appId, source|sourceFile|importUrl|resave, oauth ({enabled,clientId?,clientSecret?,refreshSecret?} -- enable/configure OAuth, returns the clientId/secret), confirm=true",
+                    hub_update_driver: "Modify existing driver code (CRITICAL). For 1 driver: driverId+source|sourceFile|importUrl|resave. For >1 drivers: USE BULK (single round-trip: updates=[{driverId,sourceFile|importUrl},...]). To save context prefer importUrl (hub fetches) or hub_write_file + sourceFile over inline. confirm=true",
+                    hub_delete_item: "Permanently delete an app/driver/library (DESTRUCTIVE, auto-backs up). Args: type (app|driver|library), itemId, confirm=true",
+                    hub_create_library: "Install new Groovy library (#include namespace.Name). To save context prefer importUrl (hub fetches the source) or hub_write_file + sourceFile; inline source for stubs only. Args: source|sourceFile|importUrl, confirm=true",
+                    hub_update_library: "Modify existing library code. To save context prefer importUrl (hub fetches) or hub_write_file + sourceFile over inline. Args: libraryId, source|sourceFile|importUrl|resave, confirm=true",
+                    hub_install_bundle: "Install a code bundle (.zip) from a URL the way HPM does (hub fetches+unpacks into Libraries/Apps/Drivers Code); returns the new bundleId. Args: importUrl (zip), installer?, confirm=true",
+                    hub_delete_bundle: "Delete an installed code bundle by id (DESTRUCTIVE). Its code stays in Code unless deleteCode=true (each item backed up first; in-use code is kept, listed in codeKept). Args: bundleId (from hub_list_bundles), deleteCode?, confirm=true",
+                    hub_export_bundle: "Export an installed bundle's .zip to the File Manager (downloadable at /local/<file>). Args: bundleId (from hub_list_bundles), saveAs?"
+                ],
+                searchHints: [
+                    hub_create_app: "add new application integration groovy",
+                    hub_create_driver: "add new device handler type groovy",
+                    hub_update_app: "modify change edit application groovy push deploy oauth enable client id secret access token endpoint",
+                    hub_update_driver: "modify change edit device handler type groovy push deploy",
+                    hub_delete_item: "remove uninstall application integration device handler driver type groovy library shared",
+                    hub_create_library: "add new shared groovy library include namespace",
+                    hub_update_library: "modify change edit groovy library shared code push deploy",
+                    hub_install_bundle: "install bundle zip package hpm hubitat package manager uploadZipFromUrl library delivery deploy code",
+                    hub_delete_bundle: "delete remove uninstall bundle container bundle manager code zip package by id delivered apps drivers libraries deleteCode",
+                    hub_export_bundle: "export download save bundle zip to file manager backup copy archive container"
+                ]
             ],
-            searchHints: [
-                hub_create_app: "add new application integration groovy",
-                hub_create_driver: "add new device handler type groovy",
-                hub_update_app: "modify change edit application groovy push deploy oauth enable client id secret access token endpoint",
-                hub_update_driver: "modify change edit device handler type groovy push deploy",
-                hub_delete_item: "remove uninstall application integration device handler driver type groovy library shared",
-                hub_create_library: "add new shared groovy library include namespace",
-                hub_update_library: "modify change edit groovy library shared code push deploy",
-                hub_install_bundle: "install bundle zip package hpm hubitat package manager uploadZipFromUrl library delivery deploy code",
-                hub_delete_bundle: "delete remove uninstall bundle container bundle manager code zip package by id delivered apps drivers libraries deleteCode",
-                hub_export_bundle: "export download save bundle zip to file manager backup copy archive container"
-            ]
-        ],
-        hub_manage_logs: [
-            description: "The hub's Logs page and MCP log settings: log history, device/app runtime stats, cloud calls, location and hub events, scheduled and running jobs, hub actions, the MCP log, deleting a scheduled job, and the MCP log level. (Device and app event history: use hub_list_device_events.)",
-            tools: ["hub_get_logs", "hub_delete_logs", "hub_set_log_level"],
-            summaries: [
-                hub_get_logs: "Read Logs page tabs or the MCP log. Args: mode (one tab or a list: past default, devices, apps, cloudCalls, locationEvents, hubEvents, scheduledJobs, runningJobs, hubActions, mcp, status), level, deviceId|appId, pattern/patterns, since/until, sortBy (devices/apps only), limit, cursor, pageSize (50 per tab when several are listed); each mode takes its own subset",
-                hub_delete_logs: "Clear the MCP log, delete one scheduled job like the Logs page's Delete button, or reset the hub's app runtime statistics (the per-app load limiter's busy counter); past logs have no delete, only the reboot's log purge: hub_reboot(confirm=true, purgeLogs=true). Args: mode (mcp|scheduledJobs|appRuntimeStats), jobId, confirm",
-                hub_set_log_level: "Set minimum log level threshold. Args: level (debug/info/warn/error)"
+            hub_manage_logs: [
+                description: "The hub's Logs page and MCP log settings: log history, device/app runtime stats, cloud calls, location and hub events, scheduled and running jobs, hub actions, the MCP log, deleting a scheduled job, and the MCP log level. (Device and app event history: use hub_list_device_events.)",
+                tools: ["hub_get_logs", "hub_delete_logs", "hub_set_log_level"],
+                summaries: [
+                    hub_get_logs: "Read Logs page tabs or the MCP log. Args: mode (one tab or a list: past default, devices, apps, cloudCalls, locationEvents, hubEvents, scheduledJobs, runningJobs, hubActions, mcp, status), level, deviceId|appId, pattern/patterns, since/until, sortBy (devices/apps only), limit, cursor, pageSize (50 per tab when several are listed); each mode takes its own subset",
+                    hub_delete_logs: "Clear the MCP log, delete one scheduled job like the Logs page's Delete button, or reset the hub's app runtime statistics (the per-app load limiter's busy counter); past logs have no delete, only the reboot's log purge: hub_reboot(confirm=true, purgeLogs=true). Args: mode (mcp|scheduledJobs|appRuntimeStats), jobId, confirm",
+                    hub_set_log_level: "Set minimum log level threshold. Args: level (debug/info/warn/error)"
+                ],
+                searchHints: [
+                    hub_get_logs: "errors warnings trace syslog recent device app regex time window since until performance stats slow cpu busy hog state size cloud calls location events mode hsm hub events reboot low memory scheduled jobs cron timer recurring running hub actions mcp internal status",
+                    hub_delete_logs: "wipe reset clear mcp log remove cancel unschedule scheduled job timer app runtime stats busy excessive hub load limiter",
+                    hub_set_log_level: "verbosity debug trace quiet"
+                ]
             ],
-            searchHints: [
-                hub_get_logs: "errors warnings trace syslog recent device app regex time window since until performance stats slow cpu busy hog state size cloud calls location events mode hsm hub events reboot low memory scheduled jobs cron timer recurring running hub actions mcp internal status",
-                hub_delete_logs: "wipe reset clear mcp log remove cancel unschedule scheduled job timer app runtime stats busy excessive hub load limiter",
-                hub_set_log_level: "verbosity debug trace quiet"
-            ]
-        ],
-        hub_manage_diagnostics: [
-            description: "Health monitoring, diagnostics, and radio details: hub metrics, memory history, garbage collection, device health, radio info, and state snapshots. (Z-Wave/Zigbee/Matter radio writes — repair, inclusion, config, reset — live in hub_manage_radio. Custom-rule diagnostics: use hub_get_custom_rule with detailed=true.)",
-            tools: ["hub_get_metrics", "hub_get_memory_history", "hub_call_gc", "hub_get_device_health", "hub_get_radio_details", "hub_list_captured_states", "hub_delete_captured_state"],
-            summaries: [
-                hub_get_metrics: "Get hub metrics (memory, temp, DB) with CSV trend history + the hub's own health alerts (radio offline, backup failures, low memory, DB bloat, safeMode). Read-only by default; recordSnapshot=true also persists a snapshot. Args: recordSnapshot, trendPoints",
-                hub_get_memory_history: "Get free OS memory and CPU load history. Returns most recent entries with summary stats. Args: limit (default 100, 0 for all). Requires Read master",
-                hub_call_gc: "Force JVM garbage collection to reclaim memory. Returns before/after free memory. Requires the Write master",
-                hub_get_device_health: "Check device staleness; run network diagnostics: ICMP-ping arbitrary IPs (router, NAS, server), traceroute to one IPv4, WAN download speedtest; and/or blink the hub identify-LED. Args: staleHours, includeHealthy, pingHosts (max 5 IPv4), pingCount (1-5), tracerouteHost (IPv4), speedtest (bool), identifyHub",
-                hub_get_radio_details: "Z-Wave/Zigbee/Matter radio info + the read-only radio surface (topology, per-node state, status pollers, channel scan, SmartStart, firmware lists, Zigbee last-message times, Z-Wave backup jobs, Matter Wi-Fi). Args: radio (zwave|zigbee|matter, omit for Z-Wave+Zigbee), nodeId?, includeTopology/includeStatus/includeLogs/includeChannelScan/includeSmartStart/includeFirmware/includeDevices?, backupJobId?. Requires Read master",
-                hub_list_captured_states: "List saved device state snapshots",
-                hub_delete_captured_state: "Delete a captured state by stateId, or ALL captured states when stateId is omitted. Args: stateId (optional)"
+            hub_manage_diagnostics: [
+                description: "Health monitoring, diagnostics, and radio details: hub metrics, memory history, garbage collection, device health, radio info, and state snapshots. (Z-Wave/Zigbee/Matter radio writes — repair, inclusion, config, reset — live in hub_manage_radio. Custom-rule diagnostics: use hub_get_custom_rule with detailed=true.)",
+                tools: ["hub_get_metrics", "hub_get_memory_history", "hub_call_gc", "hub_get_device_health", "hub_get_radio_details", "hub_list_captured_states", "hub_delete_captured_state"],
+                summaries: [
+                    hub_get_metrics: "Get hub metrics (memory, temp, DB) with CSV trend history + the hub's own health alerts (radio offline, backup failures, low memory, DB bloat, safeMode). Read-only by default; recordSnapshot=true also persists a snapshot. Args: recordSnapshot, trendPoints",
+                    hub_get_memory_history: "Get free OS memory and CPU load history. Returns most recent entries with summary stats. Args: limit (default 100, 0 for all). Requires Read master",
+                    hub_call_gc: "Force JVM garbage collection to reclaim memory. Returns before/after free memory. Requires the Write master",
+                    hub_get_device_health: "Check device staleness; run network diagnostics: ICMP-ping arbitrary IPs (router, NAS, server), traceroute to one IPv4, WAN download speedtest; and/or blink the hub identify-LED. Args: staleHours, includeHealthy, pingHosts (max 5 IPv4), pingCount (1-5), tracerouteHost (IPv4), speedtest (bool), identifyHub",
+                    hub_get_radio_details: "Z-Wave/Zigbee/Matter radio info + the read-only radio surface (topology, per-node state, status pollers, channel scan, SmartStart, firmware lists, Zigbee last-message times, Z-Wave backup jobs, Matter Wi-Fi). Args: radio (zwave|zigbee|matter, omit for Z-Wave+Zigbee), nodeId?, includeTopology/includeStatus/includeLogs/includeChannelScan/includeSmartStart/includeFirmware/includeDevices?, backupJobId?. Requires Read master",
+                    hub_list_captured_states: "List saved device state snapshots",
+                    hub_delete_captured_state: "Delete a captured state by stateId, or ALL captured states when stateId is omitted. Args: stateId (optional)"
+                ],
+                searchHints: [
+                    hub_get_metrics: "temperature database size trending monitoring over time health alerts safe mode radio offline backup failed low memory",
+                    hub_get_memory_history: "ram free used leak trending over time java heap nio",
+                    hub_call_gc: "gc garbage collection free reclaim ram cleanup java heap memory",
+                    hub_get_device_health: "stale offline dead unresponsive battery not reporting ping icmp reachable network ip lan host router gateway traceroute route hops speedtest bandwidth wan download internet speed identify led blink locate physical hub",
+                    hub_get_radio_details: "zwave zigbee matter thread fabric mesh network frequency firmware 908mhz 700 800 series channel pan coordinator 2400mhz radio commissioned node topology smartstart status zwave js interview last message wifi backup job",
+                    hub_list_captured_states: "saved snapshot bookmark remember device values",
+                    hub_delete_captured_state: "remove delete clear saved snapshot bookmark all"
+                ]
             ],
-            searchHints: [
-                hub_get_metrics: "temperature database size trending monitoring over time health alerts safe mode radio offline backup failed low memory",
-                hub_get_memory_history: "ram free used leak trending over time java heap nio",
-                hub_call_gc: "gc garbage collection free reclaim ram cleanup java heap memory",
-                hub_get_device_health: "stale offline dead unresponsive battery not reporting ping icmp reachable network ip lan host router gateway traceroute route hops speedtest bandwidth wan download internet speed identify led blink locate physical hub",
-                hub_get_radio_details: "zwave zigbee matter thread fabric mesh network frequency firmware 908mhz 700 800 series channel pan coordinator 2400mhz radio commissioned node topology smartstart status zwave js interview last message wifi backup job",
-                hub_list_captured_states: "saved snapshot bookmark remember device values",
-                hub_delete_captured_state: "remove delete clear saved snapshot bookmark all"
-            ]
-        ],
-        hub_manage_radio: [
-            description: "Manage the Z-Wave, Zigbee, and Matter radios: configure (enable/disable, region, channel, power, Z-Wave JS stack) and run lifecycle operations (repair, inclusion/exclusion, node maintenance, replace/remove, Z-Wave JS re-interview/link test/CC commands, Z-Wave network backup and import, Zigbee reboot/rebuild/scan, Matter pair/cancel/window). Reads live in hub_get_radio_details (also in hub_read_diagnostics). DESTRUCTIVE resets + firmware flashes live in hub_manage_destructive_ops (hub_call_destructive_ops).",
-            tools: ["hub_get_radio_details", "hub_set_zwave", "hub_set_zigbee", "hub_call_zwave", "hub_call_zigbee", "hub_call_matter"],
-            summaries: [
-                hub_get_radio_details: "Z-Wave/Zigbee/Matter radio info + read-only radio surface (topology, per-node state, status pollers, channel scan, SmartStart, firmware lists, Zigbee last-message times, Z-Wave backup jobs, Matter Wi-Fi). Args: radio?, nodeId?, includeTopology/includeStatus/includeLogs/includeChannelScan/includeSmartStart/includeFirmware/includeDevices?, backupJobId?",
-                hub_set_zwave: "Configure the Z-Wave radio: enable/disable, region, long-range channel, or switch the stack to/from Z-Wave JS (reboots). Args: enabled?, region?, longRangeChannel?, zwaveJs?, confirm (to disable or switch stacks)",
-                hub_set_zigbee: "Configure the Zigbee radio (idempotent): enable/disable, channel + power, radio settings (rebuild-on-reboot, ping-inactive), per-device keep-alive ping. Args: enabled?, channel?, powerLevel?, rebuildOnReboot?, pingInactive?, pingDevice?, confirm (to disable)",
-                hub_call_zwave: "Z-Wave lifecycle ops. Args: action (repair_start/cancel, repair_node, inclusion_start/stop, grant_keys/grant_code, exclusion_start/stop ⚠️, node_refresh/rediscover/reinitialize, refresh_stats, node_replace, node_replace_stop, node_remove ⚠️, antenna_test_start/continue, smartstart_delete; Z-Wave JS: reinterview, link_test_start/stop, cc_command ⚠️, local_backup_create/download/import/keys), nodeId? (per-node), confirm (exclusion_start/node_remove/link_test_start/cc_command/local_backup_download/local_backup_import)",
-                hub_call_zigbee: "Zigbee ops. Args: action (radio_reboot, rebuild_network, channel_scan)",
-                hub_call_matter: "Matter ops. Args: action (enable/disable — needs hub reboot, pair, cancel_pair, open_pairing_window), setupCode? + wifiSsid?/wifiPassword? (pair), nodeId? (cancel_pair/open_pairing_window), confirm (disable)"
+            hub_manage_radio: [
+                description: "Manage the Z-Wave, Zigbee, and Matter radios: configure (enable/disable, region, channel, power, Z-Wave JS stack) and run lifecycle operations (repair, inclusion/exclusion, node maintenance, replace/remove, Z-Wave JS re-interview/link test/CC commands, Z-Wave network backup and import, Zigbee reboot/rebuild/scan, Matter pair/cancel/window). Reads live in hub_get_radio_details (also in hub_read_diagnostics). DESTRUCTIVE resets + firmware flashes live in hub_manage_destructive_ops (hub_call_destructive_ops).",
+                tools: ["hub_get_radio_details", "hub_set_zwave", "hub_set_zigbee", "hub_call_zwave", "hub_call_zigbee", "hub_call_matter"],
+                summaries: [
+                    hub_get_radio_details: "Z-Wave/Zigbee/Matter radio info + read-only radio surface (topology, per-node state, status pollers, channel scan, SmartStart, firmware lists, Zigbee last-message times, Z-Wave backup jobs, Matter Wi-Fi). Args: radio?, nodeId?, includeTopology/includeStatus/includeLogs/includeChannelScan/includeSmartStart/includeFirmware/includeDevices?, backupJobId?",
+                    hub_set_zwave: "Configure the Z-Wave radio: enable/disable, region, long-range channel, or switch the stack to/from Z-Wave JS (reboots). Args: enabled?, region?, longRangeChannel?, zwaveJs?, confirm (to disable or switch stacks)",
+                    hub_set_zigbee: "Configure the Zigbee radio (idempotent): enable/disable, channel + power, radio settings (rebuild-on-reboot, ping-inactive), per-device keep-alive ping. Args: enabled?, channel?, powerLevel?, rebuildOnReboot?, pingInactive?, pingDevice?, confirm (to disable)",
+                    hub_call_zwave: "Z-Wave lifecycle ops. Args: action (repair_start/cancel, repair_node, inclusion_start/stop, grant_keys/grant_code, exclusion_start/stop ⚠️, node_refresh/rediscover/reinitialize, refresh_stats, node_replace, node_replace_stop, node_remove ⚠️, antenna_test_start/continue, smartstart_delete; Z-Wave JS: reinterview, link_test_start/stop, cc_command ⚠️, local_backup_create/download/import/keys), nodeId? (per-node), confirm (exclusion_start/node_remove/link_test_start/cc_command/local_backup_download/local_backup_import)",
+                    hub_call_zigbee: "Zigbee ops. Args: action (radio_reboot, rebuild_network, channel_scan)",
+                    hub_call_matter: "Matter ops. Args: action (enable/disable — needs hub reboot, pair, cancel_pair, open_pairing_window), setupCode? + wifiSsid?/wifiPassword? (pair), nodeId? (cancel_pair/open_pairing_window), confirm (disable)"
+                ],
+                searchHints: [
+                    hub_get_radio_details: "zwave zigbee matter thread fabric mesh network firmware channel pan coordinator radio commissioned node topology smartstart status read zwave js interview last message stale wifi backup job",
+                    hub_set_zwave: "zwave radio enable disable turn on off region rf frequency long range channel configure settings zwave js stack switch legacy",
+                    hub_set_zigbee: "zigbee radio enable disable turn on off channel power level transmit configure settings idempotent rebuild reboot ping inactive keep-alive device",
+                    hub_call_zwave: "zwave repair heal rebuild mesh include pair join exclude unpair remove failed node refresh rediscover reinitialize reinit replace stop abort antenna test smartstart s2 dsk security grant secure reinterview link reliability command class backup restore import nvm keys",
+                    hub_call_zigbee: "zigbee reboot restart radio rebuild network mesh channel scan energy",
+                    hub_call_matter: "matter enable disable thread pair commission setup code wifi network credentials cancel pairing open pairing window share fabric node"
+                ]
             ],
-            searchHints: [
-                hub_get_radio_details: "zwave zigbee matter thread fabric mesh network firmware channel pan coordinator radio commissioned node topology smartstart status read zwave js interview last message stale wifi backup job",
-                hub_set_zwave: "zwave radio enable disable turn on off region rf frequency long range channel configure settings zwave js stack switch legacy",
-                hub_set_zigbee: "zigbee radio enable disable turn on off channel power level transmit configure settings idempotent rebuild reboot ping inactive keep-alive device",
-                hub_call_zwave: "zwave repair heal rebuild mesh include pair join exclude unpair remove failed node refresh rediscover reinitialize reinit replace stop abort antenna test smartstart s2 dsk security grant secure reinterview link reliability command class backup restore import nvm keys",
-                hub_call_zigbee: "zigbee reboot restart radio rebuild network mesh channel scan energy",
-                hub_call_matter: "matter enable disable thread pair commission setup code wifi network credentials cancel pairing open pairing window share fabric node"
-            ]
-        ],
-        hub_manage_files: [
-            description: "Manage hub File Manager: list, read, write, and delete files stored on the hub.",
-            tools: ["hub_list_files", "hub_read_file", "hub_write_file", "hub_delete_file"],
-            summaries: [
-                hub_list_files: "List files and subfolders in File Manager (names, sizes, download base, free space). Args: filter, folder, cursor",
-                hub_read_file: "Read file content. Args: fileName, offset, length",
-                hub_write_file: "Write file to File Manager. Args: fileName, content, confirm=true",
-                hub_delete_file: "Delete file from File Manager (takes a backup copy to <name>_backup_<ts> first when possible; none for a file that is itself a backup). Args: fileName, confirm=true"
+            hub_manage_files: [
+                description: "Manage hub File Manager: list, read, write, and delete files stored on the hub.",
+                tools: ["hub_list_files", "hub_read_file", "hub_write_file", "hub_delete_file"],
+                summaries: [
+                    hub_list_files: "List files and subfolders in File Manager (names, sizes, download base, free space). Args: filter, folder, cursor",
+                    hub_read_file: "Read file content. Args: fileName, offset, length",
+                    hub_write_file: "Write file to File Manager. Args: fileName, content, confirm=true",
+                    hub_delete_file: "Delete file from File Manager (takes a backup copy to <name>_backup_<ts> first when possible; none for a file that is itself a backup). Args: fileName, confirm=true"
+                ],
+                searchHints: [
+                    hub_list_files: "show uploaded stored csv json text data filter search name substring backup",
+                    hub_read_file: "view open contents download stored data",
+                    hub_write_file: "upload save store create csv json text data",
+                    hub_delete_file: "remove clean up stored data"
+                ]
             ],
-            searchHints: [
-                hub_list_files: "show uploaded stored csv json text data filter search name substring backup",
-                hub_read_file: "view open contents download stored data",
-                hub_write_file: "upload save store create csv json text data",
-                hub_delete_file: "remove clean up stored data"
-            ]
-        ],
-        hub_read_diagnostics: [
-            description: "Read-only hub health, logs, and diagnostics: the Logs page (log history, runtime stats, cloud calls, location and hub events, jobs, hub actions), the MCP log, hub metrics, free-memory/CPU history, device health/staleness, Z-Wave/Zigbee radio details, and saved state snapshots. All operations are read-only; the matching writes (gc, Z-Wave repair, clear the MCP log, delete a scheduled job, set log level, delete snapshots) live in hub_manage_logs / hub_manage_diagnostics.",
-            tools: ["hub_get_logs", "hub_get_metrics", "hub_get_memory_history", "hub_get_device_health", "hub_get_radio_details", "hub_list_captured_states"],
-            summaries: [
-                hub_get_logs: "Read Logs page tabs or the MCP log. Args: mode (one tab or a list: past default, devices, apps, cloudCalls, locationEvents, hubEvents, scheduledJobs, runningJobs, hubActions, mcp, status), level, deviceId|appId, pattern/patterns, since/until, sortBy (devices/apps only), limit, cursor, pageSize (50 per tab when several are listed); each mode takes its own subset",
-                hub_get_metrics: "Get hub metrics (memory, temp, DB) with CSV trend history + the hub's own health alerts (radio offline, backup failures, low memory, DB bloat, safeMode). Read-only by default; pass recordSnapshot=true to also append a snapshot to the File Manager. Args: recordSnapshot?, trendPoints?",
-                hub_get_memory_history: "Get free OS memory and CPU load history with summary stats. Args: limit",
-                hub_get_device_health: "Check device staleness; run network diagnostics (ICMP-ping arbitrary IPs, traceroute to one IPv4, WAN download speedtest); and/or blink the hub identify-LED. Args: staleHours, includeHealthy, pingHosts, pingCount, tracerouteHost, speedtest, identifyHub",
-                hub_get_radio_details: "Z-Wave and/or Zigbee radio info (firmware, channel, PAN/home ID, device count), or Matter fabric/device details. Args: radio (zwave|zigbee|matter, omit for Z-Wave+Zigbee)",
-                hub_list_captured_states: "List saved device state snapshots"
+            hub_read_diagnostics: [
+                description: "Read-only hub health, logs, and diagnostics: the Logs page (log history, runtime stats, cloud calls, location and hub events, jobs, hub actions), the MCP log, hub metrics, free-memory/CPU history, device health/staleness, Z-Wave/Zigbee radio details, and saved state snapshots. All operations are read-only; the matching writes (gc, Z-Wave repair, clear the MCP log, delete a scheduled job, set log level, delete snapshots) live in hub_manage_logs / hub_manage_diagnostics.",
+                tools: ["hub_get_logs", "hub_get_metrics", "hub_get_memory_history", "hub_get_device_health", "hub_get_radio_details", "hub_list_captured_states"],
+                summaries: [
+                    hub_get_logs: "Read Logs page tabs or the MCP log. Args: mode (one tab or a list: past default, devices, apps, cloudCalls, locationEvents, hubEvents, scheduledJobs, runningJobs, hubActions, mcp, status), level, deviceId|appId, pattern/patterns, since/until, sortBy (devices/apps only), limit, cursor, pageSize (50 per tab when several are listed); each mode takes its own subset",
+                    hub_get_metrics: "Get hub metrics (memory, temp, DB) with CSV trend history + the hub's own health alerts (radio offline, backup failures, low memory, DB bloat, safeMode). Read-only by default; pass recordSnapshot=true to also append a snapshot to the File Manager. Args: recordSnapshot?, trendPoints?",
+                    hub_get_memory_history: "Get free OS memory and CPU load history with summary stats. Args: limit",
+                    hub_get_device_health: "Check device staleness; run network diagnostics (ICMP-ping arbitrary IPs, traceroute to one IPv4, WAN download speedtest); and/or blink the hub identify-LED. Args: staleHours, includeHealthy, pingHosts, pingCount, tracerouteHost, speedtest, identifyHub",
+                    hub_get_radio_details: "Z-Wave and/or Zigbee radio info (firmware, channel, PAN/home ID, device count), or Matter fabric/device details. Args: radio (zwave|zigbee|matter, omit for Z-Wave+Zigbee)",
+                    hub_list_captured_states: "List saved device state snapshots"
+                ],
+                searchHints: [
+                    hub_get_logs: "errors warnings messages trace syslog output recent latest device app scope regex pattern filter time window since until performance stats slow cpu busy hog state size cloud calls location events mode hsm hub events reboot low memory scheduled jobs cron timer recurring running next hub actions",
+                    hub_get_metrics: "temperature database size trending monitoring memory over time snapshot history health alerts safe mode radio offline backup failed weak mesh",
+                    hub_get_memory_history: "ram free used leak trending over time java heap nio",
+                    hub_get_device_health: "stale offline dead unresponsive battery not reporting ping icmp reachable network ip lan host router traceroute route hops speedtest bandwidth wan download internet speed identify led blink locate",
+                    hub_get_radio_details: "zwave zigbee matter thread fabric mesh network frequency firmware channel pan coordinator radio commissioned node",
+                    hub_list_captured_states: "saved snapshot bookmark remember device values"
+                ]
             ],
-            searchHints: [
-                hub_get_logs: "errors warnings messages trace syslog output recent latest device app scope regex pattern filter time window since until performance stats slow cpu busy hog state size cloud calls location events mode hsm hub events reboot low memory scheduled jobs cron timer recurring running next hub actions",
-                hub_get_metrics: "temperature database size trending monitoring memory over time snapshot history health alerts safe mode radio offline backup failed weak mesh",
-                hub_get_memory_history: "ram free used leak trending over time java heap nio",
-                hub_get_device_health: "stale offline dead unresponsive battery not reporting ping icmp reachable network ip lan host router traceroute route hops speedtest bandwidth wan download internet speed identify led blink locate",
-                hub_get_radio_details: "zwave zigbee matter thread fabric mesh network frequency firmware channel pan coordinator radio commissioned node",
-                hub_list_captured_states: "saved snapshot bookmark remember device values"
-            ]
-        ],
-        hub_read_rules: [
-            description: "Read-only inspection of automation rules: list/inspect MCP custom rules (legacy engine), list native Rule Machine rules + check rule health, and list/read Visual Rules Builder rules. All operations are read-only; rule writes live in hub_manage_custom_rules, hub_manage_rule_machine, and hub_manage_native_rules_and_apps.",
-            tools: ["hub_get_custom_rule", "hub_test_custom_rule", "hub_list_rules", "hub_get_rule", "hub_get_visual_rule"],
-            summaries: [
-                hub_get_custom_rule: "List MCP custom rules (omit ruleId) or get one rule's detail; detailed=true (with ruleId) adds diagnostics. Args: ruleId?, detailed?, cursor?",
-                hub_test_custom_rule: "Dry-run an MCP custom rule without executing actions. Args: ruleId",
-                hub_list_rules: "List the Rule Machine 5.x rules with IDs, labels and status. Button Rules are listed by hub_list_apps and Visual Rules by hub_get_visual_rule",
-                hub_get_rule: "Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken, broken rows by native id, paused, stopped, private boolean, disabled rows, block structure, live subscription and job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. Args: ruleId, sections?, cursor?, limit?",
-                hub_get_visual_rule: "List Visual Rules Builder rules (omit appId) or read one rule's full JSON definition + format. Args: appId?"
+            hub_read_rules: [
+                description: "Read-only inspection of automation rules: list/inspect MCP custom rules (legacy engine), list native Rule Machine rules + check rule health, and list/read Visual Rules Builder rules. All operations are read-only; rule writes live in hub_manage_custom_rules, hub_manage_rule_machine, and hub_manage_native_rules_and_apps.",
+                tools: ["hub_get_custom_rule", "hub_test_custom_rule", "hub_list_rules", "hub_get_rule", "hub_get_visual_rule"],
+                summaries: [
+                    hub_get_custom_rule: "List MCP custom rules (omit ruleId) or get one rule's detail; detailed=true (with ruleId) adds diagnostics. Args: ruleId?, detailed?, cursor?",
+                    hub_test_custom_rule: "Dry-run an MCP custom rule without executing actions. Args: ruleId",
+                    hub_list_rules: "List the Rule Machine 5.x rules with IDs, labels and status. Button Rules are listed by hub_list_apps and Visual Rules by hub_get_visual_rule",
+                    hub_get_rule: "Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken, broken rows by native id, paused, stopped, private boolean, disabled rows, block structure, live subscription and job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. Args: ruleId, sections?, cursor?, limit?",
+                    hub_get_visual_rule: "List Visual Rules Builder rules (omit appId) or read one rule's full JSON definition + format. Args: appId?"
+                ],
+                searchHints: [
+                    hub_get_custom_rule: "read fetch inspect list show custom mcp sandbox rule automation diagnostics",
+                    hub_test_custom_rule: "simulate preview validate check automation custom dry run",
+                    hub_list_rules: "rule machine rules native builtin automation list enumerate",
+                    hub_get_rule: "read get show inspect rule machine rule document actions conditions triggers expressions settings local variables allLocalVars broken validate health diagnostic broken trigger broken action stopped paused private boolean disabled actions visual rules builder button controller basic rule classic app validationErrors",
+                    hub_get_visual_rule: "visual rules builder VRB read list show inspect automation json definition when then else nodes graph"
+                ]
             ],
-            searchHints: [
-                hub_get_custom_rule: "read fetch inspect list show custom mcp sandbox rule automation diagnostics",
-                hub_test_custom_rule: "simulate preview validate check automation custom dry run",
-                hub_list_rules: "rule machine rules native builtin automation list enumerate",
-                hub_get_rule: "read get show inspect rule machine rule document actions conditions triggers expressions settings local variables allLocalVars broken validate health diagnostic broken trigger broken action stopped paused private boolean disabled actions visual rules builder button controller basic rule classic app validationErrors",
-                hub_get_visual_rule: "visual rules builder VRB read list show inspect automation json definition when then else nodes graph"
-            ]
-        ],
-        hub_manage_native_rules_and_apps: [
-            description: "Native app lifecycle and Rule Machine control. Use hub_set_rule for native RM read/create/update/form operations, and the dedicated tools to delete/clone/export/import apps or run/pause rules. Confirmed writes require a recent hub backup; inspect partial outcomes and native health before retrying. hub_set_native_app creates, updates and drives the forms of every other classic app.",
-            tools: ["hub_set_native_app", "hub_set_rule", "hub_list_rules", "hub_call_rule", "hub_set_rule_private_boolean", "hub_set_app_disabled", "hub_delete_native_app", "hub_clone_native_app", "hub_export_native_app", "hub_import_native_app", "hub_get_rule"],
-            summaries: [
-                hub_set_rule: "Read, create, update or use native Rule Machine forms. Args: operation?, ruleId?, args?, confirm?. Omit operation for help; unconfirmed writes return schemas.",
-                hub_list_rules: "List the Rule Machine 5.x rules with IDs, labels and status. Button Rules are listed by hub_list_apps and Visual Rules by hub_get_visual_rule",
-                hub_call_rule: "Run the actions of one or more rules, or stop, start, pause or resume them, through each rule's own page buttons (a Visual Rule: pause, resume, and actions on a 2.0 rule). Args: ruleId (id or array of ids), action (actions/stop/start/pause/resume, required)",
-                hub_set_rule_private_boolean: "Set the private boolean of one or more Rule Machine rules or Button Rules. Args: ruleId (id or array of ids), value (bool)",
-                hub_set_native_app: "Create, update or drive the native forms of classic apps (Room Lighting, Button Controller and Button Rule, Basic Rule, Notifier, Groups and Scenes, Thermostat Scheduler and Controller, user and community apps). Args: operation?, appId?, args?, confirm?. Omit operation for help; unconfirmed writes return schemas. Rule Machine rules use hub_set_rule.",
-                hub_delete_native_app: "Delete any classic native app (soft by default, force=true for hard). Auto-backs-up first. Args: appId, force (opt), confirm",
-                hub_set_app_disabled: "Enable or disable any installed app without deleting it (reversible red-X). Args: appId, disabled (bool). Read-back verified. For RM rules prefer hub_call_rule pause/resume.",
-                hub_clone_native_app: "Clone an existing rule/app via Hubitat's first-party appCloner (deep: child apps and pause state copy too, so a clone of an ACTIVE app lands ACTIVE). Cheaper than rebuilding from scratch via the wizard. Args: appId (alias sourceAppId), newName (opt), stageDisabled (opt: disable clone + every descendant immediately), confirm. Returns newAppId.",
-                hub_export_native_app: "Export a rule/app to its canonical JSON shape via Hubitat's first-party appCloner. Args: appId (alias sourceAppId), saveAs (opt File Manager filename). Returns the JSON content (and writes to File Manager if saveAs given).",
-                hub_import_native_app: "Create a new rule/app from a previously-exported JSON via Hubitat's first-party appCloner (the import lands ACTIVE). Args: jsonContent | fromFile, parentHintAppId (existing rule under the target parent — used to seed the cloner), newName (opt), stageDisabled (opt: disable import + every descendant immediately), confirm. Returns newAppId.",
-                hub_get_rule: "Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken, broken rows by native id, paused, stopped, private boolean, disabled rows, block structure, live subscription and job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. Args: ruleId, sections?, cursor?, limit?"
+            hub_manage_native_rules_and_apps: [
+                description: "Native app lifecycle and Rule Machine control. Use hub_set_rule for native RM read/create/update/form operations, and the dedicated tools to delete/clone/export/import apps or run/pause rules. Confirmed writes require a recent hub backup; inspect partial outcomes and native health before retrying. hub_set_native_app creates, updates and drives the forms of every other classic app.",
+                tools: ["hub_set_native_app", "hub_set_rule", "hub_list_rules", "hub_call_rule", "hub_set_rule_private_boolean", "hub_set_app_disabled", "hub_delete_native_app", "hub_clone_native_app", "hub_export_native_app", "hub_import_native_app", "hub_get_rule"],
+                summaries: [
+                    hub_set_rule: "Read, create, update or use native Rule Machine forms. Args: operation?, ruleId?, args?, confirm?. Omit operation for help; unconfirmed writes return schemas.",
+                    hub_list_rules: "List the Rule Machine 5.x rules with IDs, labels and status. Button Rules are listed by hub_list_apps and Visual Rules by hub_get_visual_rule",
+                    hub_call_rule: "Run the actions of one or more rules, or stop, start, pause or resume them, through each rule's own page buttons (a Visual Rule: pause, resume, and actions on a 2.0 rule). Args: ruleId (id or array of ids), action (actions/stop/start/pause/resume, required)",
+                    hub_set_rule_private_boolean: "Set the private boolean of one or more Rule Machine rules or Button Rules. Args: ruleId (id or array of ids), value (bool)",
+                    hub_set_native_app: "Create, update or drive the native forms of classic apps (Room Lighting, Button Controller and Button Rule, Basic Rule, Notifier, Groups and Scenes, Thermostat Scheduler and Controller, user and community apps). Args: operation?, appId?, args?, confirm?. Omit operation for help; unconfirmed writes return schemas. Rule Machine rules use hub_set_rule.",
+                    hub_delete_native_app: "Delete any classic native app (soft by default, force=true for hard). Auto-backs-up first. Args: appId, force (opt), confirm",
+                    hub_set_app_disabled: "Enable or disable any installed app without deleting it (reversible red-X). Args: appId, disabled (bool). Read-back verified. For RM rules prefer hub_call_rule pause/resume.",
+                    hub_clone_native_app: "Clone an existing rule/app via Hubitat's first-party appCloner (deep: child apps and pause state copy too, so a clone of an ACTIVE app lands ACTIVE). Cheaper than rebuilding from scratch via the wizard. Args: appId (alias sourceAppId), newName (opt), stageDisabled (opt: disable clone + every descendant immediately), confirm. Returns newAppId.",
+                    hub_export_native_app: "Export a rule/app to its canonical JSON shape via Hubitat's first-party appCloner. Args: appId (alias sourceAppId), saveAs (opt File Manager filename). Returns the JSON content (and writes to File Manager if saveAs given).",
+                    hub_import_native_app: "Create a new rule/app from a previously-exported JSON via Hubitat's first-party appCloner (the import lands ACTIVE). Args: jsonContent | fromFile, parentHintAppId (existing rule under the target parent — used to seed the cloner), newName (opt), stageDisabled (opt: disable import + every descendant immediately), confirm. Returns newAppId.",
+                    hub_get_rule: "Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken, broken rows by native id, paused, stopped, private boolean, disabled rows, block structure, live subscription and job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. Args: ruleId, sections?, cursor?, limit?"
+                ],
+                searchHints: [
+                    hub_set_rule: "Read, create, update or use native Rule Machine forms. Args: operation?, ruleId?, args?, confirm?. Omit operation for help; unconfirmed writes return schemas.",
+                    hub_list_rules: "rule machine rules native builtin automation list enumerate",
+                    hub_call_rule: "trigger fire execute run actions stop start pause resume unpause native rule machine rule visual rule",
+                    hub_set_rule_private_boolean: "private boolean flag rule machine rule condition",
+                    hub_set_native_app: "create edit update modify change configure native classic app room lighting button controller button rule notifier groups scenes basic rule thermostat user community smartapp settings fields form page button",
+                    hub_delete_native_app: "remove delete destroy native rule machine room lighting button controller basic rule notifier app",
+                    hub_set_app_disabled: "disable enable pause stop park red-x toggle installed app room lighting notifier groups scenes without deleting reversible",
+                    hub_clone_native_app: "copy duplicate clone existing rule app appCloner template surgical edit",
+                    hub_export_native_app: "export serialize download rule app json appCloner backup transfer canonical shape",
+                    hub_import_native_app: "import restore upload create rule app from json appCloner backup transfer round trip",
+                    hub_get_rule: "read get show inspect rule machine rule document actions conditions triggers expressions settings local variables allLocalVars broken validate health diagnostic broken trigger broken action stopped paused private boolean disabled actions visual rules builder button controller basic rule classic app validationErrors"
+                ]
             ],
-            searchHints: [
-                hub_set_rule: "Read, create, update or use native Rule Machine forms. Args: operation?, ruleId?, args?, confirm?. Omit operation for help; unconfirmed writes return schemas.",
-                hub_list_rules: "rule machine rules native builtin automation list enumerate",
-                hub_call_rule: "trigger fire execute run actions stop start pause resume unpause native rule machine rule visual rule",
-                hub_set_rule_private_boolean: "private boolean flag rule machine rule condition",
-                hub_set_native_app: "create edit update modify change configure native classic app room lighting button controller button rule notifier groups scenes basic rule thermostat user community smartapp settings fields form page button",
-                hub_delete_native_app: "remove delete destroy native rule machine room lighting button controller basic rule notifier app",
-                hub_set_app_disabled: "disable enable pause stop park red-x toggle installed app room lighting notifier groups scenes without deleting reversible",
-                hub_clone_native_app: "copy duplicate clone existing rule app appCloner template surgical edit",
-                hub_export_native_app: "export serialize download rule app json appCloner backup transfer canonical shape",
-                hub_import_native_app: "import restore upload create rule app from json appCloner backup transfer round trip",
-                hub_get_rule: "read get show inspect rule machine rule document actions conditions triggers expressions settings local variables allLocalVars broken validate health diagnostic broken trigger broken action stopped paused private boolean disabled actions visual rules builder button controller basic rule classic app validationErrors"
-            ]
-        ],
-        hub_manage_mcp: [
-            description: "Developer Mode self-administration: tools that let an LLM agent or CI/CD pipeline manage the MCP rule app's own configuration, scope, and operational state without manual UI intervention. Requires `enableDeveloperMode` toggle in the MCP rule app settings (default OFF). Each write is logged at WARN level for audit. Covers self-settings including the device-access scope (selectedDevices); additional self-admin tools (true Hub Variables namespace support, artifact cleanup) are planned as follow-ups under the same toggle.",
-            tools: ["hub_update_mcp_settings"],
-            summaries: [
-                hub_update_mcp_settings: "Update one or more of the MCP rule app's own settings (toggles, log level, tuning params, and the device-access scope selectedDevices), or manage per-client access tokens. Args: settings (map of key→value) | clientToken {action, clientId?, label?, access?}, confirm=true. Allowlist-gated; selectedDevices ids validated atomically."
+            hub_manage_mcp: [
+                description: "Developer Mode self-administration: tools that let an LLM agent or CI/CD pipeline manage the MCP rule app's own configuration, scope, and operational state without manual UI intervention. Requires `enableDeveloperMode` toggle in the MCP rule app settings (default OFF). Each write is logged at WARN level for audit. Covers self-settings including the device-access scope (selectedDevices); additional self-admin tools (true Hub Variables namespace support, artifact cleanup) are planned as follow-ups under the same toggle.",
+                tools: ["hub_update_mcp_settings"],
+                summaries: [
+                    hub_update_mcp_settings: "Update one or more of the MCP rule app's own settings (toggles, log level, tuning params, and the device-access scope selectedDevices), or manage per-client access tokens. Args: settings (map of key→value) | clientToken {action, clientId?, label?, access?}, confirm=true. Allowlist-gated; selectedDevices ids validated atomically."
+                ],
+                searchHints: [
+                    hub_update_mcp_settings: "self-admin developer mode per-client access token client token create revoke rotate grant narrow tools toggle setting log level tuning loopGuard maxCapturedStates enableRead enableCustomRuleEngine useGateways gateway mode consolidate flat tools ci automation enableMandatoryBPS best practice acknowledgment gate device access scope authorize selectedDevices grant revoke replace which devices mcp server can see control authorization lockout bypassDeviceAllowlist bypass device allowlist reach every any device on hub ignore selection unlisted device full hub access enableLocalAccess enableCloudAccess local cloud remote LAN endpoint access disable block connection"
+                ]
             ],
-            searchHints: [
-                hub_update_mcp_settings: "self-admin developer mode per-client access token client token create revoke rotate grant narrow tools toggle setting log level tuning loopGuard maxCapturedStates enableRead enableCustomRuleEngine useGateways gateway mode consolidate flat tools ci automation enableMandatoryBPS best practice acknowledgment gate device access scope authorize selectedDevices grant revoke replace which devices mcp server can see control authorization lockout bypassDeviceAllowlist bypass device allowlist reach every any device on hub ignore selection unlisted device full hub access enableLocalAccess enableCloudAccess local cloud remote LAN endpoint access disable block connection"
-            ]
-        ],
-        hub_read_devices: [
-            description: "Read-only device inspection: list devices with current states; inspect one device in summary, configuration, or sectioned details mode; wait for an attribute to reach a value on one device or several; read device/location event history; search Hubitat's compatible-device catalog; and read Hub Mesh (hub-to-hub device/variable sharing between Hubitat hubs on the LAN). All operations are read-only; device commands, updates, and Hub Mesh writes live in hub_manage_devices.",
-            tools: ["hub_list_devices", "hub_get_device", "hub_list_device_events", "hub_get_compatible_devices", "hub_get_hub_mesh"],
-            summaries: [
-                hub_list_devices: "List devices with current states from the hub's Devices page; format='context' = plain-text house snapshot (mode + one line per device). Args: scope? (authorized/all/owned), format? (summary/detailed/ids/context), labelFilter?, capabilityFilter?, roomFilter?, disabled?, staleHours?, changedSince?, stateFilter?, attributeNames?, fields?, limit?, cursor?, deviceIds?, waitFor? (needs deviceIds, max 20: block until an attribute matches, mode any/all)",
-                hub_get_device: "Inspect one device. Args: deviceId, mode? (summary/configuration/details), sections? (details mode), fields? (configuration/details field selector), cursor? (continue one oversized scalar), waitFor? (summary mode: block until an attribute matches). Configuration mode discovers editable fields, saved preferences, driver identity, and read status before an update.",
-                hub_list_device_events: "Recent device events, a time-windowed history (hoursBack, max 168), an absolute bookmark (since -- events after an exact timestamp; round-trip a returned date) with an optional end (until), per-app events (appId), or location and hub events (mode/HSM/hub-variable, reboots/low memory; omit deviceId/appId). Args: deviceId?, appId?, hoursBack?, since?, until?, attribute?, limit?",
-                hub_get_compatible_devices: "Search Hubitat's compatible-device catalog (brands/models + pairing/exclude/factory-reset instructions). Args: query?, brand?, protocol?, deviceType?, includeInstructions?, cursor?",
-                hub_get_hub_mesh: "Read Hub Mesh (hub-to-hub device/variable sharing on the LAN): enabled state, peer hubs, shared/linked devices + hub variables, sync interval, mode-following hub. Args: includeToken?"
+            hub_read_devices: [
+                description: "Read-only device inspection: list devices with current states; inspect one device in summary, configuration, or sectioned details mode; wait for an attribute to reach a value on one device or several; read device/location event history; search Hubitat's compatible-device catalog; and read Hub Mesh (hub-to-hub device/variable sharing between Hubitat hubs on the LAN). All operations are read-only; device commands, updates, and Hub Mesh writes live in hub_manage_devices.",
+                tools: ["hub_list_devices", "hub_get_device", "hub_list_device_events", "hub_get_compatible_devices", "hub_get_hub_mesh"],
+                summaries: [
+                    hub_list_devices: "List devices with current states from the hub's Devices page; format='context' = plain-text house snapshot (mode + one line per device). Args: scope? (authorized/all/owned), format? (summary/detailed/ids/context), labelFilter?, capabilityFilter?, roomFilter?, disabled?, staleHours?, changedSince?, stateFilter?, attributeNames?, fields?, limit?, cursor?, deviceIds?, waitFor? (needs deviceIds, max 20: block until an attribute matches, mode any/all)",
+                    hub_get_device: "Inspect one device. Args: deviceId, mode? (summary/configuration/details), sections? (details mode), fields? (configuration/details field selector), cursor? (continue one oversized scalar), waitFor? (summary mode: block until an attribute matches). Configuration mode discovers editable fields, saved preferences, driver identity, and read status before an update.",
+                    hub_list_device_events: "Recent device events, a time-windowed history (hoursBack, max 168), an absolute bookmark (since -- events after an exact timestamp; round-trip a returned date) with an optional end (until), per-app events (appId), or location and hub events (mode/HSM/hub-variable, reboots/low memory; omit deviceId/appId). Args: deviceId?, appId?, hoursBack?, since?, until?, attribute?, limit?",
+                    hub_get_compatible_devices: "Search Hubitat's compatible-device catalog (brands/models + pairing/exclude/factory-reset instructions). Args: query?, brand?, protocol?, deviceType?, includeInstructions?, cursor?",
+                    hub_get_hub_mesh: "Read Hub Mesh (hub-to-hub device/variable sharing on the LAN): enabled state, peer hubs, shared/linked devices + hub variables, sync interval, mode-following hub. Args: includeToken?"
+                ],
+                searchHints: [
+                    hub_list_devices: "show all devices switches lights sensors locks state inventory enumerate context summary snapshot overview house whats on right now changed since room stale disabled virtual owned deviceIds wait until poll verify confirm batch multiple devices any all converge across",
+                    hub_get_device: "device detail capabilities attributes commands info inspect one configuration editable fields preferences driver identity saved settings read attribute value wait until poll threshold sensor verify state changed inclusion compare numeric range debounce stable",
+                    hub_list_device_events: "device history events timeline recent location mode hsm variable activity hub reboot restart low memory lowMemory startup app rule automation emitted since bookmark timestamp after new events change watch why caused produced by triggered button command source provenance",
+                    hub_get_compatible_devices: "compatible devices catalog supported hardware brands models pairing join exclude factory reset instructions how to pair driver protocol zigbee zwave matter lan",
+                    hub_get_hub_mesh: "hub mesh share devices between hubs link remote second hub peer hubs multi hub connect two hubs mesh token follow modes another hub sync interval linked device shared variable hub to hub"
+                ]
             ],
-            searchHints: [
-                hub_list_devices: "show all devices switches lights sensors locks state inventory enumerate context summary snapshot overview house whats on right now changed since room stale disabled virtual owned deviceIds wait until poll verify confirm batch multiple devices any all converge across",
-                hub_get_device: "device detail capabilities attributes commands info inspect one configuration editable fields preferences driver identity saved settings read attribute value wait until poll threshold sensor verify state changed inclusion compare numeric range debounce stable",
-                hub_list_device_events: "device history events timeline recent location mode hsm variable activity hub reboot restart low memory lowMemory startup app rule automation emitted since bookmark timestamp after new events change watch why caused produced by triggered button command source provenance",
-                hub_get_compatible_devices: "compatible devices catalog supported hardware brands models pairing join exclude factory reset instructions how to pair driver protocol zigbee zwave matter lan",
-                hub_get_hub_mesh: "hub mesh share devices between hubs link remote second hub peer hubs multi hub connect two hubs mesh token follow modes another hub sync interval linked device shared variable hub to hub"
-            ]
-        ],
-        hub_read_rooms: [
-            description: "Read-only room inspection: list rooms, and read one room's devices and their current states by id. Room create/update/delete live in hub_manage_rooms.",
-            tools: ["hub_list_rooms", "hub_get_room"],
-            summaries: [
-                hub_list_rooms: "List rooms (id, name, device ids). Args: cursor?",
-                hub_get_room: "Read one room's devices and their current states. Args: roomId"
+            hub_read_rooms: [
+                description: "Read-only room inspection: list rooms, and read one room's devices and their current states by id. Room create/update/delete live in hub_manage_rooms.",
+                tools: ["hub_list_rooms", "hub_get_room"],
+                summaries: [
+                    hub_list_rooms: "List rooms (id, name, device ids). Args: cursor?",
+                    hub_get_room: "Read one room's devices and their current states. Args: roomId"
+                ],
+                searchHints: [
+                    hub_list_rooms: "show all locations areas groups rooms",
+                    hub_get_room: "view read one location area group room devices states"
+                ]
             ],
-            searchHints: [
-                hub_list_rooms: "show all locations areas groups rooms",
-                hub_get_room: "view read one location area group room devices states"
-            ]
-        ],
-        hub_read_files: [
-            description: "Read-only hub File Manager access: list files and read file content. All operations are read-only; write/delete live in hub_manage_files.",
-            tools: ["hub_list_files", "hub_read_file"],
-            summaries: [
-                hub_list_files: "List files and subfolders in File Manager (names, sizes, download base, free space). Args: filter, folder, cursor",
-                hub_read_file: "Read file content. Args: fileName, offset, length"
+            hub_read_files: [
+                description: "Read-only hub File Manager access: list files and read file content. All operations are read-only; write/delete live in hub_manage_files.",
+                tools: ["hub_list_files", "hub_read_file"],
+                summaries: [
+                    hub_list_files: "List files and subfolders in File Manager (names, sizes, download base, free space). Args: filter, folder, cursor",
+                    hub_read_file: "Read file content. Args: fileName, offset, length"
+                ],
+                searchHints: [
+                    hub_list_files: "show uploaded stored csv json text data files filter search name substring backup",
+                    hub_read_file: "view open contents download stored data file"
+                ]
             ],
-            searchHints: [
-                hub_list_files: "show uploaded stored csv json text data files filter search name substring backup",
-                hub_read_file: "view open contents download stored data file"
-            ]
-        ],
-        hub_read_variables: [
-            description: "Read-only hub-variable inspection: list all variables (with type/connector linkage), get one variable's value + metadata (optionally the apps that reference it and its recent changes). All operations are read-only; variable create/set/delete and connectors live in hub_manage_variables.",
-            tools: ["hub_list_variables", "hub_get_variable"],
-            summaries: [
-                hub_list_variables: "List all hub variables (with type, connector and Hub Mesh sharing) and rule-engine variables. Args: type, cursor",
-                hub_get_variable: "Get a variable's value + metadata (type, deviceId, attribute). includeDependents=true also lists the apps that reference a hub variable plus its connector and Hub Mesh details; includeHistory=true adds its changes from the last 24 hours. Other windows: hub_list_device_events(attribute='variable:<name>'), no deviceId/appId. Args: name, includeDependents?, includeHistory?"
+            hub_read_variables: [
+                description: "Read-only hub-variable inspection: list all variables (with type/connector linkage), get one variable's value + metadata (optionally the apps that reference it and its recent changes). All operations are read-only; variable create/set/delete and connectors live in hub_manage_variables.",
+                tools: ["hub_list_variables", "hub_get_variable"],
+                summaries: [
+                    hub_list_variables: "List all hub variables (with type, connector and Hub Mesh sharing) and rule-engine variables. Args: type, cursor",
+                    hub_get_variable: "Get a variable's value + metadata (type, deviceId, attribute). includeDependents=true also lists the apps that reference a hub variable plus its connector and Hub Mesh details; includeHistory=true adds its changes from the last 24 hours. Other windows: hub_list_device_events(attribute='variable:<name>'), no deviceId/appId. Args: name, includeDependents?, includeHistory?"
+                ],
+                searchHints: [
+                    hub_list_variables: "show all global state connector variables",
+                    hub_get_variable: "read fetch lookup global state variable which apps use reference depend on dependents consumers in use before rename delete history changes"
+                ]
             ],
-            searchHints: [
-                hub_list_variables: "show all global state connector variables",
-                hub_get_variable: "read fetch lookup global state variable which apps use reference depend on dependents consumers in use before rename delete history changes"
-            ]
-        ],
-        hub_manage_devices: [
-            description: "Control and inspect devices: send commands; inspect configuration before changing identity, preferences, native properties, integration assignments, or driver; create a device from a driver type; and swap/replace a device across all referencing apps; plus Hub Mesh read+write (hub-to-hub device/variable sharing between Hubitat hubs on the LAN — enable/disable, sync interval, follow a peer's modes, peer mesh token). Device and Hub Mesh reads are also in hub_read_devices.",
-            tools: ["hub_call_device_command", "hub_call_device_swap", "hub_call_device_replace", "hub_update_device", "hub_create_device", "hub_list_devices", "hub_get_device", "hub_list_device_events", "hub_get_hub_mesh", "hub_update_hub_mesh"],
-            summaries: [
-                hub_call_device_command: "Send one device command, or batch up to 20 mixed commands in one call (commands cannot be combined with waitFor). Args: deviceId, command, parameters?, waitFor? | commands: [{deviceId, command, parameters?}]",
-                hub_call_device_swap: "Swap a device: apps/rules using fromDeviceId run on toDeviceId's hardware afterwards (the hub exchanges the two identities). Args: fromDeviceId, toDeviceId, confirm",
-                hub_call_device_replace: "Replace a dead device's hardware while KEEPING its id + all app/rule references (re-points to newDeviceId; listOptions=true reads compatible candidates). Args: oldDeviceId, newDeviceId?, listOptions?, confirm",
-                hub_update_device: "Change a device's Device Info fields, driver preferences, assistants or enabled state after hub_get_device(mode='configuration'). Args: deviceId, fields?, preferences?, confirm (for requiresConfirmation fields)",
-                hub_create_device: "Create a device from a driver-type id (hub_list_drivers include='all'); for LAN/integration/software drivers, NOT radio hardware (pair those). Args: deviceTypeId, label?, confirm",
-                hub_list_devices: "List devices with current states from the hub's Devices page; format='context' = plain-text house snapshot. Args: scope?, format?, labelFilter?, capabilityFilter?, roomFilter?, disabled?, staleHours?, changedSince?, stateFilter?, attributeNames?, fields?, limit?, cursor?, deviceIds?, waitFor? (needs deviceIds, max 20: block until an attribute matches, mode any/all)",
-                hub_get_device: "Inspect one device. Args: deviceId, mode? (summary/configuration/details), sections? (details mode), fields? (configuration/details field selector), cursor? (continue one oversized scalar), waitFor? (summary mode: block until an attribute matches). Configuration mode discovers editable fields and preference definitions/current values before an update.",
-                hub_list_device_events: "Recent device events, a time-windowed history, an absolute bookmark (since) with an optional end (until), per-app events (appId), or location and hub events (reboots, low memory). Args: deviceId?, appId?, hoursBack?, since?, until?, attribute?, limit?",
-                hub_get_hub_mesh: "Read Hub Mesh (hub-to-hub device/variable sharing on the LAN): enabled state, peer hubs, shared/linked devices + hub variables, sync interval, mode-following hub. Args: includeToken?",
-                hub_update_hub_mesh: "Change Hub Mesh settings (enable/disable needs a hub reboot; per-device sharing is hub_update_device fields.meshEnabled). Args: enabled?, fullRefreshInterval? (0/120/300/3600), modeHubId? ('none'=local modes), peerHubId?+peerToken?"
+            hub_manage_devices: [
+                description: "Control and inspect devices: send commands; inspect configuration before changing identity, preferences, native properties, integration assignments, or driver; create a device from a driver type; and swap/replace a device across all referencing apps; plus Hub Mesh read+write (hub-to-hub device/variable sharing between Hubitat hubs on the LAN — enable/disable, sync interval, follow a peer's modes, peer mesh token). Device and Hub Mesh reads are also in hub_read_devices.",
+                tools: ["hub_call_device_command", "hub_call_device_swap", "hub_call_device_replace", "hub_update_device", "hub_create_device", "hub_list_devices", "hub_get_device", "hub_list_device_events", "hub_get_hub_mesh", "hub_update_hub_mesh"],
+                summaries: [
+                    hub_call_device_command: "Send one device command, or batch up to 20 mixed commands in one call (commands cannot be combined with waitFor). Args: deviceId, command, parameters?, waitFor? | commands: [{deviceId, command, parameters?}]",
+                    hub_call_device_swap: "Swap a device: apps/rules using fromDeviceId run on toDeviceId's hardware afterwards (the hub exchanges the two identities). Args: fromDeviceId, toDeviceId, confirm",
+                    hub_call_device_replace: "Replace a dead device's hardware while KEEPING its id + all app/rule references (re-points to newDeviceId; listOptions=true reads compatible candidates). Args: oldDeviceId, newDeviceId?, listOptions?, confirm",
+                    hub_update_device: "Change a device's Device Info fields, driver preferences, assistants or enabled state after hub_get_device(mode='configuration'). Args: deviceId, fields?, preferences?, confirm (for requiresConfirmation fields)",
+                    hub_create_device: "Create a device from a driver-type id (hub_list_drivers include='all'); for LAN/integration/software drivers, NOT radio hardware (pair those). Args: deviceTypeId, label?, confirm",
+                    hub_list_devices: "List devices with current states from the hub's Devices page; format='context' = plain-text house snapshot. Args: scope?, format?, labelFilter?, capabilityFilter?, roomFilter?, disabled?, staleHours?, changedSince?, stateFilter?, attributeNames?, fields?, limit?, cursor?, deviceIds?, waitFor? (needs deviceIds, max 20: block until an attribute matches, mode any/all)",
+                    hub_get_device: "Inspect one device. Args: deviceId, mode? (summary/configuration/details), sections? (details mode), fields? (configuration/details field selector), cursor? (continue one oversized scalar), waitFor? (summary mode: block until an attribute matches). Configuration mode discovers editable fields and preference definitions/current values before an update.",
+                    hub_list_device_events: "Recent device events, a time-windowed history, an absolute bookmark (since) with an optional end (until), per-app events (appId), or location and hub events (reboots, low memory). Args: deviceId?, appId?, hoursBack?, since?, until?, attribute?, limit?",
+                    hub_get_hub_mesh: "Read Hub Mesh (hub-to-hub device/variable sharing on the LAN): enabled state, peer hubs, shared/linked devices + hub variables, sync interval, mode-following hub. Args: includeToken?",
+                    hub_update_hub_mesh: "Change Hub Mesh settings (enable/disable needs a hub reboot; per-device sharing is hub_update_device fields.meshEnabled). Args: enabled?, fullRefreshInterval? (0/120/300/3600), modeHubId? ('none'=local modes), peerHubId?+peerToken?"
+                ],
+                searchHints: [
+                    hub_call_device_command: "send command control turn on off set level dim lock unlock device run batch multiple several devices mixed commands ad hoc one call",
+                    hub_call_device_swap: "swap replace device exchange identities move automations new hardware retire failing hardware",
+                    hub_call_device_replace: "replace device hardware failed dead broken re-point preserve keep id references rules dashboard compatible replacement candidates getReplacementOptions",
+                    hub_update_device: "rename relabel move room device edit configuration preferences driver type zigbee history limits dashboard mesh retry homekit alexa google assistant tags",
+                    hub_create_device: "create add device from driver type instantiate lan integration cloud software component install new deviceTypeId driverId",
+                    hub_list_devices: "show all devices switches lights sensors locks state inventory context summary snapshot overview house whats on right now changed since room stale disabled virtual owned deviceIds wait until poll verify confirm batch multiple devices any all converge across",
+                    hub_get_device: "device detail capabilities attributes commands info inspect one configuration editable fields preferences driver identity saved settings read attribute value wait until poll threshold sensor verify state changed inclusion compare numeric range debounce stable",
+                    hub_list_device_events: "device history events timeline recent location mode hsm variable activity hub reboot restart low memory lowMemory startup app rule automation emitted since bookmark timestamp after new events change watch why caused produced by triggered button command source provenance",
+                    hub_get_hub_mesh: "hub mesh share devices between hubs link remote second hub peer hubs multi hub connect two hubs mesh token follow modes another hub sync interval linked device shared variable hub to hub",
+                    hub_update_hub_mesh: "enable disable hub mesh share devices between hubs link remote second hub peer hubs multi hub connect two hubs mesh token follow modes another hub sync interval full refresh linked device hub to hub"
+                ]
             ],
-            searchHints: [
-                hub_call_device_command: "send command control turn on off set level dim lock unlock device run batch multiple several devices mixed commands ad hoc one call",
-                hub_call_device_swap: "swap replace device exchange identities move automations new hardware retire failing hardware",
-                hub_call_device_replace: "replace device hardware failed dead broken re-point preserve keep id references rules dashboard compatible replacement candidates getReplacementOptions",
-                hub_update_device: "rename relabel move room device edit configuration preferences driver type zigbee history limits dashboard mesh retry homekit alexa google assistant tags",
-                hub_create_device: "create add device from driver type instantiate lan integration cloud software component install new deviceTypeId driverId",
-                hub_list_devices: "show all devices switches lights sensors locks state inventory context summary snapshot overview house whats on right now changed since room stale disabled virtual owned deviceIds wait until poll verify confirm batch multiple devices any all converge across",
-                hub_get_device: "device detail capabilities attributes commands info inspect one configuration editable fields preferences driver identity saved settings read attribute value wait until poll threshold sensor verify state changed inclusion compare numeric range debounce stable",
-                hub_list_device_events: "device history events timeline recent location mode hsm variable activity hub reboot restart low memory lowMemory startup app rule automation emitted since bookmark timestamp after new events change watch why caused produced by triggered button command source provenance",
-                hub_get_hub_mesh: "hub mesh share devices between hubs link remote second hub peer hubs multi hub connect two hubs mesh token follow modes another hub sync interval linked device shared variable hub to hub",
-                hub_update_hub_mesh: "enable disable hub mesh share devices between hubs link remote second hub peer hubs multi hub connect two hubs mesh token follow modes another hub sync interval full refresh linked device hub to hub"
-            ]
-        ],
-        hub_manage_rule_machine: [
-            description: "Native Rule Machine authoring and runtime control. hub_set_rule provides read/create/update/form operations; call without operation for help or without confirm for a write-operation schema. Confirmed writes require a recent hub backup. Use hub_delete_native_app to delete a rule. Visual Rules Builder has dedicated tools; read-only rule diagnostics are in hub_read_rules.",
-            tools: ["hub_set_rule", "hub_list_rules", "hub_call_rule", "hub_set_rule_private_boolean", "hub_get_rule", "hub_delete_native_app", "hub_get_visual_rule", "hub_set_visual_rule", "hub_delete_visual_rule"],
-            summaries: [
-                hub_set_rule: "Read, create, update or use native Rule Machine forms. Args: operation?, ruleId?, args?, confirm?. Omit operation for help; unconfirmed writes return schemas.",
-                hub_list_rules: "List the Rule Machine 5.x rules with IDs, labels and status. Button Rules are listed by hub_list_apps and Visual Rules by hub_get_visual_rule",
-                hub_call_rule: "Run the actions of one or more rules, or stop, start, pause or resume them, through each rule's own page buttons (a Visual Rule: pause, resume, and actions on a 2.0 rule). Args: ruleId (id or array of ids), action (actions/stop/start/pause/resume, required)",
-                hub_set_rule_private_boolean: "Set the private boolean of one or more Rule Machine rules or Button Rules. Args: ruleId (id or array of ids), value (bool)",
-                hub_get_rule: "Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken, broken rows by native id, paused, stopped, private boolean, disabled rows, block structure, live subscription and job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. Args: ruleId, sections?, cursor?, limit?",
-                hub_delete_native_app: "Delete any classic native app incl. RM rules (soft by default, force=true for hard). Auto-backs-up first. Args: appId, force (opt), confirm.",
-                hub_get_visual_rule: "List Visual Rules Builder rules (omit appId) or read one rule's full JSON definition + format. Args: appId?",
-                hub_set_visual_rule: "Create or update a Visual Rules Builder rule — VRB is the primary rule engine; one JSON write with if/then/else gating. Use native document tools for supported RM structures. Args: appId (omit=create), name, definition, paused (opt), confirm.",
-                hub_delete_visual_rule: "Delete a Visual Rules Builder rule (type-gated; returns the pre-delete definition for recovery). Args: appId, confirm."
+            hub_manage_rule_machine: [
+                description: "Native Rule Machine authoring and runtime control. hub_set_rule provides read/create/update/form operations; call without operation for help or without confirm for a write-operation schema. Confirmed writes require a recent hub backup. Use hub_delete_native_app to delete a rule. Visual Rules Builder has dedicated tools; read-only rule diagnostics are in hub_read_rules.",
+                tools: ["hub_set_rule", "hub_list_rules", "hub_call_rule", "hub_set_rule_private_boolean", "hub_get_rule", "hub_delete_native_app", "hub_get_visual_rule", "hub_set_visual_rule", "hub_delete_visual_rule"],
+                summaries: [
+                    hub_set_rule: "Read, create, update or use native Rule Machine forms. Args: operation?, ruleId?, args?, confirm?. Omit operation for help; unconfirmed writes return schemas.",
+                    hub_list_rules: "List the Rule Machine 5.x rules with IDs, labels and status. Button Rules are listed by hub_list_apps and Visual Rules by hub_get_visual_rule",
+                    hub_call_rule: "Run the actions of one or more rules, or stop, start, pause or resume them, through each rule's own page buttons (a Visual Rule: pause, resume, and actions on a 2.0 rule). Args: ruleId (id or array of ids), action (actions/stop/start/pause/resume, required)",
+                    hub_set_rule_private_boolean: "Set the private boolean of one or more Rule Machine rules or Button Rules. Args: ruleId (id or array of ids), value (bool)",
+                    hub_get_rule: "Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken, broken rows by native id, paused, stopped, private boolean, disabled rows, block structure, live subscription and job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. Args: ruleId, sections?, cursor?, limit?",
+                    hub_delete_native_app: "Delete any classic native app incl. RM rules (soft by default, force=true for hard). Auto-backs-up first. Args: appId, force (opt), confirm.",
+                    hub_get_visual_rule: "List Visual Rules Builder rules (omit appId) or read one rule's full JSON definition + format. Args: appId?",
+                    hub_set_visual_rule: "Create or update a Visual Rules Builder rule — VRB is the primary rule engine; one JSON write with if/then/else gating. Use native document tools for supported RM structures. Args: appId (omit=create), name, definition, paused (opt), confirm.",
+                    hub_delete_visual_rule: "Delete a Visual Rules Builder rule (type-gated; returns the pre-delete definition for recovery). Args: appId, confirm."
+                ],
+                searchHints: [
+                    hub_set_rule: "Read, create, update or use native Rule Machine forms. Args: operation?, ruleId?, args?, confirm?. Omit operation for help; unconfirmed writes return schemas.",
+                    hub_list_rules: "rule machine rules native builtin automation list enumerate RM",
+                    hub_call_rule: "trigger fire execute run actions native rule machine rule visual rule stop start pause resume unpause",
+                    hub_set_rule_private_boolean: "private boolean flag rule machine rule condition",
+                    hub_get_rule: "read get show inspect rule machine rule document actions conditions triggers expressions settings local variables allLocalVars broken validate health diagnostic broken trigger broken action stopped paused private boolean disabled actions visual rules builder button controller basic rule classic app validationErrors",
+                    hub_delete_native_app: "remove delete destroy rule machine rule native app classic smartapp",
+                    hub_get_visual_rule: "visual rules builder VRB read list show inspect automation json definition when then else nodes graph",
+                    hub_set_visual_rule: "visual rules builder VRB create edit update make automation rule motion light contact alert schedule json primary engine if then else",
+                    hub_delete_visual_rule: "visual rules builder VRB remove delete destroy automation rule"
+                ]
             ],
-            searchHints: [
-                hub_set_rule: "Read, create, update or use native Rule Machine forms. Args: operation?, ruleId?, args?, confirm?. Omit operation for help; unconfirmed writes return schemas.",
-                hub_list_rules: "rule machine rules native builtin automation list enumerate RM",
-                hub_call_rule: "trigger fire execute run actions native rule machine rule visual rule stop start pause resume unpause",
-                hub_set_rule_private_boolean: "private boolean flag rule machine rule condition",
-                hub_get_rule: "read get show inspect rule machine rule document actions conditions triggers expressions settings local variables allLocalVars broken validate health diagnostic broken trigger broken action stopped paused private boolean disabled actions visual rules builder button controller basic rule classic app validationErrors",
-                hub_delete_native_app: "remove delete destroy rule machine rule native app classic smartapp",
-                hub_get_visual_rule: "visual rules builder VRB read list show inspect automation json definition when then else nodes graph",
-                hub_set_visual_rule: "visual rules builder VRB create edit update make automation rule motion light contact alert schedule json primary engine if then else",
-                hub_delete_visual_rule: "visual rules builder VRB remove delete destroy automation rule"
-            ]
-        ],
-        hub_manage_dashboards: [
-            description: "Manage Hubitat dashboards -- both Easy Dashboards and legacy Hubitat® Dashboards: list, view, create or copy, update, and delete. Easy update REPLACES the config wholesale (read it first with hub_get_dashboard); legacy update edits name, authorized devices, or the tile layout (grid, background, colors) either wholesale or via granular tile ops. Delete is destructive (confirm + recent backup). Reads are also in hub_read_dashboards.",
-            tools: ["hub_list_dashboards", "hub_get_dashboard", "hub_create_dashboard", "hub_update_dashboard", "hub_delete_dashboard"],
-            summaries: [
-                hub_list_dashboards: "List Easy + legacy Hubitat® Dashboards (id, name, type). Args: cursor?",
-                hub_get_dashboard: "Get one dashboard's full config by id: Easy tiles/theme or legacy layout. Args: dashboardId",
-                hub_create_dashboard: "Create an Easy or empty legacy dashboard, or copy one. Args: name, type?, deviceIds, options? | sourceId, name?",
-                hub_update_dashboard: "Update by id: Easy wholesale, or legacy name/deviceIds/layout (or tile ops). Args: dashboardId, name?, deviceIds?, options?/layout?/addTiles?/updateTiles?/removeTileIds?/setOptions?",
-                hub_delete_dashboard: "Permanently delete an Easy or legacy dashboard (DESTRUCTIVE). Args: dashboardId, confirm=true"
+            hub_manage_dashboards: [
+                description: "Manage Hubitat dashboards -- both Easy Dashboards and legacy Hubitat® Dashboards: list, view, create or copy, update, and delete. Easy update REPLACES the config wholesale (read it first with hub_get_dashboard); legacy update edits name, authorized devices, or the tile layout (grid, background, colors) either wholesale or via granular tile ops. Delete is destructive (confirm + recent backup). Reads are also in hub_read_dashboards.",
+                tools: ["hub_list_dashboards", "hub_get_dashboard", "hub_create_dashboard", "hub_update_dashboard", "hub_delete_dashboard"],
+                summaries: [
+                    hub_list_dashboards: "List Easy + legacy Hubitat® Dashboards (id, name, type). Args: cursor?",
+                    hub_get_dashboard: "Get one dashboard's full config by id: Easy tiles/theme or legacy layout. Args: dashboardId",
+                    hub_create_dashboard: "Create an Easy or empty legacy dashboard, or copy one. Args: name, type?, deviceIds, options? | sourceId, name?",
+                    hub_update_dashboard: "Update by id: Easy wholesale, or legacy name/deviceIds/layout (or tile ops). Args: dashboardId, name?, deviceIds?, options?/layout?/addTiles?/updateTiles?/removeTileIds?/setOptions?",
+                    hub_delete_dashboard: "Permanently delete an Easy or legacy dashboard (DESTRUCTIVE). Args: dashboardId, confirm=true"
+                ],
+                searchHints: [
+                    hub_list_dashboards: "list show easy legacy hubitat dashboards dashboard tiles panels touch UI screen wall tablet",
+                    hub_get_dashboard: "view read inspect easy legacy hubitat dashboard tiles layout grid template config one",
+                    hub_create_dashboard: "add new copy duplicate clone easy legacy hubitat dashboard tiles devices layout template panel touch screen wall tablet build",
+                    hub_update_dashboard: "edit modify change replace easy legacy hubitat dashboard tile layout grid background color move resize template devices theme navigation config",
+                    hub_delete_dashboard: "remove delete destroy easy legacy hubitat dashboard panel tiles"
+                ]
             ],
-            searchHints: [
-                hub_list_dashboards: "list show easy legacy hubitat dashboards dashboard tiles panels touch UI screen wall tablet",
-                hub_get_dashboard: "view read inspect easy legacy hubitat dashboard tiles layout grid template config one",
-                hub_create_dashboard: "add new copy duplicate clone easy legacy hubitat dashboard tiles devices layout template panel touch screen wall tablet build",
-                hub_update_dashboard: "edit modify change replace easy legacy hubitat dashboard tile layout grid background color move resize template devices theme navigation config",
-                hub_delete_dashboard: "remove delete destroy easy legacy hubitat dashboard panel tiles"
-            ]
-        ],
-        hub_read_dashboards: [
-            description: "Read-only dashboard inspection: list dashboards (Easy and legacy Hubitat®) and view one dashboard's full config -- Easy tiles/navigation/theme/devices, or a legacy dashboard's authorized devices and tile layout (grid, colors). Create/copy/update/delete live in hub_manage_dashboards.",
-            tools: ["hub_list_dashboards", "hub_get_dashboard"],
-            summaries: [
-                hub_list_dashboards: "List Easy + legacy Hubitat® Dashboards (id, name, type). Args: cursor?",
-                hub_get_dashboard: "Get one dashboard's full config by id: Easy tiles/theme or legacy layout. Args: dashboardId"
-            ],
-            searchHints: [
-                hub_list_dashboards: "list show easy legacy hubitat dashboards dashboard tiles panels touch UI screen wall tablet read",
-                hub_get_dashboard: "view read inspect easy legacy hubitat dashboard tiles layout grid template config one read"
+            hub_read_dashboards: [
+                description: "Read-only dashboard inspection: list dashboards (Easy and legacy Hubitat®) and view one dashboard's full config -- Easy tiles/navigation/theme/devices, or a legacy dashboard's authorized devices and tile layout (grid, colors). Create/copy/update/delete live in hub_manage_dashboards.",
+                tools: ["hub_list_dashboards", "hub_get_dashboard"],
+                summaries: [
+                    hub_list_dashboards: "List Easy + legacy Hubitat® Dashboards (id, name, type). Args: cursor?",
+                    hub_get_dashboard: "Get one dashboard's full config by id: Easy tiles/theme or legacy layout. Args: dashboardId"
+                ],
+                searchHints: [
+                    hub_list_dashboards: "list show easy legacy hubitat dashboards dashboard tiles panels touch UI screen wall tablet read",
+                    hub_get_dashboard: "view read inspect easy legacy hubitat dashboard tiles layout grid template config one read"
+                ]
             ]
         ]
-    ]
-    return _toolMetadataPut("getGatewayConfig", built)
+        return _toolMetadataPut("getGatewayConfig", built)
+    }.call(null)
 }
 def getCustomEngineMode() {
     if (settings.enableCustomRuleEngine == true) return "full"
@@ -32461,222 +32467,224 @@ def executeTool(toolName, args, boolean bpsChecked = false) {
         try { return _executeToolWithLoadLimiterRetry(toolName, args, bpsChecked) }
         finally { loadLimiterRetryActive = false }
     }
-    if (args instanceof Map && args.containsKey("opToken")) {
-        throw new IllegalArgumentException("opToken was removed: slow writes now continue automatically via standard MCP requestState, which also provides the idempotent replay opToken used to. Remove the opToken argument and update your client's tool catalog. See hub_get_tool_guide(section='slow_ops').")
-    }
-    def isGatewayName = getGatewayConfig().containsKey(toolName)
-    if (!isGatewayName) {
-        boolean isReadShapedWrite = _isDeviceReplaceOptionsOnlyCall(toolName, args) || _isRuleReadCall(toolName, args)
-        if (isReadShapedWrite) {
-            if (settings.enableRead == false) {
-                throw new IllegalArgumentException("Read tools are disabled. Enable 'Read Tools' in MCP Rule Server app settings to use ${toolName} for this read operation.")
-            }
-        } else if (getReadOnlyToolNames().contains(toolName)) {
-            if (settings.enableRead == false) {
-                throw new IllegalArgumentException("Read tools are disabled. Enable 'Read Tools' in MCP Rule Server app settings to use ${toolName}.")
-            }
-        } else if (settings.enableWrite == false) {
-            throw new IllegalArgumentException("Write tools are disabled. Enable 'Write Tools' in MCP Rule Server app settings to use ${toolName}.")
+    return { wrapped ->
+        if (args instanceof Map && args.containsKey("opToken")) {
+            throw new IllegalArgumentException("opToken was removed: slow writes now continue automatically via standard MCP requestState, which also provides the idempotent replay opToken used to. Remove the opToken argument and update your client's tool catalog. See hub_get_tool_guide(section='slow_ops').")
         }
-    }
-    String clientDenial = _clientToolDenial(toolName as String, args)
-    if (clientDenial != null) throw new IllegalArgumentException(clientDenial)
-    if (!isGatewayName && settings.enableMandatoryBPS != false
-            && !getReadOnlyToolNames().contains(toolName)
-            && !(toolName in ['hub_get_tool_guide', 'hub_update_mcp_settings'])
-            && !_isDeviceReplaceOptionsOnlyCall(toolName, args ?: [:])
-            && !_isRuleReadCall(toolName, args ?: [:])
-            && !(toolName == 'hub_set_native_app' && _isNativeAppSchemaOnlyCall(args))
-            && !(toolName == 'hub_update_package' && args instanceof Map && args.dryRun == true)
-            && !bpsChecked) {
-        String bpsSection = _bpsSectionForTool(toolName)
-        def bpsKey = hubBpsKeyFromArgs(args)
-        if (!hubBpsKeyAccepted(bpsSection, bpsKey)) {
-            throw new IllegalArgumentException(_bpsBlockMessage(bpsSection, bpsKey))
+        def isGatewayName = getGatewayConfig().containsKey(toolName)
+        if (!isGatewayName) {
+            boolean isReadShapedWrite = _isDeviceReplaceOptionsOnlyCall(toolName, args) || _isRuleReadCall(toolName, args)
+            if (isReadShapedWrite) {
+                if (settings.enableRead == false) {
+                    throw new IllegalArgumentException("Read tools are disabled. Enable 'Read Tools' in MCP Rule Server app settings to use ${toolName} for this read operation.")
+                }
+            } else if (getReadOnlyToolNames().contains(toolName)) {
+                if (settings.enableRead == false) {
+                    throw new IllegalArgumentException("Read tools are disabled. Enable 'Read Tools' in MCP Rule Server app settings to use ${toolName}.")
+                }
+            } else if (settings.enableWrite == false) {
+                throw new IllegalArgumentException("Write tools are disabled. Enable 'Write Tools' in MCP Rule Server app settings to use ${toolName}.")
+            }
         }
-    }
-    if (isGatewayName) {
-        if ((settings.disabled_gateways ?: []).contains(toolName)) {
+        String clientDenial = _clientToolDenial(toolName as String, args)
+        if (clientDenial != null) throw new IllegalArgumentException(clientDenial)
+        if (!isGatewayName && settings.enableMandatoryBPS != false
+                && !getReadOnlyToolNames().contains(toolName)
+                && !(toolName in ['hub_get_tool_guide', 'hub_update_mcp_settings'])
+                && !_isDeviceReplaceOptionsOnlyCall(toolName, args ?: [:])
+                && !_isRuleReadCall(toolName, args ?: [:])
+                && !(toolName == 'hub_set_native_app' && _isNativeAppSchemaOnlyCall(args))
+                && !(toolName == 'hub_update_package' && args instanceof Map && args.dryRun == true)
+                && !bpsChecked) {
+            String bpsSection = _bpsSectionForTool(toolName)
+            def bpsKey = hubBpsKeyFromArgs(args)
+            if (!hubBpsKeyAccepted(bpsSection, bpsKey)) {
+                throw new IllegalArgumentException(_bpsBlockMessage(bpsSection, bpsKey))
+            }
+        }
+        if (isGatewayName) {
+            if ((settings.disabled_gateways ?: []).contains(toolName)) {
+                throw new IllegalArgumentException("${toolName} is disabled in Advanced settings (Per-tool Overrides). Re-enable it in MCP Rule Server app settings.")
+            }
+        } else if (getEffectiveDisabledTools().contains(toolName)) {
             throw new IllegalArgumentException("${toolName} is disabled in Advanced settings (Per-tool Overrides). Re-enable it in MCP Rule Server app settings.")
         }
-    } else if (getEffectiveDisabledTools().contains(toolName)) {
-        throw new IllegalArgumentException("${toolName} is disabled in Advanced settings (Per-tool Overrides). Re-enable it in MCP Rule Server app settings.")
-    }
-    def customEngineMode = getCustomEngineMode()
-    def customReadonlyTools = ["hub_get_custom_rule", "hub_test_custom_rule",
-                               "hub_update_custom_rule"] as Set
-    if (toolName?.endsWith("_custom_rule")) {
-        if (customEngineMode == "off") {
-            throw new IllegalArgumentException("${toolName} is not available. 'Enable Custom Rule Engine' is OFF and the Read master is OFF. Turn on Custom Rule Engine to use the legacy custom-rule tools (hub_*_custom_rule), or use native Hubitat Rule Machine via hub_manage_native_rules_and_apps.")
-        }
-        if (customEngineMode == "readonly" && !customReadonlyTools.contains(toolName)) {
-            throw new IllegalArgumentException("${toolName} is not available in read-only mode. The Custom Rule Engine toggle is OFF. Turn it ON in MCP Rule Server settings to use create/delete/export/import/clone operations. NOTE: the custom MCP rule engine is legacy -- for new rule work prefer hub_manage_native_rules_and_apps.")
-        }
-    }
-    _rejectUnknownArgs(toolName, args)
-    if (deviceReadContext != null && _deviceSnapshotRead(toolName, args)) {
-        return _deviceReadSnapshot(toolName.toString(), args as Map, deviceReadContext)
-    }
-    switch (toolName) {
-        case "hub_list_devices": return toolListDevices(args)
-        case "hub_get_device": return toolGetDevice(args.deviceId, args.mode ?: "summary", args.sections, args.get("fields"), args.cursor, args.waitFor, args.__reqT0)
-        case "hub_call_device_command": return toolSendCommand(args.deviceId, args.command, args.parameters, args.waitFor, args.commands, args.__reqT0, args.includeState != false)
-        case "hub_call_device_swap": return toolCallDeviceSwap(args)
-        case "hub_call_device_replace": return toolCallDeviceReplace(args)
-        case "hub_list_device_events":
-            if (args.deviceId != null && args.appId != null)
-                throw new IllegalArgumentException("deviceId and appId are mutually exclusive. Pass deviceId for device events, appId for events emitted by an installed app/rule, or neither for location events.")
-            if (args.deviceId != null && args.hoursBack == null && args.attribute == null && args.since == null && args.until == null)
-                return toolGetDeviceEvents(args.deviceId, args.limit != null ? args.limit : 10)
-            return toolGetDeviceHistory(args)
-        case "hub_get_custom_rule":
-            if (args.detailed == true && args.ruleId == null)
-                throw new IllegalArgumentException("detailed=true requires a ruleId (it returns per-rule diagnostics). Omit detailed to list all rules.")
-            if (args.ruleId == null) return toolListRules(args)
-            if (args.detailed == true) return toolGetRuleDiagnostics(args)
-            return toolGetRule(args.ruleId)
-        case "hub_create_custom_rule": return toolCreateRule(args)
-        case "hub_update_custom_rule": return toolUpdateRule(args.ruleId, args, customEngineMode)
-        case "hub_delete_custom_rule": return toolDeleteRule(args)
-        case "hub_test_custom_rule": return toolTestRule(args.ruleId)
-        case "hub_get_info": return toolGetHubInfo(args)
-        case "hub_list_modes": return toolGetModes()
-        case "hub_manage_mode": return toolManageMode(args)
-        case "hub_set_mode_manager": return toolSetModeManager(args)
-        case "hub_list_variables": return toolListVariables(args)
-        case "hub_get_variable": return toolGetVariable(args)
-        case "hub_set_variable": return toolSetVariable(args)
-        case "hub_create_variable": return toolCreateVariable(args)
-        case "hub_delete_variable": return toolDeleteHubVariable(args)
-        case "hub_create_connector": return toolCreateConnector(args)
-        case "hub_delete_connector": return toolRemoveConnector(args)
-        case "hub_update_mcp_settings": return toolUpdateMcpSettings(args)
-        case "hub_update_package": return toolUpdatePackage(args)
-        case "hub_get_hsm_status": return toolGetHsmStatus()
-        case "hub_set_hsm": return toolSetHsm(args.armCommand)
-        case "hub_set_system_settings": return toolSetSystemSettings(args)
-        case "hub_get_hub_mesh": return toolGetHubMesh(args)
-        case "hub_update_hub_mesh": return toolUpdateHubMesh(args)
-        case "hub_list_captured_states": return toolListCapturedStates(args)
-        case "hub_delete_captured_state": return toolDeleteCapturedState(args)
-        case "hub_set_log_level": return toolSetLogLevel(args)
-        case "hub_report_issue": return toolGenerateBugReport(args)
-        case "hub_export_custom_rule": return toolExportRule(args)
-        case "hub_import_custom_rule": return toolImportRule(args)
-        case "hub_clone_custom_rule": return toolCloneRule(args)
-        case "hub_update_firmware": return toolUpdateFirmware(args)
-        case "hub_list_apps": return (args?.scope == "types") ? toolListHubApps(args) : toolListInstalledApps(args)
-        case "hub_list_drivers": return toolListHubDrivers(args)
-        case "hub_list_libraries": return toolListLibraries(args)
-        case "hub_get_radio_details": return toolGetRadioDetails(args)
-        case "hub_get_logs": return toolGetHubLogs(args)
-        case "hub_delete_logs": return toolDeleteLogs(args)
-        case "hub_get_metrics": return toolGetHubPerformance(args)
-        case "hub_get_device_health": return toolDeviceHealthCheck(args)
-        case "hub_get_memory_history": return toolGetMemoryHistory(args)
-        case "hub_call_gc": return toolForceGarbageCollection(args)
-        case "hub_create_backup": return toolCreateHubBackup(args)
-        case "hub_delete_backup": return toolDeleteHubBackup(args)
-        case "hub_reboot": return toolRebootHub(args)
-        case "hub_shutdown": return toolShutdownHub(args)
-        case "hub_set_zwave": return toolSetZwave(args)
-        case "hub_set_zigbee": return toolSetZigbee(args)
-        case "hub_call_zwave": return toolCallZwave(args)
-        case "hub_call_zigbee": return toolCallZigbee(args)
-        case "hub_call_matter": return toolCallMatter(args)
-        case "hub_call_destructive_ops": return toolCallDestructiveOps(args)
-        case "hub_delete_device": return toolDeleteDevice(args)
-        case "hub_manage_virtual_device": return toolManageVirtualDevice(args)
-        case "hub_update_device": return toolUpdateDevice(args)
-        case "hub_create_device": return toolCreateDevice(args)
-        case "hub_get_compatible_devices": return toolGetCompatibleDevices(args)
-        case "hub_list_rooms": return toolListRooms(args)
-        case "hub_get_room": return toolGetRoom(args)
-        case "hub_create_room": return toolCreateRoom(args)
-        case "hub_delete_room": return toolDeleteRoom(args)
-        case "hub_update_room": return toolUpdateRoom(args)
-        case "hub_set_rule": return toolSetRule(args)
-        case "hub_get_app_config": return toolGetAppConfig(args)
-        case "hub_get_source": return toolGetSource(args)
-        case "hub_create_app": return toolCreateApp(args)
-        case "hub_create_driver": return toolCreateDriver(args)
-        case "hub_update_app": return toolUpdateAppCode(args)
-        case "hub_update_driver": return toolUpdateDriverCode(args)
-        case "hub_delete_item": return toolDeleteItem(args)
-        case "hub_create_library": return toolCreateLibrary(args)
-        case "hub_update_library": return toolUpdateLibraryCode(args)
-        case "hub_install_bundle": return toolInstallBundle(args)
-        case "hub_list_bundles": return toolListBundles(args)
-        case "hub_delete_bundle": return toolDeleteBundle(args)
-        case "hub_export_bundle": return toolExportBundle(args)
-        case "hub_list_backups": return toolListItemBackups(args)
-        case "hub_get_backup": return toolGetItemBackup(args)
-        case "hub_restore_backup": return toolRestoreItemBackup(args)
-        case "hub_list_files": return toolListFiles(args)
-        case "hub_read_file": return toolReadFile(args)
-        case "hub_write_file": return toolWriteFile(args)
-        case "hub_delete_file": return toolDeleteFile(args)
-        case "hub_list_device_dependents": return toolGetDeviceInUseBy(args)
-        case "hub_list_hpm_packages": return toolListHpmPackagesWithDrift(args)
-        case "hub_list_rules": return toolListRmRules(args)
-        case "hub_call_rule": return toolRunRmRule(args)
-        case "hub_set_rule_private_boolean": return toolSetRmRuleBoolean(args)
-        case "hub_set_native_app": return toolSetNativeApp(args)
-        case "hub_set_app_disabled": return toolSetAppDisabled(args)
-        case "hub_delete_native_app": return toolDeleteNativeApp(args)
-        case "hub_clone_native_app": return toolCloneNativeApp(args)
-        case "hub_export_native_app": return toolExportNativeApp(args)
-        case "hub_import_native_app": return toolImportNativeApp(args)
-        case "hub_get_rule": return toolGetNativeRule(args)
-        case "hub_get_visual_rule": return toolGetVisualRule(args)
-        case "hub_set_visual_rule": return toolSetVisualRule(args)
-        case "hub_delete_visual_rule": return toolDeleteVisualRule(args)
-        case "hub_list_dashboards": return _dashboardPublic(toolListDashboards(args))
-        case "hub_get_dashboard": return _dashboardPublic(toolGetDashboard(args))
-        case "hub_create_dashboard": return _dashboardPublic(toolCreateDashboard(args))
-        case "hub_update_dashboard": return _dashboardPublic(toolUpdateDashboard(args))
-        case "hub_delete_dashboard": return toolDeleteDashboard(args)
-        case "hub_get_tool_guide": return toolGetToolGuide(args.section, args.cursor, [platformApiSearch: args.platformApiSearch, platformApiPage: args.platformApiPage])
-        case "hub_search_tools": return toolSearchTools(args)
-        case "hub_read_apps_code":
-        case "hub_read_devices":
-        case "hub_read_diagnostics":
-        case "hub_read_files":
-        case "hub_read_rooms":
-        case "hub_read_rules":
-        case "hub_read_variables":
-        case "hub_read_dashboards":
-        case "hub_manage_backup":
-        case "hub_manage_code":
-        case "hub_manage_custom_rules":
-        case "hub_manage_destructive_ops":
-        case "hub_manage_devices":
-        case "hub_manage_diagnostics":
-        case "hub_manage_files":
-        case "hub_manage_logs":
-        case "hub_manage_mcp":
-        case "hub_manage_native_rules_and_apps":
-        case "hub_manage_radio":
-        case "hub_manage_rooms":
-        case "hub_manage_rule_machine":
-        case "hub_manage_variables":
-        case "hub_manage_dashboards":
-            if (settings.useGateways == false) {
-                def visibleNames = getToolDefinitions()*.name as Set
-                def subTools = (getGatewayConfig()[toolName]?.tools ?: []).findAll { visibleNames.contains(it) }
-                def hint = subTools
-                    ? "Call the underlying tool directly: ${subTools.collect(this.&_externalToolName).join(', ')}. Refresh tools/list to see the flat catalog."
-                    : "All sub-tools of this gateway are also disabled by other server toggles (Read/Write masters or Custom Rule Engine). Enable those toggles or refresh tools/list."
-                return [
-                    isError: true,
-                    error: "Gateway tool '${_externalToolName(toolName as String)}' is disabled — useGateways is OFF in this server's preferences.",
-                    hint: hint
-                ]
+        def customEngineMode = getCustomEngineMode()
+        def customReadonlyTools = ["hub_get_custom_rule", "hub_test_custom_rule",
+                                   "hub_update_custom_rule"] as Set
+        if (toolName?.endsWith("_custom_rule")) {
+            if (customEngineMode == "off") {
+                throw new IllegalArgumentException("${toolName} is not available. 'Enable Custom Rule Engine' is OFF and the Read master is OFF. Turn on Custom Rule Engine to use the legacy custom-rule tools (hub_*_custom_rule), or use native Hubitat Rule Machine via hub_manage_native_rules_and_apps.")
             }
-            return handleGateway(toolName, args.tool, args.args, (args instanceof Map) ? args.__reqT0 : null, bpsChecked)
-        default:
-            throw new IllegalArgumentException("Unknown tool: ${_externalToolName(toolName as String)}")
-    }
+            if (customEngineMode == "readonly" && !customReadonlyTools.contains(toolName)) {
+                throw new IllegalArgumentException("${toolName} is not available in read-only mode. The Custom Rule Engine toggle is OFF. Turn it ON in MCP Rule Server settings to use create/delete/export/import/clone operations. NOTE: the custom MCP rule engine is legacy -- for new rule work prefer hub_manage_native_rules_and_apps.")
+            }
+        }
+        _rejectUnknownArgs(toolName, args)
+        if (deviceReadContext != null && _deviceSnapshotRead(toolName, args)) {
+            return _deviceReadSnapshot(toolName.toString(), args as Map, deviceReadContext)
+        }
+        switch (toolName) {
+            case "hub_list_devices": return toolListDevices(args)
+            case "hub_get_device": return toolGetDevice(args.deviceId, args.mode ?: "summary", args.sections, args.get("fields"), args.cursor, args.waitFor, args.__reqT0)
+            case "hub_call_device_command": return toolSendCommand(args.deviceId, args.command, args.parameters, args.waitFor, args.commands, args.__reqT0, args.includeState != false)
+            case "hub_call_device_swap": return toolCallDeviceSwap(args)
+            case "hub_call_device_replace": return toolCallDeviceReplace(args)
+            case "hub_list_device_events":
+                if (args.deviceId != null && args.appId != null)
+                    throw new IllegalArgumentException("deviceId and appId are mutually exclusive. Pass deviceId for device events, appId for events emitted by an installed app/rule, or neither for location events.")
+                if (args.deviceId != null && args.hoursBack == null && args.attribute == null && args.since == null && args.until == null)
+                    return toolGetDeviceEvents(args.deviceId, args.limit != null ? args.limit : 10)
+                return toolGetDeviceHistory(args)
+            case "hub_get_custom_rule":
+                if (args.detailed == true && args.ruleId == null)
+                    throw new IllegalArgumentException("detailed=true requires a ruleId (it returns per-rule diagnostics). Omit detailed to list all rules.")
+                if (args.ruleId == null) return toolListRules(args)
+                if (args.detailed == true) return toolGetRuleDiagnostics(args)
+                return toolGetRule(args.ruleId)
+            case "hub_create_custom_rule": return toolCreateRule(args)
+            case "hub_update_custom_rule": return toolUpdateRule(args.ruleId, args, customEngineMode)
+            case "hub_delete_custom_rule": return toolDeleteRule(args)
+            case "hub_test_custom_rule": return toolTestRule(args.ruleId)
+            case "hub_get_info": return toolGetHubInfo(args)
+            case "hub_list_modes": return toolGetModes()
+            case "hub_manage_mode": return toolManageMode(args)
+            case "hub_set_mode_manager": return toolSetModeManager(args)
+            case "hub_list_variables": return toolListVariables(args)
+            case "hub_get_variable": return toolGetVariable(args)
+            case "hub_set_variable": return toolSetVariable(args)
+            case "hub_create_variable": return toolCreateVariable(args)
+            case "hub_delete_variable": return toolDeleteHubVariable(args)
+            case "hub_create_connector": return toolCreateConnector(args)
+            case "hub_delete_connector": return toolRemoveConnector(args)
+            case "hub_update_mcp_settings": return toolUpdateMcpSettings(args)
+            case "hub_update_package": return toolUpdatePackage(args)
+            case "hub_get_hsm_status": return toolGetHsmStatus()
+            case "hub_set_hsm": return toolSetHsm(args.armCommand)
+            case "hub_set_system_settings": return toolSetSystemSettings(args)
+            case "hub_get_hub_mesh": return toolGetHubMesh(args)
+            case "hub_update_hub_mesh": return toolUpdateHubMesh(args)
+            case "hub_list_captured_states": return toolListCapturedStates(args)
+            case "hub_delete_captured_state": return toolDeleteCapturedState(args)
+            case "hub_set_log_level": return toolSetLogLevel(args)
+            case "hub_report_issue": return toolGenerateBugReport(args)
+            case "hub_export_custom_rule": return toolExportRule(args)
+            case "hub_import_custom_rule": return toolImportRule(args)
+            case "hub_clone_custom_rule": return toolCloneRule(args)
+            case "hub_update_firmware": return toolUpdateFirmware(args)
+            case "hub_list_apps": return (args?.scope == "types") ? toolListHubApps(args) : toolListInstalledApps(args)
+            case "hub_list_drivers": return toolListHubDrivers(args)
+            case "hub_list_libraries": return toolListLibraries(args)
+            case "hub_get_radio_details": return toolGetRadioDetails(args)
+            case "hub_get_logs": return toolGetHubLogs(args)
+            case "hub_delete_logs": return toolDeleteLogs(args)
+            case "hub_get_metrics": return toolGetHubPerformance(args)
+            case "hub_get_device_health": return toolDeviceHealthCheck(args)
+            case "hub_get_memory_history": return toolGetMemoryHistory(args)
+            case "hub_call_gc": return toolForceGarbageCollection(args)
+            case "hub_create_backup": return toolCreateHubBackup(args)
+            case "hub_delete_backup": return toolDeleteHubBackup(args)
+            case "hub_reboot": return toolRebootHub(args)
+            case "hub_shutdown": return toolShutdownHub(args)
+            case "hub_set_zwave": return toolSetZwave(args)
+            case "hub_set_zigbee": return toolSetZigbee(args)
+            case "hub_call_zwave": return toolCallZwave(args)
+            case "hub_call_zigbee": return toolCallZigbee(args)
+            case "hub_call_matter": return toolCallMatter(args)
+            case "hub_call_destructive_ops": return toolCallDestructiveOps(args)
+            case "hub_delete_device": return toolDeleteDevice(args)
+            case "hub_manage_virtual_device": return toolManageVirtualDevice(args)
+            case "hub_update_device": return toolUpdateDevice(args)
+            case "hub_create_device": return toolCreateDevice(args)
+            case "hub_get_compatible_devices": return toolGetCompatibleDevices(args)
+            case "hub_list_rooms": return toolListRooms(args)
+            case "hub_get_room": return toolGetRoom(args)
+            case "hub_create_room": return toolCreateRoom(args)
+            case "hub_delete_room": return toolDeleteRoom(args)
+            case "hub_update_room": return toolUpdateRoom(args)
+            case "hub_set_rule": return toolSetRule(args)
+            case "hub_get_app_config": return toolGetAppConfig(args)
+            case "hub_get_source": return toolGetSource(args)
+            case "hub_create_app": return toolCreateApp(args)
+            case "hub_create_driver": return toolCreateDriver(args)
+            case "hub_update_app": return toolUpdateAppCode(args)
+            case "hub_update_driver": return toolUpdateDriverCode(args)
+            case "hub_delete_item": return toolDeleteItem(args)
+            case "hub_create_library": return toolCreateLibrary(args)
+            case "hub_update_library": return toolUpdateLibraryCode(args)
+            case "hub_install_bundle": return toolInstallBundle(args)
+            case "hub_list_bundles": return toolListBundles(args)
+            case "hub_delete_bundle": return toolDeleteBundle(args)
+            case "hub_export_bundle": return toolExportBundle(args)
+            case "hub_list_backups": return toolListItemBackups(args)
+            case "hub_get_backup": return toolGetItemBackup(args)
+            case "hub_restore_backup": return toolRestoreItemBackup(args)
+            case "hub_list_files": return toolListFiles(args)
+            case "hub_read_file": return toolReadFile(args)
+            case "hub_write_file": return toolWriteFile(args)
+            case "hub_delete_file": return toolDeleteFile(args)
+            case "hub_list_device_dependents": return toolGetDeviceInUseBy(args)
+            case "hub_list_hpm_packages": return toolListHpmPackagesWithDrift(args)
+            case "hub_list_rules": return toolListRmRules(args)
+            case "hub_call_rule": return toolRunRmRule(args)
+            case "hub_set_rule_private_boolean": return toolSetRmRuleBoolean(args)
+            case "hub_set_native_app": return toolSetNativeApp(args)
+            case "hub_set_app_disabled": return toolSetAppDisabled(args)
+            case "hub_delete_native_app": return toolDeleteNativeApp(args)
+            case "hub_clone_native_app": return toolCloneNativeApp(args)
+            case "hub_export_native_app": return toolExportNativeApp(args)
+            case "hub_import_native_app": return toolImportNativeApp(args)
+            case "hub_get_rule": return toolGetNativeRule(args)
+            case "hub_get_visual_rule": return toolGetVisualRule(args)
+            case "hub_set_visual_rule": return toolSetVisualRule(args)
+            case "hub_delete_visual_rule": return toolDeleteVisualRule(args)
+            case "hub_list_dashboards": return _dashboardPublic(toolListDashboards(args))
+            case "hub_get_dashboard": return _dashboardPublic(toolGetDashboard(args))
+            case "hub_create_dashboard": return _dashboardPublic(toolCreateDashboard(args))
+            case "hub_update_dashboard": return _dashboardPublic(toolUpdateDashboard(args))
+            case "hub_delete_dashboard": return toolDeleteDashboard(args)
+            case "hub_get_tool_guide": return toolGetToolGuide(args.section, args.cursor, [platformApiSearch: args.platformApiSearch, platformApiPage: args.platformApiPage])
+            case "hub_search_tools": return toolSearchTools(args)
+            case "hub_read_apps_code":
+            case "hub_read_devices":
+            case "hub_read_diagnostics":
+            case "hub_read_files":
+            case "hub_read_rooms":
+            case "hub_read_rules":
+            case "hub_read_variables":
+            case "hub_read_dashboards":
+            case "hub_manage_backup":
+            case "hub_manage_code":
+            case "hub_manage_custom_rules":
+            case "hub_manage_destructive_ops":
+            case "hub_manage_devices":
+            case "hub_manage_diagnostics":
+            case "hub_manage_files":
+            case "hub_manage_logs":
+            case "hub_manage_mcp":
+            case "hub_manage_native_rules_and_apps":
+            case "hub_manage_radio":
+            case "hub_manage_rooms":
+            case "hub_manage_rule_machine":
+            case "hub_manage_variables":
+            case "hub_manage_dashboards":
+                if (settings.useGateways == false) {
+                    def visibleNames = getToolDefinitions()*.name as Set
+                    def subTools = (getGatewayConfig()[toolName]?.tools ?: []).findAll { visibleNames.contains(it) }
+                    def hint = subTools
+                        ? "Call the underlying tool directly: ${subTools.collect(this.&_externalToolName).join(', ')}. Refresh tools/list to see the flat catalog."
+                        : "All sub-tools of this gateway are also disabled by other server toggles (Read/Write masters or Custom Rule Engine). Enable those toggles or refresh tools/list."
+                    return [
+                        isError: true,
+                        error: "Gateway tool '${_externalToolName(toolName as String)}' is disabled — useGateways is OFF in this server's preferences.",
+                        hint: hint
+                    ]
+                }
+                return handleGateway(toolName, args.tool, args.args, (args instanceof Map) ? args.__reqT0 : null, bpsChecked)
+            default:
+                throw new IllegalArgumentException("Unknown tool: ${_externalToolName(toolName as String)}")
+        }
+    }.call(null)
 }
 def getVariableValue(name) {
     try {
@@ -32991,186 +32999,188 @@ def validateCondition(condition) {
     }
 }
 def validateAction(action) {
-    if (!action.type) {
-        throw new IllegalArgumentException("Action type is required")
-    }
-    switch (action.type) {
-        case "device_command":
-            if (!action.deviceId) throw new IllegalArgumentException("device_command action requires deviceId")
-            if (!action.command) throw new IllegalArgumentException("device_command action requires command")
-            def device = findDevice(action.deviceId)
-            if (!device) throw new IllegalArgumentException("Device not found: ${action.deviceId}")
-            def supportedCommands = device.supportedCommands?.collect { it.name }
-            if (!supportedCommands?.contains(action.command)) {
-                throw new IllegalArgumentException("Device ${device.label} does not support command: ${action.command}")
-            }
-            break
-        case "toggle_device":
-            if (!action.deviceId) throw new IllegalArgumentException("toggle_device action requires deviceId")
-            if (!findDevice(action.deviceId)) throw new IllegalArgumentException("Device not found: ${action.deviceId}")
-            break
-        case "activate_scene":
-            if (!action.sceneDeviceId) throw new IllegalArgumentException("activate_scene action requires sceneDeviceId")
-            if (!findDevice(action.sceneDeviceId)) throw new IllegalArgumentException("Device not found: ${action.sceneDeviceId}")
-            break
-        case "set_variable":
-            if (!action.variableName) throw new IllegalArgumentException("set_variable action requires variableName")
-            break
-        case "set_local_variable":
-            if (!action.variableName) throw new IllegalArgumentException("set_local_variable action requires variableName")
-            break
-        case "set_mode":
-            if (!action.mode) throw new IllegalArgumentException("set_mode action requires mode")
-            def validModes = location.modes?.collect { it.name }
-            if (validModes && !validModes.contains(action.mode)) {
-                throw new IllegalArgumentException("set_mode: invalid mode '${action.mode}'. Valid modes: ${validModes.join(', ')}")
-            }
-            break
-        case "set_hsm":
-            if (!action.status) throw new IllegalArgumentException("set_hsm action requires status")
-            def validHsmActions = ["armAway", "armHome", "armNight", "disarm"]
-            if (!validHsmActions.contains(action.status)) {
-                throw new IllegalArgumentException("set_hsm: invalid status '${action.status}'. Valid values: ${validHsmActions.join(', ')}")
-            }
-            break
-        case "delay":
-            if (action.seconds == null) throw new IllegalArgumentException("delay action requires seconds")
-            if (action.seconds < 0) throw new IllegalArgumentException("delay action: seconds cannot be negative")
-            break
-        case "if_then_else":
-            if (!action.condition) throw new IllegalArgumentException("if_then_else action requires condition")
-            if (!action.thenActions) throw new IllegalArgumentException("if_then_else action requires thenActions")
-            validateCondition(action.condition)
-            action.thenActions.each { validateAction(it) }
-            action.elseActions?.each { validateAction(it) }
-            break
-        case "cancel_delayed":
-            break
-        case "repeat":
-            def repeatTimes = action.times != null ? action.times : action.count
-            if (repeatTimes == null) throw new IllegalArgumentException("repeat action requires times (or count)")
-            if (repeatTimes < 1) throw new IllegalArgumentException("repeat action: times must be at least 1")
-            if (!action.actions) throw new IllegalArgumentException("repeat action requires actions")
-            action.actions.each { validateAction(it) }
-            break
-        case "stop":
-            break
-        case "log":
-            if (!action.message) throw new IllegalArgumentException("log action requires message")
-            break
-        case "set_level":
-            if (!action.deviceId) throw new IllegalArgumentException("set_level action requires deviceId")
-            if (!findDevice(action.deviceId)) throw new IllegalArgumentException("Device not found: ${action.deviceId}")
-            if (action.level == null) throw new IllegalArgumentException("set_level action requires level")
-            break
-        case "set_color":
-            if (!action.deviceId) throw new IllegalArgumentException("set_color action requires deviceId")
-            if (!findDevice(action.deviceId)) throw new IllegalArgumentException("Device not found: ${action.deviceId}")
-            break
-        case "set_color_temperature":
-            if (!action.deviceId) throw new IllegalArgumentException("set_color_temperature action requires deviceId")
-            if (!findDevice(action.deviceId)) throw new IllegalArgumentException("Device not found: ${action.deviceId}")
-            if (action.temperature == null) throw new IllegalArgumentException("set_color_temperature action requires temperature")
-            break
-        case "lock":
-        case "unlock":
-            if (!action.deviceId) throw new IllegalArgumentException("${action.type} action requires deviceId")
-            if (!findDevice(action.deviceId)) throw new IllegalArgumentException("Device not found: ${action.deviceId}")
-            break
-        case "capture_state":
-            if (!action.deviceIds) throw new IllegalArgumentException("capture_state action requires deviceIds")
-            break
-        case "restore_state":
-            break
-        case "send_notification":
-            if (!action.deviceId) throw new IllegalArgumentException("send_notification action requires deviceId")
-            if (!action.message) throw new IllegalArgumentException("send_notification action requires message")
-            break
-        case "set_thermostat":
-            if (!action.deviceId) throw new IllegalArgumentException("set_thermostat action requires deviceId")
-            if (!findDevice(action.deviceId)) throw new IllegalArgumentException("Device not found: ${action.deviceId}")
-            if (!action.thermostatMode && action.heatingSetpoint == null && action.coolingSetpoint == null && !action.fanMode) {
-                throw new IllegalArgumentException("set_thermostat requires at least one of: thermostatMode, heatingSetpoint, coolingSetpoint, fanMode")
-            }
-            if (action.thermostatMode && !["heat", "cool", "auto", "off", "emergency heat"].contains(action.thermostatMode)) {
-                throw new IllegalArgumentException("set_thermostat: invalid thermostatMode '${action.thermostatMode}'")
-            }
-            def isCelsius = location.temperatureScale == "C"
-            def minSetpoint = isCelsius ? 4 : 40
-            def maxSetpoint = isCelsius ? 38 : 100
-            if (action.heatingSetpoint != null && (action.heatingSetpoint < minSetpoint || action.heatingSetpoint > maxSetpoint)) {
-                throw new IllegalArgumentException("set_thermostat: heatingSetpoint must be ${minSetpoint}-${maxSetpoint}")
-            }
-            if (action.coolingSetpoint != null && (action.coolingSetpoint < minSetpoint || action.coolingSetpoint > maxSetpoint)) {
-                throw new IllegalArgumentException("set_thermostat: coolingSetpoint must be ${minSetpoint}-${maxSetpoint}")
-            }
-            if (action.fanMode && !["auto", "on", "circulate"].contains(action.fanMode)) {
-                throw new IllegalArgumentException("set_thermostat: invalid fanMode '${action.fanMode}'")
-            }
-            break
-        case "http_request":
-            if (!action.url) throw new IllegalArgumentException("http_request action requires url")
-            if (!(action.url.startsWith("http://") || action.url.startsWith("https://"))) {
-                throw new IllegalArgumentException("http_request: url must start with http:// or https://")
-            }
-            if (action.method && !["GET", "POST"].contains(action.method)) {
-                throw new IllegalArgumentException("http_request: method must be GET or POST")
-            }
-            if (action.method == "POST" && !action.body) {
-                throw new IllegalArgumentException("http_request: body is required for POST requests")
-            }
-            break
-        case "speak":
-            if (!action.deviceId) throw new IllegalArgumentException("speak action requires deviceId")
-            if (!action.message) throw new IllegalArgumentException("speak action requires message")
-            if (!findDevice(action.deviceId)) throw new IllegalArgumentException("Device not found: ${action.deviceId}")
-            break
-        case "comment":
-            if (!action.text) throw new IllegalArgumentException("comment action requires text")
-            break
-        case "set_valve":
-            if (!action.deviceId) throw new IllegalArgumentException("set_valve action requires deviceId")
-            if (!findDevice(action.deviceId)) throw new IllegalArgumentException("Device not found: ${action.deviceId}")
-            if (!action.command) throw new IllegalArgumentException("set_valve action requires command")
-            if (!["open", "close"].contains(action.command)) {
-                throw new IllegalArgumentException("set_valve: command must be 'open' or 'close'")
-            }
-            break
-        case "set_fan_speed":
-            if (!action.deviceId) throw new IllegalArgumentException("set_fan_speed action requires deviceId")
-            if (!findDevice(action.deviceId)) throw new IllegalArgumentException("Device not found: ${action.deviceId}")
-            if (!action.speed) throw new IllegalArgumentException("set_fan_speed action requires speed")
-            if (!["low", "medium-low", "medium", "medium-high", "high", "on", "off", "auto"].contains(action.speed)) {
-                throw new IllegalArgumentException("set_fan_speed: invalid speed '${action.speed}'")
-            }
-            break
-        case "set_shade":
-            if (!action.deviceId) throw new IllegalArgumentException("set_shade action requires deviceId")
-            if (!findDevice(action.deviceId)) throw new IllegalArgumentException("Device not found: ${action.deviceId}")
-            if (action.command == null && action.position == null) {
-                throw new IllegalArgumentException("set_shade action requires command or position")
-            }
-            if (action.command && !["open", "close"].contains(action.command)) {
-                throw new IllegalArgumentException("set_shade: command must be 'open' or 'close'")
-            }
-            if (action.position != null && (action.position < 0 || action.position > 100)) {
-                throw new IllegalArgumentException("set_shade: position must be 0-100")
-            }
-            break
-        case "variable_math":
-            if (!action.variableName) throw new IllegalArgumentException("variable_math action requires variableName")
-            if (!action.operation) throw new IllegalArgumentException("variable_math action requires operation")
-            if (!["add", "subtract", "multiply", "divide", "modulo", "set"].contains(action.operation)) {
-                throw new IllegalArgumentException("variable_math: operation must be one of: add, subtract, multiply, divide, modulo, set")
-            }
-            if (action.operand == null) throw new IllegalArgumentException("variable_math action requires operand")
-            if (action.scope && !["local", "global"].contains(action.scope)) {
-                throw new IllegalArgumentException("variable_math: scope must be 'local' or 'global'")
-            }
-            break
-        default:
-            throw new IllegalArgumentException("Unknown action type: ${action.type}")
-    }
+    return { wrapped ->
+        if (!action.type) {
+            throw new IllegalArgumentException("Action type is required")
+        }
+        switch (action.type) {
+            case "device_command":
+                if (!action.deviceId) throw new IllegalArgumentException("device_command action requires deviceId")
+                if (!action.command) throw new IllegalArgumentException("device_command action requires command")
+                def device = findDevice(action.deviceId)
+                if (!device) throw new IllegalArgumentException("Device not found: ${action.deviceId}")
+                def supportedCommands = device.supportedCommands?.collect { it.name }
+                if (!supportedCommands?.contains(action.command)) {
+                    throw new IllegalArgumentException("Device ${device.label} does not support command: ${action.command}")
+                }
+                break
+            case "toggle_device":
+                if (!action.deviceId) throw new IllegalArgumentException("toggle_device action requires deviceId")
+                if (!findDevice(action.deviceId)) throw new IllegalArgumentException("Device not found: ${action.deviceId}")
+                break
+            case "activate_scene":
+                if (!action.sceneDeviceId) throw new IllegalArgumentException("activate_scene action requires sceneDeviceId")
+                if (!findDevice(action.sceneDeviceId)) throw new IllegalArgumentException("Device not found: ${action.sceneDeviceId}")
+                break
+            case "set_variable":
+                if (!action.variableName) throw new IllegalArgumentException("set_variable action requires variableName")
+                break
+            case "set_local_variable":
+                if (!action.variableName) throw new IllegalArgumentException("set_local_variable action requires variableName")
+                break
+            case "set_mode":
+                if (!action.mode) throw new IllegalArgumentException("set_mode action requires mode")
+                def validModes = location.modes?.collect { it.name }
+                if (validModes && !validModes.contains(action.mode)) {
+                    throw new IllegalArgumentException("set_mode: invalid mode '${action.mode}'. Valid modes: ${validModes.join(', ')}")
+                }
+                break
+            case "set_hsm":
+                if (!action.status) throw new IllegalArgumentException("set_hsm action requires status")
+                def validHsmActions = ["armAway", "armHome", "armNight", "disarm"]
+                if (!validHsmActions.contains(action.status)) {
+                    throw new IllegalArgumentException("set_hsm: invalid status '${action.status}'. Valid values: ${validHsmActions.join(', ')}")
+                }
+                break
+            case "delay":
+                if (action.seconds == null) throw new IllegalArgumentException("delay action requires seconds")
+                if (action.seconds < 0) throw new IllegalArgumentException("delay action: seconds cannot be negative")
+                break
+            case "if_then_else":
+                if (!action.condition) throw new IllegalArgumentException("if_then_else action requires condition")
+                if (!action.thenActions) throw new IllegalArgumentException("if_then_else action requires thenActions")
+                validateCondition(action.condition)
+                action.thenActions.each { validateAction(it) }
+                action.elseActions?.each { validateAction(it) }
+                break
+            case "cancel_delayed":
+                break
+            case "repeat":
+                def repeatTimes = action.times != null ? action.times : action.count
+                if (repeatTimes == null) throw new IllegalArgumentException("repeat action requires times (or count)")
+                if (repeatTimes < 1) throw new IllegalArgumentException("repeat action: times must be at least 1")
+                if (!action.actions) throw new IllegalArgumentException("repeat action requires actions")
+                action.actions.each { validateAction(it) }
+                break
+            case "stop":
+                break
+            case "log":
+                if (!action.message) throw new IllegalArgumentException("log action requires message")
+                break
+            case "set_level":
+                if (!action.deviceId) throw new IllegalArgumentException("set_level action requires deviceId")
+                if (!findDevice(action.deviceId)) throw new IllegalArgumentException("Device not found: ${action.deviceId}")
+                if (action.level == null) throw new IllegalArgumentException("set_level action requires level")
+                break
+            case "set_color":
+                if (!action.deviceId) throw new IllegalArgumentException("set_color action requires deviceId")
+                if (!findDevice(action.deviceId)) throw new IllegalArgumentException("Device not found: ${action.deviceId}")
+                break
+            case "set_color_temperature":
+                if (!action.deviceId) throw new IllegalArgumentException("set_color_temperature action requires deviceId")
+                if (!findDevice(action.deviceId)) throw new IllegalArgumentException("Device not found: ${action.deviceId}")
+                if (action.temperature == null) throw new IllegalArgumentException("set_color_temperature action requires temperature")
+                break
+            case "lock":
+            case "unlock":
+                if (!action.deviceId) throw new IllegalArgumentException("${action.type} action requires deviceId")
+                if (!findDevice(action.deviceId)) throw new IllegalArgumentException("Device not found: ${action.deviceId}")
+                break
+            case "capture_state":
+                if (!action.deviceIds) throw new IllegalArgumentException("capture_state action requires deviceIds")
+                break
+            case "restore_state":
+                break
+            case "send_notification":
+                if (!action.deviceId) throw new IllegalArgumentException("send_notification action requires deviceId")
+                if (!action.message) throw new IllegalArgumentException("send_notification action requires message")
+                break
+            case "set_thermostat":
+                if (!action.deviceId) throw new IllegalArgumentException("set_thermostat action requires deviceId")
+                if (!findDevice(action.deviceId)) throw new IllegalArgumentException("Device not found: ${action.deviceId}")
+                if (!action.thermostatMode && action.heatingSetpoint == null && action.coolingSetpoint == null && !action.fanMode) {
+                    throw new IllegalArgumentException("set_thermostat requires at least one of: thermostatMode, heatingSetpoint, coolingSetpoint, fanMode")
+                }
+                if (action.thermostatMode && !["heat", "cool", "auto", "off", "emergency heat"].contains(action.thermostatMode)) {
+                    throw new IllegalArgumentException("set_thermostat: invalid thermostatMode '${action.thermostatMode}'")
+                }
+                def isCelsius = location.temperatureScale == "C"
+                def minSetpoint = isCelsius ? 4 : 40
+                def maxSetpoint = isCelsius ? 38 : 100
+                if (action.heatingSetpoint != null && (action.heatingSetpoint < minSetpoint || action.heatingSetpoint > maxSetpoint)) {
+                    throw new IllegalArgumentException("set_thermostat: heatingSetpoint must be ${minSetpoint}-${maxSetpoint}")
+                }
+                if (action.coolingSetpoint != null && (action.coolingSetpoint < minSetpoint || action.coolingSetpoint > maxSetpoint)) {
+                    throw new IllegalArgumentException("set_thermostat: coolingSetpoint must be ${minSetpoint}-${maxSetpoint}")
+                }
+                if (action.fanMode && !["auto", "on", "circulate"].contains(action.fanMode)) {
+                    throw new IllegalArgumentException("set_thermostat: invalid fanMode '${action.fanMode}'")
+                }
+                break
+            case "http_request":
+                if (!action.url) throw new IllegalArgumentException("http_request action requires url")
+                if (!(action.url.startsWith("http://") || action.url.startsWith("https://"))) {
+                    throw new IllegalArgumentException("http_request: url must start with http:// or https://")
+                }
+                if (action.method && !["GET", "POST"].contains(action.method)) {
+                    throw new IllegalArgumentException("http_request: method must be GET or POST")
+                }
+                if (action.method == "POST" && !action.body) {
+                    throw new IllegalArgumentException("http_request: body is required for POST requests")
+                }
+                break
+            case "speak":
+                if (!action.deviceId) throw new IllegalArgumentException("speak action requires deviceId")
+                if (!action.message) throw new IllegalArgumentException("speak action requires message")
+                if (!findDevice(action.deviceId)) throw new IllegalArgumentException("Device not found: ${action.deviceId}")
+                break
+            case "comment":
+                if (!action.text) throw new IllegalArgumentException("comment action requires text")
+                break
+            case "set_valve":
+                if (!action.deviceId) throw new IllegalArgumentException("set_valve action requires deviceId")
+                if (!findDevice(action.deviceId)) throw new IllegalArgumentException("Device not found: ${action.deviceId}")
+                if (!action.command) throw new IllegalArgumentException("set_valve action requires command")
+                if (!["open", "close"].contains(action.command)) {
+                    throw new IllegalArgumentException("set_valve: command must be 'open' or 'close'")
+                }
+                break
+            case "set_fan_speed":
+                if (!action.deviceId) throw new IllegalArgumentException("set_fan_speed action requires deviceId")
+                if (!findDevice(action.deviceId)) throw new IllegalArgumentException("Device not found: ${action.deviceId}")
+                if (!action.speed) throw new IllegalArgumentException("set_fan_speed action requires speed")
+                if (!["low", "medium-low", "medium", "medium-high", "high", "on", "off", "auto"].contains(action.speed)) {
+                    throw new IllegalArgumentException("set_fan_speed: invalid speed '${action.speed}'")
+                }
+                break
+            case "set_shade":
+                if (!action.deviceId) throw new IllegalArgumentException("set_shade action requires deviceId")
+                if (!findDevice(action.deviceId)) throw new IllegalArgumentException("Device not found: ${action.deviceId}")
+                if (action.command == null && action.position == null) {
+                    throw new IllegalArgumentException("set_shade action requires command or position")
+                }
+                if (action.command && !["open", "close"].contains(action.command)) {
+                    throw new IllegalArgumentException("set_shade: command must be 'open' or 'close'")
+                }
+                if (action.position != null && (action.position < 0 || action.position > 100)) {
+                    throw new IllegalArgumentException("set_shade: position must be 0-100")
+                }
+                break
+            case "variable_math":
+                if (!action.variableName) throw new IllegalArgumentException("variable_math action requires variableName")
+                if (!action.operation) throw new IllegalArgumentException("variable_math action requires operation")
+                if (!["add", "subtract", "multiply", "divide", "modulo", "set"].contains(action.operation)) {
+                    throw new IllegalArgumentException("variable_math: operation must be one of: add, subtract, multiply, divide, modulo, set")
+                }
+                if (action.operand == null) throw new IllegalArgumentException("variable_math action requires operand")
+                if (action.scope && !["local", "global"].contains(action.scope)) {
+                    throw new IllegalArgumentException("variable_math: scope must be 'local' or 'global'")
+                }
+                break
+            default:
+                throw new IllegalArgumentException("Unknown action type: ${action.type}")
+        }
+    }.call(null)
 }
 def findDevice(deviceId) {
     if (!deviceId) return null
