@@ -419,7 +419,7 @@ Native requests use the fixed `http://127.0.0.1:8080` loopback endpoint on the h
 
 The backup index for app/driver/library source, rule snapshots, and pre-restore undo is the File Manager file `mcp-backup-index.json`, not app state.
 
-Legacy device captures live in per-app class-static memory, not `state` or `atomicState`. Existing `capturedDeviceStates` keys are imported and removed on capture-store access; captures are intentionally lost on app code reload or hub restart. See `docs/capture-storage.md`.
+Legacy device captures live in per-app class-static memory, not `state` or `atomicState`. Existing `capturedDeviceStates` keys are imported and removed on capture-store access; captures are intentionally lost on app code reload or hub restart.
 
 MCP log entries are emitted through Hubitat's native logger with structured metadata for recovery after reload. `atomicState.debugLogGeneration` is a small clear marker; do not put log entries or history arrays back into `state` or `atomicState`. The MCP memory view is bounded to 100 entries, and native recovery follows Hubitat's shared Past Logs retention. See `TOOL_GUIDE.md` for logging behavior.
 
