@@ -121,7 +121,7 @@ concurrency:
   cancel-in-progress: false
 ```
 
-Serializes all post-merge automation runs, so two cannot race against each other.
+Serializes all post-merge automation runs (version bumps AND futureplans→README syncs share the same group, so they cannot race). If PRs A and B merge seconds apart, B's workflow waits for A's to complete, ensuring B reads the post-A version state before computing its own bump.
 
 ### Steps
 

@@ -3,7 +3,8 @@ on:
   push:
     branches: [main]
 
-# One concurrency group, so two post-merge runs cannot race against each other.
+# Single concurrency group covers both the version-bump release path and the
+# futureplans-to-README sync path so they cannot race against each other.
 concurrency:
   group: post-merge
   cancel-in-progress: false
@@ -16,7 +17,8 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      # Short-circuit on the bot's own pushes (release commits) so we don't recurse. The push event fires again when the bot's
+      # Short-circuit on the bot's own pushes (release commits, futureplans-sync
+      # commits) so we don't recurse. The push event fires again when the bot's
       # commit lands on main.
       - name: Guard against bot-commit recursion
         id: precheck
@@ -35,7 +37,7 @@ jobs:
           if [ "$COMMIT_AUTHOR_NAME" = "github-actions[bot]" ]; then
             FIRST_LINE=$(printf '%s' "$COMMIT_MSG" | head -n1)
             case "$FIRST_LINE" in
-              "chore(release):"*)
+              "chore(release):"*|"docs: sync Future Plans"*)
                 echo "::notice::Bot-authored bookkeeping commit (${FIRST_LINE}) — skipping to avoid loop"
                 ;;
               *)
@@ -112,7 +114,7 @@ jobs:
           RELEASE_LABELS=$(echo "$LABELS_JSON" | jq -r '[.[] | select(.name | startswith("release:")) | .name]')
           COUNT=$(echo "$RELEASE_LABELS" | jq 'length')
           if [ "$COUNT" = "0" ]; then
-            echo "::notice::PR #${PR_NUMBER} has no release:* label — skipping version bump"
+            echo "::notice::PR #${PR_NUMBER} has no release:* label — skipping version bump (futureplans sync may still run)"
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -124,15 +126,44 @@ jobs:
           echo "label=$LABEL" >> "$GITHUB_OUTPUT"
           echo "skip=false" >> "$GITHUB_OUTPUT"
 
+      - name: Detect futureplans.md change
+        if: steps.pr.outputs.skip == 'false'
+        id: fp
+        env:
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Capture the API call into a file first so a transient gh failure
+          # is distinguishable from "no match" (piping straight into grep
+          # would silently report changed=false on API error because grep's
+          # exit-1 lands in the same `else` branch as a real no-match).
+          FILES_LIST=$(mktemp) || { echo "::error::mktemp failed"; exit 1; }
+          # EXIT trap cleans up unconditionally (including the early exit
+          # on API failure below). GitHub-hosted runners are ephemeral so
+          # this is hygiene, not a real leak prevention.
+          trap 'rm -f "$FILES_LIST"' EXIT
+          if ! gh api "/repos/${{ github.repository }}/pulls/${PR_NUMBER}/files" --paginate --jq '.[].filename' > "$FILES_LIST"; then
+            echo "::error::Failed to list changed files for PR #${PR_NUMBER}"
+            exit 1
+          fi
+          if grep -qx 'futureplans.md' "$FILES_LIST"; then
+            echo "::notice::futureplans.md changed in PR #${PR_NUMBER} — will sync FUTURE_PLANS block in README"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Skip if no work to do
         if: steps.pr.outputs.skip == 'false'
         id: skip_all
         env:
           RELEASE_SKIP: ${{ steps.label.outputs.skip }}
+          FP_CHANGED: ${{ steps.fp.outputs.changed }}
         run: |
           set -euo pipefail
-          if [ "$RELEASE_SKIP" != "false" ]; then
-            echo "::notice::No release label — nothing to do"
+          if [ "$RELEASE_SKIP" != "false" ] && [ "$FP_CHANGED" != "true" ]; then
+            echo "::notice::No release label and futureplans.md unchanged — nothing to do"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
@@ -165,6 +196,56 @@ jobs:
           # ruleset would reject the push.
           ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
 
+      # Sync futureplans → README runs BEFORE setup-python so the python step
+      # below isn't installed when only release work is needed. The sync's own
+      # python invocation uses the runner's preinstalled python3.
+      - name: Sync futureplans.md into README
+        if: steps.fp.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          # Read futureplans.md, strip the top-level heading (line 1),
+          # and demote all headings by one level (## -> ###, ### -> ####)
+          CONTENT=$(tail -n +2 futureplans.md | sed 's/^### /#### /; s/^## /### /')
+
+          # Build the replacement block with marker comments. Wrap in <details>
+          # so it renders collapsed on GitHub — the body is large and speculative.
+          REPLACEMENT="<!-- FUTURE_PLANS_START -->"
+          REPLACEMENT+=$'\n'"<details>"
+          REPLACEMENT+=$'\n'"<summary><h2>Future Plans</h2></summary>"$'\n\n'
+          REPLACEMENT+="$CONTENT"
+          REPLACEMENT+=$'\n\n'"</details>"
+          REPLACEMENT+=$'\n'"<!-- FUTURE_PLANS_END -->"
+
+          # Replace everything between the markers in README.md.
+          # The marker-existence guard distinguishes "regex matched but content
+          # identical" (legitimate no-op) from "markers missing" (broken README)
+          # so a future README edit that drops the markers fails loudly here
+          # instead of silently no-op'ing every subsequent sync run.
+          python3 -c "
+          import re, sys
+
+          with open('README.md', 'r') as f:
+              readme = f.read()
+
+          with open('/dev/stdin', 'r') as f:
+              replacement = f.read()
+
+          pattern = r'<!-- FUTURE_PLANS_START -->.*?<!-- FUTURE_PLANS_END -->'
+          if not re.search(pattern, readme, flags=re.DOTALL):
+              sys.exit('ERROR: FUTURE_PLANS markers missing in README.md — restore the <!-- FUTURE_PLANS_START --> / <!-- FUTURE_PLANS_END --> comment pair before this workflow can run.')
+
+          updated = re.sub(pattern, replacement, readme, flags=re.DOTALL)
+
+          if updated == readme:
+              print('No changes needed.')
+              sys.exit(0)
+
+          with open('README.md', 'w') as f:
+              f.write(updated)
+
+          print('README.md updated.')
+          " <<< "$REPLACEMENT"
+
       - uses: actions/setup-python@v7
         if: steps.label.outputs.skip == 'false'
         with:
@@ -179,7 +260,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python .github/scripts/release_bump.py
 
-      # Single push at the end: one chore(release): X.Y.Z commit on main.
+      # Single push at the end. Either branch produces ONE commit on main:
+      # - Release path: chore(release): X.Y.Z (may include the FUTURE_PLANS
+      #   block change if futureplans.md was also touched in the PR; both
+      #   land together because release_bump.py only edits README's Version
+      #   History section, leaving the FUTURE_PLANS block intact).
+      # - Sync-only path: docs: sync Future Plans from futureplans.md.
       - name: Commit, tag, and push
         if: steps.skip_all.outputs.skip == 'false'
         env:
@@ -187,6 +273,7 @@ jobs:
           PR_AUTHOR: ${{ steps.pr.outputs.author }}
           PR_AUTHOR_ID: ${{ steps.pr.outputs.author_id }}
           RELEASE_SKIP: ${{ steps.label.outputs.skip }}
+          FP_CHANGED: ${{ steps.fp.outputs.changed }}
         run: |
           set -euo pipefail
           # Canonical noreply form (with the bot's user-ID prefix) so GitHub's
@@ -196,7 +283,9 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           if [ "$RELEASE_SKIP" = "false" ]; then
-            # Stage all release-bump files.
+            # Release path: stage all release-bump files. README.md may carry
+            # both Version History (from release_bump.py) and FUTURE_PLANS (from
+            # the sync step) edits — both land in the same chore(release) commit.
             git add CHANGELOG.md README.md packageManifest.json hubitat-mcp-server.groovy
             git commit \
               -m "chore(release): ${NEW_VERSION}" \
@@ -206,4 +295,16 @@ jobs:
             git tag -a "v${NEW_VERSION}" -m "Release ${NEW_VERSION}"
             git push origin main
             git push origin "v${NEW_VERSION}"
+          elif [ "$FP_CHANGED" = "true" ]; then
+            # Sync-only path: only README's FUTURE_PLANS block changed.
+            # Python sync may have produced no diff (e.g. the futureplans edit
+            # was a no-op against the current README block) — skip the commit
+            # rather than fail.
+            if git diff --quiet README.md; then
+              echo "::notice::futureplans edit produced no README diff — nothing to commit"
+              exit 0
+            fi
+            git add README.md
+            git commit -m "docs: sync Future Plans from futureplans.md"
+            git push origin main
           fi
