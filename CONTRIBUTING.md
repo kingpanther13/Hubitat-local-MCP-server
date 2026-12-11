@@ -11,6 +11,7 @@ Before you push a PR:
 3. New MCP tools ship with unit tests (golden path + error path) under `src/test/groovy/server/` (or `src/test/groovy/rules/` for rule-engine work). See [docs/testing.md](docs/testing.md).
 4. PR title starts with one of the prefixes below and matches the ticked **Type of change** box in the PR template.
 5. If tool behaviour changed, relevant existing live-hub BAT scenarios in [`tests/BAT-v2.md`](tests/BAT-v2.md) run with the tested revision and results recorded, or an explicit pending-execution note; scenarios edited only for missing coverage.
+6. If the PR changes code a hub runs, it is live-tested on a physical hub with the results in the PR's **Testing** section, or that section asks a maintainer to run the test. See [Live testing on a physical hub](#live-testing-on-a-physical-hub).
 
 ## Local dev setup
 
@@ -41,8 +42,8 @@ Use [`.github/pull_request_template.md`](.github/pull_request_template.md) and k
 - **Type of change** — tick exactly one box. The ticked box must match your title prefix.
 - **Changes** — key changes; reference issues with `Closes #N` / `Fixes #N` / `Part of #N`.
 - **Release Notes** — bulleted, end-user-facing (see next section).
-- **Testing** — how you verified the change.
-- **Checklist** — unit tests, sandbox lint, `./gradlew test`, tested BAT revision and results or an explicit pending-execution note, doc updates.
+- **Testing** — how you verified the change, including the live test on a physical hub (or a note asking a maintainer to run it).
+- **Checklist** — unit tests, sandbox lint, `./gradlew test`, the live test on a physical hub, tested BAT revision and results or an explicit pending-execution note, doc updates.
 
 Open the PR as a draft (`gh pr create --draft`). The author flips it to ready-for-review when it is ready. An AI agent should never flip it without the explicit approval of the author.
 
@@ -66,7 +67,7 @@ Pick the prefix matching the diff and tick the matching `Type of change` box; re
 
 ### Release Notes section
 
-The `## Release Notes` bullets are what HPM users see when upgrading the rule app. Write for end users, not developers:
+The `## Release Notes` bullets are what HPM users see when upgrading the MCP server. Write for end users, not developers:
 
 - Short, scannable lines.
 - No internal jargon, file paths, or PR numbers.
@@ -86,6 +87,14 @@ The full design is in [docs/release-automation-design.md](docs/release-automatio
 
 Every new MCP tool needs both a direct-call (unit) test and a dispatch-envelope (integration) test — see the "Test pyramid" section in [docs/testing.md](docs/testing.md). PRs that add tools without tests will be asked to add them before merge.
 
+### Live testing on a physical hub
+
+A PR that changes code a hub runs (the server app, the rule app or a library) must be tested live on a physical Hubitat hub before it merges. Install the PR's build on the hub, exercise the changed behaviour through an MCP client, and record in the PR's **Testing** section what you ran, what happened and the commit you tested. This is a hands-on test of the change itself, on top of the automated CI runs.
+
+If you cannot or would rather not do this (no spare hub, or a change you do not want to try on the hub that runs your home), say so in the Testing section and a maintainer will run the live test before merge.
+
+A PR that changes nothing a hub runs (docs, CI, tests) has nothing to live-test.
+
 ### Live-hub BAT tests
 
 [`tests/BAT-v2.md`](tests/BAT-v2.md) is the behaviour-acceptance suite — scripted JSON scenarios (`setup_prompt` → `test_prompt` → `teardown_prompt`) run against the MCP server via an AI client on a real hub. Every artifact is prefixed `BAT` and every rule is marked `testRule: true` so cleanup is unambiguous.
@@ -95,7 +104,9 @@ If your PR changes tool behaviour, run the relevant existing BAT scenarios and r
 ### PR review flow
 
 - CodeRabbit reviews each push automatically, following [`REVIEW.MD`](REVIEW.MD) (wired up in [`.coderabbit.yaml`](.coderabbit.yaml)). Gemini Code Assist is sunset and disabled in [`.gemini/config.yaml`](.gemini/config.yaml).
+- All reviews have been done with AI assistance and as such are likely to contain errors, please live verify everything before fixing. Pushback is OK and expected. This covers the maintainers' reviews as well as CodeRabbit's.
 - The custom checks in `REVIEW.MD` (Release Notes presence, title prefix, tool-design conventions and the like) are suggestions, not hard blocks. `REVIEW.MD` lists the few kinds of finding that can block.
+- A PR that changes code a hub runs merges only after a live test on a physical hub, run by you or by a maintainer (see [Live testing on a physical hub](#live-testing-on-a-physical-hub)).
 - The maintainer makes the final call on merge.
 
 ## Things to avoid

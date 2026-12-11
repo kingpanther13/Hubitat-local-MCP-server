@@ -33,3 +33,11 @@ jobs:
           # on the base would otherwise read the release bump as this PR's change.
           BASE_REF: ${{ github.event.pull_request.base.sha || format('origin/{0}', env.BASE_BRANCH) }}
         run: python .github/scripts/pr_guard.py
+      - name: Install check-jsonschema
+        if: ${{ !cancelled() }}
+        run: pip install check-jsonschema==0.40.0
+      - name: Validate .coderabbit.yaml against CodeRabbit's schema
+        # CodeRabbit's live schema, not a vendored copy: CodeRabbit is the referee and updates it.
+        # Runs even when the guard step fails, so both failures show at once.
+        if: ${{ !cancelled() }}
+        run: check-jsonschema --schemafile https://www.coderabbit.ai/integrations/schema.v2.json .coderabbit.yaml
