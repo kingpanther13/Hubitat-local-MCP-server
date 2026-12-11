@@ -120,7 +120,7 @@ Each bullet below is a settled project decision. Do not raise a finding that onl
 - Do not ask to validate input no real caller sends when the value normally comes from another tool's output (a fractional index, a zero-padded id), or when the refusal already names the limit.
 - Before asking for a guard inside an internal helper, check the public entry path (for example, `hub_set_rule` validates its arguments with `_ndValidateSchema` before dispatch) and the helper's own `catch`. Raise it only with the path that gets past both.
 - When a size budget already keeps a reserve under the response cap larger than a short note appended afterwards, do not ask to measure the response again after adding the note.
-- Groovy 2.4 compares Integer and Long values as equal, map values included (`[a: 1] == [a: 1L]`), and dynamic `map[key]` access matches a GString key against a String key. Flag a GString key only for `Map.get`/`containsKey` with an uncoerced GString, or in `@CompileStatic` code. An Integer key never matches a Long key (`[(1): 'x'][1L]` is null); that one is still a finding.
+- Groovy 2.4 compares Integer and Long values as equal, map values included (`[a: 1] == [a: 1L]`), and dynamic `map[key]` reads and `map[key] = value` writes turn a GString key into a String, so they match String keys. Do not flag those. Still flag a GString passed to `Map.get`/`containsKey`/`put` or used as a key in a map literal (`[("${k}"): 'x']['a']` is null: the stored key stays a GString), and any of these in `@CompileStatic` code. An Integer key never matches a Long key (`[(1): 'x'][1L]` is null); that one is still a finding.
 
 ### Security and redaction
 
