@@ -131,7 +131,7 @@ Each bullet below is a settled project decision. Do not raise a finding that onl
 ### Compatibility and scope
 
 - Renamed or merged tools, parameters and result keys ship with no aliases or migration shims, and a per-tool override saved under a retired tool name is not carried over. A rename is not a breaking change: clients refresh their tool list, and the AI reading the result adapts. Do check that the release notes name the replacement (check 1).
-- Only current stable firmware is supported (check 5), and only Rule Machine 5.1. Older Rule Machine versions are deprecated and not supported. Do not cite an older Rule Machine or Visual Rules Builder version in a finding, and do not ask for handling, fallbacks, backups or BAT grading branches for one.
+- Only current stable firmware is supported (check 5), and only Rule Machine 5.1. Older Rule Machine versions are deprecated and not supported. Do not cite an older Rule Machine version in a finding, and do not ask for handling, fallbacks, backups or BAT grading branches for one.
 - `hubitat-mcp-rule.groovy` and the `custom_*` tools are a legacy engine: bug fixes only, no new features, no new E2E or BAT coverage. Do not ask for new behaviour or tests there, or for new code that handles interplay with it; suggest the native Rule Machine side instead.
 - Do not ask for `outputSchema` or `structuredContent`; the project does not use them.
 - When the PR body says the PR supersedes or folds in other work, or a `Closes` link is intentional, treat that scope as approved. Do not ask to split it out.
