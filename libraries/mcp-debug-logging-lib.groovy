@@ -208,7 +208,7 @@ def toolGenerateBugReport(args) {
     def allEntries = (history.entries ?: []).findAll { it.level == "error" || it.level == "warn" }
     def anchor = _bugReportResolveAnchor(args, allEntries)
     def scopedLogs = _bugReportScopedLogs(args, allEntries, anchor, windowMs)
-    def identity = mcpClientIdentity()
+    def identity = mcpClientIdentity(true)
     def env = _bugReportEnvironmentSummary(args, privacyMode, identity)
     def ruleInfo = _bugReportRuleInfo(args)
     def suggestedTitle = _bugReportSuggestedTitle(labelArgs, issueType)
@@ -244,7 +244,7 @@ def toolGenerateBugReport(args) {
         preflight: _bugReportPreflight(issueType, includeRawLogs, privacyMode),
         instructions: "1. Work through preflight and missingContext: gather what is missing; where an item asks you to confirm llmClient or llmModel with the user, ask them rather than guessing. 2. Open submitUrl; the GitHub issue title is pre-filled. 3. Type a short description of what you were doing in the free-text field at the top of the form ('What happened' on the bug template). 4. Paste the 'report' content into the 'Agent report output' field. Privacy: if you are an LLM, attempt to replace any identifiable hub names, rule names, device names, app IDs, hub variable names, IPs, filenames, access tokens, MCP endpoint URLs and any credentials with placeholders before sharing this report. Either way, the user MUST review the final report for sensitive details before submitting -- public mode is a best-effort assist, not a guarantee."
     ]
-    if (labelArgs.failingTool) result.failingTool = labelArgs.failingTool
+    if (labelArgs.failingTool) result.failingTool = _bugReportField(labelArgs.failingTool)
     if (inferredTool) result.failingToolSource = "retained_error"
     if (history.error) {
         result.logs.error = history.error
@@ -368,10 +368,10 @@ private Map _bugReportEnvironmentSummary(args, String privacyMode, Map identity)
         nativeRm: _bugReportNativeRmStatus(),
         deviceCount: selectedDevices?.size() ?: 0,
         connection: _isCloudRequest() ? "cloud" : "local",
-        clientSelfReport: identityError ? "unavailable (server-side identity read failed: ${identityError})".toString() : _bugReportClientLine(client as Map),
+        clientSelfReport: identityError ? "unavailable (server-side identity read failed: ${identityError})".toString() : _bugReportScrubSecrets(_bugReportClientLine(client as Map)),
         protocolVersion: identityError ? "unavailable (server-side identity read failed: ${identityError})".toString() : (client?.protocolVersion ? "${client.protocolVersion} (${client.era ?: 'unknown'})" : "not reported by client"),
-        llmClient: _mcpClientString(args.llmClient) ?: "Not provided",
-        llmModel: _mcpClientString(args.llmModel) ?: "Not provided",
+        llmClient: _bugReportField(args.llmClient) ?: "Not provided",
+        llmModel: _bugReportField(args.llmModel) ?: "Not provided",
         settingsLines: _bugReportSettingsLines(privacyMode)
     ]
 }
@@ -511,7 +511,7 @@ private List _bugReportMissingContext(args, String issueType, Map client, String
         if (unidentified) ask = "${ask} The server could not identify the client (${why}): do NOT guess or infer it -- ask the user.".toString()
         missing << [field: "llmClient", ask: ask]
     } else if (unidentified) {
-        missing << [field: "llmClient", ask: "Confirm with the user that '${_mcpClientString(args.llmClient)}' is the host app they run: the server could not identify the client (${why}), so an inferred value must not stand.".toString()]
+        missing << [field: "llmClient", ask: "Confirm with the user that '${_bugReportField(args.llmClient)}' is the host app they run: the server could not identify the client (${why}), so an inferred value must not stand.".toString()]
     }
     if (blank(args.llmModel)) {
         missing << [field: "llmModel", ask: "Ask the user which model is in use (Claude Opus 5, Sonnet 5, GPT-5, ...) and pass it as llmModel -- do not guess."]
@@ -604,7 +604,7 @@ private Map _bugReportRuleInfo(args) {
 
 private String _bugReportSuggestedTitle(args, String issueType) {
     def prefix = ["bug": "[bug]", "enhancement": "[feature]", "agent_behavior": "[agent-behavior]"][issueType]
-    def toolCtx = _mcpClientString(args.failingTool)
+    def toolCtx = _bugReportField(args.failingTool)
     def userTitle = _bugReportScrubSecrets(args.title?.toString()?.trim()) ?: "Issue report"
     def body = toolCtx ? "${toolCtx}: ${userTitle}" : userTitle
     def full = "${prefix} ${body}"
@@ -624,17 +624,34 @@ private String _bugReportSubmitUrl(String issueType, String suggestedTitle, Map 
         "&mcp_version=${encField(env?.version)}" +
         "&hub_firmware=${encField(env?.hubFirmware)}" +
         "&mcp_client=${encField("${env?.llmClient} / ${env?.clientSelfReport}")}"
-    def failingTool = _mcpClientString(args?.failingTool)
+    def failingTool = _bugReportField(args?.failingTool)
     if (failingTool && issueType != "enhancement") {
         url += "&failing_tool=${encField(failingTool)}"
     }
     return url.toString()
 }
 
+// Text rendered into a report on one line: agent fields, the client's self-report, a log tag.
+// failingTool and nativeAppId are matched raw when scoping logs, so fields are scrubbed only where
+// they are rendered. The text is scrubbed on both sides of the flattening: before it, because
+// flattening turns token=`abc` into token= abc (no longer read as a value); after it, because
+// flattening joins a value on the next line (password:\nhunter2) to its key. The 120-character
+// cut comes last, so it cannot shorten a credential below a rule's length test.
+// A report renders a field in up to four places, each scrubbing it twice: a 1 MB field took over
+// three minutes on a hub. Only 120 characters show, so a value over 1000 is replaced whole. A cut
+// before the scrub could end a quoted credential early, and the unclosed-quote rule then hides
+// only its first word.
+private String _bugReportField(value) {
+    String raw = value?.toString()
+    if (raw != null && raw.length() > 1000) return "<${raw.length()} characters omitted>".toString()
+    String s = _bugReportScrubSecrets(_mcpClientString(_bugReportScrubSecrets(raw), null))
+    return _mcpClientString(s)
+}
+
 private String _bugReportFormatLogEntry(entry) {
     def ts = formatTimestamp(entry.timestamp)
     def lvl = entry.level?.toString()?.toUpperCase()
-    def tool = entry.details?.tool ? " [tool=${entry.details.tool}]" : ""
+    def tool = entry.details?.tool ? " [tool=${_bugReportField(entry.details.tool)}]" : ""
     def ruleRef = entry.ruleId ? " (Rule: ${entry.ruleId})" : ""
     // Tag known-benign RM-internal noise so a maintainer reading this report
     // doesn't chase it as a real failure (see _isBenignRmInternalNoise).
@@ -661,10 +678,10 @@ private String _bugReportBuildMarkdown(Map params) {
     def expectedActualHeader = issueType == "enhancement" ? "## Request" : (issueType == "agent_behavior" ? "## Agent Behavior" : "## Bug Description")
     def relevantLines = scopedLogs.relevant.collect { _bugReportFormatLogEntry(it) }
     def otherLines = scopedLogs.includedUnrelated ? scopedLogs.other.collect { _bugReportFormatLogEntry(it) } : []
-    // Agent-supplied identifiers land in a markdown bullet, so they are flattened and capped
-    // the same way a client's self-reported name is.
-    def failingTool = _mcpClientString(args.failingTool)
-    def nativeAppId = _mcpClientString(args.nativeAppId)
+    // Agent-supplied identifiers land in a markdown bullet, so they are flattened and capped the
+    // same way a client's self-reported name is, and scrubbed like any other agent text.
+    def failingTool = _bugReportField(args.failingTool)
+    def nativeAppId = _bugReportField(args.nativeAppId)
     def failingToolLine = failingTool ? "- **Failing tool:** ${failingTool}${params.inferredTool ? ' (inferred from the newest retained error; not stated by the reporter)' : ''}\n" : ""
     def nativeAppLine = nativeAppId ? "- **Native RM app id:** ${nativeAppId}\n" : ""
     def reproSection = args.stepsToReproduce ? "\n### Steps to Reproduce\n${_bugReportWrap(_bugReportScrubSecrets(args.stepsToReproduce.toString()))}\n" : ""
@@ -783,8 +800,9 @@ _Add any other context, screenshots, or transcripts when filing._
 // headed for a public issue tracker -- redact in BOTH privacy modes, not just public.
 private String _bugReportScrubSecrets(String text) {
     if (text == null) return null
-    // Each pattern ends at the credential, never at the end of the line, so evidence sitting
-    // next to a secret (the following log line, a closing quote, the URL) survives.
+    // Each pattern ends at the credential, never at the end of the line (except a Cookie header
+    // and an unclosed escaped-JSON value, below), so evidence sitting next to a secret (the following log line, a closing quote, the
+    // URL) survives.
     // Tool arguments and results are camelCase (clientSecret, peerToken, wifiPassword), and the
     // lookbehinds below stop the plain names from matching inside such a word, so a compound
     // suffix form is listed too. It is case-sensitive -- the capital marks the word boundary, and
@@ -795,33 +813,96 @@ private String _bugReportScrubSecrets(String text) {
     String pwSuffixes = "Password|Passwd|Pwd"
     String camel = "${compoundHead}Secret|Token|${pwSuffixes}|ApiKey|AccessKey|SecretKey|PrivateKey))"
     String pwKeys = "password|passwd|pwd|${compoundHead}${pwSuffixes}))"
-    String named = "access_token|refresh_token|id_token|auth_token|authtoken|access_key|accesskey|secret_key|secretkey|private_key|privatekey|api_key|apikey|x-api-key|client_secret|${camel}|secret|${pwKeys}|token|bearer"
+    String named = "access_token|refresh_token|id_token|auth_token|authtoken|access_key|accesskey|secret_key|secretkey|private_key|privatekey|api_key|apikey|api-key|client_secret|${camel}|secret|${pwKeys}|token|bearer"
     String keys = "${named}|signature|sig|auth|key|authorization|cookie"
     // The colon-separated forms below drop the three keys that are also ordinary prose words
     // ("Unknown key:", "auth: failed", "The signature:"); `key=` in running prose is not a phrase,
     // so the `=` form keeps them.
     String narrowKeys = "${named}|signature|authorization|cookie"
     // An environment variable or header carries the key as a SUFFIX (MCP_ACCESS_TOKEN=,
-    // X-Client-Secret:), so a prefix ending in a separator is allowed; a plain word ending in the
-    // key (monkey=) is not.
-    String prefix = /(?:[\w.-]*[_.-])?/
-    // A flag or an empty field (includeToken=true, hasStoredPassword:false) holds no credential,
-    // and redacting it only hides what the call asked for.
-    String notFlag = /(?!(?:true|false|null)(?![^\s,;&}\])"']))/
-    String out = text.replaceAll(/(?i)(?<![\w-])(${prefix}(?:${keys}))=${notFlag}[^&\s"']+/, '$1=<redacted>')
+    // X-Client-Secret:), so a key may start right after a separator; a plain word ending in the
+    // key (monkey=) is not matched. Starting at a separator, instead of matching the whole name
+    // before the key, keeps a long dotted run linear, and a name of any length still works.
+    String start = /(?:(?<![\w-])|(?<=[_.-]))/
+    // A flag or a null field (includeToken=true, hasStoredPassword:false) holds no credential,
+    // and redacting it only hides what the call asked for. It counts as a flag only where the
+    // value ends (a comma or semicolon then a space or the end of the text counts), a structure
+    // closes or the next field starts; `true,hunter2` is a credential that begins with a flag,
+    // while `true, hunter2` (with a space) reads as a flag, then prose, and is kept: an accepted
+    // cost.
+    // A next field's `=` has its value (a character or a quote) right after it. Base64 padding
+    // (YWJj==, aGk=) ends at a space or the end, so it ends a credential instead. A field name
+    // cannot be told from a base64 value, so `= 401` after one is not taken as a field: in
+    // `<base64>= 401 Unauthorized` that would leak the secret. `status= 401` after a flag is
+    // redacted as a result.
+    String nextField = /["']?[\w.-]+["']?[ \t]*(?::|=(?=[^=\s,;&}\])]))/
+    String notFlag = /(?!(?:true|false|null)(?:(?![^\s"'&}\])])|[,;](?:(?!\S)|[ \t]*${nextField})))/
+    // A value opening with an escaped quote is left to the quoted rule, which finds its close.
+    String out = text.replaceAll(/(?i)${start}(${keys})=${notFlag}(?!\\["'])[^&\s"']+/, '$1=<redacted>')
+    // Escaped JSON ({\"clientSecret\":\"...\"}) gets its own pass: a quote inside such a value is
+    // escaped twice (\\\"). The generic rule below pairs that doubled backslash as one escape and
+    // takes the \" ending \\\" as the close, leaving the rest of the value behind. Here a doubled
+    // backslash escapes the next token, so only a single \" closes the value; with no close (a
+    // truncated line) it runs to the line end, so the generic rule never sees it. The loop is
+    // possessive for the stack reason given on the quoted rule.
+    out = out.replaceAll(/(?i)${start}((?:\\")?(?:${narrowKeys})\\"[ \t]*:[ \t]*\\")(?:\\\\(?:\\.|[^\\\r\n])|\\[^"\\\r\n]|[^\\"\r\n])*+(\\"|(?![^\r\n]))/, '$1<redacted>$2')
+    // The quoted forms take the narrow keys after `=` or a colon. sig, auth and key are also
+    // ordinary words (auth: 'failed', key = "deviceId", data-key="row1"), so they count only
+    // written tight against `=` and not as the tail of a longer name.
+    String keyed = /(?:${start}\\?["']?(?:${narrowKeys})\\?["']?[ \t]*[:=][ \t]*|(?<![\w.-])\\?["']?(?:sig|auth|key)\\?["']?=)/
     // A quoted value is a credential whatever it looks like. It runs to the MATCHING quote, steps
-    // over a backslash escape inside it, and takes an escaped quote too, so a tool call logged as a
-    // JSON string ({\"clientSecret\":\"...\"}) is covered.
-    out = out.replaceAll(/(?i)(?<![\w-])(\\?["']?${prefix}(?:${narrowKeys})\\?["']?[ \t]*[:=][ \t]*)(\\?["'])(?:(?!\2)(?:\\[^\r\n]|[^\\\r\n]))*\2/, '$1$2<redacted>$2')
-    // A header name (X-Client-Secret:, X-Auth-Token:) is not prose, so any value after it goes.
-    // Authorization and Cookie headers have their own rules below; a scheme word is kept here too.
-    out = out.replaceAll(/(?i)(?<![\w-])((?:[A-Za-z0-9]+-)+(?:${named}))[ \t]*:[ \t]*((?:(?:Bearer|Basic|Digest|Token)[ \t]+)?)${notFlag}(?!<redacted>)[^\s"']+/, '$1: $2<redacted>')
+    // over a backslash escape inside it, and takes an escaped quote too, so clientSecret=\"...\"
+    // and "clientSecret": "..." are covered; double-escaped JSON is the pass above. The loop is
+    // possessive: the scan is deterministic anyway, and a backtracking loop overflows the stack on
+    // a value of several thousand characters.
+    out = out.replaceAll(/(?i)(${keyed})(\\?["'])(?:(?!\2)(?:\\[^\r\n]|[^\\\r\n]))*+\2/, '$1$2<redacted>$2')
+    // A quoted value with no closing quote (a truncated line, or a trailing backslash that escaped
+    // it) is still a credential. It is redacted to the next whitespace: running to the line end
+    // would take the evidence after it, and a secret rarely holds a space. The cost: prose such as
+    // secret: 'twas fine loses its next word. Spaces right after the quote are skipped, so
+    // password=" hunter2 is not left whole.
+    out = out.replaceAll(/(?i)(${keyed}\\?["'])(?![ \t]*<redacted>)[ \t]*\S+/, '$1<redacted>')
+    // A header name (X-Client-Secret:, X-Auth-Token:, a bare Api-Key:) is not prose, but a
+    // hyphenated word in a sentence ("the one-time-token: expired") looks the same. An `X-` name
+    // ending in secret, password or a two-word key (api-key, access-key, secret-key, private-key)
+    // names nothing but a credential, so its value goes whatever it looks like, a flag aside (the
+    // strongHeader rule); so does prose after one ("X-Client-Secret: not set" loses "not"). Any
+    // other header's value must look like a credential: a digit or a marker (= + / _ ~, an inner
+    // dot, or an inner closing bracket), or 16+ characters -- looser than the
+    // 16+-with-a-digit-or-marker gate the bare-key colon rule uses below. A value of up to 15
+    // characters with no digit or marker (letters, `-`, and punctuation such as @ ! #) is missed
+    // under any name strongHeader does not take (a token name, a bare Api-Key:, a name with no
+    // `X-`), the price of leaving "X-Request-Token: missing" readable. After a scheme word (Bearer, Basic, Digest, Token) any
+    // value goes: the scheme shows it is a header value. Authorization and Cookie headers have
+    // their own rules below.
+    // A comma or semicolon inside the value is crossed, unless a space, the end of the text or the
+    // next field follows it, so the rest of an inline object survives.
+    String sep = /[,;](?=\S)(?!${nextField})/
+    // The value ends at whitespace, a quote or a closing bracket that closes a structure. A run
+    // of closing brackets followed by more value (`abc)def`, `abc]]def`, `abc),def`, a leading
+    // `)abc`) is part of the credential; a dot after it counts as more value only when another
+    // value character follows, so a sentence ending in "abc123)." keeps its bracket.
+    String hv = /(?:[^\s"',;})\]]|[})\]]++(?=[^\s"',;})\].]|\.[^\s"',;})\]]|${sep}))/
+    // `plain` is a value with no credential marker, so `shaped` asks for anything else, or length.
+    String plain = /[^\s"',;})\]0-9=+\/_~.]*+(?:\.(?!${hv}))?+/
+    String shaped = /(?:(?!${plain}(?:${sep}${plain})*+(?!${hv}|${sep}))|(?=(?:${hv}|${sep}){16}))/
+    // The name starts at `X-` with no word character or hyphen before it. The loop over its parts
+    // is possessive (a backtracking group loop overflows the stack on a long hyphenated run) and
+    // cannot give a part back, so a lookahead stops it before a two-word key such as Api-Key.
+    // A scheme word alone before whitespace is not taken as the value: its credential may be on
+    // the next line, which flattening joins to it before the second scrub.
+    String strongHeader = /(?<![\w-])x-(?:(?!(?:api|access|secret|private)-key\b(?!-))[a-z0-9_]++-)*+[a-z0-9_]*?(?:secret|password|passwd|pwd|api-?key|access-?key|secret-?key|private-?key)/
+    out = out.replaceAll(/(?i)(${strongHeader})[ \t]*:[ \t]*((?:Bearer|Basic|Digest|Token)[ \t]+(?!<redacted>)|${notFlag}(?!<redacted>)(?!(?:Bearer|Basic|Digest|Token)(?=\s|\z)))${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')
+    // The match starts at the hyphen before the key and the name before it stays in place, so a
+    // name of any length is caught and a long hyphenated run costs linear time.
+    out = out.replaceAll(/(?i)((?<=[A-Za-z0-9-])-(?:${named})|(?:(?<![\w-])|(?<=-))api-key)[ \t]*:[ \t]*((?:Bearer|Basic|Digest|Token)[ \t]+(?!<redacted>)|${notFlag}(?!<redacted>)${shaped})${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')
     // Unquoted after a colon, only a credential-SHAPED value goes: 16+ token characters carrying
-    // a digit or a base64 marker. Prose ("secret: rotated at midnight") survives.
-    out = out.replaceAll(/(?i)(?<![\w-])(${prefix}(?:${narrowKeys}))[ \t]*:[ \t]*(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1: <redacted>')
+    // a digit or a base64 marker. Prose ("secret: rotated at midnight") survives. A flag lead-in
+    // with no space after it (true,abc...) is taken too, unless the next field follows it.
+    out = out.replaceAll(/(?i)${start}(${narrowKeys})(\\?["']?)[ \t]*:[ \t]*${notFlag}(?:(?:true|false|null)[,;](?=\S))?(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1$2: <redacted>')
     // A password is often short and never prose-shaped, so the password family keeps the looser
     // "six or more non-space characters" rule instead of the credential-shape gate above.
-    out = out.replaceAll(/(?i)(?<![\w-])(${prefix}(?:${pwKeys}))[ \t]*:[ \t]*${notFlag}(?!<redacted>)[^\s"']{6,}/, '$1: <redacted>')
+    out = out.replaceAll(/(?i)${start}(${pwKeys})[ \t]*:[ \t]*${notFlag}(?!<redacted>)[^\s"']{6,}/, '$1: <redacted>')
     // Keep the scheme word and whatever follows the credential (a closing quote, a URL). Two
     // passes: with a scheme word, then without one, so no replacement depends on an absent group.
     out = out.replaceAll(/(?i)((?:Proxy-)?Authorization:[ \t]*(?:Bearer|Basic|Digest|Token)[ \t]+)[^\s"']+/, '$1<redacted>')
