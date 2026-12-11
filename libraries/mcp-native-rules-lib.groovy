@@ -1805,7 +1805,8 @@ private Set _rmRedactSnapshotPasswords(Map config, Map status, Map hidden = [:])
 // setting says, so the value is masked in the page's titles, descriptions, paragraphs, text and link URLs. Restore
 // reads the inputs' schema (name, type, range, pattern, default) and choices, which stay as stored. An app can also
 // keep the value in its state, event subscriptions or scheduled jobs. Those of a Rule Machine rule or Button Rule
-// stay as stored, because restore replays that state; another app's are masked.
+// stay as stored, because restore replays that state; another app's are masked at every key, since its state keys
+// (a stored [name: password] map) are the app's own and carry none of a page's meanings.
 private void _rmMaskSnapshotText(Map config, Map status, Map hidden, boolean ruleState) {
     if (!hidden) return
     Map mask = [names: [], codes: [], texts: hidden, textsOnly: true]
@@ -1819,7 +1820,7 @@ private void _rmMaskSnapshotText(Map config, Map status, Map hidden, boolean rul
     }
     if (config?.configPage != null) config.configPage = walk.call(config.configPage)
     if (!ruleState && status != null) ['appState', 'eventSubscriptions', 'scheduledJobs'].each { key ->
-        if (status.get(key) != null) status.put(key, _appConfigDisplayMasked(status.get(key), mask, key))
+        if (status.get(key) != null) status.put(key, _ruleSecretsMasked(status.get(key), mask))
     }
 }
 

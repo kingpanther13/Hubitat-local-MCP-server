@@ -13969,6 +13969,10 @@ def updated() {}
             assert [r.get("finalValue") for r in rows] == [masked_url] and \
                 ((listed_wait.get("devices") or [{}])[0].get("currentStates") or {}).get(attr) == masked_url, \
                 f"hub_list_devices must show the URL masked in the listing and waitFor.finalValue: {listed_wait}"
+            # Each set is also a location event (variable:<name>), whose value and description carry the URL masked.
+            events = self.client.call_tool("hub_list_device_events", {"attribute": f"variable:{var_name}", "limit": 5}).get("events") or []
+            assert any(e.get("value") == masked_url and masked_url in str(e.get("description")) for e in events) and \
+                "E2ECONN" not in json.dumps(events), f"the variable's location events must show the URL masked: {events}"
 
             removed = self._soft_write(
                 lambda: self.client.call_tool("hub_manage_variables", {

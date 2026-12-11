@@ -126,7 +126,7 @@ class SnapshotPasswordRedactionSpec extends ToolSpecBase {
         toggle << [null, false]
     }
 
-    def "another app's state stored as a map of name to value is masked by the dropped value"() {
+    def "another app's state stored as a map of name to value is masked by the dropped value, under any key"() {
         given:
         List uploads = []
         script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads << new String(b, 'UTF-8') }
@@ -136,7 +136,7 @@ class SnapshotPasswordRedactionSpec extends ToolSpecBase {
                 settings: [brokerPw: 'hunter43y'], childApps: []])
         }
         hubGet.register('/installedapp/statusJson/87') { params ->
-            JsonOutput.toJson([installedApp: [id: 87], appState: [lastLogin: 'sent hunter43y', session: [user: 'u', pw: 'hunter43y'], count: 3],
+            JsonOutput.toJson([installedApp: [id: 87], appState: [lastLogin: 'sent hunter43y', session: [user: 'u', pw: 'hunter43y', name: 'hunter43y', id: 'hunter43y'], count: 3],
                 appSettings: [[name: 'brokerPw', type: 'password', value: 'hunter43y']]])
         }
 
@@ -146,7 +146,7 @@ class SnapshotPasswordRedactionSpec extends ToolSpecBase {
 
         then:
         !uploads[0].contains('hunter43y')
-        snap.statusJson.appState == [lastLogin: 'sent ***redacted (password)***', session: [user: 'u', pw: '***redacted (password)***'], count: 3]
+        snap.statusJson.appState == [lastLogin: 'sent ***redacted (password)***', session: [user: 'u', pw: '***redacted (password)***', name: '***redacted (password)***', id: '***redacted (password)***'], count: 3]
     }
 
     def "a Rule Machine rule's stored state is kept as restore replays it"() {
