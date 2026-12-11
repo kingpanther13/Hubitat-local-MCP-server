@@ -25,7 +25,7 @@ A "Request changes" review is warranted only for a concrete regression you can p
 
 When reviewing code, refer to (do not duplicate or quote) these existing repo docs for project conventions, tool design, testing patterns, and release automation:
 
-- [AGENTS.md](AGENTS.md) — conventions for AI coding agents working on this repo (sandbox rules, design principles, PR workflow, boundaries). `CLAUDE.md` only imports it. The chapters under [docs/agents/](docs/agents/) carry the detail: tool design, permissions, the MCP protocol and library modules.
+- [AGENTS.md](AGENTS.md) — conventions for AI coding agents working on this repo (sandbox rules, design principles, PR workflow, boundaries). `CLAUDE.md` only imports it. The chapters under [docs/agents/](docs/agents/) carry the detail: tool design, permissions, the MCP protocol, library modules and the GitHub workflows.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — human-contributor guide (local dev setup, PR template walkthrough, prefix conventions, release-notes expectations)
 - [SECURITY.md](SECURITY.md) — the permission model and what the redaction settings cover
 - [README.md](README.md) — project overview and feature catalog
@@ -86,7 +86,7 @@ When a PR adds or renames an MCP tool, best-effort judgement: does the tool foll
 2. **Parameter names** — camelCase, matching the hub's own MCP tools, and unambiguous (e.g. `deviceId` not `id`); semantic over wired. Tool result keys are camelCase too.
 3. **Annotations** — all four hints (`readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`) set explicitly.
 4. **Description quality** — concise first line; usage guidance; write-tool safety warnings present; semantic IDs over opaque UUIDs.
-5. **Consolidation candidates** — verb-pair tools (enable/disable, pause/resume, etc.) suggested for merge into a single `set_<noun>_<attribute>` tool; always-called-in-sequence tools flagged. Do not suggest merging tools whose error modes, safety gates or payload shapes differ (`docs/agents/tool-design.md` § Tool consolidation guidelines, item 6).
+5. **Consolidation candidates** — verb-pair tools (enable/disable, pause/resume, etc.) suggested for merge into a single `set_<noun>_<attribute>` tool; always-called-in-sequence tools flagged. Do not suggest merging tools whose error modes, safety gates or payload shapes differ (`docs/agents/tool-design.md` § When to merge tools, item 5).
 6. **Schema design** — `enum` for fixed-set free-text params; `required` only when applicable; no `outputSchema` declarations or `structuredContent` emission.
 7. **Error contracts** — validation throws `IllegalArgumentException`; runtime returns `[success: false, error, note]`, which `_renderToolResult` sends with `isError: true` (a tool need not set it); error text is recovery-oriented.
 8. **Pagination** — cursor support on any tool that can return a long list.
@@ -95,7 +95,7 @@ Raise mismatches as suggestions only (e.g. "Consider `hub_get_room_health` inste
 
 ### 5. No new fallbacks for firmware older than current stable
 
-Flag any new version check, fallback or alternate code path whose only purpose is firmware older than current stable (`AGENTS.md` § Firmware support). A beta-firmware feature is fine when it keeps a working current-stable path; check that the stable path exists.
+Flag any new version check, fallback or alternate code path whose only purpose is firmware older than current stable (`AGENTS.md` § Design principles). A beta-firmware feature is fine when it keeps a working current-stable path; check that the stable path exists.
 
 ### 6. Live test on a physical hub is recorded
 

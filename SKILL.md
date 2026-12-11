@@ -194,7 +194,7 @@ For write tools, include safety warnings and mandatory pre-flight checklists."""
 ]
 ```
 
-**Canonical example with annotations (new tools follow this shape; no `outputSchema` — publication has been removed, see `docs/agents/tool-design.md` § Schema design):**
+**Canonical example with annotations (new tools follow this shape; no `outputSchema` — publication has been removed, see `docs/agents/tool-design.md` § Schemas):**
 
 ```groovy
 [
@@ -226,7 +226,7 @@ Rules:
 - `inputSchema` root is always `type: "object"` with `properties`
 - `required` array is only present when there are required params
 - No-argument tools use `properties: [:]`
-- No `outputSchema` or `structuredContent`: tool results are returned as JSON text in `content` (`docs/agents/tool-design.md` § Schema design)
+- No `outputSchema` or `structuredContent`: tool results are returned as JSON text in `content` (`docs/agents/tool-design.md` § Schemas)
 - Descriptions should include usage guidance for the AI (this text is what the LLM sees when deciding which tool to call)
 - Write tools must have strong safety warnings in their descriptions with mandatory pre-flight checklists
 
