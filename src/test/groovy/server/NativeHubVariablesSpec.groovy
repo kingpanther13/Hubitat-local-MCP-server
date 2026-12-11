@@ -1413,6 +1413,106 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         result.note.contains("If 'old' still exists, retry the rename.")
     }
 
+    private Map formMap(String name) {
+        def field = script.class.getDeclaredField(name)
+        field.accessible = true
+        field.get(null) as Map
+    }
+
+    // Kept form pages of a user rule and of an app that does not use the variable, and a too-large-page record.
+    private void keepFormPages() {
+        long later = System.currentTimeMillis() + 300000L
+        Map kept = formMap('NATIVE_FORM_CONTEXTS')
+        kept.clear()
+        kept['a|50'] = [appId: 50L, page: [name: 'p'], expires: later]
+        kept['b|50'] = [appId: 50L, page: [name: 'p'], expires: later]
+        kept['a|77'] = [appId: 77L, page: [name: 'p'], expires: later]
+        formMap('NATIVE_FORM_OVERSIZED').clear()
+        formMap('NATIVE_FORM_OVERSIZED')['c|77'] = [appId: 77L, page: 'big', expires: later]
+    }
+
+    def 'a rename that may have landed drops every caller\'s kept form page of every app: #label'() {
+        given:
+        seed('old', 'Number', 7, [[id: 50, label: 'Porch']])
+        seed('taken', 'Number', 1)
+        app('50', 'Porch', [subscriptions: ['variable:old']])
+        keepFormPages()
+        if (failure) {
+            script.metaClass.hubInternalPostJson = { String path, String json, int timeout = 420 ->
+                requests << [method: 'POST', path: path, body: new JsonSlurper().parseText(json)]
+                throw failure()
+            }
+        }
+        when:
+        script.toolSetVariable([name: 'old', newName: target])
+        then:
+        posts()*.path.contains('/hub2/variables/rename')
+        formMap('NATIVE_FORM_CONTEXTS').keySet() == kept as Set
+        formMap('NATIVE_FORM_OVERSIZED').keySet() == oversized as Set
+        cleanup:
+        ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_OVERSIZED'].each { formMap(it).clear() }
+        where:
+        label             | target  | failure                                            | kept                     | oversized
+        'it landed'       | 'new'   | null                                               | []                       | []
+        'it answered 500' | 'new'   | { new HttpFailure(500, '{"message":"boom"}') }     | []                       | []
+        'no reply came'   | 'new'   | { new RuntimeException('Read timed out') }         | []                       | []
+        'it was refused'  | 'taken' | null                                               | ['a|50', 'b|50', 'a|77'] | ['c|77']
+    }
+
+    def 'a rename drops every kept form page again after its Done presses, so a page opened during them is not kept'() {
+        given:
+        seed('old', 'Number', 7, [[id: 50, label: 'Porch']])
+        app('50', 'Porch', [subscriptions: ['variable:old']])
+        keepFormPages()
+        doneReply = { Map app ->
+            app.subscriptions = ['variable:new']
+            formMap('NATIVE_FORM_CONTEXTS')['d|50'] = [appId: 50L, page: [name: 'p'], expires: System.currentTimeMillis() + 300000L]
+            [status: 200, data: '{"status":"success"}']
+        }
+        when:
+        script.toolSetVariable([name: 'old', newName: 'new'])
+        then:
+        donePosts().size() == 1
+        formMap('NATIVE_FORM_CONTEXTS').isEmpty()
+        cleanup:
+        ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_OVERSIZED'].each { formMap(it).clear() }
+    }
+
+    def 'a hub variable delete that may have landed drops every caller\'s kept form page of every app: #label'() {
+        given:
+        seed('Counter')
+        keepFormPages()
+        persistWrites = applied
+        if (failure) {
+            script.metaClass.hubInternalPostJson = { String path, String json, int timeout = 420 ->
+                requests << [method: 'POST', path: path, body: new JsonSlurper().parseText(json)]
+                throw failure()
+            }
+        }
+        if (checkFails) {
+            script.metaClass.getGlobalVar = { String name ->
+                if (posts()) throw new IllegalStateException('SDK read unavailable')
+                variables[name]?.sdk
+            }
+        }
+        when:
+        script.toolDeleteHubVariable([confirm: true, name: 'Counter'])
+        then:
+        posts()*.path.any { it.startsWith('/hub2/variables/') }
+        formMap('NATIVE_FORM_CONTEXTS').keySet() == kept as Set
+        formMap('NATIVE_FORM_OVERSIZED').keySet() == oversized as Set
+        cleanup:
+        ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_OVERSIZED'].each { formMap(it).clear() }
+        where:
+        label                         | applied | failure                                        | checkFails | kept                     | oversized
+        'it landed'                   | true    | null                                           | false      | []                       | []
+        'it answered 500'             | true    | { new HttpFailure(500, '{"message":"boom"}') } | false      | []                       | []
+        'no reply came'               | true    | { new RuntimeException('Read timed out') }     | false      | []                       | []
+        'the check after it failed'   | true    | null                                           | true       | []                       | []
+        'it was refused'              | true    | { new HttpFailure(400, '{"message":"no"}') }   | false      | ['a|50', 'b|50', 'a|77'] | ['c|77']
+        'the variable is still there' | false   | null                                           | false      | ['a|50', 'b|50', 'a|77'] | ['c|77']
+    }
+
     def 'after Done a rule is reported when #label'() {
         given:
         seed('old', 'Number', 7, [[id: 50, label: 'Porch']])

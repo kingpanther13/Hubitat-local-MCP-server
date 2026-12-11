@@ -4106,6 +4106,29 @@ class MrtrContinuationSpec extends ToolSpecBase {
         (atomicStateMap.mrtrRequests as Map)[stateId].status == 'terminal'
     }
 
+    def "recentWrites cuts a long error so ten finished writes cannot push hub_get_info past the response limit"() {
+        given:
+        String longError = 'H' * 400 + '"' * 30000 + 'T' * 100
+        atomicStateMap.mrtrRequests = (1..10).collectEntries { i ->
+            ["s${i}".toString(), [leafTool: 'hub_set_native_app', status: 'terminal', terminalIsError: true, startedAt: 1000L + i, updatedAt: 2000L + i,
+                                  terminalResult: [success: false, appId: 42, error: longError]]]
+        }
+        when:
+        List rows = script._mrtrRecentOperations() as List
+        then:
+        rows.size() == 10
+        rows.every { it.error.startsWith('H' * 400) && it.error.endsWith('T' * 100) && it.error.contains('[... 30000 characters cut to fit the response limit ...]') && it.error.length() < 600 }
+        script._toolResultEnvelopeBytes([recentWrites: rows]) < script._responseSizeLimitBytes()
+    }
+
+    def "recentWrites keeps a short error whole"() {
+        given:
+        atomicStateMap.mrtrRequests = [s1: [leafTool: 'hub_set_native_app', status: 'terminal', terminalIsError: true, startedAt: 1L, updatedAt: 2L,
+                                            terminalResult: [success: false, appId: 42, error: 'E' * 500]]]
+        expect:
+        (script._mrtrRecentOperations() as List)[0].error == 'E' * 500
+    }
+
     def "a per-client token's paused write resumes server-side as that client, and recentWrites shows it only to that client and the main token (#457)"() {
         given:
         settingsMap.enableWrite = true

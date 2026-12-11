@@ -1969,7 +1969,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         !cut || (result.eventSubscriptionsTotal == subs && result.statusTruncatedNote.contains("eventSubscriptions lists the first ${result.eventSubscriptions.size()} of ${subs}"))
         result.scheduledJobs.size() == 1
         !result.containsKey('scheduledJobsTotal')
-        script._appConfigResultBytes(result) <= limit - 1024
+        script._toolResultEnvelopeBytes(result) <= limit - 1024
 
         where:
         limit | subs | cut
@@ -1996,7 +1996,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         !result.containsKey('appState')
         result.appStateTotal == 2000
         result.statusTruncatedNote.contains('appState is omitted (2000 entries)')
-        script._appConfigResultBytes(result) <= 12000 - 1024
+        script._toolResultEnvelopeBytes(result) <= 12000 - 1024
     }
 
     def "includeStatus within the size budget is returned whole"() {

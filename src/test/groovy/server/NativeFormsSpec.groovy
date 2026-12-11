@@ -43,7 +43,7 @@ class NativeFormsSpec extends ToolSpecBase {
         settingsMap.backupBeforeRuleEdits = false
         stateMap.lastBackupTimestamp = 1234567890000L
         script.metaClass.getAppByAppId = { Long id -> [id: id, appType: [namespace: 'hubitat'], disabled: false] }
-        ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_BUSY'].each { name ->
+        ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_BUSY', 'NATIVE_FORM_OVERSIZED'].each { name ->
             def field = script.class.getDeclaredField(name)
             field.accessible = true
             field.get(null).clear()
@@ -442,6 +442,181 @@ class NativeFormsSpec extends ToolSpecBase {
         result.navigatedAppId == 43L
         result.navigatedPage == 'selectActions'
         calls.isEmpty()
+    }
+
+    def 'a closed form reply that would pass the response limit is fitted and keeps its navigation'() {
+        given:
+        model.configPage.sections[0].input << [element: 'paragraph', description:
+            "<a href='/installedapp/configure/43/selectActions?resetScroll=true'>Child</a>"]
+        def opened = open()
+        script.metaClass.getAppByAppId = { Long id ->
+            [id: id, parentAppId: id == 43L ? 42 : null, appType: [namespace: 'hubitat'], disabled: false]
+        }
+        script.metaClass._toolResultEnvelopeBytes = { Map r -> r.containsKey('responseLimitNote') ? 100 : 200000 }
+        when:
+        def result = submit([:], opened.controls.find { it.kind == 'local_app' }.controlId)
+        then:
+        result.success && result.closed
+        result.navigatedAppId == 43L && result.navigatedPage == 'selectActions'
+        result.completed.size() == 1
+        result.containsKey('responseLimitNote')
+    }
+
+    def 'a closed reply that fits comes back as is, and one over the limit keeps its label and navigation keys with the defaults as counts'() {
+        given:
+        Map small = [success: true, appId: 42, completed: [[kind: 'submit', navigationEnded: true]], closed: true, navigatedAppId: 43, navigatedPage: 'next']
+        List rejected = (0..<400).collect { [name: "field${it}_".toString() + ('n' * 100), reason: 'R' * 200] }
+        Map large = [success: false, appId: 42, completed: [[kind: 'submit', navigationEnded: true]], closed: true, createdAppId: 77,
+            navigatedAppId: 43, navigatedPage: 'next', labelRestored: true, note: 'label put back', fieldsNotLanded: ['label'], error: 'label lost',
+            defaultsNotPosted: rejected]
+        when:
+        def fitted = script._nfFitPageless(large, 'appId')
+        then:
+        script._nfFitPageless(small, 'appId').is(small)
+        fitted.defaultsNotPostedCount == 400 && !fitted.containsKey('defaultsNotPosted') && !fitted.containsKey('responseLimitNote')
+        fitted.subMap(['createdAppId', 'navigatedAppId', 'navigatedPage', 'labelRestored', 'note', 'fieldsNotLanded', 'error']) ==
+            [createdAppId: 77, navigatedAppId: 43, navigatedPage: 'next', labelRestored: true, note: 'label put back', fieldsNotLanded: ['label'], error: 'label lost']
+    }
+
+    def 'the last-resort reply keeps the label result and the defaults counts'() {
+        when:
+        def reply = script._nfFitPageless([success: false, appId: 42, completed: [[kind: 'submit', navigationEnded: true]], closed: true,
+            labelRestored: true, fieldsNotLanded: ['label'], error: 'label lost', defaultsNotPosted: [[name: 'x', reason: 'r']],
+            backup: [backupKey: 'k', detail: 'B' * 150000]], 'appId')
+        then:
+        reply.responseLimitNote.contains('only the kind of each step')
+        reply.fieldsNotLanded == ['label'] && reply.labelRestored == true && reply.defaultsNotPostedCount == 1
+    }
+
+    def 'a kept page whose reply would pass the limit is fitted, and its kept context still takes the next submit'() {
+        given:
+        script.metaClass._toolResultEnvelopeBytes = { Map r -> r.containsKey('responseLimitNote') ? 100 : 200000 }
+        when:
+        def opened = open()
+        then:
+        opened.success
+        opened.containsKey('responseLimitNote') && !opened.containsKey('oversizedNote') && !opened.containsKey('closed')
+        opened.page.name == 'edit'
+        when:
+        script.metaClass._toolResultEnvelopeBytes = { Map r -> 100 }
+        def next = submit([count: 3])
+        then:
+        next.success
+        next.completed == [[kind: 'submit', page: 'edit']]
+    }
+
+    def 'an ordinary kept-page reply that cannot be measured is returned unchanged, not turned into an error'() {
+        given:
+        script.metaClass._toolResultEnvelopeBytes = { Map r -> throw new IllegalStateException('unmeasurable') }
+        when:
+        def opened = open()
+        then:
+        opened.success
+        opened.page.name == 'edit' && !opened.containsKey('responseLimitNote')
+    }
+
+    def 'a kept page reply counts its defaults first, then compacts the page, keeping fields and controls'() {
+        given:
+        List rejected = (0..<400).collect { [name: "field${it}_".toString() + ('n' * 100), reason: 'R' * 200] }
+        Map page = [success: true, appId: 42, completed: [[kind: 'submit', page: 'edit']], page: [name: 'edit', title: 'Edit'],
+            fields: [[name: 'f1', title: 'F1', type: 'text', description: 'd']], controls: [[controlId: 'b||', title: 'B', kind: 'button', submitOnChange: true]],
+            messages: ['m'], unsupported: []]
+        Map described = page + [fields: (0..<300).collect { [name: "f${it}".toString(), title: 'F', type: 'text', description: 'D' * 400] }]
+        when:
+        def counted = script._nfFitRetained(page + [defaultsNotPosted: rejected], 'appId', [])
+        def compacted = script._nfFitRetained(described, 'appId', [])
+        then:
+        script._nfFitRetained(page, 'appId', []).is(page)
+        counted.defaultsNotPostedCount == 400 && counted.fields == page.fields && counted.controls == page.controls
+        counted.responseLimitNote.contains('defaults reports as counts') && !counted.containsKey('oversizedNote')
+        compacted.compact == true && compacted.fields.size() == 300 && compacted.fields.every { !it.containsKey('description') }
+        compacted.responseLimitNote.contains('compact form')
+    }
+
+    def 'a kept page whose messages alone overflow drops just the messages, keeping its fields whole'() {
+        when:
+        def reply = script._nfFitRetained([success: true, appId: 42, completed: [[kind: 'open', page: 'edit']], page: [name: 'edit', title: 'Edit'],
+            fields: [[name: 'devices', title: 'Devices', type: 'capability.switch', description: 'd', options: (1..40).collect { [value: "${it}".toString(), label: "D${it}".toString()] }]],
+            controls: [[controlId: 'b||', title: 'B', kind: 'button', submitOnChange: true]], messages: ['"' * 30000], unsupported: []], 'appId', ['devices'])
+        then:
+        !reply.containsKey('messages') && !reply.containsKey('compact')
+        reply.fields[0].options.size() == 40 && reply.fields[0].description == 'd'
+        reply.controls == [[controlId: 'b||', title: 'B', kind: 'button', submitOnChange: true]]
+        reply.responseLimitNote.endsWith("leaves out the page's messages.")
+    }
+
+    def 'an oversized page reply that cannot be measured gives the last-resort reply, which reaches the client'() {
+        given:
+        addButtons(260)
+        script.metaClass._toolResultEnvelopeBytes = { Map r -> throw new IllegalStateException('unmeasurable') }
+        when:
+        def result = open()
+        def received = rendered(result)
+        then:
+        result.success && result.completed == [[kind: 'open', retained: false]] && result.page == [name: 'edit']
+        result.compact == true && result.notRetained && result.responseLimitNote.contains('in one call')
+        !result.containsKey('controls') && result.responseLimitNote.startsWith('This reply could not be fitted')
+        !received.responseTooLarge && received.completed.size() == 1
+    }
+
+    def 'the last-resort reply keeps the page name, and leaves out a page name or backup key too long to use'() {
+        given:
+        Map reply = [success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], compact: true,
+            notRetained: [reason: 'r'], fields: [], messages: [], unsupported: [], oversizedNote: 'N', controls: [[controlId: 'c', title: 'T']]]
+        when:
+        def named = script._nfFitReply(reply + [page: [name: 'edit'], backup: [backupKey: 'k', detail: 'B' * 150000]], 'appId')
+        def unnamed = script._nfFitReply(reply + [page: [name: 'p' * 201], backup: [backupKey: 'k' * 201, detail: 'B' * 150000]], 'appId')
+        then:
+        named.page == [name: 'edit'] && named.backup == [backupKey: 'k']
+        named.responseLimitNote.contains('the kind of each step that ran, the page name, navigated page and backup key when short')
+        !unnamed.containsKey('page') && !unnamed.containsKey('backup')
+        unnamed.completed == [[kind: 'open', retained: false]]
+    }
+
+    def 'a kept-page reply that fails while being fitted, after it measured too large, gives the last-resort reply'() {
+        given:
+        int calls = 0
+        script.metaClass._toolResultEnvelopeBytes = { Map r -> if (calls++ == 0) return 200000; throw new IllegalStateException('unmeasurable') }
+        Map page = [success: true, appId: 42, completed: [[kind: 'open', page: 'edit']], page: [name: 'edit'], fields: [], controls: [],
+            messages: ['m'], unsupported: []]
+        when:
+        def reply = script._nfFitRetained(page, 'appId', [])
+        then:
+        reply.responseLimitNote.startsWith('This reply could not be fitted') && reply.page == [name: 'edit'] && reply.completed == [[kind: 'open']]
+    }
+
+    def 'with access tokens hidden, a kept-page reply that fits comes back with the same content and no extra keys'() {
+        given:
+        settingsMap.redactAccessTokens = true
+        Map page = [success: true, appId: 42, completed: [[kind: 'open', page: 'edit']], page: [name: 'edit'], fields: [], controls: [], messages: ['m'], unsupported: []]
+        expect:
+        script._nfFitRetained(page, 'appId', []) == page
+    }
+
+    def 'a kept page too large even in compact form takes the oversized steps with responseLimitNote and no one-call advice'() {
+        when:
+        def reply = script._nfFitRetained([success: true, appId: 42, completed: [[kind: 'open', page: 'edit']], page: [name: 'edit', title: 'Edit'],
+            fields: [], messages: [], unsupported: [],
+            controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: 'T' * 400, kind: 'button', submitOnChange: true] }], 'appId', [])
+        then:
+        reply.controls.size() == 300 && reply.controls.every { it.title.length() == 63 }
+        reply.responseLimitNote.startsWith('This page is kept for the next call.')
+        !reply.containsKey('oversizedNote') && !reply.responseLimitNote.contains('in one call')
+    }
+
+    def 'a fitter measures after hiding access tokens, so short tokens that grow when hidden cannot push the reply over'() {
+        given:
+        settingsMap.redactAccessTokens = true
+        Map result = [success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], compact: true,
+            notRetained: [reason: 'r'], page: [name: 'edit'], fields: [], unsupported: [], oversizedNote: 'N',
+            messages: ['access_token=x ' * 2000], controls: (0..<300).collect { [controlId: "c${it}||".toString(), title: 'T' * 60] }]
+        expect:
+        script._toolResultEnvelopeBytes(result) < script._responseSizeLimitBytes() - 2048
+        when:
+        def reply = script._nfFitReply(result, 'appId')
+        then:
+        reply.messages.size() == 1 && reply.messages[0].contains('characters cut to fit the response limit')
+        script._toolResultEnvelopeBytes(script._redactAccessTokens(reply)) <= script._responseSizeLimitBytes() - 2048
     }
 
     def 'local app handoff refuses accompanying fields without discarding them'() {
@@ -1398,6 +1573,766 @@ class NativeFormsSpec extends ToolSpecBase {
         !JsonOutput.toJson(cached).contains('private-password')
     }
 
+    private void addButtons(int count, String prefix = 'b') {
+        (0..<count).each { i ->
+            model.configPage.sections[0].input << [element: 'input', name: "${prefix}${i}".toString(), type: 'button', title: "Button ${i}".toString(), submitOnChange: true]
+        }
+    }
+
+    def 'a page past the control bound runs within the call, is not kept, and returns its controls compactly'() {
+        given:
+        addButtons(260)
+        when:
+        def result = script.toolCallAppForm([appId: 42, confirm: true, steps: [
+            [kind: 'open'],
+            [kind: 'submit', expectPage: 'edit', activate: 'b5||']
+        ]])
+        then:
+        result.success
+        result.completed == [[kind: 'open', page: 'edit', retained: false], [kind: 'submit', page: 'edit', retained: false]]
+        calls.find { it.path == '/installedapp/btn' }.body.name == 'b5'
+        !result.containsKey('closed')
+        result.compact == true
+        result.oversizedNote.contains('in one call') && result.oversizedNote.contains('16 steps')
+        !result.containsKey('note')
+        result.notRetained.reason == 'more than 256 fields or controls'
+        result.notRetained.controls > 256
+        !result.notRetained.containsKey('bytes')
+        result.controls.find { it.controlId == 'b5||' } == [controlId: 'b5||', title: 'Button 5']
+        result.controls.every { (it.keySet() - ['controlId', 'title', 'kind', 'page', 'confirmation', 'submitOnChange', 'disabled']).empty }
+        result.controls.find { it.controlId.startsWith('_action_update') }.kind == 'navigation'
+        result.controls.find { it.kind == 'href' }.page == 'next'
+        result.fields.find { it.name == 'selection' }.options == [[value: 'a', label: 'Alpha'], [value: 'b', label: 'Beta']]
+        cachedContexts().isEmpty()
+    }
+
+    def 'a page past the field bound returns its fields compactly, long option lists as a count'() {
+        given:
+        (0..<260).each { i ->
+            model.configPage.sections[0].input << [element: 'input', name: "f${i}".toString(), type: 'enum', title: "Field ${i}".toString(),
+                description: 'A long description that the compact reply leaves out ' * 4, options: (0..<40).collect { [("o${it}".toString()): "Option ${it}".toString()] }]
+        }
+        when:
+        def result = open()
+        then:
+        result.success
+        result.notRetained.fields > 256
+        result.compact == true
+        def field = result.fields.find { it.name == 'f7' }
+        field.optionCount == 40
+        !field.containsKey('options') && !field.containsKey('description')
+        field.title == 'Field 7' && field.type == 'enum'
+        result.fields.find { it.name == 'selection' }.options.size() == 2
+    }
+
+    def 'a compact page keeps what a submit is checked against, hides a download-only file, and keeps requested device choices'() {
+        given:
+        addButtons(260)
+        devices = (1..40).collect { [id: it + 100, label: "Device ${it}".toString()] }
+        model.configPage.sections[0].input << [element: 'input', name: 'export', type: 'download-text', filename: 'rules.json', filecontent: 'x' * 500]
+        when:
+        def result = script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'open']], optionsFor: ['devices']])
+        then:
+        result.compact == true
+        result.fields.find { it.name == 'count' }.range == '0..10'
+        result.fields.find { it.name == 'credential' }.redacted == true
+        def export = result.fields.find { it.name == 'export' }
+        export.supported == false && export.valueLength == 500 && !export.containsKey('value') && export.filename == 'rules.json'
+        result.fields.find { it.name == 'devices' }.options.size() > 32
+        !result.fields.find { it.name == 'devices' }.containsKey('optionCount')
+    }
+
+    // What a client receives once the server renders a tool result: the result itself, or the server's replacement
+    // for one that passes the response limit.
+    private Map rendered(Map result) {
+        def response = script._renderToolResult(1, 'hub_set_native_app', 'hub_set_native_app', [:], result)
+        String json = response instanceof Map && response.__preserialized ? response.__preserialized : JsonOutput.toJson(response)
+        def parsed = new groovy.json.JsonSlurper().parseText(json)
+        new groovy.json.JsonSlurper().parseText(parsed.result.content[0].text) as Map
+    }
+
+    def 'a compact reply too large to send shortens the control titles, keeping the state at their end, and reaches the client whole'() {
+        given:
+        (0..<300).each { i ->
+            model.configPage.sections[0].input << [element: 'input', name: "b${i}".toString(), type: 'button', title: "\"B${i}\" ".toString() + ('"q" ' * 60) + 'Will Be Activated', submitOnChange: true]
+            model.configPage.sections[0].input << [element: 'paragraph', title: "Message ${i}".toString()]
+        }
+        when:
+        def result = script.toolCallAppForm([appId: 42, confirm: true, steps: [
+            [kind: 'open'], [kind: 'submit', expectPage: 'edit', activate: 'b5||']]])
+        def received = rendered(result)
+        then:
+        calls.find { it.path == '/installedapp/btn' }.body.name == 'b5'
+        result.success
+        result.completed == [[kind: 'open', page: 'edit', retained: false], [kind: 'submit', page: 'edit', retained: false]]
+        result.backup.skipped == true
+        !result.containsKey('closed') && result.notRetained.controls > 256
+        result.page.name == 'edit'
+        def b5 = result.controls.find { it.controlId == 'b5||' }
+        b5.title.startsWith('"B5" ') && b5.title.endsWith('Will Be Activated') && b5.title.length() == 63
+        result.controls.any { it.controlId.startsWith('_action_update') }
+        !result.containsKey('controlIds')
+        and: 'the fields, in compact form, and the messages are kept'
+        result.fields*.name.containsAll(['count', 'selection'])
+        result.fields.find { it.name == 'count' }.range == '0..10'
+        result.fields.every { !it.containsKey('description') }
+        result.messages.contains('Message 5') && result.messages.contains('Message 299')
+        result.oversizedNote.contains('leaves out any field\'s text value over 200 characters (given as valueLength; the fields are otherwise in compact form) and the middle of each message over 360 characters, and shortens each control title over 64 characters to its first 20 and last 40; the steps listed in completed ran.')
+        result.compact == true
+        !received.responseTooLarge
+        received.completed.size() == 2
+    }
+
+    def 'a page whose controlIds alone are too large to send returns the outcome alone, which reaches the client whole'() {
+        given:
+        (0..<300).each { i ->
+            model.configPage.sections[0].input << [element: 'input', name: "b${i}_".toString() + ('n' * 400), type: 'button', title: "B${i}".toString(), submitOnChange: true]
+        }
+        when:
+        def result = script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'open'], [kind: 'submit', expectPage: 'edit', fields: [count: 1]]]])
+        def received = rendered(result)
+        then:
+        result.success
+        result.completed.size() == 2
+        result.containsKey('backup') && !result.containsKey('closed') && result.notRetained
+        result.page.name == 'edit'
+        !result.containsKey('controlIds') && !result.containsKey('controls') && !result.containsKey('fields') && !result.containsKey('unsupported')
+        result.oversizedNote.contains('even its controlIds and unsupported;')
+        result.oversizedNote.contains('submitOnChange flag')
+        result.compact == true
+        !received.responseTooLarge
+        received.completed.size() == 2
+    }
+
+    def 'the outcome keeps the defaults a submit posted'() {
+        when:
+        def reply = script._nfFitReply([success: true, appId: 42, completed: [[kind: 'submit', page: 'edit', retained: false]], backup: [skipped: true],
+            defaultsPosted: ['text'], defaultsNotPosted: [[name: 'x', reason: 'r']], notRetained: [reason: 'r'], page: [name: 'edit'],
+            controls: (0..<1500).collect { [controlId: "c${it}_".toString() + ('n' * 20), title: 'T' * 60] }, fields: [], messages: [], oversizedNote: 'N'], 'appId')
+        then:
+        reply.defaultsPosted == ['text']
+        reply.defaultsNotPosted == [[name: 'x', reason: 'r']]
+        reply.controlIds.size() == 1500
+    }
+
+    def 'a failed call whose reply would pass the response limit still reaches the client with completed and remainingSteps'() {
+        given:
+        Map base = [success: false, appId: 42, partial: true, completed: [[kind: 'open', page: 'edit']], reopenRequired: true, remainingSteps: 1, backup: [skipped: true]]
+        List rejected = (0..<400).collect { [name: "field${it}_".toString() + ('n' * 100), reason: 'R' * 200] }
+        when:
+        def small = script._nfFitPageless(base + [error: 'boom'], 'appId')
+        def counted = script._nfFitPageless(base + [error: 'boom', defaultsPosted: ['a'], defaultsNotPosted: rejected], 'appId')
+        def cut = script._nfFitPageless(base + [error: 'H' * 3000 + 'E' * 144000 + 'T' * 3000, defaultsNotPosted: rejected], 'appId')
+        def received = rendered(cut)
+        then:
+        small == base + [error: 'boom']
+        !counted.containsKey('defaultsNotPosted') && counted.defaultsNotPostedCount == 400 && counted.defaultsPostedCount == 1
+        counted.error == 'boom'
+        cut.error.startsWith('H' * 3000) && cut.error.endsWith('T' * 500)
+        cut.error.contains('[... 146500 characters cut to fit the response limit ...]')
+        cut.defaultsNotPostedCount == 400 && !cut.containsKey('defaultsPostedCount')
+        [counted, cut].every { script._toolResultEnvelopeBytes(it) <= script._responseSizeLimitBytes() - 2048 }
+        !received.responseTooLarge
+        received.completed == [[kind: 'open', page: 'edit']] && received.remainingSteps == 1 && received.reopenRequired == true
+    }
+
+    def 'a failure reply counts the defaults before it cuts an error that would then fit'() {
+        given:
+        List rejected = (0..<400).collect { [name: "field${it}_".toString() + ('n' * 100), reason: 'R' * 200] }
+        when:
+        def reply = script._nfFitPageless([success: false, appId: 42, completed: [], remainingSteps: 1, error: 'E' * 10000, defaultsNotPosted: rejected], 'appId')
+        then:
+        reply.error == 'E' * 10000
+        reply.defaultsNotPostedCount == 400
+    }
+
+    def 'a failure reply whose note alone passes the limit cuts the note and keeps a short error'() {
+        when:
+        def reply = script._nfFitPageless([success: false, appId: 42, partial: true, completed: [[kind: 'open', page: 'edit']], reopenRequired: true,
+            remainingSteps: 1, backup: [skipped: true], error: 'short', note: 'H' * 3000 + 'N' * 144000 + 'T' * 500, createdAppId: 77], 'appId')
+        then:
+        reply.error == 'short'
+        reply.note.startsWith('H' * 3000) && reply.note.endsWith('T' * 500) && reply.note.contains('characters cut to fit the response limit')
+        reply.createdAppId == 77 && !reply.containsKey('responseLimitNote')
+        !rendered(reply).responseTooLarge
+    }
+
+    def 'a reply whose kept text still passes the limit becomes the minimal reply, with the error cut and the one-call advice'() {
+        given:
+        Map success = [success: false, ruleId: 42, completed: [[kind: 'submit', page: 'edit', retained: false]], backup: [skipped: true],
+            compact: true, notRetained: [reason: 'r'], fieldsNotLanded: ['label'], error: 'L' * 150000, page: [name: 'edit'],
+            controls: [[controlId: 'c', title: 'T']], oversizedNote: 'Too large to keep; send its steps in one call.']
+        Map failure = [success: false, appId: 42, partial: true, completed: [[kind: 'open', page: 'edit']], reopenRequired: true, remainingSteps: 1,
+            backup: [skipped: true], error: 'short', localVariablesError: 'X' * 150000, createdAppId: 77, defaultsNotPosted: [[name: 'x', reason: 'r']]]
+        when:
+        def done = script._nfFitReply(success, 'ruleId')
+        def failed = script._nfFitPageless(failure, 'appId')
+        then:
+        done.keySet() == ['success', 'ruleId', 'completed', 'page', 'backup', 'notRetained', 'compact', 'fieldsNotLanded', 'error', 'responseLimitNote'] as Set
+        done.page == [name: 'edit']
+        done.error.length() < 1100 && done.error.endsWith('L' * 300)
+        done.responseLimitNote.endsWith(' Too large to keep; send its steps in one call.')
+        failed.keySet() == ['success', 'appId', 'partial', 'completed', 'remainingSteps', 'reopenRequired', 'backup', 'createdAppId', 'defaultsNotPostedCount', 'error', 'responseLimitNote'] as Set
+        failed.error == 'short' && !failed.responseLimitNote.contains('in one call')
+        [done, failed].every { !rendered(it).responseTooLarge && rendered(it).completed.size() == 1 }
+    }
+
+    def 'a minimal reply that still passes the limit keeps each step kind, the backup key and the short status keys'() {
+        when:
+        def reply = script._nfFitPageless([success: false, appId: 42, partial: true, reopenRequired: true, completed: [[kind: 'open', page: 'edit']], remainingSteps: 1,
+            createdAppId: 77, backup: [backupKey: 'rm-rule_42_x', detail: 'B' * 150000], error: 'boom'], 'appId')
+        then:
+        reply == [success: false, appId: 42, partial: true, reopenRequired: true, remainingSteps: 1, createdAppId: 77, completed: [[kind: 'open']],
+                  backup: [backupKey: 'rm-rule_42_x'], error: 'boom', responseLimitNote: reply.responseLimitNote]
+        reply.responseLimitNote.startsWith('Even the minimal reply is too long for the response limit, so this reply keeps only the kind of each step')
+        !rendered(reply).responseTooLarge
+    }
+
+    def 'the minimal failure reply keeps the note that says the error is only partly masked'() {
+        when:
+        def reply = script._nfFitPageless([success: false, appId: 42, completed: [], remainingSteps: 1, error: 'E' * 3000,
+            note: 'App Status could not be read' + 'n' * 3000, localVariablesError: 'X' * 150000], 'appId')
+        then:
+        reply.containsKey('responseLimitNote')
+        reply.note.startsWith('App Status could not be read') && reply.note.length() < 1100
+        reply.error.length() < 1100
+    }
+
+    def 'a failure reply whose note overflows cuts only the note when that fits, keeping a long error whole'() {
+        when:
+        def reply = script._nfFitPageless([success: false, appId: 42, completed: [], remainingSteps: 1, error: 'E' * 10000, note: 'N' * 150000], 'appId')
+        then:
+        reply.error == 'E' * 10000
+        reply.note.contains('characters cut to fit the response limit')
+    }
+
+    def 'shortened titles with the defaults reports as counts come back when both overflow together'() {
+        given:
+        List rejected = (0..<400).collect { [name: "field${it}_".toString() + ('n' * 100), reason: 'R' * 200] }
+        when:
+        def reply = script._nfFitReply([success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], compact: true,
+            notRetained: [reason: 'r'], page: [name: 'edit'], defaultsNotPosted: rejected, unsupported: [],
+            controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: 'H' * 22 + 'q' * 200 + 'Will Be Activated' + 'x' * 23] }, fields: [], oversizedNote: 'N'], 'appId')
+        then:
+        reply.controls.size() == 300 && reply.controls.every { it.title.length() == 63 && it.title.endsWith('Will Be Activated' + 'x' * 23) }
+        reply.defaultsNotPostedCount == 400 && !reply.containsKey('controlIds')
+        reply.oversizedNote.endsWith('shortens each control title over 64 characters to its first 20 and last 40, and gives the defaults reports as counts; the steps listed in completed ran.')
+    }
+
+    def 'a middle cut hides an access token before cutting, so a cut cannot strip the label and keep the token'() {
+        given:
+        String token = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890'
+        String text = 'X' * 1000 + ' http://h/apps/api/1/x?access_token=' + token + '&pad=' + 'p' * 59
+        when:
+        settingsMap.redactAccessTokens = on
+        String cut = script._cutTextMiddle(text, 400, 100, 0, null)
+        then:
+        cut.contains(token) == !on
+        cut.contains('characters cut to fit the response limit')
+        where:
+        on << [true, false]
+    }
+
+    def 'a middle cut hides a client token even when the cut drops the clientTokens name that marks it'() {
+        given:
+        String token = 'c0ffee00-1111-2222-3333-444455556666'
+        String text = 'H' * 500 + ' clientTokens ' + 'X' * 1000 + ' {"token":"' + token + '"} ' + 'p' * 40
+        settingsMap.redactAccessTokens = true
+        expect:
+        !script._cutTextMiddle(text, 400, 100, 0, null).contains(token)
+    }
+
+    def 'the minimal reply cuts a long error in the middle, marking the cut in the text even after an earlier quoted cut'() {
+        given:
+        String marker = 'characters cut to fit the response limit ...]'
+        String error = 'quoted: [... 5 ' + marker + ' ' + 'E' * 3000
+        Closure fits = { Map reply -> script._toolResultEnvelopeBytes(reply) <= script._responseSizeLimitBytes() - 2048 }
+        when:
+        def reply = script._nfMinimalReply([success: false, appId: 42, completed: [], remainingSteps: 1, error: error], 'appId', fits, null)
+        then:
+        reply.error.count(marker) == 2
+        reply.responseLimitNote.contains('cuts a long error or note in the middle')
+    }
+
+    def 'the minimal reply leaves an error whole when redaction alone made it short enough'() {
+        given:
+        settingsMap.redactAccessTokens = true
+        String error = 'E' * 960 + ' access_token=c0ffee00-1111-2222-3333-444455556666'
+        Closure fits = { Map reply -> script._toolResultEnvelopeBytes(reply) <= script._responseSizeLimitBytes() - 2048 }
+        when:
+        def reply = script._nfMinimalReply([success: false, appId: 42, completed: [], remainingSteps: 1, error: error], 'appId', fits, null)
+        then:
+        !reply.error.contains('characters cut')
+        !reply.error.contains('c0ffee00')
+    }
+
+    def 'a middle cut never splits a character at either end, and never makes text longer'() {
+        given:
+        String emoji = new String(Character.toChars(0x1F4A1))
+        expect: 'a pair straddling the tail boundary is dropped whole'
+        script._cutTextMiddle('x' * 30 + emoji + 'y' * 39, 20, 40, 4, '...') == 'x' * 20 + '...' + 'y' * 39
+        and: 'a pair straddling the head boundary is dropped whole'
+        script._cutTextMiddle('x' * 19 + emoji + 'y' * 50, 20, 40, 4, '...') == 'x' * 19 + '...' + 'y' * 40
+        and: 'a cut that would save no more than its marker adds leaves the text whole'
+        script._cutTextMiddle('E' * 1030, 700, 300, 0, null) == 'E' * 1030
+        and: 'no room cuts as soon as the saving is real'
+        script._cutTextMiddle('E' * 1200, 700, 300, 0, null) =='E' * 700 + ' [... 200 characters cut to fit the response limit ...] ' + 'E' * 300
+    }
+
+    def 'the minimal reply cuts an error just over 1000 characters, keeps labelRestored and leaves a short note whole'() {
+        when:
+        def reply = script._nfFitReply([success: true, ruleId: 42, completed: [[kind: 'submit', page: 'edit', retained: false]], compact: true,
+            notRetained: [reason: 'r'], labelRestored: true, note: 'label put back', error: 'E' * 1200, localVariablesError: 'X' * 150000,
+            page: [name: 'edit'], controls: [], oversizedNote: 'O'], 'ruleId')
+        then:
+        reply.containsKey('responseLimitNote')
+        reply.error.contains('[... 200 characters cut')
+        reply.note == 'label put back' && reply.labelRestored == true
+        reply.responseLimitNote.startsWith('Even the outcome is too long for the response limit')
+    }
+
+    def 'a failure cuts the note before the vendor error, and the last-resort reply keeps navigatedPage'() {
+        when:
+        def noteFirst = script._nfFitPageless([success: false, appId: 42, completed: [], remainingSteps: 1, error: 'E' * 40000, note: 'N' * 80000], 'appId')
+        def lastResort = script._nfFitPageless([success: false, appId: 42, completed: [[kind: 'submit', page: 'edit']], remainingSteps: 0, closed: true,
+            navigatedAppId: 43, navigatedPage: 'next', backup: [detail: 'B' * 150000], error: 'boom'], 'appId')
+        then:
+        noteFirst.error == 'E' * 40000 && noteFirst.note.contains('characters cut to fit the response limit')
+        lastResort.navigatedAppId == 43 && lastResort.navigatedPage == 'next' && lastResort.containsKey('responseLimitNote')
+    }
+
+    def 'a title is shortened only past 64 characters, never splits a character, and a missing or non-text title is left alone'() {
+        given:
+        String emoji = new String(Character.toChars(0x1F4A1))
+        when:
+        def reply = script._nfFitReply([success: true, appId: 42, completed: [], compact: true, notRetained: [reason: 'r'], page: [name: 'edit'], oversizedNote: 'N',
+            controls: [[controlId: 'a||', title: 'A' * 64], [controlId: 'b||', title: 'B' * 65], [controlId: 'c||'], [controlId: 'd||', title: 7],
+                       [controlId: 'e||', title: 'E' * 19 + emoji + 'e' * 100]] + (0..<300).collect { [controlId: "x${it}||".toString(), title: 'X' * 400] }], 'appId')
+        Map byId = reply.controls.collectEntries { [(it.controlId): it] }
+        then:
+        byId['a||'].title == 'A' * 64
+        byId['b||'].title == 'B' * 20 + '...' + 'B' * 40
+        !byId['c||'].containsKey('title')
+        byId['d||'].title == 7
+        byId['e||'].title == 'E' * 19 + '...' + 'e' * 40
+    }
+
+    def 'a shortened oversized reply keeps each compact field, with a long text value as its length, and cuts a long message in the middle'() {
+        given:
+        List fields = [[name: 'note1', type: 'text', title: 'Note', value: 'hello', required: false, submitOnChange: true],
+                       [name: 'edge', type: 'text', title: 'Edge', value: 'e' * 200],
+                       [name: 'body', type: 'textarea', title: 'T' * 100, value: 'v' * 201, multiple: false],
+                       [name: 'export', type: 'download-text', supported: false, valueLength: 500],
+                       [name: 'pick', type: 'enum', title: 'Pick', value: 'a', optionCount: 40],
+                       [name: 'devs', type: 'capability.switch', title: 'Devs', value: ['1', '2'], multiple: true, options: (1..32).collect { [value: "${it}".toString(), label: 'L'] }]]
+        when:
+        def reply = script._nfFitReply([success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], compact: true,
+            notRetained: [reason: 'r'], page: [name: 'edit'], oversizedNote: 'N', unsupported: [], fields: fields,
+            messages: ['pressed: none', 'N' * 360, 'P' * 361, 'M' * 1000],
+            controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: 'T' * 400] }], 'appId')
+        Map byName = reply.fields.collectEntries { [(it.name): it] }
+        then:
+        reply.fields*.name == fields*.name
+        [byName.note1, byName.edge, byName.export, byName.pick, byName.devs] == [fields[0], fields[1], fields[3], fields[4], fields[5]]
+        byName.body == [name: 'body', type: 'textarea', title: 'T' * 100, multiple: false, valueLength: 201]
+        reply.messages[0] == 'pressed: none' && reply.messages[1] == 'N' * 360
+        reply.messages[2].contains('[... 61 characters cut')
+        reply.messages[3].startsWith('M' * 200) && reply.messages[3].endsWith('M' * 100) && reply.messages[3].contains('[... 700 characters cut')
+        reply.controls.size() == 300
+    }
+
+    def 'when the fields are what overflows, the shortened controls come back without fields or messages, and then the controlIds alone'() {
+        given:
+        Map base = [success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], compact: true,
+            notRetained: [reason: 'r'], page: [name: 'edit'], oversizedNote: 'N', unsupported: [], messages: ['m'],
+            fields: (0..<600).collect { [name: "f${it}".toString(), type: 'text', value: 'v' * 190] }]
+        when:
+        def titled = script._nfFitReply(base + [controls: (0..<300).collect { [controlId: "b${it}||".toString(), title: 'T' * 400] }], 'appId')
+        def ids = script._nfFitReply(base + [controls: (0..<1500).collect { [controlId: "c${it}".toString(), title: 'T' * 60] }], 'appId')
+        then:
+        !titled.containsKey('fields') && !titled.containsKey('messages') && !titled.containsKey('controlIds')
+        titled.controls.size() == 300 && titled.controls.every { it.title.length() == 63 }
+        titled.oversizedNote.endsWith('leaves out its fields and messages and shortens each control title over 64 characters to its first 20 and last 40; the steps listed in completed ran.')
+        !ids.containsKey('fields') && !ids.containsKey('messages') && !ids.containsKey('controls')
+        ids.controlIds.size() == 1500
+        ids.oversizedNote.endsWith("leaves out its fields, its messages and each control's title, kind, link page, confirmation, disabled flag and submitOnChange flag, and lists only its controlIds; the steps listed in completed ran.")
+    }
+
+    def 'a kept rule page whose fields and messages overflow takes the shortened-controls step with its own lead, and counts the defaults when they overflow too'() {
+        given: 'a page within the bounds a kept page has (no more than 256 fields or controls)'
+        List rejected = (0..<400).collect { [name: "field${it}_".toString() + ('n' * 100), reason: 'R' * 200] }
+        when:
+        def reply = script._nfFitRetained([success: true, ruleId: 42, completed: [[kind: 'submit', page: 'edit']], page: [name: 'edit'],
+            unsupported: [], messages: (0..<300).collect { 'M' * 350 }, defaultsNotPosted: rejected,
+            fields: (0..<200).collect { [name: "f${it}".toString(), type: 'text', value: 'v' * 190] },
+            controls: (0..<200).collect { [controlId: "b${it}||".toString(), title: 'H' * 22 + 'q' * 300 + 'Will Be Activated', kind: 'button', submitOnChange: true] }], 'ruleId', [])
+        then:
+        reply.ruleId == 42 && reply.controls.size() == 200 && !reply.containsKey('fields') && !reply.containsKey('messages')
+        reply.controls.every { it.keySet() == ['controlId', 'title'] as Set && it.title == 'H' * 20 + '...' + 'q' * 23 + 'Will Be Activated' }
+        reply.compact == true
+        reply.defaultsNotPostedCount == 400 && !reply.containsKey('defaultsNotPosted')
+        reply.responseLimitNote == 'This page is kept for the next call. The page is too large to show within the response limit, so this reply leaves out its fields and messages and shortens each control title over 64 characters to its first 20 and last 40, and gives the defaults reports as counts; the steps listed in completed ran.'
+        !reply.containsKey('oversizedNote')
+    }
+
+    def 'measuring a failure reply that cannot be measured returns it unchanged'() {
+        given:
+        Map failure = [success: false, appId: 42, completed: [], remainingSteps: 1, error: 'E' * 150000]
+        int measured = 0
+        script.metaClass._toolResultEnvelopeBytes = { Map result -> measured++; throw new IllegalStateException('unmeasurable') }
+        when:
+        def reply = script._nfFitPageless(failure, 'appId')
+        then:
+        reply.is(failure)
+        measured > 0
+    }
+
+    def 'a page error too long for the response limit is cut, and the failure reply still reaches the client'() {
+        given:
+        model.configPage.error = 'X' * 150000
+        when:
+        def result = open()
+        def received = rendered(result)
+        then:
+        !result.success
+        result.error.contains('characters cut to fit the response limit')
+        result.error.startsWith('Native form reported an error: XXX') && result.error.endsWith('; inspect the native editor and logs')
+        !received.responseTooLarge
+        received.completed == [] && received.remainingSteps == 1
+    }
+
+    def 'both fallbacks keep a rule id, a lost label, the locals warning and the page title'() {
+        given:
+        Map base = [success: false, ruleId: 42, completed: [[kind: 'submit', page: 'edit', retained: false]], backup: [skipped: true],
+            fieldsNotLanded: ['label'], error: 'label lost', localVariablesError: 'locals unread', compact: true,
+            notRetained: [reason: 'r'], page: [name: 'edit', title: 'Edit'], fields: [], messages: ['m'], unsupported: ['u'], oversizedNote: 'N']
+        when:
+        def withIds = script._nfFitReply(base + [controls: (0..<1500).collect { [controlId: "c${it}".toString(), title: 'T' * 60] }], 'ruleId')
+        def alone = script._nfFitReply(base + [controls: (0..<1500).collect { [controlId: "c${it}_".toString() + ('n' * 80), title: 'T'] }], 'ruleId')
+        then:
+        [withIds, alone].every { Map r ->
+            r.success == false && r.ruleId == 42 && r.fieldsNotLanded == ['label'] && r.error == 'label lost' &&
+                r.localVariablesError == 'locals unread' && r.page == [name: 'edit', title: 'Edit'] && r.compact == true
+        }
+        withIds.controlIds.size() == 1500 && withIds.unsupported == ['u']
+        and: 'the control titles go before the fields and messages do'
+        withIds.messages == ['m'] && withIds.fields == []
+        withIds.oversizedNote.endsWith("leaves out any field's text value over 200 characters (given as valueLength; the fields are otherwise in compact form) and the middle of each message over 360 characters, and each control's title, kind, link page, confirmation, disabled flag and submitOnChange flag, and lists only its controlIds; the steps listed in completed ran.")
+        !alone.containsKey('controlIds') && !alone.containsKey('messages') && !alone.containsKey('fields')
+    }
+
+    def 'when the defaults reports are what overflows, they become counts and the controlIds stay; repeated rejections appear once'() {
+        given:
+        List rejected = (0..<400).collect { [name: "field${it}_".toString() + ('n' * 100), reason: 'R' * 200] }
+        when:
+        def report = script._nfDefaultsReport(['a', 'a'], rejected + rejected)
+        def reply = script._nfFitReply([success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], compact: true,
+            notRetained: [reason: 'r'], page: [name: 'edit'], controls: (0..<1500).collect { [controlId: "c${it}".toString(), title: 'T' * 60] }, fields: [], oversizedNote: 'N'] + report, 'appId')
+        then:
+        report.defaultsPosted == ['a']
+        report.defaultsNotPosted.size() == 400
+        !reply.containsKey('defaultsNotPosted') && !reply.containsKey('defaultsPosted')
+        reply.defaultsPostedCount == 1 && reply.defaultsNotPostedCount == 400
+        reply.completed.size() == 1
+        reply.controlIds.size() == 1500
+        reply.oversizedNote.contains('lists only its controlIds, and gives the defaults reports as counts')
+        script._toolResultEnvelopeBytes(reply) <= script._responseSizeLimitBytes() - 2048
+    }
+
+    def 'a rejected default repeated with the same reason appears once, one field rejected for two reasons keeps both, and two fields with one reason keep both'() {
+        given:
+        List posted = ['a', 'b', 'a']
+        List rejected = [[name: 'limit', reason: 'not a number'], [name: 'limit', reason: 'not a number'],
+            [name: 'limit', reason: 'not true or false'], [name: 'count', reason: 'not a number']]
+        when:
+        def report = script._nfDefaultsReport(posted, rejected)
+        then:
+        report.defaultsPosted == ['a', 'b']
+        report.defaultsNotPosted == [[name: 'limit', reason: 'not a number'], [name: 'limit', reason: 'not true or false'],
+            [name: 'count', reason: 'not a number']]
+        and: 'the lists passed in are left as they were'
+        posted == ['a', 'b', 'a'] && rejected.size() == 4
+    }
+
+    def 'when the controlIds and the defaults reports both overflow, the outcome comes back alone with the counts'() {
+        given:
+        List rejected = (0..<400).collect { [name: "field${it}_".toString() + ('n' * 100), reason: 'R' * 200] }
+        when:
+        def reply = script._nfFitReply([success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], compact: true,
+            notRetained: [reason: 'r'], page: [name: 'edit', title: 'Edit'], error: null, unsupported: ['u'], defaultsNotPosted: rejected,
+            controls: (0..<1500).collect { [controlId: "c${it}_".toString() + ('n' * 80), title: 'T'] }, fields: [], oversizedNote: 'N'], 'appId')
+        then:
+        reply.defaultsNotPostedCount == 400 && !reply.containsKey('defaultsNotPosted')
+        !reply.containsKey('controlIds') && !reply.containsKey('controls') && !reply.containsKey('unsupported')
+        reply.page == [name: 'edit', title: 'Edit']
+        reply.oversizedNote.contains('even its controlIds and unsupported, and gives the defaults reports as counts')
+        script._toolResultEnvelopeBytes(reply) <= script._responseSizeLimitBytes() - 2048
+    }
+
+    def 'a compact reply within the response limit keeps every control'() {
+        given:
+        addButtons(260)
+        when:
+        def result = open()
+        then:
+        !result.containsKey('controlIds')
+        !result.oversizedNote.contains('response limit')
+        (0..<260).every { i -> result.controls.find { it.controlId == "b${i}||".toString() } }
+    }
+
+    def 'a compact control keeps its confirmation, its link target and a reload without submitOnChange'() {
+        when:
+        def reply = script._nfOversizedReply([fields: [], controls: [
+            [controlId: 'wipe||', name: 'wipe', title: 'Wipe', kind: 'button', submitOnChange: false, confirmation: 'Erase everything?', disabled: false],
+            [controlId: 'go||', name: 'go', title: 'Go', kind: 'href', page: 'next', submitOnChange: true]
+        ]], [reason: 'more than 256 fields or controls'], [])
+        then:
+        reply.controls[0] == [controlId: 'wipe||', title: 'Wipe', submitOnChange: false, confirmation: 'Erase everything?']
+        reply.controls[1] == [controlId: 'go||', title: 'Go', kind: 'href', page: 'next']
+    }
+
+    def 'a write outside the form workflow clears every caller\'s kept page and too-large record for the app'() {
+        given:
+        addButtons(260)
+        assert open().notRetained
+        script.callerClient = [id: 'second']
+        model.configPage.sections[0].input.removeAll { it.name ==~ /b\d+/ }
+        assert open().success
+        when:
+        script._nfForgetApp(42L, true)
+        def second = submit([count: 1])
+        script.callerClient = null
+        def first = submit([:], 'b5||')
+        then:
+        second.error == 'Open the native form first; its context has expired or is unavailable'
+        first.error == 'Open the native form first; its context has expired or is unavailable'
+        [first, second].every { it.reopenRequired == true && it.partial == false && it.completed == [] }
+        cachedContexts().isEmpty()
+    }
+
+    def 'a page read while every caller\'s pages are dropped is refused at every submit that starts after the drop until reopened, in a later call or the same one, and asks for the reopen'() {
+        given: 'the drop lands while the open is reading its page, so the open holds a page read before it'
+        boolean dropOnRead = true
+        script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30, boolean retry = false ->
+            calls << [path: path, query: query]
+            if (dropOnRead && path.startsWith('/installedapp/configure/json/')) {
+                dropOnRead = false
+                script._nfForgetAllApps('v')
+            }
+            JsonOutput.toJson(path == '/device/listJson' ? devices : model)
+        }
+        when:
+        def opened = open()
+        int keptAfterOpen = cachedContexts().size()
+        def later = submit([count: 1])
+        def again = submit([count: 1])
+        int keptAfterRefusals = cachedContexts().size()
+        dropOnRead = true
+        def sameCall = script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'open'], [kind: 'submit', expectPage: 'edit', fields: [count: 1]]]])
+        then:
+        opened.success && opened.completed == [[kind: 'open', page: 'edit']] && keptAfterOpen == 1
+        later.success == false && later.error == stale
+        later.reopenRequired == true && later.partial == false && later.completed == []
+        again.error == stale && again.reopenRequired == true && keptAfterRefusals == 1
+        sameCall.success == false && sameCall.completed == [[kind: 'open', page: 'edit']] && sameCall.error == stale
+        sameCall.reopenRequired == true
+        !calls*.path.contains('/installedapp/update/json')
+        where:
+        stale = "This page was read while a hub variable may have been renamed or deleted, so its options may be stale; open it again. See Native Rule Forms in hub_get_tool_guide(section='set_rule_reference')."
+    }
+
+    def 'a submit already under way when every caller\'s pages are dropped still posts, and the page it returns is refused at the next submit'() {
+        given: 'the drop lands while the submit is posting'
+        model.configPage.sections[0].input << [element: 'input', name: 'luxOff', type: 'number', defaultValue: 100]
+        assert open().success
+        boolean dropOnPost = true
+        script.metaClass.hubInternalPostFormRaw = { String path, String encoded, int timeout = 420, boolean retry = false ->
+            calls << [path: path, body: decodeForm(encoded)]
+            if (dropOnPost && path == '/installedapp/update/json') {
+                dropOnPost = false
+                script._nfForgetAllApps('v')
+            }
+            [status: 200, data: JsonOutput.toJson(model)]
+        }
+        when:
+        def raced = submit([count: 1])
+        int keptAfterRace = cachedContexts().size()
+        def next = submit([count: 2])
+        then:
+        raced.success && raced.completed == [[kind: 'submit', page: 'edit']]
+        raced.defaultsPosted == ['luxOff']
+        keptAfterRace == 1
+        next.success == false && next.error == stale
+        next.reopenRequired == true && next.partial == false && next.completed == []
+        calls.count { it.path == '/installedapp/update/json' } == 1
+        calls.find { it.path == '/installedapp/update/json' }.body['settings[count]'] == '1'
+        calls.find { it.path == '/installedapp/update/json' }.body['settings[luxOff]'] == '100'
+        where:
+        stale = "This page was read while a hub variable may have been renamed or deleted, so its options may be stale; open it again. See Native Rule Forms in hub_get_tool_guide(section='set_rule_reference')."
+    }
+
+    def 'a field the kept page does not have is refused without asking for a reopen, and the page is still submitted against after'() {
+        given:
+        assert open().success
+        when:
+        def refused = submit([noSuchField: 1])
+        def wrongPage = submit([count: 1], null, 'other')
+        def submitted = submit([count: 1])
+        then:
+        refused.success == false && refused.error == 'Field is not present on the current native page: noSuchField'
+        refused.reopenRequired == false && refused.partial == false
+        wrongPage.error == 'expectPage does not match the last returned native page'
+        wrongPage.reopenRequired == false && wrongPage.partial == false
+        submitted.success
+    }
+
+    def 'a kept page is still submitted against after another caller\'s own drop, or every caller\'s drop for another app'() {
+        given:
+        assert open().success
+        script.callerClient = [id: 'second']
+        script._nfForgetApp(42L, false)
+        script._nfForgetApp(43L, true)
+        script.callerClient = null
+        when:
+        def submitted = submit([count: 1])
+        then:
+        submitted.success
+        calls*.path.contains('/installedapp/update/json')
+    }
+
+    def 'a reply with no page that measured too large and then fails while being fitted gets the last-resort reply, and the status keys and step kinds when that fails too'() {
+        given:
+        int measured = 0
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message] }
+        Map failure = [success: false, appId: 42, partial: true, completed: [[kind: 'open', page: 'edit']], reopenRequired: true, remainingSteps: 1, error: 'boom',
+            backup: [backupKey: 'rm-rule_42_x', detail: 'B'], defaultsNotPosted: [[name: 'x', reason: 'r']]]
+        script.metaClass._toolResultEnvelopeBytes = { Map r -> if (measured++ == 0) return 10000000; throw new IllegalStateException('unmeasurable') }
+        when:
+        def lastResort = script._nfFitPageless(failure, 'appId')
+        measured = 0
+        script.metaClass._cutTextMiddle = { Object t, a, b, c, String m -> throw new IllegalStateException('broken') }
+        def bare = script._nfFitPageless(failure, 'appId')
+        then:
+        lastResort.responseLimitNote.startsWith('This reply could not be fitted to the response limit, so it keeps only')
+        lastResort.completed == [[kind: 'open']] && lastResort.remainingSteps == 1 && lastResort.error == 'boom'
+        bare == [success: false, appId: 42, partial: true, reopenRequired: true, remainingSteps: 1, completed: [[kind: 'open']], backup: [backupKey: 'rm-rule_42_x'], error: 'boom',
+                 responseLimitNote: "This reply could not be fitted to the response limit, so it keeps only the status keys, each step's kind, the backup key and the start of the error. Inspect the app before acting again."]
+        records.findAll { it.level == 'warn' }*.message == ['Fitting a form reply to the response limit failed: java.lang.IllegalStateException',
+            'Fitting a form reply to the response limit failed: java.lang.IllegalStateException; the last-resort reply failed too: java.lang.IllegalStateException']
+    }
+
+    def 'a call that fails after a page too large to keep clears its record, so the next submit gets the ordinary refusal'() {
+        given:
+        addButtons(260)
+        replies << [status: 200, data: JsonOutput.toJson([status: 'success', errorMessage: 'Rule is busy'])]
+        when:
+        def failed = script.toolCallAppForm([appId: 42, confirm: true, steps: [
+            [kind: 'open'], [kind: 'submit', expectPage: 'edit', fields: [count: 1]]]])
+        def later = submit([:], 'b5||')
+        then:
+        !failed.success
+        failed.error.contains('Rule is busy')
+        failed.completed == [[kind: 'open', page: 'edit', retained: false]]
+        later.error == 'Open the native form first; its context has expired or is unavailable'
+    }
+
+    def 'a page past the byte bound runs within the call and is not kept'() {
+        given:
+        addButtons(150, 'a_long_button_name_that_makes_each_kept_descriptor_large_enough_to_pass_the_per_page_bound_' * 2)
+        when:
+        def result = script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'open']]])
+        then:
+        result.success
+        result.completed == [[kind: 'open', page: 'edit', retained: false]]
+        result.notRetained.reason == 'execution descriptors over 24 KiB'
+        result.notRetained.controls < 256
+        result.notRetained.bytes > 24576
+        result.compact == true
+        cachedContexts().isEmpty()
+    }
+
+    def 'a later submit against a page too large to keep is refused before anything is sent, and says why'() {
+        given:
+        addButtons(260)
+        assert open().notRetained
+        int before = calls.size()
+        when:
+        def result = submit([:], 'b5||')
+        then:
+        !result.success
+        result.partial == false && result.reopenRequired == true
+        result.error.contains('too large to keep between calls')
+        result.error.contains('in one call')
+        result.error.contains('16 steps')
+        calls.size() == before
+    }
+
+    def 'a kept page that grows past the bounds on a later submit is no longer kept, and the next submit is refused before anything is sent'() {
+        given:
+        assert !open().containsKey('notRetained') && cachedContexts().size() == 1
+        addButtons(260)
+        when:
+        def grown = submit([count: 1])
+        int before = calls.size()
+        def next = submit([:], 'b5||')
+        then:
+        grown.success
+        grown.completed == [[kind: 'submit', page: 'edit', retained: false]]
+        grown.compact == true && grown.notRetained.controls > 256 && !grown.containsKey('closed')
+        grown.oversizedNote.contains('in one call')
+        cachedContexts().isEmpty()
+        !next.success
+        next.partial == false && next.reopenRequired == true
+        next.error.contains('too large to keep between calls')
+        calls.size() == before
+    }
+
+    def 'opening a page within the bounds after one too large to keep returns the ordinary reply and keeps it'() {
+        given:
+        addButtons(260)
+        assert open().notRetained
+        model.configPage.sections[0].input.removeAll { it.name ==~ /b\d+/ }
+        when:
+        def reopened = open()
+        def later = submit([count: 1])
+        then:
+        !reopened.containsKey('notRetained')
+        !reopened.containsKey('compact')
+        reopened.completed == [[kind: 'open', page: 'edit']]
+        reopened.controls.find { it.controlId == 'apply||clicked' }?.kind == 'button'
+        later.success
+    }
+
+    def 'once the context of a kept page expires, a submit gets the ordinary refusal, not the too-large one'() {
+        given:
+        addButtons(260)
+        assert open().notRetained
+        model.configPage.sections[0].input.removeAll { it.name ==~ /b\d+/ }
+        assert open().success
+        cachedContexts().values().each { it.expires = 0L }
+        when:
+        def result = submit([count: 1])
+        then:
+        !result.success
+        result.error == 'Open the native form first; its context has expired or is unavailable'
+        result.reopenRequired == true && result.partial == false
+    }
+
+    def 'an open that fails before its page is read still asks for a reopen, since it discarded the kept page'() {
+        given:
+        assert open().success
+        settingsMap.backupBeforeRuleEdits = true
+        script.metaClass._rmBackupBeforeEdit = { Integer appId, String reason, String page -> throw new IllegalStateException('backup failed') }
+        when:
+        def failed = open()
+        def later = submit([count: 1])
+        then:
+        failed.success == false && failed.error == 'backup failed'
+        failed.partial == false && failed.reopenRequired == true && failed.completed == []
+        later.error == 'Open the native form first; its context has expired or is unavailable'
+    }
+
     @Unroll
     def 'a missing or disabled app #appDescriptor is refused before rendering'() {
         given:
@@ -1490,7 +2425,7 @@ class NativeFormsSpec extends ToolSpecBase {
         cachedContexts().size() == 1
         cachedContexts().values().first().appId == 65L
         !stale.success
-        !stale.partial
+        stale.partial == false && stale.reopenRequired == true
         current.success
         calls*.path == ['/installedapp/update/json']
     }
@@ -1512,8 +2447,8 @@ class NativeFormsSpec extends ToolSpecBase {
         model.app.id = 42
         def original = submit()
         then:
-        !unbound.success
-        !wrongApp.success
+        !unbound.success && unbound.reopenRequired == true && unbound.partial == false
+        !wrongApp.success && wrongApp.reopenRequired == true && wrongApp.partial == false
         bound.success
         original.success
         cachedContexts().size() == 2
@@ -1569,7 +2504,7 @@ class NativeFormsSpec extends ToolSpecBase {
                 script.callerClient = [id: 'other']
                 try {
                     def nestedResult = script.toolCallAppForm([appId: 42, steps: [[kind: 'open']], confirm: true])
-                    if (nestedResult.success == false) errors << nestedResult.error
+                    if (nestedResult.success == false && !nestedResult.containsKey('partial') && !nestedResult.containsKey('reopenRequired')) errors << nestedResult.error
                 } finally { script.callerClient = null }
             }
             JsonOutput.toJson(model)
@@ -1600,7 +2535,7 @@ class NativeFormsSpec extends ToolSpecBase {
         !failure.success
         failure.partial
         !stale.success
-        !stale.partial
+        stale.partial == false && stale.reopenRequired == true
         cachedContexts().isEmpty()
         busyContexts().isEmpty()
     }

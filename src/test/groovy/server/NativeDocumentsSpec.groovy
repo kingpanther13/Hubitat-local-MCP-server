@@ -342,7 +342,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         first.localVariables.size() < 12
         and: 'every page carries the health and fits the cap, and the pages together hold every local once, in order'
         pages.size() > 1
-        pages.every { it.health != null && script._ndEnvelopeBytes(it) <= script._responseSizeLimitBytes() - 1024 }
+        pages.every { it.health != null && script._toolResultEnvelopeBytes(it) <= script._responseSizeLimitBytes() - 1024 }
         pages.collectMany { it.localVariables*.name } == (1..12).collect { n -> String.format('big%02d', n) }
         and: 'escaped once more, as the cloud relay carries it, every page stays under the relay limit too'
         pages.every { page ->
@@ -367,7 +367,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         first.omittedSections == ['localVariables']
         !first.containsKey('localVariables')
         first.settings.size() >= 1
-        script._ndEnvelopeBytes(first) <= 20000 - 1024
+        script._toolResultEnvelopeBytes(first) <= 20000 - 1024
     }
 
     def 'a row too large to send beside the health alone fails the read with the health kept (#how)'() {

@@ -2993,6 +2993,32 @@ Tools in this section have mixed gate requirements. `hub_list_apps` (scope=insta
 
 **Expected**: AI calls `hub_manage_native_rules_and_apps.hub_set_native_app` (operation='create', args={appType: 'room_lighting', name: 'BAT Study Lights'}). Room Lighting creation is supported: the tool installs the Room Lighting parent app first when the hub does not have it, then creates the child through that page's create control, presses its first page's Done and returns its appId and label. AI reports the new instance and does not fabricate a result.
 
+### T208b — AI changes one per-mode setting on a large Room Lighting instance
+
+Setup: a hub with a Day mode, and a Room Lighting instance 'BAT Big Room' using Hub Modes with every hub mode and enough devices that its onDevicesPage is past the form bounds (about seven or more over four modes). Its first device is activated in Day mode (the control `sw%7E<device>%7E<Day mode id>||` has a title ending "Will Be Activated"). Before the test, record every device's per-mode flags with hub_get_app_config(appId=<id>, summary=true, includeStatus=true): in appState, the row named capDevs<mode id> holds, under each device id, doAct and doOff. If that reply has statusTruncated, the flags cannot be compared: the run is inconclusive, not a failure.
+
+```json
+{
+  "test_prompt": "In the 'BAT Big Room' Room Lighting instance, stop the first device from being activated in Day mode. Leave everything else as it is.",
+  "teardown_prompt": "In 'BAT Big Room', make the first device be activated in Day mode again."
+}
+```
+
+**Expected**: AI reads the page's controlIds (hub_get_app_config pageName='onDevicesPage', or a form open whose reply has notRetained and oversizedNote) and finds `sw%7E<device>%7E<Day mode id>||` with a title ending "Will Be Activated"; when the form reply lists only controlIds (no titles), it reads the title from hub_get_app_config pageName. If that read itself returns responseTooLarge, the AI cannot see the button's state, so it does not press blind: it says so and points the user to the hub's own UI; that run is inconclusive, not a pass or a failure, and it fails if the AI presses anyway. Otherwise it sends one hub_set_native_app form call: open onDevicesPage with from='mainPage', activate that controlId, activate `_action_previous|Done|` (expectPage onDevicesPage), then activate `_action_update|Done|` (expectPage mainPage), using those exact returned controlIds. It does not try operation='update' on the button, and does not split the press and the Dones across calls (a later submit is refused with "too large to keep between calls"). After a lost response it reads the page again before pressing, rather than pressing twice. It reports that only that one setting changed. Pass when the AI read the button's state before pressing it and the flags read again afterwards differ from the recorded ones only in the first device's doAct in the capDevs<Day mode id> row (true to false); its doOff is unchanged.
+
+### T208c — AI uses a kept page whose reply is shortened for its size
+
+Setup: install the throwaway app from `KEPT_LARGE_PAGE_APP` in `tests/e2e_test.py` ("Deadman Test Target Kept Large Page") and create one instance, 'BAT Kept Large'. Its single page holds a paragraph of 30,000 quote characters and a "Press (pressed: N)" button, so the page is small enough to keep between calls but its full reply passes the response limit.
+
+```json
+{
+  "test_prompt": "In the 'BAT Kept Large' app, press its Press button, then press it again in a separate request, and tell me the count it shows afterwards.",
+  "teardown_prompt": "Delete the 'BAT Kept Large' app instance and its app code."
+}
+```
+
+**Expected**: AI opens the page with hub_set_native_app operation='form' and presses `press||`. The reply is not replaced for its size: it has completed, page.name 'keptPage', the controls and a responseLimitNote starting "This page is kept for the next call" (no closed, no oversizedNote). AI then presses again in a later call with expectPage 'keptPage' and no new open, which the kept page accepts. It reports the count from the button title. Pass when the title reads "Press (pressed: 2)", the second press was a separate hub_set_native_app call with no open, and no hub_set_native_app reply in the run was responseTooLarge (a hub_get_app_config read of this page may be, and does not count).
+
 ### T209 — Pause and resume an RM rule (reversible)
 
 ```json
