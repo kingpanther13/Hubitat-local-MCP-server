@@ -66,9 +66,17 @@ def test_jobs_provenance_accepts_shared_snapshot_from_another_transport(refetche
         "fetchedAt": 2000 if refetched else 1000, "ageMs": 0 if refetched else 600,
         "background": True if refetched else False, "budgeted": True,
     }}
+
+    def call_tool(gateway, args):
+        query = args["args"]
+        if query.get("fresh") and query.get("cursor"):
+            raise et.McpToolError(gateway, "fresh applies to the first page only")
+        if query.get("summary"):
+            return {"mode": "past", "total": 0, "matched": 0, "byLevel": {}, "bySource": {}}
+        return stats if query["mode"] == "apps" else jobs
+
     runner = object.__new__(et.TestRunner)
-    runner.client = SimpleNamespace(call_tool=lambda gateway, args:
-                                    jobs if args["args"]["mode"] == "scheduledJobs" else stats)
+    runner.client = SimpleNamespace(call_tool=call_tool)
     runner.test_get_logs_snapshot_provenance()
     stats["snapshot"]["ageMs"] = 30001
     with pytest.raises(AssertionError, match="stale snapshot"):
