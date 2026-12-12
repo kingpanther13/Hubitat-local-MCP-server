@@ -100,10 +100,10 @@ The PR template has a "Type of change" checkbox section. The prefix the author c
 
 ### 3. Prefix and checkbox match what the PR actually does
 
-Best-effort judgment: read the diff and decide whether the prefix and ticked checkbox accurately describe the change.
+Best-effort judgement: read the diff and decide whether the prefix and ticked checkbox accurately describe the change.
 
 - If the title says `feat:` but the diff is purely an internal refactor with no new user-visible capability, ask for `refactor:`.
-- If the title says `fix:` but the diff adds a new tool or new behavior, ask for `feat:`.
+- If the title says `fix:` but the diff adds a new tool or a new capability, ask for `feat:`. A bug fix that changes behaviour, such as accepting a supported input it used to reject, stays `fix:`.
 - If the title says `docs:` but the diff edits Groovy logic, ask for the matching code prefix.
 
 You may misread the diff, so name what in it led you to the other label. If the author shows the label is right, withdraw the finding.
