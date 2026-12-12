@@ -75,11 +75,11 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
 
     /** Nothing is stored, so the caller's identity is stubbed at the seam the tool reads. */
     private void seedClient(Map record) {
-        script.metaClass.mcpClientIdentity = { -> [client: record] }
+        script.metaClass.mcpClientIdentity = { boolean forReport = false -> [client: record] }
     }
 
     private void seedClientReadFailure(String error) {
-        script.metaClass.mcpClientIdentity = { -> [client: null, error: error] }
+        script.metaClass.mcpClientIdentity = { boolean forReport = false -> [client: null, error: error] }
     }
 
     def "retained errors survive missing native history and supply explicit tool context"() {
@@ -575,6 +575,161 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         then:
         result.submitUrl.contains('&labels=diag-prefilled,bug&')
         !result.submitUrl.contains('failing_tool=')
+    }
+
+    def "agent-supplied fields are scrubbed where they are rendered and still scope the logs raw"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        String tool = 'hub_set_rule token=fakeTool9x1'
+        seedLogs([
+            logEntry(level: 'error', details: [tool: tool], nativeAppId: 'clientSecret=fakeApp99', message: 'the_real_failure'),
+            logEntry(level: 'error', details: [tool: 'other_tool'], message: 'unrelated_failure'),
+        ])
+        seedClientReadFailure('boom')
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([
+            failingTool : tool,
+            nativeAppId : 'clientSecret=fakeApp99',
+            llmClient   : 'Claude password=fakeClient77',
+            llmModel    : 'opus token=fakeModel88',
+        ]))
+        String url = URLDecoder.decode(result.submitUrl as String, 'UTF-8')
+
+        then: 'the raw values still pick out the matching log line'
+        result.report.contains('the_real_failure')
+        !result.report.contains('unrelated_failure')
+
+        and: 'the tag keeps its bracket and colon around the scrubbed tool name'
+        result.report.contains('[tool=hub_set_rule token=<redacted>]: the_real_failure')
+
+        and: 'no rendered copy carries the credential'
+        [result.report, result.suggestedTitle, url, result.failingTool, result.missingContext.toString()].every { !it.contains('fake') }
+        result.failingTool == 'hub_set_rule token=<redacted>'
+        result.missingContext.find { it.field == 'llmClient' }.ask.contains("'Claude password=<redacted>'")
+    }
+
+    @Unroll
+    def "an agent-supplied field is scrubbed before it is flattened and cut: #field"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([(field): value]))
+        String url = URLDecoder.decode(result.submitUrl as String, 'UTF-8')
+
+        then:
+        [result.report, result.suggestedTitle, url, result.failingTool, result.missingContext.toString()].every { !it?.contains(secret) }
+
+        and: 'the field is still rendered, not dropped'
+        [result.report, url].any { it.contains(value.take(8)) }
+
+        where:
+        field         | value                                                      | secret
+        // Flattening turned the backtick into a space, and token= then a space is not a value.
+        'llmClient'   | 'Claude token=`fakeTick63`'                                | 'fakeTick63'
+        'llmModel'    | 'opus token=`fakeTick64`'                                  | 'fakeTick64'
+        'failingTool' | 'hub_set_rule token=`fakeTick65`'                          | 'fakeTick65'
+        'nativeAppId' | '12 token=`fakeTick66`'                                    | 'fakeTick66'
+        // Cutting before the scrub left a head shorter than the colon rule's 16 characters.
+        'llmClient'   | ('c' * 92) + ' clientSecret: fakeCut67aB3dE6gH9jK2mN5'    | 'fakeCut67'
+        // Flattening joins a value on the next line to its key, so the result is scrubbed again.
+        'llmClient'   | 'Claude password:\nfakeNext73x'                           | 'fakeNext73x'
+        'llmModel'    | 'opus X-Client-Secret:\r\nabc123fakeNext74'               | 'fakeNext74'
+        'failingTool' | 'hub_set_rule Authorization:\nBearer fakeNext75'          | 'fakeNext75'
+        // A bare scheme word is not the value, so the credential on the next line is still caught.
+        'llmModel'    | 'opus X-Client-Secret: Bearer\nfakeNext88'               | 'fakeNext88'
+        'failingTool' | 'hub_set_rule X-Api-Key: Basic\r\nfakeNext89'            | 'fakeNext89'
+        // A next-line value near the cut: the cut comes after the last scrub, not before it.
+        'llmClient'   | ('c' * 92) + ' clientSecret:\nfakeNxCut79aB3dE6gH9jK2mN5' | 'fakeNxCut79'
+        'llmModel'    | ('m' * 107) + ' password:\nfakeP80xyz'                  | 'fakeP'
+    }
+
+    def "an agent-supplied field scrubbed twice keeps its scheme word"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([failingTool: 'X-API-Key: Bearer fakeBr90']))
+
+        then:
+        result.failingTool == 'X-API-Key: Bearer <redacted>'
+    }
+
+    def "an agent-supplied field longer than 1000 characters is replaced whole"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+        // A cut would end this quoted value early, and the unclosed-quote rule then redacts only
+        // its first word.
+        String quoted = 'hub_set_rule password="fakeQ93 fakeQ94' + ('q' * 1000) + '"'
+        String big = 'f' * 1_000_000
+
+        when:
+        long started = System.currentTimeMillis()
+        def result = script.toolGenerateBugReport(baseArgs([
+            nativeAppId: '12 token=fakeBig86 ' + big, failingTool: quoted,
+            llmModel: ('m' * 983) + ' token=fakeAt1000']))
+        long elapsed = System.currentTimeMillis() - started
+        String url = URLDecoder.decode(result.submitUrl as String, 'UTF-8')
+
+        then: 'over 1000 characters, the value is replaced in every place it renders'
+        result.failingTool == "<${quoted.length()} characters omitted>"
+        result.report.contains("<${'12 token=fakeBig86 '.length() + big.length()} characters omitted>")
+        url.contains("<${quoted.length()} characters omitted>")
+        [result.report, result.suggestedTitle, url, result.failingTool].every {
+            !it.contains('fakeBig86') && !it.contains('fakeQ9') }
+
+        and: 'at exactly 1000 characters it is still shown, not replaced'
+        result.report.contains('m' * 100)
+
+        and: 'two 1 MB fields cost about what two short ones do'
+        elapsed < 5000
+    }
+
+    def "the report reads the client identity in its scrubbing mode"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+        List modes = []
+        script.metaClass.mcpClientIdentity = { boolean forReport = false -> modes << forReport; [client: clientRecord()] }
+
+        when:
+        script.toolGenerateBugReport(baseArgs())
+
+        then: 'a plain read flattens before any scrub, which a backtick in the name gets through'
+        modes == [true]
+    }
+
+    @Unroll
+    def "scrubbing twice changes nothing: #payload"() {
+        expect: 'a field is scrubbed before and after flattening, so a placeholder must survive a second pass'
+        String once = script._bugReportScrubSecrets(payload)
+        script._bugReportScrubSecrets(once) == once
+
+        where:
+        payload << [
+            'token=abc123', 'password: hunter22', 'clientSecret: fakeAbcdef1234567890', 'X-Client-Secret: abc123)def',
+            'Authorization: Bearer abc', 'Cookie: a=b; c=d', 'password="abc next', '{\\"clientSecret\\":\\"ab\\"}',
+            'secret: \'abc\'', 'clientSecret: true,YWJjZGVmZ2hpamtsbW5vcA==', 'api_key=<redacted>x',
+        ]
+    }
+
+    def "a credential in the client's self-reported name is redacted"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+        seedClient(clientRecord(name: 'claude-ai token=fakeSelf55'))
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs())
+
+        then:
+        result.report.contains('token=<redacted>')
+        !result.report.contains('fakeSelf55')
+        !URLDecoder.decode(result.submitUrl as String, 'UTF-8').contains('fakeSelf55')
     }
 
     // ---------- title truncation ----------
@@ -1817,6 +1972,67 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         payload                        | secret               | expected
         'token: abc123def4567890'      | 'abc123def4567890'   | 'token: <redacted>'
         'X-Api-Key: sk-live-0123456789'| 'sk-live-0123456789' | 'X-Api-Key: <redacted>'
+        'X-API-Key: sk-ab12'           | 'sk-ab12'            | 'X-API-Key: <redacted>'
+        'X-Client-Secret: true,abcHDR1'| 'abcHDR1'            | 'X-Client-Secret: <redacted>'
+        'X-Client-Secret: null;abcHDR2'| 'abcHDR2'            | 'X-Client-Secret: <redacted>'
+        'X-Auth-Token: ab,cdHDR3'      | 'cdHDR3'             | 'X-Auth-Token: <redacted>'
+        'X-Client-Secret: abcdefghijklmnop' | 'abcdefghijklmnop' | 'X-Client-Secret: <redacted>'
+        'X-Auth-Token: ab_cd'          | 'ab_cd'              | 'X-Auth-Token: <redacted>'
+        'X-Auth-Token: abc.def'        | 'abc.def'            | 'X-Auth-Token: <redacted>'
+        'Api-Key: sk-ab34'             | 'sk-ab34'            | 'Api-Key: <redacted>'
+        'password: true,hunter2'       | 'hunter2'            | 'password: <redacted>'
+        'clientSecret=true,abcLEAK5'   | 'abcLEAK5'           | 'clientSecret=<redacted>'
+        'token=null;abcLEAK6'          | 'abcLEAK6'           | 'token=<redacted>'
+        'token: true,abcdefghij0123456789'        | 'abcdefghij0123456789' | 'token: <redacted>'
+        'clientSecret: true,abcdef0123456789'     | 'abcdef0123456789'     | 'clientSecret: <redacted>'
+        '"clientSecret": true,s3cretVALUE12345'   | 's3cretVALUE12345'     | '"clientSecret": <redacted>'
+        'access_token: true;eyJhbGciOiJIUzI1NiJ9xx' | 'eyJhbGciOiJIUzI1NiJ9xx' | 'access_token: <redacted>'
+        // Base64 padding after a flag lead-in is the value's end, not the next field's `=`, even
+        // when a space and a digit or a quote follow it.
+        'clientSecret: true,YWJjZGVmZ2hpamtsbW5vcA=='  | 'YWJjZGVmZ2hpamtsbW5vcA' | 'clientSecret: <redacted>'
+        'clientSecret=true,YWJjZGVmZ2hpamtsbW5vcA=='   | 'YWJjZGVmZ2hpamtsbW5vcA' | 'clientSecret=<redacted>'
+        'password: true,aGVsbG8x='                     | 'aGVsbG8x'               | 'password: <redacted>'
+        'X-Client-Secret: true,YWJjZGVm=='             | 'YWJjZGVm'               | 'X-Client-Secret: <redacted>'
+        'X-Client-Secret: ab1,YWJjZGVm=='              | 'YWJjZGVm'               | 'X-Client-Secret: <redacted>'
+        'password: true,aGVsbG8x= then retried'        | 'aGVsbG8x'               | 'password: <redacted> then retried'
+        'password: true,aGVsbG8= 401 Unauthorized'     | 'aGVsbG8'                | 'password: <redacted> 401 Unauthorized'
+        'X-Client-Secret: abc123,YWJjZGVmZ2g= 401 Unauthorized' | 'YWJjZGVmZ2g'    | 'X-Client-Secret: <redacted> 401 Unauthorized'
+        'password: true,aGVsbG8= "retry"'              | 'aGVsbG8'                | 'password: <redacted> "retry"'
+        // Accepted cost: a spaced value after a flag cannot be told from padding, so it goes too.
+        '{includeToken:true,responseStatusCode= 401}'  | 'responseStatusCode'     | '{includeToken: <redacted> 401}'
+        'X-Auth-Token: Bearer abc'     | 'Bearer abc'         | 'X-Auth-Token: Bearer <redacted>'
+        // A bracket followed by more value is part of the credential, leading or inside it.
+        'X-Client-Secret: )fakeHdrLead68'      | 'fakeHdrLead68'  | 'X-Client-Secret: <redacted>'
+        'X-Client-Secret: abc123)fakeTail69'   | 'fakeTail69'     | 'X-Client-Secret: <redacted>'
+        'X-Client-Secret: abc123]fakeTail70'   | 'fakeTail70'     | 'X-Client-Secret: <redacted>'
+        'X-Client-Secret: abc123}fakeTail71 x' | 'fakeTail71'     | 'X-Client-Secret: <redacted> x'
+        'X-Client-Secret: abc)def).fakeTail72' | 'fakeTail72'     | 'X-Client-Secret: <redacted>'
+        'X-Client-Secret: ))fakeHdrLead76'     | 'fakeHdrLead76'  | 'X-Client-Secret: <redacted>'
+        'X-Client-Secret: abc123]]fakeTail77'  | 'fakeTail77'     | 'X-Client-Secret: <redacted>'
+        'X-Client-Secret: abc123)}fakeTail78'  | 'fakeTail78'     | 'X-Client-Secret: <redacted>'
+        'X-Client-Secret: abc123),fakeTail84'  | 'fakeTail84'     | 'X-Client-Secret: <redacted>'
+        'X-Client-Secret: abc123];fakeTail85 x' | 'fakeTail85'    | 'X-Client-Secret: <redacted> x'
+        // A header name of any length before the key.
+        'X-' + 'a' * 64 + '-Secret: fakeLongName81' | 'fakeLongName81' | 'X-' + 'a' * 64 + '-Secret: <redacted>'
+        'X-' + 'a' * 65 + '-Secret: fakeLongName82' | 'fakeLongName82' | 'X-' + 'a' * 65 + '-Secret: <redacted>'
+        'X-' + 'a' * 200 + '-Api-Key: fakeLongName83' | 'fakeLongName83' | 'X-' + 'a' * 200 + '-Api-Key: <redacted>'
+        // An X- header named for a secret, password or two-word key loses any value but a flag.
+        'X-Client-Secret: fakeShort!'          | 'fakeShort!'     | 'X-Client-Secret: <redacted>'
+        'x-api-key: fakeKeyAb'                 | 'fakeKeyAb'      | 'x-api-key: <redacted>'
+        'X-API-Key: Bearer fakeBrAb'           | 'fakeBrAb'       | 'X-API-Key: Bearer <redacted>'
+        'X-Client-Password: fakePw'            | 'fakePw'         | 'X-Client-Password: <redacted>'
+        'X-ClientSecret: fakeCmAb'             | 'fakeCmAb'       | 'X-ClientSecret: <redacted>'
+        '{X-Client-Secret: fakeObj},status:401' | 'fakeObj'       | '{X-Client-Secret: <redacted>},status:401'
+        'X-Secret-Key: fakeSkAb'               | 'fakeSkAb'       | 'X-Secret-Key: <redacted>'
+        'X-Access-Key: fakeAkAb'               | 'fakeAkAb'       | 'X-Access-Key: <redacted>'
+        'X-Client-Pwd: fakePwdAb'              | 'fakePwdAb'      | 'X-Client-Pwd: <redacted>'
+        'X-Client_Secret: fakeUsAb'            | 'fakeUsAb'       | 'X-Client_Secret: <redacted>'
+        'X-Api-Key-Secret: fakeKsAb'           | 'fakeKsAb'       | 'X-Api-Key-Secret: <redacted>'
+        // A scheme word with more value glued on is the value, not a scheme.
+        'X-Client-Secret: Bearer!fakeGlAb'     | 'fakeGlAb'       | 'X-Client-Secret: <redacted>'
+        'X-API-Key: Token@fakeGlCd'            | 'fakeGlCd'       | 'X-API-Key: <redacted>'
+        // The cost: prose after one loses its next word.
+        'X-Client-Secret: notyet setup'        | 'notyet'         | 'X-Client-Secret: <redacted> setup'
     }
 
     @Unroll
@@ -1844,6 +2060,23 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'password reset requested by the user',
             'the api_key was missing from the request',
             'Bearer token missing',
+            'the one-time-token: expired yesterday',
+            'X-Request-Token: missing',
+            'non-secret: rotated',
+            // Only a name that starts at X- loses a value of any shape.
+            'linux-secret: rotated',
+            'max-password: short',
+            'the api-key: missing from the request',
+            'X-Request-Token: notconfiguredxx',
+            'X-Request-Token: missing.',
+            "auth: 'failed' for user bob",
+            'def key = "deviceId"',
+            'map.put(key = "name")',
+            'auth = "none"',
+            'sort_key="label"',
+            'primary.key="id"',
+            'data-key="row1"',
+            '<div data-auth="admin">',
         ]
     }
 
@@ -1891,10 +2124,41 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         '{"accessKey":"AKIA0123456789"}'           | 'AKIA0123456789'     | '{"accessKey":"<redacted>"}'
         '{\\"clientSecret\\":\\"s3cretA1\\"}'      | 's3cretA1'           | '{\\"clientSecret\\":\\"<redacted>\\"}'
         '{"clientSecret":"ab\\"cdLEAK"}'           | 'cdLEAK'             | '{"clientSecret":"<redacted>"}'
+        '{\\"clientSecret\\":\\"ab\\\\\\"cdLEAK\\",\\"next\\":\\"keep\\"}' | 'cdLEAK' | '{\\"clientSecret\\":\\"<redacted>\\",\\"next\\":\\"keep\\"}'
+        '{\\"peerToken\\":\\"a\\\\\\\\b\\\\nLEAK2\\",\\"n\\":1}' | 'LEAK2' | '{\\"peerToken\\":\\"<redacted>\\",\\"n\\":1}'
+        '{\\"peerToken\\":\\"ab\\ncdLEAK3\\"}'      | 'LEAK3'              | '{\\"peerToken\\":\\"<redacted>\\"}'
         'x-client-secret: s3cretB1'                | 's3cretB1'           | 'x-client-secret: <redacted>'
         'curl -H "X-Client-Secret: s3cretC1" http://h/x' | 's3cretC1'     | 'curl -H "X-Client-Secret: <redacted>" http://h/x'
         'X-Auth-Token: Bearer s3cretD1'            | 's3cretD1'           | 'X-Auth-Token: Bearer <redacted>'
         '"x-client-secret": "s3cretE1"'            | 's3cretE1'           | '"x-client-secret": "<redacted>"'
+        '{X-Client-Secret: abc123,status:401}'     | 'abc123'             | '{X-Client-Secret: <redacted>,status:401}'
+        '{X-Client-Secret: abc123,status=401}'     | 'abc123'             | '{X-Client-Secret: <redacted>,status=401}'
+        // A bracket that closes a structure still ends the value.
+        '{X-Client-Secret: abc123}, next'          | 'abc123'             | '{X-Client-Secret: <redacted>}, next'
+        '(see X-Client-Secret: abc123). Then'      | 'abc123'             | '(see X-Client-Secret: <redacted>). Then'
+        '[X-Auth-Token: abc123])'                  | 'abc123'             | '[X-Auth-Token: <redacted>])'
+        '{a:{X-Client-Secret: abc123}}'            | 'abc123'             | '{a:{X-Client-Secret: <redacted>}}'
+        '{X-Client-Secret: abc123},status:401'     | 'abc123'             | '{X-Client-Secret: <redacted>},status:401'
+        'password="abcLEAK4\\"  next'              | 'abcLEAK4'           | 'password="<redacted>  next'
+        'password="abcLEAK7 next'                  | 'abcLEAK7'           | 'password="<redacted> next'
+        'password=" abcLEAK8 next'                 | 'abcLEAK8'           | 'password="<redacted> next'
+        "secret: '\tabcLEAK9 next"                 | 'abcLEAK9'           | "secret: '<redacted> next"
+        'clientSecret=\\"s3cretF1\\"'              | 's3cretF1'           | 'clientSecret=\\"<redacted>\\"'
+        'MY_APP_MCP_ACCESS_TOKEN=s3cretZ9'         | 's3cretZ9'           | 'MY_APP_MCP_ACCESS_TOKEN=<redacted>'
+        'wifiPassword: abc12x'                     | 'abc12x'             | 'wifiPassword: <redacted>'
+        'HUBITAT_MAKER_API_INTEGRATION_FOR_HOME_ASSISTANT_PRODUCTION_ENVIRONMENT_ACCESS_TOKEN=s3cretLong1' | 's3cretLong1' | 'HUBITAT_MAKER_API_INTEGRATION_FOR_HOME_ASSISTANT_PRODUCTION_ENVIRONMENT_ACCESS_TOKEN=<redacted>'
+        'HUBITAT_MAKER_API_INTEGRATION_FOR_HOME_ASSISTANT_PRODUCTION_ENVIRONMENT_CLIENT_SECRET: "s3cretLong2"' | 's3cretLong2' | 'HUBITAT_MAKER_API_INTEGRATION_FOR_HOME_ASSISTANT_PRODUCTION_ENVIRONMENT_CLIENT_SECRET: "<redacted>"'
+        'X-Hubitat-Maker-Api-Integration-For-Home-Assistant-Production-Client-Secret: s3cretLong3' | 's3cretLong3' | 'X-Hubitat-Maker-Api-Integration-For-Home-Assistant-Production-Client-Secret: <redacted>'
+        '{\\"HUBITAT_MAKER_API_INTEGRATION_FOR_HOME_ASSISTANT_PRODUCTION_ENVIRONMENT_CLIENT_SECRET\\":\\"ab\\\\\\"cdLong5\\"}' | 'cdLong5' | '{\\"HUBITAT_MAKER_API_INTEGRATION_FOR_HOME_ASSISTANT_PRODUCTION_ENVIRONMENT_CLIENT_SECRET\\":\\"<redacted>\\"}'
+        'auth=\\"s3cretAB12\\"'                     | 's3cretAB12'         | 'auth=\\"<redacted>\\"'
+        "key=\\'abcKEY12\\'"                        | 'abcKEY12'           | "key=\\'<redacted>\\'"
+        'auth="s3cretAB13"'                        | 's3cretAB13'         | 'auth="<redacted>"'
+        'key="abc123xyz"'                          | 'abc123xyz'          | 'key="<redacted>"'
+        'sig="abc456xyz"'                          | 'abc456xyz'          | 'sig="<redacted>"'
+        '{\\"clientSecret\\":\\"abcLEAK8'           | 'abcLEAK8'           | '{\\"clientSecret\\":\\"<redacted>'
+        'clientSecret=\\"abcUNCLOSED9'              | 'abcUNCLOSED9'       | 'clientSecret=\\"<redacted>'
+        '{\\"clientSecret\\":\\"ab\\\\\\"cdLEAKT'      | 'cdLEAKT'            | '{\\"clientSecret\\":\\"<redacted>'
+        '"api-key": "s3cretAK1"'                   | 's3cretAK1'          | '"api-key": "<redacted>"'
     }
 
     @Unroll
@@ -1923,6 +2187,82 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'hasStoredPassword:false, wifiPassword: null',
             'X-Client-Secret: false',
         ]
+    }
+
+    @Unroll
+    def "a flag, a null field or a password under six characters is left alone: #payload"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([verbatimToolCalls: payload]))
+
+        then: 'a flag or null field holds no credential, and hiding it hides what the call asked for'
+        result.report.contains(payload)
+        !result.report.contains('<redacted>')
+
+        where:
+        payload << [
+            // Every row but `wifiPassword: short` is kept only by the flag exemption.
+            'wifi_password=null',
+            'client_secret=false',
+            '{wifiPassword:null,status:401}',
+            '{includeToken=true, status=401}',
+            'called with includeToken=true, got 401',
+            // Its counterpart `password: true, hunter2` (comma then space) leaks hunter2 by the same
+            // rule; that is accepted, so do not "fix" one side without the other.
+            'hasStoredPassword: false, then retried',
+            'includeToken=true,',
+            'flags includeToken=true; next',
+            '{includeToken: true,responseStatusCode=401}',
+            '{includeToken: true,responseStatusCode:4011}',
+            // A next field's value may be quoted; only bare padding ends a credential.
+            'includeToken=true,status="401"',
+            "includeToken=true,status='ok'",
+            'wifiPassword: short',
+            'X-Client-Secret: true',
+        ]
+    }
+
+    @Unroll
+    def "a long run of key-like characters is scrubbed in linear time: #shape"() {
+        given:
+        String text = (unit * (20000 / unit.size())) + ' then token=s3cretQ9 here'
+
+        // Warm up class loading and the JIT first, so elapsed measures the scan, not start-up.
+        script._bugReportScrubSecrets('warm-up token=abc')
+
+        when: 'an unbounded prefix rescanned a dotted run from every dot (tens of seconds), and a repeated hyphen group overflowed the stack'
+        long started = System.currentTimeMillis()
+        String out = script._bugReportScrubSecrets(text)
+        long elapsed = System.currentTimeMillis() - started
+
+        then:
+        elapsed < 5000
+        out.endsWith('token=<redacted> here')
+
+        where:
+        shape                         | unit
+        'dotted'                      | 'a.'
+        'hyphenated'                  | 'a-'
+        'underscore (already fast)'   | 'x_'
+        'one X- header name'          | 'X-a-'
+        'many X- header names'        | ' X-a'
+    }
+
+    @Unroll
+    def "a long quoted value is scrubbed without exhausting the stack: #shape"() {
+        when:
+        String out = script._bugReportScrubSecrets(text)
+
+        then:
+        out == expected
+
+        where:
+        shape          | text                                                       | expected
+        'quoted'       | 'password="' + ('a' * 20000) + '" here'                    | 'password="<redacted>" here'
+        'escaped JSON' | '{\\"clientSecret\\":\\"' + ('a' * 20000) + '\\"}'          | '{\\"clientSecret\\":\\"<redacted>\\"}'
     }
 
     def "a cookie header ends at the closing quote, so the command around it survives"() {

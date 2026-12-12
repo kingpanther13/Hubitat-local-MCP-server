@@ -3,6 +3,7 @@ package server
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import spock.lang.Shared
+import support.HubHttpException
 import support.TestLocation
 import support.ToolSpecBase
 
@@ -94,7 +95,7 @@ class NativeHubVariablesSpec extends ToolSpecBase {
 
     private String appStatusJson(String id) {
         Map app = apps[id]
-        if (app == null) return '{}'
+        if (app == null) throw new HubHttpException(404)
         if (app.statusFailure) throw new RuntimeException(app.statusFailure.toString())
         JsonOutput.toJson([installedApp: [id: id.toInteger(), label: app.label, disabled: false, appType: [name: app.typeName, namespace: app.namespace]],
             appSettings: [], appState: app.appState, scheduledJobs: [],
@@ -1259,7 +1260,7 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         'flag garbled' | [appState: [[name: 'stopped', value: 'maybe']]] | 'its stopped and paused state could not be read'
     }
 
-    def 'an app that is gone answers {} and counts as unverified'() {
+    def 'an app that is gone (its status page answers 404) counts as unverified'() {
         given:
         seed('old', 'Number', 7, [[id: 61, label: 'Gone']])
         when:

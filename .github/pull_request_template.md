@@ -35,7 +35,8 @@
 
 ## Testing
 
-<!-- How you verified this works. This is NOT intended to be a running log of CI status, users can simply check the CI logs if they want to know if CI passed or failed. This section is intended to be for describing tests that were made in CI, and describing live testing that was done on a hub. -->
+<!-- How you verified this works. This is NOT intended to be a running log of CI status, users can simply check the CI logs if they want to know if CI passed or failed. This section is intended to be for describing tests that were made in CI, and describing live testing that was done on a hub.
+     A PR that changes code a hub runs needs a live test on a physical hub before it merges: say what you ran and the commit you tested, or say here that you need a maintainer to run it. -->
 
 ## Checklist
 
@@ -43,6 +44,7 @@
 - [ ] **e2e tests added for new tools and/or regression tests added for any bug fix** (see `tests/e2e_test.py`)
 - [ ] Sandbox lint passes: `python tests/sandbox_lint.py`
 - [ ] `./gradlew test` passes locally (or CI confirms)
+- [ ] Live-tested on a physical hub, with the tested commit and results under Testing, or a note there asking a maintainer to run it (required before merge for any change to code a hub runs — see [CONTRIBUTING.md](CONTRIBUTING.md#live-testing-on-a-physical-hub))
 - [ ] Relevant existing live-hub BAT scenarios run, with the tested revision and results recorded (or an explicit pending-execution note); scenarios added/updated only for missing coverage (see `tests/BAT-v2.md`)
 - [ ] Documentation updated if user-facing behaviour or tool surface changed
 - [ ] New/renamed MCP tools follow `AGENTS.md` Tool Design Rules (naming, annotations, schema)

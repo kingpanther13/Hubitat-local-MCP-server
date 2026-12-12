@@ -1,6 +1,7 @@
 package server
 
 import groovy.json.JsonOutput
+import support.HubHttpException
 import support.ToolSpecBase
 import support.RMUtilsMock
 import spock.lang.Unroll
@@ -280,9 +281,10 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
             JsonOutput.toJson([apps: [[data: [id: 42, type: 'MCP Rule Server']],
                 [data: [id: 21, type: parentType], children: present ? [[data: [id: 43, type: type]]] : []]]])
         }
-        // statusJson answers {} for a removed app, which is how the delete confirms itself.
+        // statusJson answers 404 for a removed app, which is how the delete confirms itself.
         hubGet.register('/installedapp/statusJson/43') {
-            present ? dashboardStatusJson(43, type) : '{}'
+            if (!present) throw new HubHttpException(404)
+            dashboardStatusJson(43, type)
         }
         // Both delete paths answer as the hub does even when they removed the app: /dashboard/delete
         // with success:false, the legacy forcedelete with HTTP 500.
@@ -392,12 +394,12 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
     def 'unprotected Easy Dashboard still allows #operation with unrelated protection'() {
         given:
         boolean deleted = false
-        hubGet.register('/installedapp/statusJson/43') { deleted ? '{}' : dashboardStatusJson(43, 'Easy Dashboard') }
+        hubGet.register('/installedapp/statusJson/43') { if (deleted) throw new HubHttpException(404); dashboardStatusJson(43, 'Easy Dashboard') }
         hubGet.register('/hub2/appsList') {
             '{"apps":[{"data":{"id":42,"type":"MCP Rule Server"}},{"data":{"id":43,"type":"Easy Dashboard"}}]}'
         }
         hubGet.register('/dashboard/update') { writes << '/dashboard/update'; '{"success":true,"message":null,"id":43}' }
-        // /dashboard/delete answers success:false even when it deleted; statusJson {} is the proof.
+        // /dashboard/delete answers success:false even when it deleted; the statusJson 404 is the proof.
         hubGet.register('/dashboard/delete') { writes << '/dashboard/delete'; deleted = true; '{"success":false,"message":null}' }
         settingsMap.bypassDeviceAllowlist = true
         def method = operation == 'update' ? 'toolUpdateDashboard' : 'toolDeleteDashboard'
