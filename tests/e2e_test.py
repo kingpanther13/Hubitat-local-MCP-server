@@ -15005,7 +15005,37 @@ def updated() {}
             "2026-01-01T00:00:02 INFO mcp-server-hubitat: reconnected on attempt 2\n"
             "curl -H 'Authorization: Bearer AAAAAAAAAAAAAAAA1' http://h/x\n"
             "hub_update_app oauth args: clientSecret=fakeClientSecret789\n"
-            'hub mesh result: {"peerToken":"fakePeerToken321"}'
+            'hub mesh result: {"peerToken":"fakePeerToken321"}\n'
+            "ClientSecret=fakeCapSecret654\n"
+            # A JSON string logged inside JSON: the value holds an escaped quote, \\\".
+            r'logged args: {\"clientSecret\":\"fakeEsc\\\"apedLEAK\"}' "\n"
+            "password: true,fakeFlagLeak1\n"
+            "X-API-Key: sk-fake12\n"
+            'password="fakeUnclosed1 next\n'
+            'password=" fakeUnclosed8 next\n'
+            "the one-time-token: expired yesterday\n"
+            "{includeToken: true,responseStatusCode=401}\n"
+            'includeToken=true,status="401"\n'
+            # Base64 padding after a flag lead-in ends the credential, even with a status code after it.
+            "clientSecret: true,fakeB64PadValue19==\n"
+            "password: true,fakePad401x= 401 Unauthorized\n"
+            "clientSecret=true,fakeEqFlag2\n"
+            'auth="fakeAuthQ3"\n'
+            r'clientSecret=\"fakeEscEq4\"' "\n"
+            "{X-Client-Secret: fakeHdr5x9,status:401}\n"
+            # A bracket followed by more value is part of a header credential; one that closes a
+            # structure still ends it.
+            "X-Client-Secret: )fakeBrkLead9\n"
+            "X-Client-Secret: ab1)fakeBrkTail10\n"
+            "(see X-Client-Secret: ab1). Then\n"
+            "Api-Key: sk-fake6\n"
+            # An X- header named for a secret or key loses a short value with no digit or marker;
+            # a token header with a prose value keeps it.
+            "X-Client-Secret: fakeShort!\n"
+            "x-api-key: fakeLowKey\n"
+            "X-Request-Token: missing\n"
+            # Truncated escaped JSON whose value holds an escaped quote, at the end of the text.
+            r'{\"clientSecret\":\"ab\\\"fakeTrunc7'
         )
         result = _report({
             "issueType": "bug",
@@ -15079,6 +15109,99 @@ def updated() {}
             f"a camelCase credential key was not redacted: {report!r}")
         assert "fakeClientSecret789" not in report and "fakePeerToken321" not in report, (
             f"a camelCase credential survived into the private-mode report: {report!r}")
+        # A capitalised camelCase key, an escaped quote inside an escaped-JSON value, a value that
+        # merely starts with a flag word, a short API-key header value and an unclosed quote.
+        for redacted in ("ClientSecret=<redacted>", r'{\"clientSecret\":\"<redacted>\"}',
+                         "password: <redacted>", "X-API-Key: <redacted>",
+                         'password="<redacted> next'):
+            assert redacted in report, f"{redacted!r} missing from the report: {report!r}"
+        for kept in ("the one-time-token: expired yesterday", "X-Request-Token: missing"):
+            assert kept in report, f"{kept!r} was redacted as a header credential: {report!r}"
+        assert "X-Client-Secret: <redacted>\nx-api-key: <redacted>" in report, (
+            f"a short X- header credential was not redacted: {report!r}")
+        for kept in ("{includeToken: true,responseStatusCode=401}", 'includeToken=true,status="401"'):
+            assert kept in report, f"a flag and the field after it were redacted as a credential: {report!r}"
+        # Also a short quoted value after a prose key, an escaped-quote value after `=`, a header
+        # value inside an inline object (the rest of the object survives), a bare Api-Key, a
+        # padded password whose status code survives, and a header value whose closing bracket
+        # ends a sentence.
+        for redacted in ('auth="<redacted>"', r'clientSecret=\"<redacted>\"',
+                         "{X-Client-Secret: <redacted>,status:401}", "Api-Key: <redacted>",
+                         "password: <redacted> 401 Unauthorized",
+                         "(see X-Client-Secret: <redacted>). Then"):
+            assert redacted in report, f"{redacted!r} missing from the report: {report!r}"
+        for leaked in ("fakeCapSecret654", "apedLEAK", "fakeFlagLeak1", "sk-fake12", "fakeUnclosed1",
+                       "fakeEqFlag2", "fakeAuthQ3", "fakeEscEq4", "fakeHdr5x9", "sk-fake6",
+                       "fakeTrunc7", "fakeB64PadValue19", "fakePad401x", "fakeUnclosed8",
+                       "fakeBrkLead9", "fakeBrkTail10", "fakeShort!", "fakeLowKey"):
+            assert leaked not in report, (
+                f"credential {leaked!r} survived into the private-mode report: {report!r}")
+
+        # A long paste once overflowed the hub's stack inside the scrubber, so the call failed;
+        # a long dotted run was rescanned from every dot. Each is about 10-20 KB here. A long
+        # hyphenated run and a long escaped-JSON value overflowed the stack the same way.
+        long_paste = ('password="' + "a" * 20000 + '" here\n'
+                      + "a." * 5000 + " token=fakeLong1\n"
+                      + "a-" * 5000 + "\n"
+                      + '{\\"clientSecret\\":\\"' + "a" * 20000 + '\\"}')
+        long_result = _report({
+            "issueType": "bug",
+            "title": "E2E long-paste probe",
+            "expected": "a long paste is scrubbed",
+            "actual": "the call failed",
+            # Agent-supplied fields reach the report, title, submit URL and result, so a
+            # credential in one is scrubbed there too, before a backtick is flattened to a space.
+            "llmClient": "hubitat-e2e-suite password=fakeField1",
+            "llmModel": "n/a token=`fakeField2`",
+            "failingTool": "hub_set_rule token=`fakeField3`",
+            # A value on the line after its key is joined to it by flattening, so it is caught after.
+            "nativeAppId": "12 password:\nfakeField4x",
+            "verbatimToolCalls": "hub_get_logs({}) -> long output",
+            "clientLogs": long_paste,
+        })
+        assert long_result.get("success") is True, f"long-paste hub_report_issue failed: {long_result}"
+        long_report = long_result.get("report") or ""
+        assert 'password="<redacted>" here' in long_report, (
+            f"the long quoted value was not redacted: {long_report[-600:]!r}")
+        assert "fakeLong1" not in long_report, (
+            f"a credential after a long dotted run survived: {long_report[-600:]!r}")
+        from urllib.parse import unquote_plus
+        field_blob = json.dumps(long_result) + unquote_plus(long_result.get("submitUrl") or "")
+        leaked_fields = [f"fakeField{i}" for i in range(1, 5) if f"fakeField{i}" in field_blob]
+        assert not leaked_fields, f"agent-supplied fields leaked {leaked_fields}: {field_blob[:800]!r}"
+        assert long_result.get("failingTool") == "hub_set_rule token=<redacted>", (
+            f"failingTool was not scrubbed: {long_result.get('failingTool')!r}")
+
+        # The client's self-reported name is rendered into the report too, so a credential in it
+        # is scrubbed there, backtick included. Identity is read from the request in hand.
+        self_resp = self.client.raw_request({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {
+                "name": "hub_report_issue",
+                # A one-line field over 1000 characters is replaced whole, and a scheme word alone
+                # is not taken as a header's value, so the next line is still caught.
+                "arguments": {"issueType": "bug", "title": "E2E self-report probe",
+                              "expected": "n/a", "actual": "n/a", "verbatimToolCalls": "n/a",
+                              "llmModel": "opus token=fakeBig5 " + "m" * 1001,
+                              "failingTool": "hub_set_rule X-Client-Secret: Bearer\nfakeBig6"},
+                "_meta": {
+                    "io.modelcontextprotocol/clientInfo": {
+                        "name": "hubitat-e2e-probe token=`fakeSelf1`", "version": "9.9.9",
+                    },
+                    "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSION,
+                },
+            },
+        })
+        assert self_resp.status_code == 200, f"self-report probe got HTTP {self_resp.status_code}"
+        self_result = json.loads(self_resp.json()["result"]["content"][0]["text"])
+        assert self_result.get("success") is True, f"self-report probe failed: {str(self_result)[:300]}"
+        self_blob = json.dumps(self_result) + unquote_plus(self_result.get("submitUrl") or "")
+        assert "fakeSelf1" not in self_blob, f"the client's self-reported name leaked: {self_blob[:800]!r}"
+        assert "hubitat-e2e-probe token=<redacted>" in (self_result.get("report") or ""), (
+            f"the scrubbed client name is missing from the report: {self_blob[:800]!r}")
+        assert "fakeBig5" not in self_blob and "- **Model:** <1021 characters omitted>" in self_result.get("report", ""), (
+            f"an oversized llmModel was not replaced whole: {self_blob[:800]!r}")
+        assert "fakeBig6" not in self_blob, f"a credential after a scheme word leaked: {self_blob[:800]!r}"
 
         # Public mode withholds both pasted sections outright, credentials or not, and
         # includeRawLogs=true cannot opt them back in.

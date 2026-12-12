@@ -1352,296 +1352,299 @@ private Map _rmLegacyNativeRecovery(Map snapshot) {
 }
 
 private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean preserveRuleId = true, String backupKey = null) {
-    def fileName = entry.fileName
-    Map snapshot = preparedSnapshot != null ? preparedSnapshot : _rmReadBackupSnapshot(entry)
-    if (!snapshot.containsKey('captureFormat') && preserveRuleId) {
-        Map adapted = _rmLegacyNativeRecovery(snapshot)
-        if (adapted != null && getAppByAppId(_ndId(snapshot.ruleId)) != null) return _rmRestoreNativeEdit(adapted, backupKey)
-    }
-    if (snapshot.containsKey('captureFormat')) {
-        if (snapshot.captureFormat != 'native-rule-edit-v1') throw new IllegalArgumentException('Unsupported native recovery format')
-        _rmDecodeRuleExport(_ndId(snapshot.ruleId).toString().toInteger(), snapshot.nativeExport)
-        if (preserveRuleId) {
-            if (getAppByAppId(_ndId(snapshot.ruleId)) != null) return _rmRestoreNativeEdit(snapshot, backupKey)
-            def inventory = _collectLiveApps()
-            if (!(inventory instanceof Map) || inventory.keySet().any { it.toString() == snapshot.ruleId.toString() }) throw new IllegalArgumentException('The original native rule could not be confirmed absent; nothing was restored')
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        def fileName = entry.fileName
+        Map snapshot = preparedSnapshot != null ? preparedSnapshot : _rmReadBackupSnapshot(entry)
+        if (!snapshot.containsKey('captureFormat') && preserveRuleId) {
+            Map adapted = _rmLegacyNativeRecovery(snapshot)
+            if (adapted != null && getAppByAppId(_ndId(snapshot.ruleId)) != null) return _rmRestoreNativeEdit(adapted, backupKey)
         }
-    }
-    def savedId = snapshot.ruleId as Integer
-    def savedSettings = (snapshot?.configJson?.settings ?: [:]) as Map
-    def savedLabel = snapshot?.appLabel
-
-    // Backup snapshots from before the appType-aware code path stored type="rm-rule" without an
-    // appType field. Treat those as RM (the only app type the original snapshots covered) for the
-    // recreate path; current snapshots carry appType, and appTypeName only for apps the registry lacks.
-    def savedAppType = snapshot?.appType ?: "rule_machine"
-    // Older snapshots recorded any app the registry lacks (user, community) as rule_machine.
-    String savedTypeName = snapshot?.appTypeName?.toString() ?: snapshot?.configJson?.app?.appType?.name?.toString()
-    if (savedAppType == "rule_machine" && savedTypeName && !(savedTypeName ==~ /Rule-[0-9.]+/) &&
-            !_appTypeRegistry().values().any { it.appName == savedTypeName }) savedAppType = "app"
-    if (savedAppType == "visual_rule") {
-        // Visual Rules don't speak the classic createchild + settings-replay protocol below
-        // (incl. the configure/json exists-probe, which Vue children may not serve); their
-        // snapshots carry the captured VRB definition and replay through the ruleBuilder
-        // endpoints (impl in McpVisualRulesLib).
-        return _vrbRestoreFromSnapshot(snapshot, fileName?.toString())
-    }
-
-    _requireUnprotectedAppMutation(savedId, "restore settings for")
-    def exists = true
-    try {
-        _rmFetchConfigJson(savedId)
-    } catch (Exception e) {
-        def liveApps = _collectLiveApps()
-        if (liveApps == null || liveApps.containsKey(savedId)) {
-            String detail = liveApps == null ? "the app inventory could not confirm its absence" : "it is still present in the app inventory"
-            mcpLog("warn", "rm-native", "Restore target ${savedId} could not be inspected (${e.message}); ${detail}")
-            return [success: false, type: "rm-rule", ruleId: savedId, originalRuleId: savedId,
-                    error: "Cannot restore rule ${savedId}: its configuration could not be read and ${detail}.",
-                    note: "No replacement was created and no settings were changed. Inspect hub_list_apps and hub_get_app_config(appId=${savedId}), then retry when the rule is readable or its deletion is confirmed."]
+        if (snapshot.containsKey('captureFormat')) {
+            if (snapshot.captureFormat != 'native-rule-edit-v1') throw new IllegalArgumentException('Unsupported native recovery format')
+            _rmDecodeRuleExport(_ndId(snapshot.ruleId).toString().toInteger(), snapshot.nativeExport)
+            if (preserveRuleId) {
+                if (getAppByAppId(_ndId(snapshot.ruleId)) != null) return _rmRestoreNativeEdit(snapshot, backupKey)
+                def inventory = _collectLiveApps()
+                if (!(inventory instanceof Map) || inventory.keySet().any { it.toString() == snapshot.ruleId.toString() }) throw new IllegalArgumentException('The original native rule could not be confirmed absent; nothing was restored')
+            }
         }
-        exists = false
-    }
-    def reg = savedAppType == "app" ? [:] : _appTypeRegistry()[savedAppType]
-    if (reg == null) {
-        throw new IllegalArgumentException("Backup references unknown appType '${savedAppType}'. Supported: ${_appTypeRegistry().keySet().join(', ')}")
-    }
-    if (savedAppType == "app" && !exists) {
-        return [success: false, type: "rm-rule", originalRuleId: savedId,
-                error: "App ${savedId} no longer exists and its type '${savedTypeName}' is not a built-in app type, so this backup cannot recreate it. Nothing was created.".toString(),
-                note: "Reinstall the app from its app code, then set its settings again from this backup (hub_get_backup shows them) with hub_set_native_app(operation:'update'). See hub_get_tool_guide(section='set_native_app_reference')."]
-    }
-    String nativeSkipped = null
-    def priorCopy = _rmPriorNativeCopy(entry, savedId, exists, fileName?.toString())
-    if (priorCopy && (!exists || !preserveRuleId)) return priorCopy
-    // A deleted rule gets a new id either way, so it comes back through the exact copy when the backup has one.
-    if ((!preserveRuleId || !exists) && snapshot?.nativeExport) {
-        if (savedAppType != "rule_machine") {
-            nativeSkipped = "App Cloner restore is used for Rule Machine rules only"
-        } else {
-            def nativeOut = _rmRestoreViaNativeImport(snapshot, savedId, exists, fileName?.toString(), backupKey)
-            if (nativeOut?.fallback && snapshot.captureFormat == 'native-rule-edit-v1') return [success: false, type: 'rm-rule', originalRuleId: savedId, error: "Exact native recovery is unavailable: ${nativeOut.fallback}".toString()]
-            if (nativeOut?.fallback) nativeSkipped = nativeOut.fallback.toString()
-            else return nativeOut
-        }
-    }
+        def savedId = snapshot.ruleId as Integer
+        def savedSettings = (snapshot?.configJson?.settings ?: [:]) as Map
+        def savedLabel = snapshot?.appLabel
 
-    def ruleId
-    if (exists) {
-        ruleId = savedId
-        // A disabled app renders no page, and a settings write against it reports success having
-        // changed nothing -- the restore would then claim "restored in place". Same gate as an edit.
-        _rmRejectDisabledAppEdit(ruleId, "restore")
-    } else {
-        def parentId = _discoverParentAppId(savedAppType)
-        _requireUnprotectedAppMutation(parentId, "restore a child app under")
-        ruleId = _rmCreateChildApp(parentId, "hubitat", reg.appName)
+        // Backup snapshots from before the appType-aware code path stored type="rm-rule" without an
+        // appType field. Treat those as RM (the only app type the original snapshots covered) for the
+        // recreate path; current snapshots carry appType, and appTypeName only for apps the registry lacks.
+        def savedAppType = snapshot?.appType ?: "rule_machine"
+        // Older snapshots recorded any app the registry lacks (user, community) as rule_machine.
+        String savedTypeName = snapshot?.appTypeName?.toString() ?: snapshot?.configJson?.app?.appType?.name?.toString()
+        if (savedAppType == "rule_machine" && savedTypeName && !(savedTypeName ==~ /Rule-[0-9.]+/) &&
+                !_appTypeRegistry().values().any { it.appName == savedTypeName }) savedAppType = "app"
+        if (savedAppType == "visual_rule") {
+            // Visual Rules don't speak the classic createchild + settings-replay protocol below
+            // (incl. the configure/json exists-probe, which Vue children may not serve); their
+            // snapshots carry the captured VRB definition and replay through the ruleBuilder
+            // endpoints (impl in McpVisualRulesLib).
+            return _vrbRestoreFromSnapshot(snapshot, fileName?.toString())
+        }
+
+        _requireUnprotectedAppMutation(savedId, "restore settings for")
+        def exists = true
         try {
-            def firstPage = _rmFetchConfigJson(ruleId)
-            def firstSchema = _rmCollectInputSchema(firstPage?.configPage)
-            def seedBody = _rmBuildSettingsBody(ruleId, [origLabel: savedLabel ?: "restored-app-${savedId}"], firstSchema)
-            hubInternalPostForm("/installedapp/update/json", seedBody)
+            _rmFetchConfigJson(savedId)
         } catch (Exception e) {
-            try { _rmForceDeleteApp(ruleId) } catch (Exception ce) {
-                mcpLog("warn", "rm-native", "_rmRestoreFromBackup: orphan cleanup of newly-created app ${ruleId} failed after recreate error (${ce.message}) -- app may be left in an empty-label state; clean up manually via hub_delete_native_app(appId=${ruleId})")
+            def liveApps = _collectLiveApps()
+            if (liveApps == null || liveApps.containsKey(savedId)) {
+                String detail = liveApps == null ? "the app inventory could not confirm its absence" : "it is still present in the app inventory"
+                mcpLog("warn", "rm-native", "Restore target ${savedId} could not be inspected (${e.message}); ${detail}")
+                return [success: false, type: "rm-rule", ruleId: savedId, originalRuleId: savedId,
+                        error: "Cannot restore rule ${savedId}: its configuration could not be read and ${detail}.",
+                        note: "No replacement was created and no settings were changed. Inspect hub_list_apps and hub_get_app_config(appId=${savedId}), then retry when the rule is readable or its deletion is confirmed."]
             }
-            throw new IllegalArgumentException("Restore failed during app recreate (appType=${savedAppType}): ${e.message}")
+            exists = false
         }
-    }
+        def reg = savedAppType == "app" ? [:] : _appTypeRegistry()[savedAppType]
+        if (reg == null) {
+            throw new IllegalArgumentException("Backup references unknown appType '${savedAppType}'. Supported: ${_appTypeRegistry().keySet().join(', ')}")
+        }
+        if (savedAppType == "app" && !exists) {
+            return [success: false, type: "rm-rule", originalRuleId: savedId,
+                    error: "App ${savedId} no longer exists and its type '${savedTypeName}' is not a built-in app type, so this backup cannot recreate it. Nothing was created.".toString(),
+                    note: "Reinstall the app from its app code, then set its settings again from this backup (hub_get_backup shows them) with hub_set_native_app(operation:'update'). See hub_get_tool_guide(section='set_native_app_reference')."]
+        }
+        String nativeSkipped = null
+        def priorCopy = _rmPriorNativeCopy(entry, savedId, exists, fileName?.toString())
+        if (priorCopy && (!exists || !preserveRuleId)) return priorCopy
+        // A deleted rule gets a new id either way, so it comes back through the exact copy when the backup has one.
+        if ((!preserveRuleId || !exists) && snapshot?.nativeExport) {
+            if (savedAppType != "rule_machine") {
+                nativeSkipped = "App Cloner restore is used for Rule Machine rules only"
+            } else {
+                def nativeOut = _rmRestoreViaNativeImport(snapshot, savedId, exists, fileName?.toString(), backupKey)
+                if (nativeOut?.fallback && snapshot.captureFormat == 'native-rule-edit-v1') return [success: false, type: 'rm-rule', originalRuleId: savedId, error: "Exact native recovery is unavailable: ${nativeOut.fallback}".toString()]
+                if (nativeOut?.fallback) nativeSkipped = nativeOut.fallback.toString()
+                else return nativeOut
+            }
+        }
 
-    // Schema sourcing: configPage covers only the main page, but classic
-    // apps (especially RM) keep most device pickers on sub-pages whose
-    // schema isn't in the main configPage. Without their type+multiple
-    // metadata, _rmBuildSettingsBody can't emit the .multiple=true
-    // sidecar — exactly the poisoning we're trying to avoid. Supplement
-    // from the snapshotted statusJson.appSettings, which carries the
-    // live marshal flags for every setting regardless of which page
-    // declared it. Page-derived entries take precedence (they include
-    // `required` and other UI-only metadata) so this is additive only.
-    def savedSchema = _rmCollectInputSchema(snapshot?.configJson?.configPage) ?: [:]
-    snapshot?.statusJson?.appSettings?.each { s ->
-        def n = s?.name?.toString()
-        if (n && !savedSchema.containsKey(n)) {
-            savedSchema.put(n, [
-                name: n,
-                type: s?.type?.toString(),
-                multiple: s?.multiple == true
-            ])
-        }
-    }
-    // Two steps that fail differently: a rejected replay leaves the rule as it was (nothing is
-    // committed on a 4xx/5xx), while a failed closing Done after a committed replay leaves the
-    // restored settings in place with subscriptions not yet rebuilt. Name the step, and log it --
-    // a caller reading only the envelope could not tell the two apart (seen live: a 500 on rule 37).
-    // A button input has no persisted value: RM keeps its row buttons (edit/insert/cut/disable, and
-    // the bare "1"/"2"/"3" condition-row buttons) in settings with an empty value, and replaying
-    // those through the update endpoint is at best a no-op and at worst a press. The replay of one
-    // such snapshot answered 500 on a live 2.5.1.177 hub; the same shapes replay cleanly without
-    // the button rows. Replay only value-bearing inputs.
-    def replaySettings = savedSettings.findAll { k, v -> savedSchema.get(k.toString())?.type != "button" }
-    def skippedButtons = (savedSettings.keySet() - replaySettings.keySet()).collect { it.toString() }.sort()
-    // A device picker is snapshotted as configure/json renders it, an {id: label} map.
-    // statusJson's deviceIdsForDeviceList (the id list the hub stores for the picker) is used when
-    // the snapshot carries it; otherwise the map's keys are the id list.
-    // An EMPTY id list is not authoritative (every sibling reader falls back on empty or absent):
-    // trusting it would post an empty picker and report the key applied.
-    def liveDeviceIds = [:]
-    snapshot?.statusJson?.appSettings?.each { st ->
-        def n = st?.name?.toString()
-        if (n && st?.deviceIdsForDeviceList instanceof List && st.deviceIdsForDeviceList) liveDeviceIds.put(n, st.deviceIdsForDeviceList)
-    }
-    def skippedMaps = []
-    // A device deleted since the backup must not go back into a picker: RM's pages then dereference
-    // a null device and stop rendering (seen live on fw 2.5.2.129).
-    def deviceGone = [:]
-    def skippedDevices = []
-    replaySettings = replaySettings.collectEntries { k, v ->
-        String key = k.toString()
-        boolean isPicker = _isDevicePickerType(savedSchema.get(key)?.type)
-        if (!isPicker) {
-            // A Map that is NOT a device picker cannot be replayed through the settings endpoint as
-            // its keys; rewriting it silently would be a value change reported as applied.
-            if (v instanceof Map) { skippedMaps << key; return [:] }
-            return [(key): v]
-        }
-        def ids = liveDeviceIds.containsKey(key) ? liveDeviceIds.get(key) : _devicePickerIds(v)
-        if (ids instanceof List) {
-            ids = ids.collect { it?.toString() }
-            def gone = ids.findAll { _rmDeviceGone(it, deviceGone) }
-            if (gone) {
-                skippedDevices << [key: key, ids: gone]
-                ids = ids - gone
-                if (!ids) return [:]
+        def ruleId
+        if (exists) {
+            ruleId = savedId
+            // A disabled app renders no page, and a settings write against it reports success having
+            // changed nothing -- the restore would then claim "restored in place". Same gate as an edit.
+            _rmRejectDisabledAppEdit(ruleId, "restore")
+        } else {
+            def parentId = _discoverParentAppId(savedAppType)
+            _requireUnprotectedAppMutation(parentId, "restore a child app under")
+            ruleId = _rmCreateChildApp(parentId, "hubitat", reg.appName)
+            try {
+                def firstPage = _rmFetchConfigJson(ruleId)
+                def firstSchema = _rmCollectInputSchema(firstPage?.configPage)
+                def seedBody = _rmBuildSettingsBody(ruleId, [origLabel: savedLabel ?: "restored-app-${savedId}"], firstSchema)
+                hubInternalPostForm("/installedapp/update/json", seedBody)
+            } catch (Exception e) {
+                try { _rmForceDeleteApp(ruleId) } catch (Exception ce) {
+                    mcpLog("warn", "rm-native", "_rmRestoreFromBackup: orphan cleanup of newly-created app ${ruleId} failed after recreate error (${ce.message}) -- app may be left in an empty-label state; clean up manually via hub_delete_native_app(appId=${ruleId})")
+                }
+                throw new IllegalArgumentException("Restore failed during app recreate (appType=${savedAppType}): ${e.message}")
             }
         }
-        return [(key): ids]
-    }
-    boolean isRm = savedAppType == "rule_machine"
-    def settingsCleared = []
-    def clearMiss = null
-    def commitMiss = null
-    String step = "settings replay"
-    try {
-        _rmUpdateAppSettings(ruleId, replaySettings, savedSchema)
-        if (exists && !isRm) {
-            // A replay writes back only the backup's keys; a key the app gained later would stay and
-            // mix with the restored values. Rule Machine's own removal handles its rows (reconcile below).
-            try { settingsCleared = _rmClearSettingsNotInBackup(ruleId, savedSettings, _rmRedactedSettings(snapshot)) } catch (Exception clearExc) {
-                mcpLog("warn", "rm-native", "restore of app ${ruleId}: emptying settings the backup did not have failed (${clearExc.message})")
-                clearMiss = clearExc.message ?: clearExc.toString()
+
+        // Schema sourcing: configPage covers only the main page, but classic
+        // apps (especially RM) keep most device pickers on sub-pages whose
+        // schema isn't in the main configPage. Without their type+multiple
+        // metadata, _rmBuildSettingsBody can't emit the .multiple=true
+        // sidecar — exactly the poisoning we're trying to avoid. Supplement
+        // from the snapshotted statusJson.appSettings, which carries the
+        // live marshal flags for every setting regardless of which page
+        // declared it. Page-derived entries take precedence (they include
+        // `required` and other UI-only metadata) so this is additive only.
+        def savedSchema = _rmCollectInputSchema(snapshot?.configJson?.configPage) ?: [:]
+        snapshot?.statusJson?.appSettings?.each { s ->
+            def n = s?.name?.toString()
+            if (n && !savedSchema.containsKey(n)) {
+                savedSchema.put(n, [
+                    name: n,
+                    type: s?.type?.toString(),
+                    multiple: s?.multiple == true
+                ])
             }
         }
-        // The app's page Done runs its update, as the browser's Done does for every app type.
-        step = "the closing Done"
-        def done = _rmSubmitMainPageDone(ruleId)
-        if (done?.done != true) commitMiss = done?.reason ?: "the page's Done did not commit"
-    } catch (Exception e) {
-        mcpLog("error", "rm-native", "restore of rule ${ruleId} from ${fileName} failed during ${step}: ${e.message}")
-        // Rule Machine rules take their form through hub_set_rule; every other app through hub_set_native_app.
-        boolean ruleForm = savedAppType in ['rule_machine', 'button_rule']
-        String formCall = ruleForm ? "hub_set_rule(operation:\"form\", ruleId:${ruleId}" : "hub_set_native_app(operation:\"form\", appId:${ruleId}"
-        return [
-            success: false,
+        // Two steps that fail differently: a rejected replay leaves the rule as it was (nothing is
+        // committed on a 4xx/5xx), while a failed closing Done after a committed replay leaves the
+        // restored settings in place with subscriptions not yet rebuilt. Name the step, and log it --
+        // a caller reading only the envelope could not tell the two apart (seen live: a 500 on rule 37).
+        // A button input has no persisted value: RM keeps its row buttons (edit/insert/cut/disable, and
+        // the bare "1"/"2"/"3" condition-row buttons) in settings with an empty value, and replaying
+        // those through the update endpoint is at best a no-op and at worst a press. The replay of one
+        // such snapshot answered 500 on a live 2.5.1.177 hub; the same shapes replay cleanly without
+        // the button rows. Replay only value-bearing inputs.
+        def replaySettings = savedSettings.findAll { k, v -> savedSchema.get(k.toString())?.type != "button" }
+        def skippedButtons = (savedSettings.keySet() - replaySettings.keySet()).collect { it.toString() }.sort()
+        // A device picker is snapshotted as configure/json renders it, an {id: label} map.
+        // statusJson's deviceIdsForDeviceList (the id list the hub stores for the picker) is used when
+        // the snapshot carries it; otherwise the map's keys are the id list.
+        // An EMPTY id list is not authoritative (every sibling reader falls back on empty or absent):
+        // trusting it would post an empty picker and report the key applied.
+        def liveDeviceIds = [:]
+        snapshot?.statusJson?.appSettings?.each { st ->
+            def n = st?.name?.toString()
+            if (n && st?.deviceIdsForDeviceList instanceof List && st.deviceIdsForDeviceList) liveDeviceIds.put(n, st.deviceIdsForDeviceList)
+        }
+        def skippedMaps = []
+        // A device deleted since the backup must not go back into a picker: RM's pages then dereference
+        // a null device and stop rendering (seen live on fw 2.5.2.129).
+        def deviceGone = [:]
+        def skippedDevices = []
+        replaySettings = replaySettings.collectEntries { k, v ->
+            String key = k.toString()
+            boolean isPicker = _isDevicePickerType(savedSchema.get(key)?.type)
+            if (!isPicker) {
+                // A Map that is NOT a device picker cannot be replayed through the settings endpoint as
+                // its keys; rewriting it silently would be a value change reported as applied.
+                if (v instanceof Map) { skippedMaps << key; return [:] }
+                return [(key): v]
+            }
+            def ids = liveDeviceIds.containsKey(key) ? liveDeviceIds.get(key) : _devicePickerIds(v)
+            if (ids instanceof List) {
+                ids = ids.collect { it?.toString() }
+                def gone = ids.findAll { _rmDeviceGone(it, deviceGone) }
+                if (gone) {
+                    skippedDevices << [key: key, ids: gone]
+                    ids = ids - gone
+                    if (!ids) return [:]
+                }
+            }
+            return [(key): ids]
+        }
+        boolean isRm = savedAppType == "rule_machine"
+        def settingsCleared = []
+        def clearMiss = null
+        def commitMiss = null
+        String step = "settings replay"
+        try {
+            _rmUpdateAppSettings(ruleId, replaySettings, savedSchema)
+            if (exists && !isRm) {
+                // A replay writes back only the backup's keys; a key the app gained later would stay and
+                // mix with the restored values. Rule Machine's own removal handles its rows (reconcile below).
+                try { settingsCleared = _rmClearSettingsNotInBackup(ruleId, savedSettings, _rmRedactedSettings(snapshot)) } catch (Exception clearExc) {
+                    mcpLog("warn", "rm-native", "restore of app ${ruleId}: emptying settings the backup did not have failed (${clearExc.message})")
+                    clearMiss = clearExc.message ?: clearExc.toString()
+                }
+            }
+            // The app's page Done runs its update, as the browser's Done does for every app type.
+            step = "the closing Done"
+            def done = _rmSubmitMainPageDone(ruleId)
+            if (done?.done != true) commitMiss = done?.reason ?: "the page's Done did not commit"
+        } catch (Exception e) {
+            mcpLog("error", "rm-native", "restore of rule ${ruleId} from ${fileName} failed during ${step}: ${e.message}")
+            // Rule Machine rules take their form through hub_set_rule; every other app through hub_set_native_app.
+            boolean ruleForm = savedAppType in ['rule_machine', 'button_rule']
+            String formCall = ruleForm ? "hub_set_rule(operation:\"form\", ruleId:${ruleId}" : "hub_set_native_app(operation:\"form\", appId:${ruleId}"
+            return [
+                success: false,
+                type: "rm-rule",
+                ruleId: ruleId,
+                originalRuleId: savedId,
+                failedStep: step,
+                restoredVia: "settingsReplay",
+                nativeImportSkipped: nativeSkipped,
+                error: "Restore applied partially; failed during ${step}: ${e.message}",
+                note: (step == "settings replay"
+                    ? "Rule ${ruleId} exists but may have incomplete settings. Inspect with hub_get_app_config(appId=${ruleId}) and compare against hub_get_backup(backupKey) before retrying."
+                    : "The settings were replayed but the app's Done did not run, so its subscriptions may still reflect the pre-restore state: press Done in the app, or run ${formCall}, args:{steps:[{kind:\"open\"},{kind:\"submit\",expectPage:\"<returned page>\",activate:\"_action_update|Done|\"}]}, confirm:true).").toString()
+            ]
+        }
+
+        // A skipped BUTTON is nothing lost -- a button input holds no state. A skipped MAP is saved
+        // state this restore did not put back, so the envelope says partial: a caller that reads
+        // success:true and stops would leave the rule short of its snapshot without being told.
+        def out = [
+            success: true,
             type: "rm-rule",
             ruleId: ruleId,
             originalRuleId: savedId,
-            failedStep: step,
+            recreated: !exists,
             restoredVia: "settingsReplay",
-            nativeImportSkipped: nativeSkipped,
-            error: "Restore applied partially; failed during ${step}: ${e.message}",
-            note: (step == "settings replay"
-                ? "Rule ${ruleId} exists but may have incomplete settings. Inspect with hub_get_app_config(appId=${ruleId}) and compare against hub_get_backup(backupKey) before retrying."
-                : "The settings were replayed but the app's Done did not run, so its subscriptions may still reflect the pre-restore state: press Done in the app, or run ${formCall}, args:{steps:[{kind:\"open\"},{kind:\"submit\",expectPage:\"<returned page>\",activate:\"_action_update|Done|\"}]}, confirm:true).").toString()
+            backupFile: fileName,
+            settingsApplied: replaySettings.keySet().toList(),
+            settingsSkipped: skippedButtons.collect { key -> [key: key, reason: "button input excluded from replay"] }
+                + skippedMaps.collect { key -> [key: key, reason: "map value without a device-picker schema; not replayable through the settings endpoint"] }
+                + skippedDevices.collect { sd -> [key: sd.key, reason: "device(s) ${sd.ids.join(', ')} no longer exist on the hub; left out of the replay".toString()] },
+            note: exists ? "Settings restored in place." : "Rule was deleted; recreated with new id ${ruleId} and replayed settings."
         ]
-    }
-
-    // A skipped BUTTON is nothing lost -- a button input holds no state. A skipped MAP is saved
-    // state this restore did not put back, so the envelope says partial: a caller that reads
-    // success:true and stops would leave the rule short of its snapshot without being told.
-    def out = [
-        success: true,
-        type: "rm-rule",
-        ruleId: ruleId,
-        originalRuleId: savedId,
-        recreated: !exists,
-        restoredVia: "settingsReplay",
-        backupFile: fileName,
-        settingsApplied: replaySettings.keySet().toList(),
-        settingsSkipped: skippedButtons.collect { key -> [key: key, reason: "button input excluded from replay"] }
-            + skippedMaps.collect { key -> [key: key, reason: "map value without a device-picker schema; not replayable through the settings endpoint"] }
-            + skippedDevices.collect { sd -> [key: sd.key, reason: "device(s) ${sd.ids.join(', ')} no longer exist on the hub; left out of the replay".toString()] },
-        note: exists ? "Settings restored in place." : "Rule was deleted; recreated with new id ${ruleId} and replayed settings."
-    ]
-    if (settingsCleared) {
-        out.settingsCleared = settingsCleared
-        out.note = "${out.note} Settings the app gained after the backup were emptied: ${settingsCleared.join(', ')}.".toString()
-    }
-    if (clearMiss) {
-        out.partial = true
-        out.note = "${out.note} Settings the app gained after the backup could not be emptied (${clearMiss}); compare hub_get_app_config(appId=${ruleId}, includeSettings=true) with hub_get_backup.".toString()
-    }
-    if (commitMiss) {
-        out.success = false
-        out.partial = true
-        out.error = "Settings were replayed, but the app's closing Done did not commit: ${commitMiss}".toString()
-        out.note = "${out.note} Open the app and click Done so its subscriptions match the restored settings.".toString()
-    }
-    if (nativeSkipped) {
-        out.nativeImportSkipped = nativeSkipped
-        out.note = "${out.note} The backup's App Cloner copy was not used: ${nativeSkipped}.".toString()
-    }
-    if (skippedDevices) {
-        out.partial = true
-        out.note = "${out.note} Device(s) deleted since the backup were left out: ${skippedDevices.collect { "${it.key} (${it.ids.join(', ')})" }.join(', ')}. Pick replacements using the native device choices returned by hub_set_rule if the rule needs them.".toString()
-    }
-    if (skippedMaps) {
-        out.partial = true
-        out.note = "${out.note} ${skippedMaps.size()} saved setting(s) could NOT be replayed (see settingsSkipped): ${skippedMaps.join(', ')}. Inspect with hub_get_app_config(appId=${ruleId}) and set them by hand if the rule needs them.".toString()
-    }
-    // A Required Expression lives in RM app state, which the settings replay cannot write: bring it
-    // back to the snapshot's expression explicitly, and never report success over a missing gate.
-    // Both live in Rule Machine's own app state; other app types have neither.
-    def reOutcome = [:]
-    def structure = [:]
-    if (isRm) {
-        try {
-            reOutcome = _rmRestoreRequiredExpression(ruleId, snapshot)
-        } catch (Exception reExc) {
-            reOutcome = [requiredExpressionRestored: false, requiredExpressionError: reExc.message ?: reExc.toString()]
+        if (settingsCleared) {
+            out.settingsCleared = settingsCleared
+            out.note = "${out.note} Settings the app gained after the backup were emptied: ${settingsCleared.join(', ')}.".toString()
         }
-        try {
-            structure = _rmReconcileRuleStructure(ruleId, snapshot)
-        } catch (Exception stExc) {
-            structure = [structureRestored: false, structureError: stExc.message ?: stExc.toString()]
+        if (clearMiss) {
+            out.partial = true
+            out.note = "${out.note} Settings the app gained after the backup could not be emptied (${clearMiss}); compare hub_get_app_config(appId=${ruleId}, includeSettings=true) with hub_get_backup.".toString()
         }
-    }
-    if (reOutcome) out.putAll(reOutcome)
-    if (structure) out.putAll(structure)
-    _rmReportPasswords(out, snapshot, ruleId as Integer)
-    if (out.leftoverConditionIds && structure?.removedConditionIds) {
-        def gone = (structure.removedConditionIds as List)*.toString()
-        out.leftoverConditionIds = (out.leftoverConditionIds as List).findAll { !gone.contains(it.toString()) }
-        if (!out.leftoverConditionIds) out.remove("leftoverConditionIds")
-    }
-    if (structure?.structureRestored == false) {
-        out.success = false
-        out.partial = true
-        out.error = "Settings were restored, but the rule's triggers/actions do not match the backup: ${structure.structureError}".toString()
-        out.note = "${out.note} Triggers and actions live in Rule Machine state, which a settings replay cannot rebuild -- rebuild the missing structures with hub_set_rule trigger/action changes, checking hub_get_app_config(appId=${ruleId}) against hub_get_backup.".toString()
-    } else if (structure?.removedTriggers || structure?.removedActions || structure?.removedConditionIds) {
-        out.note = "${out.note} Removed what the backup did not have (triggers ${structure.removedTriggers ?: []}, actions ${structure.removedActions ?: []}, conditions ${structure.removedConditionIds ?: []}).".toString()
-    }
-    if (reOutcome?.requiredExpressionRestored == false) {
-        out.success = false
-        out.partial = true
-        out.error = [out.error, "Settings were restored, but the rule's Required Expression does not match the backup: ${reOutcome.requiredExpressionError}"].findAll { it }.join(" ").toString()
-        out.note = "${out.note} The Required Expression was NOT restored -- inspect it with hub_get_app_config(appId=${ruleId}) and rebuild it with hub_set_rule required tokens.".toString()
-    } else if (reOutcome?.requiredExpressionRemoved == true) {
-        out.note = "${out.note} The backup had no Required Expression, so the rule's expression was removed.".toString()
-    } else if (reOutcome?.requiredExpressionRestored == true) {
-        out.note = "${out.note} Required Expression confirmed to match the backup.".toString()
-    }
-    return out
+        if (commitMiss) {
+            out.success = false
+            out.partial = true
+            out.error = "Settings were replayed, but the app's closing Done did not commit: ${commitMiss}".toString()
+            out.note = "${out.note} Open the app and click Done so its subscriptions match the restored settings.".toString()
+        }
+        if (nativeSkipped) {
+            out.nativeImportSkipped = nativeSkipped
+            out.note = "${out.note} The backup's App Cloner copy was not used: ${nativeSkipped}.".toString()
+        }
+        if (skippedDevices) {
+            out.partial = true
+            out.note = "${out.note} Device(s) deleted since the backup were left out: ${skippedDevices.collect { "${it.key} (${it.ids.join(', ')})" }.join(', ')}. Pick replacements using the native device choices returned by hub_set_rule if the rule needs them.".toString()
+        }
+        if (skippedMaps) {
+            out.partial = true
+            out.note = "${out.note} ${skippedMaps.size()} saved setting(s) could NOT be replayed (see settingsSkipped): ${skippedMaps.join(', ')}. Inspect with hub_get_app_config(appId=${ruleId}) and set them by hand if the rule needs them.".toString()
+        }
+        // A Required Expression lives in RM app state, which the settings replay cannot write: bring it
+        // back to the snapshot's expression explicitly, and never report success over a missing gate.
+        // Both live in Rule Machine's own app state; other app types have neither.
+        def reOutcome = [:]
+        def structure = [:]
+        if (isRm) {
+            try {
+                reOutcome = _rmRestoreRequiredExpression(ruleId, snapshot)
+            } catch (Exception reExc) {
+                reOutcome = [requiredExpressionRestored: false, requiredExpressionError: reExc.message ?: reExc.toString()]
+            }
+            try {
+                structure = _rmReconcileRuleStructure(ruleId, snapshot)
+            } catch (Exception stExc) {
+                structure = [structureRestored: false, structureError: stExc.message ?: stExc.toString()]
+            }
+        }
+        if (reOutcome) out.putAll(reOutcome)
+        if (structure) out.putAll(structure)
+        _rmReportPasswords(out, snapshot, ruleId as Integer)
+        if (out.leftoverConditionIds && structure?.removedConditionIds) {
+            def gone = (structure.removedConditionIds as List)*.toString()
+            out.leftoverConditionIds = (out.leftoverConditionIds as List).findAll { !gone.contains(it.toString()) }
+            if (!out.leftoverConditionIds) out.remove("leftoverConditionIds")
+        }
+        if (structure?.structureRestored == false) {
+            out.success = false
+            out.partial = true
+            out.error = "Settings were restored, but the rule's triggers/actions do not match the backup: ${structure.structureError}".toString()
+            out.note = "${out.note} Triggers and actions live in Rule Machine state, which a settings replay cannot rebuild -- rebuild the missing structures with hub_set_rule trigger/action changes, checking hub_get_app_config(appId=${ruleId}) against hub_get_backup.".toString()
+        } else if (structure?.removedTriggers || structure?.removedActions || structure?.removedConditionIds) {
+            out.note = "${out.note} Removed what the backup did not have (triggers ${structure.removedTriggers ?: []}, actions ${structure.removedActions ?: []}, conditions ${structure.removedConditionIds ?: []}).".toString()
+        }
+        if (reOutcome?.requiredExpressionRestored == false) {
+            out.success = false
+            out.partial = true
+            out.error = [out.error, "Settings were restored, but the rule's Required Expression does not match the backup: ${reOutcome.requiredExpressionError}"].findAll { it }.join(" ").toString()
+            out.note = "${out.note} The Required Expression was NOT restored -- inspect it with hub_get_app_config(appId=${ruleId}) and rebuild it with hub_set_rule required tokens.".toString()
+        } else if (reOutcome?.requiredExpressionRemoved == true) {
+            out.note = "${out.note} The backup had no Required Expression, so the rule's expression was removed.".toString()
+        } else if (reOutcome?.requiredExpressionRestored == true) {
+            out.note = "${out.note} Required Expression confirmed to match the backup.".toString()
+        }
+        return out
+    }.call(null)
 }
 
 // Empty every non-button setting the app has that the backup does not, through the same update

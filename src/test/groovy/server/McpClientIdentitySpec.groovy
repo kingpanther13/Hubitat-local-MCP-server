@@ -79,6 +79,20 @@ class McpClientIdentitySpec extends ToolSpecBase {
         client.wrapper == false
     }
 
+    def "a report scrubs a credential in the client's strings before flattening them"() {
+        when: 'flattening first turned the backtick into a space, and token= followed by a space is no longer read as a value'
+        driveLegacyInitialize([name: 'claude-ai token=`fakeName61`', version: '1.0 password:\nfakeVer63x', title: 'Claude secret=`fakeTitle62`'])
+
+        then:
+        def reported = script.mcpClientIdentity(true).client
+        reported.name == 'claude-ai token=<redacted>'
+        reported.title == 'Claude secret=<redacted>'
+        reported.version == '1.0 password: <redacted>'
+
+        and: 'other callers keep the cheap path: the name is flattened, not scrubbed'
+        script.mcpClientIdentity().client.name == 'claude-ai token= fakeName61'
+    }
+
     def "an unsupported requested version is reported alongside the version initialize negotiated down to"() {
         when:
         driveLegacyInitialize([name: 'oldclient', version: '0.1'], '1999-01-01')
