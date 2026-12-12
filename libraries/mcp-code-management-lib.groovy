@@ -331,7 +331,13 @@ def toolGetItemSource(String type, String idParam, args) {
             return [success: false, error: parsed.errorMessage ?: "Failed to get ${type} source"]
         }
 
-        def fullSource = parsed.source ?: ""
+        // The hub answers success with no source for its own built-in code, and for an app ID that does not exist (id null).
+        if (!parsed.source) {
+            return [success: false, (idParam): itemId, error: (parsed.id == null ?
+                "No ${type} code with ID ${itemId} was found on the hub. Find the ID with ${type == 'app' ? "hub_list_apps(scope='types')" : 'hub_list_drivers'}." :
+                "The hub returned no source for ${type} ID ${itemId}${parsed.name ? " (${parsed.name})" : ''}: it does not share the code of its built-in apps and drivers. Only user-installed code can be read.").toString()]
+        }
+        String fullSource = parsed.source
         def totalLength = fullSource.length()
 
         // For large sources, save full copy to File Manager so update can use sourceFile

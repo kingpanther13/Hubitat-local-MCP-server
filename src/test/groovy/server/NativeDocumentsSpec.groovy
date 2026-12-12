@@ -2385,6 +2385,33 @@ class NativeDocumentsSpec extends ToolSpecBase {
         scheduled << [true, false]
     }
 
+    def 'End Point and disabled triggers need no subscription or job; any other trigger still does (#capabilities, disabled #disabled)'() {
+        given:
+        nativeState.capabstrue = [:]
+        nativeState.disabledTriggers = disabled
+        capabilities.eachWithIndex { capability, i ->
+            nativeState.capabstrue[(i + 1).toString()] = capability.toLowerCase()
+            typedSettings['tCapab' + (i + 1)] = capability
+        }
+        hubGet.register('/installedapp/statusJson/42') { q ->
+            JsonOutput.toJson([installedApp: [id: 42, installed: true], appSettings: [], eventSubscriptions: [], scheduledJobs: []])
+        }
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
+        then:
+        result.success == accepted
+        accepted || result.error.contains('subscriptions or scheduled jobs')
+        where:
+        capabilities                           | disabled || accepted
+        ['Local End Point']                    | null     || true
+        ['Cloud End Point']                    | []       || true
+        ['Local End Point', 'Cloud End Point'] | []       || true
+        ['Local End Point', 'Switch']          | []       || false
+        ['Local End Point', 'Switch']          | ['2']    || true
+        ['Switch', 'Switch']                   | ['1']    || false
+        ['Switch']                             | ['1']    || true
+    }
+
     def 'false required expression reports native suppression with or without tracking subscriptions'() {
         given:
         typedSettings.useST = true

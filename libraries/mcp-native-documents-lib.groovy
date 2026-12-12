@@ -731,7 +731,13 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
         boolean suppressed = !stopped && !paused && _nrHandle(id).getSetting('useST') == true &&
             persistedState.hasPredicate == true && requiredTokens instanceof List && !requiredTokens.isEmpty() &&
             persistedState.stPrimed == false
-        if (actualTriggers && !stopped && !paused && !suppressed && subscriptions.empty && jobs.empty) throw new IllegalStateException('Native triggers have no active subscriptions or scheduled jobs')
+        // Rule Machine registers nothing for a disabled trigger, or for an End Point trigger, which runs from its URL.
+        def triggerHandle = _nrHandle(id)
+        List disabledTriggers = persistedState.disabledTriggers instanceof List ? persistedState.disabledTriggers.collect { it.toString() } : []
+        boolean anyRegisters = actualTriggers.any { key, value ->
+            !(key.toString() in disabledTriggers) && !(triggerHandle.getSetting('tCapab' + key)?.toString() in ['Local End Point', 'Cloud End Point'])
+        }
+        if (anyRegisters && !stopped && !paused && !suppressed && subscriptions.empty && jobs.empty) throw new IllegalStateException('Native triggers have no active subscriptions or scheduled jobs')
         if (created && getAppByAppId(id)?.installed != true) throw new IllegalStateException('Native rule is not installed after Done')
         // The same masking as hub_get_app_config's App Status lists: an app may pass credentials as subscription or job data.
         Map lists = _appStatusLists(subscriptions, jobs)

@@ -916,6 +916,30 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
+    @spock.lang.Unroll
+    def "hub_get_source fails when the hub returns success with no source: #expected"() {
+        given: "the hub's own answers for built-in code and for an app ID that does not exist"
+        enableRead()
+        hubGet.register("/${type}/ajax/code".toString()) { params -> body }
+
+        when:
+        def response = mcpDriver.callTool('hub_get_source', [type: type, id: '1'])
+
+        then:
+        response.result.isError == true
+        def inner = mcpDriver.parseInner(response)
+        inner.success == false
+        inner[type + 'Id'] == '1'
+        inner.error.contains(expected)
+        !inner.containsKey('source')
+
+        where:
+        type     | body                                                                          || expected
+        'app'    | '{"id":1,"name":"ActionTiles","version":1,"source":"","status":"success"}'    || 'no source for app ID 1 (ActionTiles)'
+        'driver' | '{"id":1,"version":1,"source":"","status":"success"}'                         || 'no source for driver ID 1: it does not share'
+        'app'    | '{"id":null,"name":null,"version":null,"source":null,"status":"success"}'     || 'No app code with ID 1 was found'
+    }
+
     def "hub_get_source app chunks large sources and saves a File Manager copy"() {
         given:
         enableRead()

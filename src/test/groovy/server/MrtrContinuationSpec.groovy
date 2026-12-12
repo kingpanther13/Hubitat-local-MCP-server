@@ -1689,7 +1689,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         settingsMap.enableWrite = true
         stateMap.lastBackupTimestamp = 1234567890000L
         hubGet.register('/installedapp/configure/json/100') { params ->
-            nativeRuleConfig(100, 'Source Rule', 21)
+            nativeRuleConfig(100, "Source Rule <span class='text-hubitat-danger'>(Paused)</span>", 21)
         }
         hubGet.register('/apps/api/4242/app/100') { params -> '<html>source-context</html>' }
         hubGet.register('/installedapp/configure/json/4242/main') { params ->
@@ -1760,6 +1760,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         completed.result.isError != true
         completedInner.success == true
         completedInner.newAppId == 250
+        posts.any { it.body['settings[newName100]'] == 'Source Rule' }
         completedInner.mrtr.rounds == 3
         commitNavigations.size() == 1
         importNowClicks.size() == 2
@@ -1772,7 +1773,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         given:
         settingsMap.enableWrite = true
         stateMap.lastBackupTimestamp = 1234567890000L
-        String importJson = '{"deviceReplacements":{},"appReplacements":{"42":{"appLabel":"Source Rule","appTypeName":"Rule-5.1"}}}'
+        String importJson = groovy.json.JsonOutput.toJson([deviceReplacements: [:], appReplacements: ["42": [appLabel: "Source Rule <span class='text-hubitat-danger'>(Paused)</span>", appTypeName: "Rule-5.1"]]])
         hubGet.register('/installedapp/configure/json/100') { params ->
             nativeRuleConfig(100, 'Existing Rule', 21)
         }
@@ -1838,6 +1839,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         completed.result.isError != true
         completedInner.success == true
         completedInner.newAppId == 700
+        posts.any { it.body['settings[newName42]'] == 'Source Rule' }
         completedInner.originalSourceId == 42
         completedInner.mrtr.rounds == 2
         uploads.size() == 1

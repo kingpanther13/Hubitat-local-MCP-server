@@ -471,6 +471,35 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         rec.replays.isEmpty()
     }
 
+    @spock.lang.Unroll
+    def "a rule stopped at backup time is stopped again once its copy is enabled (#scenario)"() {
+        given: "the import always starts a rule, and a disabled rule cannot be stopped"
+        def rec = nativeStubs()
+        def order = []
+        script.metaClass.toolSetAppDisabled = { Map a -> order << "enable"; [success: true] }
+        script.metaClass._rmToggleStopped = { Integer id, String action -> order << action + id; stopResult }
+        def snapshot = nativeSnapshot(
+            nativeExport: '{"deviceReplacements":{},"appReplacements":{"100":{"appLabel":"r"}},"appData":{"100":{"state":{"stopped":true}}}}',
+            configJson: [app: [id: 100, disabled: disabled], configPage: [sections: []], settings: [:]])
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], snapshot, false)
+
+        then:
+        rec.imports.size() == 1
+        order == steps
+        out.success == success
+        out.partial == (success ? null : true)
+        success || out.error.contains("could not be stopped: click failed")
+        out.note.contains("stop app 200 with hub_call_rule(action='stop')") == told
+
+        where:
+        scenario       | disabled | stopResult                              || steps                 | success | told
+        "stopped"      | false    | [success: true]                         || ["enable", "stop200"] | true    | false
+        "stop failed"  | false    | [success: false, error: "click failed"] || ["enable", "stop200"] | false   | true
+        "was disabled" | true     | [success: true]                         || []                    | true    | true
+    }
+
     def "an app that was disabled at backup time comes back disabled"() {
         given:
         def rec = nativeStubs()
@@ -1134,7 +1163,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         rec.enables.isEmpty()
     }
 
-    def "a rule backup carries the App Cloner export, except for a rule with a Required Expression"() {
+    def "a rule backup carries the App Cloner export, with or without a Required Expression"() {
         given:
         def uploads = [:]
         script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads[fn] = new String(b, "UTF-8") }
@@ -1150,14 +1179,12 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         def snap = new groovy.json.JsonSlurper().parseText(uploads.values().first())
 
         then:
-        (snap.nativeExport != null) == exported
-        exportCalls.size() == (exported ? 1 : 0)
-        exported || snap.nativeExportSkipped.contains("Required Expression")
+        snap.nativeExport != null
+        snap.nativeExportSkipped == null
+        exportCalls == [100]
 
         where:
-        tokens || exported
-        []     || true
-        [1]    || false
+        tokens << [[], [1]]
     }
 
     def "a classic app the registry does not know carries no App Cloner export"() {

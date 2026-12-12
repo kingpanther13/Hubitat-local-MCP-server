@@ -674,7 +674,7 @@ private boolean _rmRuntimeFlag(Integer ruleId, String name) {
 
 // Drive the stopRule button, the hub UI's Stop/Start toggle. It is read first and left alone when
 // the rule is already in the target state, since a click would toggle it the wrong way.
-private Map _rmToggleStopped(Integer ruleId, String action) {
+Map _rmToggleStopped(Integer ruleId, String action) {
     return _rmToggleButton(ruleId, action, "stopped", "stopRule", action == "stop",
         action == "stop" ? "stopRule button -> state.stopped=true" : "stopRule button -> state.stopped=false (initialize)")
 }
@@ -1975,19 +1975,13 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
     // gated on the hub's own Rule Machine type name.
     boolean ruleMachineExport = detectedAppType == "rule_machine" && config != null && (configAppName?.toString() ==~ /Rule-[0-9.]+/)
     if (ruleMachineExport) {
-        // Rule Machine only (restore imports it as a rule). The cloner renders no export for a rule with a
-        // committed Required Expression (live, fw 2.5.2.129).
-        def evalState = (status?.appState instanceof List) ? (status.appState as List).find { it instanceof Map && it.name == "eval" }?.value : null
-        if (evalState instanceof Map && (evalState as Map)["0"] instanceof List && !((evalState as Map)["0"] as List).isEmpty()) {
-            snapshot.nativeExportSkipped = "the rule has a Required Expression, which Hubitat's App Cloner does not export"
-        } else {
-            def nat = _rmNativeExportForBackup(ruleId)
-            if (nat?.json) {
-                // An export that cannot be parsed cannot be checked for passwords, so it is not stored.
-                try { snapshot.nativeExport = _rmRedactExportSecrets(nat.json.toString(), redacted) }
-                catch (Exception unreadable) { snapshot.nativeExportSkipped = "the App Cloner export could not be parsed (${unreadable.message})".toString() }
-            } else if (nat?.error || nat?.skipped) snapshot.nativeExportSkipped = (nat.error ?: nat.skipped).toString()
-        }
+        // Rule Machine only (restore imports it as a rule).
+        def nat = _rmNativeExportForBackup(ruleId)
+        if (nat?.json) {
+            // An export that cannot be parsed cannot be checked for passwords, so it is not stored.
+            try { snapshot.nativeExport = _rmRedactExportSecrets(nat.json.toString(), redacted) }
+            catch (Exception unreadable) { snapshot.nativeExportSkipped = "the App Cloner export could not be parsed (${unreadable.message})".toString() }
+        } else if (nat?.error) snapshot.nativeExportSkipped = nat.error.toString()
     }
     if (redacted) snapshot.redactedSettings = redacted.toList().sort()
 
