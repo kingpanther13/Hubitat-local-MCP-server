@@ -144,6 +144,7 @@ class ToolDeviceDependentsSpec extends ToolSpecBase {
         r.appsUsing*.id == [3L]
         r.appsUsing[0].source == 'platform'
         !r.appsUsing[0].containsKey('parentAppId')
+        !r.appsUsing[0].containsKey('notAddedByUser')
         r.appListLookup == 'unavailable'
         r.appsUsingCount == 1
     }

@@ -214,15 +214,19 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
     def "an apply the hub did not confirm: #label"() {
         given:
         def logged = captureLogs()
+        settingsMap.useGateways = true
         enableWriteWithBackup()
         registerDevices()
         hubGet.register(PATH) { params -> reviewJson() }
         postHook = { answer instanceof Exception ? { throw answer }() : answer }
 
         when:
-        def result = swap()
+        def response = mcpDriver.callTool('hub_manage_devices',
+            [tool: 'hub_call_device_swap', args: [fromDeviceId: '101', toDeviceId: '202', confirm: true]])
+        def result = mcpDriver.parseInner(response)
 
         then:
+        response.result.isError == true
         result.success == false
         result.error.contains(error)
         result.note.contains('Nothing was swapped') == refused
