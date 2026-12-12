@@ -292,6 +292,9 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
         [fields: [dataValues: [code: '***redacted (password)***']]] | 'dataValues cannot take a value containing a redaction marker'
         [fields: [dataValues: [url: 'http://x/?apikey=***redacted (password)***']]] | 'dataValues cannot take a value containing a redaction marker'
         [fields: [dataValues: [url: 'http://x/?access_token=***redacted (access token)***']]] | 'dataValues cannot take a value containing a redaction marker'
+        [fields: [label: 'h ***redacted (password)***']]         | 'label cannot take a value containing a redaction marker'
+        [fields: [notes: 'http://u:***redacted (password)***@h/']] | 'notes cannot take a value containing a redaction marker'
+        [fields: [tags: ['a', '***redacted (password)***']]]       | 'tags cannot take a value containing a redaction marker'
         [fields: [room: true]]                                    | 'room must be a room name or id'
     }
 
@@ -1307,9 +1310,150 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
 
         then:
         result.success == true
-        result.changes as Set == [[property: 'dataValue.userCode', newValue: '***redacted (password)***'],
+        result.changes as Set == [[property: 'dataValue.userCode', newValue: '***redacted (password)***', note: 'secret parts masked'],
                                   [property: 'dataValue.firmware', newValue: '1.2']] as Set
         !groovy.json.JsonOutput.toJson(result).contains('4321')
+    }
+
+    @Unroll
+    def 'a URL password and secret-named query value in a data value read the marker in the result and both reads (Hide #toggle)'() {
+        given:
+        settingsMap.redactCredentials = toggle
+        String url = 'http://u:I607PASS@h.invalid/?token=I607TOK&x=1'
+        def model = fixture()
+        registerFixture(model, true)
+        stubPosts { path, body -> model.device.data.put(body.args[0].value, body.args[1].value); null }
+
+        when:
+        def result = script.toolUpdateDevice([deviceId: '10', fields: [dataValues: [endpoint: url]]])
+        def details = script.toolGetDevice('10', 'details', ['data'])
+        def configuration = script.toolGetDevice('10', 'configuration')
+        String text = JsonOutput.toJson([result, details, configuration])
+
+        then: "the read-back compares the stored value, so the write is a change, not an error"
+        result.success == true
+        result.changes == [[property: 'dataValue.endpoint', newValue: shown] + (hidden ? [note: 'secret parts masked'] : [:])]
+        details.sections.data.endpoint == shown
+        configuration.editableFields.find { it.name == 'dataValues' }.value.endpoint == shown
+        text.contains('I607PASS') == !hidden
+        text.contains('I607TOK') == !hidden
+        model.device.data.endpoint == url
+
+        where:
+        toggle | hidden | shown
+        null   | true   | 'http://u:***redacted (password)***@h.invalid/?token=***redacted (password)***&x=1'
+        false  | false  | 'http://u:I607PASS@h.invalid/?token=I607TOK&x=1'
+    }
+
+    def 'a preference holding a URL secret is echoed with it masked'() {
+        given:
+        def model = fixture()
+        model.settings << [name: 'callbackUrl', type: 'text', value: 'http://h.invalid/']
+        registerFixture(model, true)
+        stubPosts { path, body ->
+            if (path == '/device/preference/save') body.preferences.each { row -> model.settings.find { it.name == row.name }?.value = row.value }
+            null
+        }
+
+        when:
+        def result = script.toolUpdateDevice([deviceId: '10', preferences: [callbackUrl: 'http://h.invalid/?apikey=I607KEY']])
+
+        then:
+        result.success == true
+        result.changes == [[property: 'preference.callbackUrl', newValue: [type: 'text', value: 'http://h.invalid/?apikey=***redacted (password)***'], note: 'secret parts masked']]
+        !JsonOutput.toJson(result).contains('I607KEY')
+    }
+
+    def 'a Device Info field holding a URL secret saves raw, echoes masked and says when masking hides the change'() {
+        given:
+        def model = fixture()
+        model.device.notes = 'http://u:OLDPW7@h.invalid/'
+        registerFixture(model, true)
+        def posts = stubPosts { path, body -> if (path == '/device/update') model.device.notes = body.notes; null }
+
+        when:
+        def result = script.toolUpdateDevice([deviceId: '10', fields: [notes: 'http://u:NEWPW7@h.invalid/']])
+
+        then:
+        result.success == true
+        !result.errors
+        result.changes == [[property: 'notes', oldValue: 'http://u:***redacted (password)***@h.invalid/',
+                            newValue: 'http://u:***redacted (password)***@h.invalid/', note: 'secret parts masked']]
+        posts.find { it.path == '/device/update' }.body.notes == 'http://u:NEWPW7@h.invalid/'
+        model.device.notes == 'http://u:NEWPW7@h.invalid/'
+        !JsonOutput.toJson(result).contains('PW7')
+    }
+
+    def 'a change whose access token is masked by Hide access tokens says so (#hide)'() {
+        given:
+        settingsMap.redactAccessTokens = hide
+        def model = fixture()
+        model.device.notes = 'http://h.invalid/?access_token=OLD607'
+        registerFixture(model, true)
+        stubPosts { path, body -> if (path == '/device/update') model.device.notes = body.notes; null }
+
+        when:
+        def result = script.toolUpdateDevice([deviceId: '10', fields: [notes: 'http://h.invalid/?access_token=NEW607']])
+
+        then: 'the renderer masks the token later, so the note is set here'
+        result.success == true
+        result.changes.size() == 1
+        result.changes[0].containsKey('note') == hide
+
+        where:
+        hide << [true, false]
+    }
+
+    def 'a change says it was masked when only one side holds a secret'() {
+        given:
+        def model = fixture()
+        model.device.notes = 'plain'
+        registerFixture(model, true)
+        stubPosts { path, body -> if (path == '/device/update') model.device.notes = body.notes; null }
+
+        when:
+        def result = script.toolUpdateDevice([deviceId: '10', fields: [notes: 'http://u:NEWPW8@h.invalid/']])
+
+        then:
+        result.success == true
+        result.changes == [[property: 'notes', oldValue: 'plain', newValue: 'http://u:***redacted (password)***@h.invalid/', note: 'secret parts masked']]
+        !JsonOutput.toJson(result).contains('NEWPW8')
+    }
+
+    def 'a read-back mismatch hidden by masking says the text was masked'() {
+        given:
+        def model = fixture()
+        model.device.notes = 'http://u:OLDPW7@h.invalid/'
+        registerFixture(model, true)
+        stubPosts { path, body -> null }
+
+        when:
+        def result = script.toolUpdateDevice([deviceId: '10', fields: [notes: 'http://u:NEWPW7@h.invalid/']])
+
+        then:
+        result.errors*.error == ['Saved, but notes reads back as "http://u:***redacted (password)***@h.invalid/" (secret parts masked); inspect the device before retrying.']
+        !JsonOutput.toJson(result).contains('PW7')
+    }
+
+    @Unroll
+    def 'the configuration read masks a URL secret in a text preference while Hide is on (Hide #toggle)'() {
+        given:
+        settingsMap.redactCredentials = toggle
+        def model = fixture()
+        model.settings << [name: 'callbackUrl', type: 'text', value: 'http://h.invalid/?apikey=I607KEY#sig=I607SIG']
+        registerFixture(model, true)
+
+        when:
+        def entry = script.toolGetDevice('10', 'configuration').preferences.find { it.name == 'callbackUrl' }
+
+        then:
+        entry.value == shown
+        !entry.containsKey('redacted')
+
+        where:
+        toggle | shown
+        null   | 'http://h.invalid/?apikey=***redacted (password)***#sig=***redacted (password)***'
+        false  | 'http://h.invalid/?apikey=I607KEY#sig=I607SIG'
     }
 
     def 'a refused section fails only its own fields'() {
@@ -1375,5 +1519,28 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
         editable.every { it.keySet().every { key -> key in ['name', 'type', 'minimum', 'maximum', 'requiresConfirmation',
             'writable', 'reason', 'value', 'options', 'optionsReference', 'optionsStatus'] } }
         editable.find { it.name == 'maxEvents' }.subMap(['minimum', 'maximum']) == [minimum: 1, maximum: 2000]
+    }
+
+    @Unroll
+    def 'an attribute or event value masks its URL secrets in summary reads and event rows (Hide #toggle)'() {
+        given:
+        settingsMap.redactCredentials = toggle
+        String url = 'http://u:I607ATTR@h.invalid/snap?token=I607ETOK&size=1'
+
+        when:
+        def attribute = script._devicePublicAttributeValue('image', url)
+        def line = script._listStateValue('image', url, toggle)
+        def row = script._mapBypassEventRow([name: 'image', value: url, descriptionText: "image is ${url}".toString(), date: 'd', isStateChange: true])
+        String shown = groovy.json.JsonOutput.toJson([attribute, line, row])
+
+        then:
+        shown.contains('I607ATTR') == !toggle
+        shown.contains('I607ETOK') == !toggle
+        shown.contains('size=1')
+        script._devicePublicAttributeValue('password', 'p') == (toggle ? '***redacted (password)***' : 'p')
+        script._devicePublicAttributeValue('level', 5) == 5
+
+        where:
+        toggle << [true, false]
     }
 }

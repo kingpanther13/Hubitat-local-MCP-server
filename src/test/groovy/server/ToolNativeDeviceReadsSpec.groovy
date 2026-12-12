@@ -254,6 +254,66 @@ class ToolNativeDeviceReadsSpec extends ToolSpecBase {
     }
 
     @Unroll
+    def 'waitFor.finalValue masks a URL secret and a guessed secret converges as a wrong one does (#surface, Hide #hide)'() {
+        given:
+        fixture('selected')
+        settingsMap.redactCredentials = hide
+        String stored = 'http://u:I607WPW@h.invalid/snap?token=I607WTOK'
+        nativeModel.device.currentStates.image = [value: stored, dataType: 'STRING']
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> [success: true] }
+        Closure run = { String expected ->
+            Map w = [attribute: 'image', expectedValue: expected, timeoutMs: 100, pollIntervalMs: 50]
+            surface == 'hub_get_device' ? wait(w) : script.toolSendCommand('10', 'on', [], w)
+        }
+        String shown = hide ? 'http://u:***redacted (password)***@h.invalid/snap?token=***redacted (password)***' : stored
+
+        when:
+        def right = run(stored)
+        def wrong = run('http://u:WRONG@h.invalid/snap?token=NOPE')
+
+        then:
+        right.waitFor.finalValue == shown
+        wrong.waitFor.finalValue == shown
+        right.waitFor.converged == true
+        wrong.waitFor.converged == hide
+        surface != 'hub_get_device' || right.attributes.find { it.name == 'image' }.value == right.waitFor.finalValue
+        JsonOutput.toJson([right.waitFor.finalValue, wrong.waitFor.finalValue, right.attributes, right.state]).contains('I607W') == !hide
+
+        where:
+        [surface, hide] << [['hub_get_device', 'hub_call_device_command'], [true, false]].combinations()
+    }
+
+    @Unroll
+    def 'location and app event rows mask URL secrets and credential-named values as device rows do (Hide #hide)'() {
+        given:
+        settingsMap.redactCredentials = hide
+        String url = 'http://u:I607EPW@h.invalid/?apikey=I607EKEY'
+        List rows = [[name: 'variable:feedUrl', value: url, descriptionText: "feedUrl is ${url}".toString(), date: '2026-09-10T10:02:00.000+0000', isStateChange: true],
+                     [name: 'variable:apiToken', value: 'I607ETOKVAL', descriptionText: 'apiToken is I607ETOKVAL', date: '2026-09-10T10:01:00.000+0000', isStateChange: true]]
+        hubGet.register('/logs/eventsJson') { JsonOutput.toJson(rows) }
+        hubGet.register('/hub/eventsJson') { JsonOutput.toJson([]) }
+        hubGet.register('/installedapp/eventsJson/974') { JsonOutput.toJson(rows) }
+        String marker = script._appConfigRedactedMarker()
+        String shownUrl = hide ? 'http://u:***redacted (password)***@h.invalid/?apikey=***redacted (password)***' : url
+
+        when:
+        def location = script.toolGetDeviceHistory([since: '2026-09-10T10:00:00Z'])
+        def app = script.toolGetDeviceHistory([appId: 974, since: '2026-09-10T10:00:00Z'])
+
+        then:
+        [location, app].every { result ->
+            def feed = result.events.find { it.name == 'variable:feedUrl' }
+            def token = result.events.find { it.name == 'variable:apiToken' }
+            feed.value == shownUrl && feed.description == "feedUrl is ${shownUrl}".toString() &&
+                token.value == (hide ? marker : 'I607ETOKVAL') && token.description == (hide ? marker : 'apiToken is I607ETOKVAL')
+        }
+        JsonOutput.toJson([location, app]).contains('I607E') == !hide
+
+        where:
+        hide << [true, false]
+    }
+
+    @Unroll
     def 'a wait for a credential-named attribute is refused before any read while redaction is on (#surface)'() {
         given:
         fixture('selected')

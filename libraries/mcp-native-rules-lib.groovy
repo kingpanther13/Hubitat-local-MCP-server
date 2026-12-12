@@ -1777,22 +1777,51 @@ Map _rmBackupRuleSnapshot(Integer ruleId, String reason, boolean requireNativeEx
 
 // Password-typed and credential-named settings never reach a File Manager snapshot: their values are
 // dropped and their names returned, so a restore can leave the live value alone or ask for it to be re-entered.
-private Set _rmRedactSnapshotPasswords(Map config, Map status) {
+// hidden collects each dropped value -> the marker, for the text that can print it.
+private Set _rmRedactSnapshotPasswords(Map config, Map status, Map hidden = [:]) {
     Set names = [] as Set
+    String marker = _appConfigRedactedMarker()
     if (status?.appSettings instanceof List) status.appSettings.each { row ->
-        if (row instanceof Map && row.name && (row.type?.toString() == 'password' || _appConfigIsSecretSetting(row.name, row.type, row.value))) { names << row.name.toString(); row.value = null }
+        if (row instanceof Map && row.name && (row.type?.toString() == 'password' || _appConfigIsSecretSetting(row.name, row.type, row.value))) {
+            names << row.name.toString()
+            _appConfigMaskedLeaves(row.value, marker, hidden, 1)
+            row.value = null
+        }
     }
     (config?.configPage?.sections ?: []).each { section ->
         (section instanceof Map && section.input instanceof List ? section.input : []).each { input ->
             if (input instanceof Map && input.name && (input.type?.toString() == 'password' || input.name.toString() in names ||
                     _appConfigIsSecretSetting(input.name, input.type, input.value != null ? input.value : input.defaultValue))) {
                 names << input.name.toString()
-                ['value', 'defaultValue'].each { key -> if (input.containsKey(key)) input.put(key, null) }
+                ['value', 'defaultValue'].each { key -> if (input.containsKey(key)) { _appConfigMaskedLeaves(input.get(key), marker, hidden, 1); input.put(key, null) } }
             }
         }
     }
-    if (config?.settings instanceof Map) names.each { config.settings.remove(it) }
+    if (config?.settings instanceof Map) names.each { _appConfigMaskedLeaves(config.settings.remove(it), marker, hidden, 1) }
     names
+}
+
+// A page can print a dropped value in its own text (a paragraph quoting a password input), whatever the Hide
+// setting says, so the value is masked in the page's titles, descriptions, paragraphs, text and link URLs. Restore
+// reads the inputs' schema (name, type, range, pattern, default) and choices, which stay as stored. An app can also
+// keep the value in its state, event subscriptions or scheduled jobs. Those of a Rule Machine rule or Button Rule
+// stay as stored, because restore replays that state; another app's are masked at every key, since its state keys
+// (a stored [name: password] map) are the app's own and carry none of a page's meanings.
+private void _rmMaskSnapshotText(Map config, Map status, Map hidden, boolean ruleState) {
+    if (!hidden) return
+    Map mask = [names: [], codes: [], texts: hidden, textsOnly: true]
+    Closure walk
+    walk = { node ->
+        if (node instanceof List) return node.collect { walk.call(it) }
+        if (!(node instanceof Map)) return node
+        node.collectEntries { k, v ->
+            [(k): v instanceof CharSequence ? (k in ['title', 'description', 'paragraph', 'text', 'url'] ? _ruleSecretsMasked(v, mask) : v) : (k == 'options' ? v : walk.call(v))]
+        }
+    }
+    if (config?.configPage != null) config.configPage = walk.call(config.configPage)
+    if (!ruleState && status != null) ['appState', 'eventSubscriptions', 'scheduledJobs'].each { key ->
+        if (status.get(key) != null) status.put(key, _ruleSecretsMasked(status.get(key), mask))
+    }
 }
 
 // The App Cloner export with every password-typed or credential-named setting value nulled; names collects them.
@@ -1897,7 +1926,10 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
     if (config?.app?.appType instanceof Map) {
         ["oauthClientId", "oauthClientSecret", "encryptedPassword", "sourcePassword"].each { config.app.appType.remove(it) }
     }
-    Set redacted = _rmRedactSnapshotPasswords(config, status instanceof Map ? status : null)
+    Map hidden = [:]
+    Set redacted = _rmRedactSnapshotPasswords(config, status instanceof Map ? status : null, hidden)
+    _rmMaskSnapshotText(config, status instanceof Map ? status : null, hidden,
+        detectedAppType == "rule_machine" || _rmIsEditableRuleType(config?.app?.appType?.namespace, config?.app?.appType?.name))
 
     def snapshot = [
         schemaVersion: 1,
