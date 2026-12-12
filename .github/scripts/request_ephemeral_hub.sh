@@ -13,6 +13,8 @@
 #                            "Ephemeral e2e verdict (<kind>)" status (PROVIDER, GH_TOKEN, PUBLIC_SHA,
 #                            STATUS_TOKEN); an empty run id posts failure; VERDICT_DEADLINE
 #                            (seconds, default 900) bounds the wait for the run to end
+#   cancel                   cancel the unfinished provider runs this request dispatched (PROVIDER,
+#                            GH_TOKEN, CONSUMER_RUN_ID); run when the request job is cancelled
 #
 # Env: GITHUB_REPOSITORY; GH_TOKEN (actions:read, or the provider token for `hub`);
 #      HUB_KIND (os|jvm, default jvm) picks the hub and the test run's key;
@@ -147,6 +149,30 @@ hub() {
   test -s "$2/session.key.enc" && test -s "$2/session.json.enc" || fail "The hub session is incomplete."
 }
 
+# The provider run is a separate run in another repository, so cancelling the request does not
+# stop it. Find it the way hub() does, by this request's run id and kind in its name.
+cancel() {
+  : "${PROVIDER:?}" "${GH_TOKEN:?}"
+  # No test run was found before the cancel, so nothing was dispatched.
+  [ -n "${CONSUMER_RUN_ID:-}" ] || { echo "No provider run was dispatched."; return 0; }
+  export MATCH=" for ${GITHUB_REPOSITORY}#${CONSUMER_RUN_ID} (${kind},"
+  local ids="" id
+  # A run dispatched seconds ago may not be listed yet.
+  for _ in 1 2 3 4; do
+    ids="$(gh run list --repo "$PROVIDER" --workflow ephemeral-hub.yml --limit 50 \
+      --json databaseId,displayTitle,status \
+      --jq '.[] | select((.displayTitle | contains($ENV.MATCH)) and .status != "completed") | .databaseId' || true)"
+    [ -z "$ids" ] || break
+    sleep 10
+  done
+  [ -n "$ids" ] || { echo "No unfinished provider run for this request."; return 0; }
+  for id in $ids; do
+    [[ "$id" =~ ^[0-9]+$ ]] || continue
+    if gh run cancel "$id" --repo "$PROVIDER" >/dev/null; then echo "Cancelled provider run $id."
+    else echo "::warning::Provider run $id could not be cancelled."; fi
+  done
+}
+
 # The PR's own test workflow reports the results it received, so the trusted verdict is the provider
 # run's conclusion, read here with the provider token and posted from base code.
 verdict() {
@@ -193,5 +219,6 @@ case "${1:-}" in
   key) key "$2" "$3" "$4" ;;
   hub) hub "$2" "$3" ;;
   verdict) verdict "$2" ;;
-  *) fail "usage: $0 release|consumer|key|hub|verdict ..." ;;
+  cancel) cancel ;;
+  *) fail "usage: $0 release|consumer|key|hub|verdict|cancel ..." ;;
 esac
