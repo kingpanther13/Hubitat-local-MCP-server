@@ -1,6 +1,6 @@
 library(name: "McpNativeDocumentsLib", namespace: "mcp", author: "kingpanther13", description: "Native Rule Machine document tools.")
 
-@groovy.transform.Field static final List ND_EXPRESSION_SUBTYPES = ['getIfThen', 'getElseIf', 'getWaitRule']
+@groovy.transform.Field static final List ND_EXPRESSION_SUBTYPES = ['getIfThen', 'getElseIf', 'getWhile', 'getWaitRule']
 @groovy.transform.Field static final Map ND_TERMINATOR_METHODS = [endIf: 'getEndIf', 'else': 'getElse', endRep: 'getEndRepeat']
 @groovy.transform.Field static final Map ND_CHANGE_KEYS = [condition: ['id', 'capability', 'fields'], trigger: ['id', 'capability', 'fields'],
     action: ['id', 'type', 'subtype', 'fields', 'expression', 'events', 'condition'], expression: ['id', 'tokens'],
@@ -447,10 +447,21 @@ private void _ndPreflight(Long id, List changes, Map marked = null) {
             }
             List was = deletes ? references(null) : []
             if (change.part in ['condition', 'trigger'] && value.containsKey('id')) _ndKnownRow(rows.get(change.part), value.id.toString(), 'Native row does not exist')
-            if (change.part == 'action' && value.containsKey('id') && _ndKnownRow(rows.action, value.id.toString(), 'Native action does not exist')) {
+            if (change.part == 'action' && value.containsKey('id')) {
+                boolean stored = _ndKnownRow(rows.action, value.id.toString(), 'Native action does not exist')
                 def prior = projectedActions.get(value.id.toString())
-                if (!(prior instanceof Map)) throw new IllegalArgumentException('Native action does not exist')
-                if (value.subtype == 'getWaitEvents' && (!(prior.wait instanceof List) || prior.wait.size() != value.events.size())) throw new IllegalArgumentException('Editing waits currently requires the existing event count')
+                if (stored && !(prior instanceof Map)) throw new IllegalArgumentException('Native action does not exist')
+                if (value.subtype == 'getWaitEvents' && (!(prior?.wait instanceof List) || prior.wait.size() != value.events.size())) throw new IllegalArgumentException('Editing waits currently requires the existing event count')
+                // Rule Machine's editor shows no type or subtype selector for an action that exists, one added earlier in
+                // this batch included, so the write would stop there after the batch's earlier changes landed. The type is
+                // compared with the stored one (the batch's for an action it added) and the subtype with the action's method.
+                // An ELSE, END-IF or END-REP row stores no type and its page has no type input, so any edit of it is refused.
+                String typeName = "actType.${value.id}".toString()
+                def type = stored ? _nrSettings(id, [typeName]).get(typeName)?.value : prior?.type
+                if (stored && !(type instanceof String && type)) throw new IllegalArgumentException("Action ${value.id} has no type (an ELSE, END-IF or END-REP row), so it cannot be edited. Delete it and add the new action without id; see hub_get_tool_guide(section='set_rule_reference')".toString())
+                def keptAs = type instanceof String && type && type != value.type ? type :
+                    (prior instanceof Map && prior.method && value.subtype && prior.method != value.subtype ? prior.method : null)
+                if (keptAs) throw new IllegalArgumentException("Action ${value.id} is ${keptAs}, not ${keptAs == type ? value.type : value.subtype}; an edit keeps an action's type and subtype. Delete it and add the new action without id; see hub_get_tool_guide(section='set_rule_reference')".toString())
             }
             // Every condition an expression or a simple conditional action names must be in the batch's view.
             List named = change.part in ['expression', 'required'] ? value.tokens :
@@ -459,9 +470,9 @@ private void _ndPreflight(Long id, List changes, Map marked = null) {
             // Rule Machine marks a condition whose device is gone once an expression or action names it, which would fail the write after it lands.
             def gone = named.find { it?.toString() in emptied }
             if (gone != null) throw new IllegalArgumentException("${change.part == 'action' ? 'Action' : 'Expression'} names condition ${gone}, whose device is gone, so Rule Machine would mark it broken; name another condition, or give condition ${gone} a device first (earlier in the same batch works)".toString())
-            // An action edit that leaves out condition keeps the action's simple condition (the write sends it whatever the
-            // new type), so that gate is checked too. (An expression gate on a condition whose device is gone already makes
-            // Rule Machine call the rule broken, which the update refuses before this runs.)
+            // An action edit that leaves out condition keeps the action's simple condition (the write sends it), so
+            // that gate is checked too. (An expression gate on a condition whose device is gone already makes Rule
+            // Machine call the rule broken, which the update refuses before this runs.)
             def kept = change.part == 'action' && value.containsKey('id') ? projectedActions.get(value.id.toString()) : null
             if (kept instanceof Map && !value.containsKey('condition') && kept.cond?.toString() in emptied) {
                 throw new IllegalArgumentException("Action ${value.id} stays gated on condition ${kept.cond}, whose device is gone, so Rule Machine would mark it broken; move it to another condition in this change, or give condition ${kept.cond} a device first (earlier in the same batch works)".toString())
@@ -495,6 +506,9 @@ private void _ndPreflight(Long id, List changes, Map marked = null) {
                 def prior = projectedActions.get(actionId)
                 // Merge over the prior record so a second edit of the same existing row still sees its wait events and condition.
                 Map record = (prior instanceof Map ? [:] + prior : [:]) + [method: method]
+                // A later edit of an action added in this batch is checked against these.
+                if (change.part == 'action') record.type = value.type
+                if (change.part == 'action' && value.subtype == 'getWaitEvents' && value.events instanceof List) record.wait = value.events
                 if (change.part == 'action' && value.containsKey('condition')) record.cond = value.condition.toString()
                 if (change.part == 'action' && value.expression instanceof List) record.tokens = value.expression
                 projectedActions.put(actionId, record)
@@ -1034,10 +1048,12 @@ Writes require confirm=true and a recent hub backup. Automatic pre-edit recovery
 
 Each change is {part,value}. Supported parts:
 - condition or trigger: {id?,capability,fields:[{name,type,value}]}.
-- action: {id?,type,subtype,fields:[{name,type,value}],expression?,events?,condition?}. condition is an existing native condition ID for a Simple Conditional Action.
+- action: {id?,type,subtype,fields:[{name,type,value}],expression?,events?,condition?}. condition is an existing native condition ID for a Simple Conditional Action. An edit (with id) keeps the action's type and subtype, also for an action added earlier in the same batch; one that changes either is refused before any backup or write, and so is any edit of an ELSE, END-IF or END-REP row. To change them, delete the action and add the new one without id; it is appended last, so move it with order in a later call (order cannot follow new actions in the same batch).
 - expression: {id,tokens}, id 1 or more; required: {tokens} sets the Required Expression (expression 0, which an expression change refuses).
 - getWaitEvents actions accept events:[{capability,fields}] (1 through 16 native event rows); an edit preserves the event count. Duration fields remain native typed fields.
-- getWaitRule actions accept expression tokens, with optional native timeout/duration fields. New IF, ELSE-IF and Wait for Expression actions require expression tokens.
+- getWaitRule actions accept expression tokens, with optional native timeout/duration fields. New IF, ELSE-IF, Repeat While (repeatActs getWhile, closed by an endRep terminator) and Wait for Expression actions require expression tokens.
+- Fields take Rule Machine's stored values, which for some flags are the inverse of what the page shows: Set Private Boolean pvTF.# false sets it True and true sets it False; pause/resume pR.# false pauses and true resumes. Read the rule's page with hub_get_app_config to confirm the wording.
+- A Certain Time trigger's atTime# keeps only the time of day, so it runs every day whatever date the value carries. For one date, add date#:true and atDate#:"yyyy-MM-dd" (trigger capability "Certain Time (and optional date)").
 - variable: {operation:create|set|delete,name,type?,value?}. Create types: integer,bigdecimal,boolean,string,datetime. DateTime uses native ISO text, e.g. 2026-01-01T12:30:00.000-0500; native date-only/time-only sentinels are accepted.
 - terminator: {subtype:endIf|else|endRep}.
 - delete: {part:action|condition|trigger,id}; a condition still in use (Rule Machine lists it, a ticked Conditional Trigger, the Required Expression, an IF or wait expression or a conditional action uses it) must be detached first. Detaching and deleting can share a batch.
