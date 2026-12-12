@@ -2230,200 +2230,201 @@ def toolSetZigbee(args) {
     }
 }
 
-// hub_call_zwave: non-idempotent Z-Wave lifecycle operations (repair, inclusion,
-// exclusion, node maintenance, nodeReplace, nodeRemove, antenna test, SmartStart
-// delete). Absorbs the former hub_call_zwave_repair (action='repair_start').
-// nodeId is required for the per-node actions; exclusion-start and node-remove
-// are confirm-gated (they unpair / disrupt devices).
+// hub_call_zwave: non-idempotent Z-Wave operations. Actions that unpair a device or make it act
+// (exclusion_start, node_remove, link_test_start, cc_command) need requireDestructiveConfirm;
+// local_backup_download and local_backup_import take a plain confirm: they move the network backup, keys included.
 def toolCallZwave(args) {
-    def action = args.action?.toString()
-    if (!action) throw new IllegalArgumentException("action is required. See hub_get_tool_guide for the full action list.")
-    def nodeId = args.nodeId?.toString()?.trim()
-    def needsNode = action in ["repair_node", "node_refresh", "node_rediscover", "node_reinitialize", "node_remove", "node_replace"]
-    if (needsNode && !nodeId) {
-        throw new IllegalArgumentException("nodeId is required for action '${action}'.")
-    }
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        def action = args.action?.toString()
+        if (!action) throw new IllegalArgumentException("action is required. See hub_get_tool_guide for the full action list.")
+        def nodeId = args.nodeId?.toString()?.trim()
+        def needsNode = action in ["repair_node", "node_refresh", "node_rediscover", "node_reinitialize", "node_remove", "node_replace"]
+        if (needsNode && !nodeId) {
+            throw new IllegalArgumentException("nodeId is required for action '${action}'.")
+        }
 
-    try {
-        def resp
-        switch (action) {
-            case "repair_start":
-                // Modern zwaveRepair2 (C-7+) is a GET (UI sends resetStats=false&maxHealth=10);
-                // fall back to legacy /hub/zwaveRepair (C-5/earlier) if it errors. Probe with
-                // the non-throwing _radioGetSafe so we can detect the {error} map and fall back;
-                // the legacy attempt uses throwing _radioGet so a real failure there surfaces as
-                // success:false rather than a fabricated success.
-                resp = _radioGetSafe("/hub/zwaveRepair2", [resetStats: false, maxHealth: 10])
-                if (resp instanceof Map && resp.error) {
-                    mcpLog("debug", "hub-admin", "zwaveRepair2 missed (${resp.error}); trying legacy /hub/zwaveRepair")
-                    resp = _radioGet("/hub/zwaveRepair")
-                }
-                return [success: true, action: action,
-                        message: "Z-Wave network repair started (runs in the background).",
-                        duration: "Typically 5-30 minutes depending on network size.",
-                        warning: "Z-Wave devices may be temporarily unresponsive during repair. Do not start another repair until this one completes.",
-                        note: "Poll hub_get_radio_details(includeStatus=true) for repair stage.", response: resp]
-            case "repair_cancel":
-                resp = _radioGet("/hub/zwaveCancelRepair")
-                return [success: true, action: action, message: "Z-Wave repair cancel requested.", response: resp]
-            case "repair_node":
-                resp = _radioGet("/hub/zwaveNodeRepair2", [zwaveNodeId: nodeId])
-                return [success: true, action: action, nodeId: nodeId, message: "Per-node Z-Wave repair started for node ${nodeId}.", response: resp]
-            case "inclusion_start":
-                resp = _radioGet("/hub/startZwaveJoin")
-                return [success: true, action: action,
-                        message: "Z-Wave inclusion (join) started. Put the device into pairing mode now.",
-                        note: "Poll hub_get_radio_details(includeStatus=true). For S2 devices, follow with grant_keys / grant_code once the hub requests them.", response: resp]
-            case "inclusion_stop":
-                resp = _radioGet("/hub/stopJoin")
-                return [success: true, action: action, message: "Z-Wave inclusion stopped.", response: resp]
-            case "grant_keys":
-                if (!(args.securityKeys instanceof Map)) throw new IllegalArgumentException("grant_keys requires securityKeys: a map of S2 grant booleans (e.g. {S2AccessControl:true, S2Authenticated:true, S2Unauthenticated:false, S0Unauthenticated:false}).")
-                resp = _radioPost("/hub/zwave/securityKeys", groovy.json.JsonOutput.toJson(args.securityKeys))
-                return [success: true, action: action, message: "S2 security key grants submitted.", response: resp]
-            case "grant_code":
-                if (!(args.securityCode instanceof Map)) throw new IllegalArgumentException("grant_code requires securityCode: a map (e.g. {accept:true, securityCode:'12345'}).")
-                resp = _radioPost("/hub/zwave/securityCode", groovy.json.JsonOutput.toJson(args.securityCode))
-                return [success: true, action: action, message: "S2 DSK / security code submitted.", response: resp]
-            case "exclusion_start":
-                requireDestructiveConfirm(args.confirm)
-                resp = _radioGet("/hub/zwaveExclude")
-                return [success: true, action: action,
-                        message: "Z-Wave exclusion started. Activate the device to remove it from the mesh.",
-                        warning: "Exclusion unpairs a device from the hub. Triggering a generic exclusion can remove a device from ANOTHER controller too.",
-                        note: "Poll hub_get_radio_details(includeStatus=true) for exclusion status.", response: resp]
-            case "exclusion_stop":
-                resp = _radioGet("/hub/stopZWaveExclude")
-                return [success: true, action: action, message: "Z-Wave exclusion stopped.", response: resp]
-            case "node_refresh":
-                resp = _radioPost("/hub/zwave/refreshNodeStatus", [zwaveNodeId: nodeId])
-                return [success: true, action: action, nodeId: nodeId, message: "Refreshed status for node ${nodeId}.", response: resp]
-            case "node_rediscover":
-                resp = _radioPost("/hub/zwave/discoverDevice", [zwaveNodeId: nodeId])
-                return [success: true, action: action, nodeId: nodeId, message: "Rediscovery started for node ${nodeId}.", response: resp]
-            case "node_reinitialize":
-                resp = _radioPost("/hub/zwave/nodeReinitialize", [zwaveNodeId: nodeId])
-                return [success: true, action: action, nodeId: nodeId, message: "Reinitialize started for node ${nodeId}.", response: resp]
-            case "refresh_stats":
-                // Vue uses a plain GET fetch for zwaveNodeDetailGet.
-                resp = _radioGet("/hub/zwaveNodeDetailGet")
-                return [success: true, action: action, message: "Z-Wave statistics refresh requested.", response: resp]
-            case "node_replace":
-                resp = _radioPost("/hub2/zwave/nodeReplace", groovy.json.JsonOutput.toJson([zwaveNodeId: nodeId]))
-                return [success: true, action: action, nodeId: nodeId,
-                        message: "Node replace started for node ${nodeId}.",
-                        note: "Poll hub_get_radio_details(includeStatus=true) (status.zwaveNodeReplace) and add the replacement device; abort with action='node_replace_stop'.", response: resp]
-            case "node_replace_stop":
-                resp = _radioPost("/hub/zwave/nodeReplace/stop")   // bare POST (UI sends empty body)
-                return [success: true, action: action, message: "Z-Wave node replace stopped.", response: resp]
-            case "node_remove":
-                requireDestructiveConfirm(args.confirm)
-                resp = _radioPost("/hub/zwave/nodeRemove", [zwaveNodeId: nodeId])
-                return [success: true, action: action, nodeId: nodeId,
-                        message: "Failed-node removal requested for node ${nodeId}.",
-                        warning: "This force-removes a non-responding node from the Z-Wave mesh; it does not gracefully exclude a live device.", response: resp]
-            case "antenna_test_start":
-                if (!nodeId) throw new IllegalArgumentException("antenna_test_start requires nodeId (the device to test against).")
-                resp = _radioGet("/hub/zwave2/startAntennaTest", [node: nodeId])
-                return [success: true, action: action, nodeId: nodeId, message: "Z-Wave antenna test started.", response: resp]
-            case "antenna_test_continue":
-                resp = _radioGet("/hub/zwave2/antennaTestContinue")
-                return [success: true, action: action, message: "Z-Wave antenna test continued.", response: resp]
-            case "reinterview":
-                if (!nodeId) throw new IllegalArgumentException("reinterview requires nodeId.")
-                resp = _radioGet("/hub/zwave2/reinterview", [node: nodeId])
-                // The UI checks only the HTTP status here, so only an explicit refusal counts.
-                if (resp instanceof Map && (resp.success == false || resp.error)) return [success: false, action: action, nodeId: nodeId, error: "The hub did not start the re-interview: ${_radioReason(resp)}", response: resp]
-                return [success: true, action: action, nodeId: nodeId, message: "Z-Wave JS re-interview started for node ${nodeId}.",
-                        note: "Watch interviewComplete / interviewStage on the node in hub_get_radio_details(radio='zwave'). Z-Wave JS only.", response: resp]
-            case "link_test_start":
-                if (!nodeId) throw new IllegalArgumentException("link_test_start requires nodeId.")
-                def lt = _zwArgObject(args.linkTest, "linkTest", ["rounds", "intervalMs"])
-                int rounds = (lt.rounds != null) ? _zwIntArg(lt.rounds, "linkTest.rounds") : 10
-                int intervalMs = (lt.intervalMs != null) ? _zwIntArg(lt.intervalMs, "linkTest.intervalMs") : 1000
-                if (rounds < 1 || intervalMs < 0) throw new IllegalArgumentException("rounds must be at least 1 and intervalMs 0 or more.")
-                Integer ltNode = _zwNodeNumber(nodeId)
-                // The test switches the device on and off, outside the device allowlist.
-                requireDestructiveConfirm(args.confirm)
-                resp = _radioPost("/hub/zwave2/linkReliability/start", groovy.json.JsonOutput.toJson([nodeId: ltNode, rounds: rounds, intervalMs: intervalMs]))
-                if (_radioRefused(resp)) {
-                    return [success: false, action: action, nodeId: nodeId, error: "The hub did not start the link test: ${(resp instanceof Map && resp.status) ? resp.status : _radioReason(resp)}", response: resp]
-                }
-                return [success: true, action: action, nodeId: nodeId, rounds: rounds, intervalMs: intervalMs,
-                        message: "Link reliability test started for node ${nodeId}.",
-                        warning: "The test switches the device on and off and may leave it in a different state.",
-                        note: "Read results with hub_get_radio_details(radio='zwave', nodeId=${nodeId}) (linkReliability). Z-Wave JS only.", response: resp]
-            case "link_test_stop":
-                if (!nodeId) throw new IllegalArgumentException("link_test_stop requires nodeId.")
-                resp = _radioPost("/hub/zwave2/linkReliability/abort", groovy.json.JsonOutput.toJson([nodeId: _zwNodeNumber(nodeId)]))
-                if (_radioRefused(resp)) return [success: false, action: action, nodeId: nodeId, error: "The hub did not stop the link test: ${(resp instanceof Map && resp.status) ? resp.status : _radioReason(resp)}", response: resp]
-                return [success: true, action: action, nodeId: nodeId, message: "Link reliability test stop requested.", response: resp]
-            case "cc_command":
-                if (!nodeId) throw new IllegalArgumentException("cc_command requires nodeId.")
-                def cc = _zwArgObject(args.cc, "cc", ["commandClass", "methodName", "endpoint", "args"])
-                if (cc.commandClass == null || !cc.methodName) throw new IllegalArgumentException("cc_command requires cc={commandClass (numeric id), methodName, endpoint?, args?}, from the node's commandClasses in hub_get_radio_details(radio='zwave', nodeId=N).")
-                if (cc.args != null && !(cc.args instanceof List)) throw new IllegalArgumentException("cc.args must be an array of the method's arguments, in order (or a one-element array holding an object for object-style methods).")
-                def ccBody = [nodeId: _zwNodeNumber(nodeId), endpoint: (cc.endpoint != null ? _zwIntArg(cc.endpoint, "cc.endpoint") : 0),
-                              commandClass: _zwIntArg(cc.commandClass, "cc.commandClass"), methodName: cc.methodName.toString(), args: (cc.args ?: [])]
-                requireDestructiveConfirm(args.confirm)
-                resp = _radioPost("/hub/zwave2/ccCommand", groovy.json.JsonOutput.toJson(ccBody))
-                if (_radioRefused(resp)) {
-                    return [success: false, action: action, nodeId: nodeId, error: "Command failed: ${_radioReason(resp)}", response: resp]
-                }
-                return [success: true, action: action, nodeId: nodeId, message: "Command ${cc.methodName} sent to node ${nodeId}.", response: resp]
-            case "local_backup_create":
-                resp = _radioPost("/hub/zwave/localBackup/create")
-                if (!(resp instanceof Map) || resp.success != true) {
-                    return [success: false, action: action, error: "The hub did not start a Z-Wave backup: ${_radioReason(resp)}",
-                            note: "Z-Wave local backup needs Z-Wave JS and the Full Local Backup subscription; status.zwaveLocalBackup in hub_get_radio_details(includeStatus=true) shows both."]
-                }
-                return [success: true, action: action, jobId: resp.jobId, message: "Z-Wave network backup started.",
-                        note: "Poll hub_get_radio_details(backupJobId='${resp.jobId}') until stage is DONE, then save it with action='local_backup_download'.", response: resp]
-            case "local_backup_download":
-                if (!args.jobId) throw new IllegalArgumentException("local_backup_download requires jobId (the jobId from local_backup_create).")
-                if (!args.confirm) throw new IllegalArgumentException("local_backup_download writes the network backup (with its security keys) to File Manager: pass confirm=true.")
-                return _zwaveBackupDownload(args.jobId.toString())
-            case "local_backup_import":
-                if (!args.backupUrl) throw new IllegalArgumentException("local_backup_import requires backupUrl: an http(s) URL to a Hubitat or Z-Wave JS UI backup, archive, or raw NVM file.")
-                if (!args.confirm) throw new IllegalArgumentException("local_backup_import fetches backupUrl and uploads it to the hub: pass confirm=true.")
-                return _zwaveBackupImport(args.backupUrl.toString())
-            case "local_backup_keys":
-                if (!args.importId) throw new IllegalArgumentException("local_backup_keys requires importId (the importId from local_backup_import).")
-                if (!(args.securityKeys instanceof Map)) throw new IllegalArgumentException("local_backup_keys requires securityKeys: {S0_Legacy, S2_Unauthenticated, S2_Authenticated, S2_AccessControl} as 32-hex-digit strings, plus optional longRange: {S2_Authenticated, S2_AccessControl}.")
-                if (args.securityKeys.longRange != null && !(args.securityKeys.longRange instanceof Map)) {
-                    throw new IllegalArgumentException("securityKeys.longRange must be an object: {S2_Authenticated, S2_AccessControl}.")
-                }
-                def lrKeys = args.securityKeys.longRange ?: [:]
-                def mainKeys = args.securityKeys.findAll { k, v -> k != "longRange" }
-                _zwValidateNetworkKeys(mainKeys, ["S0_Legacy", "S2_Unauthenticated", "S2_Authenticated", "S2_AccessControl"], "securityKeys", ["longRange"])
-                _zwValidateNetworkKeys(lrKeys, ["S2_Authenticated", "S2_AccessControl"], "securityKeys.longRange")
-                def keyBody = [securityKeys: _zwNormalizeKeys(mainKeys), securityKeysLongRange: _zwNormalizeKeys(lrKeys)]
-                resp = _radioPost("/hub/zwave/localBackup/securityKeys/${URLEncoder.encode(args.importId.toString(), 'UTF-8')}", groovy.json.JsonOutput.toJson(keyBody))
-                if (!(resp instanceof Map) || resp.success != true) {
-                    return [success: false, action: action, error: "The hub did not accept the security keys: ${_radioReason(resp)}"]
-                }
-                return [success: true, action: action, importId: args.importId.toString(), report: resp.report,
-                        message: "Security keys saved for the imported backup.",
-                        note: "Restore it with hub_call_destructive_ops(target='zwave', action='local_backup_restore', importId=...)."]
-            case "smartstart_delete":
-                if (!args.nodeDsk) throw new IllegalArgumentException("smartstart_delete requires nodeDsk (the DSK from hub_get_radio_details(includeSmartStart=true)).")
-                resp = _radioPost("/mobileapi/zwave/smartstart/delete", groovy.json.JsonOutput.toJson([nodeDSK: args.nodeDsk.toString()]))
-                return [success: true, action: action, message: "SmartStart entry deleted.", response: resp]
-            default:
-                throw new IllegalArgumentException("Unknown action '${action}'. See hub_get_tool_guide for valid Z-Wave actions.")
+        try {
+            def resp
+            switch (action) {
+                case "repair_start":
+                    // Modern zwaveRepair2 (C-7+) is a GET (UI sends resetStats=false&maxHealth=10);
+                    // fall back to legacy /hub/zwaveRepair (C-5/earlier) if it errors. Probe with
+                    // the non-throwing _radioGetSafe so we can detect the {error} map and fall back;
+                    // the legacy attempt uses throwing _radioGet so a real failure there surfaces as
+                    // success:false rather than a fabricated success.
+                    resp = _radioGetSafe("/hub/zwaveRepair2", [resetStats: false, maxHealth: 10])
+                    if (resp instanceof Map && resp.error) {
+                        mcpLog("debug", "hub-admin", "zwaveRepair2 missed (${resp.error}); trying legacy /hub/zwaveRepair")
+                        resp = _radioGet("/hub/zwaveRepair")
+                    }
+                    return [success: true, action: action,
+                            message: "Z-Wave network repair started (runs in the background).",
+                            duration: "Typically 5-30 minutes depending on network size.",
+                            warning: "Z-Wave devices may be temporarily unresponsive during repair. Do not start another repair until this one completes.",
+                            note: "Poll hub_get_radio_details(includeStatus=true) for repair stage.", response: resp]
+                case "repair_cancel":
+                    resp = _radioGet("/hub/zwaveCancelRepair")
+                    return [success: true, action: action, message: "Z-Wave repair cancel requested.", response: resp]
+                case "repair_node":
+                    resp = _radioGet("/hub/zwaveNodeRepair2", [zwaveNodeId: nodeId])
+                    return [success: true, action: action, nodeId: nodeId, message: "Per-node Z-Wave repair started for node ${nodeId}.", response: resp]
+                case "inclusion_start":
+                    resp = _radioGet("/hub/startZwaveJoin")
+                    return [success: true, action: action,
+                            message: "Z-Wave inclusion (join) started. Put the device into pairing mode now.",
+                            note: "Poll hub_get_radio_details(includeStatus=true). For S2 devices, follow with grant_keys / grant_code once the hub requests them.", response: resp]
+                case "inclusion_stop":
+                    resp = _radioGet("/hub/stopJoin")
+                    return [success: true, action: action, message: "Z-Wave inclusion stopped.", response: resp]
+                case "grant_keys":
+                    if (!(args.securityKeys instanceof Map)) throw new IllegalArgumentException("grant_keys requires securityKeys: a map of S2 grant booleans (e.g. {S2AccessControl:true, S2Authenticated:true, S2Unauthenticated:false, S0Unauthenticated:false}).")
+                    resp = _radioPost("/hub/zwave/securityKeys", groovy.json.JsonOutput.toJson(args.securityKeys))
+                    return [success: true, action: action, message: "S2 security key grants submitted.", response: resp]
+                case "grant_code":
+                    if (!(args.securityCode instanceof Map)) throw new IllegalArgumentException("grant_code requires securityCode: a map (e.g. {accept:true, securityCode:'12345'}).")
+                    resp = _radioPost("/hub/zwave/securityCode", groovy.json.JsonOutput.toJson(args.securityCode))
+                    return [success: true, action: action, message: "S2 DSK / security code submitted.", response: resp]
+                case "exclusion_start":
+                    requireDestructiveConfirm(args.confirm)
+                    resp = _radioGet("/hub/zwaveExclude")
+                    return [success: true, action: action,
+                            message: "Z-Wave exclusion started. Activate the device to remove it from the mesh.",
+                            warning: "Exclusion unpairs a device from the hub. Triggering a generic exclusion can remove a device from ANOTHER controller too.",
+                            note: "Poll hub_get_radio_details(includeStatus=true) for exclusion status.", response: resp]
+                case "exclusion_stop":
+                    resp = _radioGet("/hub/stopZWaveExclude")
+                    return [success: true, action: action, message: "Z-Wave exclusion stopped.", response: resp]
+                case "node_refresh":
+                    resp = _radioPost("/hub/zwave/refreshNodeStatus", [zwaveNodeId: nodeId])
+                    return [success: true, action: action, nodeId: nodeId, message: "Refreshed status for node ${nodeId}.", response: resp]
+                case "node_rediscover":
+                    resp = _radioPost("/hub/zwave/discoverDevice", [zwaveNodeId: nodeId])
+                    return [success: true, action: action, nodeId: nodeId, message: "Rediscovery started for node ${nodeId}.", response: resp]
+                case "node_reinitialize":
+                    resp = _radioPost("/hub/zwave/nodeReinitialize", [zwaveNodeId: nodeId])
+                    return [success: true, action: action, nodeId: nodeId, message: "Reinitialize started for node ${nodeId}.", response: resp]
+                case "refresh_stats":
+                    // Vue uses a plain GET fetch for zwaveNodeDetailGet.
+                    resp = _radioGet("/hub/zwaveNodeDetailGet")
+                    return [success: true, action: action, message: "Z-Wave statistics refresh requested.", response: resp]
+                case "node_replace":
+                    resp = _radioPost("/hub2/zwave/nodeReplace", groovy.json.JsonOutput.toJson([zwaveNodeId: nodeId]))
+                    return [success: true, action: action, nodeId: nodeId,
+                            message: "Node replace started for node ${nodeId}.",
+                            note: "Poll hub_get_radio_details(includeStatus=true) (status.zwaveNodeReplace) and add the replacement device; abort with action='node_replace_stop'.", response: resp]
+                case "node_replace_stop":
+                    resp = _radioPost("/hub/zwave/nodeReplace/stop")   // bare POST (UI sends empty body)
+                    return [success: true, action: action, message: "Z-Wave node replace stopped.", response: resp]
+                case "node_remove":
+                    requireDestructiveConfirm(args.confirm)
+                    resp = _radioPost("/hub/zwave/nodeRemove", [zwaveNodeId: nodeId])
+                    return [success: true, action: action, nodeId: nodeId,
+                            message: "Failed-node removal requested for node ${nodeId}.",
+                            warning: "This force-removes a non-responding node from the Z-Wave mesh; it does not gracefully exclude a live device.", response: resp]
+                case "antenna_test_start":
+                    if (!nodeId) throw new IllegalArgumentException("antenna_test_start requires nodeId (the device to test against).")
+                    resp = _radioGet("/hub/zwave2/startAntennaTest", [node: nodeId])
+                    return [success: true, action: action, nodeId: nodeId, message: "Z-Wave antenna test started.", response: resp]
+                case "antenna_test_continue":
+                    resp = _radioGet("/hub/zwave2/antennaTestContinue")
+                    return [success: true, action: action, message: "Z-Wave antenna test continued.", response: resp]
+                case "reinterview":
+                    if (!nodeId) throw new IllegalArgumentException("reinterview requires nodeId.")
+                    resp = _radioGet("/hub/zwave2/reinterview", [node: nodeId])
+                    // The UI checks only the HTTP status here, so only an explicit refusal counts.
+                    if (resp instanceof Map && (resp.success == false || resp.error)) return [success: false, action: action, nodeId: nodeId, error: "The hub did not start the re-interview: ${_radioReason(resp)}", response: resp]
+                    return [success: true, action: action, nodeId: nodeId, message: "Z-Wave JS re-interview started for node ${nodeId}.",
+                            note: "Watch interviewComplete / interviewStage on the node in hub_get_radio_details(radio='zwave'). Z-Wave JS only.", response: resp]
+                case "link_test_start":
+                    if (!nodeId) throw new IllegalArgumentException("link_test_start requires nodeId.")
+                    def lt = _zwArgObject(args.linkTest, "linkTest", ["rounds", "intervalMs"])
+                    int rounds = (lt.rounds != null) ? _zwIntArg(lt.rounds, "linkTest.rounds") : 10
+                    int intervalMs = (lt.intervalMs != null) ? _zwIntArg(lt.intervalMs, "linkTest.intervalMs") : 1000
+                    if (rounds < 1 || intervalMs < 0) throw new IllegalArgumentException("rounds must be at least 1 and intervalMs 0 or more.")
+                    Integer ltNode = _zwNodeNumber(nodeId)
+                    // The test switches the device on and off, outside the device allowlist.
+                    requireDestructiveConfirm(args.confirm)
+                    resp = _radioPost("/hub/zwave2/linkReliability/start", groovy.json.JsonOutput.toJson([nodeId: ltNode, rounds: rounds, intervalMs: intervalMs]))
+                    if (_radioRefused(resp)) {
+                        return [success: false, action: action, nodeId: nodeId, error: "The hub did not start the link test: ${(resp instanceof Map && resp.status) ? resp.status : _radioReason(resp)}", response: resp]
+                    }
+                    return [success: true, action: action, nodeId: nodeId, rounds: rounds, intervalMs: intervalMs,
+                            message: "Link reliability test started for node ${nodeId}.",
+                            warning: "The test switches the device on and off and may leave it in a different state.",
+                            note: "Read results with hub_get_radio_details(radio='zwave', nodeId=${nodeId}) (linkReliability). Z-Wave JS only.", response: resp]
+                case "link_test_stop":
+                    if (!nodeId) throw new IllegalArgumentException("link_test_stop requires nodeId.")
+                    resp = _radioPost("/hub/zwave2/linkReliability/abort", groovy.json.JsonOutput.toJson([nodeId: _zwNodeNumber(nodeId)]))
+                    if (_radioRefused(resp)) return [success: false, action: action, nodeId: nodeId, error: "The hub did not stop the link test: ${(resp instanceof Map && resp.status) ? resp.status : _radioReason(resp)}", response: resp]
+                    return [success: true, action: action, nodeId: nodeId, message: "Link reliability test stop requested.", response: resp]
+                case "cc_command":
+                    if (!nodeId) throw new IllegalArgumentException("cc_command requires nodeId.")
+                    def cc = _zwArgObject(args.cc, "cc", ["commandClass", "methodName", "endpoint", "args"])
+                    if (cc.commandClass == null || !cc.methodName) throw new IllegalArgumentException("cc_command requires cc={commandClass (numeric id), methodName, endpoint?, args?}, from the node's commandClasses in hub_get_radio_details(radio='zwave', nodeId=N).")
+                    if (cc.args != null && !(cc.args instanceof List)) throw new IllegalArgumentException("cc.args must be an array of the method's arguments, in order (or a one-element array holding an object for object-style methods).")
+                    def ccBody = [nodeId: _zwNodeNumber(nodeId), endpoint: (cc.endpoint != null ? _zwIntArg(cc.endpoint, "cc.endpoint") : 0),
+                                  commandClass: _zwIntArg(cc.commandClass, "cc.commandClass"), methodName: cc.methodName.toString(), args: (cc.args ?: [])]
+                    requireDestructiveConfirm(args.confirm)
+                    resp = _radioPost("/hub/zwave2/ccCommand", groovy.json.JsonOutput.toJson(ccBody))
+                    if (_radioRefused(resp)) {
+                        return [success: false, action: action, nodeId: nodeId, error: "Command failed: ${_radioReason(resp)}", response: resp]
+                    }
+                    return [success: true, action: action, nodeId: nodeId, message: "Command ${cc.methodName} sent to node ${nodeId}.", response: resp]
+                case "local_backup_create":
+                    resp = _radioPost("/hub/zwave/localBackup/create")
+                    if (!(resp instanceof Map) || resp.success != true) {
+                        return [success: false, action: action, error: "The hub did not start a Z-Wave backup: ${_radioReason(resp)}",
+                                note: "Z-Wave local backup needs Z-Wave JS and the Full Local Backup subscription; status.zwaveLocalBackup in hub_get_radio_details(includeStatus=true) shows both."]
+                    }
+                    return [success: true, action: action, jobId: resp.jobId, message: "Z-Wave network backup started.",
+                            note: "Poll hub_get_radio_details(backupJobId='${resp.jobId}') until stage is DONE, then save it with action='local_backup_download'.", response: resp]
+                case "local_backup_download":
+                    if (!args.jobId) throw new IllegalArgumentException("local_backup_download requires jobId (the jobId from local_backup_create).")
+                    if (!args.confirm) throw new IllegalArgumentException("local_backup_download writes the network backup (with its security keys) to File Manager: pass confirm=true.")
+                    return _zwaveBackupDownload(args.jobId.toString())
+                case "local_backup_import":
+                    if (!args.backupUrl) throw new IllegalArgumentException("local_backup_import requires backupUrl: an http(s) URL to a Hubitat or Z-Wave JS UI backup, archive, or raw NVM file.")
+                    if (!args.confirm) throw new IllegalArgumentException("local_backup_import fetches backupUrl and uploads it to the hub: pass confirm=true.")
+                    return _zwaveBackupImport(args.backupUrl.toString())
+                case "local_backup_keys":
+                    if (!args.importId) throw new IllegalArgumentException("local_backup_keys requires importId (the importId from local_backup_import).")
+                    if (!(args.securityKeys instanceof Map)) throw new IllegalArgumentException("local_backup_keys requires securityKeys: {S0_Legacy, S2_Unauthenticated, S2_Authenticated, S2_AccessControl} as 32-hex-digit strings, plus optional longRange: {S2_Authenticated, S2_AccessControl}.")
+                    if (args.securityKeys.longRange != null && !(args.securityKeys.longRange instanceof Map)) {
+                        throw new IllegalArgumentException("securityKeys.longRange must be an object: {S2_Authenticated, S2_AccessControl}.")
+                    }
+                    def lrKeys = args.securityKeys.longRange ?: [:]
+                    def mainKeys = args.securityKeys.findAll { k, v -> k != "longRange" }
+                    _zwValidateNetworkKeys(mainKeys, ["S0_Legacy", "S2_Unauthenticated", "S2_Authenticated", "S2_AccessControl"], "securityKeys", ["longRange"])
+                    _zwValidateNetworkKeys(lrKeys, ["S2_Authenticated", "S2_AccessControl"], "securityKeys.longRange")
+                    def keyBody = [securityKeys: _zwNormalizeKeys(mainKeys), securityKeysLongRange: _zwNormalizeKeys(lrKeys)]
+                    resp = _radioPost("/hub/zwave/localBackup/securityKeys/${URLEncoder.encode(args.importId.toString(), 'UTF-8')}", groovy.json.JsonOutput.toJson(keyBody))
+                    if (!(resp instanceof Map) || resp.success != true) {
+                        return [success: false, action: action, error: "The hub did not accept the security keys: ${_radioReason(resp)}"]
+                    }
+                    return [success: true, action: action, importId: args.importId.toString(), report: resp.report,
+                            message: "Security keys saved for the imported backup.",
+                            note: "Restore it with hub_call_destructive_ops(target='zwave', action='local_backup_restore', importId=...)."]
+                case "smartstart_delete":
+                    if (!args.nodeDsk) throw new IllegalArgumentException("smartstart_delete requires nodeDsk (the DSK from hub_get_radio_details(includeSmartStart=true)).")
+                    resp = _radioPost("/mobileapi/zwave/smartstart/delete", groovy.json.JsonOutput.toJson([nodeDSK: args.nodeDsk.toString()]))
+                    return [success: true, action: action, message: "SmartStart entry deleted.", response: resp]
+                default:
+                    throw new IllegalArgumentException("Unknown action '${action}'. See hub_get_tool_guide for valid Z-Wave actions.")
+            }
+        } catch (IllegalArgumentException iae) {
+            throw iae
+        } catch (Exception e) {
+            mcpLogError("hub-admin", "hub_call_zwave action '${action}' failed", e)
+            def zwJsOnly = action in ["reinterview", "link_test_start", "link_test_stop", "cc_command", "local_backup_create", "local_backup_download", "local_backup_import", "local_backup_keys"]
+            def note = "Check Hub Security credentials and that the radio is enabled."
+            if (zwJsOnly) {
+                def details = _radioGetSafe("/hub/zwaveDetails/json")
+                if (details instanceof Map && details.zwaveJS == false) note = "This action needs the Z-Wave JS stack, and this hub runs the legacy stack (hub_set_zwave(zwaveJs=true) switches it)."
+            }
+            return [success: false, action: action, error: "Z-Wave action '${action}' failed: ${e.message}", note: note]
         }
-    } catch (IllegalArgumentException iae) {
-        throw iae
-    } catch (Exception e) {
-        mcpLogError("hub-admin", "hub_call_zwave action '${action}' failed", e)
-        def zwJsOnly = action in ["reinterview", "link_test_start", "link_test_stop", "cc_command", "local_backup_create", "local_backup_download", "local_backup_import", "local_backup_keys"]
-        def note = "Check Hub Security credentials and that the radio is enabled."
-        if (zwJsOnly) {
-            def details = _radioGetSafe("/hub/zwaveDetails/json")
-            if (details instanceof Map && details.zwaveJS == false) note = "This action needs the Z-Wave JS stack, and this hub runs the legacy stack (hub_set_zwave(zwaveJs=true) switches it)."
-        }
-        return [success: false, action: action, error: "Z-Wave action '${action}' failed: ${e.message}", note: note]
-    }
+    }.call(null)
 }
 
 // Shared result for the firmware-service and batch flashes: the hub answers {success, message}.
