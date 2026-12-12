@@ -32,7 +32,7 @@ When everything else is settled and only small findings remain, a human reviewer
 
 A problem that predates the PR is still a finding when it is in a file the PR edits, or one or two files away and made wrong by the change (`AGENTS.md` § Boy Scout rule and scope). Raise it and expect it fixed in the same PR. List these findings apart from the ones the PR introduced and cite the Boy Scout rule, so the author knows why they are asked to fix code they did not break.
 
-Do not wave a real finding through as "non-blocking", "follow-up", "pre-existing" or "out of scope": deferring is a person's choice, made as described above. When the fix is large (a broad surface, a separate subsystem), say so in the finding: the owner decides whether it is fixed here or elsewhere.
+An AI agent does not wave a real finding through as "non-blocking", "follow-up", "pre-existing" or "out of scope". A human may use those terms: deferring is their choice, as described above. When the fix is large (a broad surface, a separate subsystem), say so in the finding: the owner decides whether it is fixed here or elsewhere.
 
 ### Pushback and re-review
 
