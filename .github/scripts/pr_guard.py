@@ -191,9 +191,11 @@ def check_agents_size() -> list[str]:
 # Any indentation: a fence inside a list item is indented by the item's content offset.
 _FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 _INLINE_CODE = re.compile(r"`[^`\n]*`")
-_LINK = re.compile(r"(?<!\!)\[[^\]\n]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+# The destination is either <in angle brackets> (spaces allowed) or a run with no spaces.
+_LINK = re.compile(r"(?<!\!)\[[^\]\n]*\]\((?:<([^>\n]*)>|([^)\s]+))(?:\s+\"[^\"]*\")?\)")
 _REF_USE = re.compile(r"(?<!\!)\[([^\]\n]+)\]\[([^\]\n]*)\]")
-_REF_DEF = re.compile(r"^ {0,3}\[([^\]\n]+)\]:\s*<?([^\s>]+)>?")
+_REF_DEF = re.compile(r"^ {0,3}\[([^\]\n]+)\]:\s*(?:<([^>\n]*)>|(\S+))")
+_QUOTE = re.compile(r"^\s*(?:>\s?)+")
 _HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*#*\s*$")
 
 
@@ -207,7 +209,8 @@ def _prose_lines(text: str) -> list[str]:
     out: list[str] = []
     fence: tuple[str, int] | None = None
     for line in text.replace("\r\n", "\n").split("\n"):
-        m = _FENCE.match(line)
+        # A fence may sit inside a blockquote: drop the `>` markers before looking for it.
+        m = _FENCE.match(_QUOTE.sub("", line))
         if fence is None:
             # An opening backtick fence cannot have a backtick in its info string.
             if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
@@ -223,11 +226,11 @@ def _link_targets(text: str) -> list[str]:
     """Every link destination used in a document: inline links, and reference-style
     links resolved through their `[label]: destination` definitions."""
     lines = _prose_lines(text)
-    definitions = {m.group(1).strip().lower(): m.group(2) for line in lines if (m := _REF_DEF.match(line))}
+    definitions = {m.group(1).strip().lower(): m.group(2) or m.group(3) for line in lines if (m := _REF_DEF.match(line))}
     targets: list[str] = []
     for line in lines:
         prose = _INLINE_CODE.sub("", line)
-        targets += _LINK.findall(prose)
+        targets += [bracketed or plain for bracketed, plain in _LINK.findall(prose)]
         for label_text, label in _REF_USE.findall(prose):
             target = definitions.get((label or label_text).strip().lower())
             if target:

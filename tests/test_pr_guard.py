@@ -758,6 +758,29 @@ def test_check_doc_links_skips_a_fence_indented_under_a_list_item(monkeypatch, t
     assert len(errors) == 1 and "docs/gone.md" in errors[0]
 
 
+def test_check_doc_links_accepts_angle_bracket_destinations(monkeypatch, tmp_path):
+    """`[x](<path>)` names the path without the brackets, and may hold spaces; a missing one is still reported."""
+    _docs_tree(
+        tmp_path,
+        "# Root\n\n[testing](<docs/testing.md>) [spaced](<docs/my notes.md#my-heading>) [gone](<docs/gone.md>)\n",
+        **{"docs__testing.md": "# Testing\n", "docs__my notes.md": "# My heading\n"},
+    )
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    errors = pr_guard.check_doc_links()
+    assert len(errors) == 1 and "docs/gone.md" in errors[0]
+
+
+def test_check_doc_links_skips_a_fence_inside_a_blockquote(monkeypatch, tmp_path):
+    """A fenced example quoted with `>` is still code; a link in the quote's own prose is still checked."""
+    _docs_tree(
+        tmp_path,
+        "# Root\n\n> ```text\n> [x](missing.md)\n> ```\n>\n> See [quoted](docs/gone.md).\n",
+    )
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    errors = pr_guard.check_doc_links()
+    assert len(errors) == 1 and "docs/gone.md" in errors[0]
+
+
 def test_check_doc_links_decodes_percent_escapes(monkeypatch, tmp_path):
     _docs_tree(
         tmp_path,
