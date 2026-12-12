@@ -7,7 +7,7 @@ Instructions for AI coding agents working on this repo.
 - `AGENTS.md` is the one file to edit. `CLAUDE.md` only imports it.
 - This file holds the rules that apply to every change. Each section names a chapter under `docs/agents/` and says when to read it. Read that chapter before starting that kind of work.
 - If a chapter and this file disagree, this file wins. Fix the chapter.
-- Reviewers follow [`REVIEW.MD`](REVIEW.MD). Human contributors start at [`CONTRIBUTING.md`](CONTRIBUTING.md).
+- Before reviewing a pull request, read [`REVIEW.MD`](REVIEW.MD): what to check, what not to raise and which findings can block. Human contributors start at [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## When in doubt, read, then ask
 

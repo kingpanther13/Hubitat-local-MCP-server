@@ -257,12 +257,16 @@ knowledge_base:
     enabled: true
     # AGENTS.md, CLAUDE.md and REVIEW.md are read by default, and custom entries are added to
     # the defaults. File names are case-sensitive, so this repo's REVIEW.MD needs its own entry.
-    # A plain path applies a file only to its own folder and below: the root files below cover
-    # the whole repo, but the chapters under docs/agents/ need an applyTo mapping to reach code.
+    # CodeRabbit decides per changed file which guideline files apply. applyTo states it outright:
+    # REVIEW.MD and CONTRIBUTING.md cover every file, and each chapter covers the code it governs
+    # (a plain path would apply a file under docs/ only to docs/).
     filePatterns:
-      - '**/REVIEW.MD'
-      - 'CONTRIBUTING.md'
-      - 'SECURITY.md'
+      - files: 'REVIEW.MD'
+        applyTo: '**'
+      - files: 'CONTRIBUTING.md'
+        applyTo: '**'
+      - files: 'SECURITY.md'
+        applyTo: '*.groovy,libraries/**,src/**,tests/**'
       - files: 'docs/agents/tool-design.md,docs/agents/permissions.md,docs/agents/mcp-protocol.md,docs/agents/library-modules.md'
         applyTo: '*.groovy,libraries/**,src/**,tests/**,tools/**,SKILL.md,TOOL_GUIDE.md'
       - files: 'docs/agents/github-workflow.md'
