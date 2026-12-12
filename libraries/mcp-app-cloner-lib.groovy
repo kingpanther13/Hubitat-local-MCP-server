@@ -72,6 +72,7 @@ private Map _appClonerSubmitForm(Integer clonerAppId, String currentPage, String
     //   "source"        — initial source-context view (3 buttons)
     //   "confirmation"  — after cloneRuleButton: "Clone..." + Cancel
     //   "importRule"    — after navigation: name editor + importNow button
+    //   "fileName"      — after exportRuleButton, when the label holds an apostrophe: file-name prompt
     // Each POST must emit the input triplets matching the rendered view —
     // sending the WRONG view's fields stalls the state machine silently.
     def pageBreadcrumbs = currentPage == "main" ? "[]" : '["main"]'
@@ -487,8 +488,8 @@ Map _appClonerExportJson(Integer sourceAppId) {
         pauseExecution(500)
         def refreshResp = _appClonerSubmitForm(clonerAppId, "main", "source", referrer, configUrl, null)
         String jsonContent = _appClonerExtractJsonFromResponse(refreshResp?.data)
-        // The cloner asks for a download file name instead when the app's label holds an apostrophe, which Rule
-        // Machine's own (Paused), (Stopped) and (Required Expression false) label tags do.
+        // When the app's label holds an apostrophe, the cloner asks for a download file name first. Rule Machine's
+        // status tags hold one in their markup: <span class='...'>(Paused)</span>.
         if (!jsonContent && refreshResp?.data?.toString() =~ /"name"\s*:\s*"fileName"/) {
             refreshResp = _appClonerSubmitForm(clonerAppId, "main", "fileName", referrer, configUrl, [
                 "fileName.type": "text", "fileName.multiple": "false", "settings[fileName]": "mcp-export-${sourceAppId}".toString()
@@ -819,8 +820,8 @@ private Map _rmReadBackupSnapshot(Map entry) {
     return snapshot as Map
 }
 
-// Hubitat's App Cloner export of an app, kept in its backup so a restore can bring back app
-// state (triggers, actions, conditions, the Required Expression) that a settings replay cannot.
+// Hubitat's App Cloner export of an app, kept in its backup so a restore can bring back the app
+// state exactly. A settings replay cannot rebuild missing triggers or actions.
 Map _rmNativeExportForBackup(Integer appId) {
     try {
         return [json: _appClonerExportJson(appId).json]
@@ -838,12 +839,14 @@ Map _rmPriorNativeCopy(Map entry, Integer savedId, boolean exists, String fileNa
     if (priorCopy == null || priorCopy == savedId) return null
     // The hub answers {} for an id that no longer exists.
     if (!_rmReadRuleState(priorCopy)) return null
+    boolean keepStopped = entry?.restoredKeepStopped == true
+    String stopLater = keepStopped ? " The backed-up rule was stopped: once app ${priorCopy} is enabled, stop it with hub_call_rule(action='stop')." : ""
     def out = [type: "rm-rule", ruleId: priorCopy, originalRuleId: savedId, restoredVia: "nativeImport", backupFile: fileName, alreadyRestored: true]
     if (exists) {
         out.success = false
         out.partial = true
         out.error = "This backup was already imported as app ${priorCopy}, and rule ${savedId} still exists.".toString()
-        out.note = "Nothing was created. Keep one of the two: delete rule ${savedId} and enable app ${priorCopy} (hub_set_app_disabled(disabled=false)), or delete app ${priorCopy}, then retry the restore.".toString()
+        out.note = "Nothing was created. Keep one of the two: delete rule ${savedId} and enable app ${priorCopy} (hub_set_app_disabled(disabled=false)), or delete app ${priorCopy}, then retry the restore.${stopLater}".toString()
     } else if (entry?.restoredKeepDisabled != true && _rmIsAppDisabled(priorCopy) != false) {
         // A copy the restore meant to enable is disabled (the earlier run stopped before its re-enable),
         // or its state could not be read.
@@ -853,12 +856,26 @@ Map _rmPriorNativeCopy(Map entry, Integer savedId, boolean exists, String fileNa
         out.error = (disabled == true ?
             "This backup was already restored as app ${priorCopy}, but that app is still disabled." :
             "This backup was already restored as app ${priorCopy}, but whether that app is enabled could not be read.").toString()
-        out.note = "Nothing was created. Check app ${priorCopy} with hub_list_apps(scope='instances') and enable it with hub_set_app_disabled(disabled=false) if it is disabled.".toString()
+        out.note = "Nothing was created. Check app ${priorCopy} with hub_list_apps(scope='instances') and enable it with hub_set_app_disabled(disabled=false) if it is disabled.${stopLater}".toString()
+    } else if (keepStopped && _rmIsAppDisabled(priorCopy) != true && !_rmIsStopped(priorCopy)) {
+        // The earlier run did not stop the copy, or it was started or enabled since.
+        out.success = false
+        out.partial = true
+        out.error = "This backup was already restored as app ${priorCopy}. The rule was stopped when it was backed up, but app ${priorCopy} is not confirmed stopped.".toString()
+        out.note = "Nothing was created. If app ${priorCopy} should not run, stop it with hub_call_rule(action='stop').".toString()
     } else {
         out.success = true
-        out.note = "This backup was already restored as app ${priorCopy}; nothing was created. To restore it again, delete app ${priorCopy} first.".toString()
+        out.note = "This backup was already restored as app ${priorCopy}; nothing was created. To restore it again, delete app ${priorCopy} first.${_rmIsAppDisabled(priorCopy) == true ? stopLater : ''}".toString()
     }
     return out
+}
+
+// False when the rule runs or its state cannot be read.
+private boolean _rmIsStopped(Integer ruleId) {
+    try { return _rmRuntimeFlag(ruleId, "stopped") } catch (Exception unreadable) {
+        mcpLog("warn", "rm-native", "Rule ${ruleId}: its stopped state could not be read (${unreadable.message})")
+        return false
+    }
 }
 
 // Restore through Hubitat's own App Cloner import: an exact copy (settings and app state) as a NEW
@@ -936,14 +953,17 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
             (exists ? "Rule ${savedId} was NOT deleted. " : "") + "Do not retry the restore until you have checked.").toString()
         return out
     }
+    // The import keeps a paused rule paused, but a stopped one comes back running.
+    boolean wasStopped = parsed?.appData?.get(savedId.toString())?.state?.stopped == true
+    String stopLater = wasStopped ? " The backed-up rule was stopped: once app ${newId} is enabled, stop it with hub_call_rule(action='stop')." : ""
     if (imp?.success != true) {
         // A copy exists but may not be disabled, so the caller decides what stays.
         def failed = [success: false, partial: true, type: "rm-rule", ruleId: savedId, originalRuleId: savedId, importedAppId: newId,
                       restoredVia: "nativeImport", backupFile: fileName,
                       error: "The backup was imported as app ${newId}, but staging it failed: ${imp?.error ?: imp?.note}".toString(),
-                      note: (exists ?
+                      note: ((exists ?
                           "Rule ${savedId} was NOT deleted, and app ${newId} may be running alongside it. Delete app ${newId} (hub_delete_native_app) to go back to rule ${savedId}, or delete rule ${savedId} to keep the copy. Do not retry the restore before one of them is gone." :
-                          "App ${newId} is the restored rule, but it may not be disabled as intended. Check it with hub_get_app_config(appId=${newId}); do not retry the restore, which would create another copy.").toString()]
+                          "App ${newId} is the restored rule, but it may not be disabled as intended. Check it with hub_get_app_config(appId=${newId}); do not retry the restore, which would create another copy.") + (wasStopped ? " The backed-up rule was stopped: if app ${newId} is enabled, stop it with hub_call_rule(action='stop')." : "")).toString()]
         if (imp?.stageFailures) failed.stageFailures = imp.stageFailures
         return failed
     }
@@ -965,7 +985,8 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     }
     // A rule disabled now stays disabled through the restore.
     boolean liveDisabled = exists && _rmIsAppDisabled(savedId) == true
-    _rmRecordNativeRestore(backupKey, newId, liveDisabled || snapshot?.configJson?.app?.disabled == true)
+    boolean stayDisabled = liveDisabled || snapshot?.configJson?.app?.disabled == true
+    _rmRecordNativeRestore(backupKey, newId, stayDisabled, wasStopped)
     def out = [success: true, type: "rm-rule", ruleId: newId, originalRuleId: savedId, recreated: true,
                restoredVia: "nativeImport", backupFile: fileName]
     if (exists) {
@@ -977,7 +998,7 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
             out.success = false
             out.partial = true
             out.error = "The backup was imported as app ${newId}, but the old rule ${savedId} could not be deleted: ${del?.hubMessage ?: del?.error}".toString()
-            out.note = "App ${newId} is the restored copy and is left DISABLED so the two never run together. Delete rule ${savedId} (hub_delete_native_app, force:true if it has children), then enable ${newId} with hub_set_app_disabled(disabled=false).".toString()
+            out.note = "App ${newId} is the restored copy and is left DISABLED so the two never run together. Delete rule ${savedId} (hub_delete_native_app, force:true if it has children), then enable ${newId} with hub_set_app_disabled(disabled=false).${stopLater}".toString()
             return out
         }
         out.replacedRuleBackup = del?.backup?.backupKey
@@ -985,7 +1006,7 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     // The import is staged disabled; leave it disabled when the app was disabled at backup time or before the restore.
     def reenableFailed = []
     if (liveDisabled) out.leftDisabled = true
-    if (snapshot?.configJson?.app?.disabled != true && !liveDisabled) {
+    if (!stayDisabled) {
         def failed = (imp.stagedDisabled ?: [newId]).findAll { id ->
             try { toolSetAppDisabled([appId: id, disabled: false])?.success != true } catch (Exception enableExc) {
                 mcpLog("warn", "rm-native", "Restore of app ${savedId}: re-enabling app ${id} threw (${enableExc.message})")
@@ -999,13 +1020,14 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
             out.error = "The backup was restored as app ${newId}, but app(s) ${failed} could not be re-enabled.".toString()
         }
     }
-    // An imported rule always starts running, and a disabled rule cannot be stopped.
-    boolean wasStopped = parsed?.appData?.get(savedId.toString())?.state?.stopped == true
-    boolean stayedDisabled = liveDisabled || snapshot?.configJson?.app?.disabled == true
-    if (wasStopped && !stayedDisabled && !reenableFailed) {
+    // A disabled rule cannot be stopped, so the note says to do it later.
+    boolean stopFailed = false
+    if (wasStopped && !stayDisabled && !reenableFailed) {
         def stop
         try { stop = _rmToggleStopped(newId, "stop") } catch (Exception stopExc) { stop = [success: false, error: stopExc.message ?: stopExc.toString()] }
         if (stop?.success != true) {
+            mcpLog("warn", "rm-native", "Restore of app ${savedId}: stopping the copy ${newId} failed (${stop?.error})")
+            stopFailed = true
             out.success = false
             out.partial = true
             out.error = "The backup was restored as app ${newId}, but the rule was stopped when it was backed up and the copy could not be stopped: ${stop?.error}".toString()
@@ -1017,7 +1039,8 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
         (exists ? " Pass preserveRuleId:true to restore in place by settings replay instead." : "") +
         (reenableFailed ? " Re-enable app(s) ${reenableFailed} with hub_set_app_disabled(disabled=false)." : "") +
         (liveDisabled ? " Rule ${savedId} was disabled, so app ${newId} is left disabled too." : "") +
-        (wasStopped && (stayedDisabled || out.success != true) ? " The backed-up rule was stopped: stop app ${newId} with hub_call_rule(action='stop') once it is enabled." : "")).toString()
+        (stopFailed ? " App ${newId} is enabled and may be running: stop it now with hub_call_rule(action='stop')." : "") +
+        (stayDisabled || reenableFailed ? stopLater : "")).toString()
     _rmReportPasswords(out, snapshot, newId)
     return out
 }
@@ -1055,8 +1078,8 @@ String _rmNativeCopyMismatch(Integer copyId, Map snapshot) {
 }
 
 // Record on the backup entry the app a native restore created (and whether it is meant to stay
-// disabled), so a retry returns it instead of importing again.
-void _rmRecordNativeRestore(String backupKey, Integer newId, boolean keepDisabled = false) {
+// disabled or stopped), so a retry returns it instead of importing again.
+void _rmRecordNativeRestore(String backupKey, Integer newId, boolean keepDisabled = false, boolean keepStopped = false) {
     if (!backupKey) return
     try {
         _withBackupLock("record restore of ${backupKey}") {
@@ -1064,6 +1087,7 @@ void _rmRecordNativeRestore(String backupKey, Integer newId, boolean keepDisable
             if (manifest[backupKey] instanceof Map) {
                 (manifest[backupKey] as Map).restoredAppId = newId
                 (manifest[backupKey] as Map).restoredKeepDisabled = keepDisabled
+                (manifest[backupKey] as Map).restoredKeepStopped = keepStopped
                 _commitItemBackupManifest(manifest)
             }
         }
@@ -1719,8 +1743,8 @@ def _getAllToolDefinitions_partAppCloner() {
                 properties: [
                     sourceAppId: [type: "integer", description: "Installed-app ID of the rule/app to clone. (alias: appId) Either sourceAppId or appId is required."],
                     appId: [type: "integer", description: "Alias for sourceAppId."],
-                    newName: [type: "string", description: "Label for the new cloned app.[[FLAT_TRIM]] If omitted, the cloner default ('<source-label> clone') is kept.[[/FLAT_TRIM]]"],
-                    stageDisabled: [type: "boolean", description: "true = disable the new app AND every DESCENDANT under it right after the clone. Staged-migration safety: a clone of an ACTIVE rule lands ACTIVE, and a cloned Button Controller's child Button Rules react to live button events. Re-enable via hub_set_app_disabled(disabled=false)."],
+                    newName: [type: "string", description: "Label for the new cloned app.[[FLAT_TRIM]] If omitted, the clone keeps the source's name, without a status tag such as (Paused).[[/FLAT_TRIM]]"],
+                    stageDisabled: [type: "boolean", description: "true = disable the new app AND every DESCENDANT under it right after the clone. Staged-migration safety: a clone of an ACTIVE or stopped rule lands ACTIVE, and a cloned Button Controller's child Button Rules react to live button events. Re-enable via hub_set_app_disabled(disabled=false)."],
                     confirm: [type: "boolean", description: "Must be true."]
                 ],
                 // "sourceAppId OR appId" can't be a schema-level anyOf (Anthropic's
@@ -1750,8 +1774,8 @@ def _getAllToolDefinitions_partAppCloner() {
                     jsonContent: [type: "string", description: "The exported JSON content. Either jsonContent or fromFile is required."],
                     fromFile: [type: "string", description: "File Manager filename to read the JSON from."],
                     parentHintAppId: [type: "integer", description: "Any existing rule's id under the target parent app.[[FLAT_TRIM]] Used purely to seed the cloner instance — has no semantic effect on the imported rule beyond placing it under the same parent.[[/FLAT_TRIM]]"],
-                    newName: [type: "string", description: "Label for the imported app.[[FLAT_TRIM]] If omitted, the cloner default ('<original-label> import') is kept.[[/FLAT_TRIM]]"],
-                    stageDisabled: [type: "boolean", description: "true = disable the new app AND every DESCENDANT under it right after the import (staged-migration safety: an import lands ACTIVE). Re-enable via hub_set_app_disabled(disabled=false)."],
+                    newName: [type: "string", description: "Label for the imported app.[[FLAT_TRIM]] If omitted, the import keeps the original's name, without a status tag such as (Paused).[[/FLAT_TRIM]]"],
+                    stageDisabled: [type: "boolean", description: "true = disable the new app AND every DESCENDANT under it right after the import (staged-migration safety: an import lands ACTIVE, a stopped rule's too). Re-enable via hub_set_app_disabled(disabled=false)."],
                     confirm: [type: "boolean", description: "Must be true."]
                 ],
                 // "jsonContent OR fromFile" is enforced at runtime in

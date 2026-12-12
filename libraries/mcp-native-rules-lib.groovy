@@ -1971,11 +1971,10 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
         }
     }
 
-    // A snapshot whose config carries no type name also lands on rule_machine above, so the export is
-    // gated on the hub's own Rule Machine type name.
+    // A snapshot whose config carries no type name also lands on rule_machine above, so the export, which
+    // a restore imports as a rule, is gated on the hub's own Rule Machine type name.
     boolean ruleMachineExport = detectedAppType == "rule_machine" && config != null && (configAppName?.toString() ==~ /Rule-[0-9.]+/)
     if (ruleMachineExport) {
-        // Rule Machine only (restore imports it as a rule).
         def nat = _rmNativeExportForBackup(ruleId)
         if (nat?.json) {
             // An export that cannot be parsed cannot be checked for passwords, so it is not stored.

@@ -2172,7 +2172,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         and: "the importRule form refresh uses the ORIGINAL source id (42) as the newName field's <sourceId>, not parentHintAppId (100). With no newName argument the field is still emitted (matches UI behaviour): empty, or the plain name when the label carries a status tag."
         def importRulePosts = posts.findAll { it.path == "/installedapp/update/json" && it.body?.currentPage == "importRule" }
         importRulePosts.any { it.body?.containsKey("settings[newName42]") }
-        importRulePosts.every { (it.body?.getAt("settings[newName42]") ?: "") == posted }
+        importRulePosts.every { it.body?.getAt("settings[newName42]") == posted }
         !importRulePosts.any { it.body?.containsKey("settings[newName100]") }
 
         where:
@@ -2681,7 +2681,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         when:
         script.toolExportNativeApp([sourceAppId: 100])
 
-        then: "the prompt is answered once, and no cause is guessed"
+        then: "the prompt is answered at most once, and the Required Expression is not blamed"
         def e = thrown(IllegalStateException)
         e.message.contains(message)
         !e.message.contains("Required Expression")

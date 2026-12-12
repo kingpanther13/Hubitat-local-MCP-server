@@ -3,7 +3,7 @@ package server
 import support.ToolSpecBase
 
 /**
- * Spec for the hub_read_apps_code gateway tools in hubitat-mcp-server.groovy:
+ * Spec for the hub_read_apps_code gateway tools; hub_get_source lives in libraries/mcp-code-management-lib.groovy:
  *
  * - toolListHubApps       -> hub_list_apps
  * - toolListHubDrivers    -> hub_list_drivers

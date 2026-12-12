@@ -665,3 +665,18 @@ from runtime decoration. The regression cases therefore exercise ordinary litera
 markup and entities, with the exact marker inside (rather than at the end of) a
 name in synthetic reader coverage. They do not claim to repair Hubitat's native
 pause/resume naming collision.
+
+## App Cloner, code source and trigger wire observations (2026-12-12, platform 2.5.3.149)
+
+- App Cloner export: when the source app's label holds an apostrophe, the form refresh after
+  `exportRuleButton` carries a `fileName` text input ("File name for download") instead of
+  `filecontent`. Submitting `settings[fileName]` on page `main` returns the export. Rule Machine's
+  status tags hold an apostrophe in their markup (`<span class='text-hubitat-danger'>(Paused)</span>`),
+  so paused, stopped and Required Expression false rules all get this prompt.
+- App Cloner copies: without `settings[newName<id>]` a copy keeps the source's label, status tag included, and
+  Rule Machine then adds its own tag again. `state.paused` survives the copy. `state.stopped` does not: the
+  copy runs.
+- `/app/ajax/code` and `/driver/ajax/code` answer `status:"success"` with an empty `source` for built-in code.
+  An app ID that does not exist answers the same with `id:null`; a driver ID that does not exist answers HTTP 500.
+- Rule Machine registers no subscription or scheduled job for a Local or Cloud End Point trigger, or for a
+  trigger listed in `state.disabledTriggers`.
