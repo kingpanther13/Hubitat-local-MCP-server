@@ -4,7 +4,7 @@
  * A native MCP (Model Context Protocol) server that runs directly on Hubitat
  * with a built-in custom rule engine for creating automations via Claude.
  *
- * Version: 5.3.4 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
+ * Version: 5.3.5 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
  *
  * Installation:
  * 1. Go to Hubitat > Apps Code > New App
@@ -244,15 +244,13 @@ private Map _getDashboard(String id, Map read) {
     return summary + [partial: true, note: "Only id + name could be read (the dashboard's config page was unreadable); tile/device/pin fields are unavailable, not defaulted. Retry hub_get_dashboard."]
 }
 private Map _dashboardStatus(String id) {
-    def parsed
+    Map parsed
     try {
-        def raw = hubInternalGet("/installedapp/statusJson/${id}")
-        parsed = raw ? new groovy.json.JsonSlurper().parseText(raw) : null
+        parsed = _rmFetchStatusJson(id as Integer)
     } catch (Exception e) {
         mcpLogError("dashboard", "dashboard status read failed for ${id}", e)
         return null
     }
-    if (!(parsed instanceof Map)) return null
     def ia = parsed.installedApp
     boolean present = ia instanceof Map && !ia.isEmpty()
     boolean systemApp = present && ia.systemAppType == true
@@ -34886,7 +34884,12 @@ private Map _rmPagePostResponse(postResp) {
     return null
 }
 private Map _rmFetchStatusJson(Integer appId) {
-    def responseText = hubInternalGet("/installedapp/statusJson/${appId}")
+    def responseText
+    try { responseText = hubInternalGet("/installedapp/statusJson/${appId}") }
+    catch (Exception e) {
+        if (_httpStatusOf(e) == 404) return [:]
+        throw e
+    }
     if (!responseText) {
         throw new IllegalArgumentException("Empty response from /installedapp/statusJson/${appId}")
     }
@@ -35593,7 +35596,7 @@ private Map _rmForceDeleteApp(Integer appId) {
     return resp
 }
 def currentVersion() {
-    return "5.3.4"
+    return "5.3.5"
 }
 def hubBpsGuideKey(String section, Long atMs = null) {
     long bucket = ((atMs != null ? atMs : now()) as long).intdiv(3600000L)
