@@ -17,7 +17,8 @@ reviews:
   auto_title_instructions: ''
   review_status: true
   review_info: true
-  review_details: false
+  # On, so each review lists the guideline files it applied and any it skipped.
+  review_details: true
   review_progress: true
   commit_status: true
   fail_commit_status: false
@@ -254,12 +255,18 @@ knowledge_base:
     enabled: true
   code_guidelines:
     enabled: true
-    # AGENTS.md, CLAUDE.md and REVIEW.md are read by default. File names are case-sensitive,
-    # so this repo's REVIEW.MD needs its own entry. The chapters AGENTS.md links are listed so
-    # reviews see the tool design, permission, protocol, library and workflow rules.
+    # AGENTS.md, CLAUDE.md and REVIEW.md are read by default, and custom entries are added to
+    # the defaults. File names are case-sensitive, so this repo's REVIEW.MD needs its own entry.
+    # A plain path applies a file only to its own folder and below: the root files below cover
+    # the whole repo, but the chapters under docs/agents/ need an applyTo mapping to reach code.
     filePatterns:
       - '**/REVIEW.MD'
-      - 'docs/agents/*.md'
+      - 'CONTRIBUTING.md'
+      - 'SECURITY.md'
+      - files: 'docs/agents/tool-design.md,docs/agents/permissions.md,docs/agents/mcp-protocol.md,docs/agents/library-modules.md'
+        applyTo: '*.groovy,libraries/**,src/**,tests/**,tools/**,SKILL.md,TOOL_GUIDE.md'
+      - files: 'docs/agents/github-workflow.md'
+        applyTo: '.github/**,*.groovy,tests/**,docs/**'
   learnings:
     scope: auto
     approval_delay: 0

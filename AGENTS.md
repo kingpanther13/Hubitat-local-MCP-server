@@ -122,6 +122,7 @@ This file loads on every task, so every line costs attention on work it does not
 - Keep only what an agent cannot work out from the code: the commands that confirm work, decisions that are not in the repo, places where the code misleads, and corrections that had to be given twice.
 - What a tool does and how to call it belongs in the code and the served tool guide. Inventories, counts, incident history and walkthroughs belong beside the code or process they describe.
 - Give each rule one home and link to it. Use Markdown links, not `@` imports, so a chapter is read only when needed.
+- A new chapter is linked from this file and mapped in `.coderabbit.yaml` with `applyTo`. Without that mapping CodeRabbit applies a file under `docs/` only to `docs/`, and code reviews never see it.
 - Write short, concrete directives in plain words. Give the reason where someone might otherwise "simplify" a rule that matters. No capitals or bold for emphasis.
 - A rule that can have no exceptions belongs in a CI check, not in prose.
 - When guidance changes, check this file, the chapters, `REVIEW.MD`, `CONTRIBUTING.md` and inline references for drift.
