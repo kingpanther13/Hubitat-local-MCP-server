@@ -31,7 +31,7 @@ Run the ones your change touches before pushing, or rely on the matching CI lane
 
 ## Code
 
-- The hub runs Groovy 2.4 in a sandbox that blocks reflection, threads, `java.io.File`, `Eval` and more. Run sandbox lint rather than guessing: it checks the two app files, every library and the watchdog. `log.isDebugEnabled()` is not available either: it compiles, throws when the line runs, and no check catches it.
+- The hub runs Groovy 2.4 in a sandbox that blocks reflection, threads, `java.io.File`, `Eval` and more. Run sandbox lint rather than guessing: it checks the two app files, every library and the watchdog.
 - Use `atomicState` for state that concurrent executions share and `state` for UI values and counters. Compare device IDs as strings.
 - Comment only where the reason is not obvious from the code, and keep the comment shorter than the code it explains.
 - Issue and PR numbers may appear in code comments, tests and repo docs. They never appear in text the server sends to a client, because the reader cannot follow them.
@@ -84,7 +84,7 @@ Read [docs/testing.md](docs/testing.md) before writing a spec or an e2e test. It
 - Live-verify every review finding before acting on it, including a claim that a comment or docstring is inaccurate. A finding that has not been verified live means nothing yet, and one that cannot be verified or reproduced is probably not a real finding: say so and push back instead of changing code for it.
 - Never claim tests, lint or CI are green without a fresh run on the current head.
 
-Read [docs/agents/github-workflow.md](docs/agents/github-workflow.md) before editing a workflow, an e2e script or the watchdog. A mistake there can expose the test hub's credentials or leave the required gate unreported. A pending `Full e2e (runs with label)` status is the gate waiting for a label. Only the owner or collaborators can add labels, and full physical e2e labels should only be applied after all other CI is green and bot reviews have been settled.
+Read [docs/agents/github-workflow.md](docs/agents/github-workflow.md) before editing a workflow, an e2e script or the watchdog. A mistake there can expose the test hub's credentials or leave the required gate unreported. A pending `Full e2e (runs with label)` status is the gate waiting for a label. Only the owner or collaborators can add labels. A collaborator may add `e2e:full`; the owner decides whether a release is `release:patch`, `release:minor` or `release:major`. Full physical e2e labels should only be applied after all other CI is green and bot reviews have been settled.
 
 ## PR workflow
 

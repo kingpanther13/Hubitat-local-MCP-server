@@ -18,6 +18,8 @@ removing the last one neither runs nor cancels anything. A PR that changes no hu
 gets the status as success without a run. `e2e:skip` cancels the in-flight run and holds the
 status pending, and `workflow_dispatch` always runs. The decision lives in `.github/scripts/lane_gate.js`
 and is tested by `tests/lane_gate_test.js`.
+A labelled run does not book the hub until the fast CI lanes are green on the same commit: see
+[Fast CI prerequisites](ephemeral-hub-e2e.md#fast-ci-prerequisites). A manual dispatch skips that wait.
 Because the trigger is `pull_request_target`, the default branch's copy of the workflow and of
 `lane_gate.js` decides, so a PR's change to this behaviour applies only after it merges.
 
