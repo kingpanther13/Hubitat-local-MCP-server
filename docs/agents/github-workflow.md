@@ -50,3 +50,4 @@ Read this before editing anything under `.github/workflows/` or `.github/scripts
 - `EPHEMERAL_RUN_SUITE` must have the same value in both workflows.
 - `E2E_LANE=ephemeral` redacts hub identity from output and registers the tests marked `ephemeral_only`.
 - The repository's Actions policy must allow the `workflow_run` event, or deferred hub runs are never resumed.
+- A provider run is not stopped by cancelling the run that dispatched it. Every job that calls `request_ephemeral_hub.sh hub` keeps the `Cancel the provider run` step.
