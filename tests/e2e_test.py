@@ -15843,10 +15843,16 @@ def updated() {}
         assert isinstance(after.get("entries"), list), f"past logs since {mark}: {after}"
         assert all((r.get("time") or r.get("name") or "") > mark for r in after["entries"]), \
             f"since={mark} returned that row or an older one: {after}"
-        # Relative ages also take seconds and a leading '-'.
-        for since in ("90s", "-12h"):
-            recent = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {"mode": "past", "since": since, "pageSize": 1}})
-            assert isinstance(recent.get("entries"), list), f"past logs since {since}: {recent}"
+        # Relative ages also take seconds and a leading '-': the bookmark row is outside a window shorter than its age, inside a long one.
+        time.sleep(2.0)
+        def past_times(since: str, **extra) -> list[str]:
+            page = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {"mode": "past", "since": since, **extra}})
+            assert isinstance(page.get("entries"), list), f"past logs since {since}: {page}"
+            return [r.get("time") or r.get("name") or "" for r in page["entries"]]
+        recent = past_times("1s")
+        assert all(at > mark for at in recent), f"since=1s returned the row of {mark} or an older one: {recent}"
+        newest = past_times("-12h", pageSize=1)
+        assert newest and newest[0] >= mark, f"since=-12h must include the row of {mark}: {newest}"
         # A count past 30 days in seconds hits the cap, and a '+' sign is refused with the formats hint.
         self._expect_tool_refusal("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {"mode": "past", "since": "2592001s"}},
                                   "exceeds the 30d cap")
@@ -15869,14 +15875,15 @@ def updated() {}
         miss = self.client.call_tool("hub_read_diagnostics", {
             "tool": "hub_get_logs", "args": {"mode": "mcp", "pattern": "BAT_E2E_no_such_line", "limit": 0}})
         assert miss.get("entries") == [], f"a pattern nothing matches must return no entries: {miss}"
-        # pattern is one more entry of patterns: with the default patternMode any, a row matching either one is returned.
-        either = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {
-            "mode": "mcp", "pattern": "ARGUMENT: source", "patterns": ["BAT_E2E_no_such_line"], "limit": 0}})
-        assert [e.get("timestamp") for e in either.get("entries") or []] == [e.get("timestamp") for e in hit["entries"]], \
-            f"pattern plus patterns must return the rows either one matches: {either} vs {hit}"
         # An argument a mode does not take is refused with what that mode takes and where the argument applies.
         self._expect_tool_refusal("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {"mode": "hubEvents", "sortBy": "name"}},
                                   "which takes pattern, patterns, patternMode, limit, cursor, pageSize, since, until. sortBy applies to devices, apps.")
+        # pattern is one more entry of patterns: with the default patternMode any, a row matching either one is returned.
+        either = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {
+            "mode": "mcp", "pattern": "ARGUMENT: source", "patterns": ["sortBy applies to", "BAT_E2E_no_such_line"], "limit": 0}})
+        lines = [(e.get("message") or "").lower() for e in either.get("entries") or []]
+        assert all(any(text in line for line in lines) for text in ("argument: source", "sortby applies to")), \
+            f"pattern plus patterns must return the rows either one matches: {either}"
         self._expect_tool_refusal("hub_read_diagnostics", {
             "tool": "hub_get_logs", "args": {"mode": ["apps", "hubEvents"], "sortBy": "pct"}},
             "A list of modes takes only arguments every listed mode accepts")
