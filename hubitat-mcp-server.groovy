@@ -10458,9 +10458,15 @@ private Map _rmPagePostResponse(postResp) {
  * Fetch /installedapp/statusJson/<appId> — returns runtime state including
  * appSettings[] with marshal flags, eventSubscriptions[], scheduledJobs[],
  * appState[]. This is the ground-truth post-write verification surface.
+ * A gone app reads as [:]: the hub answers it with a 404 ("This app could not be found").
  */
 private Map _rmFetchStatusJson(Integer appId) {
-    def responseText = hubInternalGet("/installedapp/statusJson/${appId}")
+    def responseText
+    try { responseText = hubInternalGet("/installedapp/statusJson/${appId}") }
+    catch (Exception e) {
+        if (_httpStatusOf(e) == 404) return [:]
+        throw e
+    }
     if (!responseText) {
         throw new IllegalArgumentException("Empty response from /installedapp/statusJson/${appId}")
     }
@@ -10483,7 +10489,7 @@ Boolean _appStateFlag(Object value) {
 /**
  * One read of an app's App Status page (/installedapp/statusJson/<id>): appState as [{name, value}],
  * eventSubscriptions and scheduledJobs, an absent section reading as an empty list (appStateMissing marks an
- * absent appState: a gone app answers {}, which must not read as a rule with no flags). appSettings carries each
+ * absent appState: a gone app reads as {}, which must not read as a rule with no flags). appSettings carries each
  * setting as {name, type, value, deviceIds}, a device picker's devices in deviceIds (its value is null), reading empty
  * with appSettingsMalformed set when the page's list is absent or not a list, and
  * installedApp the app's label, red-X flag and type; the page's own installedApp also holds the app type's OAuth
