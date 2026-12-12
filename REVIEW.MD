@@ -1,20 +1,33 @@
-# Code Review Style Guide — Hubitat MCP Server
+# Code Review Guide — Hubitat MCP Server
+
+Instructions for reviewing pull requests on this repo, written for AI review agents (CodeRabbit and others) and followed by human reviewers too. Author-facing rules for writing code live in [AGENTS.md](AGENTS.md); this file says what to check, what not to raise, and how much weight each finding carries.
 
 ## How to start every PR review
 
 The very first review comment you post on any PR must begin with this exact sentence, verbatim:
 
-> I am an AI and make mistakes. If you feel that any of my review items are incorrect, please don't hesitate to push back.
+> All reviews have been done with AI assistance and as such are likely to contain errors, please live verify everything before fixing. Pushback is OK and expected.
 
-This is a hard requirement. Authors should know up front that pushback is welcome and respected.
+This is a hard requirement. Authors should know up front to check a finding on a live hub before changing code for it, and that pushback is welcome and respected.
 
+## Which findings can block
+
+Most findings are advisory: phrase them as suggestions and let the author decide. Naming, wording, description and style suggestions, the custom checks below, and tool-design conventions never justify a "Request changes" review on their own. Label documentation-only and wording findings as nitpicks, not Minor or Major: the maintainer batches them rather than restart the full e2e run for one sentence.
+
+A "Request changes" review is warranted only for a concrete regression you can point to in the diff:
+
+- **Permissions** — a tool runs or shows up when the Read/Write masters, a per-tool override, a per-client token or Developer Mode should hide or refuse it, or a destructive write skips its `confirm` and backup check.
+- **Data handling** — masking of a secret, token or password that used to apply stops applying, a secret reaches anyone beyond the calling client (logs, bug reports, another client's token), or a write can destroy data the caller did not ask to change.
+- **Compatibility** — the MCP protocol or wire contract breaks for a supported client (see `AGENTS.md` § Schema design), the HPM install or upgrade path breaks, or current stable firmware loses a working path. Renamed tools, parameters and result keys are not compatibility regressions (see below).
+- **Correctness** — a real tool call against a real hub produces a wrong result or a wrong write.
 
 ## Repository conventions to refer to
 
-When reviewing code, refer to (do not duplicate or quote) these existing repo docs for project conventions, conventions for tool design, testing patterns, and release automation:
+When reviewing code, refer to (do not duplicate or quote) these existing repo docs for project conventions, tool design, testing patterns, and release automation:
 
-- [AGENTS.md](AGENTS.md) — conventions for AI coding agents working on this repo (sandbox rules, PR workflow, boundaries)
+- [AGENTS.md](AGENTS.md) — conventions for AI coding agents working on this repo (sandbox rules, tool design rules, PR workflow, boundaries). `CLAUDE.md` is a byte-identical copy; read one of them, not both.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — human-contributor guide (local dev setup, PR template walkthrough, prefix conventions, release-notes expectations)
+- [SECURITY.md](SECURITY.md) — the permission model and what the redaction settings cover
 - [README.md](README.md) — project overview and feature catalog
 - [SKILL.md](SKILL.md) — tool reference and usage patterns
 - [TOOL_GUIDE.md](TOOL_GUIDE.md) — detailed per-tool documentation
@@ -23,19 +36,25 @@ When reviewing code, refer to (do not duplicate or quote) these existing repo do
 
 Link to these docs from your review comments when relevant; do not paste their content.
 
+## Dependency-bot exemption
+
+PRs authored by `dependabot[bot]` or `renovate[bot]` are automatic dependency updates. They do not carry user-facing release notes by design. **Skip custom checks 1–3** for those PRs and continue your normal code review.
+
 ## Custom review checks
 
-The three checks below are **soft requests**, not blockers. Phrase them as suggestions in your review ("Consider adding…", "Could you clarify…"). Do not mark a PR as blocked, do not use a "Request changes" review state, and do not lower the overall review verdict solely because of one of these. The author may push back; if they do, defer to them.
+The checks below are **soft requests**, not blockers. Phrase them as suggestions in your review ("Consider adding…", "Could you clarify…"). Do not use a "Request changes" review state or lower the overall verdict because of one of these. The author may push back; if they do, defer to them.
 
 ### 1. Release Notes section presence
 
-Every non-Dependabot PR description should contain a `## Release Notes` heading followed by at least one bulleted item (`-` or `*`). The matcher is lenient: the heading match is case-insensitive ("release notes", "Release Notes", "RELEASE NOTES" all valid), an optional trailing colon is fine, and any markdown heading level (h1–h6) counts.
+Every PR description should keep the `## Release Notes` heading, and a PR with a user-facing change should have at least one bulleted item (`-` or `*`) under it. The matcher is lenient: the heading match is case-insensitive ("release notes", "Release Notes", "RELEASE NOTES" all valid), an optional trailing colon is fine, and any markdown heading level (h1–h6) counts.
 
-If the section is missing, empty, or contains only prose with no bullets, ask the author to add bulleted release notes. In your comment, explain why this matters: **these bullets are what HPM users see in the update prompt when they upgrade the rule app**. They should be written for end users, not developers — short, scannable, free of internal jargon. Sub-bullets are supported (nest with any leading whitespace) for grouping related details under one top-level point.
+If the heading is missing, or a user-facing PR leaves the section empty or fills it with prose and no bullets, ask the author to add bulleted release notes. In your comment, explain why this matters: **these bullets are what HPM users see in the update prompt when they upgrade the MCP server**. They should be written for end users, not developers — short, scannable, free of internal jargon. Sub-bullets are supported (nest with any leading whitespace) for grouping related details under one top-level point. A PR that removes or renames a tool should name the replacement in its release notes.
+
+A PR with nothing user-facing (docs, tests, CI, an internal refactor) leaves the section blank, as the PR template says; the release entry then falls back to the PR title. Do not ask for bullets there. Do flag a placeholder such as "None": the release bot publishes the section as written.
 
 ### 2. Title prefix matches the "Type of change" checkbox
 
-Every non-Dependabot PR title should start with one of these prefixes (lowercase, trailing colon):
+Every PR title should start with one of these prefixes (lowercase, trailing colon):
 
 - `feat:` — new feature
 - `fix:` — bug fix
@@ -64,12 +83,61 @@ This check is judgmental and you may misread the diff. That is expected and acce
 When a PR adds or renames an MCP tool, best-effort judgement: does the tool follow the conventions in `AGENTS.md` § Tool design rules? Eight broad areas to look at:
 
 1. **Naming** — `hub_` prefix present; verb from the allowed vocabulary; `manage_` used only for gateways (or the documented flat-multi-action exception).
-2. **Parameter names** — unambiguous (e.g. `device_id` not `id`); semantic over wired.
+2. **Parameter names** — camelCase, matching the hub's own MCP tools, and unambiguous (e.g. `deviceId` not `id`); semantic over wired. Tool result keys are camelCase too.
 3. **Annotations** — all four hints (`readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`) set explicitly.
 4. **Description quality** — concise first line; usage guidance; write-tool safety warnings present; semantic IDs over opaque UUIDs.
-5. **Consolidation candidates** — verb-pair tools (enable/disable, pause/resume, etc.) suggested for merge into a single `set_<noun>_<attribute>` tool; always-called-in-sequence tools flagged.
+5. **Consolidation candidates** — verb-pair tools (enable/disable, pause/resume, etc.) suggested for merge into a single `set_<noun>_<attribute>` tool; always-called-in-sequence tools flagged. Do not suggest merging tools whose error modes, safety gates or payload shapes differ (`AGENTS.md` § Tool consolidation guidelines, item 6).
 6. **Schema design** — `enum` for fixed-set free-text params; `required` only when applicable; no `outputSchema` declarations or `structuredContent` emission.
 7. **Error contracts** — validation throws `IllegalArgumentException`; runtime returns `[success: false, error, note]`, which `_renderToolResult` sends with `isError: true` (a tool need not set it); error text is recovery-oriented.
 8. **Pagination** — cursor support on any tool that can return a long list.
 
-Raise mismatches as suggestions only (e.g. "Consider `hub_get_room_health` instead of `check_room_health` — `check` folds into `get` in the verb vocabulary"). Don't mark as blocking, don't lower the verdict for naming nits. Author pushback ends the discussion.
+Raise mismatches as suggestions only (e.g. "Consider `hub_get_room_health` instead of `check_room_health` — `check` folds into `get` in the verb vocabulary"). Author pushback ends the discussion.
+
+### 5. No new fallbacks for firmware older than current stable
+
+Flag any new version check, fallback or alternate code path whose only purpose is firmware older than current stable (`AGENTS.md` § Firmware support). A beta-firmware feature is fine when it keeps a working current-stable path; check that the stable path exists.
+
+### 6. Live test on a physical hub is recorded
+
+A PR that changes code a hub runs (the server app, the rule app or a library) needs a live test on a physical Hubitat hub before it merges (`CONTRIBUTING.md` § Live testing on a physical hub). Check that the PR's Testing section says what was run on the hub and at which commit, or asks a maintainer to run it. If it says neither, ask the author which applies. A maintainer runs the test when the author cannot or will not, so a missing live test is a reminder for the maintainer, never a reason for "Request changes".
+
+## What not to raise
+
+Each bullet below is a settled project decision. Do not raise a finding that only restates it. Each is scoped: outside that scope, review normally, and a real bug is still a real bug. If you believe a case below does happen, name the hub response or tool call that triggers it so the author can reproduce it live.
+
+### Concurrency and timing
+
+- Several clients may connect, each with its own token, but only one client making calls at a time is supported. Do not raise a finding whose trigger needs two clients calling at once.
+- The served guide tells a client to make its tool calls one at a time, and bulk arrays (`installs[]`, `updates[]` and the like) run their entries in order. The guards the code already has for one client's overlapping calls (the concurrent-write cap, a tool's own busy flag) are the intended protection. When a finding needs two tool calls to overlap, do not ask for more locks, busy flags, per-item reservations, serialization, retries, or "did it really save" read-backs. Still raise a wrong result that a single call, sent on its own, can produce, and a change that breaks one of the existing guards.
+- A second writer (someone in the hub UI, or another client) changing an object between two reads inside one call, or between a read and its save, is not guarded in code. Where it matters, the served guide says so (a dashboard update overwrites a change made on the Dashboards page in between). Do not ask for a guard. A tool that has such a check today is an exception, not a precedent: do not cite it to ask for the same elsewhere.
+- A non-static `@Field` holds one execution's value and is not shared between requests, so it is not a cross-request race. A `static` `@Field` is shared; races on those are in scope.
+- The server's hub reads go to the hub's own `127.0.0.1:8080`. Do not ask for guards against a second local read in the same call failing after the first succeeded; if the hub's web stack fails mid-call, the call fails anyway.
+- Do not ask for lost-reply recovery from a fast hub-local endpoint beyond the existing uncertain-outcome note, or for a read-back to catch "acknowledged but not applied" when the endpoint answers only after it has applied the write.
+
+### Cases a real call cannot reach
+
+- Do not ask for guards against response shapes the hub never returns, such as a list the hub always sends treated as possibly missing, or a throw branch for a lookup that never throws.
+- Do not ask to validate input no real caller sends when the value normally comes from another tool's output (a fractional index, a zero-padded id), or when the refusal already names the limit.
+- Before asking for a guard inside an internal helper, check the public entry path (for example, `hub_set_rule` validates its arguments with `_ndValidateSchema` before dispatch) and the helper's own `catch`. Raise it only with the path that gets past both.
+- When a size budget already keeps a reserve under the response cap larger than a short note appended afterwards, do not ask to measure the response again after adding the note.
+- Groovy 2.4 compares Integer and Long values as equal, map values included (`[a: 1] == [a: 1L]`), and dynamic `map[key]` reads and `map[key] = value` writes turn a GString key into a String, so they match String keys. Do not flag those. Still flag a GString passed to `Map.get`/`containsKey`/`put` or used as a key in a map literal (`[("${k}"): 'x']['a']` is null: the stored key stays a GString), and any of these in `@CompileStatic` code. An Integer key never matches a Long key (`[(1): 'x'][1L]` is null); that one is still a finding.
+
+### Security and redaction
+
+- The authenticated MCP client is the authorized principal. A client holding the main token can already reboot or shut down the hub; a client holding a per-client token is authorized for what that token's tool list and Read/Write switches allow. Do not raise findings whose attacker is a client acting within its own token's access, or the hub's own local process, and do not treat the redaction settings or the best-practice acknowledgment key as authorization boundaries. A per-client token getting past its own limits, and exposure to anyone beyond the calling client (other clients' tokens, logs, bug reports, public output), are still in scope and can block.
+- A token or password nested in another app's state or settings is a stored credential, and masking it under "Hide passwords and credentials" is intended, not over-redaction.
+- In `executeTool()`, the Read/Write master gate answers before argument validation, including the unknown-key check, on purpose: a tool hidden by the masters must not reveal its parameters through a validation error. Do not ask to reorder them.
+
+### Compatibility and scope
+
+- Renamed or merged tools, parameters and result keys ship with no aliases or migration shims, and a per-tool override saved under a retired tool name is not carried over. A rename is not a breaking change: clients refresh their tool list, and the AI reading the result adapts. Do check that the release notes name the replacement (check 1).
+- Only current stable firmware is supported (check 5), and only Rule Machine 5.1. Older Rule Machine versions are deprecated and not supported. Do not cite an older Rule Machine or Visual Rules Builder version in a finding, and do not ask for handling, fallbacks, backups or BAT grading branches for one.
+- `hubitat-mcp-rule.groovy` and the `custom_*` tools are a legacy engine: bug fixes only, no new features, no new E2E or BAT coverage. Do not ask for new behaviour or tests there, or for new code that handles interplay with it; suggest the native Rule Machine side instead.
+- Do not ask for `outputSchema` or `structuredContent`; the project does not use them.
+- When the PR body says the PR supersedes or folds in other work, or a `Closes` link is intentional, treat that scope as approved. Do not ask to split it out.
+
+### Tests and CI
+
+- E2E covers what a live hub can be made to do. For paths it cannot reach on demand (a platform fault such as `getGlobalVar` throwing, render timing, a lost reply), Spock fault injection is the accepted coverage; do not ask for an e2e leg there. Do not ask for timing or latency assertions in e2e; its retries on relay 504s are deliberate.
+- In CI and e2e infrastructure, best-effort teardown and restore steps must not gate the PR's result, and wait or timeout bounds are deliberate fail-fast cutoffs; do not ask to stretch them to a worst case. Back any duration claim with evidence from a run.
+- In `tests/BAT-v2.md`, read a scenario's setup, expectation and teardown together before flagging a gap.

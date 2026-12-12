@@ -3,6 +3,7 @@ package server
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import spock.lang.Unroll
+import support.HubHttpException
 import support.TestDevice
 import support.ToolSpecBase
 
@@ -63,7 +64,7 @@ class ToolDashboardSpec extends ToolSpecBase {
         ]
     ]
 
-    // Ids the default /dashboard/delete stub was called with; their statusJson then answers {}.
+    // Ids the default /dashboard/delete stub was called with; their statusJson then answers 404, as the hub does for a gone app.
     private Set<String> easyDeleted = [] as Set
 
     def setup() {
@@ -77,8 +78,8 @@ class ToolDashboardSpec extends ToolSpecBase {
                 : '{"success":false,"message":null}'
         }
         hubGet.register('/dashboard/delete') { params -> easyDeleted << params?.id?.toString(); '{"success":false,"message":null}' }
-        hubGet.register('/installedapp/statusJson/412') { params -> easyDeleted.contains('412') ? '{}' : easyStatusJson(412, 'Living Room') }
-        hubGet.register('/installedapp/statusJson/38') { params -> easyDeleted.contains('38') ? '{}' : easyStatusJson(38, 'Dashboard 1') }
+        hubGet.register('/installedapp/statusJson/412') { params -> if (easyDeleted.contains('412')) throw new HubHttpException(404); easyStatusJson(412, 'Living Room') }
+        hubGet.register('/installedapp/statusJson/38') { params -> if (easyDeleted.contains('38')) throw new HubHttpException(404); easyStatusJson(38, 'Dashboard 1') }
     }
 
     // The raw GETs every flow can make: the Dashboards page that mints the pinToken, and a benign
@@ -122,10 +123,10 @@ class ToolDashboardSpec extends ToolSpecBase {
                                       showTempValues: false, appSettings: appSettings, tempSettings: [], eventSubscriptions: [],
                                       scheduledJobs: null, childAppCount: 0, childDeviceCount: 0, childDevices: [],
                                       appState: appState, tempState: []])
-        // afterDelete: 'gone' answers {} (the hub's shape for a removed app) and 'fail' throws, once
+        // afterDelete: 'gone' answers 404 (the hub's answer for a removed app) and 'fail' throws, once
         // the force-delete has fired; omitted, the dashboard stays present.
         hubGet.register("/installedapp/statusJson/${id}".toString()) { params ->
-            if (forceDeletedId == id && opts.afterDelete == 'gone') return '{}'
+            if (forceDeletedId == id && opts.afterDelete == 'gone') throw new HubHttpException(404)
             if (forceDeletedId == id && opts.afterDelete == 'fail') throw new RuntimeException('status read down')
             json
         }
@@ -1008,12 +1009,13 @@ class ToolDashboardSpec extends ToolSpecBase {
     }
 
     def "delete succeeds by EFFECT when /dashboard/delete lies with success:false but the dashboard is gone"() {
-        given: 'the real-hub shape: delete returns success:false even though it deleted; statusJson then answers {}'
+        given: 'the real-hub shape: delete returns success:false even though it deleted; statusJson then answers 404'
         enableWrite()
         def gone = [false]
         hubGet.register('/dashboard/delete') { params -> gone[0] = true; '{"success":false,"message":null}' }
         hubGet.register('/installedapp/statusJson/412') { params ->
-            gone[0] ? '{}' : easyStatusJson(412, 'Living Room')
+            if (gone[0]) throw new HubHttpException(404)
+            easyStatusJson(412, 'Living Room')
         }
 
         when:
@@ -1028,10 +1030,10 @@ class ToolDashboardSpec extends ToolSpecBase {
         !hubGet.calls.any { it.path == '/hub2/appsList' || it.path == '/dashboard/all' }
     }
 
-    def "delete of an id whose status page answers {} reports already absent without a delete"() {
+    def "delete of an id whose status page answers 404 reports already absent without a delete"() {
         given:
         enableWrite()
-        hubGet.register('/installedapp/statusJson/412') { params -> '{}' }
+        hubGet.register('/installedapp/statusJson/412') { params -> throw new HubHttpException(404) }
 
         when:
         def r = script.toolDeleteDashboard([dashboardId: '412', confirm: true])
@@ -1042,13 +1044,14 @@ class ToolDashboardSpec extends ToolSpecBase {
         !hubGet.calls.any { it.path == '/dashboard/delete' }
     }
 
-    def "delete does NOT false-claim success when removal cannot be confirmed (the verification read fails)"() {
+    @Unroll
+    def "delete does NOT false-claim success when removal cannot be confirmed (the verification read fails: #failure)"() {
         given: 'delete lies with success:false AND the status read after it fails'
         enableWrite()
         def deleted = [false]
         hubGet.register('/dashboard/delete') { params -> deleted[0] = true; '{"success":false,"message":null}' }
         hubGet.register('/installedapp/statusJson/412') { params ->
-            if (deleted[0]) throw new RuntimeException('endpoint down')
+            if (deleted[0]) throw failure
             easyStatusJson(412, 'Living Room')
         }
 
@@ -1061,6 +1064,9 @@ class ToolDashboardSpec extends ToolSpecBase {
         !r.containsKey('isError')
         r.error.toLowerCase().contains('could not be confirmed')
         r.note != null
+
+        where: 'a thrown read, and an HTTP error other than the 404 a gone app answers'
+        failure << [new RuntimeException('endpoint down'), new HubHttpException(500, 'Server Error')]
     }
 
     // ---------- hub_create_dashboard with sourceId: copy by value ----------
@@ -1381,7 +1387,7 @@ class ToolDashboardSpec extends ToolSpecBase {
     def "a success result, including an alreadyAbsent delete, carries no isError"() {
         given:
         enableWrite()
-        hubGet.register('/installedapp/statusJson/9999') { params -> '{}' }
+        hubGet.register('/installedapp/statusJson/9999') { params -> throw new HubHttpException(404) }
 
         when:
         def got = script.toolGetDashboard([dashboardId: '412'])
@@ -1393,10 +1399,10 @@ class ToolDashboardSpec extends ToolSpecBase {
         absent.alreadyAbsent == true
     }
 
-    def "update of a removed id (statusJson answers {}) fails without any write, for Easy and legacy args"() {
+    def "update of a removed id (statusJson answers 404) fails without any write, for Easy and legacy args"() {
         given:
         enableWrite()
-        hubGet.register('/installedapp/statusJson/9999') { params -> '{}' }
+        hubGet.register('/installedapp/statusJson/9999') { params -> throw new HubHttpException(404) }
 
         when:
         def easy = script.toolUpdateDashboard([dashboardId: '9999', name: 'Gone', deviceIds: ['12']])
@@ -1412,7 +1418,7 @@ class ToolDashboardSpec extends ToolSpecBase {
     def "hub_update_dashboard of a removed id via dispatch (gateway=#gatewayMode) is a success:false result the envelope flags isError"() {
         given:
         enableWrite()
-        hubGet.register('/installedapp/statusJson/9999') { params -> '{}' }
+        hubGet.register('/installedapp/statusJson/9999') { params -> throw new HubHttpException(404) }
 
         when:
         def resp = callDashboard(gatewayMode, 'hub_manage_dashboards', 'hub_update_dashboard', [dashboardId: '9999', name: 'Gone', deviceIds: ['12']])
@@ -1492,7 +1498,8 @@ class ToolDashboardSpec extends ToolSpecBase {
         hubGet.register('/installedapp/statusJson/412') { params ->
             if (!sent[0]) return easyStatusJson(412, 'Living Room')
             if (after == 'fail') throw new RuntimeException('status down')
-            after == 'gone' ? '{}' : easyStatusJson(412, 'Living Room')
+            if (after == 'gone') throw new HubHttpException(404)
+            easyStatusJson(412, 'Living Room')
         }
 
         when:
@@ -2572,7 +2579,7 @@ class ToolDashboardSpec extends ToolSpecBase {
     // ---------- delete legacy ----------
 
     def "delete legacy: force-deletes (the hub answers 500 even when it deleted) then confirms removal by absence"() {
-        given: 'statusJson answers {} once the force-delete fired -> confirmed absent'
+        given: 'statusJson answers 404 once the force-delete fired -> confirmed absent'
         enableWrite()
         registerLegacyStatus('700', [afterDelete: 'gone'])
         stubForceDelete(false)

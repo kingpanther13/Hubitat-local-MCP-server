@@ -1,6 +1,7 @@
 package server
 
 import groovy.json.JsonOutput
+import support.HubHttpException
 import support.ToolSpecBase
 
 /**
@@ -1432,6 +1433,23 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         expect:
         script._appStatusFlagsRead(35) == [appStateMissing: false, appState: [[name: 'paused', value: true], [name: 'stopped', value: false], [name: 'private', value: 'true']]]
         script._appStatusFlagsRead(36) == [appStateMissing: true, appState: []]
+    }
+
+    def "a gone app's status page (the hub answers 404) reads as an empty page, and any other failure still throws"() {
+        given:
+        hubGet.register('/installedapp/statusJson/37') { params -> throw new HubHttpException(404) }
+        hubGet.register('/installedapp/statusJson/38') { params -> throw new HubHttpException(500, 'Server Error') }
+
+        expect:
+        script._rmFetchStatusJson(37) == [:]
+        script._appStatusFlagsRead(37) == [appStateMissing: true, appState: []]
+
+        when:
+        script._rmFetchStatusJson(38)
+
+        then:
+        def e = thrown(HubHttpException)
+        e.response.status == 500
     }
 
     def "a password-typed App Status setting is masked whatever its name"() {
