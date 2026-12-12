@@ -187,11 +187,7 @@ Map toolGetRuleDocument(Map args, Object health = null, Map lock = null) {
                     note: "Nothing was read past this point; retry with the same cursor. See hub_get_tool_guide(section='builtin_app_tools_rules')."]
             }
         }
-        if ('actions' in sections) document.actions = (nativeState.actionList instanceof List ? nativeState.actionList : []).collect { actionId ->
-            [id: actionId.toString(), value: nativeState.actions instanceof Map ? _nmEntry(nativeState.actions, actionId.toString()) : null]
-        }
-        if ('conditions' in sections) document.conditions = nativeState.capabsfalse instanceof Map ? nativeState.capabsfalse : [:]
-        if ('triggers' in sections) document.triggers = nativeState.capabstrue instanceof Map ? nativeState.capabstrue : [:]
+        _ndLiveRows(id, nativeState, document, sections)
         if ('expressions' in sections) document.expressions = nativeState.eval instanceof Map ? nativeState.eval : [:]
         Map settingsRead = [:]
         if ('settings' in sections) {
@@ -813,6 +809,69 @@ Map toolUpdateRuleDocument(Map args) {
     }
 }
 
+// Rule Machine saves a line's text only when the line is edited, so a renamed device leaves it stale: each line's text
+// comes from the label methods the rule's editor calls. Those methods keep nesting and broken flags in state while they
+// run, so a guarded key they changed is put back; nothing is written when none changed, and no other key is touched,
+// since a running rule updates its own. Actions are labelled in actionList order, every one, as Rule Machine computes
+// each line's indent from the lines before it.
+private void _ndLiveRows(Long id, Map nativeState, Map document, List sections) {
+    Closure body = { wrapped ->
+        List wanted = ['actions', 'conditions', 'triggers'].findAll { it in sections }
+        if (!wanted) return
+        def handle = _nrHandle(id)
+        List keys = _nmLabelStateKeys()
+        Map before = _nrState(id).findAll { key, value -> key in keys }.collectEntries { key, value -> [(key): value instanceof List ? new ArrayList(value) : value instanceof Map ? new LinkedHashMap(value) : value] }
+        // Exception text can quote stored values (a PIN), so only the failed lines and the exception classes are logged.
+        List unread = []
+        Set failures = new LinkedHashSet()
+        Closure text = { String kind, String line ->
+            def value = null
+            try { value = kind == 'action' ? handle.thisActionLabel(line) : handle.conditionLabelN(line, kind == 'trigger') }
+            catch (Exception failure) { failures << failure.class.name }
+            if (value instanceof CharSequence) return value.toString().replaceAll(/<\/?span\b[^>]*>/, '')
+            unread << "${kind}:${line}".toString()
+            null
+        }
+        Exception labelFailure = null
+        try {
+            ['triggers', 'conditions'].findAll { it in wanted }.each { section ->
+                def saved = nativeState.get(section == 'triggers' ? 'capabstrue' : 'capabsfalse')
+                document.put(section, (saved instanceof Map ? saved : [:]).collectEntries { key, value ->
+                    def live = text.call(section == 'triggers' ? 'trigger' : 'condition', key.toString())
+                    // A line whose device or variable is gone draws nothing; the editor shows Rule Machine's marker instead.
+                    [(key): live == null ? value : live.trim() ? live : (section == 'triggers' ? '**Broken Trigger**' : '**Broken Condition**')]
+                })
+            }
+            if ('actions' in wanted) document.actions = (nativeState.actionList instanceof List ? nativeState.actionList : []).collect { actionId ->
+                def entry = nativeState.actions instanceof Map ? _nmEntry(nativeState.actions, actionId.toString()) : null
+                Map row = [id: actionId.toString()]
+                def live = text.call('action', actionId.toString())
+                def label = live != null ? live.trim() : (entry instanceof Map ? entry.get('label') : null)
+                if (label != null) row.label = label
+                row.value = entry instanceof Map ? entry.findAll { key, value -> key != 'label' } : entry
+                row
+            }
+            if (unread) mcpLog('warn', 'rm-native', "Rule ${id}: Rule Machine did not give the text of ${unread.size()} line(s) ${unread}${failures ? ' (' + failures.join(', ') + ')' : ''}; the saved text is used where there is one".toString())
+        } catch (Exception failure) {
+            labelFailure = failure
+            throw failure
+        } finally {
+            List changed = keys
+            try {
+                Map after = _nrState(id)
+                changed = keys.findAll { key -> before.containsKey(key) != after.containsKey(key) || before.get(key) != after.get(key) }
+                if (changed) _nrStatePatch(id, before.findAll { key, value -> key in changed }, changed.findAll { !before.containsKey(it) })
+            } catch (Exception restoreFailure) {
+                String why = "Rule Machine's line-label state keys ${changed} could not be put back on rule ${id} (${restoreFailure.class.name})".toString()
+                mcpLog('error', 'rm-native', why)
+                // A failure of the labelling itself is the one to report; the restore failure is logged beside it.
+                if (labelFailure == null) throw new IllegalStateException(why)
+            }
+        }
+    }
+    body.call(null)
+}
+
 // The rule's rows print device labels and action parameters (an HTTP URL, a lock code), so the document sections are
 // masked as the health's brokenRows are. lock: the rule's lock-code parameters if known (nothing is read for them);
 // null means unknown, so a PIN cannot be told apart and every standalone number of four or more digits in the actions
@@ -1026,7 +1085,7 @@ String _ndGuide() {
 
 Call hub_set_rule without operation for help, or choose a write operation without confirm to inspect its schema without changing the rule. Top-level ruleId identifies the target; args cannot override it or confirm. When mandatory guide acknowledgment is enabled, pass its key as top-level bestPracticeKey alongside operation, ruleId, args and confirm.
 
-Read hub_set_rule(operation:"read",ruleId,args:{sections:[...]}) before editing an existing native rule; hub_get_rule returns the same document from the read-only tools, with the local variables as a localVariables list in place of the variables section. A read does not open the rule's page: it returns health, the same report hub_get_rule returns (broken from the rule's own check, brokenRows for the rows its page marks, paused, stopped, privateBoolean, structuralIssues; see builtin_app_tools_rules). The sections come from native state and typed settings. Sections: actions, conditions, triggers, expressions, variables, settings. variables and settings mask secrets as hub_get_rule does; every row that carries a marker has redacted:true, and its value must never be written back. Action IDs and order are native IDs, preserved for in-place edits; omitted parts and unknown settings remain native-owned.
+Read hub_set_rule(operation:"read",ruleId,args:{sections:[...]}) before editing an existing native rule; hub_get_rule returns the same document from the read-only tools, with the local variables as a localVariables list in place of the variables section. A read does not open the rule's page: it returns health, the same report hub_get_rule returns (broken from the rule's own check, brokenRows for the rows its page marks, paused, stopped, privateBoolean, structuralIssues; see builtin_app_tools_rules). The sections come from native state and typed settings, except each action, condition and trigger line's text, which is Rule Machine's current text as its editor shows it, span styling removed: an action row is {id, label, value} and conditions and triggers map each ID to its text. A condition or trigger whose device or variable is gone reads **Broken Condition** or **Broken Trigger**, and such an action carries Rule Machine's own **Broken Action** marker. When Rule Machine cannot give a line's text the saved text is used; an action without saved text then has no label. Sections: actions, conditions, triggers, expressions, variables, settings. variables and settings mask secrets as hub_get_rule does; every row that carries a marker has redacted:true, and its value must never be written back. Action IDs and order are native IDs, preserved for in-place edits; omitted parts and unknown settings remain native-owned.
 
 For large rules, read one section with args:{sections:["settings"],cursor:"",limit:50}. Paging requires exactly one section; limit is 1..100 (default 50). The section keeps its usual map or list shape. Pass the returned top-level nextCursor into args.cursor until nextCursor is null. page returns offset, limit, total and revision, a hash of the complete section; restart if revision changes. Pages may contain fewer than limit rows to fit the response size cap; a row too large to send beside the health alone returns success:false with the health, never truncated. Actions retain native order, settings sort by name, and map sections sort by string key. Omit cursor and limit for an unpaged read; one too large for the response cap returns health and the parts that fit whole, pages the first part that does not (pagedSection, nextCursor) and lists the other parts that do not fit in omittedSections.
 

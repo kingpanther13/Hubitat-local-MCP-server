@@ -261,15 +261,22 @@ private void _nmRefreshHealth(Long ruleId, Map baseline) {
     if (validated != (baseline.broken == true) || health.broken != validated) throw new IllegalStateException('Native row health was not restored after cancellation')
 }
 
+// The state keys Rule Machine's line-label methods set while they draw a line (nesting, broken flags, the in-use
+// condition lists): a caller that runs those methods puts these back, and only these, since a running rule updates
+// its other keys itself.
+List _nmLabelStateKeys() {
+    // Built in a closure, whose class carries the names: the server class sits at the JVM's constant-pool limit.
+    return { wrapped -> ['actLabelIndent', 'nestedLabel', 'inIf', 'inRepeat', 'inRepIf', 'nestedElse', 'nestedInIf', 'nestedRepIf', 'hasElse', 'broken', 'inUseConds', 'inUseTrigConds'] }.call(null)
+}
+
 // Rule Machine sets state.broken when an action's label method, or a condition in its IF or wait expression, renders
 // nothing. A simple conditional action whose condition renders nothing only draws a **Broken Condition** status span,
 // so that span is checked too. The flag is cleared first so only this row can raise it, then restored. Returns null
 // for a healthy label, 'marked' when Rule Machine flagged or marked the row, and 'empty' when the label drew nothing.
 private String _nmActionLabel(Long ruleId, String id) {
     Map before = _nrState(ruleId)
-    List keys = ['actLabelIndent', 'nestedLabel', 'inIf', 'inRepeat', 'broken']
-    Map format = before.findAll { key, value -> key in keys }
-    if (format.nestedLabel instanceof List) format.put('nestedLabel', new ArrayList(format.nestedLabel))
+    List keys = _nmLabelStateKeys()
+    Map format = before.findAll { key, value -> key in keys }.collectEntries { key, value -> [(key): value instanceof List ? new ArrayList(value) : value instanceof Map ? new LinkedHashMap(value) : value] }
     def label
     boolean broken
     try {
