@@ -3,6 +3,7 @@
 import hashlib
 import importlib.util
 import io
+import json
 from pathlib import Path
 
 import pytest
@@ -917,3 +918,134 @@ def test_status_reads_that_never_answer_are_bounded_by_time_not_only_by_attempts
 def test_a_slow_package_install_is_flagged_as_a_warning(module, capsys, elapsed, warned):
     module.warn_if_slow_install({"elapsedMs": elapsed})
     assert ("::warning::The package install took" in capsys.readouterr().out) == warned
+
+
+
+def firmware(hub, seen, applies, versions=()):
+    """Script the firmware calls: each list is consumed one call at a time (an exception is raised)."""
+    original, queues = hub.call, {"apply": list(applies), "version": list(versions)}
+
+    def answer(kind):
+        reply = queues[kind].pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    def call(url, name, args):
+        if name == "hub_update_platform":
+            assert args == {"confirm": True}
+            seen["order"].append("apply")
+            return answer("apply")
+        if name == "hub_get_info" and queues["version"]:
+            return {"firmwareVersion": answer("version")}
+        return original(url, name, args)
+
+    hub.call = call
+
+
+def check(status, **fields):
+    # The watchdog returns the hub's raw reply text, account email included.
+    return json.dumps({"status": status, "accountEmails": ["owner@example.com"], **fields})
+
+
+PENDING = {"success": True, "checkForUpdate": check("UPDATE_AVAILABLE", version="2.5.3.149", upgrade=True),
+           "updateResponse": '{"success":"true"}'}
+CURRENT = {"success": True, "checkForUpdate": check("NO_UPDATE_AVAILABLE"), "updateResponse": '{"success":"true"}'}
+
+
+def test_firmware_update_stops_when_the_hub_reports_no_update(cli, capsys):
+    module, hub, seen, _dist = cli
+    firmware(hub, seen, [CURRENT], ["2.5.3.149"])
+    module.main(["firmware-update"])
+    assert seen["order"] == ["clear_hold", "apply"]
+    out = capsys.readouterr().out
+    assert "2.5.3.149 is current" in out
+    assert "owner@example.com" not in out
+
+
+def test_firmware_update_waits_through_the_outage_for_the_new_version_then_settles(cli, monkeypatch, capsys):
+    module, hub, seen, _dist = cli
+    slept = []
+    monkeypatch.setattr(module.time, "sleep", slept.append)
+    firmware(hub, seen, [PENDING], ["2.5.3.123", OSError("hub rebooting"), OSError("hub rebooting"), "2.5.3.149"])
+    module.main(["firmware-update"])
+    assert seen["order"] == ["clear_hold", "apply"]
+    assert hub.calls[-1] == ("main", "probe")
+    assert slept[-1] == module.FIRMWARE_SETTLE_S
+    out = capsys.readouterr().out
+    assert "not answering (installing or rebooting)" in out
+    assert "owner@example.com" not in out
+
+
+def test_the_mcp_server_must_answer_before_the_update_counts_as_done(cli):
+    module, hub, seen, _dist = cli
+    firmware(hub, seen, [PENDING], ["2.5.3.123", "2.5.3.149", "2.5.3.149"])
+    probes = [OSError("not yet"), None]
+
+    def probe(url):
+        hub.calls.append((url, "probe"))
+        reply = probes.pop(0)
+        if reply:
+            raise reply
+
+    hub.probe = probe
+    module.main(["firmware-update"])
+    assert probes == []
+
+
+def test_a_hub_that_never_comes_back_on_the_new_version_fails_after_45_minutes(cli, monkeypatch):
+    module, hub, seen, _dist = cli
+    clock = iter(range(0, 100_000, 600))
+    monkeypatch.setattr(module.time, "monotonic", lambda: next(clock))
+    firmware(hub, seen, [PENDING], ["2.5.3.123"] + [OSError("down")] * 10)
+    with pytest.raises(SystemExit, match=r"did not come back on firmware 2\.5\.3\.149 within 45 min"):
+        module.main(["firmware-update"])
+
+
+def test_a_lost_update_reply_fails_hard_and_is_never_resent(cli):
+    module, hub, seen, _dist = cli
+    firmware(hub, seen, [OSError("relay timeout")], ["2.5.3.123"])
+    with pytest.raises(SystemExit, match="not resent"):
+        module.main(["firmware-update"])
+    assert seen["order"].count("apply") == 1
+
+
+@pytest.mark.parametrize("reply", [
+    {"success": True, "checkForUpdate": None},
+    {"success": True, "checkForUpdate": "<html>login</html>"},
+    {"success": False, "error": "checkForUpdate failed: boom"},
+])
+def test_a_reply_without_a_readable_update_check_fails_hard(cli, reply):
+    module, hub, seen, _dist = cli
+    firmware(hub, seen, [reply], ["2.5.3.123"])
+    with pytest.raises(SystemExit, match="no readable update check"):
+        module.main(["firmware-update"])
+
+
+def test_a_busy_watchdog_is_asked_again_because_nothing_was_scheduled(cli):
+    module, hub, seen, _dist = cli
+    firmware(hub, seen, [{"success": False, "busy": True, "activeTool": "hub_reboot"}, CURRENT], ["2.5.3.149"])
+    module.main(["firmware-update"])
+    assert seen["order"] == ["clear_hold", "apply", "apply"]
+
+
+def test_a_refused_update_fails_without_waiting(cli):
+    module, hub, seen, _dist = cli
+    refused = {**PENDING, "success": False, "refused": True, "error": "a hub reboot was initiated 30s ago"}
+    firmware(hub, seen, [refused], ["2.5.3.123"])
+    with pytest.raises(SystemExit, match="hub reboot was initiated"):
+        module.main(["firmware-update"])
+
+
+def test_an_update_that_may_have_started_is_followed_not_failed(cli):
+    module, hub, seen, _dist = cli
+    maybe = {**PENDING, "success": False, "updateMayHaveStarted": True, "error": "No response from updatePlatform"}
+    firmware(hub, seen, [maybe], ["2.5.3.123", "2.5.3.149"])
+    module.main(["firmware-update"])
+
+
+def test_an_unrecognised_update_status_fails_hard(cli):
+    module, hub, seen, _dist = cli
+    firmware(hub, seen, [{"success": True, "checkForUpdate": check("UPDATE_DOWNLOADING")}], ["2.5.3.123"])
+    with pytest.raises(SystemExit, match="Unrecognised update check status UPDATE_DOWNLOADING"):
+        module.main(["firmware-update"])
