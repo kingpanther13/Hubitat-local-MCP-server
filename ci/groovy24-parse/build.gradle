@@ -60,7 +60,7 @@ tasks.register('buildReleaseApp', Exec) {
 tasks.register('parse24', JavaExec) {
     dependsOn 'parse24Fixtures', 'buildReleaseApp'
     group = 'verification'
-    description = 'Check deployed Groovy for 2.4 syntax, null closure parameters, and sandbox-blocked classes.'
+    description = 'Check deployed Groovy for 2.4 syntax, null closure parameters, sandbox-blocked classes, and class size.'
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(11) }
     classpath = configurations.groovy24
     mainClass = 'groovy.ui.GroovyMain'

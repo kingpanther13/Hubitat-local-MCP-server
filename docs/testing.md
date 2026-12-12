@@ -55,6 +55,16 @@ runtime is Groovy 2.4.x, so a 3.0-green can still hide hub failures:
   primitives, Throwable subclasses, the file's own classes and the `hubitat.*` / `com.hubitat.*`
   namespaces. It checks class expressions (`instanceof`, static calls), casts, constructor calls,
   declared variable, field, parameter, return, catch and loop types, imports and annotations.
+  Last, it compiles each file to bytecode and fails a class over 64,000 constant-pool entries (the
+  hub refused to load the server at 65,439), a method over 60,000 bytes, or a class grown past its
+  entry in [`class-size-baseline.json`](../ci/groovy24-parse/class-size-baseline.json). That file is a
+  ratchet: a change may not push the server class past its entry, so one that adds code usually has
+  to free as many entries as it adds, by running a call-heavy method body as a local closure (as
+  `executeTool` does; writes to `@Field` variables must stay outside the closure). A change that
+  shrinks the class should lower the entry in the same change; the lane prints the new number but
+  does not fail. Keys are class names (the file's base name), so the source and its `dist/` build
+  share one entry, and a key that matches no checked file fails. In a PR the lane also fails if an
+  entry was raised or removed compared with the base branch.
   `parse24` runs its positive/negative fixtures first;
   they can also run directly via `parse_check.groovy --self-test <absolute-repo-root>`.
 - **Groovy 2.5 Spock** (`ci/groovy2x-spock/`) — runs this same spec corpus against a Groovy 2.5

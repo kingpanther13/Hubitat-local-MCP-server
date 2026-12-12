@@ -89,7 +89,8 @@ def work(BigDecimal n, int[] counts, byte[][] raw) {
 File scratch = File.createTempDir('parse24-fixtures-', '')
 int failures = 0
 // blocked: [[location prefix, class], ...] expected as "blocked class reference" lines.
-def verify = { String name, File file, List expected, String error = null, List blocked = [] ->
+// note: text the output must contain; without one, no lower-its-entry note may appear.
+def verify = { String name, File file, List expected, String error = null, List blocked = [], String note = null ->
     def bytes = new ByteArrayOutputStream()
     def stream = new PrintStream(bytes, true, 'UTF-8')
     def stdout = System.out
@@ -111,6 +112,7 @@ def verify = { String name, File file, List expected, String error = null, List 
     expected.each { ok &= output.contains(it + ': closure parameters are null;') }
     blocked.each { prefix, cls -> ok &= blockedLines.any { it.startsWith(prefix) && it.endsWith(': blocked class reference ' + cls) } }
     if (error) ok &= output.contains(error)
+    ok &= note ? output.contains(note) : !output.contains('under its baseline')
     if (rc == 0) ok &= output.contains('sandbox allowlist check')
     ok &= !output.contains('CLASS_GENERATION') && !output.contains('sandbox check SKIPPED')
     if (!ok) {
@@ -166,6 +168,76 @@ try {
     lib.setText('library(name: "Origin", namespace: "test")\ndef helper() { new ArrayDeque() }\n', 'UTF-8')
     app.setText('#include test.Origin\n', 'UTF-8')
     verify('blocked-library-origin', app, [], null, [[lib.absolutePath + ':2:16:', 'java.util.ArrayDeque']])
+
+    // Class-size ratchet: measure a tiny class, then check it against baselines above, at and below it.
+    File sized = new File(scratch, 'ratchet-sample.groovy')
+    sized.setText('def work(m) { m.a(); m.b(); m.c() }', 'UTF-8')
+    def sizeOut = new ByteArrayOutputStream()
+    def sizeStdout = System.out
+    try { System.setOut(new PrintStream(sizeOut, true, 'UTF-8')); checkFile(sized.absolutePath) } finally { System.setOut(sizeStdout) }
+    def measured = sizeOut.toString('UTF-8') =~ /ratchet-sample uses (\d+) constant-pool entries/
+    if (!measured.find()) throw new IllegalStateException("SELF-TEST FAIL ratchet-measure: the sample was not measured:\n${sizeOut.toString('UTF-8')}")
+    int sampleCp = measured.group(1) as int
+    try {
+        setBaseline(['ratchet-sample': sampleCp - 1])
+        verify('ratchet-grew', sized, [], "FAIL (class grew past its baseline): ${sized.absolutePath}: ratchet-sample uses ${sampleCp} constant-pool entries, 1 more than its baseline ${sampleCp - 1}")
+        setBaseline(['ratchet-sample': sampleCp])
+        verify('ratchet-equal', sized, [])
+        setBaseline(['ratchet-sample': sampleCp + 5])
+        verify('ratchet-shrank', sized, [], null, [], "5 under its baseline ${sampleCp + 5}: lower its entry")
+        setBaseline(['some-other-class': 1])
+        verify('ratchet-unlisted', sized, [])
+    } finally {
+        setBaseline(readBaseline(new File(repoRoot, 'ci/groovy24-parse/class-size-baseline.json').getText('UTF-8')))
+    }
+    // The base-branch guard: lowering and adding pass; raising or removing an entry fails.
+    [['ratchet-base-lowered', [a: 9, b: 5], [a: 10, b: 5], []],
+     ['ratchet-base-added', [a: 10, c: 3], [a: 10], []],
+     ['ratchet-base-raised', [a: 11], [a: 10], ['a was raised from 10 to 11']],
+     ['ratchet-base-removed', [:], [a: 10], ['a was removed (base branch lists it at 10)']]].each { name, head, base, want ->
+        def got = baselineRaises(head, base)*.toString()
+        boolean ok = got == want
+        if (!ok) failures++
+        println "SELF-TEST ${ok ? 'PASS' : 'FAIL'} ${name}${ok ? '' : ": got ${got}"}"
+    }
+    // The checks after every file is measured: an entry no file matched fails, and so does a raised
+    // or unreadable base-branch baseline; a missing one only notes that nothing was compared.
+    File baseJson = new File(scratch, 'base.json')
+    def runBaselines = { Map head, Set seen, String basePath ->
+        def bytes = new ByteArrayOutputStream()
+        def stream = new PrintStream(bytes, true, 'UTF-8')
+        def stdout = System.out
+        def stderr = System.err
+        int rc
+        try { System.setOut(stream); System.setErr(stream); rc = checkBaselines(head, seen, basePath) }
+        finally { System.setOut(stdout); System.setErr(stderr); stream.close() }
+        [rc, bytes.toString('UTF-8')]
+    }
+    baseJson.setText('{"a": 10}', 'UTF-8')
+    [['baselines-matched', [a: 10], ['a'], null, 0, null],
+     ['baselines-unmatched', [a: 10, typo: 5], ['a'], null, 1, 'FAIL (class-size baseline entry matched no checked file): typo'],
+     ['baselines-base-same', [a: 10], ['a'], baseJson.absolutePath, 0, null],
+     ['baselines-base-raised', [a: 11], ['a'], baseJson.absolutePath, 1, 'a was raised from 10 to 11'],
+     ['baselines-base-missing', [a: 10], ['a'], new File(scratch, 'absent.json').absolutePath, 0, 'NOTE class-size baseline: the base branch has none'],
+    ].each { name, head, seen, basePath, wantRc, wantText ->
+        def (rc, out) = runBaselines(head, seen as Set, basePath)
+        boolean ok = rc == wantRc && (wantText ? out.contains(wantText) : !out.contains('FAIL'))
+        if (!ok) failures++
+        println "SELF-TEST ${ok ? 'PASS' : 'FAIL'} ${name}${ok ? '' : ": rc=${rc}\n${out}"}"
+    }
+    baseJson.setText('{"a": ', 'UTF-8')
+    def (badRc, badOut) = runBaselines([a: 10], ['a'] as Set, baseJson.absolutePath)
+    boolean badOk = badRc == 1 && badOut.contains("FAIL (base branch's class-size baseline unreadable)")
+    if (!badOk) failures++
+    println "SELF-TEST ${badOk ? 'PASS' : 'FAIL'} baselines-base-unreadable${badOk ? '' : ": rc=${badRc}\n${badOut}"}"
+
+    // A baseline that is not an object, or an entry that is not a positive whole number, is refused.
+    ['{"a": "61252"}', '{"a": 1.5}', '{"a": 0}', '[1]'].each { text ->
+        boolean refused = false
+        try { readBaseline(text) } catch (IllegalArgumentException ignored) { refused = true }
+        if (!refused) failures++
+        println "SELF-TEST ${refused ? 'PASS' : 'FAIL'} ratchet-bad-baseline ${text}"
+    }
 } finally {
     assert scratch.canonicalFile.parentFile == new File(System.getProperty('java.io.tmpdir')).canonicalFile
     assert scratch.name.startsWith('parse24-fixtures-')

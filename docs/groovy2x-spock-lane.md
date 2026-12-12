@@ -28,7 +28,7 @@ so it is a strict superset of the parse concern.
 | Lane | Groovy | hubitat_ci fork | Catches | Gating |
 |---|---|---|---|---|
 | Unit Tests (`unit-tests.yml`) | 3.0 | eighty20results | full behaviour on 3.0 | **required** (`test`) |
-| Groovy 2.4 Parse (`groovy24-parse.yml`) | 2.4.21 | none (parse only) | load-time/syntax (#227) | required-adjacent |
+| Groovy 2.4 Parse (`groovy24-parse.yml`) | 2.4.21 | none (parse only) | load-time/syntax (#227), class size | required-adjacent |
 | **Groovy 2.5 Spock (`groovy2x-spock.yml`)** | 2.5 | joelwetzel | **runtime divergence (#230)** + parse | **required** (`groovy2x-spock`) |
 
 ## Why joelwetzel/hubitat_ci on Groovy 2.5
