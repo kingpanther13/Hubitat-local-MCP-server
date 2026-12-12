@@ -26,11 +26,13 @@ Every real finding is expected to be fixed in the PR before it merges (`AGENTS.m
 
 Severity labels say how serious a finding is, not whether it gets fixed. Label documentation-only and wording findings as nitpicks, not Minor or Major, so they are batched into a push that is happening anyway rather than restart the full e2e run for one sentence.
 
+The owner may defer a finding out of the PR instead of spending a CI cycle on it, most often a documentation-only one. Only the owner makes that choice: a reviewer raises the finding either way, and neither the reviewer nor the author defers it on their own.
+
 ### Problems that were there before the PR
 
 A problem that predates the PR is still a finding when it is in a file the PR edits, or one or two files away and made wrong by the change (`AGENTS.md` § Boy Scout rule and scope). Raise it and expect it fixed in the same PR. List these findings apart from the ones the PR introduced and cite the Boy Scout rule, so the author knows why they are asked to fix code they did not break.
 
-Do not wave a real finding through as "non-blocking", "follow-up", "pre-existing" or "out of scope". When the fix is large (a broad surface, a separate subsystem), say so in the finding: the owner decides whether it is fixed here or elsewhere.
+Do not wave a real finding through as "non-blocking", "follow-up", "pre-existing" or "out of scope": deferring is the owner's choice (see above). When the fix is large (a broad surface, a separate subsystem), say so in the finding: the owner decides whether it is fixed here or elsewhere.
 
 ### Pushback and re-review
 
