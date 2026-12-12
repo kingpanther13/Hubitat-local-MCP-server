@@ -527,9 +527,10 @@ def test_bypass_boundary_preserves_existing_preferences_and_requires_unknown_nam
             if name == "hub_get_device" and _dependents_cursor_refusal(arguments):
                 raise et.McpToolError("hub_get_device", _dependents_cursor_refusal(arguments))
             if name == "hub_get_device" and arguments.get("sections") == ["relationships"]:
-                page = {"appsUsing": [], "appsUsingCount": 0, "parentApp": None}
+                page = {"appsUsing": [{"id": 2, "source": "platform", "notAddedByUser": True}],
+                        "appsUsingCount": 1, "parentApp": None}
                 if "dependentsCursor" in arguments:
-                    page["dependentsTotal"] = 0
+                    page["dependentsTotal"] = 1
                 return {"id": "10", "sections": {"relationships": page},
                         "references": {"events": {"tool": "hub_list_device_events"}}}
             if name == "hub_get_device":
@@ -727,9 +728,10 @@ def test_bypass_boundary_restores_exact_native_label_after_a_committed_rename_fa
             if name == "hub_get_device" and _dependents_cursor_refusal(arguments):
                 raise et.McpToolError("hub_get_device", _dependents_cursor_refusal(arguments))
             if name == "hub_get_device" and arguments.get("sections") == ["relationships"]:
-                page = {"appsUsing": [], "appsUsingCount": 0, "parentApp": None}
+                page = {"appsUsing": [{"id": 2, "source": "platform", "notAddedByUser": True}],
+                        "appsUsingCount": 1, "parentApp": None}
                 if "dependentsCursor" in arguments:
-                    page["dependentsTotal"] = 0
+                    page["dependentsTotal"] = 1
                 return {"id": "10", "sections": {"relationships": page},
                         "references": {"events": {"tool": "hub_list_device_events"}}}
             if name == "hub_get_device":
