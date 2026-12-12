@@ -124,6 +124,7 @@ def check_bookkeeping(base_ref: str) -> list[str]:
 
 AGENTS_MAX_CHARS = 16_000
 AGENTS_MAX_LINES = 200
+AGENTS_MAX_BYTES = 32_768  # Codex stops reading project instructions here, and it counts bytes
 CLAUDE_IMPORT = "@AGENTS.md"
 
 
@@ -185,15 +186,24 @@ def check_agents_size() -> list[str]:
             f"AGENTS.md is {lines} lines; the limit is {AGENTS_MAX_LINES}. "
             "Move detail into a chapter under docs/agents/ and link it."
         )
+    size = len(text.encode("utf-8"))
+    if size > AGENTS_MAX_BYTES:
+        errors.append(
+            f"AGENTS.md is {size} bytes; the limit is {AGENTS_MAX_BYTES}. "
+            "Move detail into a chapter under docs/agents/ and link it."
+        )
     return errors
 
 
 # Any indentation: a fence inside a list item is indented by the item's content offset.
 _FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 _INLINE_CODE = re.compile(r"`[^`\n]*`")
-# The destination is either <in angle brackets> (spaces allowed) or a run with no spaces.
-_LINK = re.compile(r"(?<!\!)\[[^\]\n]*\]\((?:<([^>\n]*)>|([^)\s]+))(?:\s+\"[^\"]*\")?\)")
+# The destination is either <in angle brackets> (spaces allowed) or a run with no spaces, in
+# which parentheses must balance: docs/guide(v2).md.
+_LINK = re.compile(r"(?<!\!)\[[^\]\n]*\]\((?:<([^>\n]*)>|((?:[^()\s]|\([^()\s]*\))+))(?:\s+\"[^\"]*\")?\)")
 _REF_USE = re.compile(r"(?<!\!)\[([^\]\n]+)\]\[([^\]\n]*)\]")
+# A shortcut reference: `[label]` on its own, not part of another link form or a definition.
+_REF_SHORTCUT = re.compile(r"(?<![\]\\!])\[([^\]\n]+)\](?![\[(:])")
 _REF_DEF = re.compile(r"^ {0,3}\[([^\]\n]+)\]:\s*(?:<([^>\n]*)>|(\S+))")
 _QUOTE = re.compile(r"^\s*(?:>\s?)+")
 _HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*#*\s*$")
@@ -224,7 +234,7 @@ def _prose_lines(text: str) -> list[str]:
 
 def _link_targets(text: str) -> list[str]:
     """Every link destination used in a document: inline links, and reference-style
-    links resolved through their `[label]: destination` definitions."""
+    links (full, collapsed and shortcut) resolved through their `[label]: destination` definitions."""
     lines = _prose_lines(text)
     definitions = {m.group(1).strip().lower(): m.group(2) or m.group(3) for line in lines if (m := _REF_DEF.match(line))}
     targets: list[str] = []
@@ -233,6 +243,11 @@ def _link_targets(text: str) -> list[str]:
         targets += [bracketed or plain for bracketed, plain in _LINK.findall(prose)]
         for label_text, label in _REF_USE.findall(prose):
             target = definitions.get((label or label_text).strip().lower())
+            if target:
+                targets.append(target)
+        # A bracketed word is a link only when a definition names it; otherwise it is text.
+        for label in _REF_SHORTCUT.findall(_LINK.sub("", _REF_USE.sub("", prose))):
+            target = definitions.get(label.strip().lower())
             if target:
                 targets.append(target)
     return targets

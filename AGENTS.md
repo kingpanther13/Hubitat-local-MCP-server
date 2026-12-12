@@ -31,7 +31,7 @@ Run the ones your change touches before pushing, or rely on the matching CI lane
 
 ## Code
 
-- The hub runs Groovy 2.4 in a sandbox that blocks reflection, threads, `java.io.File`, `Eval` and more. Run sandbox lint rather than guessing: it checks the two app files, every library and the watchdog.
+- The hub runs Groovy 2.4 in a sandbox that blocks reflection, threads, `java.io.File`, `Eval` and more. Run sandbox lint rather than guessing: it checks the two app files, every library and the watchdog. `log.isDebugEnabled()` is not available either: it compiles, throws when the line runs, and no check catches it.
 - Use `atomicState` for state that concurrent executions share and `state` for UI values and counters. Compare device IDs as strings.
 - Comment only where the reason is not obvious from the code, and keep the comment shorter than the code it explains.
 - Issue and PR numbers may appear in code comments, tests and repo docs. They never appear in text the server sends to a client, because the reader cannot follow them.
@@ -56,8 +56,12 @@ Run the ones your change touches before pushing, or rely on the matching CI lane
 Read [docs/agents/tool-design.md](docs/agents/tool-design.md) before adding, renaming, merging or re-describing a tool: it has the verb table and the naming, description, schema and error rules.
 
 - Names are `hub_` plus verb-noun. Renames are hard renames with no aliases; name the replacement in the release notes.
+- `manage_` names a gateway that holds a write and `read_` one whose every tool is read-only. A read-only tool is reachable from a `hub_read_*` gateway or as a flat tool, never only through a `hub_manage_*` gateway. Ask the maintainer before adding a flat `manage_` tool.
 - Parameters and result keys are camelCase.
-- A tool's definition, implementation, helpers, classification and display entry live in its domain library. The main app keeps gateway membership and the one-line dispatch case.
+- Every tool declares all four annotation hints and a display entry (title and one-line summary).
+- A write tool's description carries its safety warning and what to check before calling.
+- Do not add `outputSchema` or `structuredContent`. A tool that can return a long list supports `cursor`.
+- A tool's definition, implementation, helpers, classification and display entry live in its domain library. The main app keeps gateway membership and the one-line dispatch case, and any helper several domains use.
 - `TOOL_GUIDE.md` is generated from the served guide. Edit the served text and regenerate.
 - Detail wrapped in `[[FLAT_TRIM]]` must also be in the served guide.
 - A bad argument throws before any side effect. A run-time failure returns `success: false` with text that says how to recover.
@@ -80,7 +84,7 @@ Read [docs/testing.md](docs/testing.md) before writing a spec or an e2e test. It
 - Live-verify every review finding before acting on it, including a claim that a comment or docstring is inaccurate. A finding that has not been verified live means nothing yet, and one that cannot be verified or reproduced is probably not a real finding: say so and push back instead of changing code for it.
 - Never claim tests, lint or CI are green without a fresh run on the current head.
 
-Read [docs/agents/github-workflow.md](docs/agents/github-workflow.md) before editing a workflow, an e2e script or the watchdog. A mistake there can expose the test hub's credentials or leave the required gate unreported. A pending `Full e2e (runs with label)` status is the gate waiting for a label that only the maintainer adds.
+Read [docs/agents/github-workflow.md](docs/agents/github-workflow.md) before editing a workflow, an e2e script or the watchdog. A mistake there can expose the test hub's credentials or leave the required gate unreported. A pending `Full e2e (runs with label)` status is the gate waiting for a label. Only the owner or collaborators can add labels, and full physical e2e labels should only be applied after all other CI is green and bot reviews have been settled.
 
 ## PR workflow
 

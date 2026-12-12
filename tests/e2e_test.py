@@ -20704,7 +20704,8 @@ def _inject_device_id(obj: dict, dev_id: str) -> dict:
 
 TEST_HUB_LEASE_VARIABLE = "_TEST_HUB_LEASED_BY"
 
-# E2E_LANE=ephemeral (hub-e2e-ephemeral.yml) runs on a public log; it changes log redaction only.
+# E2E_LANE=ephemeral (hub-e2e-ephemeral.yml) runs on a public log: it redacts hub identity from the
+# output and registers the tests marked ephemeral_only.
 EPHEMERAL_HUB_URL = re.compile(r"^https://[a-z0-9-]+\.trycloudflare\.com$")
 _REDACTED = "<redacted>"
 _IDENTITY_KEYS = frozenset({"localIP", "hubData", "hubUID", "zigbeeId", "network"})

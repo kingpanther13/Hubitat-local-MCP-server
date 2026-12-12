@@ -23,9 +23,9 @@ A tool uses exactly one verb from this table. Do not add a verb when one of thes
 | `search` | Read with a query, returns a ranked array | — |
 | `test` | Dry run with no side effects | — |
 | `create` | Write that produces a new entity | `install` |
-| `update` | Write that changes some fields of an entity in place | `rename` |
-| `delete` | Write that destroys an entity | `clear`, `remove` |
-| `set` | Write that assigns one value or state (`set_X_<attr>`) or replaces an entity wholesale (`set_X`) | `pause`, `resume`, `enable`, `disable`, `lock`, `unlock`, `mute`, `unmute`, `start`, `stop`, `open`, `close`, `assign`, `unassign` |
+| `update` | Write that changes some fields of an entity in place (PATCH-like) | `rename` |
+| `delete` | Write that destroys an entity (no ID = delete all) | `clear`, `remove` |
+| `set` | Write that assigns one value or state (`set_X_<attr>`) or replaces an entity wholesale (`set_X`, PUT-like) | `pause`, `resume`, `enable`, `disable`, `lock`, `unlock`, `mute`, `unmute`, `start`, `stop`, `open`, `close`, `assign`, `unassign` |
 | `call` | Invoke a method, service or device command | `send`, `dispatch`, `invoke`, `request`, `evaluate`, `run`, `force`; also `pause`/`resume`/`start`/`stop` as actions of a `call` tool that dispatches runtime commands |
 | `manage` | Gateway that holds writes, or a flat multi-action tool (see Naming) | — |
 | `restore` | Re-apply a prior backup | — |

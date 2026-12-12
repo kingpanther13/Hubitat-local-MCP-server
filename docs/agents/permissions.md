@@ -13,7 +13,7 @@ Read this before adding a tool, changing how a tool is classified, or touching a
 - `getHiddenToolNames()` is the one source for what is hidden. The catalog and tool search both read it. A new surface that lists or finds tools reads it too, so the surfaces cannot disagree.
 - A disabled tool returns its own error text, different from the master-off text, and stays documented in the tool guide.
 - Annotations are hints for the client, not a control. Safety comes from the masters and the confirm check.
-- Developer Mode is changed only from the hub UI, never through a tool. That protects the owner from a lockout.
+- In the MCP server, Developer Mode is changed only from the hub UI, never through one of the server's tools. That protects the owner from a lockout. The test-hub watchdog is separate tooling that users never install; e2e setup uses it to switch Developer Mode on, and what the watchdog can do says nothing about what the server allows.
 - Gateway mode changes how tools are listed, not whether they are allowed.
 
 ## Per-client tokens

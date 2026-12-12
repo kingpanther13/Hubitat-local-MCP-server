@@ -659,34 +659,6 @@ The server speaks the protocol versions in `supportedProtocolVersions()` — `20
 8. **Version strings in 9+ locations** — when bumping version, search for the current version string to find all locations across `hubitat-mcp-server.groovy`, `hubitat-mcp-rule.groovy`, `packageManifest.json`, `README.md`, and `SKILL.md`
 9. **Date/timestamp parsing** — `formatTimestamp()` tries 6 ISO 8601 format variations (with/without millis, with Z/offset/no timezone, space-separated) to handle differences across firmware versions and upstream APIs. Falls back to truncated raw string if no format matches. Never use a single strict `Date.parse()` format
 
-## Future Plans (Blue-Sky — Needs Research)
+## Future plans
 
-These are speculative feature ideas that need feasibility research before implementation. When the user asks "what should I work on next?" or similar, reference this list.
-
-### HPM Integration
-- Search HPM repositories for packages by keyword
-- Install/uninstall packages via HPM programmatically
-- Check for updates across all installed packages
-
-### App/Integration Discovery (Outside HPM)
-- Search for and install official Hubitat integrations not yet enabled
-- Discover and install community apps/drivers from GitHub, forums, etc.
-
-### Dashboard Management
-- Create, modify, delete dashboards programmatically
-- Prefer official Hubitat dashboards (home screen + mobile app visibility)
-- If official API isn't available, explore alternatives that can be set as defaults
-
-### Rule Machine Interoperability
-- Read native RM rules via their export/import/clone UI mechanism (API unknown)
-- Export MCP rules in RM-importable format
-- Import directly into native Rule Machine if API exists
-- Bidirectional sync between MCP rules and RM rules (long-shot)
-
-### Additional Ideas
-- Device creation — `hub_manage_virtual_device` creates MCP-owned children; `hub_create_device` creates standalone devices through the native hub UI endpoint. Choose the ownership model before creation.
-- Device pairing assistance (Z-Wave inclusion, Zigbee pairing, cloud device setup)
-- Notification/alert management (granular routing)
-- Scene management (create/modify/manage beyond activate_scene)
-- Energy monitoring aggregation and reports
-- Scheduled automated reports (hub health, device status, rule history)
+Planned work and ideas are tracked in [GitHub issues](https://github.com/kingpanther13/Hubitat-local-MCP-server/issues). When the user asks what to work on next, point them there, and suggest opening an issue for a new feature request.

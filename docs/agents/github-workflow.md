@@ -20,12 +20,13 @@ Read this before editing anything under `.github/workflows/` or `.github/scripts
 ## The required gate
 
 - Branch protection requires the posted status `Full e2e (runs with label)`, not the job's own check, because a skipped required check counts as a pass.
-- Without a full-run label (`release:patch`, `release:minor`, `release:major`, `e2e:full`) the status is posted pending. Pending is the gate waiting for a label, not a stuck run. Only the maintainer adds labels.
+- Without a full-run label (`release:patch`, `release:minor`, `release:major`, `e2e:full`) the status is posted pending. Pending is the gate waiting for a label, not a stuck run. Only the owner or collaborators can add labels, and full physical e2e labels should only be applied after all other CI is green and bot reviews have been settled.
 - A PR that changes no hub-relevant file gets the status as success without a run. The list is `.github/scripts/hub_relevant_paths.json`; an unreadable list counts as relevant.
-- The gate status has several writers: the `e2e` job, `lane-gate`, the fast-CI job, and `post_e2e_gate.sh` for the two jobs that run before `e2e`. A new job that can skip `e2e` must post the status itself, or the gate is never reported.
+- The gate status has five writers: `lane-gate` and the `e2e` job post it inline, and `fork-scan`, `fast-ci` and `fork-bundle`, which run before `e2e`, post it through `post_e2e_gate.sh` when they fail. A new job that can skip `e2e` must post the status itself, or the gate is never reported.
 - The SDK conformance step's outcome is read by name in the gate condition. Keep the step name and that condition in step, or the job fails while the gate still posts success.
 - A dependency-only PR from Renovate or Dependabot skips e2e before approval, decided by the PR author and the complete changed-file list against the allowlist in `lane_gate.js`. Bot authorship alone never exempts a code change.
 - Hub jobs wait for the fast CI lanes on the same commit and are resumed when those are green. A manual dispatch skips that wait.
+- Renovate proposes Gradle library and wrapper updates, and Dependabot updates GitHub Actions. Every update is reviewed: nothing automerges. Merging either bot's PR never bumps the version or cuts a release, even with a `release:*` label. The version pins and the reason for each are in `.github/renovate.json`, which `dependency-updates-check.yml` validates.
 
 ## The test hub and the watchdog
 

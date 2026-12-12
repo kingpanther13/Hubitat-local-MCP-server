@@ -652,6 +652,14 @@ def test_check_agents_size_flags_too_many_lines(monkeypatch, tmp_path):
     assert len(errors) == 1 and "lines" in errors[0]
 
 
+def test_check_agents_size_flags_too_many_bytes(monkeypatch, tmp_path):
+    """Codex reads 32 KiB of project instructions, counted in bytes: multi-byte text can pass the character limit and still be cut."""
+    (tmp_path / "AGENTS.md").write_text("\u20ac" * 12_000, encoding="utf-8")   # 12,000 characters, 36,000 bytes
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    errors = pr_guard.check_agents_size()
+    assert len(errors) == 1 and "bytes" in errors[0]
+
+
 def test_check_agents_size_counts_crlf_as_one_character(monkeypatch, tmp_path):
     """A Windows checkout must not fail a file that passes on Linux."""
     body = ("x" * 79 + "\r\n") * 200
@@ -779,6 +787,29 @@ def test_check_doc_links_skips_a_fence_inside_a_blockquote(monkeypatch, tmp_path
     monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
     errors = pr_guard.check_doc_links()
     assert len(errors) == 1 and "docs/gone.md" in errors[0]
+
+
+def test_check_doc_links_checks_shortcut_reference_links(monkeypatch, tmp_path):
+    """`[Guide]` alone is a link when `[Guide]: target` is defined; a bracketed word with no definition is text."""
+    _docs_tree(
+        tmp_path,
+        "# Root\n\nRead the [Guide] and the [Testing] notes, then tick [x] or [ ].\n\n[Guide]: docs/missing.md\n[testing]: docs/testing.md\n",
+        **{"docs__testing.md": "# Testing\n"},
+    )
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    errors = pr_guard.check_doc_links()
+    assert len(errors) == 1 and "docs/missing.md" in errors[0]
+
+
+def test_check_doc_links_reads_balanced_parentheses_in_a_destination(monkeypatch, tmp_path):
+    _docs_tree(
+        tmp_path,
+        "# Root\n\n[guide](docs/guide(v2).md) and [gone](docs/gone(v2).md).\n",
+        **{"docs__guide(v2).md": "# Guide\n"},
+    )
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    errors = pr_guard.check_doc_links()
+    assert len(errors) == 1 and "docs/gone(v2).md" in errors[0]
 
 
 def test_check_doc_links_decodes_percent_escapes(monkeypatch, tmp_path):
