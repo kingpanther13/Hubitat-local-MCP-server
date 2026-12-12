@@ -747,6 +747,17 @@ def test_check_doc_links_closes_a_fence_only_on_a_matching_fence(monkeypatch, tm
     assert len(errors) == 1 and "docs/also-gone.md" in errors[0]
 
 
+def test_check_doc_links_skips_a_fence_indented_under_a_list_item(monkeypatch, tmp_path):
+    """A fenced block inside a list item is indented by the item's content offset; it is still code."""
+    _docs_tree(
+        tmp_path,
+        "# Root\n\n1.  Example\n    ```markdown\n    [x](missing.md)\n    ```\n\n- Another\n  ~~~\n  [y](missing-too.md)\n  ~~~\n\n[after](docs/gone.md)\n",
+    )
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    errors = pr_guard.check_doc_links()
+    assert len(errors) == 1 and "docs/gone.md" in errors[0]
+
+
 def test_check_doc_links_decodes_percent_escapes(monkeypatch, tmp_path):
     _docs_tree(
         tmp_path,

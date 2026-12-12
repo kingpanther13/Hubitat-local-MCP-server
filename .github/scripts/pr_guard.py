@@ -188,7 +188,8 @@ def check_agents_size() -> list[str]:
     return errors
 
 
-_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+# Any indentation: a fence inside a list item is indented by the item's content offset.
+_FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 _INLINE_CODE = re.compile(r"`[^`\n]*`")
 _LINK = re.compile(r"(?<!\!)\[[^\]\n]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 _REF_USE = re.compile(r"(?<!\!)\[([^\]\n]+)\]\[([^\]\n]*)\]")
