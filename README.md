@@ -1,6 +1,6 @@
 # Hubitat MCP Server
 
-A native [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that runs directly on your Hubitat Elevation hub. Instead of running a separate Node.js server on another machine, this runs natively on the hub itself — with a built-in rule engine and 110 MCP tools (36 on `tools/list` via category gateways).
+A native [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that runs directly on your Hubitat Elevation hub. Instead of running a separate Node.js server on another machine, this runs natively on the hub itself — with a built-in rule engine and 109 MCP tools (36 on `tools/list` via category gateways).
 
 > **BETA SOFTWARE**: This project is ~99% AI-generated ("vibe coded") using Claude. It's a work in progress — contributions and [bug reports](https://github.com/kingpanther13/Hubitat-local-MCP-server/issues) are welcome!
 
@@ -24,7 +24,7 @@ This app lets AI assistants like Claude control your Hubitat smart home through 
 
 > "What's the hub's health status?"
 
-Behind the scenes, the AI uses MCP tools to control devices, create automation rules, manage rooms, query system state, and administer the hub. The server exposes 110 tools total — 13 core tools are always visible, while the rest are organized behind 23 domain-named gateways to keep the tool list manageable. If your client handles long tool lists well, you can disable the gateways via the **Consolidate tools behind category gateways** setting and every tool is exposed individually instead. (Counts here describe the shipped catalog; the runtime count on `tools/list` varies based on enabled settings.)
+Behind the scenes, the AI uses MCP tools to control devices, create automation rules, manage rooms, query system state, and administer the hub. The server exposes 109 tools total — 13 core tools are always visible, while the rest are organized behind 23 domain-named gateways to keep the tool list manageable. If your client handles long tool lists well, you can disable the gateways via the **Consolidate tools behind category gateways** setting and every tool is exposed individually instead. (Counts here describe the shipped catalog; the runtime count on `tools/list` varies based on enabled settings.)
 
 ## Requirements
 
@@ -255,9 +255,9 @@ For free remote access without a Hubitat Cloud subscription:
 
 ## Features
 
-### MCP Tools (110 total — 36 on tools/list)
+### MCP Tools (109 total — 36 on tools/list)
 
-The server has 110 tools total. To keep the MCP `tools/list` manageable, **13 core tools** are always visible and the remaining tools are organized behind **23 domain-named gateways** (8 read-only `hub_read_*` gateways + 15 write-bearing `hub_manage_*` gateways). The AI sees 36 items on `tools/list` (13 + 23 gateways). A tool may appear under more than one gateway — read tools inside a mixed `hub_manage_*` gateway are also surfaced in a pure-read `hub_read_*` gateway. Each gateway's description includes tool summaries (always visible to the AI), and calling a gateway with no arguments returns full parameter schemas on demand.
+The server has 109 tools total. To keep the MCP `tools/list` manageable, **13 core tools** are always visible and the remaining tools are organized behind **23 domain-named gateways** (8 read-only `hub_read_*` gateways + 15 write-bearing `hub_manage_*` gateways). The AI sees 36 items on `tools/list` (13 + 23 gateways). A tool may appear under more than one gateway — read tools inside a mixed `hub_manage_*` gateway are also surfaced in a pure-read `hub_read_*` gateway. Each gateway's description includes tool summaries (always visible to the AI), and calling a gateway with no arguments returns full parameter schemas on demand.
 
 #### Core Tools (13) — Always visible on tools/list
 
@@ -313,7 +313,7 @@ Call a gateway with no arguments to see full parameter schemas. Call with `tool=
 ##### Read-only gateways (8)
 
 <details>
-<summary><b>hub_read_apps_code</b> (10) — App/driver/library listing, source, backups, and HPM (read-only)</summary>
+<summary><b>hub_read_apps_code</b> (9) — App/driver/library listing, source, backups, and HPM (read-only)</summary>
 
 | Tool | Description |
 |------|-------------|
@@ -324,11 +324,10 @@ Call a gateway with no arguments to see full parameter schemas. Call with `tool=
 | `hub_list_bundles` | List installed code bundles — the Bundles page, distinct from Libraries Code (id, name, namespace, contents) |
 | `hub_list_backups` | List auto-created source code backups |
 | `hub_get_backup` | Get source from a backup |
-| `hub_list_device_dependents` | Find all apps that reference a specific device (Room Lighting, Rule Machine, Groups, Mode Manager, dashboards, Maker API, etc.) |
 | `hub_get_app_config` | Read an installed app's configuration page (Rule Machine, Room Lighting, Basic Rules, HPM, etc.) — sections, inputs, values, and the pages it links to (`page.hrefs`); read a linked page with `pageName`; `includeStatus=true` adds the app's state, event subscriptions and scheduled jobs. Read-only. Read master. |
 | `hub_list_hpm_packages` | List all packages tracked by HPM — name, version, beta flag, author, and full component inventory (apps, drivers, files with heIDs). Top-level `count` and echoed `hpmAppId`. Auto-discovers HPM's app ID. Pass `includeDrift=true` to also cross-reference HPM-tracked packages against installed apps and drivers (surfacing missing-required components, orphan apps, and orphan drivers under a `drift` key; optional `packageFilter` substring; surfaces `orphanDetection` / `orphanDriverDetection` when registry fetches fail; data-quality warning types: `heid-whitespace-normalized`, `heid-non-scalar-dropped`, `empty-heid`, `skipped-malformed-component` — see `hub_get_tool_guide` for full details). Read master. |
 
-`hub_list_device_dependents`, `hub_get_app_config`, and `hub_list_hpm_packages` are gated by the Read master (ON by default). HPM itself must be installed on the hub.
+`hub_get_app_config` and `hub_list_hpm_packages` are gated by the Read master (ON by default). HPM itself must be installed on the hub.
 
 </details>
 
@@ -338,7 +337,7 @@ Call a gateway with no arguments to see full parameter schemas. Call with `tool=
 | Tool | Description |
 |------|-------------|
 | `hub_list_devices` | List devices from the hub's Devices page list: filters (label, capability, room, state, disabled, stale, changedSince), formats (summary/detailed/ids/context), field projection, cursor pages; `scope='all'` every hub device, `scope='owned'` this app's virtual devices; `deviceIds` limits the listing to those devices (ids not found come back in `deviceIdsNotFound`), and adding `waitFor` (1-20 `deviceIds`, `mode` all/any) blocks until the devices reach a value, returning a `waitFor` block with `converged`, `convergedCount` and per-device `{deviceId, finalValue, matched}` |
-| `hub_get_device` | Full device details: attributes, commands, capabilities. Pass `waitFor` (`attribute` plus `expectedValue` or `expectedValues`, optional `comparator`, `stableForMs`, `timeoutMs`, `pollIntervalMs`; summary mode only) to block-poll one attribute until it matches or times out: `timeoutMs` in MILLISECONDS (default 5000ms = 5 seconds, max 60000ms); `comparator` (eq/ne/gt/gte/lt/lte/between) and `stableForMs` (debounce) refine the match. The result's `waitFor` block reports `converged`, `finalValue`, `elapsedMs`, `polledCount`, plus `timedOut` (or `nonNumericAttribute` for a numeric comparator on a non-numeric value) when it did not match; a wait that does not converge is not a tool error. Waiting BLOCKS the MCP request; prefer event-driven flows when available |
+| `hub_get_device` | Full device details: attributes, commands, capabilities; `mode='details'` with the relationships section lists every app that uses the device. Pass `waitFor` (`attribute` plus `expectedValue` or `expectedValues`, optional `comparator`, `stableForMs`, `timeoutMs`, `pollIntervalMs`; summary mode only) to block-poll one attribute until it matches or times out: `timeoutMs` in MILLISECONDS (default 5000ms = 5 seconds, max 60000ms); `comparator` (eq/ne/gt/gte/lt/lte/between) and `stableForMs` (debounce) refine the match. The result's `waitFor` block reports `converged`, `finalValue`, `elapsedMs`, `polledCount`, plus `timedOut` (or `nonNumericAttribute` for a numeric comparator on a non-numeric value) when it did not match; a wait that does not converge is not a tool error. Waiting BLOCKS the MCP request; prefer event-driven flows when available |
 | `hub_list_device_events` | Recent events for a device. Add `hoursBack` for a relative window (up to 7 days) or `since` for an absolute bookmark (events after an exact timestamp; round-trip a returned `date`); the response echoes `sinceMode` (`explicit`/`relative`) and the bounding field (`since` or `hoursBack`). Omit `deviceId` for mode/HSM/hub-variable/sendLocationEvent location events. |
 | `hub_get_compatible_devices` | Search Hubitat's official compatible-device catalog (brands/models + their Hubitat driver) by `query`/`brand`/`protocol`/`deviceType`; paginated (`cursor`). `includeInstructions=true` adds join/exclude/factory-reset steps. Reference catalog only — NOT your installed devices. |
 | `hub_get_hub_mesh` | Read Hub Mesh — Hubitat's hub-to-hub device and variable sharing between hubs on the same LAN (NOT the Z-Wave/Zigbee radio mesh, which is `hub_get_radio_details`). Returns enabled state, the auto-discovered peer hubs, full-sync interval, the peer whose modes this hub follows, and the shared/linked device + hub-variable lists. Unshared devices and local hub variables come back as counts only; `includeToken=true` also returns this hub's own mesh auth token. |
@@ -353,7 +352,7 @@ Call a gateway with no arguments to see full parameter schemas. Call with `tool=
 | `hub_get_logs` | Read one tab, or a list of tabs, of the hub's Logs page with the hub's own field names (`mode`: `past` log history (default), `devices`/`apps` runtime stats, `cloudCalls`, `locationEvents`, `hubEvents` (reboots, low memory), `scheduledJobs`, `runningJobs`, `hubActions`), or the MCP log (`mode='mcp'`) and its status (`mode='status'`). Jobs, running jobs and hub actions name their owner app or device when the hub links one (system jobs have none). |
 | `hub_get_metrics` | Retrieve hub metrics with CSV trend history (read-only by default; does not record a new snapshot) |
 | `hub_get_memory_history` | Free OS memory and CPU load history with summary stats (Read master) |
-| `hub_get_device_health` | Find stale/offline devices |
+| `hub_get_device_health` | Find stale/offline devices; optionally the hub's Troubleshooting Center findings |
 | `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices) or Zigbee (channel, PAN ID, devices). `radio`: "zwave" or "zigbee"; omit for both. |
 | `hub_list_captured_states` | List saved device state snapshots |
 
@@ -443,7 +442,7 @@ Monitoring tools are gated by the Read master (ON by default). The network confi
 | `hub_update_device` | Change a device's settings: Device Info `fields` (label, room, tags, driver, ...), driver `preferences`, assistants, enabled |
 | `hub_create_device` | Create a device from a driver-type id (`deviceTypeId` from `hub_list_drivers(include='all')`); for LAN/integration/software drivers, NOT radio hardware (pair those). Requires `confirm=true`. |
 | `hub_list_devices` | List devices from the hub's Devices page list: filters (label, capability, room, state, disabled, stale, changedSince), formats (summary/detailed/ids/context), field projection, cursor pages; `scope='all'` every hub device, `scope='owned'` this app's virtual devices; `deviceIds` limits the listing to those devices (ids not found come back in `deviceIdsNotFound`), and adding `waitFor` (1-20 `deviceIds`, `mode` all/any) blocks until the devices reach a value, returning a `waitFor` block with `converged`, `convergedCount` and per-device `{deviceId, finalValue, matched}` (also in `hub_read_devices`) |
-| `hub_get_device` | Full device details: attributes, commands, capabilities. Pass `waitFor` (`attribute` plus `expectedValue` or `expectedValues`, optional `comparator`, `stableForMs`, `timeoutMs`, `pollIntervalMs`; summary mode only) to block-poll one attribute until it matches or times out: `timeoutMs` in MILLISECONDS (default 5000ms = 5 seconds, max 60000ms); `comparator` (eq/ne/gt/gte/lt/lte/between) and `stableForMs` (debounce) refine the match. The result's `waitFor` block reports `converged`, `finalValue`, `elapsedMs`, `polledCount`, plus `timedOut` (or `nonNumericAttribute` for a numeric comparator on a non-numeric value) when it did not match; a wait that does not converge is not a tool error. Waiting BLOCKS the MCP request; prefer event-driven flows when available (also in `hub_read_devices`) |
+| `hub_get_device` | Full device details: attributes, commands, capabilities, and the apps that use the device. Pass `waitFor` (`attribute` plus `expectedValue` or `expectedValues`, optional `comparator`, `stableForMs`, `timeoutMs`, `pollIntervalMs`; summary mode only) to block-poll one attribute until it matches or times out: `timeoutMs` in MILLISECONDS (default 5000ms = 5 seconds, max 60000ms); `comparator` (eq/ne/gt/gte/lt/lte/between) and `stableForMs` (debounce) refine the match. The result's `waitFor` block reports `converged`, `finalValue`, `elapsedMs`, `polledCount`, plus `timedOut` (or `nonNumericAttribute` for a numeric comparator on a non-numeric value) when it did not match; a wait that does not converge is not a tool error. Waiting BLOCKS the MCP request; prefer event-driven flows when available (also in `hub_read_devices`) |
 | `hub_list_device_events` | Recent events for a device. Add `hoursBack` for a relative window (up to 7 days) or `since` for an absolute bookmark (events after an exact timestamp; round-trip a returned `date`); the response echoes `sinceMode` (`explicit`/`relative`) and the bounding field (`since` or `hoursBack`). Omit `deviceId` for mode/HSM/hub-variable/sendLocationEvent location events. (also in `hub_read_devices`) |
 | `hub_get_hub_mesh` | Read Hub Mesh config: enabled state, peer hubs, shared/linked devices + hub variables, sync interval, mode-following hub (also in `hub_read_devices`) |
 | `hub_update_hub_mesh` | Change Hub Mesh settings: `enabled` (⚠️ needs a hub reboot to take effect), `fullRefreshInterval` (0/120/300/3600 s), `modeHubId` (follow a peer hub's modes, or `'none'` for local modes), and `peerHubId`+`peerToken` (store a peer's mesh auth token, needed when that peer has UI login security). Peers are auto-discovered on the LAN so there is no add-peer write; per-DEVICE sharing is `hub_update_device` (`fields.meshEnabled`/`fields.meshFullSync`) |
@@ -547,7 +546,7 @@ Read tools are gated by the Read master; the delete and set-level writes by the 
 | `hub_get_metrics` | Retrieve hub metrics with CSV trend history (read-only by default; pass `recordSnapshot=true` to also record a new snapshot). (also in `hub_read_diagnostics`) |
 | `hub_get_memory_history` | Free OS memory and CPU load history with summary stats (Read master) (also in `hub_read_diagnostics`) |
 | `hub_call_gc` | Force JVM garbage collection; returns before/after free memory (Write master) |
-| `hub_get_device_health` | Find stale/offline devices (also in `hub_read_diagnostics`) |
+| `hub_get_device_health` | Find stale/offline devices; optionally the hub's Troubleshooting Center findings (also in `hub_read_diagnostics`) |
 | `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices) or Zigbee (channel, PAN ID, devices). `radio`: "zwave" or "zigbee"; omit for both. (also in `hub_read_diagnostics`, `hub_manage_radio`) |
 | `hub_list_captured_states` | List saved device state snapshots (also in `hub_read_diagnostics`) |
 | `hub_delete_captured_state` | Delete a captured device state snapshot. Omit `stateId` to delete all snapshots. |

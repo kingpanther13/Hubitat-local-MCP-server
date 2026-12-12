@@ -1562,58 +1562,6 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         'porch'             | [9]
     }
 
-    def "hub_list_device_dependents adds the apps only getAppsUsingDevice reports"() {
-        given:
-        childDevicesList << [id: '42', label: 'Kitchen', name: 'Switch']
-        hubGet.register('/device/fullJson/42') { p ->
-            JsonOutput.toJson([name: 'Switch', appsUsing: [[id: 100, name: 'Rule-5.1', label: 'R', disabled: false]], appsUsingCount: 1])
-        }
-        script.metaClass.getAppsUsingDevice = { Long id ->
-            [[id: 100L, name: 'Rule-5.1', label: 'R'], [id: 3L, name: 'Easy Mobile Dashboard', label: 'Favorites', disabled: false]]
-        }
-
-        when:
-        def r = script.toolGetDeviceInUseBy([deviceId: '42'])
-
-        then:
-        r.appsUsing*.id == [100, 3L]
-        r.appsUsing[1].name == 'Easy Mobile Dashboard'
-        r.count == 2
-        !r.containsKey('countMismatch')
-        !r.containsKey('platformLookup')
-    }
-
-    def "hub_list_device_dependents keeps only the parent app's identity"() {
-        given:
-        childDevicesList << [id: '42', label: 'Kitchen', name: 'Switch']
-        hubGet.register('/device/fullJson/42') { p ->
-            JsonOutput.toJson([name: 'Switch', appsUsing: [], appsUsingCount: 0,
-                               parentApp: [id: 194, name: 'MCP Rule Server', label: 'MCP', parentAppId: null, appType: [oauthClientSecret: 's3cret']]])
-        }
-        script.metaClass.getAppsUsingDevice = { Long id -> [] }
-
-        when:
-        def r = script.toolGetDeviceInUseBy([deviceId: '42'])
-
-        then:
-        r.parentApp == [id: 194, name: 'MCP Rule Server', label: 'MCP', parentAppId: null]
-        !JsonOutput.toJson(r).contains('s3cret')
-    }
-
-    def "hub_list_device_dependents keeps its own list when the platform lookup is missing"() {
-        given:
-        childDevicesList << [id: '42', label: 'Kitchen', name: 'Switch']
-        hubGet.register('/device/fullJson/42') { p -> JsonOutput.toJson([name: 'Switch', appsUsing: [[id: 100, name: 'Rule-5.1', label: 'R']], appsUsingCount: 1]) }
-
-        when:
-        def r = script.toolGetDeviceInUseBy([deviceId: '42'])
-
-        then:
-        r.appsUsing*.id == [100]
-        r.count == 1
-        r.platformLookup == 'unavailable'
-    }
-
     def "until bounds the location events window"() {
         given:
         settingsMap.enableRead = true

@@ -193,28 +193,29 @@ class HandleGatewaySpec extends ToolSpecBase {
         result.count == 2
     }
 
-    def "hub_get_device dispatch forwards mode sections fields and cursor to the reader"() {
+    def "hub_get_device dispatch forwards mode sections fields cursor and dependentsCursor to the reader"() {
         given:
         def captured = [:]
-        script.metaClass.toolGetDevice = { deviceId, mode = 'summary', sections = null, fields = null, cursor = null, waitFor = null, reqT0 = null ->
+        script.metaClass.toolGetDevice = { deviceId, mode = 'summary', sections = null, fields = null, cursor = null, waitFor = null, reqT0 = null, dependentsCursor = null ->
             captured.put('deviceId', deviceId)
             captured.put('mode', mode)
             captured.put('sections', sections)
             captured.put('fields', fields)
             captured.put('cursor', cursor)
+            captured.put('dependentsCursor', dependentsCursor)
             [success: true]
         }
 
         when:
         def result = script.executeTool('hub_get_device', [
-            deviceId: '42', mode: 'configuration', sections: ['preferences', 'driver'],
-            fields: ['probeBool', 'maxEvents'], cursor: 'preference:probeBool:500'
+            deviceId: '42', mode: 'details', sections: ['relationships'],
+            fields: ['appsUsing'], cursor: 'v2:x:0', dependentsCursor: '100'
         ])
 
         then:
         result.success == true
-        captured == [deviceId: '42', mode: 'configuration', sections: ['preferences', 'driver'],
-                     fields: ['probeBool', 'maxEvents'], cursor: 'preference:probeBool:500']
+        captured == [deviceId: '42', mode: 'details', sections: ['relationships'],
+                     fields: ['appsUsing'], cursor: 'v2:x:0', dependentsCursor: '100']
     }
 
     // ---- Defensive JSON-string parse for inner args ----

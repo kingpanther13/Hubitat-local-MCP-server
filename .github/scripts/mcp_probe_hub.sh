@@ -110,7 +110,7 @@ if [ -z "$BAT_IDS" ]; then echo "(no BAT_E2E_ devices found)"; fi
 while IFS=$'\t' read -r did dlabel; do
   [ -z "$did" ] && continue
   section "events for ${dlabel} (${did})" "$MCP_URL" "$(tool_rpc hub_list_device_events "{\"deviceId\":\"${did}\",\"limit\":10}")"
-  section "apps subscribed to ${dlabel} (${did})" "$MCP_URL" "$(gw_rpc hub_read_apps_code hub_list_device_dependents "{\"deviceId\":\"${did}\"}")"
+  section "apps subscribed to ${dlabel} (${did})" "$MCP_URL" "$(gw_rpc hub_read_devices hub_get_device "{\"deviceId\":\"${did}\",\"mode\":\"details\",\"sections\":[\"relationships\"]}")"
 done <<< "$BAT_IDS"
 
 # LIVE WEDGE MATRIX -- the probe's deliberate writes, all against sacrificial test

@@ -1362,6 +1362,12 @@ private _deviceDetailSelectedFields(String section, value, List fields) {
                 if (attributes) selected.declaredAttributes = attributes
             }
         }
+        // Paging and lookup-status keys describe the appsUsing list, so a field selection keeps them.
+        if (section == 'relationships') {
+            ['dependentsTotal', 'dependentsNextCursor', 'platformLookup', 'appListLookup', 'appsUsingError', 'countMismatch'].each { k ->
+                if (value.containsKey(k)) selected.put(k, value.get(k))
+            }
+        }
         return selected
     }
     if (value instanceof List) {
@@ -1372,7 +1378,119 @@ private _deviceDetailSelectedFields(String section, value, List fields) {
     return value
 }
 
-private Map _deviceExpandedResult(deviceId, Map identity, Map fj, String mode, sections, fields = null) {
+// getAppsUsingDevice(Long) from the app API, projected like the device page's appsUsing rows.
+// Null when the call fails or returns something other than a list.
+private List _platformAppsUsingDevice(String deviceId) {
+    try {
+        def apps = getAppsUsingDevice(deviceId as Long)
+        if (!(apps instanceof List)) return null
+        return apps.findAll { it != null }.collect { a ->
+            def disabled = null
+            try { disabled = a.disabled } catch (Exception ignored) { }
+            def trueLabel = null
+            try { trueLabel = a.trueLabel } catch (Exception ignored) { }
+            [id: a.id, name: a.name, label: a.label, trueLabel: trueLabel, disabled: disabled == true]
+        }
+    } catch (Exception e) {
+        mcpLog("warn", "installed-apps", "getAppsUsingDevice(${deviceId}) unavailable: ${e.message}")
+        return null
+    }
+}
+
+// Each installed app's hidden flag and parent id, from the list the Apps page loads. Null on failure.
+private Map _installedAppHierarchy() {
+    try {
+        def parsed = new groovy.json.JsonSlurper().parseText(hubInternalGet('/hub2/appsList') ?: '')
+        if (!(parsed instanceof Map) || !(parsed.apps instanceof List)) return null
+        def index = [:]
+        def walk
+        walk = { node, parentId ->
+            if (!(node instanceof Map)) return
+            def d = node.data instanceof Map ? node.data : [:]
+            if (d.id != null) index.put(d.id.toString(), [hidden: d.hidden == true, parentId: parentId])
+            if (node.children instanceof List) node.children.each { c -> walk(c, d.id?.toString()) }
+        }
+        parsed.apps.each { walk(it, null) }
+        return index
+    } catch (Exception e) {
+        mcpLog("warn", "installed-apps", "/hub2/appsList unavailable for dependent markers: ${e.message}")
+        return null
+    }
+}
+
+// The full dependent list: the device page's appsUsing plus the apps only the platform lookup
+// reports (the page leaves out some, such as Easy Mobile Dashboards), marked so dashboard and
+// hidden-parent entries can be told apart from real automations before a delete.
+private Map _deviceDependents(String deviceId, Map fj, dependentsCursor) {
+    def out = [:]
+    def pageRows = fj?.appsUsing
+    if (pageRows != null && !(pageRows instanceof List)) {
+        String shape = _typeName(pageRows)
+        mcpLog("warn", "installed-apps", "hub_get_device: appsUsing is ${shape} not List for device ${deviceId}")
+        out.appsUsingError = "The device page returned appsUsing as ${shape}, not a list; only apps the platform lookup reports are listed.".toString()
+        pageRows = null
+    }
+    pageRows = pageRows ?: []
+    def count
+    try {
+        count = fj?.appsUsingCount != null ? (fj.appsUsingCount as Integer) : pageRows.size()
+    } catch (NumberFormatException ignored) {
+        // A non-numeric count falls back to the list size.
+        mcpLog("warn", "installed-apps", "hub_get_device: non-numeric appsUsingCount '${fj?.appsUsingCount}' for device ${deviceId}; using appsUsing.size()=${pageRows.size()}")
+        count = pageRows.size()
+    }
+    def dashboardIds = fj?.dashboards instanceof List ?
+        (fj.dashboards.findAll { it instanceof Map && it.id != null && it.selected == true }.collect { it.id.toString() } as Set) : ([] as Set)
+    def rows = pageRows.collect { a ->
+        def row = [id: a?.id, name: a?.name, label: a?.label, trueLabel: a?.trueLabel, disabled: a?.disabled == true, source: 'devicePage']
+        if (dashboardIds.contains(a?.id?.toString())) row.legacyDashboard = true
+        row
+    }
+    boolean countMismatch = count != rows.size()
+    def seen = rows.collect { it.id?.toString() } as Set
+    def platformApps = _platformAppsUsingDevice(deviceId)
+    if (platformApps == null) out.platformLookup = 'unavailable'
+    def extra = (platformApps ?: []).findAll { !seen.contains(it.id?.toString()) }
+    if (extra) {
+        // Only rows the page leaves out need the app list, so a device without them costs no extra request.
+        def hierarchy = _installedAppHierarchy()
+        if (hierarchy == null) out.appListLookup = 'unavailable'
+        extra.each { a ->
+            def row = a + [source: 'platform']
+            def node = hierarchy?.get(a.id?.toString())
+            if (hierarchy != null) {
+                // The hub creates some apps itself (Easy Mobile Dashboards for every room and for All
+                // Devices) and leaves them off the Apps list, or hidden there, until the user adds one;
+                // a dependent like that is not something the user set up.
+                if (node?.parentId != null) row.parentAppId = node.parentId
+                if (node == null || node.hidden || (node.parentId != null && hierarchy.get(node.parentId)?.hidden)) {
+                    row.notAddedByUser = true
+                }
+            }
+            rows << row
+        }
+        count = Math.max(count as int, rows.size())
+    }
+    // Checked here because _paginateList's error names `cursor`, a different hub_get_device
+    // parameter. toolGetDevice has already refused anything but digits.
+    if (dependentsCursor && (dependentsCursor.length() > 9 || (dependentsCursor.toInteger() > 0 && dependentsCursor.toInteger() >= rows.size()))) {
+        throw new IllegalArgumentException("dependentsCursor ${dependentsCursor} is out of range (size=${rows.size()}); use relationships.dependentsNextCursor, or '' for the first page".toString())
+    }
+    def paged = _paginateList(rows, dependentsCursor, 100, 'hub_get_device dependents')
+    out.appsUsing = paged.page
+    out.appsUsingCount = count
+    // With appsUsingError the page list was dropped, so a mismatch says nothing about truncation.
+    if (countMismatch && !out.appsUsingError) {
+        out.countMismatch = "appsUsingCount=${fj?.appsUsingCount} but appsUsing carries ${pageRows.size()} entries -- firmware may be truncating".toString()
+    }
+    if (dependentsCursor != null) {
+        out.dependentsTotal = rows.size()
+        if (paged.nextCursor != null) out.dependentsNextCursor = paged.nextCursor
+    }
+    return out
+}
+
+private Map _deviceExpandedResult(deviceId, Map identity, Map fj, String mode, sections, fields = null, dependentsCursor = null) {
     if (mode == 'configuration') return _deviceConfigurationResult(deviceId, identity, fj, fields)
     Map d = fj?.device instanceof Map ? fj.device : [:]
     def selected = sections == null ? _deviceDetailSections() : sections
@@ -1380,9 +1498,7 @@ private Map _deviceExpandedResult(deviceId, Map identity, Map fj, String mode, s
                   sections: [:], sectionRead: [:], availableSections: _deviceDetailSections(),
                   sourceCoverage: _deviceDetailSourceCoverage(fj),
                   references: [events: [gateway: 'hub_read_devices', tool: 'hub_list_device_events',
-                                       args: [deviceId: deviceId.toString(), limit: 50]],
-                               dependents: [gateway: 'hub_read_apps_code', tool: 'hub_list_device_dependents',
-                                            args: [deviceId: deviceId.toString()]]]]
+                                       args: [deviceId: deviceId.toString(), limit: 50]]]]
     selected.each { section ->
         def value
         def keys = []
@@ -1415,8 +1531,13 @@ private Map _deviceExpandedResult(deviceId, Map identity, Map fj, String mode, s
                 value = _deviceConfigurationPublicValue(fj?.deviceState)
                 break
             case 'relationships':
-                keys = ['parentApp', 'childDevices', 'hasChildren', 'appsUsing', 'appsUsingCount', 'appsUsingForDialog', 'appsUsingForDialogMore']
-                value = _deviceConfigurationProjection(fj, keys)
+                value = [:]
+                // The raw parentApp carries the app type's OAuth secret; keep its identity only.
+                if (fj?.parentApp instanceof Map) value.parentApp = [id: fj.parentApp.id, name: fj.parentApp.name,
+                    label: fj.parentApp.label, parentAppId: fj.parentApp.parentAppId]
+                else if (fj?.containsKey('parentApp')) value.parentApp = fj.parentApp
+                value.putAll(_deviceConfigurationProjection(fj, ['childDevices', 'hasChildren', 'appsUsingForDialog', 'appsUsingForDialogMore']))
+                value.putAll(_deviceDependents(deviceId.toString(), fj, dependentsCursor))
                 value.device = _deviceConfigurationProjection(d, ['parentDeviceId', 'parentAppId', 'displayAsChild', 'compatibleDeviceId', 'linkedDevice', 'linkedAndDisabled'])
                 break
             case 'jobs':
@@ -1461,8 +1582,8 @@ private Map _deviceReadFragment(Map snapshot, String token, int start) {
             note: 'Concatenate content fragments in order, then parse the joined JSON. Repeat with nextCursor and unchanged arguments within five minutes; fields=[] discovers smaller selections.']
 }
 
-private String _deviceReadSelection(deviceId, String mode, sections, fields) {
-    return _mrtrSha256(groovy.json.JsonOutput.toJson([app?.id?.toString(), callerClient?.id?.toString(), deviceId.toString(), mode, sections, fields]))
+private String _deviceReadSelection(deviceId, String mode, sections, fields, dependentsCursor = null) {
+    return _mrtrSha256(groovy.json.JsonOutput.toJson([app?.id?.toString(), callerClient?.id?.toString(), deviceId.toString(), mode, sections, fields, dependentsCursor]))
 }
 
 private Map _deviceReadContinuation(String cursor, String selection) {
@@ -1532,7 +1653,7 @@ private Map _deviceReadPage(Map result, String selection) {
     return _deviceReadFragment(snapshot, token, 0)
 }
 
-def toolGetDevice(deviceId, mode = 'summary', sections = null, fields = null, cursor = null, waitFor = null, reqT0 = null) {
+def toolGetDevice(deviceId, mode = 'summary', sections = null, fields = null, cursor = null, waitFor = null, reqT0 = null, dependentsCursor = null) {
     def canonicalId = _canonicalDeviceIdArg(deviceId)
     if (canonicalId == null) {
         throw new IllegalArgumentException("deviceId must be a non-empty string or integral number (got: ${_describeValueForError(deviceId)})")
@@ -1557,8 +1678,14 @@ def toolGetDevice(deviceId, mode = 'summary', sections = null, fields = null, cu
     if (cursor != null && (selectedMode == 'summary' || !(cursor instanceof String))) {
         throw new IllegalArgumentException('cursor is a string continuation for configuration/details mode only.')
     }
+    if (dependentsCursor != null && (selectedMode != 'details' || (sections != null && !sections.contains('relationships')))) {
+        throw new IllegalArgumentException("dependentsCursor pages relationships.appsUsing: use it with mode='details' and the relationships section.")
+    }
+    if (dependentsCursor != null && !(dependentsCursor instanceof String && dependentsCursor ==~ /\d*/)) {
+        throw new IllegalArgumentException('dependentsCursor must be "" for the first page or a prior relationships.dependentsNextCursor.')
+    }
     boolean listed = _requireDeviceToolAccess(deviceId)
-    String selection = selectedMode == 'summary' ? null : _deviceReadSelection(deviceId, selectedMode, sections, fields)
+    String selection = selectedMode == 'summary' ? null : _deviceReadSelection(deviceId, selectedMode, sections, fields, dependentsCursor)
     if (cursor) return _deviceReadContinuation(cursor, selection)
     def full = _fetchDeviceFullJson(deviceId)
     if (!(full?.device instanceof Map)) {
@@ -1578,7 +1705,7 @@ def toolGetDevice(deviceId, mode = 'summary', sections = null, fields = null, cu
         return result
     }
     def identity = [name: full?.device?.name, label: _bypassDeviceLabel(full, deviceId)]
-    return _deviceReadPage(_deviceExpandedResult(deviceId, identity, full, selectedMode, sections, fields), selection)
+    return _deviceReadPage(_deviceExpandedResult(deviceId, identity, full, selectedMode, sections, fields, dependentsCursor), selection)
 
 }
 
@@ -2402,7 +2529,7 @@ private Integer _pollSleepMs(pollIntervalMs, remainingMs, tickElapsedMs) {
 // caller error.
 def _resolveSinceWindow(args, hoursBack) {
     if (args.since == null) {
-        return [new Date(now() - (hoursBack * 3600000L)), "relative", hoursBack, null]
+        return [new Date(now() - ((hoursBack * 3600000L) as long)), "relative", hoursBack, null]
     }
     def parsed = _parseSinceArg(args.since)
     if (parsed == null) {
@@ -2421,7 +2548,14 @@ def _resolveSinceWindow(args, hoursBack) {
 }
 
 def toolGetDeviceHistory(args) {
-    def hoursBack = Math.min(args.hoursBack ?: 24, 168)
+    def hoursBack = 24
+    // since bounds the window on its own, so hoursBack is ignored there rather than refused.
+    if (args.hoursBack != null && args.since == null) {
+        if (!(args.hoursBack instanceof Number) || args.hoursBack <= 0 || args.hoursBack > 168) {
+            throw new IllegalArgumentException("hoursBack must be a number greater than 0 and at most 168 (7 days), e.g. 0.5 for 30 minutes (got: ${_describeValueForError(args.hoursBack)})")
+        }
+        hoursBack = args.hoursBack
+    }
     def limit = Math.min(args.limit ?: 100, 500)
     def attributeFilter = args.attribute
     def (sinceDate, sinceMode, effectiveHoursBack, sinceEcho) = _resolveSinceWindow(args, hoursBack)
@@ -3919,7 +4053,7 @@ def toolCallDeviceSwap(args) {
             return [success: false,
                     error: "The hub's Swap Device tool does not offer device ${fromId} as swappable.",
                     oldDevOptionCount: oldDevOptions.size(),
-                    note: "Swap Device only offers devices that are referenced by at least one app AND not owned as another app's child/component device. MCP-created virtual devices (hub_manage_virtual_device) are child devices and are always ineligible. Pick a free-standing fromDeviceId, or use hub_list_device_dependents(deviceId=${fromId}) to confirm it is referenced by an app. Nothing was swapped; the transient instance was closed."]
+                    note: "Swap Device only offers devices that are referenced by at least one app AND not owned as another app's child/component device. MCP-created virtual devices (hub_manage_virtual_device) are child devices and are always ineligible. Pick a free-standing fromDeviceId, or check hub_get_device(deviceId=${fromId}, mode='details', sections=['relationships']) to confirm an app references it. Nothing was swapped; the transient instance was closed."]
         }
 
         def applied = []
@@ -4015,8 +4149,8 @@ def toolCallDeviceSwap(args) {
             (toBefore?.onlySelf ?
                 "Device ${toId} now carries the old device's identity ('${toAfter.label}'); only this MCP server's device selection used it, nothing else, so it can be removed once you confirm the automations behave." :
             (toDeps == null ?
-                "Device ${toId} now carries the old device's identity ('${toAfter.label}'); apps that used it now run on the OLD hardware -- check hub_list_device_dependents(deviceId=${toId}) before removing it." :
-                "Device ${toId} now carries the old device's identity ('${toAfter.label}'), and the ${toDeps} app(s) that used it now run on the OLD hardware -- re-point them (hub_list_device_dependents(deviceId=${toId})) before removing it."))
+                "Device ${toId} now carries the old device's identity ('${toAfter.label}'); apps that used it now run on the OLD hardware -- check its apps with hub_get_device(deviceId=${toId}, mode='details', sections=['relationships']) before removing it." :
+                "Device ${toId} now carries the old device's identity ('${toAfter.label}'), and the ${toDeps} app(s) that used it now run on the OLD hardware -- re-point them (hub_get_device(deviceId=${toId}, mode='details', sections=['relationships']) lists them) before removing it."))
         def result = [success: true,
                       swapped: [from: fromId, to: toId],
                       identityExchanged: true,
@@ -4261,7 +4395,7 @@ def _getAllToolDefinitions_partDevices() {
         ],
         [
             name: "hub_get_device",
-            description: """Inspect one device. Default summary gives capabilities, current attributes and commands; waitFor blocks until an attribute matches. Use mode='configuration' before updates[[FLAT_TRIM]] to discover editable fields, saved preferences, types/defaults/options and driver information; mode='details' exposes configuration and other device information by section[[/FLAT_TRIM]].[[FLAT_TRIM]] Read status distinguishes unavailable information from unset values.[[/FLAT_TRIM]]""",
+            description: """Inspect one device. Default summary gives capabilities, current attributes and commands; waitFor blocks until an attribute matches. Use mode='configuration' before updates[[FLAT_TRIM]] to discover editable fields, saved preferences, types/defaults/options and driver information; mode='details' exposes configuration and other device information by section[[/FLAT_TRIM]].[[FLAT_TRIM]] Read status distinguishes unavailable information from unset values.[[/FLAT_TRIM]] Before deleting, disabling or replacing a device, read sections=['relationships']: appsUsing lists every app that uses it.[[FLAT_TRIM]] Each row says where it came from (source devicePage or platform) and marks legacyDashboard and notAddedByUser entries, so dashboards and apps the hub created on its own can be told from automations. See hub_get_tool_guide(section='performance_devices').[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -4271,6 +4405,7 @@ def _getAllToolDefinitions_partDevices() {
                     sections: [type: "array", items: [type: "string", enum: _deviceDetailSections()],
                                description: "details mode only: non-empty section selection. Omit for all sections.[[FLAT_TRIM]] Large histories remain reachable through read-tool references.[[/FLAT_TRIM]]"],
                     fields: [type: "array", items: [type: "string"], description: "configuration/details only: omit for all values, [] for availableFields name discovery, or select exact field/preference names.[[FLAT_TRIM]] For commands/jobs use row indices from availableFields; attributes also accepts individual attribute names.[[/FLAT_TRIM]]"],
+                    dependentsCursor: [type: "string", description: "details with relationships only: \"\" pages appsUsing 100 at a time; pass back relationships.dependentsNextCursor. Omit for the full list."],
                     cursor: [type: "string", description: "Oversized reads return contentFormat=json-fragment and nextCursor. Repeat with unchanged arguments within five minutes, concatenate content, then parse JSON.[[FLAT_TRIM]] Expired/evicted snapshots require restarting. Prefer fields/sections for smaller reads.[[/FLAT_TRIM]]"],
                     waitFor: _waitForSchema(false)
                 ],
@@ -4328,13 +4463,13 @@ If no exact device match: suggest similar devices and get user confirmation befo
         ],
         [
             name: "hub_list_device_events",
-            description: """Event history for one device (deviceId), the events one installed app or rule emitted (appId), or with neither the location and hub events (mode, HSM, hub variables, reboots, low memory).[[FLAT_TRIM]] Device rows carry producedBy (what caused the event) and triggered (the apps it fired); attribute 'command-on' shows who sent a command. Without hoursBack, since, until or attribute, a device call returns its most recent events. Location rows carry kind 'location' or 'hub'.[[/FLAT_TRIM]]""",
+            description: """Event history for one device (deviceId), the events one installed app or rule emitted itself (appId), or with neither the location and hub events (mode, HSM, hub variables, reboots, low memory).[[FLAT_TRIM]] A command an app sends is not an event of that app: it appears in the target device's events. Device rows carry producedBy (what caused the event) and triggered (the apps it fired); attribute 'command-on' shows who sent a command. Without hoursBack, since, until or attribute, a device call returns its most recent events. Location rows carry kind 'location' or 'hub'.[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
                     deviceId: [type: ["string", "integer"], description: "Exclusive with appId; omit both for location and hub events"],
                     appId: [type: "integer", description: "Installed app or rule; exclusive with deviceId"],
-                    hoursBack: [type: "integer", description: "Max 168; ignored with since"],
+                    hoursBack: [type: "number", description: "Hours, over 0 and at most 168, e.g. 0.5; ignored with since"],
                     since: [type: ["string", "integer"], description: "Window start (exclusive): ISO-8601 with offset or epoch ms"],
                     until: [type: ["string", "integer"], description: "Window end (inclusive), same formats"],
                     attribute: [type: "string", description: "Device attribute, e.g. switch; location: mode, hsmStatus, hsmAlert or variable:<name> for a hub variable"],
@@ -4375,7 +4510,7 @@ PRE-FLIGHT: 1) Backup <24h 2) hub_get_device to verify 3) Warn user 4) Z-Wave/Zi
             name: "hub_call_device_swap",
             description: """⚠️ DESTRUCTIVE: Swap a device — apps and rules using fromDeviceId run on toDeviceId's hardware afterwards. Running it again swaps them back.[[FLAT_TRIM]] The hub exchanges the two devices' identities (name, label, network id, driver, room, current state; event history stays): app references stay on both ids, so fromDeviceId's apps run on the replacement and toDeviceId's apps on the old device.[[/FLAT_TRIM]]
 
-Pre-flight (mandatory): 1) hub backup <24h (hub_create_backup); 2) hub_list_device_dependents on both ids — fromDeviceId's apps move to the new hardware, toDeviceId's to the old; 3) confirm with the user.""",
+Pre-flight (mandatory): 1) hub backup <24h (hub_create_backup); 2) hub_get_device(mode='details', sections=['relationships']) on both ids — fromDeviceId's apps move to the new hardware, toDeviceId's to the old; 3) confirm with the user.""",
             inputSchema: [
                 type: "object",
                 properties: [

@@ -3358,6 +3358,18 @@ class TestRunner:
         by_int = self.client.call_tool("hub_list_device_events", {"deviceId": int(dev_id), "hoursBack": 168})
         assert by_int.get("deviceId") == str(dev_id) and by_int.get("source") == "device", \
             f"integer deviceId should echo as the string id {str(dev_id)!r}: {by_int}"
+        # A fractional hoursBack is a real window, not a crash; outside (0, 168] is refused.
+        half = self.client.call_tool("hub_list_device_events", {"deviceId": dev_id, "hoursBack": 0.5})
+        assert half.get("sinceMode") == "relative" and half.get("hoursBack") == 0.5 and \
+            isinstance(half.get("events"), list), f"hoursBack 0.5 must read a 30-minute window: {half}"
+        for bad in (0, 200, "24"):
+            self._expect_tool_refusal("hub_list_device_events", {"deviceId": dev_id, "hoursBack": bad},
+                                      "hoursBack must be a number greater than 0 and at most 168")
+        # With since, hoursBack is ignored rather than validated.
+        ignored = self.client.call_tool("hub_list_device_events", {
+            "deviceId": dev_id, "since": int(time.time() * 1000) - 3600000, "hoursBack": 500})
+        assert ignored.get("sinceMode") == "explicit" and "hoursBack" not in ignored and \
+            isinstance(ignored.get("events"), list), f"since must make hoursBack 500 ignored, not refused: {ignored}"
         bm = _bookmark_from(hist.get("events", []))
 
         # Seed only if the scaffold lacks >=2 distinct timestamps (rare -- it is the
@@ -3572,6 +3584,44 @@ class TestRunner:
         assert tr.get("host") == "8.8.8.8", f"traceroute did not echo the target host: {tr}"
         assert ("output" in tr) or ("error" in tr), \
             f"traceroute produced neither output nor a structured error: {tr}"
+
+    @test("diagnostics")
+    def test_device_health_recently_resolved(self) -> None:
+        # Each Troubleshooting Center read runs a scan of several seconds, so it goes
+        # through the health-probe transport checks. The e2e hub may have no findings
+        # and may have resolved nothing in the window, so only shape is pinned.
+        result = self._call_health_probe({"includeTroubleshooting": True})
+        self._assert_health_probe_transport()
+        tc = result.get("troubleshootingCenter") if isinstance(result, dict) else None
+        assert isinstance(tc, dict) and "error" not in tc, \
+            f"Troubleshooting Center section missing or unreadable (hub firmware 2.5.3+ expected): {tc}"
+        for key in ("findings", "appFindings", "generalFindings"):
+            assert isinstance(tc.get(key), list), f"troubleshootingCenter.{key} is not a list: {tc}"
+        assert isinstance(tc.get("settings"), dict), f"troubleshootingCenter.settings is not an object: {tc}"
+        assert "generatedAt" in tc and "monitoredDeviceCount" in tc, f"troubleshootingCenter scan fields missing: {tc}"
+        assert "history" not in tc, "troubleshootingCenter must omit the hub's history log"
+        # Key order is not part of the contract: a read that resumes from a continuation comes back reordered.
+        assert isinstance(tc.get("findingsWithheld"), int), \
+            f"troubleshootingCenter must carry an integer findingsWithheld: {list(tc)}"
+        assert "recentlyResolved" not in tc, "recentlyResolved must appear only when resolvedSinceHours is set"
+
+        result = self._call_health_probe({"includeTroubleshooting": True, "resolvedSinceHours": 24})
+        self._assert_health_probe_transport()
+        tc = result.get("troubleshootingCenter") if isinstance(result, dict) else None
+        assert isinstance(tc, dict) and "error" not in tc, f"Troubleshooting Center section missing: {tc}"
+        recent = tc.get("recentlyResolved")
+        assert isinstance(recent, list), f"recentlyResolved is not a list: {tc}"
+        for entry in recent:
+            assert set(entry) <= {"findingId", "findingType", "title", "firstSeenAt", "resolvedAt"}, \
+                f"recentlyResolved entry carries unexpected keys: {entry}"
+            assert isinstance(entry.get("resolvedAt"), int), f"resolvedAt is not epoch ms: {entry}"
+        assert isinstance(tc.get("findingsWithheld"), int), f"findingsWithheld missing: {tc}"
+        # Each refusal is a validation error raised before any hub read.
+        for args, needle in (({"resolvedSinceHours": 24}, "needs includeTroubleshooting=true"),
+                             ({"includeTroubleshooting": True, "resolvedSinceHours": 0}, "at most 168"),
+                             ({"includeTroubleshooting": True, "resolvedSinceHours": 200}, "at most 168"),
+                             ({"includeTroubleshooting": "yes"}, "includeTroubleshooting must be a boolean (got yes)")):
+            self._expect_tool_refusal("hub_get_device_health", args, needle)
 
     @test("diagnostics")
     def test_device_health_speedtest(self) -> None:
@@ -5012,8 +5062,8 @@ class TestRunner:
             except Exception as exc:
                 parts.append(f"event-history fetch failed: {exc}")
             try:
-                deps = self.client.call_tool("hub_read_apps_code", {
-                    "tool": "hub_list_device_dependents", "args": {"deviceId": dev_id},
+                deps = self.client.call_tool("hub_get_device", {
+                    "deviceId": dev_id, "mode": "details", "sections": ["relationships"],
                 })
                 parts.append(f"apps using this device: {json.dumps(deps)[:800]}")
             except Exception as exc:
@@ -10022,6 +10072,11 @@ def updated() {}
                 for step in capture:
                     done = self._native_app_configure(scene_app, step)
                     assert done.get("success") is True, f"re-capturing the scene fixture on its own member failed: {done}"
+            # The standing scene app uses its member, so the member's dependents list is never empty here.
+            rel = self.client.call_tool("hub_get_device", {
+                "deviceId": member, "mode": "details", "sections": ["relationships"]})["sections"]["relationships"]
+            assert any(str(row.get("id")) == str(scene_app) and row.get("source") in ("devicePage", "platform")
+                       for row in rel.get("appsUsing", [])), f"scene app {scene_app} missing from its member's appsUsing: {rel}"
             listed = self.client.call_tool("hub_list_devices", {"scope": "all", "labelFilter": label})
             activators = [str(d["id"]) for d in (listed.get("devices") or []) if d.get("label") == label]
             assert len(activators) == 1, f"expected one activator device labelled {label}: {listed}"
@@ -18328,7 +18383,7 @@ def updated() {}
             ("hub_list_device_events", {"deviceId": unauth}),
             ("hub_update_device", {"deviceId": unauth, "fields": {"label": f"{SCAFFOLD_PREFIX}Configuration_StandaloneBypass"}}),
             ("hub_call_device_command", {"deviceId": unauth, "command": "captureConfiguration", "parameters": ["0"]}),
-            ("hub_list_device_dependents", {"deviceId": unauth}),
+            ("hub_get_device", {"deviceId": unauth, "mode": "details", "sections": ["relationships"]}),
         ]
         for tool, args in denied_calls:
             try:
@@ -18379,15 +18434,44 @@ def updated() {}
                 f"bypass events did not return the expected shape: {evs}"
             assert isinstance(evs.get("events"), list), f"events should be a list: {evs}"
             assert_device_logs_available()
-            dependents = self.client.call_tool("hub_list_device_dependents", {"deviceId": unauth})
-            assert str(dependents.get("deviceId")) == unauth and isinstance(dependents.get("appsUsing"), list), (
-                f"Bypass device dependents unavailable: {dependents}"
+            details = self.client.call_tool("hub_get_device", {
+                "deviceId": unauth, "mode": "details", "sections": ["relationships"],
+            })
+            dependents = (details.get("sections") or {}).get("relationships") or {}
+            assert str(details.get("id")) == unauth and isinstance(dependents.get("appsUsing"), list), (
+                f"Bypass device dependents unavailable: {details}"
             )
+            assert isinstance(dependents.get("appsUsingCount"), int) and \
+                dependents["appsUsingCount"] >= len(dependents["appsUsing"]), \
+                f"appsUsingCount must be at least the rows listed: {dependents}"
+            assert all(row.get("source") in ("devicePage", "platform") for row in dependents["appsUsing"]), \
+                f"every dependent row must say where it came from: {dependents}"
             # The device page's parent app arrives as its identity only, never the raw app type.
             parent = dependents.get("parentApp")
             assert parent is None or set(parent) <= {"id", "name", "label", "parentAppId"}, \
                 f"parentApp must carry only its identity: {parent}"
-            assert "oauthClient" not in json.dumps(dependents), "hub_list_device_dependents leaked an OAuth client field"
+            assert "oauthClient" not in json.dumps(details), "hub_get_device relationships leaked an OAuth client field"
+            assert "dependents" not in (details.get("references") or {}), \
+                f"references must not point at a removed dependents tool: {details.get('references')}"
+            first_page = self.client.call_tool("hub_get_device", {
+                "deviceId": unauth, "mode": "details", "sections": ["relationships"], "dependentsCursor": "",
+            })["sections"]["relationships"]
+            assert first_page.get("dependentsTotal") == len(dependents["appsUsing"]) and \
+                len(first_page.get("appsUsing", [])) == min(100, len(dependents["appsUsing"])), \
+                f"dependentsCursor must page the same list 100 at a time: {first_page}"
+            self._expect_tool_refusal("hub_get_device", {
+                "deviceId": unauth, "mode": "summary", "dependentsCursor": "",
+            }, "dependentsCursor")
+            self._expect_tool_refusal("hub_get_device", {
+                "deviceId": unauth, "mode": "details", "sections": ["relationships"], "dependentsCursor": "abc",
+            }, "dependentsCursor must be")
+            self._expect_tool_refusal("hub_get_device", {
+                "deviceId": unauth, "mode": "details", "sections": ["identity"], "dependentsCursor": "",
+            }, "dependentsCursor pages relationships.appsUsing")
+            if len(dependents["appsUsing"]) <= 500:
+                self._expect_tool_refusal("hub_get_device", {
+                    "deviceId": unauth, "mode": "details", "sections": ["relationships"], "dependentsCursor": "500",
+                }, "dependentsCursor 500 is out of range")
 
             # Reversible writes are confined to the provisioned standalone fixture.
             configuration = self.client.call_tool("hub_get_device", {

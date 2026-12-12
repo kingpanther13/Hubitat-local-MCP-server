@@ -4,351 +4,418 @@ import groovy.json.JsonOutput
 import support.ToolSpecBase
 
 /**
- * Spec for toolGetDeviceInUseBy (libraries/mcp-code-management-lib.groovy).
- * Gateway: hub_read_apps_code -> hub_list_device_dependents.
+ * Spec for the dependents list in hub_get_device(mode='details', sections=['relationships'])
+ * (libraries/mcp-devices-lib.groovy: _deviceDependents, _platformAppsUsingDevice,
+ * _installedAppHierarchy). Gateway: hub_read_devices -> hub_get_device.
  *
- * Device access is checked before native HTTP. Unselected IDs require bypass;
- * bypass-only IDs additionally require matching native identity before dependents
- * can be reported. Selected and child identities do not require SDK metadata.
- *
- * Covers: gate-throw, missing deviceId, unknown-deviceId (throws before HTTP),
- * golden path with deviceName fallback chain, non-numeric appsUsingCount warn
- * fallback, and empty response body.
+ * Covers: the device page's appsUsing joined with the apps only getAppsUsingDevice reports,
+ * the source / legacyDashboard / notAddedByUser markers, the /hub2/appsList read only
+ * when platform-only rows exist, parentApp identity-only redaction, count and countMismatch,
+ * a malformed appsUsing, both lookups failing, dependentsCursor paging and its validation,
+ * the paging and lookup keys a fields selection keeps, an oversized read's continuation
+ * bound to its dependentsCursor, and the dispatch envelope in both catalog modes.
  */
 class ToolGetDeviceInUseBySpec extends ToolSpecBase {
 
-    def "throws when Read master is disabled"() {
+    private void device(String id, Map extra = [:]) {
+        childDevicesList << [id: id, label: 'Kitchen Switch', name: 'Generic Switch']
+        hubGet.register("/device/fullJson/${id}") { params ->
+            JsonOutput.toJson([device: [id: id as Integer, name: 'Generic Switch', label: 'Kitchen Switch']] + extra)
+        }
+    }
+
+    private Map relationships(String id, cursor = null) {
+        def result = script.toolGetDevice(id, 'details', ['relationships'], null, null, null, null, cursor)
+        return result.sections.relationships
+    }
+
+    def "joins the device page's apps with the ones only the platform lookup reports"() {
         given:
-        settingsMap.enableRead = false
-
-        when: 'the central executeTool gate blocks the read tool (tool body no longer self-gates)'
-        script.executeTool('hub_list_device_dependents', [:])
-
-        then:
-        def ex = thrown(IllegalArgumentException)
-        ex.message.contains('Read tools are disabled')
-    }
-
-    def "throws when deviceId is missing from args"() {
-        when:
-        script.toolGetDeviceInUseBy([:])
-
-        then:
-        def ex = thrown(IllegalArgumentException)
-        ex.message.toLowerCase().contains('deviceid is required')
-    }
-
-    def "throws Device-not-found before any HTTP call for an unknown deviceId"() {
-        given: 'no device registered -- childDevicesList is empty and selectedDevices is empty'
-        // Do NOT register the /device/fullJson/ endpoint; if the tool calls HTTP
-        // before validation, the HubInternalGetMock will throw loudly and we will
-        // see a different failure mode than the expected IllegalArgumentException.
+        device('42', [appsUsing: [[id: 100, name: 'Rule-5.1', label: 'R', disabled: false]], appsUsingCount: 1, dashboards: []])
+        script.metaClass.getAppsUsingDevice = { Long id ->
+            [[id: 100L, name: 'Rule-5.1', label: 'R'], [id: 3L, name: 'Easy Mobile Dashboard', label: 'Favorites', disabled: false]]
+        }
+        hubGet.register('/hub2/appsList') { p ->
+            JsonOutput.toJson([apps: [[data: [id: 2, name: 'Easy Mobile Dashboards', hidden: true],
+                                       children: [[data: [id: 3, name: 'Easy Mobile Dashboard', hidden: false], children: []]]]]])
+        }
 
         when:
-        script.toolGetDeviceInUseBy([deviceId: '999'])
+        def r = relationships('42')
 
         then:
-        def ex = thrown(IllegalArgumentException)
-        ex.message.contains('Device not found')
-        ex.message.contains('999')
+        r.appsUsing*.id == [100, 3L]
+        r.appsUsing[0].source == 'devicePage'
+        !r.appsUsing[0].containsKey('notAddedByUser')
+        r.appsUsing[1] == [id: 3L, name: 'Easy Mobile Dashboard', label: 'Favorites', trueLabel: null, disabled: false,
+                           source: 'platform', parentAppId: '2', notAddedByUser: true]
+        r.appsUsingCount == 2
+        !r.containsKey('countMismatch')
+        !r.containsKey('platformLookup')
+        !r.containsKey('appListLookup')
+    }
+
+    def "marks a platform-only app the Apps list hides as not added by the user"() {
+        given:
+        device('42', [appsUsing: [], appsUsingCount: 0])
+        script.metaClass.getAppsUsingDevice = { Long id -> [[id: 9L, name: 'Internal', label: 'Internal']] }
+        hubGet.register('/hub2/appsList') { p -> JsonOutput.toJson([apps: [[data: [id: 9, hidden: true], children: []]]]) }
+
+        when:
+        def row = relationships('42').appsUsing[0]
+
+        then:
+        row.notAddedByUser == true
+        !row.containsKey('hidden')
+        !row.containsKey('parentAppId')
+    }
+
+    def "marks a platform-only app missing from the Apps list as not added by the user"() {
+        given: 'the hub leaves its own Easy Mobile Dashboards off the Apps list entirely'
+        device('42', [appsUsing: [], appsUsingCount: 0])
+        script.metaClass.getAppsUsingDevice = { Long id -> [[id: 12L, name: 'Easy Mobile Dashboard', label: 'All Devices']] }
+        hubGet.register('/hub2/appsList') { p -> JsonOutput.toJson([apps: [[data: [id: 88, name: 'Easy Dashboards', hidden: false], children: []]]]) }
+
+        when:
+        def row = relationships('42').appsUsing[0]
+
+        then:
+        row.source == 'platform'
+        row.notAddedByUser == true
+        !row.containsKey('parentAppId')
+    }
+
+    def "leaves a platform-only app the user added unmarked, with its parent"() {
+        given:
+        device('42', [appsUsing: [], appsUsingCount: 0])
+        script.metaClass.getAppsUsingDevice = { Long id -> [[id: 582L, name: 'Easy Dashboard', label: 'Mine']] }
+        hubGet.register('/hub2/appsList') { p ->
+            JsonOutput.toJson([apps: [[data: [id: 88, name: 'Easy Dashboards', hidden: false],
+                                       children: [[data: [id: 582, name: 'Mine', hidden: false], children: []]]]]])
+        }
+
+        when:
+        def row = relationships('42').appsUsing[0]
+
+        then:
+        row.parentAppId == '88'
+        !row.containsKey('notAddedByUser')
+    }
+
+    def "skips the app list when the platform lookup adds nothing"() {
+        given:
+        device('42', [appsUsing: [[id: 100, name: 'Rule-5.1', label: 'R']], appsUsingCount: 1])
+        script.metaClass.getAppsUsingDevice = { Long id -> [[id: 100L, name: 'Rule-5.1', label: 'R']] }
+
+        when:
+        def r = relationships('42')
+
+        then:
+        r.appsUsing*.id == [100]
+        !hubGet.calls.any { it.path == '/hub2/appsList' }
+    }
+
+    def "marks legacy Hubitat Dashboards that have the device selected"() {
+        given:
+        device('42', [appsUsing: [[id: 100, name: 'Rule-5.1', label: 'R'], [id: 7, name: 'Dashboard', label: 'Kitchen'],
+                                  [id: 8, name: 'Dashboard', label: 'Hall']],
+                      appsUsingCount: 3, dashboards: [[id: 7, name: 'Kitchen', selected: true], [id: 8, name: 'Hall', selected: false]]])
+        script.metaClass.getAppsUsingDevice = { Long id -> [] }
+
+        when:
+        def rows = relationships('42').appsUsing
+
+        then:
+        !rows[0].containsKey('legacyDashboard')
+        rows[1].legacyDashboard == true
+        !rows[2].containsKey('legacyDashboard')
+    }
+
+    def "keeps the platform rows unmarked and says so when the app list cannot be read"() {
+        given:
+        device('42', [appsUsing: [], appsUsingCount: 0])
+        script.metaClass.getAppsUsingDevice = { Long id -> [[id: 3L, name: 'Easy Mobile Dashboard', label: 'Favorites']] }
+        hubGet.register('/hub2/appsList') { p -> throw new IOException('offline') }
+
+        when:
+        def r = relationships('42')
+
+        then:
+        r.appsUsing*.id == [3L]
+        r.appsUsing[0].source == 'platform'
+        !r.appsUsing[0].containsKey('parentAppId')
+        r.appListLookup == 'unavailable'
+        r.appsUsingCount == 1
+    }
+
+    def "keeps the device page's list when the platform lookup is missing"() {
+        given:
+        device('42', [appsUsing: [[id: 100, name: 'Rule-5.1', label: 'R']], appsUsingCount: 1])
+
+        when:
+        def r = relationships('42')
+
+        then:
+        r.appsUsing*.id == [100]
+        r.appsUsingCount == 1
+        r.platformLookup == 'unavailable'
+    }
+
+    def "keeps only the parent app's identity"() {
+        given:
+        device('42', [appsUsing: [], appsUsingCount: 0,
+                      parentApp: [id: 194, name: 'MCP Rule Server', label: 'MCP', parentAppId: null, appType: [oauthClientSecret: 's3cret']]])
+        script.metaClass.getAppsUsingDevice = { Long id -> [] }
+
+        when:
+        def result = script.toolGetDevice('42', 'details', ['relationships'])
+
+        then:
+        result.sections.relationships.parentApp == [id: 194, name: 'MCP Rule Server', label: 'MCP', parentAppId: null]
+        !JsonOutput.toJson(result).contains('s3cret')
+        !JsonOutput.toJson(result).contains('oauthClientSecret')
+    }
+
+    def "a non-numeric appsUsingCount falls back to the list size and logs a warning"() {
+        given:
+        device('77', [appsUsing: [[id: 1, name: 'App A', label: 'App A'], [id: 2, name: 'App B', label: 'App B']], appsUsingCount: '42+'])
+        script.metaClass.getAppsUsingDevice = { Long id -> [] }
+        def warnings = []
+        script.metaClass.mcpLog = { String level, String component, String msg -> if (level == 'warn') warnings << msg }
+
+        when:
+        def r = relationships('77')
+
+        then:
+        r.appsUsingCount == 2
+        warnings.any { it.contains('appsUsingCount') }
+    }
+
+    def "a count that disagrees with the device page's list is reported"() {
+        given:
+        device('11', [appsUsing: [[id: 1], [id: 2], [id: 3]], appsUsingCount: 42])
+        script.metaClass.getAppsUsingDevice = { Long id -> [] }
+
+        when:
+        def r = relationships('11')
+
+        then:
+        r.appsUsingCount == 42
+        r.appsUsing.size() == 3
+        r.countMismatch.contains('42')
+        r.countMismatch.contains('3')
+    }
+
+    def "an appsUsing in an unexpected shape is reported instead of producing empty rows"() {
+        given:
+        device('12', [appsUsing: [foo: 'bar'], appsUsingCount: 1])
+        script.metaClass.getAppsUsingDevice = { Long id -> [[id: 5L, name: 'Rule-5.1', label: 'R']] }
+        hubGet.register('/hub2/appsList') { p -> JsonOutput.toJson([apps: []]) }
+
+        when:
+        def result = script.toolGetDevice('12', 'details', ['relationships'])
+        def r = result.sections.relationships
+
+        then:
+        r.appsUsingError.contains('not a list')
+        r.appsUsing*.id == [5L]
+        !r.containsKey('countMismatch')
+        result.sectionRead.relationships.status == 'partial'
+    }
+
+    def "dependentsCursor pages appsUsing 100 at a time"() {
+        given: 'a heavily-shared device with 150 apps referencing it'
+        def apps = (0..<150).collect { i -> [id: i + 100, name: 'Rule-5.1', label: "Rule ${i}", trueLabel: "Rule ${i}", disabled: false] }
+        device('10', [appsUsing: apps, appsUsingCount: 150])
+        script.metaClass.getAppsUsingDevice = { Long id -> [] }
+
+        when:
+        def whole = relationships('10')
+        def page1 = relationships('10', '')
+        def page2 = relationships('10', page1.dependentsNextCursor)
+
+        then: 'omitting the cursor returns the whole list'
+        whole.appsUsing.size() == 150
+        !whole.containsKey('dependentsTotal')
+
+        and: 'the first page is bounded and carries the total'
+        page1.appsUsing.size() == 100
+        page1.dependentsTotal == 150
+        page1.dependentsNextCursor == '100'
+        page1.appsUsingCount == 150
+
+        and: 'the last page has no next cursor'
+        page2.appsUsing.size() == 50
+        !page2.containsKey('dependentsNextCursor')
+    }
+
+    def "a fields selection keeps the paging keys of the dependents list"() {
+        given:
+        def apps = (0..<150).collect { i -> [id: i + 100, name: 'Rule-5.1', label: "Rule ${i}"] }
+        device('10', [appsUsing: apps, appsUsingCount: 150])
+        script.metaClass.getAppsUsingDevice = { Long id -> [] }
+
+        when:
+        def r = script.toolGetDevice('10', 'details', ['relationships'], ['appsUsing'], null, null, null, '').sections.relationships
+
+        then:
+        r.appsUsing.size() == 100
+        r.dependentsNextCursor == '100'
+        r.dependentsTotal == 150
+        !r.containsKey('appsUsingCount')
+    }
+
+    def "a fields selection keeps the lookup status when the platform lookup is missing"() {
+        given:
+        device('42', [appsUsing: [[id: 100, name: 'Rule-5.1', label: 'R']], appsUsingCount: 1])
+
+        when:
+        def r = script.toolGetDevice('42', 'details', ['relationships'], ['appsUsing']).sections.relationships
+
+        then:
+        r.appsUsing*.id == [100]
+        r.platformLookup == 'unavailable'
+    }
+
+    def "an oversized read continues only with the dependentsCursor it started with"() {
+        given: 'a dependents page too large for one result, so it comes back in fragments'
+        def apps = (0..<150).collect { i -> [id: i + 100, name: 'Rule-5.1', label: 'x' * 1500] }
+        device('10', [appsUsing: apps, appsUsingCount: 150])
+        script.metaClass.getAppsUsingDevice = { Long id -> [] }
+        def first = script.toolGetDevice('10', 'details', ['relationships'], null, null, null, null, '')
+        assert first.contentFormat == 'json-fragment' && first.nextCursor
+
+        when: 'the same arguments continue'
+        def next = script.toolGetDevice('10', 'details', ['relationships'], null, first.nextCursor, null, null, '')
+
+        then:
+        next.offset > 0
+
+        when: 'the cursor is reused with another dependentsCursor'
+        script.toolGetDevice('10', 'details', ['relationships'], null, first.nextCursor, null, null, '100')
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains('selection changed')
     }
 
     @spock.lang.Unroll
-    def "hub_list_device_dependents via dispatch maps device-not-found IAE to isError validation result (useGateways=#useGateways)"() {
+    def "a dependentsCursor outside the list names dependentsCursor ('#cursor')"() {
         given:
-        settingsMap.useGateways = useGateways
+        device('10', [appsUsing: [[id: 1], [id: 2], [id: 3]], appsUsingCount: 3])
+        script.metaClass.getAppsUsingDevice = { Long id -> [] }
 
         when:
-        def response = mcpDriver.callTool('hub_list_device_dependents', [deviceId: '999'])
+        relationships('10', cursor)
 
         then:
-        response.error == null
-        response.result.isError == true
-        mcpDriver.parseInner(response).error.contains('Device not found')
-        mcpDriver.parseInner(response).error.contains('999')
+        def e = thrown(IllegalArgumentException)
+        e.message.startsWith('dependentsCursor ')
+        e.message.contains('relationships.dependentsNextCursor')
 
         where:
-        useGateways << [true, false]
+        cursor << ['500', '3', '99999999999']
     }
 
-    @spock.lang.Unroll
-    def "hub_list_device_dependents via dispatch maps Read-master-disabled IAE to an isError validation result (useGateways=#useGateways)"() {
+    def "a dependentsCursor inside the list pages from it"() {
         given:
-        settingsMap.useGateways = useGateways
-        settingsMap.enableRead = false
+        device('10', [appsUsing: [[id: 1], [id: 2], [id: 3]], appsUsingCount: 3])
+        script.metaClass.getAppsUsingDevice = { Long id -> [] }
 
         when:
-        def response = mcpDriver.callTool('hub_list_device_dependents', [:])
+        def r = relationships('10', '2')
 
         then:
-        response.error == null
-        response.error == null
-        response.result.isError == true
-        mcpDriver.parseInner(response).error.contains('Read tools are disabled')
-
-        where:
-        useGateways << [true, false]
-    }
-
-    def "golden path: returns appsUsing list with extraBreadcrumb as deviceName"() {
-        given: 'device is in childDevicesList so findDevice succeeds'
-        def mockDevice = [id: '42', label: 'Kitchen Switch', name: 'Generic Switch']
-        childDevicesList << mockDevice
-
-        and: 'hub returns fullJson with appsUsing entries'
-        def responseJson = JsonOutput.toJson([
-            extraBreadcrumb: 'Kitchen Switch (breadcrumb)',
-            name: 'Generic Switch',
-            label: 'Kitchen Switch',
-            appsUsing: [
-                [id: 100, name: 'Room Lighting', label: 'Kitchen Lights', trueLabel: null, disabled: false],
-                [id: 200, name: 'Rule-5.1', label: '<b>Auto Rule</b>', trueLabel: 'Auto Rule', disabled: true]
-            ],
-            appsUsingCount: 2,
-            parentApp: null
-        ])
-        hubGet.register('/device/fullJson/42') { params -> responseJson }
-
-        when:
-        def result = script.toolGetDeviceInUseBy([deviceId: '42'])
-
-        then: 'extraBreadcrumb wins in the deviceName fallback chain'
-        result.deviceId == '42'
-        result.deviceName == 'Kitchen Switch (breadcrumb)'
-        result.count == 2
-
-        and: 'both app entries mapped correctly'
-        result.appsUsing.size() == 2
-        result.appsUsing[0].id == 100
-        result.appsUsing[0].name == 'Room Lighting'
-        result.appsUsing[1].disabled == true
-        result.appsUsing[1].trueLabel == 'Auto Rule'
+        r.appsUsing*.id == [3]
+        r.dependentsTotal == 3
     }
 
     @spock.lang.Unroll
-    def "hub_list_device_dependents via dispatch returns appsUsing list (useGateways=#useGateways)"() {
+    def "dependentsCursor is refused outside details mode with relationships, before any fetch (#mode, #sections, '#cursor')"() {
         given:
-        settingsMap.useGateways = useGateways
-        def mockDevice = [id: '42', label: 'Kitchen Switch', name: 'Generic Switch']
-        childDevicesList << mockDevice
-        def responseJson = JsonOutput.toJson([
-            extraBreadcrumb: 'Kitchen Switch (breadcrumb)',
-            name: 'Generic Switch',
-            label: 'Kitchen Switch',
-            appsUsing: [
-                [id: 100, name: 'Room Lighting', label: 'Kitchen Lights', trueLabel: null, disabled: false],
-                [id: 200, name: 'Rule-5.1', label: '<b>Auto Rule</b>', trueLabel: 'Auto Rule', disabled: true]
-            ],
-            appsUsingCount: 2,
-            parentApp: null
-        ])
-        hubGet.register('/device/fullJson/42') { params -> responseJson }
+        device('10', [appsUsing: [], appsUsingCount: 0])
 
         when:
-        def response = mcpDriver.callTool('hub_list_device_dependents', [deviceId: '42'])
+        script.toolGetDevice('10', mode, sections, null, null, null, null, cursor)
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains('dependentsCursor')
+        !hubGet.calls.any { it.path.startsWith('/device/fullJson/') }
+
+        where:
+        mode            | sections   | cursor
+        'configuration' | null       | ''
+        'details'       | ['state']  | ''
+        'details'       | null       | 'abc'
+    }
+
+    def "an unknown device is refused before any fetch"() {
+        when:
+        script.toolGetDevice('999', 'details', ['relationships'])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains('Device not found')
+        hubGet.calls.isEmpty()
+    }
+
+    @spock.lang.Unroll
+    def "dispatch returns the dependents (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        device('42', [appsUsing: [[id: 100, name: 'Room Lighting', label: 'Kitchen Lights', trueLabel: null, disabled: false],
+                                  [id: 200, name: 'Rule-5.1', label: '<b>Auto Rule</b>', trueLabel: 'Auto Rule', disabled: true]],
+                      appsUsingCount: 2, parentApp: null])
+        script.metaClass.getAppsUsingDevice = { Long id -> [] }
+
+        when:
+        def response = mcpDriver.callTool('hub_get_device', [deviceId: '42', mode: 'details', sections: ['relationships'], dependentsCursor: ''])
 
         then:
         response.error == null
         !response.result.isError
-        def inner = mcpDriver.parseInner(response)
-        inner.deviceId == '42'
-        inner.deviceName == 'Kitchen Switch (breadcrumb)'
-        inner.count == 2
-        inner.appsUsing.size() == 2
-        inner.appsUsing[0].name == 'Room Lighting'
+        def r = mcpDriver.parseInner(response).sections.relationships
+        r.appsUsingCount == 2
+        r.appsUsing*.name == ['Room Lighting', 'Rule-5.1']
+        r.appsUsing[1].disabled == true
+        r.appsUsing[1].trueLabel == 'Auto Rule'
+        r.dependentsTotal == 2
 
         where:
         useGateways << [true, false]
-    }
-
-    def "deviceName falls back to .name when extraBreadcrumb is absent"() {
-        given:
-        def mockDevice = [id: '55', label: 'My Device', name: 'Generic Device']
-        childDevicesList << mockDevice
-
-        def responseJson = JsonOutput.toJson([
-            extraBreadcrumb: null,
-            name: 'Generic Device',
-            label: 'My Device',
-            appsUsing: [],
-            appsUsingCount: 0
-        ])
-        hubGet.register('/device/fullJson/55') { params -> responseJson }
-
-        when:
-        def result = script.toolGetDeviceInUseBy([deviceId: '55'])
-
-        then:
-        result.deviceName == 'Generic Device'
-    }
-
-    def "deviceName falls back to .label when both extraBreadcrumb and name are absent"() {
-        given:
-        def mockDevice = [id: '66', label: 'Label Only', name: null]
-        childDevicesList << mockDevice
-
-        def responseJson = JsonOutput.toJson([
-            extraBreadcrumb: null,
-            name: null,
-            label: 'Label Only',
-            appsUsing: [],
-            appsUsingCount: 0
-        ])
-        hubGet.register('/device/fullJson/66') { params -> responseJson }
-
-        when:
-        def result = script.toolGetDeviceInUseBy([deviceId: '66'])
-
-        then:
-        result.deviceName == 'Label Only'
-    }
-
-    def "non-numeric appsUsingCount falls back to appsUsing.size() and warn log fires"() {
-        given:
-        def mockDevice = [id: '77', label: 'My Dev', name: 'Dev']
-        childDevicesList << mockDevice
-
-        and: 'collect mcpLog calls via per-test metaClass override'
-        def mcpLogCalls = []
-        script.metaClass.mcpLog = { String level, String component, String msg ->
-            mcpLogCalls << [level: level, component: component, msg: msg]
-        }
-
-        and: 'hub returns a truncated-count sentinel string for appsUsingCount'
-        def responseJson = JsonOutput.toJson([
-            extraBreadcrumb: 'My Dev',
-            appsUsing: [
-                [id: 1, name: 'App A', label: 'App A', trueLabel: null, disabled: false],
-                [id: 2, name: 'App B', label: 'App B', trueLabel: null, disabled: false]
-            ],
-            appsUsingCount: '42+'   // non-numeric sentinel
-        ])
-        hubGet.register('/device/fullJson/77') { params -> responseJson }
-
-        when:
-        def result = script.toolGetDeviceInUseBy([deviceId: '77'])
-
-        then: 'count falls back to list size (2) rather than the unparseable "42+"'
-        result.count == 2
-
-        and: 'warn log fires mentioning appsUsingCount on the installed-apps component'
-        mcpLogCalls.any { it.level == 'warn' && it.component == 'installed-apps' && it.msg.contains('appsUsingCount') }
-    }
-
-    def "returns success=false with empty-response error when hub body is empty"() {
-        given:
-        def mockDevice = [id: '88', label: 'Dev', name: 'Dev']
-        childDevicesList << mockDevice
-        hubGet.register('/device/fullJson/88') { params -> '' }
-
-        when:
-        def result = script.toolGetDeviceInUseBy([deviceId: '88'])
-
-        then:
-        result.success == false
-        result.error?.toLowerCase()?.contains('empty') == true
     }
 
     @spock.lang.Unroll
-    def "hub_list_device_dependents via dispatch returns success=false envelope on empty hub body (useGateways=#useGateways)"() {
+    def "dispatch maps a misplaced dependentsCursor to an isError validation result (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
-        def mockDevice = [id: '88', label: 'Dev', name: 'Dev']
-        childDevicesList << mockDevice
-        hubGet.register('/device/fullJson/88') { params -> '' }
+        device('42', [appsUsing: [], appsUsingCount: 0])
 
         when:
-        def response = mcpDriver.callTool('hub_list_device_dependents', [deviceId: '88'])
+        def response = mcpDriver.callTool('hub_get_device', [deviceId: '42', mode: 'summary', dependentsCursor: ''])
 
-        then: 'tool wraps the empty-body fallback into a success=false tool error result'
+        then:
         response.error == null
         response.result.isError == true
-        def inner = mcpDriver.parseInner(response)
-        inner.success == false
-        inner.error?.toLowerCase()?.contains('empty') == true
+        mcpDriver.parseInner(response).error.contains('dependentsCursor')
 
         where:
         useGateways << [true, false]
     }
 
-    def "cursor pagination over appsUsing returns bounded page + total (#174)"() {
-        given: 'a heavily-shared device with 150 apps referencing it'
-        def mockDevice = [id: '10', label: 'Switch', name: 'Switch']
-        childDevicesList << mockDevice
-        def apps = (0..<150).collect { i -> [id: i + 100, name: 'Rule Machine', label: "Rule ${i}", trueLabel: "Rule ${i}", disabled: false] }
-        def responseJson = JsonOutput.toJson([extraBreadcrumb: 'Switch', appsUsing: apps, appsUsingCount: 150])
-        hubGet.register('/device/fullJson/10') { params -> responseJson }
-
-        when: 'first page (cursor="")'
-        def page1 = script.toolGetDeviceInUseBy([deviceId: '10', cursor: ''])
-
-        then:
-        page1.appsUsing.size() == 100
-        page1.total == 150
-        page1.nextCursor == '100'
-        // count reports the firmware-reported full count, NOT the page size --
-        // a paginating client needs the full count to know when to stop
-        page1.count == 150
-
-        when: 'last page (cursor=100)'
-        def page2 = script.toolGetDeviceInUseBy([deviceId: '10', cursor: '100'])
-
-        then:
-        page2.appsUsing.size() == 50
-        !page2.containsKey('nextCursor')
-    }
-
-    def "count vs appsUsing.size() mismatch surfaces countMismatch field (firmware truncation signal)"() {
-        given:
-        def mockDevice = [id: '11', label: 'Switch', name: 'Switch']
-        childDevicesList << mockDevice
-        // firmware reports 42 but only 3 entries in the array (truncation case)
-        def responseJson = JsonOutput.toJson([extraBreadcrumb: 'Switch', appsUsing: [[id: 1], [id: 2], [id: 3]], appsUsingCount: 42])
-        hubGet.register('/device/fullJson/11') { params -> responseJson }
-
+    def "the dedicated dependents tool is gone from every surface"() {
         when:
-        def result = script.toolGetDeviceInUseBy([deviceId: '11'])
+        settingsMap.useGateways = false
+        def flat = script.getToolDefinitions()*.name
+        def all = script.getAllToolDefinitions()*.name
+        def gatewayTools = script.getGatewayConfig().values().collectMany { it.tools }
 
         then:
-        result.count == 42
-        result.appsUsing.size() == 3
-        result.countMismatch != null
-        result.countMismatch.contains('42')
-        result.countMismatch.contains('3')
-    }
-
-    def "appsUsing arriving as a Map is rejected with a clear error instead of producing all-null entries"() {
-        given:
-        def mockDevice = [id: '12', label: 'Switch', name: 'Switch']
-        childDevicesList << mockDevice
-        // firmware shape drift -- appsUsing as a Map would silently produce all-null entries
-        def responseJson = JsonOutput.toJson([extraBreadcrumb: 'Switch', appsUsing: [foo: 'bar'], appsUsingCount: 1])
-        hubGet.register('/device/fullJson/12') { params -> responseJson }
-
-        when:
-        def result = script.toolGetDeviceInUseBy([deviceId: '12'])
-
-        then:
-        result.success == false
-        result.error.toLowerCase().contains('unexpected appsusing shape')
-    }
-
-    def "gateway dispatch via handleGateway routes correctly"() {
-        given:
-        def mockDevice = [id: '10', label: 'Switch', name: 'Switch']
-        childDevicesList << mockDevice
-
-        def responseJson = JsonOutput.toJson([
-            extraBreadcrumb: 'Switch',
-            appsUsing: [],
-            appsUsingCount: 0
-        ])
-        hubGet.register('/device/fullJson/10') { params -> responseJson }
-
-        when:
-        def result = script.handleGateway('hub_read_apps_code', 'hub_list_device_dependents', [deviceId: '10'])
-
-        then:
-        result.deviceId == '10'
+        !flat.contains('hub_list_device_dependents')
+        !all.contains('hub_list_device_dependents')
+        !gatewayTools.contains('hub_list_device_dependents')
+        !script.getReadOnlyToolNames().contains('hub_list_device_dependents')
+        !script.getToolDisplayMeta().containsKey('hub_list_device_dependents')
     }
 }
