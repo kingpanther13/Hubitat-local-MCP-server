@@ -2,6 +2,8 @@
 
 Instructions for reviewing pull requests on this repo, written for AI review agents (CodeRabbit and others) and followed by human reviewers too. Author-facing rules for writing code live in [AGENTS.md](AGENTS.md); this file says what to check, what not to raise, which review state to post, and how a review is carried through to approval.
 
+In this file "you" means whoever is reviewing, human or AI agent. A rule that applies only to AI agents says "an AI agent", and one that applies only to people says "a human".
+
 ## How to start every PR review
 
 The very first review comment you post on any PR must begin with this exact sentence, verbatim:
