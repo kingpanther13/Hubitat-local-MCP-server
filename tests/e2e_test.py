@@ -3942,6 +3942,12 @@ class TestRunner:
                 assert tok_noted.get("success") is True and "E2ENOTETK" not in json.dumps(tok_noted) and \
                     [r.get("note") for r in tok_noted.get("changes", []) if r.get("property") == "notes"] == ["secret parts masked"], \
                     f"a change showing a masked access token must say it was masked: {tok_noted}"
+                # An access token holding a URL with a password is masked whole, not cut at that password.
+                tok_nested = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"notes": "http://h.invalid/?access_token=http://u:E2ETKIN@i.invalid/E2ETKTAIL&x=1"}})
+                tok_listed = self.client.call_tool("hub_list_devices", {"deviceIds": [dev_id], "fields": ["notes"]})
+                assert tok_nested.get("success") is True and not re.search(r"E2ETKIN|E2ETKTAIL", json.dumps([tok_nested, tok_listed])) and \
+                    [d.get("notes") for d in tok_listed.get("devices", [])] == ["http://h.invalid/?access_token=***redacted (access token)***&x=1"], \
+                    f"an access token holding a URL password must be masked whole: {tok_nested} {tok_listed}"
             finally:
                 self.client.call_tool("hub_manage_mcp", {"tool": "hub_update_mcp_settings",
                                                          "args": {"settings": {"redactAccessTokens": False}, "confirm": True}})

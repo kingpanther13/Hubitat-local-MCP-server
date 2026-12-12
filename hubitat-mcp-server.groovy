@@ -10581,6 +10581,7 @@ private Object _ruleSecretsMasked(Object value, Map lock) {
     boolean credentials = _redactsCredentials() && lock.textsOnly != true
     if (!credentials && !lock.texts) return value
     String marker = _appConfigRedactedMarker()
+    String tokenMarker = _accessTokenRedactedMarker()
     // Longest first, so a short secret inside a longer one (1234 in hunter1234) cannot leave the rest in clear.
     List texts = (lock.texts ?: [:]).entrySet().sort { -it.key.toString().length() }
     Closure walk
@@ -10613,13 +10614,28 @@ private Object _ruleSecretsMasked(Object value, Map lock) {
             int pos = 0
             while (pos < text.length() && pair.find(pos)) {
                 String name = pair.group(2)
-                boolean secret = !(name ==~ /(?i)access_?token/) && (name ==~ /(?i)(?:[\w.\-]*[_.\-])?(?:api_?key|key|token|secret|pass|passwd|password|pwd|auth|sig|signature|pin)/ || _appConfigSecretName(name))
+                boolean token = name ==~ /(?i)access_?token/
+                // With Hide access tokens on, an access token is masked whole here too: the result's later token pass ends
+                // a value at a space, so a password marker inside it (access_token=x://u:pw@h/rest) would leave the rest.
+                boolean secret = token ? _redactsAccessTokens() : (name ==~ /(?i)(?:[\w.\-]*[_.\-])?(?:api_?key|key|token|secret|pass|passwd|password|pwd|auth|sig|signature|pin)/ || _appConfigSecretName(name))
+                String hide = token ? tokenMarker : marker
                 int from = pair.start(3)
-                // An already masked value is skipped before the stop scan, so a long run of them stays linear.
-                boolean masked = secret && text.startsWith('***redacted', from)
-                int end = (!secret || masked) ? pair.end() : (stop.find(from) ? stop.start() : text.length())
-                if (secret && !masked && end > from) out.append(text.substring(pos, from)).append(marker)
-                else { end = pair.end(); out.append(text.substring(pos, end)) }
+                // A value that is a whole marker is already masked and skipped before the stop scan, so a long run of them
+                // stays linear; a value that only starts with one (***redactedSECRET) is masked like any other.
+                // Both markers have their space after the 11-character '***redacted'.
+                String already = secret ? [marker, tokenMarker].find { m -> text.startsWith(m, from) && (from + m.length() == text.length() || "&\t\n\r \"'<>#".indexOf((int) text.charAt(from + m.length())) >= 0) } : null
+                int end = !secret ? pair.end() : already ? from + already.length() : text.length()
+                // The marker's own space does not end a value: a run past a marker inside it (***redacted (password)***SECRET)
+                // is masked to the next real stop.
+                int at = from
+                while (secret && !already && stop.find(at)) {
+                    int st = stop.start()
+                    String inner = st - 11 >= from ? [marker, tokenMarker].find { m -> text.startsWith(m, st - 11) } : null
+                    if (inner == null) { end = st; break }
+                    at = st - 11 + inner.length()
+                }
+                if (secret && !already && end > from) out.append(text.substring(pos, from)).append(hide)
+                else { if (!secret) end = pair.end(); out.append(text.substring(pos, end)) }
                 pos = end
             }
             text = out.append(text.substring(pos)).toString().replace(held, marker)
