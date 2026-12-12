@@ -113,12 +113,17 @@ private Map _nmOpenParameter(Long ruleId, String id, List pending, Map stored, C
         pending.any { inputs.containsKey(it.name) } ? [page: page] : null
     }
     Map found = look.call(_nmCloseParameter(ruleId, render))
-    List waiting = pending.findAll { it.name ==~ /(?:cpType|cpVal|uVar|xVar)\d+\..*/ }
+    List waiting = pending.findAll { it.name ==~ /(?:cpType|cpVal|uVar|xVar)\d{1,4}\..*/ }
     if (found || !waiting) return found
     Closure number = { row -> row.name.replaceAll(/\..*|\D/, '').toInteger() }
     Map next = waiting.min(number)
     int slot = number.call(next)
     if (stored.containsKey("cpType${slot}.${id}".toString())) {
+        // A new parameter left open in the native form keeps the stored ones from being picked.
+        if (inputs.containsKey('cancelParam')) {
+            _nrHandle(ruleId).appButtonHandler('cancelParam')
+            render.call()
+        }
         Map chosen = _nrWriteSettings(ruleId, [[name: 'editParam', type: 'enum', value: slot.toString()]])
         if (chosen.success != true) return [error: "Rule Machine did not open parameter ${slot} for editing: ${chosen.error ?: chosen.reason ?: 'the choice was not saved'}".toString()]
         found = look.call(render.call())
@@ -140,6 +145,16 @@ private Object _nmCloseParameter(Long ruleId, Closure render) {
     if (!inputs.containsKey('doneParams')) return page
     _nrHandle(ruleId).appButtonHandler('doneParams')
     render.call()
+}
+
+// Rule Machine saves a parameter that has a type and no value, and then runs the command without it. Returns the first
+// such parameter among the fields sent.
+private String _nmEmptyParameter(Long ruleId, String id, List fields) {
+    Map saved = _nmSettingsInventory(ruleId)
+    fields.findAll { it.name ==~ /(?:cpType|uVar)\d+\..*/ }.collect { it.name.replaceAll(/\..*|\D/, '') }.find { slot ->
+        String source = saved.get("uVar${slot}.${id}".toString())?.value?.toString() == 'true' ? 'xVar' : 'cpVal'
+        !saved.get("${source}${slot}.${id}".toString())?.value?.toString()
+    }
 }
 
 private void _nmTokens(List tokens, Map conditions) {
@@ -519,7 +534,8 @@ Map _nmUpsertAction(Long ruleId, Map row) {
         Closure reject = { Map failure -> _nmRejectAction(ruleId, id, baseline, savedSettings, settings, render, failure) }
         try {
             // paramsDone is kept for the whole rule: once any action has set it, a new action hides its first parameter.
-            _nrStatePatch(ruleId, [doActN: editToken] + (!editing && row.subtype == 'getDefinedAction' ? [paramsDone: false] : [:]))
+            // hasDevice is left by a saved action's editor that was not closed, and hides a new action's fields.
+            _nrStatePatch(ruleId, [doActN: editToken] + (!editing && row.subtype == 'getDefinedAction' ? [paramsDone: false] : [:]), editing ? [] : ['hasDevice'])
             if (row.containsKey('condition') && !editing) {
                 List conditional = [
                     [name: "actType.${id}".toString(), type: 'enum', value: 'condActs'],
@@ -535,7 +551,11 @@ Map _nmUpsertAction(Long ruleId, Map row) {
             Map inputValidation = _nmWriteExposed(ruleId, waitRule ? settings.take(2) : settings, settings.take(2).collect { it.name }, render.call(), render,
                 row.subtype == 'getDefinedAction' ? { List pending -> _nmOpenParameter(ruleId, id, pending, savedSettings, render) } : null)
             if (inputValidation.success != true) return reject.call(inputValidation)
-            if (row.subtype == 'getDefinedAction') _nmCloseParameter(ruleId, render)
+            if (row.subtype == 'getDefinedAction') {
+                _nmCloseParameter(ruleId, render)
+                String empty = _nmEmptyParameter(ruleId, id, fields)
+                if (empty) return reject.call([error: "Parameter ${empty} has no value: send cpType${empty}.# with cpVal${empty}.#, or with uVar${empty}.#:true and xVar${empty}.#".toString()])
+            }
             List waitIds = null
             if (waitEvents) {
                 Map waits = _nmCompileWait(ruleId, id, row.events as List, editing)

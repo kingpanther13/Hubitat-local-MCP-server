@@ -522,6 +522,7 @@ class NativeModelSpec extends ToolSpecBase {
             buttons << button
             if (button == 'moreParams') { nativeState.put(counter, ((nativeState.get(counter) ?: 1) as int) + 1); nativeState.paramsDone = false }
             if (button == 'doneParams') settings.remove('editParam')
+            if (button == 'cancelParam') nativeState.paramsDone = true
             if (button == 'actionDone') {
                 nativeState.actions = (nativeState.actions ?: [:]) + [(id): [method: 'getDefinedAction']]
                 nativeState.actionList = ((nativeState.actionList ?: []) + [id]).unique()
@@ -531,6 +532,8 @@ class NativeModelSpec extends ToolSpecBase {
             List inputs = [[name: "actType.${id}", type: 'enum', multiple: false, options: ['modeActs'], submitOnChange: true],
                            [name: "actSubType.${id}", type: 'enum', multiple: false, options: ['getDefinedAction'], submitOnChange: true],
                            [name: "cCmd.${id}", type: 'enum', multiple: false, options: ['setLevel', 'on'], submitOnChange: true]]
+            // Left by a saved action's editor that was not closed.
+            if (nativeState.hasDevice && nativeState.doActN == 'N') inputs = inputs.take(1)
             int slot = (nativeState.get(counter) ?: 1) as int
             if (settings.editParam) slot = settings.editParam.value as int
             else if (stored.call(slot)) nativeState.paramsDone = true
@@ -541,7 +544,8 @@ class NativeModelSpec extends ToolSpecBase {
                     inputs << (settings["uVar${slot}.${id}".toString()]?.value == true ? [name: "xVar${slot}.${id}", type: 'enum', multiple: false, options: ['Level']]
                                                                                       : [name: "cpVal${slot}.${id}", type: 'text', multiple: false])
                 }
-                inputs << [name: settings.editParam ? 'doneParams' : 'cancelParam', type: 'button']
+                if (settings.editParam) inputs << [name: 'doneParams', type: 'button']
+                else if (!settings.containsKey("cpType${slot}.${id}".toString())) inputs << [name: 'cancelParam', type: 'button']
             } else if (settings["cCmd.${id}".toString()]) inputs << [name: 'moreParams', type: 'button']
             nativeForm(inputs.collect { it + [name: it.name.toString()] })
         }
@@ -603,6 +607,7 @@ class NativeModelSpec extends ToolSpecBase {
     def 'a hub variable and a value mix in one custom action, and an edit turns the variable back into a value'() {
         given:
         nativeState.paramsDone = true
+        nativeState.hasDevice = true
         customActionEditor('1')
         List variable = [[name: 'cpType1.#', type: 'enum', value: 'number'], [name: 'uVar1.#', type: 'bool', value: true], [name: 'xVar1.#', type: 'enum', value: 'Level']]
         when:
@@ -637,7 +642,23 @@ class NativeModelSpec extends ToolSpecBase {
         'value with no type' | COMMAND + [[name: 'cpVal1.#', type: 'text', value: '9']]                                              | "does not offer 'cpVal1.1', it offers 'cpType1.1'"
         'no command'         | customParameter(1, '9')                                                                               | "Native field 'cpType1.1'"
         'misspelled command' | [[name: 'cmd.#', type: 'enum', value: 'on']] + customParameter(1, '9')                                | "Native field 'cmd.1'"
+        'type with no value' | COMMAND + [[name: 'cpType1.#', type: 'enum', value: 'number']]                                         | 'Parameter 1 has no value'
+        'variable, no name'  | COMMAND + [[name: 'cpType1.#', type: 'enum', value: 'number'], [name: 'uVar1.#', type: 'bool', value: true]] | 'Parameter 1 has no value'
         'value and variable' | COMMAND + customParameter(1, '9') + [[name: 'uVar1.#', type: 'bool', value: true], [name: 'xVar1.#', type: 'enum', value: 'Level']] | 'uVar true and xVar, not both'
+    }
+
+    def 'an edit closes the new parameter a form left open before it opens a stored one'() {
+        given:
+        savedCustomAction()
+        List buttons = customActionEditor('2')
+        nativeState.paramsDone = false
+        nativeState['paramNdx.2'] = 3
+        when:
+        def result = script._nmUpsertAction(42L, [id: '2', type: 'modeActs', subtype: 'getDefinedAction', fields: customParameter(1, '11')])
+        then:
+        result.success
+        settings['cpVal1.2'].value == '11'
+        buttons.first() == 'cancelParam'
     }
 
     def 'an edit refused while a stored parameter is open leaves it closed and the rule as it was'() {

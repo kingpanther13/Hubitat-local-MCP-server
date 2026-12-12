@@ -4003,6 +4003,11 @@ class TestRunner:
                     assert "deleteCode(1" in json.dumps(page), page
                     text = json.dumps([changed, page, form, self.client.call_tool("hub_get_rule", {"ruleId": rule_id})])
                     assert "739182" not in text and "826419" not in text, "a lock code was shown after its command changed"
+                    # The editor lists the parameters once more after one is deleted, the deleted code included.
+                    self._rm_update(rule_id, [native_change("action", id=action, type="modeActs", subtype="getDefinedAction",
+                                                            fields=[native_field("cCmd.#", "enum", "setCode")])])
+                    form = self._rm_submit(rule_id, self._rm_action_editor(rule_id, action), fields={"delParam": "2"})
+                    assert "826419" not in json.dumps(form) and "739182" not in json.dumps(form), "a deleted lock code was shown"
                 finally:
                     self._delete_native(rule_id)
             finally:
@@ -9006,14 +9011,18 @@ def updated() {}
                 assert self._rm_snapshot(app_id) == before, f"a refused parameter changed the rule: {changed} {parameters}"
             # A misspelled command is named, not blamed on the parameters after it.
             typo = self._rm_custom_action(dimmer, "setLevel", {1: ("number", 30)})
-            typo["fields"] = [{**row, "name": row["name"].replace("cCmd", "cmd")} for row in typo["fields"]]
+            typo["value"]["fields"] = [{**row, "name": row["name"].replace("cCmd", "cmd")} for row in typo["value"]["fields"]]
             error = self._rm_refuse(app_id, [typo])
             assert "'cmd." in error and "does not offer" not in error, error
+            error = self._rm_refuse(app_id, [self._rm_action("modeActs", "getDefinedAction", [
+                ("myCapab", "enum", "SwitchLevel"), ("devices", "capability.switchLevel", [str(dimmer)]),
+                ("cCmd", "enum", "setLevel"), ("cpType1", "enum", "number")])])
+            assert "Parameter 1 has no value" in error, error
             # A hub variable as a parameter, then back to a value; a new command keeps the parameters.
             variable = self._ensure_perm_variables("sv_number")["sv_number"]
             self._rm_update(app_id, [self._rm_custom_action(dimmer, "setLevel", {1: ("variable", variable), 2: ("number", 3)}, id=customs[0])])
-            values = self._rm_settings(app_id)
-            assert values.get(f"xVar1.{customs[0]}") == variable and str(values.get(f"cpVal2.{customs[0]}")) == "3", values
+            page = self._rm_page(app_id, "selectActions")
+            assert f"setLevel({variable}, 3, 9)" in page, page
             back = native_change("action", id=customs[0], type="modeActs", subtype="getDefinedAction", fields=[
                 native_field("cCmd.#", "enum", "on"), native_field("uVar1.#", "bool", False), native_field("cpVal1.#", "text", "12")])
             self._rm_update(app_id, [back])
@@ -9025,6 +9034,16 @@ def updated() {}
             self._rm_submit(app_id, form, control=self._rm_control(form, name="actionDone"))
             page = self._rm_page(app_id, "selectActions")
             assert "on(12, 9)" in page, page
+            # An editor left open, here on a parameter being added, does not block a new action or an edit.
+            form = self._rm_action_editor(app_id, customs[1])
+            self._rm_submit(app_id, form, control=self._rm_control(form, name="moreParams"))
+            customs += self._rm_ids(self._rm_update(app_id, [self._rm_custom_action(dimmer, "setLevel", {1: ("number", 40)})]))
+            form = self._rm_action_editor(app_id, customs[1])
+            if control := next((c for c in form["controls"] if c["name"] == "moreParams"), None):
+                self._rm_submit(app_id, form, control=control)
+            self._rm_update(app_id, [self._rm_custom_action(dimmer, "setLevel", {1: ("number", 21)}, id=customs[1])])
+            page = self._rm_page(app_id, "selectActions")
+            assert "setLevel(21, 2)" in page and "setLevel(40)" in page, page
             self._rm_update(app_id, [native_delete("action", i) for i in customs])
             bad_custom = self._rm_action("modeActs", "getDefinedAction", [
                 ("myCapab", "enum", "E2E Not A Capability"), ("devices", "capability.switch", [str(switch)]), ("cCmd", "enum", "on")])

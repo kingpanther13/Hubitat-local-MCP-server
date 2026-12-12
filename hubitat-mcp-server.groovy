@@ -10625,9 +10625,9 @@ private Object _ruleSecretsMasked(Object value, Map lock) {
         // raw '/' in it cannot be told from the path, so that one stays. The user name stays, and an email address has
         // no '://'. The scheme is capped at 32 characters, so each letter of a long word is tried over at most 32 characters.
         if (credentials) text = text.replaceAll(/([A-Za-z][\w+.\-]{0,31}:\/\/[^\s:\/@?#"'<>]*:)[^\s\/?#"'<>]+(?=@)/) { all, pre -> "${pre}${marker}".toString() }
-        // A setCode(...) text can print a PIN the settings no longer hold (an action being edited), so any number of four or
-        // more digits in it is masked. Before the codes below, whose marker holds a ')'.
-        if (credentials && text.contains('setCode(')) text = text.replaceAll(/setCode\([^)]*/) { it.replaceAll(/(?<![\w.])\d{4,}(?![\w.])/, marker) }
+        // A setCode(...) text, and the editor's Parameters line, can print a PIN the settings no longer hold, so any number of
+        // four or more digits in them is masked. Before the codes below, whose marker holds a ')'.
+        if (credentials) text = text.replaceAll(lock.names ? /(?:setCode\(|Parameters:)[^)]*/ : /setCode\([^)]*/) { it.replaceAll(/(?<![\w.])\d{4,}(?![\w.])/, marker) }
         // In page text, where a PIN sits among other words, and as a whole label (Rule Machine's Edit parameter list).
         if (credentials && (key == 'label' || text =~ /\s/)) lock.codes.each { code -> text = text.replaceAll('(?<![\\w.])' + java.util.regex.Pattern.quote(code) + '(?![\\w.])', marker) }
         // Values masked elsewhere in the same response, which a page can print run together with other text. One under

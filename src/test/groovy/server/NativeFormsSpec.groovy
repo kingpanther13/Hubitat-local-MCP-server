@@ -1278,6 +1278,7 @@ class NativeFormsSpec extends ToolSpecBase {
         model.configPage.sections[0].input << [element: 'input', name: 'editParam', type: 'enum', title: 'Edit parameter', options: [['1': '1'], ['2': '482913']]]
         // While the code is edited the page still prints the one it replaces, which no setting holds any more.
         model.configPage.sections[0].input << [element: 'paragraph', description: "setCode(1, '735102', 'Guest') on Front door"]
+        model.configPage.sections[0].input << [element: 'paragraph', description: "Parameters: 1, '735102', 'Guest'"]
         when:
         def result = open()
         then:
@@ -1289,6 +1290,7 @@ class NativeFormsSpec extends ToolSpecBase {
         result.messages.contains('Action 3 sets code ***redacted (password)*** on the lock')
         result.fields.find { it.name == 'editParam' }.options == [[value: '1', label: '1'], [value: '2', label: '***redacted (password)***']]
         result.messages.contains("setCode(1, '***redacted (password)***', 'Guest') on Front door")
+        result.messages.contains("Parameters: 1, '***redacted (password)***', 'Guest'")
     }
 
     def 'with Hide passwords and credentials off, a stored password reads as stored'() {
