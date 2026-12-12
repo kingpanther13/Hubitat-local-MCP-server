@@ -1668,6 +1668,7 @@ For easier bug reporting:
 
 ## Version History
 
+- **v5.3.5** - refactor: run the five call-heaviest method bodies as local closures; docs: reviewer instructions in REVIEW.MD, with CodeRabbit pointed at it; fix: read a gone app's status page answer (HTTP 404 on firmware 2.5.3.149) as absent. PRs: [#630](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/630), [#631](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/631), [#638](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/638)
 - **v5.3.4** - fix: close the bug-report secret scrubber's leaks and over-redaction left from #601. PRs: [#614](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/614)
 - **v5.3.3** - test: re-run a 5xx-failed e2e test when the runtime-statistics reset cannot reach the hub; feat: hub variable tools on the Hub Variables page, with all three DateTime kinds. PRs: [#621](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/621), [#599](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/599)
 - **v5.3.2** - fix: one 99,000-byte tool-result cap on every transport; os ephemeral hub paused in automatic runs. PRs: [#617](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/617)
