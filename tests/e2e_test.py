@@ -13090,10 +13090,7 @@ def updated() {}
         print(f"    Hubitat Package Manager: {count} settings read, no credential-named value exposed")
 
     # -----------------------------------------------------------------------
-    # GROUP 4g: device_swap (1 test) -- hub_call_device_swap child-device
-    # ineligibility: an MCP-created virtual switch must be refused by the
-    # hub's Swap Device tool with the structured eligibility error, and the
-    # transient Swap Device instance must not leak.
+    # GROUP 4g: device_swap -- hub_call_device_swap over the hub's own swap endpoints
     # -----------------------------------------------------------------------
 
     def _create_swap_switch(self, label: str) -> tuple[str, str]:
@@ -13125,37 +13122,44 @@ def updated() {}
 
     @test("device_swap")
     def test_call_device_swap_exchanges_identities(self) -> None:
-        # Issue #505: the hub's Swap Device exchanges the two device records' identities (label,
-        # name, network id, state) and leaves every app reference on its id. The tool must verify
-        # that exchange -- the old dependent-count check reported failure after every real swap,
-        # and its retry hint swapped the devices back. Free-standing throwaway switches come from
+        # The hub exchanges the two device records' identities (label, name, network id, state) and
+        # leaves every app reference on its id. Free-standing throwaway devices come from
         # hub_create_device (BAT_E2E_ labels, so the purge reclaims them if this test dies).
-        type_id = self._driver_type_id("Virtual Switch")
         made = []
         try:
-            for suffix in ("Source", "Target"):
+            for suffix, driver in (("Source", "Virtual Switch"), ("Target", "Virtual Switch"),
+                                   ("Motion", "Virtual Motion Sensor")):
+                type_id = self._driver_type_id(driver)
                 created = self.client.call_tool("hub_manage_devices", {
                     "tool": "hub_create_device",
                     "args": {"deviceTypeId": type_id, "label": f"{PREFIX}Swap_{suffix}", "confirm": True}})
                 assert created.get("deviceId"), f"could not create the swap fixture: {created}"
                 made.append(str(created["deviceId"]))
-            src, tgt = made
+            src, tgt, motion = made
+            refused = self.client.call_tool_failure("hub_manage_devices", {
+                "tool": "hub_call_device_swap",
+                "args": {"fromDeviceId": src, "toDeviceId": motion, "confirm": True}})
+            assert "share a supported function" in refused.get("error", ""), refused
+            assert "notEligible" not in refused, refused
+            # The candidates are capped at 30, so a busy hub may not list this one.
+            options = {row.get("id") for row in refused.get("compatibleOptions") or []}
+            assert motion not in options and (tgt in options or refused["compatibleOptionCount"] > 30), refused
             app_id = self._create_native_rule("SwapRule", [native_change("trigger", capability="Switch", fields=[
                 native_field("tDev#", "capability.switch", [str(src)]), native_field("tstate#", "enum", "on")])])
             try:
                 before = {d: self.client.call_tool("hub_read_devices", {
                     "tool": "hub_get_device", "args": {"deviceId": d, "mode": "configuration",
-                                                       "fields": ["label", "deviceNetworkId"]}}) for d in made}
+                                                       "fields": ["label", "deviceNetworkId"]}}) for d in (src, tgt)}
                 result = self.client.call_tool("hub_manage_devices", {
                     "tool": "hub_call_device_swap",
                     "args": {"fromDeviceId": src, "toDeviceId": tgt, "confirm": True}})
-                assert result.get("success") is True and result.get("identityExchanged") is True, \
-                    f"swap of two free-standing switches did not report the identity exchange: {result}"
+                assert result.get("success") is True, f"swap of two free-standing switches failed: {result}"
                 assert result.get("swapped") == {"from": src, "to": tgt}, result
-                assert (result.get("fromDeviceDependents") or 0) >= 1, result
-                assert "toDeviceDependents" in result, result
-                assert (result.get("fromDevice") or {}).get("label") == f"{PREFIX}Swap_Target", result
-                assert (result.get("toDevice") or {}).get("label") == f"{PREFIX}Swap_Source", result
+                assert result["fromDevice"].get("name") == f"{PREFIX}Swap_Target", result
+                assert result["toDevice"].get("name") == f"{PREFIX}Swap_Source", result
+                assert str(app_id) in {str(a.get("id")) for a in result["fromDevice"].get("apps") or []}, \
+                    f"the hub's app list for {src} lacks the rule {app_id}: {result}"
+                assert "missingFeatures" not in result and "token" not in result, result
                 after_src = self.client.call_tool("hub_read_devices", {
                     "tool": "hub_get_device", "args": {"deviceId": src, "mode": "configuration",
                                                        "fields": ["label", "deviceNetworkId"]}})
@@ -13179,55 +13183,20 @@ def updated() {}
                 except Exception as exc:  # the BAT_E2E_ purge reclaims a leftover
                     print(f"    [CLEANUP] swap fixture {dev} not deleted: {exc}")
 
-    def _swap_device_instance_ids(self) -> set[str]:
-        """Ids of installed 'Swap Device' app instances (the transient instances the
-        direct/swapDevice alias creates on every resolve). A single un-cursored
-        hub_list_apps call returns the FULL flattened instance list (pagination only
-        kicks in once a cursor is passed); includeHidden covers a pending
-        (installed:false) transient instance, should the hub list it as hidden."""
-        listing = self.client.call_tool("hub_read_apps_code", {
-            "tool": "hub_list_apps", "args": {"filter": "builtin", "includeHidden": True},
-        })
-        return {
-            str(a.get("id"))
-            for a in (listing.get("apps") or [])
-            if isinstance(a, dict)
-            and "swap device" in f"{a.get('type') or ''} {a.get('name') or ''}".lower()
-        }
-
     @test("device_swap")
     def test_call_device_swap_child_device_ineligibility(self) -> None:
-        # The hub's built-in Swap Device app offers only FREE-STANDING devices in its pickers
-        # (and oldDev additionally lists only devices referenced by at least one app) -- devices
-        # owned as another app's child/component device appear in NEITHER list (verified live on
-        # fw 2.5.0.143). hub_manage_virtual_device creates MCP child devices, so this scenario
-        # pins the eligibility refusal: the direct-alias resolver (transient Swap Device instance
-        # creation), the wizard configure/json fetch, the oldDev eligibility pre-check, the
-        # structured error envelope, and the transient-instance cleanup. The success path uses
-        # hub_create_device fixtures (test_call_device_swap_exchanges_identities).
+        # hub_manage_virtual_device creates MCP child devices, which the hub never offers for swapping.
         id_a, dni_a = self._create_swap_switch(f"{PREFIX}Swap_A")
         id_b, dni_b = self._create_swap_switch(f"{PREFIX}Swap_B")
         try:
-            swap_instances_before = self._swap_device_instance_ids()
-
             # A success here means the hub's eligibility rules changed.
             result = self.client.call_tool_failure("hub_manage_devices", {
                 "tool": "hub_call_device_swap",
                 "args": {"fromDeviceId": id_a, "toDeviceId": id_b, "confirm": True},
             })
-            blob = f"{result.get('error') or ''} {result.get('note') or ''}".lower()
-            assert "does not offer" in blob or "child" in blob, \
-                f"ineligibility failure does not name the eligibility rule: {result}"
-
-            # Cleanup contract: the failed call must not leak its transient Swap
-            # Device instance into the hub's Apps list. Compared as a before/after
-            # id-set delta so pre-existing leaked instances (prior runs, manual UI
-            # visits) cannot false-fail the run.
-            leaked = self._swap_device_instance_ids() - swap_instances_before
-            assert not leaked, \
-                f"hub_call_device_swap leaked transient Swap Device instance(s): {sorted(leaked)}"
-
-            print(f"    DEVICE_SWAP ok -- child-device fixture {id_a} refused as ineligible, no instance leak")
+            assert "eligible devices" in result.get("error", ""), result
+            assert result.get("notEligible") == [id_a, id_b], result
+            print(f"    DEVICE_SWAP ok -- child-device fixtures {id_a}, {id_b} refused as ineligible")
         finally:
             for dni in (dni_a, dni_b):
                 try:

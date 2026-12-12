@@ -8118,6 +8118,23 @@ private Integer _httpStatusOf(Exception e) {
     try { return resp?.status as Integer } catch (Exception ignore) { return null }
 }
 
+// A refused hub request answers with {"message": ...}; that reason is what the caller can act on.
+private String _hubErrorMessage(Exception e) {
+    def message = null
+    try {
+        def resp = e.response
+        def data = resp?.data
+        if (data instanceof Map) message = data.message
+        else if (data != null) {
+            String text = _readRespText(resp)
+            def parsed = null
+            try { parsed = text ? new groovy.json.JsonSlurper().parseText(text) : null } catch (Exception ignored) { }
+            message = (parsed instanceof Map) ? parsed.message : text
+        }
+    } catch (Exception ignored) { }
+    return (message ?: e.message ?: e.class.simpleName).toString().take(200)
+}
+
 /**
  * Check if an exception indicates an auth failure that should be retried with a fresh cookie.
  * If so, clears the cached cookie and returns true.
@@ -8194,7 +8211,7 @@ private _hubRequest(String method, String path, Map opts = [:]) {
     if (opts.query) params.query = opts.query
     if (opts.requestContentType) params.requestContentType = opts.requestContentType
     if (opts.followRedirects != null) params.followRedirects = opts.followRedirects
-    def headers = [:]
+    def headers = [:] + (opts.headers ?: [:])
     if (opts.keepAlive) headers["Connection"] = "keep-alive"
     if (cookie || opts.cookie) headers["Cookie"] = [cookie, opts.cookie].findAll { it }.join("; ")
     if (headers) params.headers = headers
@@ -8247,7 +8264,7 @@ private _hubRequest(String method, String path, Map opts = [:]) {
             }
         }
         _hubRtOutcome = e.class.simpleName
-        if (shouldRetryWithFreshCookie(e, opts.isRetry)) {
+        if (shouldRetryWithFreshCookie(e, opts.isRetry == true)) {
             // Log this attempt on its own before recursing, so the outer finally does not
             // fold the retry's duration into the failed attempt's line.
             _hubRtLogged = true
@@ -8337,62 +8354,6 @@ def hubInternalGetRaw(String path, Map query = null, int timeout = 30, boolean i
     // followRedirects:false + handle3xx so the 302 Location header (new-child id) is readable.
     _hubRequest('GET', path, [query: query, timeout: timeout, returnShape: 'struct',
                               followRedirects: false, handle3xx: true, isRetry: isRetry])
-}
-
-/**
- * Resolve a name-addressed installed-app alias to its instance id via the
- * hub's /installedapp/direct/<alias> redirect chain (two explicit hops):
- *   GET /installedapp/direct/<alias>  -> 302 Location: /installedapp/create/<typeId>
- *   GET /installedapp/create/<typeId> -> 302 Location: /installedapp/configure/<instanceId>
- * Returns the instance id, or null on any failure (non-redirect status,
- * missing/unparseable Location, exception) so callers can fall back to other
- * discovery. The configure page itself is never fetched -- the id lives in
- * the Location header, and following further would render HTML for nothing.
- *
- * Get-or-create caveat: the create hop is the hub's "open this app" flow.
- * For singleton system apps (e.g. hubVariables) it returns the EXISTING
- * instance every time, so probing is side-effect free. For transient tool
- * apps (e.g. swapDevice) every call CREATES a fresh instance -- callers own
- * cleanup of any instance they don't drive to completion.
- */
-private Integer _resolveDirectAppId(String alias) {
-    def path = "/installedapp/direct/${alias}"
-    // Two hops max: direct -> create -> configure. Each hop re-validates the
-    // redirect shape so a hub that auto-followed an absolute Location (200
-    // with no Location header -- see hubInternalGetRaw's caveat) degrades to
-    // null instead of mis-parsing an HTML body.
-    for (int hop = 1; hop <= 2; hop++) {
-        def resp = null
-        try {
-            resp = hubInternalGetRaw(path)
-        } catch (Exception e) {
-            mcpLog("debug", "hub-admin", "_resolveDirectAppId(${alias}): hop ${hop} GET ${path} threw ${e.toString()}")
-            mcpLog("warn", "hub-admin", "_resolveDirectAppId(${alias}) -> null: hop ${hop} GET threw ${e.class.simpleName}: ${e.message}")
-            return null
-        }
-        Integer status = null
-        try { status = resp?.status as Integer } catch (Exception ignore) { status = null }
-        def location = resp?.location?.toString()
-        if (status == null || status < 300 || status >= 400 || !location) {
-            mcpLog("debug", "hub-admin", "_resolveDirectAppId(${alias}): hop ${hop} ${path} status=${status} location=${location} -- not a redirect")
-            mcpLog("warn", "hub-admin", "_resolveDirectAppId(${alias}) -> null: hop ${hop} returned status=${status} instead of a redirect -- a 200 with no Location usually means the hub auto-followed an absolute Location (hubInternalGetRaw caveat)")
-            return null
-        }
-        def cfg = (location =~ /\/installedapp\/configure\/(\d+)/)
-        if (cfg) return cfg[0][1] as Integer
-        def create = (location =~ /\/installedapp\/create\/(\d+)/)
-        if (create && hop == 1) {
-            // Rebuild the hop-2 path from the captured type id rather than
-            // following the Location verbatim -- normalizes absolute URLs and
-            // guarantees we never follow past the expected chain.
-            path = "/installedapp/create/${create[0][1]}"
-            continue
-        }
-        mcpLog("debug", "hub-admin", "_resolveDirectAppId(${alias}): hop ${hop} unexpected Location ${location}")
-        mcpLog("warn", "hub-admin", "_resolveDirectAppId(${alias}) -> null: hop ${hop} redirected to an unexpected Location shape -- the direct/create/configure chain may have changed on this firmware (the debug-logging toggle surfaces the raw Location in the hub logs)")
-        return null
-    }
-    return null
 }
 
 /**
@@ -8510,6 +8471,11 @@ private Map _httpFetchUrl(String url) {
  */
 def hubInternalPost(String path, Map body = null, int timeout = 30, boolean isRetry = false) {
     _hubRequest('POST', path, [body: body, timeout: timeout, returnShape: 'text', isRetry: isRetry])
+}
+
+// A body-less POST that carries extra request headers.
+def hubInternalPostWithHeaders(String path, Map headers, int timeout = 120) {
+    _hubRequest('POST', path, [headers: headers, timeout: timeout, returnShape: 'text'])
 }
 
 /**
@@ -12057,11 +12023,13 @@ A malformed `waitFor` spec is rejected before the command fires, so the device i
 
 ### hub_call_device_swap
 
-Drives the hub's built-in Swap Device tool; use to move automations onto new hardware or swap out a failing device without editing each automation.
+Runs the hub's own Swap Device: use it to move automations onto new hardware or swap out a failing device without editing each automation.
 
-The hub exchanges the two device records' identities -- name, label, network id, driver, room, notes and current state; event history stays with the id -- and leaves every app and rule reference on its id. Afterwards `fromDeviceId` (the id its apps use) is the replacement hardware, and `toDeviceId` holds the old device's identity, so any app that used `toDeviceId` now runs on the OLD hardware. Check `hub_get_device(mode='details', sections=['relationships'])` for BOTH ids before swapping. The tool verifies the swap by that exchange and returns `swapped`, `identityExchanged`, the post-swap `fromDevice` / `toDevice`, and `fromDeviceDependents` / `toDeviceDependents` (how many apps used each id before the swap); it suggests removing `toDeviceId` only when nothing used it. Running it again swaps the devices back, so never retry a swap whose outcome is unconfirmed -- inspect both devices with `hub_get_device` first. The swap runs when the hub renders the transient Swap Device instance's page, and every render swaps again, so the tool renders it once and deletes it; a `leftoverSwapInstance` in the result must be deleted without opening its page.
+The hub exchanges the two device records' identities -- name, label, network id, driver, room, notes and current state; event history stays with the id -- and leaves every app and rule reference on its id. Afterwards `fromDeviceId` (the id its apps use) is the replacement hardware, and `toDeviceId` holds the old device's identity, so any app that used `toDeviceId` now runs on the OLD hardware. Check `hub_get_device(mode='details', sections=['relationships'])` for BOTH ids before swapping.
 
-The hub only offers compatible replacement devices: an incompatible toDeviceId fails with a structured error listing the compatible options. Child devices (including every MCP-created virtual device) are not eligible.
+The result gives `fromDevice` and `toDevice`, each with its id, its name after the swap and `apps`, the hub's own list of the apps that use that id. The list includes this MCP server and the hub's automatic dashboards (All Devices, Devices without room), so an entry does not always mean an automation. `missingFeatures` lists functions the replacement lacks.
+
+The two devices must share at least one function (Switch, SwitchLevel, ...). When the hub refuses a pair, `error` is the hub's own reason, with either `notEligible` (ids the hub does not offer for swapping) or `compatibleOptions` (devices that would work). A device owned by an app, including every virtual device made with `hub_manage_virtual_device`, is never eligible. Running the swap again reverses it, so never retry when the result says the hub did not confirm it -- compare both devices with `hub_get_device` first.
 
 ### hub_call_device_replace
 

@@ -341,11 +341,13 @@ A malformed `waitFor` spec is rejected before the command fires, so the device i
 
 ### hub_call_device_swap
 
-Drives the hub's built-in Swap Device tool; use to move automations onto new hardware or swap out a failing device without editing each automation.
+Runs the hub's own Swap Device: use it to move automations onto new hardware or swap out a failing device without editing each automation.
 
-The hub exchanges the two device records' identities -- name, label, network id, driver, room, notes and current state; event history stays with the id -- and leaves every app and rule reference on its id. Afterwards `fromDeviceId` (the id its apps use) is the replacement hardware, and `toDeviceId` holds the old device's identity, so any app that used `toDeviceId` now runs on the OLD hardware. Check `hub_get_device(mode='details', sections=['relationships'])` for BOTH ids before swapping. The tool verifies the swap by that exchange and returns `swapped`, `identityExchanged`, the post-swap `fromDevice` / `toDevice`, and `fromDeviceDependents` / `toDeviceDependents` (how many apps used each id before the swap); it suggests removing `toDeviceId` only when nothing used it. Running it again swaps the devices back, so never retry a swap whose outcome is unconfirmed -- inspect both devices with `hub_get_device` first. The swap runs when the hub renders the transient Swap Device instance's page, and every render swaps again, so the tool renders it once and deletes it; a `leftoverSwapInstance` in the result must be deleted without opening its page.
+The hub exchanges the two device records' identities -- name, label, network id, driver, room, notes and current state; event history stays with the id -- and leaves every app and rule reference on its id. Afterwards `fromDeviceId` (the id its apps use) is the replacement hardware, and `toDeviceId` holds the old device's identity, so any app that used `toDeviceId` now runs on the OLD hardware. Check `hub_get_device(mode='details', sections=['relationships'])` for BOTH ids before swapping.
 
-The hub only offers compatible replacement devices: an incompatible toDeviceId fails with a structured error listing the compatible options. Child devices (including every MCP-created virtual device) are not eligible.
+The result gives `fromDevice` and `toDevice`, each with its id, its name after the swap and `apps`, the hub's own list of the apps that use that id. The list includes this MCP server and the hub's automatic dashboards (All Devices, Devices without room), so an entry does not always mean an automation. `missingFeatures` lists functions the replacement lacks.
+
+The two devices must share at least one function (Switch, SwitchLevel, ...). When the hub refuses a pair, `error` is the hub's own reason, with either `notEligible` (ids the hub does not offer for swapping) or `compatibleOptions` (devices that would work). A device owned by an app, including every virtual device made with `hub_manage_virtual_device`, is never eligible. Running the swap again reverses it, so never retry when the result says the hub did not confirm it -- compare both devices with `hub_get_device` first.
 
 ### hub_call_device_replace
 

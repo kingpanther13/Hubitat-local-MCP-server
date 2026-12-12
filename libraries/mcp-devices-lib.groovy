@@ -4000,177 +4000,106 @@ def toolCallDeviceSwap(args) {
     if (!fromId) throw new IllegalArgumentException("fromDeviceId is required")
     if (!toId) throw new IllegalArgumentException("toDeviceId is required")
     if (fromId == toId) throw new IllegalArgumentException("fromDeviceId and toDeviceId must be different devices")
-    boolean fromListed = _requireDeviceToolAccess(fromId)
-    boolean toListed = _requireDeviceToolAccess(toId)
-    // Resolve both permissions before any native request, and verify bypass-only
-    // identities before the direct alias creates a transient Swap Device instance.
-    for (def entry in [[id: fromId, listed: fromListed], [id: toId, listed: toListed]]) {
-        if (!entry.listed) {
-            def metadata = _fetchDeviceFullJson(entry.id)
-            if (!(metadata?.device instanceof Map) || metadata.device.id?.toString() != entry.id) {
-                return [success: false, error: "Device metadata could not be verified for ${entry.id}.",
-                        note: "Verify the device exists in the native Devices page and retry. Nothing was swapped."]
-            }
-        }
-    }
+    _requireDeviceToolAccess(fromId)
+    _requireDeviceToolAccess(toId)
 
-    // The hub's Swap Device exchanges the two device records' identities (label, name, DNI,
-    // state, create time) and leaves every app reference on its id, so verification compares
-    // each device's identity before and after the click. The before-count is the reported
-    // blast radius: the apps that referenced fromDeviceId now drive the replacement.
-    def fromBefore = _deviceSwapSnapshot(fromId)
-    def toBefore = _deviceSwapSnapshot(toId)
-    // Without both identities the outcome cannot be checked, and an unchecked swap cannot be safely retried.
-    def unread = [[fromId, fromBefore], [toId, toBefore]]
-        .findAll { it[1] == null || (it[1].dni == null && it[1].createTime == null) }.collect { it[0] }
-    if (unread) {
-        return [success: false,
-                error: "Device(s) ${unread.join(', ')} could not be read before the swap, so its outcome could not be verified. Nothing was swapped.".toString(),
-                note: "Check the device(s) with hub_get_device, then retry."]
-    }
-    def beforeCount = fromBefore?.dependents
-    mcpLog("info", "device-swap", "Swap requested: ${fromId} -> ${toId}; ${beforeCount == null ? 'unknown' : beforeCount} dependent app(s) before swap")
-
-    def appId = _resolveDirectAppId("swapDevice")
-    if (appId == null) {
-        return [success: false,
-                error: "Could not open the built-in Swap Device tool (direct/swapDevice did not resolve to an app instance).",
-                note: "Likely causes: the firmware does not expose the direct/swapDevice alias, the redirect chain shape changed, or the hub auto-followed an absolute Location (200 with no Location header). A hub-admin warn log entry summarizes which; hub_set_log_level(level=info) captures per-hop detail on retry. Verify Settings > Swap Apps Device exists in the hub UI, then retry. Nothing was swapped."]
-    }
-    mcpLog("info", "device-swap", "Swap Device transient instance ${appId} opened")
-
+    String path = "/hub2/swapDevice/${fromId}/${toId}".toString()
+    def review = null
     try {
-        // Eligibility pre-check: the Swap Device page only offers oldDev candidates
-        // that are referenced by at least one app AND not owned as another app's
-        // child/component device (verified live on fw 2.5.0.143). Every MCP-created
-        // virtual device is a child device of this app, so it never appears.
-        def oldDevOptions = _deviceSwapEnumOptions(_deviceSwapFindInput(_rmFetchConfigJson(appId, "mainPage"), "oldDev"))
-        if (!oldDevOptions.any { it.id == fromId }) {
-            mcpLog("warn", "device-swap", "fromDeviceId ${fromId} not among ${oldDevOptions.size()} swappable oldDev option(s) -- closing instance ${appId}")
-            _deviceSwapCleanup(appId)
-            return [success: false,
-                    error: "The hub's Swap Device tool does not offer device ${fromId} as swappable.",
-                    oldDevOptionCount: oldDevOptions.size(),
-                    note: "Swap Device only offers devices that are referenced by at least one app AND not owned as another app's child/component device. MCP-created virtual devices (hub_manage_virtual_device) are child devices and are always ineligible. Pick a free-standing fromDeviceId, or check hub_get_device(deviceId=${fromId}, mode='details', sections=['relationships']) to confirm an app references it. Nothing was swapped; the transient instance was closed."]
-        }
-
-        def applied = []
-        def skipped = []
-        _rmWriteSettingOnPage(appId, "mainPage", "oldDev", fromId, applied, null, skipped)
-        def oldDevSkip = skipped.find { it.key == "oldDev" }
-        if (oldDevSkip) {
-            _deviceSwapCleanup(appId)
-            return [success: false,
-                    error: "Swap Device page did not accept the oldDev selection (${oldDevSkip.reason}).",
-                    note: "Hub firmware may have renamed the device pickers on the Swap Device page. Nothing was swapped; the transient instance was closed."]
-        }
-        mcpLog("info", "device-swap", "oldDev=${fromId} written on instance ${appId}")
-
-        // The hub fills newDev's options with compatible replacements only
-        // after oldDev lands — this re-fetch IS the compatibility check.
-        def cfg = _rmFetchConfigJson(appId, "mainPage")
-        def options = _deviceSwapEnumOptions(_deviceSwapFindInput(cfg, "newDev"))
-        if (!options.any { it.id == toId }) {
-            mcpLog("warn", "device-swap", "toDeviceId ${toId} not among ${options.size()} compatible replacement(s) for ${fromId} -- closing instance ${appId}")
-            _deviceSwapCleanup(appId)
-            return [success: false,
-                    error: options.isEmpty()
-                        ? "The hub offered NO compatible replacement devices for ${fromId}."
-                        : "Device ${toId} is not a compatible replacement for ${fromId} -- the hub did not offer it.",
-                    compatibleOptions: options.take(30),
-                    compatibleOptionCount: options.size(),
-                    note: "The Swap Device tool only offers devices with compatible capabilities, and excludes devices owned as another app's child/component device -- toDeviceId may be an app child device (every MCP-created virtual device is one). Pick a toDeviceId from compatibleOptions${options.size() > 30 ? " (showing first 30 of ${options.size()})" : ""}, or choose free-standing replacement hardware of the same device class. Nothing was swapped."]
-        }
-
-        _rmWriteSettingOnPage(appId, "mainPage", "newDev", toId, applied, null, skipped)
-        def newDevSkip = skipped.find { it.key == "newDev" }
-        if (newDevSkip) {
-            _deviceSwapCleanup(appId)
-            return [success: false,
-                    error: "Swap Device page did not accept the newDev selection (${newDevSkip.reason}).",
-                    note: "The replacement was offered but the write did not land -- likely a transient hub blip. Nothing was swapped; the transient instance was closed. Retry the call."]
-        }
-        mcpLog("info", "device-swap", "newDev=${toId} written on instance ${appId}")
-
-        // The swap-action button only renders once both pickers are set, and
-        // its name is firmware-defined — discover it instead of hardcoding.
-        def buttons = _deviceSwapActionButtons(_rmFetchConfigJson(appId, "mainPage"))
-        if (buttons.size() != 1) {
-            mcpLog("warn", "device-swap", "Expected exactly one swap-action button, found ${buttons.size()} ${buttons} -- closing instance ${appId}")
-            _deviceSwapCleanup(appId)
-            return [success: false,
-                    error: buttons.isEmpty()
-                        ? "No swap-action button appeared after selecting both devices -- the hub did not unlock the swap."
-                        : "Ambiguous Swap Device page: ${buttons.size()} action buttons found (${buttons.join(', ')}); refusing to click blindly.",
-                    buttonsFound: buttons,
-                    note: "Hub firmware may have changed the Swap Device page layout. Nothing was swapped; the transient instance was closed. Verify the swap manually via Settings > Swap Apps Device and report the button names with hub_report_issue if this persists."]
-        }
-        mcpLog("info", "device-swap", "Clicking swap action '${buttons[0]}' on instance ${appId}")
-        _rmClickAppButton(appId, buttons[0], null, "mainPage")
-
-        // This render PERFORMS the swap: the click only arms it, and every render of the instance
-        // swaps the two devices again (live, fw 2.5.2.129: render 1 swapped, render 2 swapped back).
-        // Render exactly once, then delete the instance before anything can render it again.
-        def instanceGone = false
-        try {
-            _rmFetchConfigJson(appId, "mainPage")
-        } catch (Exception e) {
-            instanceGone = true
-            mcpLog("warn", "device-swap", "post-click render threw ${e.class.simpleName}: ${e.message} -- the identity read-back below decides whether the swap ran")
-        }
-        boolean instanceDeleted = _deviceSwapCleanup(appId)
-
-        def fromAfter = _deviceSwapSnapshot(fromId)
-        def toAfter = _deviceSwapSnapshot(toId)
-        def outcome = _deviceSwapIdentityOutcome(fromBefore, toBefore, fromAfter, toAfter)
-        def leftover = { Map r ->
-            if (!instanceDeleted) {
-                r.leftoverSwapInstance = appId
-                r.warning = "The transient Swap Device instance ${appId} could not be deleted. Do NOT open it in the hub UI: every render of its page swaps the two devices again. Delete it with hub_delete_native_app(appId=${appId}, force=true).".toString()
-            }
-            return r
-        }
-        if (outcome == "unchanged") {
-            return leftover([success: false, verified: true,
-                    error: "The Swap Device action was clicked but neither device changed identity -- nothing was swapped.",
-                    note: "Both devices kept their own label and network id. Check that both still exist and are compatible (hub_get_device), then retry."])
-        }
-        if (outcome != "exchanged") {
-            return leftover([success: false, verified: false,
-                    error: "The Swap Device action was clicked but the swap could not be confirmed (${outcome == 'unreadable' ? 'a device could not be read back' : 'the two devices did not cleanly trade identities'}).",
-                    note: "Inspect devices ${fromId} and ${toId} with hub_get_device before doing anything else. Do NOT simply retry: if the swap did take, running it again swaps the devices back."])
-        }
-        mcpLog("info", "device-swap", "Swap ${fromId} -> ${toId} complete; identities exchanged; post-click render ${instanceGone ? 'threw' : 'ran'}; instance ${instanceDeleted ? 'deleted' : 'NOT deleted'}")
-        def toDeps = toBefore?.dependents
-        String toNote = (toDeps == 0) ?
-            "Device ${toId} now carries the old device's identity ('${toAfter.label}'); nothing used it before the swap, so it can be removed once you confirm the automations behave." :
-            (toBefore?.onlySelf ?
-                "Device ${toId} now carries the old device's identity ('${toAfter.label}'); only this MCP server's device selection used it, nothing else, so it can be removed once you confirm the automations behave." :
-            (toDeps == null ?
-                "Device ${toId} now carries the old device's identity ('${toAfter.label}'); apps that used it now run on the OLD hardware -- check its apps with hub_get_device(deviceId=${toId}, mode='details', sections=['relationships']) before removing it." :
-                "Device ${toId} now carries the old device's identity ('${toAfter.label}'), and the ${toDeps} app(s) that used it now run on the OLD hardware -- re-point them (hub_get_device(deviceId=${toId}, mode='details', sections=['relationships']) lists them) before removing it."))
-        def result = [success: true,
-                      swapped: [from: fromId, to: toId],
-                      identityExchanged: true,
-                      verified: true,
-                      fromDevice: [id: fromId, label: fromAfter.label, deviceNetworkId: fromAfter.dni],
-                      toDevice: [id: toId, label: toAfter.label, deviceNetworkId: toAfter.dni],
-                      fromDeviceDependents: beforeCount,
-                      toDeviceDependents: toDeps,
-                      note: "The hub exchanged the two devices' identities (name, label, network id, driver, room, current state; event history stays with the id). Every app that referenced device ${fromId} still references id ${fromId}, which now carries the replacement's identity ('${fromAfter.label}') and hardware. ${toNote} Running the swap again would swap them back.".toString()]
-        return leftover(result)
+        review = _deviceSwapParse(hubInternalGet(path), fromId, toId)
     } catch (Exception e) {
-        mcpLogError("device-swap", "hub_call_device_swap ${fromId} -> ${toId} failed", e)
-        boolean closed = _deviceSwapCleanup(appId)
-        def failed = [success: false,
-                error: "Device swap failed: ${e.message}",
-                note: "The swap may or may not have committed: app references stay on their ids either way, so compare devices ${fromId} and ${toId} with hub_get_device (label and network id) -- if they traded, the swap ran. Do NOT retry before checking; a second swap swaps them back.".toString()]
-        if (!closed) {
-            failed.leftoverSwapInstance = appId
-            failed.warning = "The transient Swap Device instance ${appId} could not be deleted. Do NOT open it in the hub UI: every render of its page swaps the two devices again. Delete it with hub_delete_native_app(appId=${appId}, force=true).".toString()
+        Integer status = _httpStatusOf(e)
+        if (status == 409) return _deviceSwapRefusal(fromId, toId, _hubErrorMessage(e))
+        mcpLogError("device-swap", "review of ${fromId} -> ${toId} failed", e)
+        if (status == 404) {
+            return [success: false, error: "This hub's firmware has no device swap endpoint.",
+                    note: "Nothing was swapped. Update the hub firmware (hub_update_firmware), then retry."]
         }
-        return failed
+        return [success: false, error: "The hub could not review the swap: ${_hubErrorMessage(e)}".toString(),
+                note: "Nothing was swapped. Check both devices with hub_get_device, then retry."]
     }
+    if (!review?.token) {
+        mcpLog("warn", "device-swap", "review of ${fromId} -> ${toId} was not usable")
+        return [success: false, error: "The hub's swap review did not describe devices ${fromId} and ${toId}.".toString(),
+                note: "Nothing was swapped. Check both devices with hub_get_device and the Hub Security credentials, then retry."]
+    }
+
+    boolean confirmed = false
+    String failure = "the hub's answer was not a swap result"
+    try {
+        confirmed = _deviceSwapParse(hubInternalPostWithHeaders(path, ["X-Hubitat-Swap-Review": review.token.toString()]), fromId, toId) != null
+    } catch (Exception e) {
+        failure = _hubErrorMessage(e)
+        // The hub checks the review before it swaps, so these two answers mean nothing was changed.
+        if (_httpStatusOf(e) in [400, 409]) {
+            mcpLog("warn", "device-swap", "hub refused swap ${fromId} -> ${toId}: ${failure}")
+            return [success: false, error: failure,
+                    note: "Nothing was swapped. The call reviews the devices again each time, so it is safe to repeat."]
+        }
+    }
+    if (!confirmed) {
+        mcpLog("error", "device-swap", "outcome of swap ${fromId} -> ${toId} is unknown: ${failure}")
+        return [success: false, error: "The hub did not confirm the swap: ${failure}".toString(),
+                note: "The swap may have run. Compare devices ${fromId} and ${toId} with hub_get_device: if they traded labels and network ids, it did. Do NOT retry before checking, because a second swap reverses the first.".toString()]
+    }
+
+    mcpLog("info", "device-swap", "Swapped ${fromId} -> ${toId}")
+    def side = { String id, Map apps, Map identity ->
+        [id: id, name: identity.name, apps: (apps.apps instanceof List) ? apps.apps.collect { [id: it?.id, name: it?.name] } : null]
+    }
+    def result = [success: true, swapped: [from: fromId, to: toId],
+                  fromDevice: side(fromId, review.original, review.replacement),
+                  toDevice: side(toId, review.replacement, review.original)]
+    def missing = (review.original.features ?: []) - (review.replacement.features ?: [])
+    if (missing) result.missingFeatures = missing
+    result.note = ("The apps listed under fromDevice now run on '${review.replacement.name}'; those under toDevice now run on '${review.original.name}', so re-point them before removing that hardware." +
+        (missing ? " The replacement lacks missingFeatures: check the fromDevice apps that use them." : "") +
+        " Running the swap again reverses it.").toString()
+    return result
+}
+
+// A swap review or result for exactly these two devices, or null. The body holds the review token,
+// so it never goes into an error or a log.
+private Map _deviceSwapParse(raw, String fromId, String toId) {
+    def parsed = null
+    try { parsed = raw ? new groovy.json.JsonSlurper().parseText(raw.toString()) : null } catch (Exception ignored) { }
+    boolean matches = parsed instanceof Map && parsed.original instanceof Map && parsed.replacement instanceof Map &&
+        parsed.original.id?.toString() == fromId && parsed.replacement.id?.toString() == toId
+    return matches ? (Map) parsed : null
+}
+
+// The hub refuses a pair with one line and no detail; its eligible-device list says which device is the problem.
+private Map _deviceSwapRefusal(String fromId, String toId, String hubMessage) {
+    mcpLog("warn", "device-swap", "hub refused to review swap ${fromId} -> ${toId}: ${hubMessage}")
+    def out = [success: false, error: hubMessage]
+    def eligible = null
+    try {
+        def parsed = new groovy.json.JsonSlurper().parseText(hubInternalGet("/hub2/swapDevice/devices"))
+        if (parsed instanceof List) eligible = parsed.findAll { it instanceof Map }
+    } catch (Exception e) {
+        mcpLog("warn", "device-swap", "eligible-device read failed: ${e.message}")
+    }
+    if (eligible == null) {
+        out.note = "Nothing was swapped. The hub's list of swappable devices could not be read, so the reason may be either device."
+        return out
+    }
+    def notEligible = [fromId, toId].findAll { id -> !eligible.any { it.id?.toString() == id } }
+    if (notEligible) {
+        out.notEligible = notEligible
+        out.note = "Nothing was swapped. The hub does not offer the notEligible device(s) for swapping. A device owned by an app is never eligible, which includes every virtual device made with hub_manage_virtual_device."
+        return out
+    }
+    def features = eligible.find { it.id?.toString() == fromId }.features ?: []
+    def allowedIds = _bypassEnabled() ? null : (((selectedDevices ?: []) + (getChildDevices() ?: [])).collect { it.id?.toString() } as Set)
+    def options = eligible.findAll { row ->
+        String id = row.id?.toString()
+        id != fromId && (allowedIds == null || allowedIds.contains(id)) && (row.features ?: []).any { it in features }
+    }
+    out.compatibleOptions = options.take(30).collect { [id: it.id?.toString(), name: it.name, features: it.features] }
+    out.compatibleOptionCount = options.size()
+    out.note = options ? "Nothing was swapped. Pick toDeviceId from compatibleOptions, the devices that share a function with fromDeviceId." :
+        "Nothing was swapped. No other device within current MCP device access shares a function with fromDeviceId."
+    return out
 }
 
 def toolCallDeviceReplace(args) {
@@ -4243,107 +4172,6 @@ def toolCallDeviceReplace(args) {
         mcpLogError("device-replace", "replace ${oldId} -> ${newId} failed", e)
         return [success: false, error: "Device replace failed: ${e.message}",
                 note: "Verify the device ids and Hub Security credentials. The replace may not have committed -- check hub_get_device(deviceId=${oldId})."]
-    }
-}
-
-// One /device/fullJson read per device: the dependent count (blast radius) plus the identity
-// fields the swap exchanges. Null when the read fails.
-private Map _deviceSwapSnapshot(String deviceId) {
-    try {
-        def responseText = hubInternalGet("/device/fullJson/${deviceId}")
-        if (!responseText) return null
-        def parsed = new groovy.json.JsonSlurper().parseText(responseText)
-        if (!(parsed instanceof Map)) return null
-        // Unknown stays null: a missing count must not read as "nothing uses this device".
-        Integer dependents = (parsed.appsUsing instanceof List) ? (parsed.appsUsing as List).size() : null
-        try {
-            if (parsed.appsUsingCount != null) dependents = parsed.appsUsingCount as Integer
-        } catch (NumberFormatException ignored) { }
-        // True when the only app using the device is this server, through its own device selection.
-        def selfId = app?.id?.toString()
-        boolean onlySelf = dependents == 1 && selfId && (parsed.appsUsing instanceof List) &&
-            (parsed.appsUsing as List).any { it instanceof Map && it.id?.toString() == selfId }
-        def dev = (parsed.device instanceof Map) ? parsed.device : [:]
-        return [dependents: dependents, onlySelf: onlySelf, dni: dev.deviceNetworkId?.toString(),
-                createTime: dev.createTime?.toString(), label: dev.label?.toString()]
-    } catch (Exception e) {
-        mcpLog("warn", "device-swap", "snapshot read failed for device ${deviceId} (${e.message}) -- swap verification degraded")
-        return null
-    }
-}
-
-// exchanged | unchanged | unreadable | inconsistent. Network ids are unique per device, so a
-// clean swap is each device now carrying the other's network id (create time as the fallback
-// identity when a network id is missing).
-private String _deviceSwapIdentityOutcome(Map fromBefore, Map toBefore, Map fromAfter, Map toAfter) {
-    if (fromBefore == null || toBefore == null || fromAfter == null || toAfter == null) return "unreadable"
-    for (key in ["dni", "createTime"]) {
-        def fb = fromBefore[key], tb = toBefore[key], fa = fromAfter[key], ta = toAfter[key]
-        if (fb == null || tb == null || fa == null || ta == null || fb == tb) continue
-        if (fa == tb && ta == fb) return "exchanged"
-        if (fa == fb && ta == tb) return "unchanged"
-        return "inconsistent"
-    }
-    return "unreadable"
-}
-
-// Raw input descriptor lookup on a configure/json page. _rmCollectInputSchema
-// drops `options`, which the compatibility check needs.
-private Map _deviceSwapFindInput(Map cfg, String name) {
-    for (s in (cfg?.configPage?.sections ?: [])) {
-        for (i in (s?.input ?: [])) {
-            if (i instanceof Map && i.name?.toString() == name) return i
-        }
-    }
-    return null
-}
-
-// Normalize an enum input's options to [[id, label], ...]. The hub renders
-// device options as a list of single-entry maps ([{<deviceId>: <label>}, ...]);
-// tolerate a plain map too in case firmware flattens the shape.
-private List _deviceSwapEnumOptions(Map input) {
-    def out = []
-    def opts = input?.options
-    if (opts instanceof Map) {
-        opts.each { k, v -> out << [id: k?.toString(), label: v?.toString()] }
-    } else if (opts instanceof List) {
-        for (opt in opts) {
-            if (opt instanceof Map) {
-                opt.each { k, v -> out << [id: k?.toString(), label: v?.toString()] }
-            }
-        }
-    }
-    return out
-}
-
-// All type:button inputs on the page except the Cancel button (closeApp).
-// After both pickers are set the hub reveals exactly one swap-action button.
-private List _deviceSwapActionButtons(Map cfg) {
-    def names = []
-    for (s in (cfg?.configPage?.sections ?: [])) {
-        for (i in (s?.input ?: [])) {
-            if (i instanceof Map && i.type?.toString() == "button" && i.name && i.name.toString() != "closeApp") {
-                names << i.name.toString()
-            }
-        }
-    }
-    return names
-}
-
-// Remove the transient Swap Device instance. The Cancel button (closeApp) does NOT
-// reap a pending (installed:false) instance -- verified live on fw 2.5.0.143; only
-// /installedapp/delete/<id> does. Never throws: cleanup runs on failure paths where
-// the original error must win.
-private boolean _deviceSwapCleanup(Integer appId) {
-    try {
-        hubInternalGetRaw("/installedapp/delete/${appId}")
-        mcpLog("info", "device-swap", "Transient Swap Device instance ${appId} deleted")
-        return true
-    } catch (Exception e) {
-        // error (not warn) so the orphan-leak case is queryable at the default error-only MCP log level.
-        // Not harmless: rendering a leftover instance's page performs the swap again.
-        mcpLogError("device-swap", "Delete of Swap Device instance ${appId} failed -- opening it in the hub UI would swap the devices again", e)
-        return false
     }
 }
 
@@ -4513,7 +4341,7 @@ Pre-flight (mandatory): 1) hub backup <24h (hub_create_backup); 2) hub_get_devic
                 type: "object",
                 properties: [
                     fromDeviceId: [type: "string", description: "Device the apps use today (from hub_list_devices).[[FLAT_TRIM]] Its id keeps every app reference and takes on the replacement's identity.[[/FLAT_TRIM]]"],
-                    toDeviceId: [type: "string", description: "Replacement device ID. Must be capability-compatible — on mismatch the error lists the compatible candidates."],
+                    toDeviceId: [type: "string", description: "Replacement device ID. Must share a function with fromDeviceId — on mismatch the error lists the compatible candidates."],
                     confirm: [type: "boolean", description: "REQUIRED: Must be true. Confirms a hub backup exists (<24h) and the user approved the swap."]
                 ],
                 required: ["fromDeviceId", "toDeviceId", "confirm"]
