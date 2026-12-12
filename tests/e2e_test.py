@@ -3616,10 +3616,21 @@ class TestRunner:
                 f"recentlyResolved entry carries unexpected keys: {entry}"
             assert isinstance(entry.get("resolvedAt"), int), f"resolvedAt is not epoch ms: {entry}"
         assert isinstance(tc.get("findingsWithheld"), int), f"findingsWithheld missing: {tc}"
-        # Each refusal is a validation error raised before any hub read.
+        paged = self._call_health_probe({"includeTroubleshooting": True, "troubleshootingCursor": ""})
+        self._assert_health_probe_transport()
+        tc = paged.get("troubleshootingCenter") if isinstance(paged, dict) else None
+        assert isinstance(tc, dict) and "error" not in tc, f"Troubleshooting Center section missing: {tc}"
+        rows = sum(len(tc.get(key) or []) for key in ("findings", "appFindings", "generalFindings"))
+        assert isinstance(tc.get("total"), int) and rows == min(50, tc["total"]), \
+            f"troubleshootingCursor must page the findings 50 at a time: total={tc.get('total')}, rows={rows}"
+        assert ("nextCursor" in tc) == (tc["total"] > 50), f"nextCursor must appear only when a page is left: {tc}"
+        # Each refusal is a validation error; none runs a probe.
         for args, needle in (({"resolvedSinceHours": 24}, "needs includeTroubleshooting=true"),
                              ({"includeTroubleshooting": True, "resolvedSinceHours": 0}, "at most 168"),
                              ({"includeTroubleshooting": True, "resolvedSinceHours": 200}, "at most 168"),
+                             ({"troubleshootingCursor": ""}, "troubleshootingCursor needs includeTroubleshooting=true"),
+                             ({"includeTroubleshooting": True, "troubleshootingCursor": "x"}, "troubleshootingCursor must be"),
+                             ({"includeTroubleshooting": True, "troubleshootingCursor": "99999"}, "is out of range"),
                              ({"includeTroubleshooting": "yes"}, "includeTroubleshooting must be a boolean (got yes)")):
             self._expect_tool_refusal("hub_get_device_health", args, needle)
 
@@ -18446,6 +18457,9 @@ def updated() {}
                 f"appsUsingCount must be at least the rows listed: {dependents}"
             assert all(row.get("source") in ("devicePage", "platform") for row in dependents["appsUsing"]), \
                 f"every dependent row must say where it came from: {dependents}"
+            # The hub's own All Devices Easy Mobile Dashboard shows every device; only the platform lookup reports it.
+            assert any(row["source"] == "platform" and row.get("notAddedByUser") is True
+                       for row in dependents["appsUsing"]), f"no hub-created platform dependent: {dependents}"
             # The device page's parent app arrives as its identity only, never the raw app type.
             parent = dependents.get("parentApp")
             assert parent is None or set(parent) <= {"id", "name", "label", "parentAppId"}, \

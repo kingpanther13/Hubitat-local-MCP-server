@@ -1744,17 +1744,23 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         }
     }
 
-    def 'the default call does not read the Troubleshooting Center'() {
+    @Unroll
+    def 'includeTroubleshooting #label does not read the Troubleshooting Center'() {
         given:
         devices(false)
 
         when:
-        def result = script.toolDeviceHealthCheck([:])
+        def result = script.toolDeviceHealthCheck(args)
 
         then:
         !hubGet.calls.any { it.path == CHECKINS }
         !result.containsKey('troubleshootingCenter')
         result.summary.totalDevices == 1
+
+        where:
+        label     | args
+        'omitted' | [:]
+        'false'   | [includeTroubleshooting: false]
     }
 
     def 'with bypass ON every finding passes through and history and keys outside the projection are dropped'() {
@@ -1768,8 +1774,8 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
 
         then:
         hubGet.calls.count { it.path == CHECKINS } == 1
-        tc.keySet() as List == ['findingsWithheld', 'generatedAt', 'thresholdHours', 'monitoredDeviceCount', 'findings', 'appFindings',
-                                'generalFindings', 'settings', 'backgroundScanIntervalHours', 'lastBackgroundScanAt']
+        tc.keySet() == ['findingsWithheld', 'generatedAt', 'thresholdHours', 'monitoredDeviceCount', 'findings', 'appFindings',
+                        'generalFindings', 'settings', 'backgroundScanIntervalHours', 'lastBackgroundScanAt'] as Set
         tc.findings*.deviceId == [1, 7]
         tc.findings[0].deviceName == 'Kitchen Motion'
         tc.appFindings*.appId == [55]
@@ -1865,7 +1871,7 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
 
         then:
         tc.recentlyResolved*.findingId == expected
-        tc.recentlyResolved.every { it.keySet() as List == ['findingId', 'findingType', 'title', 'firstSeenAt', 'resolvedAt'] }
+        tc.recentlyResolved.every { it.keySet() == ['findingId', 'findingType', 'title', 'firstSeenAt', 'resolvedAt'] as Set }
         tc.findingsWithheld == 0
 
         where:
@@ -2017,6 +2023,97 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         'a string'                          | [resolvedSinceHours: '24', includeTroubleshooting: true] | 'above 0 and at most 168'
     }
 
+    private static Map longCheckins() {
+        def reply = checkins()
+        reply.findings = (1..3).collect { deviceFinding(it, "Device ${it}") }
+        reply.appFindings = (1..77).collect { [appId: it, findingType: 'missingSubscriptions', title: "Rule ${it}".toString()] }
+        return reply
+    }
+
+    private static List rowIds(Map tc) {
+        tc.findings*.deviceId + tc.appFindings*.appId + tc.generalFindings*.id + (tc.recentlyResolved ?: [])*.findingId
+    }
+
+    def 'troubleshootingCursor pages every findings list as one sequence of 50'() {
+        given:
+        devices(true)
+        hubGet.register(CHECKINS) { JsonOutput.toJson(longCheckins()) }
+        def read = { Map extra -> script.toolDeviceHealthCheck([includeTroubleshooting: true, resolvedSinceHours: 48] + extra).troubleshootingCenter }
+
+        when:
+        def whole = read([:])
+        def page1 = read([troubleshootingCursor: ''])
+        def page2 = read([troubleshootingCursor: page1.nextCursor])
+
+        then: 'without a cursor every list is whole'
+        rowIds(whole).size() == 86
+        !whole.containsKey('total')
+        !whole.containsKey('nextCursor')
+
+        and: 'the pages carry every row once, in order'
+        page1.findings.size() == 3
+        page1.appFindings.size() == 47
+        page1.generalFindings == []
+        page1.recentlyResolved == []
+        page1.total == 86
+        page1.nextCursor == '50'
+        rowIds(page1) + rowIds(page2) == rowIds(whole)
+        page2.total == 86
+        !page2.containsKey('nextCursor')
+    }
+
+    @Unroll
+    def 'troubleshootingCursor #label is refused before the hub LED blinks'() {
+        given:
+        devices(true)
+        hubGet.register(CHECKINS) { JsonOutput.toJson(checkins()) }
+
+        when:
+        script.toolDeviceHealthCheck(args + [identifyHub: true])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.startsWith('troubleshootingCursor ')
+        e.message.contains(message)
+        !hubGet.calls.any { it.path != CHECKINS }
+
+        where:
+        label                            | args                                                        | message
+        'without includeTroubleshooting' | [troubleshootingCursor: '']                                 | 'needs includeTroubleshooting=true'
+        'that is not a number'           | [includeTroubleshooting: true, troubleshootingCursor: 'x']  | 'must be ""'
+        'sent as a number'               | [includeTroubleshooting: true, troubleshootingCursor: 50]   | 'must be ""'
+        'past the end'                   | [includeTroubleshooting: true, troubleshootingCursor: '50'] | 'out of range (size=6)'
+    }
+
+    def 'troubleshootingCursor on a hub with no findings returns an empty page'() {
+        given:
+        devices(true)
+        hubGet.register(CHECKINS) { JsonOutput.toJson([findings: [], appFindings: [], generalFindings: []]) }
+
+        when:
+        def tc = script.toolDeviceHealthCheck([includeTroubleshooting: true, troubleshootingCursor: '']).troubleshootingCenter
+
+        then:
+        tc.total == 0
+        !tc.containsKey('nextCursor')
+    }
+
+    def 'a failed Troubleshooting Center read logs its error class, not the hub text'() {
+        given:
+        devices(true)
+        hubGet.register(CHECKINS) { throw new IOException('Front Door Lock settings') }
+        def logged = []
+        script.metaClass.mcpLog = { String level, String component, String message -> logged << message }
+
+        when:
+        def tc = script.toolDeviceHealthCheck([includeTroubleshooting: true, troubleshootingCursor: '50']).troubleshootingCenter
+
+        then:
+        tc.error.contains('IOException')
+        logged.any { it.contains('Troubleshooting Center read failed (IOException)') }
+        !logged.any { it.contains('Front Door Lock') }
+    }
+
     def 'resolvedSinceHours=168 is accepted'() {
         given:
         devices(true)
@@ -2064,7 +2161,7 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
     }
 
     @Unroll
-    def 'dispatch through #outer refuses resolvedSinceHours #inner as a tool error'() {
+    def 'dispatch through #outer refuses #inner as a tool error'() {
         given:
         settingsMap.useGateways = outer != 'hub_get_device_health'
         Map args = outer == 'hub_get_device_health' ? inner : [tool: 'hub_get_device_health', args: inner]
@@ -2084,5 +2181,7 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         'hub_get_device_health'  | [resolvedSinceHours: 0, includeTroubleshooting: true]   | 'above 0 and at most 168'
         'hub_read_diagnostics'   | [resolvedSinceHours: 24]                                | 'needs includeTroubleshooting=true'
         'hub_read_diagnostics'   | [resolvedSinceHours: 200, includeTroubleshooting: true] | 'above 0 and at most 168'
+        'hub_get_device_health'  | [troubleshootingCursor: '']                             | 'needs includeTroubleshooting=true'
+        'hub_read_diagnostics'   | [troubleshootingCursor: '']                             | 'needs includeTroubleshooting=true'
     }
 }

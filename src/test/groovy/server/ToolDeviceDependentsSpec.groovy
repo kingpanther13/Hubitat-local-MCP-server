@@ -15,7 +15,7 @@ import support.ToolSpecBase
  * the paging and lookup keys a fields selection keeps, an oversized read's continuation
  * bound to its dependentsCursor, and the dispatch envelope in both catalog modes.
  */
-class ToolGetDeviceInUseBySpec extends ToolSpecBase {
+class ToolDeviceDependentsSpec extends ToolSpecBase {
 
     private void device(String id, Map extra = [:]) {
         childDevicesList << [id: id, label: 'Kitchen Switch', name: 'Generic Switch']
@@ -249,6 +249,50 @@ class ToolGetDeviceInUseBySpec extends ToolSpecBase {
         !page2.containsKey('dependentsNextCursor')
     }
 
+    def "paging counts and pages device-page and platform rows as one list"() {
+        given:
+        device('10', [appsUsing: (0..<99).collect { [id: it + 100, name: 'Rule-5.1', label: "R${it}"] }, appsUsingCount: 99])
+        script.metaClass.getAppsUsingDevice = { Long id -> [[id: 1L, name: 'D', label: 'A'], [id: 2L, name: 'D', label: 'B']] }
+        hubGet.register('/hub2/appsList') { p -> JsonOutput.toJson([apps: []]) }
+
+        when:
+        def page1 = relationships('10', '')
+        def page2 = relationships('10', page1.dependentsNextCursor)
+
+        then:
+        page1.dependentsTotal == 101
+        page1.appsUsing[-1].source == 'platform'
+        page2.appsUsing*.id == [2L]
+        page2.dependentsTotal == 101
+    }
+
+    def "dependentsCursor works with sections omitted"() {
+        given:
+        device('10', [appsUsing: [[id: 1]], appsUsingCount: 1])
+        script.metaClass.getAppsUsingDevice = { Long id -> [] }
+
+        expect:
+        script.toolGetDevice('10', 'details', null, null, null, null, null, '').sections.relationships.dependentsTotal == 1
+    }
+
+    @spock.lang.Unroll
+    def "dependentsCursor '#cursor' on a device no app uses returns an empty page"() {
+        given:
+        device('10', [appsUsing: [], appsUsingCount: 0])
+        script.metaClass.getAppsUsingDevice = { Long id -> [] }
+
+        when:
+        def r = relationships('10', cursor)
+
+        then:
+        r.appsUsing == []
+        r.dependentsTotal == 0
+        !r.containsKey('dependentsNextCursor')
+
+        where:
+        cursor << ['', '0']
+    }
+
     def "a fields selection keeps the paging keys of the dependents list"() {
         given:
         def apps = (0..<150).collect { i -> [id: i + 100, name: 'Rule-5.1', label: "Rule ${i}"] }
@@ -275,6 +319,49 @@ class ToolGetDeviceInUseBySpec extends ToolSpecBase {
         then:
         r.appsUsing*.id == [100]
         r.platformLookup == 'unavailable'
+    }
+
+    def "a fields selection keeps the app-list status"() {
+        given:
+        device('42', [appsUsing: [], appsUsingCount: 0])
+        script.metaClass.getAppsUsingDevice = { Long id -> [[id: 3L, name: 'Easy Mobile Dashboard', label: 'Favorites']] }
+        hubGet.register('/hub2/appsList') { p -> throw new IOException('offline') }
+
+        when:
+        def r = script.toolGetDevice('42', 'details', ['relationships'], ['appsUsing']).sections.relationships
+
+        then:
+        r.appListLookup == 'unavailable'
+    }
+
+    @spock.lang.Unroll
+    def "a fields selection keeps #key"() {
+        given:
+        device('42', page)
+        script.metaClass.getAppsUsingDevice = { Long id -> [] }
+
+        when:
+        def r = script.toolGetDevice('42', 'details', ['relationships'], ['appsUsing']).sections.relationships
+
+        then:
+        r.containsKey(key)
+
+        where:
+        key              | page
+        'appsUsingError' | [appsUsing: [foo: 'bar'], appsUsingCount: 1]
+        'countMismatch'  | [appsUsing: [[id: 1]], appsUsingCount: 5]
+    }
+
+    def "the device page's dialog summary of the same apps is not repeated"() {
+        given:
+        device('42', [appsUsing: [[id: 1]], appsUsingCount: 1, appsUsingForDialog: [[id: 1]], appsUsingForDialogMore: '2 more'])
+        script.metaClass.getAppsUsingDevice = { Long id -> [] }
+
+        when:
+        def result = script.toolGetDevice('42', 'details', ['relationships'])
+
+        then:
+        !result.sections.relationships.keySet().any { it.startsWith('appsUsingForDialog') }
     }
 
     def "an oversized read continues only with the dependentsCursor it started with"() {

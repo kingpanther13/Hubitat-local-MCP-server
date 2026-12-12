@@ -1838,6 +1838,29 @@ private Map _troubleshootingCenter(Number resolvedSinceHours = null) {
     }
 }
 
+// Pages the findings lists and recentlyResolved as one sequence, so a page is bounded whichever list is long.
+private Map _pageTroubleshooting(Map tc, String pageCursor) {
+    if (pageCursor == null || tc.error) return tc
+    List keys = ["findings", "appFindings", "generalFindings", "recentlyResolved"].findAll { tc.get(it) instanceof List }
+    int total = keys.sum(0) { tc.get(it).size() } as int
+    int start = pageCursor ? pageCursor.toInteger() : 0
+    if (start > 0 && start >= total) {
+        throw new IllegalArgumentException("troubleshootingCursor ${pageCursor} is out of range (size=${total}); use troubleshootingCenter.nextCursor, or '' for the first page")
+    }
+    int end = Math.min(start + 50, total)
+    int before = 0
+    keys.each { key ->
+        List rows = tc.get(key)
+        int from = Math.min(Math.max(start - before, 0), rows.size())
+        int to = Math.min(Math.max(end - before, 0), rows.size())
+        tc.put(key, rows.subList(from, to))
+        before += rows.size()
+    }
+    tc.total = total
+    if (end < total) tc.nextCursor = end.toString()
+    return tc
+}
+
 // History times are epoch ms; anything else reads as no time.
 private Long _tcTimeMs(v) {
     return v instanceof Number ? ((Number) v).longValue() : null
@@ -1875,6 +1898,18 @@ def toolDeviceHealthCheck(args) {
             throw new IllegalArgumentException("resolvedSinceHours must be a number above 0 and at most 168 (got ${resolvedHours})")
         }
     }
+
+    def tcCursor = args.troubleshootingCursor
+    if (tcCursor != null) {
+        if (args.includeTroubleshooting != true) throw new IllegalArgumentException("troubleshootingCursor needs includeTroubleshooting=true")
+        if (!(tcCursor instanceof String) || !(tcCursor ==~ /\d{0,9}/)) {
+            throw new IllegalArgumentException('troubleshootingCursor must be "" for the first page or a prior troubleshootingCenter.nextCursor')
+        }
+    }
+
+    // Read before the probes: an out-of-range cursor is refused before the LED blinks.
+    Map troubleshooting = args.includeTroubleshooting ?
+        _pageTroubleshooting(_troubleshootingCenter((Number) resolvedHours), (String) tcCursor) : null
 
     def pingResults = pingHosts ? runPingChecks(pingHosts, pingCount) : null
 
@@ -1924,8 +1959,6 @@ def toolDeviceHealthCheck(args) {
             mcpLog("warn", "monitoring", "hub_get_device_health identifyHub blinkLED request failed [${e.class.simpleName}]: ${msg}")
         }
     }
-
-    Map troubleshooting = args.includeTroubleshooting ? _troubleshootingCenter((Number) resolvedHours) : null
 
     def inventory
     try {
@@ -3172,6 +3205,7 @@ def _getAllToolDefinitions_partDiagnostics() {
                     identifyHub: [type: "boolean", description: "Blink hub LED to identify hub. Default: false.", default: false],
                     includeTroubleshooting: [type: "boolean", description: "Also read the hub's Troubleshooting Center findings (firmware 2.5.3+) under troubleshootingCenter. Default: false.[[FLAT_TRIM]] Read-only; see hub_get_tool_guide(section='performance_devices').[[/FLAT_TRIM]]", default: false],
                     resolvedSinceHours: [type: "number", description: "With includeTroubleshooting, list findings resolved in the last N hours (max 168) under recentlyResolved."],
+                    troubleshootingCursor: [type: "string", description: "Page the findings 50 at a time: '' first, then troubleshootingCenter.nextCursor."],
                     cursor: [type: "string", description: "Opt-in pagination cursor for the staleDevices array.[[FLAT_TRIM]] Omit to get all stale devices in one response (subject to the universal response-size guard). Pass nextCursor from a prior call to fetch the next page (page size 100). unknownDevices and healthyDevices are always returned in full alongside the page.[[/FLAT_TRIM]]"]
                 ]
             ]

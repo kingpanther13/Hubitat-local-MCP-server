@@ -213,14 +213,22 @@ def test_device_health_recently_resolved_pins_shape_transport_and_refusals(failu
         if flag is not True and failure != "accepts_bad_flag":
             if flag is not None:
                 raise et.McpToolError(tool, f"includeTroubleshooting must be a boolean (got {flag})")
-            raise et.McpToolError(tool, "resolvedSinceHours needs includeTroubleshooting=true")
+            name = "troubleshootingCursor" if "troubleshootingCursor" in args else "resolvedSinceHours"
+            raise et.McpToolError(tool, f"{name} needs includeTroubleshooting=true")
         hours = args.get("resolvedSinceHours")
         if hours is not None and not 0 < hours <= 168:
             raise et.McpToolError(tool, "resolvedSinceHours must be a number above 0 and at most 168")
+        cursor = args.get("troubleshootingCursor")
+        if cursor == "x":
+            raise et.McpToolError(tool, 'troubleshootingCursor must be "" for the first page')
+        if cursor:
+            raise et.McpToolError(tool, f"troubleshootingCursor {cursor} is out of range (size=0)")
         tc = {"findingsWithheld": 0, "findings": [], "appFindings": [], "generalFindings": [],
               "settings": {}, "generatedAt": 1765108800000, "monitoredDeviceCount": 0}
         if failure == "history":
             tc["history"] = []
+        if cursor is not None:
+            tc["total"] = 0
         if hours is not None:
             tc["recentlyResolved"] = [{"findingId": "device:checkin:42", "findingType": "checkin",
                                        "title": "Kitchen", "firstSeenAt": 1, "resolvedAt": 2}]

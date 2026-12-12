@@ -1295,7 +1295,7 @@ private Map _deviceDetailSourceCoverage(Map fj) {
     def unknownDevice = fj?.device instanceof Map ? fj.device.keySet().findAll { !deviceKeys.contains(it) }.toList() : []
     return [status: fj?.device instanceof Map ? (unknownRoot || unknownDevice ? 'partial' : 'complete') : 'unavailable',
             unmappedRootFields: unknownRoot, unmappedDeviceFields: unknownDevice,
-            representedSeparately: [settings: 'configuration.preferences', inputValues: 'configuration.preferences',
+            representedSeparately: [appsUsingForDialog: 'relationships.appsUsing', settings: 'configuration.preferences', inputValues: 'configuration.preferences',
                                    'device.dataJson': 'data (parsed native data map; raw duplicate omitted)']]
 }
 
@@ -1311,7 +1311,7 @@ private Map _deviceDetailReadStatus(String section, Map fj, Map d, value, device
         commands: [root: [commands: 'list']], data: [device: [data: 'map']],
         state: [root: [deviceState: 'map']], jobs: [root: [scheduledJobs: 'list']],
         relationships: [root: [parentApp: 'map', childDevices: 'map', hasChildren: 'scalar',
-            appsUsing: 'list', appsUsingCount: 'scalar', appsUsingForDialog: 'list', appsUsingForDialogMore: 'scalar']],
+            appsUsing: 'list', appsUsingCount: 'scalar']],
         integrations: [root: [amazonAlexaEnabled: 'scalar', amazonAlexaInstalled: 'scalar', amazonAlexaSupported: 'scalar',
             googleHomeEnabled: 'scalar', googleHomeInstalled: 'scalar', googleHomeSupported: 'scalar',
             homeKitEnabled: 'scalar', homeKitSelectionEnabled: 'scalar', dashboards: 'list', hasDashboards: 'scalar',
@@ -1435,7 +1435,6 @@ private Map _deviceDependents(String deviceId, Map fj, dependentsCursor) {
     try {
         count = fj?.appsUsingCount != null ? (fj.appsUsingCount as Integer) : pageRows.size()
     } catch (NumberFormatException ignored) {
-        // A non-numeric count falls back to the list size.
         mcpLog("warn", "installed-apps", "hub_get_device: non-numeric appsUsingCount '${fj?.appsUsingCount}' for device ${deviceId}; using appsUsing.size()=${pageRows.size()}")
         count = pageRows.size()
     }
@@ -1471,8 +1470,7 @@ private Map _deviceDependents(String deviceId, Map fj, dependentsCursor) {
         }
         count = Math.max(count as int, rows.size())
     }
-    // Checked here because _paginateList's error names `cursor`, a different hub_get_device
-    // parameter. toolGetDevice has already refused anything but digits.
+    // _paginateList's range error names `cursor`, a different hub_get_device parameter.
     if (dependentsCursor && (dependentsCursor.length() > 9 || (dependentsCursor.toInteger() > 0 && dependentsCursor.toInteger() >= rows.size()))) {
         throw new IllegalArgumentException("dependentsCursor ${dependentsCursor} is out of range (size=${rows.size()}); use relationships.dependentsNextCursor, or '' for the first page".toString())
     }
@@ -1536,7 +1534,7 @@ private Map _deviceExpandedResult(deviceId, Map identity, Map fj, String mode, s
                 if (fj?.parentApp instanceof Map) value.parentApp = [id: fj.parentApp.id, name: fj.parentApp.name,
                     label: fj.parentApp.label, parentAppId: fj.parentApp.parentAppId]
                 else if (fj?.containsKey('parentApp')) value.parentApp = fj.parentApp
-                value.putAll(_deviceConfigurationProjection(fj, ['childDevices', 'hasChildren', 'appsUsingForDialog', 'appsUsingForDialogMore']))
+                value.putAll(_deviceConfigurationProjection(fj, ['childDevices', 'hasChildren']))
                 value.putAll(_deviceDependents(deviceId.toString(), fj, dependentsCursor))
                 value.device = _deviceConfigurationProjection(d, ['parentDeviceId', 'parentAppId', 'displayAsChild', 'compatibleDeviceId', 'linkedDevice', 'linkedAndDisabled'])
                 break
