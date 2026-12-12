@@ -1,6 +1,6 @@
 # Release Automation — Design
 
-**Status:** Proposed
+**Status:** Implemented
 **Date:** 2026-04-19
 **Author:** kingpanther13 (with Claude)
 
@@ -12,7 +12,7 @@ The repo has no `CHANGELOG.md`, no git tags, and no GitHub Releases. Release not
 
 ## Goals
 
-1. Every merged PR automatically bumps the version number in all four locations.
+1. A merged PR that carries a release label bumps the version number in all three locations.
 2. `CHANGELOG.md` is the source of truth for release notes; entries auto-inject into `packageManifest.json` `releaseNotes` and `README.md` Version History at release time.
 3. Version strings, `releaseNotes`, `dateReleased`, and the README Version History section cannot be modified in PRs. Those files/sections are bot-only.
 4. PRs do not hand-write CHANGELOG entries. The release bot generates entries from merged PR titles (and optional `## Release notes` sections in PR bodies) at release time. PRs that try to edit `CHANGELOG.md` are blocked by `pr_guard.py`.
@@ -57,14 +57,15 @@ All three artifacts below are **bot-maintained** — they're never edited in PRs
 
 Contributors contribute release-notes content via their PR title and (optionally) a `## Release notes` section in the PR body. The bot gathers these at release time and assembles the entry.
 
-### Four version string locations (unchanged from today)
+### Three version string locations
 
 1. `hubitat-mcp-server.groovy` header comment: `* Version: X.Y.Z`
 2. `hubitat-mcp-server.groovy` `currentVersion()` function: `return "X.Y.Z"`
-3. `hubitat-mcp-rule.groovy` header comment: `* Version: X.Y.Z`
-4. `packageManifest.json` `"version": "X.Y.Z"`
+3. `packageManifest.json` `"version": "X.Y.Z"`
 
-All four must always be equal and must always be a valid shipped version on `main`. Enforced by bookkeeping lint.
+All three must always be equal and must always be a valid shipped version on `main`. Enforced by bookkeeping lint.
+
+The header comment of `hubitat-mcp-rule.groovy` is frozen: the legacy rule app keeps the version it was last changed at, the bot never bumps it, and PR Guard blocks an edit to it.
 
 ## PR-time CI checks (required status checks)
 
@@ -72,13 +73,13 @@ Two checks must pass before a PR can merge.
 
 ### Check 1: Sandbox lint (existing, extended)
 
-`tests/sandbox_lint.py` runs on every PR touching `*.groovy` or `packageManifest.json`. Validates anti-patterns, verifies the four version strings match each other, AND asserts the manifest version matches strict semver regex `^\d+\.\d+\.\d+$`. Prevents typos like `0.10.0-rc1` that would silently break `isNewerVersion()` on user hubs.
+`tests/sandbox_lint.py` runs on every PR touching `*.groovy` or `packageManifest.json`. Validates anti-patterns, verifies the three version strings match each other, AND asserts the manifest version matches strict semver regex `^\d+\.\d+\.\d+$`. Prevents typos like `0.10.0-rc1` that would silently break `isNewerVersion()` on user hubs.
 
 ### Check 2: Bookkeeping lint (new)
 
 `.github/scripts/pr_guard.py` runs on every PR. Fails if the PR's diff modifies any of:
 
-- Any of the four version strings
+- Any of the three version strings, or the rule app's frozen header
 - `packageManifest.json` `releaseNotes` or `dateReleased`
 - `README.md` `## Version History` section
 - `CHANGELOG.md` (entire file — bot-only)
@@ -129,13 +130,13 @@ Serializes all post-merge automation runs (version bumps AND futureplans→READM
    - **Multiple release labels**: fail the workflow (ambiguous intent).
 2. **Determine current version** from the latest git tag matching `v*.*.*`. Fall back to reading `packageManifest.json` `version` if no tags exist.
 3. **Compute next version** per the label. Minor bumps reset patch to zero; major bumps reset minor and patch to zero.
-4. **Gather PRs merged since the last tag** via `git log <last-tag>..HEAD --merges --format=%s` and parse `Merge pull request #NN` from each merge commit subject. Fallback to the triggering PR (from env) if no prior tag exists.
-5. **For each PR**, fetch metadata + commit list via `gh pr view <N> --json number,title,url,author,commits`. Build a markdown bullet per PR with two parts:
+4. **Gather PRs merged since the last tag** via `git log <last-tag>..HEAD --format=%s` and parse the PR number from each subject: `Merge pull request #NN` for a merge commit, `Title (#NN)` for a squash merge. Fallback to the triggering PR (from env) if no prior tag exists.
+5. **For each PR**, fetch metadata and the description via `gh pr view <N> --json number,title,url,author,body`. Build a markdown bullet per PR with two parts:
    - Title line: `- <PR title> ([#NN](url), @author)`
-   - Extended description (optional, renders as indented list-item continuation): the extended commit description (body) from the PR's **main commit** — i.e. the first commit on the branch. That's the commit where authors explain the WHY in a multi-paragraph body. Follow-up commits (fixups, doc tweaks) typically have no body and aren't release-notes material, so we don't walk past the first commit if its body is empty. Auto-generated trailers (`Co-authored-by:`, `🤖 Generated with...`) are stripped. The merge commit's body is NOT used — under merge-commit strategy it's usually just the PR title, which is useless noise.
-6. **Rewrite all four version strings** to the new version.
+   - Release notes (optional): the bulleted items under the PR body's `## Release Notes` heading, nested under the title line. A PR with no such section, or with prose and no bullets, contributes its title alone; the unbulleted case also emits a warning.
+6. **Rewrite all three version strings** to the new version.
 7. **Prepend the new entry to `CHANGELOG.md`** as `## [X.Y.Z] - YYYY-MM-DD` followed by the bullets.
-8. **Flatten the bullets (title + body) into a prose paragraph** and prepend to `packageManifest.json` `releaseNotes`. The PR reference suffix (`([#NN](url), @author)`) is **stripped** from each title — HPM shows this string to end users considering an update, and PR numbers/links/author handles aren't useful content in that context. Each PR appears as `Title: body…` with PRs separated by ` / `. Any `[#NN](url)` markdown links remaining inside a commit body (e.g. cross-references to other PRs) are converted to plain-text `#NN (url)` so HPM's plain-text rendering stays readable. CHANGELOG.md keeps the full PR reference and markdown for developers browsing the repo.
+8. **Build the HPM-facing block** for `packageManifest.json` `releaseNotes`: a `v<version> - <date>` line followed by the same bullets, release-note sub-bullets included. Each title's `([#NN](url), @author)` suffix is rewritten to plain `(#NN)`, because HPM shows this field as plain text and the author handle is not useful to someone deciding whether to update. For `release:patch` the new block goes first and the earlier blocks of the same MAJOR.MINOR are kept below it; `release:minor` and `release:major` start the field fresh. CHANGELOG.md keeps the full PR reference and the long-term record.
 9. **Generate a compact README bullet** summarizing the release — titles and PR refs only, no bodies — and prepend under `## Version History`. README stays scannable; the rich per-PR descriptions live in CHANGELOG.md and `releaseNotes`.
 10. **Update `dateReleased`** in `packageManifest.json` to today (UTC).
 11. **Commit** as `chore(release): X.Y.Z` directly to `main`, with `Co-authored-by: <PR author>` for the triggering PR.
@@ -146,7 +147,7 @@ Serializes all post-merge automation runs (version bumps AND futureplans→READM
 - No release label: workflow exits cleanly without bumping. PR's content is picked up in the next labeled release's notes (bot gathers all PRs merged since the last tag). Normal flow for bundled releases.
 - Multiple release labels: workflow fails with a clear error. Maintainer removes extras and re-triggers via the Actions UI, or merges a follow-up labeled PR.
 - JSON invalidity after rewrite: workflow fails before committing. Nothing pushed. Maintainer investigates.
-- Git push rejected (concurrent push from another source): workflow retries with rebase up to N times, then fails.
+- Git push rejected (concurrent push from another source): the workflow fails. Re-run it from the Actions UI.
 - `gh pr view` failure for a merged PR number: bot falls back to a bare `- PR #NN` bullet for that one PR and continues.
 
 ## Hardening items

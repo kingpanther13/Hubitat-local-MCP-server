@@ -230,3 +230,12 @@ jobs:
           PROVIDER_RUN: ${{ steps.hub.outputs.provider_run }}
           HUB_KIND: ${{ matrix.kind }}
         run: bash .github/scripts/request_ephemeral_hub.sh verdict "$PROVIDER_RUN"
+      # The provider run is a separate run that a cancel here does not reach: cancel it too.
+      - name: Cancel the provider run
+        if: ${{ cancelled() && steps.hub.outcome != 'skipped' }}
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_CI_TOKEN }}
+          PROVIDER: ${{ secrets.SOFTWARE_HUB_PROVIDER }}
+          CONSUMER_RUN_ID: ${{ steps.consumer.outputs.run_id }}
+          HUB_KIND: ${{ matrix.kind }}
+        run: bash .github/scripts/request_ephemeral_hub.sh cancel

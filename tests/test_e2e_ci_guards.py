@@ -412,7 +412,7 @@ def test_ephemeral_pr_code_runs_only_under_pull_request():
     assert e2e.index("Mask hub identity") < e2e.index("actions/checkout")
     assert "--workflow hub-e2e-ephemeral-request.yml" in e2e and "ephemeral-hub-unavailable" in e2e
     assert "E2E_LANE: ephemeral" in e2e and "python tests/sdk_conformance_test.py" in e2e
-    assert request.count("secrets.PRIVATE_CI_TOKEN") == 2  # the configured check and the provider step
+    assert request.count("secrets.PRIVATE_CI_TOKEN") == 3  # the configured check, the provider step and its cancel
     assert "python tests/" not in request
     # Provider-run results skip the head checkout, the Python install and the hub_get_info read.
     report = e2e.split("name: Report provider-run results\n", 1)[1].split("\n      - ", 1)[0]
@@ -440,10 +440,10 @@ def test_ephemeral_mode_toggle_and_kind_matrix_agree_and_reach_the_script():
         assert "\nenv:\n  EPHEMERAL_RUN_SUITE: 'true'\n\n" in head and "EPHEMERAL_HUB_KIND" not in workflow
         request = jobs["request-hub"]
         assert matrix in request and "    name: Request ephemeral hub (${{ matrix.kind }})\n" in request
-        # The key or consumer lookup and the dispatch both take this job's kind; on PRs the
-        # provider's verdict does too.
+        # The key or consumer lookup, the dispatch and the cancel step take this job's kind; on PRs
+        # the provider's verdict does too.
         verdict = 1 if workflow is REQUEST else 0
-        assert request.count("HUB_KIND: ${{ matrix.kind }}") == 2 + verdict and "RUN_SUITE: ${{ env.EPHEMERAL_RUN_SUITE }}" in request
+        assert request.count("HUB_KIND: ${{ matrix.kind }}") == 3 + verdict and "RUN_SUITE: ${{ env.EPHEMERAL_RUN_SUITE }}" in request
         # Exactly one relay per mode: the results, or the encrypted session (plus the suite-mode verdict).
         assert request.count("env.EPHEMERAL_RUN_SUITE == 'true'") == 1 + verdict and request.count("env.EPHEMERAL_RUN_SUITE != 'true'") == 1
     e2e = _jobs(EPHEMERAL)[1]["e2e"]
@@ -485,7 +485,7 @@ def test_ephemeral_request_workflow_never_runs_pr_code():
     assert "python tests/" not in REQUEST and "pip install" not in REQUEST and "cache" not in REQUEST
     assert "contents: write" in jobs["publish"]
     assert "contents: write" not in jobs["request-hub"] and "contents: write" not in jobs["gate"]
-    assert jobs["request-hub"].count("secrets.PRIVATE_CI_TOKEN") == 2  # the provider dispatch and its verdict
+    assert jobs["request-hub"].count("secrets.PRIVATE_CI_TOKEN") == 3  # the provider dispatch, its verdict and its cancel
     # The trusted verdict is posted from base code out of the provider run's conclusion.
     assert "request_ephemeral_hub.sh verdict" in jobs["request-hub"] and "statuses: write" in jobs["request-hub"]
     assert "steps.hub.outputs.provider_run" in jobs["request-hub"]
@@ -574,6 +574,50 @@ bash "$SCRIPT" key 100 2 "$STUB/pub"
     result = subprocess.run([_bash(), "-c", script], env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"ephemeral-hub-public-key-2-{kind}" in (tmp_path / "download").read_text().splitlines()
+
+
+def test_every_workflow_that_dispatches_a_provider_run_cancels_it_when_cancelled():
+    """The provider run is a separate run in another repo: cancelling the requester does not reach it."""
+    beta = (ROOT / ".github/workflows/hub-e2e-ephemeral-beta.yml").read_text()
+    for workflow, consumer in ((EPHEMERAL, "github.run_id"), (beta, "github.run_id"), (REQUEST, "steps.consumer.outputs.run_id")):
+        request = _jobs(workflow)[1]["request-hub"]
+        assert request.count("request_ephemeral_hub.sh hub ") == 1 and "        id: hub\n" in request
+        step = request.split("      - name: Cancel the provider run\n", 1)[1].split("\n      - ", 1)[0]
+        assert "        if: ${{ cancelled() && steps.hub.outcome != 'skipped' }}\n" in step
+        assert f"CONSUMER_RUN_ID: ${{{{ {consumer} }}}}\n" in step and "HUB_KIND: ${{ matrix.kind }}\n" in step
+        assert step.rstrip().endswith("run: bash .github/scripts/request_ephemeral_hub.sh cancel")
+
+
+@pytest.mark.parametrize("listed, consumer, cancelled", [
+    ("77\n78", "100", ["77", "78"]),   # every unfinished provider run of this request
+    ("", "100", []),                    # nothing dispatched yet, or already finished
+    ("77", "", []),                     # cancelled before the test run was found: nothing was dispatched
+])
+def test_ephemeral_cancel_stops_the_provider_runs_of_this_request(listed, consumer, cancelled, tmp_path):
+    script = '''
+gh() {
+  case "$1 $2" in
+    "run list") echo "$MATCH" >> "$STUB/match"; printf '%s' "$LISTED" | grep . || true ;;
+    "run cancel") printf '%s\\n' "$3 $4 $5" >> "$STUB/cancelled" ;;
+    *) return 1 ;;
+  esac
+}
+sleep() { :; }
+export -f gh sleep
+bash "$SCRIPT" cancel
+'''
+    env = {**os.environ, "STUB": str(tmp_path), "SCRIPT": str(ROOT / ".github/scripts/request_ephemeral_hub.sh"),
+           "GITHUB_REPOSITORY": "owner/repo", "HUB_KIND": "os", "PROVIDER": "owner/provider",
+           "GH_TOKEN": "provider-token", "CONSUMER_RUN_ID": consumer, "LISTED": listed}
+    result = subprocess.run([_bash(), "-c", script], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    done = (tmp_path / "cancelled").read_text().splitlines() if (tmp_path / "cancelled").exists() else []
+    assert done == [f"{run} --repo owner/provider" for run in cancelled]
+    if consumer:
+        # Found by this request's own run id and kind, as the dispatch names the provider run.
+        assert set((tmp_path / "match").read_text().splitlines()) == {" for owner/repo#100 (os,"}
+    else:
+        assert not (tmp_path / "match").exists()
 
 
 @pytest.mark.parametrize("provider_state, expected", [
