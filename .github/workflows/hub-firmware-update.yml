@@ -8,7 +8,7 @@ name: Hub firmware update (test hub)
 
 on:
   schedule:
-    - cron: '0 6 * * *'  # daily 06:00 UTC
+    - cron: '55 5 * * *'  # daily 05:55 UTC = 12:55 AM Eastern standard time (1:55 AM during daylight time)
   workflow_dispatch:
 
 permissions:
