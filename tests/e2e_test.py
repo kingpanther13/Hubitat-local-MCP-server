@@ -3982,19 +3982,27 @@ class TestRunner:
                     "Cannot wait for a value of lockCodes")
                 # A rule's setCode action lists its parameters, the PIN among them, as the editor's choices.
                 rule_id, rule = self._rm_rule("LockCode", [self._rm_custom_action(
-                    lock_id, "setCode", {1: ("number", 1), 2: ("string", "7391"), 3: ("string", "Guest")}, ("Lock", "capability.lock"))])
+                    lock_id, "setCode", {1: ("number", 1), 2: ("string", "739182"), 3: ("string", "Guest")}, ("Lock", "capability.lock"))])
                 try:
                     action = str(rule["actions"][0]["id"])
                     form = self._rm_action_editor(rule_id, action)
                     labels = [o["label"] for o in next(f for f in form["fields"] if f["name"] == "editParam")["options"]]
                     assert labels == ["1", "***redacted (password)***", "Guest"], labels
                     page = self.client.call_tool("hub_get_app_config", {"appId": str(rule_id), "pageName": "doActPage"})
-                    assert "7391" not in json.dumps([rule, form, page]), "a lock code reached a response"
+                    assert "739182" not in json.dumps([rule, form, page]), "a lock code reached a response"
                     # Until the action is saved its text still shows the code being replaced.
                     form = self._rm_submit(rule_id, form, fields={"editParam": "2"})
-                    form = self._rm_submit(rule_id, form, fields={"cpVal2." + action: "8264"})
+                    form = self._rm_submit(rule_id, form, fields={"cpVal2." + action: "826419"})
                     assert "setCode(" in json.dumps(form["messages"]), form
-                    assert "7391" not in json.dumps(form) and "8264" not in json.dumps(form), "a lock code reached a form response"
+                    assert "739182" not in json.dumps(form) and "826419" not in json.dumps(form), "a lock code reached a form response"
+                    # A new command keeps the parameters, the code included, and starts from the editor left open above.
+                    changed = self._rm_update(rule_id, [native_change("action", id=action, type="modeActs", subtype="getDefinedAction",
+                                                                      fields=[native_field("cCmd.#", "enum", "deleteCode")])])
+                    page = self.client.call_tool("hub_get_app_config", {"appId": str(rule_id), "pageName": "selectActions", "includeSettings": True})
+                    form = self._rm_action_editor(rule_id, action)
+                    assert "deleteCode(1" in json.dumps(page), page
+                    text = json.dumps([changed, page, form, self.client.call_tool("hub_get_rule", {"ruleId": rule_id})])
+                    assert "739182" not in text and "826419" not in text, "a lock code was shown after its command changed"
                 finally:
                     self._delete_native(rule_id)
             finally:
@@ -7539,10 +7547,11 @@ def updated() {}
     @staticmethod
     def _rm_custom_action(device: Any, command: str, parameters: dict[int, tuple[str, Any]],
                           capability: tuple[str, str] = ("SwitchLevel", "capability.switchLevel"), **extra: Any) -> dict:
-        """Run Custom Action; parameters maps each parameter's number to its (type, value)."""
+        """Run Custom Action; parameters maps each parameter's number to its (type, value), or to ("variable", name)."""
         fields = [("myCapab", "enum", capability[0]), ("devices", capability[1], [str(device)]), ("cCmd", "enum", command)]
         for slot, (kind, value) in parameters.items():
-            fields += [(f"cpType{slot}", "enum", kind), (f"cpVal{slot}", "text", str(value))]
+            fields += ([(f"cpType{slot}", "enum", "number"), (f"uVar{slot}", "bool", True), (f"xVar{slot}", "enum", value)]
+                       if kind == "variable" else [(f"cpType{slot}", "enum", kind), (f"cpVal{slot}", "text", str(value))])
         return TestRunner._rm_action("modeActs", "getDefinedAction", fields, **extra)
 
     def _rm_new_trigger_editor(self, app_id: Any) -> tuple[dict, str]:
@@ -8986,10 +8995,36 @@ def updated() {}
             page = self._rm_page(app_id, "selectActions")
             assert "setLevel(10, 5, 9)" in page and "setLevel(20, 2)" in page, page
             before = self._rm_snapshot(app_id)
-            for changed in ({"id": customs[1]}, {}):
-                error = self._rm_refuse(app_id, [self._rm_custom_action(dimmer, "setLevel", {1: ("number", 30), 4: ("number", 4)}, **changed)])
-                assert "does not offer 'cpType4." in error and "without gaps" in error, error
-                assert self._rm_snapshot(app_id) == before, f"a refused parameter changed the rule: {changed}"
+            refusals = [
+                ({"id": customs[1]}, {1: ("number", 30), 4: ("number", 4)}, "does not offer 'cpType4."),
+                ({"id": customs[1]}, {1: ("bogus", 30)}, "cpType1."),
+                ({}, {1: ("number", 30), 4: ("number", 4)}, "does not offer 'cpType4."),
+                ({}, {2: ("number", 30)}, "does not offer 'cpType2.")]
+            for changed, parameters, message in refusals:
+                error = self._rm_refuse(app_id, [self._rm_custom_action(dimmer, "setLevel", parameters, **changed)])
+                assert message in error, error
+                assert self._rm_snapshot(app_id) == before, f"a refused parameter changed the rule: {changed} {parameters}"
+            # A misspelled command is named, not blamed on the parameters after it.
+            typo = self._rm_custom_action(dimmer, "setLevel", {1: ("number", 30)})
+            typo["fields"] = [{**row, "name": row["name"].replace("cCmd", "cmd")} for row in typo["fields"]]
+            error = self._rm_refuse(app_id, [typo])
+            assert "'cmd." in error and "does not offer" not in error, error
+            # A hub variable as a parameter, then back to a value; a new command keeps the parameters.
+            variable = self._ensure_perm_variables("sv_number")["sv_number"]
+            self._rm_update(app_id, [self._rm_custom_action(dimmer, "setLevel", {1: ("variable", variable), 2: ("number", 3)}, id=customs[0])])
+            values = self._rm_settings(app_id)
+            assert values.get(f"xVar1.{customs[0]}") == variable and str(values.get(f"cpVal2.{customs[0]}")) == "3", values
+            back = native_change("action", id=customs[0], type="modeActs", subtype="getDefinedAction", fields=[
+                native_field("cCmd.#", "enum", "on"), native_field("uVar1.#", "bool", False), native_field("cpVal1.#", "text", "12")])
+            self._rm_update(app_id, [back])
+            page = self._rm_page(app_id, "selectActions")
+            assert "on(12, 3, 9)" in page and "setLevel(20, 2)" in page, page
+            # Deleting a parameter is done in the editor.
+            form = self._rm_submit(app_id, self._rm_action_editor(app_id, customs[0]), fields={"delParam": "2"})
+            form = self._rm_submit(app_id, form)
+            self._rm_submit(app_id, form, control=self._rm_control(form, name="actionDone"))
+            page = self._rm_page(app_id, "selectActions")
+            assert "on(12, 9)" in page, page
             self._rm_update(app_id, [native_delete("action", i) for i in customs])
             bad_custom = self._rm_action("modeActs", "getDefinedAction", [
                 ("myCapab", "enum", "E2E Not A Capability"), ("devices", "capability.switch", [str(switch)]), ("cCmd", "enum", "on")])

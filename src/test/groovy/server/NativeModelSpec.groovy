@@ -510,13 +510,13 @@ class NativeModelSpec extends ToolSpecBase {
         nativeState.keep == [unknown: true]
     }
 
-    // Rule Machine's Run Custom Action editor: one open parameter at a time, its number counted in paramNdx.<action>.
+    // Rule Machine's Run Custom Action editor as a C-7 draws it: one open parameter at a time, its number counted in paramNdx.<action>.
     // paramsDone is one flag for the whole rule. A new parameter closes on the render after its value lands, an edited
     // one on doneParams. Returns the buttons pressed.
     private List customActionEditor(String id) {
         List buttons = []
         String counter = "paramNdx.${id}".toString()
-        Closure stored = { int slot -> settings.containsKey("cpVal${slot}.${id}".toString()) }
+        Closure stored = { int slot -> ['cpVal', 'xVar'].any { settings.containsKey("${it}${slot}.${id}".toString()) } }
         nativeRule.removeSetting = { String name -> settings.remove(name) }
         nativeRule.appButtonHandler = { String button ->
             buttons << button
@@ -530,19 +530,25 @@ class NativeModelSpec extends ToolSpecBase {
         nativeRule.doActPage = { ->
             List inputs = [[name: "actType.${id}", type: 'enum', multiple: false, options: ['modeActs'], submitOnChange: true],
                            [name: "actSubType.${id}", type: 'enum', multiple: false, options: ['getDefinedAction'], submitOnChange: true],
-                           [name: "cCmd.${id}", type: 'enum', multiple: false, options: ['setLevel'], submitOnChange: true]]
+                           [name: "cCmd.${id}", type: 'enum', multiple: false, options: ['setLevel', 'on'], submitOnChange: true]]
             int slot = (nativeState.get(counter) ?: 1) as int
             if (settings.editParam) slot = settings.editParam.value as int
             else if (stored.call(slot)) nativeState.paramsDone = true
-            if (settings.editParam || !nativeState.paramsDone) {
+            if (settings["cCmd.${id}".toString()] && (settings.editParam || !nativeState.paramsDone)) {
                 inputs << [name: "cpType${slot}.${id}", type: 'enum', multiple: false, options: ['number', 'string'], submitOnChange: true]
-                if (settings.containsKey("cpType${slot}.${id}".toString())) inputs << [name: "cpVal${slot}.${id}", type: 'text', multiple: false]
-            }
-            inputs << (settings.editParam ? [name: 'doneParams', type: 'button'] : [name: 'moreParams', type: 'button'])
+                if (settings.containsKey("cpType${slot}.${id}".toString())) {
+                    inputs << [name: "uVar${slot}.${id}", type: 'bool', multiple: false, submitOnChange: true]
+                    inputs << (settings["uVar${slot}.${id}".toString()]?.value == true ? [name: "xVar${slot}.${id}", type: 'enum', multiple: false, options: ['Level']]
+                                                                                      : [name: "cpVal${slot}.${id}", type: 'text', multiple: false])
+                }
+                inputs << [name: settings.editParam ? 'doneParams' : 'cancelParam', type: 'button']
+            } else if (settings["cCmd.${id}".toString()]) inputs << [name: 'moreParams', type: 'button']
             nativeForm(inputs.collect { it + [name: it.name.toString()] })
         }
         buttons
     }
+
+    private static final List COMMAND = [[name: 'cCmd.#', type: 'enum', value: 'setLevel']]
 
     private List customParameter(int slot, String value) {
         [[name: "cpType${slot}.#".toString(), type: 'enum', value: 'number'], [name: "cpVal${slot}.#".toString(), type: 'text', value: value]]
@@ -591,7 +597,60 @@ class NativeModelSpec extends ToolSpecBase {
         'second only'   | customParameter(2, '5')                                     | ['10', '5', null] | ['doneParams', 'actionDone']
         'value only'    | [[name: 'cpVal1.#', type: 'text', value: '15']]             | ['15', '1', null] | ['doneParams', 'actionDone']
         'a third added' | customParameter(3, '9')                                     | ['10', '1', '9']  | ['moreParams', 'actionDone']
-        'no parameters' | [[name: 'cCmd.#', type: 'enum', value: 'setLevel']]         | ['10', '1', null] | ['actionDone']
+        'new command'   | [[name: 'cCmd.#', type: 'enum', value: 'on']]                       | ['10', '1', null] | ['actionDone']
+    }
+
+    def 'a hub variable and a value mix in one custom action, and an edit turns the variable back into a value'() {
+        given:
+        nativeState.paramsDone = true
+        customActionEditor('1')
+        List variable = [[name: 'cpType1.#', type: 'enum', value: 'number'], [name: 'uVar1.#', type: 'bool', value: true], [name: 'xVar1.#', type: 'enum', value: 'Level']]
+        when:
+        def added = script._nmUpsertAction(42L, [type: 'modeActs', subtype: 'getDefinedAction', fields:
+            [[name: 'cCmd.#', type: 'enum', value: 'setLevel']] + variable + customParameter(2, '5')])
+        then:
+        added.success
+        settings['xVar1.1'].value == 'Level' && !settings.containsKey('cpVal1.1') && settings['cpVal2.1'].value == '5'
+
+        when:
+        def edited = script._nmUpsertAction(42L, [id: '1', type: 'modeActs', subtype: 'getDefinedAction', fields:
+            [[name: 'uVar1.#', type: 'bool', value: false], [name: 'cpVal1.#', type: 'text', value: '12']]])
+        then:
+        edited.success
+        settings['uVar1.1'].value == false && settings['cpVal1.1'].value == '12'
+    }
+
+    def 'a new custom action is refused before its commit and rolled back, naming what is wrong (#label)'() {
+        given:
+        nativeState.paramsDone = true
+        List buttons = customActionEditor('1')
+        when:
+        def result = script._nmUpsertAction(42L, [type: 'modeActs', subtype: 'getDefinedAction', fields: fields])
+        then:
+        !result.success && result.rolledBack
+        result.error.contains(error)
+        settings.isEmpty() && nativeState.paramsDone == true
+        !buttons.contains('actionDone')
+        where:
+        label                | fields                                                                                                | error
+        'starts at 2'        | COMMAND + customParameter(2, '9')                                                                     | "does not offer 'cpType2.1', it offers 'cpType1.1'"
+        'value with no type' | COMMAND + [[name: 'cpVal1.#', type: 'text', value: '9']]                                              | "does not offer 'cpVal1.1', it offers 'cpType1.1'"
+        'no command'         | customParameter(1, '9')                                                                               | "Native field 'cpType1.1'"
+        'misspelled command' | [[name: 'cmd.#', type: 'enum', value: 'on']] + customParameter(1, '9')                                | "Native field 'cmd.1'"
+        'value and variable' | COMMAND + customParameter(1, '9') + [[name: 'uVar1.#', type: 'bool', value: true], [name: 'xVar1.#', type: 'enum', value: 'Level']] | 'uVar true and xVar, not both'
+    }
+
+    def 'an edit refused while a stored parameter is open leaves it closed and the rule as it was'() {
+        given:
+        savedCustomAction()
+        Map before = [:] + settings
+        customActionEditor('2')
+        when:
+        def result = script._nmUpsertAction(42L, [id: '2', type: 'modeActs', subtype: 'getDefinedAction', fields: [[name: 'cpType1.#', type: 'enum', value: 'bogus']]])
+        then:
+        !result.success && result.rolledBack && !result.partial
+        result.error.contains('cpType1.2')
+        settings == before
     }
 
     def 'a custom action parameter Rule Machine does not offer is refused with the one it offers, and the action is rolled back'() {

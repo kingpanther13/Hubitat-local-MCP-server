@@ -102,36 +102,44 @@ private Map _nmWriteExposed(Long ruleId, List fields, List selectors, Object pag
     [success: true, page: page]
 }
 
-// Run Custom Action shows one parameter at a time. Opens the lowest numbered parameter still to be written: [page] that
-// shows it, [error] when Rule Machine does not offer it, or null when no parameter is waiting.
+// Run Custom Action shows one parameter at a time. Closes the open one and goes to the lowest numbered parameter still
+// to be written: [page] that shows a pending field, [error], or null when a parameter is not what is missing. A stored
+// parameter is picked by number; a new one gets the number Rule Machine gives it.
 private Map _nmOpenParameter(Long ruleId, String id, List pending, Map stored, Closure render) {
-    return { wrapped ->
-        List waiting = pending.findAll { it.name ==~ /(?:cpType|cpVal|uVar|xVar)\d+\..*/ }
-        if (!waiting) return null
-        Closure number = { row -> row.name.replaceAll(/\..*|\D/, '').toInteger() }
-        Map next = waiting.min(number)
-        int slot = number.call(next)
-        _nmCloseParameter(ruleId, render)
-        if (stored.containsKey("cpType${slot}.${id}".toString())) _nrWriteSettings(ruleId, [[name: 'editParam', type: 'enum', value: slot.toString()]])
-        else _nrHandle(ruleId).appButtonHandler('moreParams')
-        def page = render.call()
-        Map inputs = [:]
+    Map inputs = [:]
+    Closure look = { Object page ->
+        inputs.clear()
         if (page instanceof Map) _nmCollectInputs(page, inputs)
-        if (waiting.any { inputs.containsKey(it.name) }) return [page: page]
-        String offered = inputs.keySet().find { it ==~ /cpType\d+\..*/ }
-        [error: "Rule Machine does not offer '${next.name}'${offered ? ", it offers '${offered}'" : ''}. Number a new action's parameters from 1 without gaps; in an edit, use the stored numbers, or the offered one to add a parameter. Send cpType, then cpVal, or uVar true with xVar".toString()]
-    }.call(null)
+        pending.any { inputs.containsKey(it.name) } ? [page: page] : null
+    }
+    Map found = look.call(_nmCloseParameter(ruleId, render))
+    List waiting = pending.findAll { it.name ==~ /(?:cpType|cpVal|uVar|xVar)\d+\..*/ }
+    if (found || !waiting) return found
+    Closure number = { row -> row.name.replaceAll(/\..*|\D/, '').toInteger() }
+    Map next = waiting.min(number)
+    int slot = number.call(next)
+    if (stored.containsKey("cpType${slot}.${id}".toString())) {
+        Map chosen = _nrWriteSettings(ruleId, [[name: 'editParam', type: 'enum', value: slot.toString()]])
+        if (chosen.success != true) return [error: "Rule Machine did not open parameter ${slot} for editing: ${chosen.error ?: chosen.reason ?: 'the choice was not saved'}".toString()]
+        found = look.call(render.call())
+    } else if (inputs.containsKey('moreParams')) {
+        _nrHandle(ruleId).appButtonHandler('moreParams')
+        found = look.call(render.call())
+    }
+    String offered = inputs.keySet().find { it ==~ /cpType\d+\..*/ }
+    if (found || !offered) return found
+    [error: "Rule Machine does not offer '${next.name}', it offers '${offered}'. Number a new action's parameters from 1 without gaps; in an edit, use the stored numbers, or the offered one to add a parameter. Each parameter takes cpType with cpVal, or cpType with uVar true and xVar, not both; send uVar false to go from a variable back to cpVal".toString()]
 }
 
 // Rule Machine closes a new parameter on the render after its value lands, and an edited one on its doneParams button.
-private void _nmCloseParameter(Long ruleId, Closure render) {
+// Returns the last page.
+private Object _nmCloseParameter(Long ruleId, Closure render) {
     def page = render.call()
     Map inputs = [:]
     if (page instanceof Map) _nmCollectInputs(page, inputs)
-    if (inputs.containsKey('doneParams')) {
-        _nrHandle(ruleId).appButtonHandler('doneParams')
-        render.call()
-    }
+    if (!inputs.containsKey('doneParams')) return page
+    _nrHandle(ruleId).appButtonHandler('doneParams')
+    render.call()
 }
 
 private void _nmTokens(List tokens, Map conditions) {

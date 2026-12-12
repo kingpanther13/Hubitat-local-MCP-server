@@ -140,7 +140,7 @@ private void _nfControl(Map controls, Map control) {
     Map other = controls.get(key)
     // Rule Machine's action editor draws "Cancel editing Action" and "Done editing Action" as one button name. Buttons
     // that differ only in title post the same request, so they are one control that carries both titles.
-    if (other && other.kind == 'button' && other + [title: control.title] == control) control.title = (other.title.toString().split(' / ') as List).plus([control.title]).unique().join(' / ')
+    if (other && other != control && other.kind == 'button' && other + [title: control.title] == control) control.title = (other.title.toString().split(' / ') as List).plus([control.title]).unique().join(' / ')
     else if (other && other != control) throw new IllegalStateException('Native form contains ambiguous controls')
     controls.put(key, control)
 }
@@ -476,6 +476,7 @@ private Map _nfMaskPage(Map pub, Map pageMask) {
         Map out = scrub(field, _appConfigChoiceInput(field) ? ['title', 'description'] : ['title', 'description', 'value'])
         if (_redactsAccessTokens() && out.value instanceof CharSequence) out.value = _redactAccessTokens(out.value)
         if (out.value != field.value) out.redacted = true
+        // Passed under its key, which is how a label that is only a PIN is masked.
         if (out.options instanceof List) out.options = out.options.collect { it instanceof Map ? it + _ruleSecretsMasked([label: it.label], mask) : it }
         out
     })

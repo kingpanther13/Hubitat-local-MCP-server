@@ -206,6 +206,17 @@ per-action; `<N>` is the action index unless noted.
   (same dash-index as `tCapab-<N>`/`tDev-<N>`/`tstate-<N>`). waitEvents does not
   NPE on a partial duration the way the trigger does, but all three are written
   (default 0) for a clean total-wait computation.
+- **Run Custom Action parameters (`getDefinedAction`)** — `doActPage` shows one
+  parameter at a time: `cpType<P>.<N>` (number/decimal/string), then `cpVal<P>.<N>`
+  (text), or `uVar<P>.<N>` (bool) and `xVar<P>.<N>` (hub variable). `<P>` is the
+  parameter's number, counted in state `paramNdx.<N>`. State `paramsDone` is one
+  flag for the whole rule: while it is true a new action hides `cpType1.<N>` and
+  shows only the button `moreParams`, which raises the counter, so a later action
+  built in the page starts at 2. A new parameter closes on the render after its
+  value lands. Writing the number to setting `editParam` reopens a stored one,
+  which closes on button `doneParams`; writing it to `delParam` deletes one and
+  leaves a gap. Both lists label each parameter with its value, a lock code
+  included. The page names its Cancel and Done buttons both `actionDone`.
 - **Disabled actions (RM 5.1, fw 2.5.2)** — the per-row Disable button on
   `selectActions` (Rule-5.1) / `selectActionsX` (Button Rule-5.1, whose root page
   is also named `selectActions` but carries no `disable<N>` buttons) is button

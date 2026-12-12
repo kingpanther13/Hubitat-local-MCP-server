@@ -1607,9 +1607,10 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
             [element: 'paragraph', description: "Run: setCode(1, 482913, Guest) then GET ${url}".toString()]]]]
         hubGet.register('/installedapp/configure/json/35') { params ->
             makeAppConfigJson([configPage: [name: 'mainPage', title: 'Rule', install: true, refreshInterval: null, sections: sections],
-                               settings: ['httper.1': url, 'cCmd.2': 'setCode', 'cpVal1.2': '1', 'cpVal2.2': '482913', 'cpVal3.2': 'Guest', 'cpVal2.3': '482913']])
+                               settings: ['httper.1': url, 'cCmd.2': 'setCode', 'cpVal1.2': '1', 'cpVal2.2': '482913', 'cpVal3.2': 'Guest', 'cpVal2.3': '482913',
+                                          'myCapab.4': 'Lock', 'cCmd.4': 'deleteCode', 'cpVal1.4': '3', 'cpVal2.4': '735102']])
         }
-        registerStatusJson(['httper.1': 'text', 'cCmd.2': 'enum', 'cpVal1.2': 'text', 'cpVal2.2': 'text', 'cpVal3.2': 'text', 'cpVal2.3': 'text'])
+        registerStatusJson(['myCapab.4': 'enum', 'cCmd.4': 'enum', 'cpVal1.4': 'text', 'cpVal2.4': 'text', 'httper.1': 'text', 'cCmd.2': 'enum', 'cpVal1.2': 'text', 'cpVal2.2': 'text', 'cpVal3.2': 'text', 'cpVal2.3': 'text'])
 
         when:
         def result = script.toolGetAppConfig([appId: 35, includeSettings: true])
@@ -1619,6 +1620,8 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         result.settings['httper.1'] == 'http://x.test/api?apikey=***redacted (password)***&mode=on&token=***redacted (password)***&access_token=AT789'
         ['cpVal1.2', 'cpVal2.2', 'cpVal3.2'].every { result.settings[it] == '***redacted (password)***' }
         result.settings['cpVal2.3'] == '482913'
+        // A lock action whose command was changed still holds the code.
+        result.settings['cpVal1.4'] == '3' && result.settings['cpVal2.4'] == '***redacted (password)***'
         result.page.hrefs[0].description == 'GET http://x.test/api?apikey=***redacted (password)***&mode=on&token=***redacted (password)***&access_token=AT789Lock: setCode(1, ***redacted (password)***, ***redacted (password)***)'
         !text.contains('KEY123') && !text.contains('TOK456')
         // Guest is a setCode parameter masked in settings, so the page masks it too.

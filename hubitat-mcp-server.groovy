@@ -10563,17 +10563,23 @@ private Map _appStatusLists(Object subscriptions, Object jobs) {
 // Rule Machine keeps an HTTP action's URL, query string included, and a Run Custom Action's parameters as plain
 // settings, and repeats them in its page text. A lock-code command (setCode) carries the PIN among its parameters
 // (cpVal<n>.<action>, found by the action's cCmd.<action>), so all of them are masked by name, and one of four digits
-// or more, a PIN, is masked in page text too. settings: the app's setting name -> value.
+// or more, a PIN, is masked in page text and labels too. A lock action keeps its PIN when its command is changed, so a
+// parameter of four digits or more is masked on any lock action. settings: the app's setting name -> value.
 private Map _ruleLockParams(Map settings) {
-    List actions = settings.findAll { k, v -> k.toString() ==~ /cCmd\.\d+/ && v?.toString() == 'setCode' }.collect { k, v -> k.toString().substring(5) }
-    List names = actions ? settings.keySet().collect { it.toString() }.findAll { k -> actions.any { k ==~ /cpVal\d+\.${it}/ } } : []
+    Closure actions = { String field, String value -> settings.findAll { k, v -> k.toString() ==~ "${field}\\.\\d+" && v?.toString() == value }.collect { k, v -> k.toString().substring(field.size() + 1) } }
+    List codeActions = actions.call('cCmd', 'setCode')
+    List lockActions = actions.call('myCapab', 'Lock')
+    List names = settings.findAll { k, v ->
+        String action = k.toString() ==~ /cpVal\d+\.\d+/ ? k.toString().replaceFirst(/.*\./, '') : null
+        action && (action in codeActions || (action in lockActions && v?.toString() ==~ /\d{4,}/))
+    }.collect { k, v -> k.toString() }
     [names: names, codes: names.collect { settings.get(it)?.toString() }.findAll { it ==~ /\d{4,}/ }]
 }
 
 // With Hide passwords and credentials on, masks a secret-named URL query, matrix (;) or fragment (#) parameter (an
 // access token, spelled access_token or accessToken, follows Hide access tokens instead), the password in a URL's
-// user:password@ part and the lock-code parameters lock (_ruleLockParams) names, at any depth; other free-text
-// parameters are not recognised. A {name, value} row is judged by its name. lock.texts, when given, maps values the
+// user:password@ part, the lock-code parameters lock (_ruleLockParams) names and a PIN in a setCode(...) text, at any
+// depth; other free-text parameters are not recognised. A {name, value} row is judged by its name. lock.texts, when given, maps values the
 // response masked elsewhere (under either setting) to their marker, replaced in text wherever they appear (a short one
 // as a whole word only).
 private Object _ruleSecretsMasked(Object value, Map lock) {
@@ -10619,10 +10625,11 @@ private Object _ruleSecretsMasked(Object value, Map lock) {
         // raw '/' in it cannot be told from the path, so that one stays. The user name stays, and an email address has
         // no '://'. The scheme is capped at 32 characters, so each letter of a long word is tried over at most 32 characters.
         if (credentials) text = text.replaceAll(/([A-Za-z][\w+.\-]{0,31}:\/\/[^\s:\/@?#"'<>]*:)[^\s\/?#"'<>]+(?=@)/) { all, pre -> "${pre}${marker}".toString() }
-        // In page text, where a PIN sits among other words, and as an option's whole label (Rule Machine's Edit parameter list).
-        if (credentials && (key == 'label' || text =~ /\s/)) lock.codes.each { code -> text = text.replaceAll('(?<![\\w.])' + java.util.regex.Pattern.quote(code) + '(?![\\w.])', marker) }
-        // While an action is edited its page text keeps the PIN it had, which the settings no longer hold.
+        // A setCode(...) text can print a PIN the settings no longer hold (an action being edited), so any number of four or
+        // more digits in it is masked. Before the codes below, whose marker holds a ')'.
         if (credentials && text.contains('setCode(')) text = text.replaceAll(/setCode\([^)]*/) { it.replaceAll(/(?<![\w.])\d{4,}(?![\w.])/, marker) }
+        // In page text, where a PIN sits among other words, and as a whole label (Rule Machine's Edit parameter list).
+        if (credentials && (key == 'label' || text =~ /\s/)) lock.codes.each { code -> text = text.replaceAll('(?<![\\w.])' + java.util.regex.Pattern.quote(code) + '(?![\\w.])', marker) }
         // Values masked elsewhere in the same response, which a page can print run together with other text. One under
         // four characters is matched only as a whole word, so ordinary words around it are not rewritten.
         texts.each { entry -> String k = entry.key.toString(); text = k.size() < 4 ? text.replaceAll('(?<!\\w)' + java.util.regex.Pattern.quote(k) + '(?!\\w)', java.util.regex.Matcher.quoteReplacement(entry.value.toString())) : text.replace(k, entry.value.toString()) }

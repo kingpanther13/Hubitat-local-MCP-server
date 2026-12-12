@@ -285,6 +285,7 @@ class NativeFormsSpec extends ToolSpecBase {
     def 'buttons that differ only in title are one control carrying both titles, and pressing it posts once'() {
         given:
         ['Cancel editing Action', 'Done editing Action'].each { model.configPage.sections[0].input << [element: 'input', name: 'actionDone', type: 'button', title: it] }
+        2.times { model.configPage.sections[0].input << [element: 'input', name: 'toggle', type: 'button', title: 'On / Off'] }
         when:
         def opened = open()
         def control = opened.controls.findAll { it.name == 'actionDone' }
@@ -293,6 +294,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         opened.success
         control*.title == ['Cancel editing Action / Done editing Action']
+        opened.controls.findAll { it.name == 'toggle' }*.title == ['On / Off']
         pressed.success
         calls.count { it.path == '/installedapp/btn' } == 1
     }
