@@ -281,6 +281,32 @@ class NativeFormsSpec extends ToolSpecBase {
         fields << [[selection: ['invalid']], [selection: 'a'], [sensor: ['7']], [enabled: 'true'], [count: 11], [count: 'not numeric'], [unknown: 'value'], [devices: ['8']]]
     }
 
+    // Live (C-7): Rule Machine's action editor draws Cancel and Done as two buttons both named actionDone.
+    def 'buttons that differ only in title are one control carrying both titles, and pressing it posts once'() {
+        given:
+        ['Cancel editing Action', 'Done editing Action'].each { model.configPage.sections[0].input << [element: 'input', name: 'actionDone', type: 'button', title: it] }
+        when:
+        def opened = open()
+        def control = opened.controls.findAll { it.name == 'actionDone' }
+        calls.clear()
+        def pressed = submit([:], control[0].controlId)
+        then:
+        opened.success
+        control*.title == ['Cancel editing Action / Done editing Action']
+        pressed.success
+        calls.count { it.path == '/installedapp/btn' } == 1
+    }
+
+    def 'two buttons of one name that do different things are still refused as ambiguous'() {
+        given:
+        model.configPage.sections[0].input << [element: 'input', name: 'apply', type: 'button', title: 'Apply', state: 'clicked', submitOnChange: false]
+        when:
+        def result = open()
+        then:
+        !result.success
+        result.error.contains('ambiguous controls')
+    }
+
     def 'page guard and incomplete control ID fail before callbacks'() {
         given:
         assert open().success
@@ -1240,13 +1266,16 @@ class NativeFormsSpec extends ToolSpecBase {
         result.unsupported.contains('Navigation requires a browser: Open http://h/?apikey=***redacted (password)***')
     }
 
-    def 'a form on a page whose settings hold a setCode PIN masks it in titles, paragraphs and its field'() {
+    def 'a form on a page whose settings hold a setCode PIN masks it in titles, paragraphs, option labels and its field'() {
         given:
         model.settings['cCmd.3'] = 'setCode'
         model.settings['cpVal2.3'] = '482913'
         model.configPage.sections[0].input << [element: 'input', name: 'cpVal2.3', type: 'text', title: 'Code']
         model.configPage.sections[0].input << [element: 'input', name: 'editAct3', type: 'button', title: 'Lock: setCode(1, 482913, Guest)']
         model.configPage.sections[0].input << [element: 'paragraph', description: 'Action 3 sets code 482913 on the lock']
+        model.configPage.sections[0].input << [element: 'input', name: 'editParam', type: 'enum', title: 'Edit parameter', options: [['1': '1'], ['2': '482913']]]
+        // While the code is edited the page still prints the one it replaces, which no setting holds any more.
+        model.configPage.sections[0].input << [element: 'paragraph', description: "setCode(1, '735102', 'Guest') on Front door"]
         when:
         def result = open()
         then:
@@ -1256,6 +1285,8 @@ class NativeFormsSpec extends ToolSpecBase {
         result.fields.find { it.name == 'cpVal2.3' }.redacted == true
         result.controls.find { it.name == 'editAct3' }.title == 'Lock: setCode(1, ***redacted (password)***, Guest)'
         result.messages.contains('Action 3 sets code ***redacted (password)*** on the lock')
+        result.fields.find { it.name == 'editParam' }.options == [[value: '1', label: '1'], [value: '2', label: '***redacted (password)***']]
+        result.messages.contains("setCode(1, '***redacted (password)***', 'Guest') on Front door")
     }
 
     def 'with Hide passwords and credentials off, a stored password reads as stored'() {

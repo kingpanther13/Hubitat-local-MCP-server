@@ -137,7 +137,11 @@ private void _nfHtml(String html, Map controls, List unsupported) {
 private void _nfControl(Map controls, Map control) {
     String key = [control.name, control.value ?: '', control.stateAttribute ?: ''].collect { _nfEncode(it) }.join('|')
     control.controlId = key
-    if (controls.containsKey(key) && controls[key] != control) throw new IllegalStateException('Native form contains ambiguous controls')
+    Map other = controls.get(key)
+    // Rule Machine's action editor draws "Cancel editing Action" and "Done editing Action" as one button name. Buttons
+    // that differ only in title post the same request, so they are one control that carries both titles.
+    if (other && other.kind == 'button' && other + [title: control.title] == control) control.title = (other.title.toString().split(' / ') as List).plus([control.title]).unique().join(' / ')
+    else if (other && other != control) throw new IllegalStateException('Native form contains ambiguous controls')
     controls.put(key, control)
 }
 
@@ -472,7 +476,7 @@ private Map _nfMaskPage(Map pub, Map pageMask) {
         Map out = scrub(field, _appConfigChoiceInput(field) ? ['title', 'description'] : ['title', 'description', 'value'])
         if (_redactsAccessTokens() && out.value instanceof CharSequence) out.value = _redactAccessTokens(out.value)
         if (out.value != field.value) out.redacted = true
-        if (out.options instanceof List) out.options = out.options.collect { it instanceof Map ? it + [label: _ruleSecretsMasked(it.label, mask)] : it }
+        if (out.options instanceof List) out.options = out.options.collect { it instanceof Map ? it + _ruleSecretsMasked([label: it.label], mask) : it }
         out
     })
     pub.controls = pub.controls.collect { scrub(it, ['title', 'confirmation']) }

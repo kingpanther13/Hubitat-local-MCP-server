@@ -3980,6 +3980,23 @@ class TestRunner:
                 self._expect_tool_refusal("hub_call_device_command", {
                     "deviceId": lock_id, "command": "lock", "waitFor": {"attribute": "lockCodes", "expectedValue": "4321"}},
                     "Cannot wait for a value of lockCodes")
+                # A rule's setCode action lists its parameters, the PIN among them, as the editor's choices.
+                rule_id, rule = self._rm_rule("LockCode", [self._rm_custom_action(
+                    lock_id, "setCode", {1: ("number", 1), 2: ("string", "7391"), 3: ("string", "Guest")}, ("Lock", "capability.lock"))])
+                try:
+                    action = str(rule["actions"][0]["id"])
+                    form = self._rm_action_editor(rule_id, action)
+                    labels = [o["label"] for o in next(f for f in form["fields"] if f["name"] == "editParam")["options"]]
+                    assert labels == ["1", "***redacted (password)***", "Guest"], labels
+                    page = self.client.call_tool("hub_get_app_config", {"appId": str(rule_id), "pageName": "doActPage"})
+                    assert "7391" not in json.dumps([rule, form, page]), "a lock code reached a response"
+                    # Until the action is saved its text still shows the code being replaced.
+                    form = self._rm_submit(rule_id, form, fields={"editParam": "2"})
+                    form = self._rm_submit(rule_id, form, fields={"cpVal2." + action: "8264"})
+                    assert "setCode(" in json.dumps(form["messages"]), form
+                    assert "7391" not in json.dumps(form) and "8264" not in json.dumps(form), "a lock code reached a form response"
+                finally:
+                    self._delete_native(rule_id)
             finally:
                 try:
                     self.client.call_tool("hub_manage_virtual_device", {
@@ -7513,6 +7530,21 @@ def updated() {}
         assert len(names) == 1, form
         return form, names[0].split(".", 1)[1]
 
+    def _rm_action_editor(self, app_id: Any, action_id: Any) -> dict:
+        """Open a saved action in the native editor."""
+        form = self._rm_open(app_id, "selectActions")
+        form = self._rm_submit(app_id, form, control=self._rm_control(form, controlId=f"{action_id}.0.false||doAct"))
+        return self._rm_submit(app_id, form, control=self._rm_control(form, kind="href", page="doActPage"))
+
+    @staticmethod
+    def _rm_custom_action(device: Any, command: str, parameters: dict[int, tuple[str, Any]],
+                          capability: tuple[str, str] = ("SwitchLevel", "capability.switchLevel"), **extra: Any) -> dict:
+        """Run Custom Action; parameters maps each parameter's number to its (type, value)."""
+        fields = [("myCapab", "enum", capability[0]), ("devices", capability[1], [str(device)]), ("cCmd", "enum", command)]
+        for slot, (kind, value) in parameters.items():
+            fields += [(f"cpType{slot}", "enum", kind), (f"cpVal{slot}", "text", str(value))]
+        return TestRunner._rm_action("modeActs", "getDefinedAction", fields, **extra)
+
     def _rm_new_trigger_editor(self, app_id: Any) -> tuple[dict, str]:
         form = self._rm_open(app_id, "selectTriggers")
         if not any(row["name"].startswith("tCapab") for row in form["fields"]):
@@ -8943,6 +8975,22 @@ def updated() {}
             cleared = self._rm_update(app_id, [native_delete("action", i) for i in ids] + [native_log("final")])
             ids = [str(row["id"]) for row in cleared["document"]["actions"]]
             assert len(ids) == 1, cleared["document"]["actions"]
+            # Run Custom Action takes any number of parameters on any action, and an edit rewrites the stored ones.
+            dimmer = self._ensure_perm_fixture("dimmer")
+            customs = self._rm_ids(self._rm_update(app_id, [
+                self._rm_custom_action(dimmer, "setLevel", {1: ("number", 10), 2: ("number", 1)}),
+                self._rm_custom_action(dimmer, "setLevel", {1: ("number", 20), 2: ("number", 2)})]))
+            page = self._rm_page(app_id, "selectActions")
+            assert "setLevel(10, 1)" in page and "setLevel(20, 2)" in page, page
+            self._rm_update(app_id, [self._rm_custom_action(dimmer, "setLevel", {2: ("number", 5), 3: ("number", 9)}, id=customs[0])])
+            page = self._rm_page(app_id, "selectActions")
+            assert "setLevel(10, 5, 9)" in page and "setLevel(20, 2)" in page, page
+            before = self._rm_snapshot(app_id)
+            for changed in ({"id": customs[1]}, {}):
+                error = self._rm_refuse(app_id, [self._rm_custom_action(dimmer, "setLevel", {1: ("number", 30), 4: ("number", 4)}, **changed)])
+                assert "does not offer 'cpType4." in error and "without gaps" in error, error
+                assert self._rm_snapshot(app_id) == before, f"a refused parameter changed the rule: {changed}"
+            self._rm_update(app_id, [native_delete("action", i) for i in customs])
             bad_custom = self._rm_action("modeActs", "getDefinedAction", [
                 ("myCapab", "enum", "E2E Not A Capability"), ("devices", "capability.switch", [str(switch)]), ("cCmd", "enum", "on")])
             error = self._rm_stop(app_id, [native_log("bulk-kept"), bad_custom, native_log("bulk-skipped")], ["bulk-kept", "final"], ["bulk-skipped"])
@@ -9007,6 +9055,13 @@ def updated() {}
             self._rm_submit(app_id, form, control=self._rm_control(form, name="hasAll"))
             values = self._rm_values(app_id)
             assert values["logmsg." + index] == "drive-complete" and values["tDev" + slot] == [str(switch2)], values
+            # A saved action opens, though Rule Machine draws Cancel and Done as two buttons of one name.
+            form = self._rm_action_editor(app_id, index)
+            done = self._rm_control(form, name="actionDone")
+            assert done["title"] == "Cancel editing Action / Done editing Action", done
+            form = self._rm_submit(app_id, form, fields={"logmsg." + index: "drive-edited"})
+            self._rm_submit(app_id, form, control=self._rm_control(form, name="actionDone"))
+            assert self._rm_values(app_id)["logmsg." + index] == "drive-edited"
             form, repeat = self._rm_new_action_editor(app_id)
             page = form["page"]["name"]
             repeated = self._rm_form(app_id, *[{"kind": "submit", "expectPage": page, "fields": {name + repeat: value}}

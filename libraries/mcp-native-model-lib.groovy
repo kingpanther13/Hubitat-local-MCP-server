@@ -61,7 +61,7 @@ Map _nmValidateInputs(Object page, List fields) {
     [success: errors.isEmpty(), error: errors ? errors.get(0).error : null, fieldErrors: errors, verifiedFields: fields.findAll { row -> !errors.any { it.field == row.name } }.collect { it.name }]
 }
 
-private Map _nmWriteExposed(Long ruleId, List fields, List selectors, Object page, Closure render) {
+private Map _nmWriteExposed(Long ruleId, List fields, List selectors, Object page, Closure render, Closure advance = null) {
     if (fields.collect { it.name }.unique().size() != fields.size()) throw new IllegalArgumentException('Native inputs must not be repeated')
     List pending = new ArrayList(fields)
     while (pending) {
@@ -87,6 +87,11 @@ private Map _nmWriteExposed(Long ruleId, List fields, List selectors, Object pag
                 if (descriptor.submitOnChange == true || row.name in selectors) break
             }
         }
+        if (!batch && !selectorRows && advance != null) {
+            Map opened = advance.call(pending)
+            if (opened?.error) return [success: false, partial: true, error: opened.error, fieldErrors: []]
+            if (opened) { page = opened.page; continue }
+        }
         Map validation = _nmValidateInputs(page, batch ?: pending)
         if (!batch || validation.success != true) return [success: false, partial: true, error: validation.error ?: 'Native inputs are not exposed; no authoring progress is possible', fieldErrors: validation.fieldErrors]
         Map written = _nrWriteSettings(ruleId, batch)
@@ -95,6 +100,38 @@ private Map _nmWriteExposed(Long ruleId, List fields, List selectors, Object pag
         page = render.call()
     }
     [success: true, page: page]
+}
+
+// Run Custom Action shows one parameter at a time. Opens the lowest numbered parameter still to be written: [page] that
+// shows it, [error] when Rule Machine does not offer it, or null when no parameter is waiting.
+private Map _nmOpenParameter(Long ruleId, String id, List pending, Map stored, Closure render) {
+    return { wrapped ->
+        List waiting = pending.findAll { it.name ==~ /(?:cpType|cpVal|uVar|xVar)\d+\..*/ }
+        if (!waiting) return null
+        Closure number = { row -> row.name.replaceAll(/\..*|\D/, '').toInteger() }
+        Map next = waiting.min(number)
+        int slot = number.call(next)
+        _nmCloseParameter(ruleId, render)
+        if (stored.containsKey("cpType${slot}.${id}".toString())) _nrWriteSettings(ruleId, [[name: 'editParam', type: 'enum', value: slot.toString()]])
+        else _nrHandle(ruleId).appButtonHandler('moreParams')
+        def page = render.call()
+        Map inputs = [:]
+        if (page instanceof Map) _nmCollectInputs(page, inputs)
+        if (waiting.any { inputs.containsKey(it.name) }) return [page: page]
+        String offered = inputs.keySet().find { it ==~ /cpType\d+\..*/ }
+        [error: "Rule Machine does not offer '${next.name}'${offered ? ", it offers '${offered}'" : ''}. Number a new action's parameters from 1 without gaps; in an edit, use the stored numbers, or the offered one to add a parameter. Send cpType, then cpVal, or uVar true with xVar".toString()]
+    }.call(null)
+}
+
+// Rule Machine closes a new parameter on the render after its value lands, and an edited one on its doneParams button.
+private void _nmCloseParameter(Long ruleId, Closure render) {
+    def page = render.call()
+    Map inputs = [:]
+    if (page instanceof Map) _nmCollectInputs(page, inputs)
+    if (inputs.containsKey('doneParams')) {
+        _nrHandle(ruleId).appButtonHandler('doneParams')
+        render.call()
+    }
 }
 
 private void _nmTokens(List tokens, Map conditions) {
@@ -341,7 +378,8 @@ private Map _nmRejectAction(Long ruleId, String id, Map baseline, Map savedSetti
     List keys = (['actions', 'actionList', 'capabsfalse', 'capabstrue', 'eval', 'predCapabs', 'isPredicate', 'hasPredicate', 'ndx', 'actNdx', 'ruleNdx', 'waitCondNdx',
                  'doActN', 'editAct', 'editIf', 'editToken', 'action', 'actionDone', 'actionCancel', 'hasDevice', 'hasCondition', 'hasCompleteRule',
                  'hasAll', 'hasRule', 'capabDone', 'capabActDone', 'inSimpleCond', 'simpleCond', 'inIf', 'inRepeat', 'hasWhileRule', 'needRuleButtons',
-                 'needWaitButtons', 'needWaitDone', 'needWaitCancel', 'anotherWait', 'doneWaitEvents', 'moreCond', 'editCond'] + fields.collect { it.name }).unique()
+                 'needWaitButtons', 'needWaitDone', 'needWaitCancel', 'anotherWait', 'doneWaitEvents', 'moreCond', 'editCond',
+                 'paramsDone', 'editParam', "paramNdx.${id}".toString()] + fields.collect { it.name }).unique()
     Closure cancel = { unused ->
         _nrHandle(ruleId).appButtonHandler('actionCancel')
         render.call()
@@ -472,7 +510,8 @@ Map _nmUpsertAction(Long ruleId, Map row) {
         Closure render = { unused -> _nrHandle(ruleId).doActPage() }
         Closure reject = { Map failure -> _nmRejectAction(ruleId, id, baseline, savedSettings, settings, render, failure) }
         try {
-            _nrStatePatch(ruleId, [doActN: editToken])
+            // paramsDone is kept for the whole rule: once any action has set it, a new action hides its first parameter.
+            _nrStatePatch(ruleId, [doActN: editToken] + (!editing && row.subtype == 'getDefinedAction' ? [paramsDone: false] : [:]))
             if (row.containsKey('condition') && !editing) {
                 List conditional = [
                     [name: "actType.${id}".toString(), type: 'enum', value: 'condActs'],
@@ -485,8 +524,10 @@ Map _nmUpsertAction(Long ruleId, Map row) {
                 _nrHandle(ruleId).appButtonHandler('hasAll')
                 render.call()
             }
-            Map inputValidation = _nmWriteExposed(ruleId, waitRule ? settings.take(2) : settings, settings.take(2).collect { it.name }, render.call(), render)
+            Map inputValidation = _nmWriteExposed(ruleId, waitRule ? settings.take(2) : settings, settings.take(2).collect { it.name }, render.call(), render,
+                row.subtype == 'getDefinedAction' ? { List pending -> _nmOpenParameter(ruleId, id, pending, savedSettings, render) } : null)
             if (inputValidation.success != true) return reject.call(inputValidation)
+            if (row.subtype == 'getDefinedAction') _nmCloseParameter(ruleId, render)
             List waitIds = null
             if (waitEvents) {
                 Map waits = _nmCompileWait(ruleId, id, row.events as List, editing)

@@ -1602,7 +1602,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         given:
         settingsMap.enableRead = true
         String url = 'http://x.test/api?apikey=KEY123&mode=on&token=TOK456&access_token=AT789'
-        def sections = [[title: '', input: [], body: [
+        def sections = [[title: '', input: [[name: 'editParam', type: 'enum', title: 'Edit parameter', options: [['1': '1'], ['2': '482913']]]], body: [
             [element: 'href', page: 'doActPage', title: 'Edit Actions', description: "GET ${url}<br>Lock: setCode(1, 482913, Guest)".toString()],
             [element: 'paragraph', description: "Run: setCode(1, 482913, Guest) then GET ${url}".toString()]]]]
         hubGet.register('/installedapp/configure/json/35') { params ->
@@ -1624,6 +1624,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         // Guest is a setCode parameter masked in settings, so the page masks it too.
         result.page.sections[0].paragraphs[0].contains('setCode(1, ***redacted (password)***, ***redacted (password)***)')
         result.settingsRedactionNote.contains('lock-code custom action (setCode)')
+        result.page.sections[0].inputs.find { it.name == 'editParam' }.options*.label == ['1', '***redacted (password)***']
     }
 
     // A secret value is masked whole, '?' included; a nested URL carried in another value has its own parameters judged.

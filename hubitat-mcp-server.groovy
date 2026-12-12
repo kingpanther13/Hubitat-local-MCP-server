@@ -10619,8 +10619,10 @@ private Object _ruleSecretsMasked(Object value, Map lock) {
         // raw '/' in it cannot be told from the path, so that one stays. The user name stays, and an email address has
         // no '://'. The scheme is capped at 32 characters, so each letter of a long word is tried over at most 32 characters.
         if (credentials) text = text.replaceAll(/([A-Za-z][\w+.\-]{0,31}:\/\/[^\s:\/@?#"'<>]*:)[^\s\/?#"'<>]+(?=@)/) { all, pre -> "${pre}${marker}".toString() }
-        // In page text, where a PIN sits among other words.
-        if (credentials && text =~ /\s/) lock.codes.each { code -> text = text.replaceAll('(?<![\\w.])' + java.util.regex.Pattern.quote(code) + '(?![\\w.])', marker) }
+        // In page text, where a PIN sits among other words, and as an option's whole label (Rule Machine's Edit parameter list).
+        if (credentials && (key == 'label' || text =~ /\s/)) lock.codes.each { code -> text = text.replaceAll('(?<![\\w.])' + java.util.regex.Pattern.quote(code) + '(?![\\w.])', marker) }
+        // While an action is edited its page text keeps the PIN it had, which the settings no longer hold.
+        if (credentials && text.contains('setCode(')) text = text.replaceAll(/setCode\([^)]*/) { it.replaceAll(/(?<![\w.])\d{4,}(?![\w.])/, marker) }
         // Values masked elsewhere in the same response, which a page can print run together with other text. One under
         // four characters is matched only as a whole word, so ordinary words around it are not rewritten.
         texts.each { entry -> String k = entry.key.toString(); text = k.size() < 4 ? text.replaceAll('(?<!\\w)' + java.util.regex.Pattern.quote(k) + '(?!\\w)', java.util.regex.Matcher.quoteReplacement(entry.value.toString())) : text.replace(k, entry.value.toString()) }

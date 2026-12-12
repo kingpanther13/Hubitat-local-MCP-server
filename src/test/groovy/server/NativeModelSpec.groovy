@@ -510,6 +510,106 @@ class NativeModelSpec extends ToolSpecBase {
         nativeState.keep == [unknown: true]
     }
 
+    // Rule Machine's Run Custom Action editor: one open parameter at a time, its number counted in paramNdx.<action>.
+    // paramsDone is one flag for the whole rule. A new parameter closes on the render after its value lands, an edited
+    // one on doneParams. Returns the buttons pressed.
+    private List customActionEditor(String id) {
+        List buttons = []
+        String counter = "paramNdx.${id}".toString()
+        Closure stored = { int slot -> settings.containsKey("cpVal${slot}.${id}".toString()) }
+        nativeRule.removeSetting = { String name -> settings.remove(name) }
+        nativeRule.appButtonHandler = { String button ->
+            buttons << button
+            if (button == 'moreParams') { nativeState.put(counter, ((nativeState.get(counter) ?: 1) as int) + 1); nativeState.paramsDone = false }
+            if (button == 'doneParams') settings.remove('editParam')
+            if (button == 'actionDone') {
+                nativeState.actions = (nativeState.actions ?: [:]) + [(id): [method: 'getDefinedAction']]
+                nativeState.actionList = ((nativeState.actionList ?: []) + [id]).unique()
+            }
+        }
+        nativeRule.doActPage = { ->
+            List inputs = [[name: "actType.${id}", type: 'enum', multiple: false, options: ['modeActs'], submitOnChange: true],
+                           [name: "actSubType.${id}", type: 'enum', multiple: false, options: ['getDefinedAction'], submitOnChange: true],
+                           [name: "cCmd.${id}", type: 'enum', multiple: false, options: ['setLevel'], submitOnChange: true]]
+            int slot = (nativeState.get(counter) ?: 1) as int
+            if (settings.editParam) slot = settings.editParam.value as int
+            else if (stored.call(slot)) nativeState.paramsDone = true
+            if (settings.editParam || !nativeState.paramsDone) {
+                inputs << [name: "cpType${slot}.${id}", type: 'enum', multiple: false, options: ['number', 'string'], submitOnChange: true]
+                if (settings.containsKey("cpType${slot}.${id}".toString())) inputs << [name: "cpVal${slot}.${id}", type: 'text', multiple: false]
+            }
+            inputs << (settings.editParam ? [name: 'doneParams', type: 'button'] : [name: 'moreParams', type: 'button'])
+            nativeForm(inputs.collect { it + [name: it.name.toString()] })
+        }
+        buttons
+    }
+
+    private List customParameter(int slot, String value) {
+        [[name: "cpType${slot}.#".toString(), type: 'enum', value: 'number'], [name: "cpVal${slot}.#".toString(), type: 'text', value: value]]
+    }
+
+    // A saved Run Custom Action, row 2, with parameters 1 and 2.
+    private void savedCustomAction() {
+        nativeState.putAll([actions: ['2': [method: 'getDefinedAction']], actionList: ['2'], actNdx: 3, paramsDone: true, 'paramNdx.2': 2])
+        settings.putAll(['actType.2': [type: 'enum', value: 'modeActs'], 'actSubType.2': [type: 'enum', value: 'getDefinedAction'],
+                         'cCmd.2': [type: 'enum', value: 'setLevel'], 'cpType1.2': [type: 'enum', value: 'number'], 'cpVal1.2': [type: 'text', value: '10'],
+                         'cpType2.2': [type: 'enum', value: 'number'], 'cpVal2.2': [type: 'text', value: '1']])
+    }
+
+    def 'a new custom action writes #count parameters numbered from 1 after an earlier action set paramsDone=#done, in any field order'() {
+        given:
+        nativeState.paramsDone = done
+        List buttons = customActionEditor('1')
+        when:
+        def result = script._nmUpsertAction(42L, [type: 'modeActs', subtype: 'getDefinedAction', fields:
+            (count..1).collectMany { customParameter(it, "${it}0".toString()) } + [[name: 'cCmd.#', type: 'enum', value: 'setLevel']]])
+        then:
+        result.success
+        (1..count).every { settings["cpVal${it}.1".toString()].value == "${it}0".toString() && settings["cpType${it}.1".toString()].value == 'number' }
+        buttons == ['moreParams'] * (count - 1) + ['actionDone']
+        where:
+        count | done
+        1     | true
+        2     | null
+        3     | true
+    }
+
+    def 'editing a custom action rewrites stored parameters, adds the next one and leaves the rest (#label)'() {
+        given:
+        savedCustomAction()
+        List buttons = customActionEditor('2')
+        when:
+        def result = script._nmUpsertAction(42L, [id: '2', type: 'modeActs', subtype: 'getDefinedAction', fields: fields])
+        then:
+        result.success
+        (1..3).collect { settings["cpVal${it}.2".toString()]?.value } == values
+        buttons == pressed
+        !settings.containsKey('editParam')
+        where:
+        label           | fields                                                      | values            | pressed
+        'both'          | customParameter(1, '11') + customParameter(2, '2')           | ['11', '2', null] | ['doneParams', 'doneParams', 'actionDone']
+        'second only'   | customParameter(2, '5')                                     | ['10', '5', null] | ['doneParams', 'actionDone']
+        'value only'    | [[name: 'cpVal1.#', type: 'text', value: '15']]             | ['15', '1', null] | ['doneParams', 'actionDone']
+        'a third added' | customParameter(3, '9')                                     | ['10', '1', '9']  | ['moreParams', 'actionDone']
+        'no parameters' | [[name: 'cCmd.#', type: 'enum', value: 'setLevel']]         | ['10', '1', null] | ['actionDone']
+    }
+
+    def 'a custom action parameter Rule Machine does not offer is refused with the one it offers, and the action is rolled back'() {
+        given:
+        savedCustomAction()
+        Map before = [:] + settings
+        List buttons = customActionEditor('2')
+        when:
+        def result = script._nmUpsertAction(42L, [id: '2', type: 'modeActs', subtype: 'getDefinedAction', fields: customParameter(1, '11') + customParameter(5, '9')])
+        then:
+        !result.success && result.rolledBack && !result.partial
+        result.error.startsWith("Rule Machine does not offer 'cpType5.2', it offers 'cpType3.2'. Number a new action's parameters from 1 without gaps")
+        settings == before
+        nativeState['paramNdx.2'] == 2
+        nativeState.paramsDone == true
+        buttons.last() == 'actionCancel'
+    }
+
     def 'action editing reuses native address and swallowed commit cannot pass'() {
         given:
         nativeState.actions = ['1': [method: 'getLogMsg', label: 'old', cond: null]]
