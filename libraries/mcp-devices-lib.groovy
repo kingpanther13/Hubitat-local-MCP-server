@@ -1295,7 +1295,7 @@ private Map _deviceDetailSourceCoverage(Map fj) {
     def unknownDevice = fj?.device instanceof Map ? fj.device.keySet().findAll { !deviceKeys.contains(it) }.toList() : []
     return [status: fj?.device instanceof Map ? (unknownRoot || unknownDevice ? 'partial' : 'complete') : 'unavailable',
             unmappedRootFields: unknownRoot, unmappedDeviceFields: unknownDevice,
-            representedSeparately: [appsUsingForDialog: 'relationships.appsUsing', settings: 'configuration.preferences', inputValues: 'configuration.preferences',
+            representedSeparately: [appsUsingForDialog: 'relationships.appsUsing', appsUsingForDialogMore: 'relationships.appsUsing', settings: 'configuration.preferences', inputValues: 'configuration.preferences',
                                    'device.dataJson': 'data (parsed native data map; raw duplicate omitted)']]
 }
 
@@ -4008,19 +4008,14 @@ def toolCallDeviceSwap(args) {
     try {
         review = _deviceSwapParse(hubInternalGet(path), fromId, toId)
     } catch (Exception e) {
-        Integer status = _httpStatusOf(e)
-        if (status == 409) return _deviceSwapRefusal(fromId, toId, _hubErrorMessage(e))
+        if (_httpStatusOf(e) == 409) return _deviceSwapRefusal(fromId, toId, _hubErrorMessage(e))
         mcpLogError("device-swap", "review of ${fromId} -> ${toId} failed", e)
-        if (status == 404) {
-            return [success: false, error: "This hub's firmware has no device swap endpoint.",
-                    note: "Nothing was swapped. Update the hub firmware (hub_update_firmware), then retry."]
-        }
         return [success: false, error: "The hub could not review the swap: ${_hubErrorMessage(e)}".toString(),
                 note: "Nothing was swapped. Check both devices with hub_get_device, then retry."]
     }
     if (!review?.token) {
         mcpLog("warn", "device-swap", "review of ${fromId} -> ${toId} was not usable")
-        return [success: false, error: "The hub's swap review did not describe devices ${fromId} and ${toId}.".toString(),
+        return [success: false, error: "The hub's answer was not a usable swap review for devices ${fromId} and ${toId}.".toString(),
                 note: "Nothing was swapped. Check both devices with hub_get_device and the Hub Security credentials, then retry."]
     }
 
@@ -4036,10 +4031,11 @@ def toolCallDeviceSwap(args) {
             return [success: false, error: failure,
                     note: "Nothing was swapped. The call reviews the devices again each time, so it is safe to repeat."]
         }
+        mcpLogError("device-swap", "apply of swap ${fromId} -> ${toId} failed (HTTP ${_httpStatusOf(e) ?: 'none'})", e)
     }
     if (!confirmed) {
         mcpLog("error", "device-swap", "outcome of swap ${fromId} -> ${toId} is unknown: ${failure}")
-        return [success: false, error: "The hub did not confirm the swap: ${failure}".toString(),
+        return [success: false, outcomeUnknown: true, error: "The hub did not confirm the swap: ${failure}".toString(),
                 note: "The swap may have run. Compare devices ${fromId} and ${toId} with hub_get_device: if they traded labels and network ids, it did. Do NOT retry before checking, because a second swap reverses the first.".toString()]
     }
 
@@ -4052,7 +4048,7 @@ def toolCallDeviceSwap(args) {
                   toDevice: side(toId, review.replacement, review.original)]
     def missing = (review.original.features ?: []) - (review.replacement.features ?: [])
     if (missing) result.missingFeatures = missing
-    result.note = ("The apps listed under fromDevice now run on '${review.replacement.name}'; those under toDevice now run on '${review.original.name}', so re-point them before removing that hardware." +
+    result.note = ("The apps listed under fromDevice now run on '${review.replacement.name}'; those under toDevice now run on '${review.original.name}': re-point any automations there before removing that hardware." +
         (missing ? " The replacement lacks missingFeatures: check the fromDevice apps that use them." : "") +
         " Running the swap again reverses it.").toString()
     return result
@@ -4076,8 +4072,9 @@ private Map _deviceSwapRefusal(String fromId, String toId, String hubMessage) {
     try {
         def parsed = new groovy.json.JsonSlurper().parseText(hubInternalGet("/hub2/swapDevice/devices"))
         if (parsed instanceof List) eligible = parsed.findAll { it instanceof Map }
+        else mcpLog("warn", "device-swap", "eligible-device read returned no list")
     } catch (Exception e) {
-        mcpLog("warn", "device-swap", "eligible-device read failed: ${e.message}")
+        mcpLog("warn", "device-swap", "eligible-device read failed (${e.class.simpleName}): ${e.message}")
     }
     if (eligible == null) {
         out.note = "Nothing was swapped. The hub's list of swappable devices could not be read, so the reason may be either device."
@@ -4086,11 +4083,11 @@ private Map _deviceSwapRefusal(String fromId, String toId, String hubMessage) {
     def notEligible = [fromId, toId].findAll { id -> !eligible.any { it.id?.toString() == id } }
     if (notEligible) {
         out.notEligible = notEligible
-        out.note = "Nothing was swapped. The hub does not offer the notEligible device(s) for swapping. A device owned by an app is never eligible, which includes every virtual device made with hub_manage_virtual_device."
+        out.note = "Nothing was swapped. The hub does not offer the notEligible device(s) for swapping: either it has no device with that id, or an app owns the device, which includes every virtual device made with hub_manage_virtual_device."
         return out
     }
     def features = eligible.find { it.id?.toString() == fromId }.features ?: []
-    def allowedIds = _bypassEnabled() ? null : (((selectedDevices ?: []) + (getChildDevices() ?: [])).collect { it.id?.toString() } as Set)
+    def allowedIds = _mcpAuthorizedIds(getChildDevices() ?: [])
     def options = eligible.findAll { row ->
         String id = row.id?.toString()
         id != fromId && (allowedIds == null || allowedIds.contains(id)) && (row.features ?: []).any { it in features }
@@ -4113,7 +4110,7 @@ def toolCallDeviceReplace(args) {
     boolean oldListed = _requireDeviceToolAccess(oldId)
     boolean newListed = newId ? _requireDeviceToolAccess(newId) : true
     // A bypass-only id passed the gate on format alone. Confirm it names a real device before
-    // any native request -- the same pre-flight swap runs -- so an unverified id never reaches
+    // any native request, so an unverified id never reaches
     // /device/replace or the replacement-options read.
     for (def entry in [[id: oldId, listed: oldListed], [id: newId, listed: newListed]]) {
         if (entry.id && !entry.listed) {
@@ -4139,7 +4136,7 @@ def toolCallDeviceReplace(args) {
                 return [success: false, error: "Replacement-options read returned an unexpected (non-list) response.", response: raw?.take(300),
                         note: "Verify oldDeviceId (from hub_list_devices) and Hub Security credentials; the hub did not return a candidate list."]
             }
-            def allowedIds = _bypassEnabled() ? null : (((selectedDevices ?: []) + (getChildDevices() ?: [])).collect { it.id?.toString() } as Set)
+            def allowedIds = _mcpAuthorizedIds(getChildDevices() ?: [])
             def candidates = allowedIds == null ? parsed : parsed.findAll { it instanceof Map && allowedIds.contains(it.id?.toString()) }
             def options = candidates.collect { [id: it?.id?.toString(), name: it?.name, deviceTypes: it?.deviceTypes] }
             def out = [success: true, listOptions: true, oldDeviceId: oldId, options: options, optionCount: options.size(),

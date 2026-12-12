@@ -46,8 +46,7 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
     }
 
     private void registerDevices() {
-        childDevicesList << [id: '101', label: 'BAT Swap Source', name: 'Virtual Switch']
-        childDevicesList << [id: '202', label: 'BAT Swap Target', name: 'Virtual Switch']
+        settingsMap.selectedDevices = [[id: '101', label: 'BAT Swap Source'], [id: '202', label: 'BAT Swap Target'], [id: '303', label: 'Spare']]
     }
 
     private static String reviewJson(Map o = [:]) {
@@ -55,6 +54,12 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
             original   : [apps: APPS + [[id: 40, name: 'Swap Rule']], id: 101, features: o.features ?: ['Switch'], name: 'BAT Swap Source'],
             token      : TOKEN,
             replacement: [apps: APPS, id: o.toId ?: 202, features: ['Switch'], name: 'BAT Swap Target']].findAll { it.key != o.without })
+    }
+
+    private List captureLogs() {
+        def logged = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map data = null -> logged << "${message} ${data}".toString() }
+        return logged
     }
 
     private Map swap() {
@@ -130,7 +135,6 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
         given:
         enableWriteWithBackup()
         registerDevices()
-        childDevicesList << [id: '303', label: 'Spare']
         hubGet.register(PATH) { params -> throw new HubRefusal(409, body) }
         hubGet.register('/hub2/swapDevice/devices') { params -> list instanceof Exception ? { throw list }() : JsonOutput.toJson(list) }
 
@@ -149,8 +153,8 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
 
         where:
         label                        | body                                          | list                                                                                  || notEligible    | options                                                  | noteHas
-        'both ineligible, Map body'  | [message: 'Not this pair.']                   | []                                                                                    || ['101', '202'] | null                                                     | 'owned by an app'
-        'one ineligible, text body'  | '{"message":"Not this pair."}'                | [row(101, 'Switch')]                                                                  || ['202']        | null                                                     | 'owned by an app'
+        'both ineligible, Map body'  | [message: 'Not this pair.']                   | []                                                                                    || ['101', '202'] | null                                                     | 'an app owns the device'
+        'one ineligible, text body'  | '{"message":"Not this pair."}'                | [row(101, 'Switch')]                                                                  || ['202']        | null                                                     | 'an app owns the device'
         'no shared function, Reader' | new StringReader('{"message":"Not this pair."}') | [row(101, 'Switch'), row(202, 'MotionSensor'), row(303, 'Switch'), row(404, 'Switch')] || null           | [[id: '303', name: 'Device 303', features: ['Switch']]] | 'compatibleOptions'
         'nothing else fits'          | [message: 'Not this pair.']                   | [row(101, 'Switch'), row(202, 'MotionSensor')]                                        || null           | []                                                       | 'No other device'
         'device list unreadable'     | [message: 'Not this pair.']                   | new IOException('offline')                                                            || null           | null                                                     | 'could not be read'
@@ -180,6 +184,7 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
     @spock.lang.Unroll
     def "a review that cannot be used swaps nothing: #label"() {
         given:
+        def logged = captureLogs()
         enableWriteWithBackup()
         registerDevices()
         hubGet.register(PATH) { params -> answer instanceof Exception ? { throw answer }() : answer }
@@ -191,23 +196,24 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
         result.success == false
         result.error.contains(error)
         result.note.contains('Nothing was swapped')
-        !JsonOutput.toJson(result).contains(TOKEN)
+        !(JsonOutput.toJson(result) + logged).contains(TOKEN)
+        !logged.empty
         posts.empty
 
         where:
         label                | answer                             || error
-        'no such endpoint'   | new HubRefusal(404, '<html>')      || 'firmware has no device swap endpoint'
         'hub error'          | new HubRefusal(500, [message: 'Boom']) || 'could not review the swap: Boom'
         'hub unreachable'    | new IOException('offline')         || 'could not review the swap: offline'
-        'a login page'       | '<html>login</html>'               || 'did not describe devices 101 and 202'
-        'another device'     | reviewJson(toId: 203)              || 'did not describe devices 101 and 202'
-        'no token'           | reviewJson(without: 'token')       || 'did not describe devices 101 and 202'
-        'no replacement'     | reviewJson(without: 'replacement') || 'did not describe devices 101 and 202'
+        'a login page'       | '<html>login</html>'               || 'not a usable swap review for devices 101 and 202'
+        'another device'     | reviewJson(toId: 203)              || 'not a usable swap review for devices 101 and 202'
+        'no token'           | reviewJson(without: 'token')       || 'not a usable swap review for devices 101 and 202'
+        'no replacement'     | reviewJson(without: 'replacement') || 'not a usable swap review for devices 101 and 202'
     }
 
     @spock.lang.Unroll
     def "an apply the hub did not confirm: #label"() {
         given:
+        def logged = captureLogs()
         enableWriteWithBackup()
         registerDevices()
         hubGet.register(PATH) { params -> reviewJson() }
@@ -221,7 +227,9 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
         result.error.contains(error)
         result.note.contains('Nothing was swapped') == refused
         result.note.contains('Do NOT retry') == !refused
-        !JsonOutput.toJson(result).contains(TOKEN)
+        result.outcomeUnknown == (refused ? null : true)
+        !(JsonOutput.toJson(result) + logged).contains(TOKEN)
+        !logged.empty
         posts.size() == 1
 
         where:
@@ -234,13 +242,13 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "a device id that is not all digits never reaches the hub, bypass on: #from"() {
+    def "a device id that is not all digits never reaches the hub, bypass on: #from -> #to"() {
         given:
         enableWriteWithBackup()
         settingsMap.bypassDeviceAllowlist = true
 
         when:
-        script.toolCallDeviceSwap([fromDeviceId: from, toDeviceId: '202', confirm: true])
+        script.toolCallDeviceSwap([fromDeviceId: from, toDeviceId: to, confirm: true])
 
         then:
         thrown(IllegalArgumentException)
@@ -248,7 +256,11 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
         posts.empty
 
         where:
-        from << ['../devices', '101/202', '1 2']
+        from         | to
+        '../devices' | '202'
+        '101/202'    | '202'
+        '1 2'        | '202'
+        '101'        | '../devices'
     }
 
     def "missing confirm throws SAFETY CHECK before device validation (devices intentionally unregistered)"() {
@@ -302,13 +314,14 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
         ex.message.contains('must be different')
     }
 
-    def "unknown fromDeviceId throws Device not found before any hub request"() {
+    @spock.lang.Unroll
+    def "a device outside MCP access (#from -> #to) throws Device not found before any hub request"() {
         given:
         enableWriteWithBackup()
         registerDevices()
 
         when:
-        script.toolCallDeviceSwap([fromDeviceId: '999', toDeviceId: '202', confirm: true])
+        script.toolCallDeviceSwap([fromDeviceId: from, toDeviceId: to, confirm: true])
 
         then:
         def ex = thrown(IllegalArgumentException)
@@ -316,6 +329,11 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
         ex.message.contains('999')
         hubGet.calls.empty
         posts.empty
+
+        where:
+        from  | to
+        '999' | '202'
+        '101' | '999'
     }
 
     // --- hub_call_device_replace (toolCallDeviceReplace) ---

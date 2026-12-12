@@ -90,7 +90,7 @@ two UIs split the work:
   POST. The bundle is code-split, so a feature's body usually lives in a chunk,
   not the shell — Visual Rule Builder 2.0 is in
   `vue-hub2-visual-rule-builder-20.min.js`.
-  Device swap is a Vue page too (`vue-hub2-swap-device.min.js`); see the
+  Device swap is a Vue page too (`vue-hub2-swap-device.min.js`, not vendored); see the
   `/hub2/swapDevice` rows below. (Hub variables use the native
   `/hub2/variables` endpoints — see the `/hub2/variables` row below.)
 - **Classic engine (`appUI.js` + `main.js`)** — the contract for Rule Machine
