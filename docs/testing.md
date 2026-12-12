@@ -4,8 +4,8 @@ Groovy unit tests run under Spock + HubitatCI via the Gradle wrapper. CI runs `.
 
 - **Test framework:** Spock 2.5 on Groovy 3.0 (Hubitat's hub runtime is Groovy 2.4, and `eighty20results/hubitat_ci` actively tests its behaviour against that runtime — case-insensitive enum matching, locale-safe `toLowerCase`, etc. — so Groovy 3.0 stays the closest practical match).
 - **Hubitat sandbox:** [eighty20results/hubitat_ci](https://github.com/eighty20results/hubitat_ci) — an actively-maintained Groovy 3.0 fork of the original [biocomp/hubitat_ci](https://github.com/biocomp/hubitat_ci) (Apache 2.0). Consumed as `com.github.eighty20results:hubitat_ci:<tag>` via JitPack; the pinned release tag in `build.gradle` is bumped by tracking issues from `.github/workflows/hubitat-ci-version-check.yml`. Sandbox-loaded production code that references `hubitat.helper.{RMUtils, NetworkUtils}` is routed through `support.PassThroughSandboxClassLoader` (installed via `support.PassThroughAppValidator`) so our literal-named stubs at `src/main/groovy/hubitat/helper/` resolve without hitting the JVM's §5.3.5 name-equality check — the raw-vs-remapped class mismatch that would otherwise NCDFE at runtime. Groovy 3 is module-aware, so the JDK 11+ `--add-opens` workaround from the Groovy-2.5 era is no longer needed.
-- **JVM:** OpenJDK 17 in CI; locally, JDK 11+ via the Gradle toolchain
-- **Build:** Gradle 9.5.1 via wrapper (`./gradlew test`)
+- **JVM:** OpenJDK 17 in CI; locally, JDK 17 or newer (the Gradle toolchain compiles to JDK 11)
+- **Build:** Gradle 9.8.1 via wrapper (`./gradlew test`)
 - **Python tests and E2E:** Python 3.11 or newer. The suite imports `datetime.UTC` and uses union type annotations and strict `zip`; CI selects the current Python 3 release.
 
 ## Physical hub E2E lane
@@ -33,8 +33,8 @@ with `include_os`. PR code runs only under `pull_request` in `hub-e2e-ephemeral.
 so PR code never runs in the base branch's cache scope. By default the provider runs both scripts
 next to the hub and returns scrubbed logs and a `results.json` that the test run reports and gates
 on; `EPHEMERAL_RUN_SUITE: 'false'` in both workflows restores the test run driving the hub over the
-tunnel. `E2E_LANE=ephemeral` only redacts hub
-identity from logs.
+tunnel. `E2E_LANE=ephemeral` redacts hub
+identity from logs and registers the tests marked `ephemeral_only`.
 
 ## Additive hub-closer lanes
 
@@ -48,7 +48,7 @@ runtime is Groovy 2.4.x, so a 3.0-green can still hide hub failures:
   This is the authoritative closure guard; `sandbox_lint.py` only points to this lane. Stock Groovy
   processes the same AST successfully. An isolated app on firmware 2.5.1.181 rejected `{ -> 42 }`
   with HTTP 500 while identical source using `{ 42 }` compiled; the private compiler mechanism
-  remains unproven. See [the live evidence](issue-407-findings.md). The lane also checks syntax
+  remains unproven. The lane also checks syntax
   and, after CANONICALIZATION, fails every class reference outside the hub sandbox allowlist:
   [`allowed-classes.txt`](../ci/groovy24-parse/allowed-classes.txt), transcribed from Hubitat's
   [Allowed Classes for Import](https://docs2.hubitat.com/en/developer/allowed-imports) page, plus
@@ -62,9 +62,13 @@ runtime is Groovy 2.4.x, so a 3.0-green can still hide hub failures:
   the harness used before the eighty20results migration; Apache 2.0), catching 2.x-vs-3.0 **runtime**
   divergence (issue #230). A REQUIRED status check (`groovy2x-spock` in the `main-required-checks`
   ruleset), not informational -- it references the specs read-only and carries its own
-  joelwetzel-shaped `HarnessSpec`/`RuleHarnessSpec` under `ci/groovy2x-spock/scaffold/`. See
-  [docs/groovy2x-spock-lane.md](groovy2x-spock-lane.md). Run locally with
-  `./gradlew -p ci/groovy2x-spock test`.
+  joelwetzel-shaped `HarnessSpec`/`RuleHarnessSpec` under `ci/groovy2x-spock/scaffold/`, so a change to
+  either harness base is made in both copies. Two specs are excluded from this lane because they use
+  API only the Groovy 3.0 harness has (`ToolManageVirtualDeviceSpec`, `RMUtilsSandboxInterceptionSpec`).
+  A failure that appears only here is a real Groovy 2.x difference: investigate it, do not dismiss it.
+  Like the other required checks it has no `paths:` filter, because a filtered workflow that does not
+  trigger never reports and the PR would wait on it forever. Run locally with
+  `./gradlew -p ci/groovy2x-spock test` (the lane targets JDK 11).
 
 ## Test-hub watchdog maintenance
 
@@ -135,7 +139,7 @@ One asymmetry to know about: the mutable collection fields (`settingsMap` / `sta
 
 ### Mocks
 
-- **`HubInternalGetMock`** — `register(path) { params -> response }`. Unstubbed paths throw `IllegalStateException` so tests fail loudly rather than silently returning null.
+- **`HubInternalGetMock`** — `register(path) { params -> response }`. Unstubbed paths throw `UnstubbedPathException` so tests fail loudly rather than silently returning null.
 - **`NetworkUtilsMock`** — install/uninstall pattern. Records calls to `hubitat.helper.NetworkUtils.sendHubitatCommand(Map)`.
 - **`RMUtilsMock`** — install/uninstall pattern. Records calls to `hubitat.helper.RMUtils.{getRuleList, sendAction, pauseRule, resumeRule, setRuleBoolean}`. `install()` mutates the static metaClass on `hubitat.helper.RMUtils` (the main-source-set stub at `src/main/groovy/hubitat/helper/RMUtils.groovy`); both test-side direct calls and sandbox-loaded production calls (the latter routed through `PassThroughSandboxClassLoader` bypass of eighty20results' remap) land on the mock. `RMUtilsSandboxInterceptionSpec` is the end-to-end regression proving the sandbox path works — bump that spec if an eighty20results upgrade breaks the PassThrough scaffold.
 - **`McpRequestDriver`** — integration dispatch drive-through for `handleMcpRequest()`. Stages a JSON-RPC body, fires the request, captures the `render(Map)` envelope. Also supports `pushBodyThrowing(t)` to exercise the `request.JSON`-throws try/catch branch. Wired by `HarnessSpec` (see the integration dispatch section below).
@@ -315,9 +319,9 @@ If the method appears in either output, it's in class 2 of the cheat sheet above
 
 Reference spec that uses the `setupSpec` dispatcher pattern correctly: `src/test/groovy/server/ToolRoomsSpec.groovy` (covers `httpPost` for the `/room/save` of `hub_create_room` and `hub_update_room`; its GETs, `/room/updateName` and `/room/delete/<id>`, go through `hubGet`).
 
-## Recipe: testing PR #79's `manage_rule_machine` tools (RMUtils)
+## Recipe: testing the Rule Machine tools (RMUtils)
 
-The `RMUtilsMock` is wired into the harness explicitly so PR #79's `manage_rule_machine` gateway tools can be unit-tested without a real hub. Sandbox-loaded production code reaches the mock via the `PassThroughSandboxClassLoader` → main-source-set stub → metaClass-installed mock chain; test-side direct calls hit the same stub and mock. `RMUtilsSandboxInterceptionSpec` keeps the full chain honest across eighty20results bumps.
+The `RMUtilsMock` is wired into the harness explicitly so the `hub_manage_rule_machine` gateway tools can be unit-tested without a real hub. Sandbox-loaded production code reaches the mock via the `PassThroughSandboxClassLoader` → main-source-set stub → metaClass-installed mock chain; test-side direct calls hit the same stub and mock. `RMUtilsSandboxInterceptionSpec` keeps the full chain honest across eighty20results bumps.
 
 Pattern:
 
@@ -330,7 +334,7 @@ class ToolListRmRulesSpec extends ToolSpecBase {
 
     def setup() {
         rmUtils = new RMUtilsMock()
-        rmUtils.stubRuleList = [[id: 1L, label: 'Test Rule']]
+        rmUtils.stubRuleList5 = [[413: 'Test Rule']]
         rmUtils.install()
     }
 
@@ -338,12 +342,12 @@ class ToolListRmRulesSpec extends ToolSpecBase {
         rmUtils?.uninstall()
     }
 
-    def "list_rm_rules returns mocked rule list"() {
+    def "hub_list_rules returns the mocked rule list"() {
         given:
         settingsMap.enableRead = true  // Read master (default ON; explicit for clarity)
 
         when:
-        def result = script.handleGateway('manage_rule_machine', 'list_rm_rules', [:])
+        def response = mcpDriver.callTool('hub_list_rules', [:])
 
         then:
         rmUtils.calls.any { it.method == 'getRuleList' }
@@ -652,7 +656,7 @@ The `requests` line is not optional in a clean venv and is deliberately *not* in
 
 ### `pull_request_target`: what the SDK leg does and doesn't exercise in-PR
 
-The e2e job runs on `pull_request_target`, so the **workflow file** always comes from `main` while the **checkout** is the PR head (see AGENTS.md § *e2e CI: `pull_request_target` trigger*). Both halves of this leg — the `pip install -r tests/sdk-conformance-requirements.txt` line and the **SDK conformance** step — are in `main`, so **every PR's auto e2e run reaches the step**: main's step definition, running the PR's checked-out `tests/sdk_conformance_test.py`. Changing the SCRIPT is exercised in-PR; iterate normally.
+The e2e job runs on `pull_request_target`, so the **workflow file** always comes from `main` while the **checkout** is the PR head (see [which code a run uses](agents/github-workflow.md#which-code-a-run-uses)). Both halves of this leg — the `pip install -r tests/sdk-conformance-requirements.txt` line and the **SDK conformance** step — are in `main`, so **every PR's auto e2e run reaches the step**: main's step definition, running the PR's checked-out `tests/sdk_conformance_test.py`. Changing the SCRIPT is exercised in-PR; iterate normally.
 
 Changing the STEP is not. Adding, removing, renaming, or re-conditioning it (or the install line) is a workflow-FILE change, and the auto run executes main's file — so it must be validated the documented way:
 
@@ -695,3 +699,20 @@ Local equivalents of the non-baseline lanes:
 ./gradlew test -Pharness.useGateways=false                # flat-only
 ./gradlew test -PharnessStrictMetaClass=true -Pharness.useGateways=false  # both
 ```
+
+## Testing rules for changes
+
+- Every MCP tool has a direct-call spec and a dispatch-envelope spec under `src/test/groovy/`.
+- Add to an existing spec file or e2e test before creating a new one. Every new e2e test adds run time to every PR.
+- A stub returns what the real hub returns, checked against a live response. A stub that returns whatever the test needs proves nothing.
+- Any change a client could observe on a live hub (tool behaviour, dispatch or gateway routing, the transport, a bug fix) adds or updates a `tests/e2e_test.py` scenario in the same PR. A green Spock matrix is necessary but not sufficient.
+- When a tool is added or renamed, update `tests/e2e_test.py` and the e2e scripts under `.github/scripts/` with it. A stale tool name there breaks only the e2e run.
+- Never create or delete a library as an e2e or BAT fixture. Read the installed package libraries instead, and use unused app code in a disposable bundle. Library lifecycle and backup-version coverage stays in the Spock harness.
+- New Rule Machine e2e coverage goes into the matching existing per-concern rule test, and every test rule stays small: the classic wizard re-sends the whole rule page on each edit, so a rule that keeps growing trips the hub's per-app load limiter. Start another small rule test only when the scenario conflicts with an existing rule's state or is itself about creating or deleting a rule. That family treats a dropped relay response as a failure and re-runs the test once on a fresh rule; never soft-skip a wire-format assertion there.
+- A change to code a hub runs is tested live on a physical hub before merge. See [CONTRIBUTING.md](../CONTRIBUTING.md#live-testing-on-a-physical-hub).
+- Run the BAT scenarios in `tests/BAT-v2.md` that cover the changed behaviour and record the tested revision and results. Add or edit a scenario only when none covers the change. If the run is pending, say so: added scenarios and unit tests are not acceptance evidence.
+- The legacy rule engine's e2e and BAT coverage is frozen. Cover a fix there with unit tests.
+- A protocol-layer change answers to the [conformance harness](#conformance-harness--official-mcp-tooling-as-the-referee), where the referee is the MCP authors' schemas and SDK, not our reading of the spec. Neither leg may skip.
+- While evaluating a tool, watch its error rate. Many invalid-argument errors usually mean the description is wrong, not the model.
+
+The rules for the workflows that run these tests are in [docs/agents/github-workflow.md](agents/github-workflow.md).

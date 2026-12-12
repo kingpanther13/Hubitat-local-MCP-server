@@ -574,32 +574,30 @@ def test_check_bookkeeping_manifest_releaseNotes_changed(monkeypatch, tmp_path):
 # check_agents_claude_sync
 # ---------------------------------------------------------------------------
 
-def test_check_agents_claude_sync_passes_when_identical(monkeypatch, tmp_path):
-    """Both files exist with identical bytes → no errors."""
-    (tmp_path / "AGENTS.md").write_text("# AGENTS\n\nshared content\n")
-    (tmp_path / "CLAUDE.md").write_text("# AGENTS\n\nshared content\n")
+def test_check_agents_claude_sync_passes_on_the_import_line(monkeypatch, tmp_path):
+    """CLAUDE.md holding only the import → no errors, whatever the line ending."""
+    (tmp_path / "AGENTS.md").write_text("# AGENTS\n\ninstructions\n")
     monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
-    assert pr_guard.check_agents_claude_sync() == []
+    for body in (b"@AGENTS.md\n", b"@AGENTS.md\r\n", b"@AGENTS.md"):
+        (tmp_path / "CLAUDE.md").write_bytes(body)
+        assert pr_guard.check_agents_claude_sync() == []
 
 
-def test_check_agents_claude_sync_flags_drift(monkeypatch, tmp_path):
-    """Files diverge by even a single byte → one error pointing at the fix."""
-    (tmp_path / "AGENTS.md").write_text("# AGENTS\n\nshared content\n")
-    (tmp_path / "CLAUDE.md").write_text("# AGENTS\n\nshared content edited\n")
+def test_check_agents_claude_sync_flags_a_copy(monkeypatch, tmp_path):
+    """A byte copy of AGENTS.md (the old convention) is refused, and the message does not suggest copying."""
+    (tmp_path / "AGENTS.md").write_text("# AGENTS\n\ninstructions\n")
+    (tmp_path / "CLAUDE.md").write_text("# AGENTS\n\ninstructions\n")
     monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
     errors = pr_guard.check_agents_claude_sync()
     assert len(errors) == 1
-    assert "drifted" in errors[0]
-    assert "AGENTS.md is the source of truth" in errors[0]
-    assert "cp AGENTS.md CLAUDE.md" in errors[0]
+    assert "@AGENTS.md" in errors[0]
+    assert "cp AGENTS.md CLAUDE.md" not in errors[0]
 
 
-def test_check_agents_claude_sync_flags_lineending_drift(monkeypatch, tmp_path):
-    """LF vs CRLF on otherwise-identical content is the failure mode this
-    check exists for — Windows checkouts can re-save with CRLF on one side
-    only. Pin that read_bytes() (not read_text()) is the load-bearing choice."""
-    (tmp_path / "AGENTS.md").write_bytes(b"# AGENTS\nshared\n")
-    (tmp_path / "CLAUDE.md").write_bytes(b"# AGENTS\r\nshared\r\n")
+def test_check_agents_claude_sync_flags_extra_text(monkeypatch, tmp_path):
+    """Instructions added next to the import belong in AGENTS.md."""
+    (tmp_path / "AGENTS.md").write_text("# AGENTS\n")
+    (tmp_path / "CLAUDE.md").write_text("@AGENTS.md\n\nAlso do this.\n")
     monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
     assert len(pr_guard.check_agents_claude_sync()) == 1
 
@@ -611,23 +609,246 @@ def test_check_agents_claude_sync_skips_when_neither_present(monkeypatch, tmp_pa
 
 
 def test_check_agents_claude_sync_flags_only_agents_present(monkeypatch, tmp_path):
-    """AGENTS.md exists but CLAUDE.md is missing — the actual drift case."""
+    """AGENTS.md exists but CLAUDE.md is missing."""
     (tmp_path / "AGENTS.md").write_text("# AGENTS\n")
     monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
     errors = pr_guard.check_agents_claude_sync()
     assert len(errors) == 1
     assert "CLAUDE.md is missing" in errors[0]
-    assert "cp AGENTS.md CLAUDE.md" in errors[0]
+    assert "@AGENTS.md" in errors[0]
 
 
 def test_check_agents_claude_sync_flags_only_claude_present(monkeypatch, tmp_path):
-    """CLAUDE.md exists but AGENTS.md is missing — also drift."""
-    (tmp_path / "CLAUDE.md").write_text("# CLAUDE\n")
+    """CLAUDE.md exists but AGENTS.md is missing."""
+    (tmp_path / "CLAUDE.md").write_text("@AGENTS.md\n")
     monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
     errors = pr_guard.check_agents_claude_sync()
     assert len(errors) == 1
     assert "AGENTS.md is missing" in errors[0]
-    assert "AGENTS.md is the source of truth" in errors[0]
+
+
+# ---------------------------------------------------------------------------
+# check_agents_size
+# ---------------------------------------------------------------------------
+
+def test_check_agents_size_passes_at_the_limits(monkeypatch, tmp_path):
+    line = "x" * 79
+    (tmp_path / "AGENTS.md").write_text("\n".join([line] * 200))
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    assert pr_guard.check_agents_size() == []
+
+
+def test_check_agents_size_flags_too_many_characters(monkeypatch, tmp_path):
+    (tmp_path / "AGENTS.md").write_text("x" * (pr_guard.AGENTS_MAX_CHARS + 1))
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    errors = pr_guard.check_agents_size()
+    assert len(errors) == 1 and "characters" in errors[0]
+
+
+def test_check_agents_size_flags_too_many_lines(monkeypatch, tmp_path):
+    (tmp_path / "AGENTS.md").write_text("x\n" * (pr_guard.AGENTS_MAX_LINES + 1))
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    errors = pr_guard.check_agents_size()
+    assert len(errors) == 1 and "lines" in errors[0]
+
+
+def test_check_agents_size_flags_too_many_bytes(monkeypatch, tmp_path):
+    """Codex reads 32 KiB of project instructions, counted in bytes: multi-byte text can pass the character limit and still be cut."""
+    (tmp_path / "AGENTS.md").write_text("\u20ac" * 12_000, encoding="utf-8")   # 12,000 characters, 36,000 bytes
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    errors = pr_guard.check_agents_size()
+    assert len(errors) == 1 and "bytes" in errors[0]
+
+
+def test_check_agents_size_counts_crlf_as_one_character(monkeypatch, tmp_path):
+    """A Windows checkout must not fail a file that passes on Linux."""
+    body = ("x" * 79 + "\r\n") * 200
+    (tmp_path / "AGENTS.md").write_bytes(body.encode())
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    assert pr_guard.check_agents_size() == []
+
+
+# ---------------------------------------------------------------------------
+# check_doc_links / check_agent_chapters_linked
+# ---------------------------------------------------------------------------
+
+def _docs_tree(tmp_path, agents: str, **files: str):
+    (tmp_path / "AGENTS.md").write_text(agents)
+    for rel, body in files.items():
+        target = tmp_path / rel.replace("__", "/")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(body)
+
+
+def test_check_doc_links_passes_on_resolving_links_and_anchors(monkeypatch, tmp_path):
+    _docs_tree(
+        tmp_path,
+        "# Root\n\nSee [testing](docs/testing.md#running-locally) and [self](#root) and [web](https://example.com/x).\n",
+        **{"docs__testing.md": "# Testing\n\n## Running locally\n\nBack to [root](../AGENTS.md).\n"},
+    )
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    assert pr_guard.check_doc_links() == []
+
+
+def test_check_doc_links_flags_a_missing_file_and_a_missing_heading(monkeypatch, tmp_path):
+    _docs_tree(
+        tmp_path,
+        "# Root\n\n[gone](docs/gone.md) [bad anchor](docs/testing.md#no-such-heading)\n",
+        **{"docs__testing.md": "# Testing\n"},
+    )
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    errors = pr_guard.check_doc_links()
+    assert len(errors) == 2
+    assert any("docs/gone.md" in e and "does not exist" in e for e in errors)
+    assert any("no-such-heading" in e and "heading" in e for e in errors)
+
+
+def test_check_doc_links_skips_code(monkeypatch, tmp_path):
+    """A link inside inline code or a fenced block is an example, not a link."""
+    _docs_tree(
+        tmp_path,
+        "# Root\n\nWrite `[x](docs/gone.md)`.\n\n```\n[y](docs/also-gone.md)\n```\n",
+    )
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    assert pr_guard.check_doc_links() == []
+
+
+def test_check_doc_links_reads_pr_template_links_from_the_repo_root(monkeypatch, tmp_path):
+    """The template's text becomes a PR body, so its links are written from the root."""
+    _docs_tree(
+        tmp_path, "# Root\n",
+        **{"docs__testing.md": "# Testing\n", ".github__pull_request_template.md": "See [docs/testing.md](docs/testing.md).\n"},
+    )
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    assert pr_guard.check_doc_links() == []
+
+
+def test_check_doc_links_numbers_repeated_headings(monkeypatch, tmp_path):
+    _docs_tree(
+        tmp_path,
+        "# Root\n\n## Notes\n\n## Notes\n\n[second](#notes-1) [`code` heading](#uses-code-here)\n\n## Uses `code` here\n",
+    )
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    assert pr_guard.check_doc_links() == []
+
+
+def test_check_doc_links_checks_reference_style_links(monkeypatch, tmp_path):
+    """`[text][label]` and `[label][]` are resolved through their definitions."""
+    _docs_tree(
+        tmp_path,
+        "# Root\n\nSee [testing][t], [gone][] and [undefined][nowhere].\n\n[t]: docs/testing.md#testing\n[gone]: docs/gone.md\n",
+        **{"docs__testing.md": "# Testing\n"},
+    )
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    errors = pr_guard.check_doc_links()
+    assert len(errors) == 1 and "docs/gone.md" in errors[0]
+
+
+def test_check_doc_links_closes_a_fence_only_on_a_matching_fence(monkeypatch, tmp_path):
+    """A shorter or different fence inside a block does not end it, and a real link after the block is checked."""
+    _docs_tree(
+        tmp_path,
+        "# Root\n\n````markdown\n```\n[inside](docs/gone.md)\n```\n~~~\n[still inside](docs/gone.md)\n````\n\n[after](docs/also-gone.md)\n",
+    )
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    errors = pr_guard.check_doc_links()
+    assert len(errors) == 1 and "docs/also-gone.md" in errors[0]
+
+
+def test_check_doc_links_skips_a_fence_indented_under_a_list_item(monkeypatch, tmp_path):
+    """A fenced block inside a list item is indented by the item's content offset; it is still code."""
+    _docs_tree(
+        tmp_path,
+        "# Root\n\n1.  Example\n    ```markdown\n    [x](missing.md)\n    ```\n\n- Another\n  ~~~\n  [y](missing-too.md)\n  ~~~\n\n[after](docs/gone.md)\n",
+    )
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    errors = pr_guard.check_doc_links()
+    assert len(errors) == 1 and "docs/gone.md" in errors[0]
+
+
+def test_check_doc_links_accepts_angle_bracket_destinations(monkeypatch, tmp_path):
+    """`[x](<path>)` names the path without the brackets, and may hold spaces; a missing one is still reported."""
+    _docs_tree(
+        tmp_path,
+        "# Root\n\n[testing](<docs/testing.md>) [spaced](<docs/my notes.md#my-heading>) [gone](<docs/gone.md>)\n",
+        **{"docs__testing.md": "# Testing\n", "docs__my notes.md": "# My heading\n"},
+    )
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    errors = pr_guard.check_doc_links()
+    assert len(errors) == 1 and "docs/gone.md" in errors[0]
+
+
+def test_check_doc_links_skips_a_fence_inside_a_blockquote(monkeypatch, tmp_path):
+    """A fenced example quoted with `>` is still code; a link in the quote's own prose is still checked."""
+    _docs_tree(
+        tmp_path,
+        "# Root\n\n> ```text\n> [x](missing.md)\n> ```\n>\n> See [quoted](docs/gone.md).\n",
+    )
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    errors = pr_guard.check_doc_links()
+    assert len(errors) == 1 and "docs/gone.md" in errors[0]
+
+
+def test_check_doc_links_checks_shortcut_reference_links(monkeypatch, tmp_path):
+    """`[Guide]` alone is a link when `[Guide]: target` is defined; a bracketed word with no definition is text."""
+    _docs_tree(
+        tmp_path,
+        "# Root\n\nRead the [Guide] and the [Testing] notes, then tick [x] or [ ].\n\n[Guide]: docs/missing.md\n[testing]: docs/testing.md\n",
+        **{"docs__testing.md": "# Testing\n"},
+    )
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    errors = pr_guard.check_doc_links()
+    assert len(errors) == 1 and "docs/missing.md" in errors[0]
+
+
+def test_check_doc_links_reads_balanced_parentheses_in_a_destination(monkeypatch, tmp_path):
+    _docs_tree(
+        tmp_path,
+        "# Root\n\n[guide](docs/guide(v2).md) and [gone](docs/gone(v2).md).\n",
+        **{"docs__guide(v2).md": "# Guide\n"},
+    )
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    errors = pr_guard.check_doc_links()
+    assert len(errors) == 1 and "docs/gone(v2).md" in errors[0]
+
+
+def test_check_doc_links_decodes_percent_escapes(monkeypatch, tmp_path):
+    _docs_tree(
+        tmp_path,
+        "# Root\n\n[spaced](docs/my%20notes.md#my-heading)\n",
+        **{"docs__my notes.md": "# My heading\n"},
+    )
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    assert pr_guard.check_doc_links() == []
+
+
+def test_check_agent_chapters_linked_accepts_a_dot_slash_link(monkeypatch, tmp_path):
+    _docs_tree(
+        tmp_path,
+        "# Root\n\nRead [tool design](./docs/agents/tool-design.md) and [perms][p].\n\n[p]: docs/agents/permissions.md\n",
+        **{"docs__agents__tool-design.md": "# Tool design\n", "docs__agents__permissions.md": "# Permissions\n"},
+    )
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    assert pr_guard.check_agent_chapters_linked() == []
+
+
+def test_check_agent_chapters_linked_flags_an_orphan(monkeypatch, tmp_path):
+    _docs_tree(
+        tmp_path,
+        "# Root\n\nRead [tool design](docs/agents/tool-design.md#naming).\n",
+        **{"docs__agents__tool-design.md": "# Tool design\n\n## Naming\n", "docs__agents__orphan.md": "# Orphan\n"},
+    )
+    monkeypatch.setattr(pr_guard, "ROOT", tmp_path)
+    errors = pr_guard.check_agent_chapters_linked()
+    assert len(errors) == 1 and "orphan.md" in errors[0]
+
+
+def test_this_repo_passes_the_doc_checks():
+    """The checks run against the real tree, so a broken link fails here as well as in PR Guard."""
+    assert pr_guard.check_agents_size() == []
+    assert pr_guard.check_doc_links() == []
+    assert pr_guard.check_agent_chapters_linked() == []
+    assert pr_guard.check_agents_claude_sync() == []
 
 
 def test_main_returns_nonzero_when_only_sync_check_fails(monkeypatch, tmp_path, capsys):
@@ -641,5 +862,5 @@ def test_main_returns_nonzero_when_only_sync_check_fails(monkeypatch, tmp_path, 
     rc = pr_guard.main()
     out = capsys.readouterr().out
     assert rc == 1
-    assert "drifted" in out
+    assert "@AGENTS.md" in out
     assert "::error::" in out

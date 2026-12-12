@@ -1,6 +1,15 @@
 # Durable app-state inventory
 
-This inventory covers `hubitat-mcp-server.groovy` and all 19 libraries it includes. It records the retained `state` and `atomicState` surface, including the two keys reached through the dynamic write-state helpers. Count limits and enforcement caveats come from source; no byte sizes below are live-hub measurements or synthetic estimates.
+This inventory covers `hubitat-mcp-server.groovy` and all 23 libraries it includes. It records the retained `state` and `atomicState` surface, including the two keys reached through the dynamic write-state helpers. Count limits and enforcement caveats come from source; no byte sizes below are live-hub measurements or synthetic estimates.
+
+## Checked against live hubs
+
+The table was checked against the app's stored state on two physical hubs running server 5.3.3.
+
+- A lightly used test hub held 18 keys, 788 bytes as JSON in total. All 18 are in the table.
+- A hub that has been upgraded through many server versions held 34 keys. Nineteen are in the table. The other fifteen are leftovers that no current code reads, writes or removes: `mcpClientsRecent`, `mcpClientLastSeen`, `writeRequestLeases`, `mcpSession`, `opTokens`, `opTokensCreated`, `opTokenSweepFiles`, `opTokenSweepArmedAt`, `opTokenTerminalWrites`, `deployJobs`, `itemBackups`, `rules`, `currentRuleId`, `pendingDurationTriggers` and `delayedActionGroups`. Some hold real data (`itemBackups` held three source files, `rules` three old rule definitions). `_cleanupRetiredToolState` removes nine retired keys and none of these, so an upgraded hub carries them indefinitely.
+
+## Inventory
 
 | Key | Purpose and owner | Count / byte growth | Mutation frequency | Why durable |
 | --- | --- | --- | --- | --- |
@@ -38,7 +47,7 @@ The other included libraries (`mcp-app-cloner`, `mcp-bundles`, `mcp-custom-rules
 
 Retired caches `toolSearchCorpus`, `toolSearchTokens`, `toolSearchCorpusVersion`, `toolSearchCorpusFingerprint`, `requiredParamsByTool`, and `requiredParamsByToolFingerprint` may be read or removed for migration, but must not be written to either store. These are the six code-derived keys enforced by the lint guard. The same guard covers the retired backup index `itemBackupManifest` (issues #506/#517): it now lives in the File Manager file `mcp-backup-index.json`. The first index access moves an existing `atomicState.itemBackupManifest` into that file (merged under the file's own entries when both exist, so a stale key left by a failed removal cannot overwrite newer entries) and removes the key; if the removal fails, the next successful index write retries it. A listed index file that cannot be read makes the load throw without caching, so it is never rebuilt over. `atomicState.publishOutputSchemasForcedOff` is a retired migration marker removed on settings save, outside that derived-cache guard.
 
-Legacy captures now live only in per-app class memory. The first capture-store access imports any old `state.capturedDeviceStates` and `atomicState.capturedDeviceStates` payloads and removes both keys; initialization also invokes this cleanup when either key exists, including empty/null markers. These former user-data keys are outside the derived-cache guard, and neither is an ongoing durable store. Captures are lost on hub restart or app code reload; see [capture-storage.md](capture-storage.md).
+Legacy captures now live only in per-app class memory. The first capture-store access imports any old `state.capturedDeviceStates` and `atomicState.capturedDeviceStates` payloads and removes both keys; initialization also invokes this cleanup when either key exists, including empty/null markers. These former user-data keys are outside the derived-cache guard, and neither is an ongoing durable store. Captures are lost on hub restart or app code reload.
 
 Retired metadata cleanup shares one implementation across ordinary requests, settings updates and direct search. It checks key presence (including null markers), removes only existing keys and remembers completion per app in class memory. Failures retry on the next request after a 60-second backoff and log at error level through MCP-accessible diagnostics, including at the default threshold. Native error logging is the fallback if MCP logging fails. Warm completed requests do not access either state store for this migration.
 

@@ -944,7 +944,7 @@ jobs:
       # Editing this STEP is a workflow-FILE change, and pull_request_target takes the workflow
       # file from main -- so the PR's own auto run executes main's version of the step, not the
       # PR's. Validate a step edit with `gh workflow run hub-e2e.yml --ref <branch>`; see
-      # AGENTS.md "e2e CI: pull_request_target trigger". Its outcome IS read by the required gate
+      # docs/agents/github-workflow.md "Which code a run uses". Its outcome IS read by the required gate
       # below -- a step left out of that condition fails the job while the gate posts success.
       - name: SDK conformance (official MCP Python SDK client)
         id: sdk_conformance

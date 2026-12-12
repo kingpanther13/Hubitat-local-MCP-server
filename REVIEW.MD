@@ -10,6 +10,12 @@ The very first review comment you post on any PR must begin with this exact sent
 
 This is a hard requirement. Authors should know up front to check a finding on a live hub before changing code for it, and that pushback is welcome and respected.
 
+## Verify before you raise
+
+Live testing is mandatory on this project, and it applies to review findings as much as to code. Verify every finding before you raise it: reproduce it with a real tool call on a hub, and check a claim that a comment or docstring is inaccurate against what the code actually does. Say in the finding what you ran and what happened.
+
+A finding that has not been verified live means nothing until someone verifies it. A finding that cannot be verified or reproduced is probably not a legitimate finding: do not raise it as fact. If you cannot run anything yourself, say plainly that the finding is unverified, so the author reproduces it before changing any code.
+
 ## Which findings can block
 
 Most findings are advisory: phrase them as suggestions and let the author decide. Naming, wording, description and style suggestions, the custom checks below, and tool-design conventions never justify a "Request changes" review on their own. Label documentation-only and wording findings as nitpicks, not Minor or Major: the maintainer batches them rather than restart the full e2e run for one sentence.
@@ -18,14 +24,14 @@ A "Request changes" review is warranted only for a concrete regression you can p
 
 - **Permissions** — a tool runs or shows up when the Read/Write masters, a per-tool override, a per-client token or Developer Mode should hide or refuse it, or a destructive write skips its `confirm` and backup check.
 - **Data handling** — masking of a secret, token or password that used to apply stops applying, a secret reaches anyone beyond the calling client (logs, bug reports, another client's token), or a write can destroy data the caller did not ask to change.
-- **Compatibility** — the MCP protocol or wire contract breaks for a supported client (see `AGENTS.md` § Schema design), the HPM install or upgrade path breaks, or current stable firmware loses a working path. Renamed tools, parameters and result keys are not compatibility regressions (see below).
+- **Compatibility** — the MCP protocol or wire contract breaks for a supported client (see [docs/agents/mcp-protocol.md](docs/agents/mcp-protocol.md)), the HPM install or upgrade path breaks, or current stable firmware loses a working path. Renamed tools, parameters and result keys are not compatibility regressions (see below).
 - **Correctness** — a real tool call against a real hub produces a wrong result or a wrong write.
 
 ## Repository conventions to refer to
 
 When reviewing code, refer to (do not duplicate or quote) these existing repo docs for project conventions, tool design, testing patterns, and release automation:
 
-- [AGENTS.md](AGENTS.md) — conventions for AI coding agents working on this repo (sandbox rules, tool design rules, PR workflow, boundaries). `CLAUDE.md` is a byte-identical copy; read one of them, not both.
+- [AGENTS.md](AGENTS.md) — conventions for AI coding agents working on this repo (sandbox rules, design principles, PR workflow, boundaries). `CLAUDE.md` only imports it. The chapters under [docs/agents/](docs/agents/) carry the detail: tool design, permissions, the MCP protocol, library modules and the GitHub workflows.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — human-contributor guide (local dev setup, PR template walkthrough, prefix conventions, release-notes expectations)
 - [SECURITY.md](SECURITY.md) — the permission model and what the redaction settings cover
 - [README.md](README.md) — project overview and feature catalog
@@ -78,15 +84,15 @@ Best-effort judgment: read the diff and decide whether the prefix and ticked che
 
 This check is judgmental and you may misread the diff. That is expected and acceptable. Raise it as a suggestion only ("This looks more like a refactor than a feature — would you consider relabeling?"), not as a hard finding. Author pushback ends the discussion.
 
-### 4. New MCP tools follow `AGENTS.md` Tool Design Rules
+### 4. New MCP tools follow the tool design rules
 
-When a PR adds or renames an MCP tool, best-effort judgement: does the tool follow the conventions in `AGENTS.md` § Tool design rules? Eight broad areas to look at:
+When a PR adds or renames an MCP tool, best-effort judgement: does the tool follow the conventions in [docs/agents/tool-design.md](docs/agents/tool-design.md)? Eight broad areas to look at:
 
 1. **Naming** — `hub_` prefix present; verb from the allowed vocabulary; `manage_` used only for gateways (or the documented flat-multi-action exception).
 2. **Parameter names** — camelCase, matching the hub's own MCP tools, and unambiguous (e.g. `deviceId` not `id`); semantic over wired. Tool result keys are camelCase too.
 3. **Annotations** — all four hints (`readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`) set explicitly.
 4. **Description quality** — concise first line; usage guidance; write-tool safety warnings present; semantic IDs over opaque UUIDs.
-5. **Consolidation candidates** — verb-pair tools (enable/disable, pause/resume, etc.) suggested for merge into a single `set_<noun>_<attribute>` tool; always-called-in-sequence tools flagged. Do not suggest merging tools whose error modes, safety gates or payload shapes differ (`AGENTS.md` § Tool consolidation guidelines, item 6).
+5. **Consolidation candidates** — verb-pair tools (enable/disable, pause/resume, etc.) suggested for merge into a single `set_<noun>_<attribute>` tool; always-called-in-sequence tools flagged. Do not suggest merging tools whose error modes, safety gates or payload shapes differ (`docs/agents/tool-design.md` § When to merge tools, item 5).
 6. **Schema design** — `enum` for fixed-set free-text params; `required` only when applicable; no `outputSchema` declarations or `structuredContent` emission.
 7. **Error contracts** — validation throws `IllegalArgumentException`; runtime returns `[success: false, error, note]`, which `_renderToolResult` sends with `isError: true` (a tool need not set it); error text is recovery-oriented.
 8. **Pagination** — cursor support on any tool that can return a long list.
@@ -95,7 +101,7 @@ Raise mismatches as suggestions only (e.g. "Consider `hub_get_room_health` inste
 
 ### 5. No new fallbacks for firmware older than current stable
 
-Flag any new version check, fallback or alternate code path whose only purpose is firmware older than current stable (`AGENTS.md` § Firmware support). A beta-firmware feature is fine when it keeps a working current-stable path; check that the stable path exists.
+Flag any new version check, fallback or alternate code path whose only purpose is firmware older than current stable (`AGENTS.md` § Design principles). A beta-firmware feature is fine when it keeps a working current-stable path; check that the stable path exists.
 
 ### 6. Live test on a physical hub is recorded
 

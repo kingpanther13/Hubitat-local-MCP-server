@@ -16,8 +16,8 @@ Before you push a PR:
 ## Local dev setup
 
 - **JDK**: 17+ locally (Gradle 9 daemon requirement). The Gradle toolchain compiles to JDK 11; CI runs JDK 17 Temurin.
-- **Build**: Gradle 9.5 via the wrapper (`./gradlew test`); no global install needed.
-- **Test framework**: Spock 2.5 on Groovy 3.0, riding [eighty20results/hubitat_ci](https://github.com/eighty20results/hubitat_ci) for the sandbox harness. The pinned tag lives in `build.gradle`; Renovate proposes release updates, and `.github/workflows/hubitat-ci-version-check.yml` provides an independent notification. See [dependency update policy](docs/dependency-updates.md) for all compatibility lanes and fork tracking.
+- **Build**: Gradle 9.8 via the wrapper (`./gradlew test`); no global install needed.
+- **Test framework**: Spock 2.5 on Groovy 3.0, riding [eighty20results/hubitat_ci](https://github.com/eighty20results/hubitat_ci) for the sandbox harness. The pinned tag lives in `build.gradle`; Renovate proposes release updates, and `.github/workflows/hubitat-ci-version-check.yml` provides an independent notification.
 - **Sandbox lint**: `python tests/sandbox_lint.py` (Python 3); structural checks on Groovy sandbox patterns, CI runs the same lint on every PR.
 - **Release build — hands off**: HPM installs the parent app with every `libraries/` file inlined (plus the child app), built by `tools/build-release-app.py` and published from the bot-only `bundle-artifacts` branch — `publish-bundle-artifact.yml` builds and publishes it on every push (`branches/<branch>/` + `shas/<sha>/`). Nothing under `dist/` is committed (the build output dir is gitignored). Run `python tools/build-release-app.py` locally only to check the build (CI runs the same build smoke).
 
@@ -105,6 +105,7 @@ If your PR changes tool behaviour, run the relevant existing BAT scenarios and r
 
 - CodeRabbit reviews each push automatically, following [`REVIEW.MD`](REVIEW.MD) (wired up in [`.coderabbit.yaml`](.coderabbit.yaml)).
 - All reviews have been done with AI assistance and as such are likely to contain errors, please live verify everything before fixing. Pushback is OK and expected. This covers the maintainers' reviews as well as CodeRabbit's.
+- A review finding counts only once it has been verified live, and that includes a claim that a comment or docstring is wrong. Reproduce a finding on a hub before changing code for it. If it cannot be verified or reproduced, it is probably not a real finding: say so in the thread.
 - The custom checks in `REVIEW.MD` (Release Notes presence, title prefix, tool-design conventions and the like) are suggestions, not hard blocks. `REVIEW.MD` lists the few kinds of finding that can block.
 - A PR that changes code a hub runs merges only after a live test on a physical hub, run by you or by a maintainer (see [Live testing on a physical hub](#live-testing-on-a-physical-hub)).
 - The maintainer makes the final call on merge.
@@ -113,7 +114,7 @@ If your PR changes tool behaviour, run the relevant existing BAT scenarios and r
 
 - **Don't edit version strings, `packageManifest.json` `releaseNotes` / `dateReleased`, `README.md`'s `## Version History`, or `CHANGELOG.md`.** All four are bot-managed; the `pr_guard.py` CI check flags any of them. Communicate user-facing changes through your PR's `## Release Notes` section instead — see [docs/release-automation-design.md](docs/release-automation-design.md).
 - **Don't add new feature work to `hubitat-mcp-rule.groovy` (the child app).** The custom rule engine surfaced through `custom_*` tools is legacy — bug fixes are accepted, new features should go on the native Rule Machine surface (`hub_set_rule` in the `hub_manage_rule_machine` gateway for RM rule authoring, plus `hub_set_native_app` / `hub_delete_native_app` in the `hub_manage_native_rules_and_apps` group).
-- **Don't add fallbacks for firmware older than current stable.** The server supports the current stable Hubitat firmware only; a hub on older firmware updates or keeps an older server release. Beta-firmware features are welcome when current stable keeps a working path. See `AGENTS.md` § Firmware support.
+- **Don't add fallbacks for firmware older than current stable.** The server supports the current stable Hubitat firmware only; a hub on older firmware updates or keeps an older server release. Beta-firmware features are welcome when current stable keeps a working path. See `AGENTS.md` § Design principles.
 - **Don't force-push, delete branches, bypass hooks (`--no-verify` / `--no-gpg-sign`), or edit other contributors' PR descriptions** without asking the maintainer first.
 
 ## License
