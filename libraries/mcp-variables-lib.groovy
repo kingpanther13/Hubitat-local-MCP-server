@@ -1299,7 +1299,7 @@ def toolSetVariable(Map args) {
 
 // Value-write leg. An existing hub variable is written only as a hub variable: a write the hub refuses
 // is a failure, never a silent rule_engine copy. Any other name keeps the legacy rule_engine fallback the
-// custom rule engine reads.
+// custom rule engine reads; with that engine off, only a rule_engine variable that already exists is set.
 private Map _setVariableValueLeg(name, value) {
     def hubVar = null
     try { hubVar = getGlobalVar(name) } catch (Exception e) {
@@ -1315,6 +1315,11 @@ private Map _setVariableValueLeg(name, value) {
         }
     } catch (Exception e) {
         mcpLog("debug", "hub-vars", "setGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
+    }
+    if (settings.enableCustomRuleEngine != true && !(state.ruleVariables?.containsKey(name))) {
+        return [success: false, name: name,
+                error: "No variable named '${name}' exists, and nothing was set.".toString(),
+                note: "Create a hub variable with hub_create_variable, then set it. Check the name with hub_list_variables.".toString()]
     }
     if (!state.ruleVariables) state.ruleVariables = [:]
     state.ruleVariables.put(name, value)
@@ -1664,7 +1669,7 @@ def _getAllToolDefinitions_partVariables() {
         ],
         [
             name: "hub_set_variable",
-            description: "Set an existing variable's value[[FLAT_TRIM]], add to a Number/Decimal hub variable with increment, or rename a hub variable with newName[[/FLAT_TRIM]]. For hub variables, the hub checks the value against the variable's type and refuses it, changing nothing, when it does not fit.[[FLAT_TRIM]] A DateTime keeps its kind: date-and-time takes 2026-02-04T14:00, date-only 2026-02-04, time-only 14:00 (hub-local; {date,time} and the stored form from hub_get_variable also work). A name that is not a hub variable falls back to the rule_engine namespace. Creating new hub variables requires hub_create_variable. meshShared shares/unshares a HUB variable over Hub Mesh (rule-only vars rejected); provide value, meshShared, or both; increment and newName each run alone — see hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
+            description: "Set an existing variable's value[[FLAT_TRIM]], add to a Number/Decimal hub variable with increment, or rename a hub variable with newName[[/FLAT_TRIM]]. For hub variables, the hub checks the value against the variable's type and refuses it, changing nothing, when it does not fit.[[FLAT_TRIM]] A DateTime keeps its kind: date-and-time takes 2026-02-04T14:00, date-only 2026-02-04, time-only 14:00 (hub-local; {date,time} and the stored form from hub_get_variable also work). A name that is not a hub variable falls back to the rule_engine namespace; with the Custom Rule Engine off, only an existing rule_engine variable is set and any other name is refused. Creating new hub variables requires hub_create_variable. meshShared shares/unshares a HUB variable over Hub Mesh (rule-only vars rejected); provide value, meshShared, or both; increment and newName each run alone — see hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [

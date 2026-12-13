@@ -17507,6 +17507,13 @@ def updated() {}
             msg = result.get("message") or ""
             assert "reconnect" in msg.lower(), f"message missing 'reconnect' hint: {msg}"
             assert "tool schemas" in msg, f"message missing 'tool schemas' phrase: {msg}"
+            # With the engine off, a name in neither variable store is refused, not stored.
+            typo = f"{PREFIX}NoSuchVar_{int(time.time())}"
+            refused = self.client.call_tool_failure("hub_manage_variables", {
+                "tool": "hub_set_variable", "args": {"name": typo, "value": "x"}})
+            assert refused.get("success") is False and "hub_create_variable" in (refused.get("note") or ""), refused
+            listed = self.client.call_tool("hub_manage_variables", {"tool": "hub_list_variables", "args": {}})
+            assert typo not in json.dumps(listed), f"{typo} was stored although refused"
         finally:
             # Restore in a finally so an assertion failure above cannot leave the custom
             # engine OFF and cascade "…tools are disabled" through the rest of the suite.

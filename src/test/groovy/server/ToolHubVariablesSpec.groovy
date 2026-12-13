@@ -371,6 +371,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "rule-engine variables preserve data keys and false zero null values on both write paths"() {
         given:
+        settingsMap.enableCustomRuleEngine = true
         script.metaClass.setGlobalVar = { String name, Object value -> false }
         script.metaClass.getGlobalVar = { String name -> null }
         stateMap.ruleVariables = [untouched: 'keep']
@@ -406,6 +407,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "hub_set_variable falls back to rule engine when setGlobalVar returns false (var not found)"() {
         given: 'the name is not a hub variable, and setGlobalVar returns false for it'
+        settingsMap.enableCustomRuleEngine = true
         script.metaClass.getGlobalVar = { String n -> null }
         script.metaClass.setGlobalVar = { String name, Object value -> false }
 
@@ -423,6 +425,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "hub_set_variable falls back to rule engine when setGlobalVar throws for a name that is not a hub variable"() {
         given:
+        settingsMap.enableCustomRuleEngine = true
         script.metaClass.getGlobalVar = { String n -> null }
         script.metaClass.setGlobalVar = { String name, Object value ->
             throw new RuntimeException('Hub variable API unavailable')
@@ -436,6 +439,44 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         result.success == true
         result.value == 'sunny'
         result.source == 'rule_engine'
+    }
+
+    @spock.lang.Unroll
+    def "hub_set_variable with the Custom Rule Engine off refuses a name in neither store and stores nothing (engine=#engine)"() {
+        given:
+        if (engine != null) settingsMap.enableCustomRuleEngine = engine
+        script.metaClass.getGlobalVar = { String n -> null }
+        script.metaClass.setGlobalVar = { String name, Object value -> false }
+        stateMap.ruleVariables = [keep: 1]
+
+        when:
+        def result = script.toolSetVariable([name: 'typo_var', value: 42])
+
+        then:
+        result.success == false
+        result.name == 'typo_var'
+        result.error.contains("No variable named 'typo_var' exists")
+        result.note.contains('hub_create_variable')
+        stateMap.ruleVariables == [keep: 1]
+
+        where:
+        engine << [false, null]
+    }
+
+    def "hub_set_variable with the Custom Rule Engine off still sets a rule_engine variable that exists"() {
+        given:
+        settingsMap.enableCustomRuleEngine = false
+        script.metaClass.getGlobalVar = { String n -> null }
+        script.metaClass.setGlobalVar = { String name, Object value -> false }
+        stateMap.ruleVariables = [porch: 'dim']
+
+        when:
+        def result = script.toolSetVariable([name: 'porch', value: 'bright'])
+
+        then:
+        result.success == true
+        result.source == 'rule_engine'
+        stateMap.ruleVariables == [porch: 'bright']
     }
 
     def "hub_set_variable sends a String value's text unchanged"() {
@@ -2876,9 +2917,33 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
+    def "hub_set_variable via dispatch refuses an unknown name with the Custom Rule Engine off (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        settingsMap.enableCustomRuleEngine = false
+        script.metaClass.getGlobalVar = { String n -> null }
+        script.metaClass.setGlobalVar = { String name, Object value -> false }
+
+        when:
+        def response = mcpDriver.callTool('hub_set_variable', [name: 'typo_var', value: 42])
+
+        then:
+        response.error == null
+        response.result.isError == true
+        def inner = mcpDriver.parseInner(response)
+        inner.success == false
+        inner.note.contains('hub_create_variable')
+        !stateMap.ruleVariables?.containsKey('typo_var')
+
+        where:
+        useGateways << [true, false]
+    }
+
+    @spock.lang.Unroll
     def "hub_set_variable via dispatch falls back to rule_engine when hub var missing (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
+        settingsMap.enableCustomRuleEngine = true
         script.metaClass.getGlobalVar = { String n -> null }
         script.metaClass.setGlobalVar = { String name, Object value -> false }
 
