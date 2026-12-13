@@ -10526,7 +10526,7 @@ Map _appStatusRead(Integer appId, Object fetched = null) {
     boolean maskTokens = _redactsAccessTokens()
     [appStateMissing: rawState == null, appSettingsMalformed: settingsMalformed, appState: appState.findAll { it instanceof Map }.collect { row ->
         String key = row.name?.toString()
-        def value = _appStateMasked(key, row.value)
+        def value = _appStateMasked(key, row.value, null, null, true)
         // A state row is {name, value}, so the central token pass, which keys on the map key, never sees the
         // row's name; run it on the row as the {name: value} entry it stands for.
         if (maskTokens) value = _redactAccessTokens([(key): value]).get(key)
@@ -10547,12 +10547,15 @@ Map _appStatusRead(Integer appId, Object fetched = null) {
 
 // A value under a credential-shaped name is masked whole, a map or list too. A nested key is judged on its own and
 // after its parent's name, so a bare code under lockCodes is masked; a {name, value} row is judged by its name.
-private Object _appStateMasked(String name, Object value, String type = null, String parent = null) {
-    boolean secret = _appConfigMasksSetting(name, type, value) || (parent != null && _appConfigMasksSetting("${parent} ${name}".toString(), type, value))
+// appState: App Status returns a state toggle as a Boolean, so a state string "true" or "false" is text, judged as a
+// text setting is, not exempt as an untyped toggle setting is.
+private Object _appStateMasked(String name, Object value, String type = null, String parent = null, boolean appState = false) {
+    String t = type ?: (appState ? 'text' : null)
+    boolean secret = _appConfigMasksSetting(name, t, value) || (parent != null && _appConfigMasksSetting("${parent} ${name}".toString(), t, value))
     if (secret) return _appConfigRedactedMarker()
     String row = value instanceof Map && value.name instanceof CharSequence && value.containsKey('value') ? value.name.toString() : null
-    if (value instanceof Map) return value.collectEntries { k, v -> [(k): k == 'value' && row != null ? _appStateMasked(row, v) : _appStateMasked(k?.toString(), v, null, name)] }
-    if (value instanceof List) return value.collect { item -> _appStateMasked(name, item, null, parent) }
+    if (value instanceof Map) return value.collectEntries { k, v -> [(k): k == 'value' && row != null ? _appStateMasked(row, v, null, null, appState) : _appStateMasked(k?.toString(), v, null, name, appState)] }
+    if (value instanceof List) return value.collect { item -> _appStateMasked(name, item, null, parent, appState) }
     value
 }
 

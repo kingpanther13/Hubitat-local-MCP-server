@@ -3969,9 +3969,12 @@ class TestRunner:
                         "action": "delete", "deviceNetworkId": toggle_dni, "confirm": True}))
                 for tool, args in cleanup:
                     try:
-                        self.client.call_tool_result(tool, args)
-                    except (McpError, McpToolError) as exc:
+                        res = self.client.call_tool_result(tool, args)
+                    except (McpError, requests.RequestException) as exc:
                         print(f"  [WARN] toggle fixture cleanup: {tool} failed: {exc}")
+                        continue
+                    if isinstance(res, dict) and res.get("success") is False:
+                        print(f"  [WARN] toggle fixture cleanup: {tool} failed: {res.get('error')}")
             # A credential-named ATTRIBUTE (a lock's lockCodes) hides the same way in the command
             # snapshot and the event rows, where the description repeats the value.
             lock_label = f"{PREFIX}LockCodes"

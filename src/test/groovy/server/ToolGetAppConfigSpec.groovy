@@ -858,7 +858,11 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
                            [name: 'allLocalVars', value: [counter: [type: 'integer', value: 3], doorCode: [type: 'string', value: '4321']]],
                            [name: 'lv_doorCode', value: [type: 'string', value: '4321']],
                            [name: 'history', value: [[when: 1, alarmPin: '9999'], 'plain']],
-                           [name: 'batches', value: [[[apiKey: 'nested-api-key']], 'plain']]])
+                           [name: 'batches', value: [[[apiKey: 'nested-api-key']], 'plain']],
+                           // App Status returns a state toggle as a Boolean, so the string is text and stays masked.
+                           [name: 'authToken', value: 'true'],
+                           [name: 'creds', value: [apiKey: 'false']],
+                           [name: 'useToken', value: true]])
 
         when:
         def result = script.toolGetAppConfig([appId: 35, includeStatus: true])
@@ -874,9 +878,12 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         result.appState.find { it.name == 'lv_doorCode' }.value == '***redacted (password)***'
         result.appState.find { it.name == 'history' }.value == [[when: 1, alarmPin: '***redacted (password)***'], 'plain']
         result.appState.find { it.name == 'batches' }.value == [[[apiKey: '***redacted (password)***']], 'plain']
+        result.appState.find { it.name == 'authToken' }.value == '***redacted (password)***'
+        result.appState.find { it.name == 'creds' }.value == [apiKey: '***redacted (password)***']
+        result.appState.find { it.name == 'useToken' }.value == true
         and: 'a row masked by name, whole or nested, is marked; a plain row carries no key'
-        ['apiKey', 'allLocalVars', 'lv_doorCode', 'history', 'batches'].every { n -> result.appState.find { it.name == n }.redacted == true }
-        !result.appState.find { it.name == 'paused' }.containsKey('redacted')
+        ['apiKey', 'allLocalVars', 'lv_doorCode', 'history', 'batches', 'authToken', 'creds'].every { n -> result.appState.find { it.name == n }.redacted == true }
+        ['paused', 'useToken'].every { n -> !result.appState.find { it.name == n }.containsKey('redacted') }
         result.statusRedactionNote.contains('***redacted (password)***')
         !JsonOutput.toJson(result).contains('4321') && !JsonOutput.toJson(result).contains('secret-api-key')
         !JsonOutput.toJson(result).contains('nested-api-key')

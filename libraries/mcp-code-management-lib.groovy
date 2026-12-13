@@ -728,7 +728,7 @@ def toolGetAppConfig(args) {
         Map rawRows = rawState instanceof Map ? rawState : (rawState instanceof List ? rawState.findAll { it instanceof Map }.collectEntries { [(it.name?.toString()): it.value] } : [:])
         // From the full state, not result.appState, which fitting an oversized status can drop entirely.
         if (includeStatus) rawRows.each { name, raw ->
-            def masked = _appStateMasked(name?.toString(), raw)
+            def masked = _appStateMasked(name?.toString(), raw, null, null, true)
             _appConfigMaskedLeaves(raw, maskTokens ? _redactAccessTokens([(name): masked]).get(name) : masked, hidden)
         }
         // A rule's page prints its locals whether or not includeStatus read them, so a Rule Machine rule's locals are read
