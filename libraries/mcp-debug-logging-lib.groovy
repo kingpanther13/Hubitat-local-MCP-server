@@ -6,7 +6,7 @@ def toolGetDebugLogs(args) {
     if (args.limit != null && !_isWholeNumberIn(args.limit, 0L, Integer.MAX_VALUE)) {
         throw new IllegalArgumentException("limit must be a whole number: 0 for every entry, or the most entries to return (got '${args.limit}')")
     }
-    List levels = _logsLevelArgs(args)
+    List levels = _logsFilterArgs(args)
     // 0 = every entry: the log keeps at most 100, under the 200-entry cap.
     int limit = 50
     if (args.limit != null) limit = (args.limit as Long) == 0L ? 200 : (Math.min(args.limit as Long, 200L) as int)

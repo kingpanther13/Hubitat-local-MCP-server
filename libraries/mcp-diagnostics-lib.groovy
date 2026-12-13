@@ -449,14 +449,14 @@ private Map _hubReadSnapshot(Map query, Map args, Map deviceRead) {
             // the Troubleshooting Center scan and the LED blink.
             // Retention outlasts those HTTP deadlines; it is not a worker cancellation timer.
             long pendingTtl = value.work?.tool == "hub_get_device_health" ? 240000L : 90000L
-            // fresh (hub_get_logs): the slot for this call's scope (deviceId/appId) counts only while
+            // A call that passed fresh counts the slot for its own scope (deviceId/appId) only while it is
             // about 5 s old. Not for a device read, whose continuation slot keeps its replay TTL.
             long ttl = value.pending == true ? pendingTtl :
                 (deviceRead == null && args?.fresh == true && entry.key == key ? 5000L : 30000L)
             // Readers protect normal TTL expiry. A leaked counter must not reserve
             // one of the eight slots forever: recover after ten minutes in this
             // phase. Worker completion resets at, preserving the full replay TTL
-            // (except a fresh call's own slot, which expires after 5 s);
+            // (a fresh call drops its own slot once it is about 5 s old);
             // fetchId fencing prevents an expired worker publishing into a new slot.
             long age = now() - (value.at as Long)
             age >= 600000L || (age >= ttl && ((value.readers ?: 0) as Integer) == 0)
@@ -751,7 +751,7 @@ private Map _logsQuery(Map args, String mode) {
     if (args.sortBy != null && !(args.sortBy in ["pct", "count", "total", "stateSize", "name"])) {
         throw new IllegalArgumentException("sortBy must be one of pct, count, total, stateSize, name (got '${args.sortBy}')")
     }
-    List levels = _logsLevelArgs(args)
+    List levels = _logsFilterArgs(args)
     Map patterns = _logsPatterns(args)
     Date since = _logsTimeArg("since", args.since)
     Date until = _logsTimeArg("until", args.until)
@@ -778,7 +778,7 @@ private Map _logsQuery(Map args, String mode) {
 // The levels a past or mcp row may have, or null for every row. minLevel keeps its level and each more
 // severe one, so a row whose level is none of these never passes it. Also holds the summary and fresh
 // checks, the cursor refusals included, since every mode that takes either of them passes through here.
-private List _logsLevelArgs(Map args) {
+private List _logsFilterArgs(Map args) {
     for (String flag in ["summary", "fresh"]) {
         def value = args[flag]
         if (value != null && !(value instanceof Boolean)) {
@@ -1254,12 +1254,20 @@ private Map _deleteOwnerJobs(Map args, String idKey) {
     String prefix = (type == "app" ? "app" : "dev") + id
     Map out = [success: false, mode: "scheduledJobs", (idKey): id]
     String check = "hub_get_logs(mode='scheduledJobs', ${idKey}='${id}')"
-    // One observation window for both reads; fresh takes a read at most about 5 s old, so a repeat
-    // joins a read still in flight instead of starting over.
-    Map window = [__reqT0: now(), fresh: true]
-    def before = _logsJsonOwnerJobIds(prefix, window)
-    if (before instanceof String) return out + [error: "Nothing was deleted: ${before}. Repeat the identical call."]
-    if (!before) return out + [error: "The hub lists no scheduled jobs for ${type} ${id}, so nothing was deleted.", note: "Read current jobs with ${check}."]
+    // One observation window for both reads. The before read takes the normal cached Logs page, so a
+    // repeat after an in-progress answer is served by the read that answer started; the after read is
+    // current because the delete drops the cached page first.
+    Map window = [__reqT0: now()]
+    Map before = _logsJsonOwnerJobIds(prefix, window)
+    if (before.state == "pending") {
+        return out + [error: "Nothing was deleted: the Logs page read is still in progress.",
+                      note: "Repeat the identical call promptly (within a few seconds): it is then served by the read this call started."]
+    }
+    if (before.state == "failed") {
+        Map failure = _logsJsonFailure("hub_delete_logs", before.error as String)
+        return out + [error: "Nothing was deleted: ${failure.error}".toString(), note: failure.note]
+    }
+    if (!before.ids) return out + [error: "The hub lists no scheduled jobs for ${type} ${id}, so nothing was deleted.", note: "Read current jobs with ${check}."]
     String path = "/hub/advanced/delete${type == 'app' ? 'App' : 'Device'}Jobs/${id}"
     try {
         out.reply = hubInternalGet(path, null, 30)?.toString()?.trim()
@@ -1269,26 +1277,40 @@ private Map _deleteOwnerJobs(Map args, String idKey) {
     } finally {
         _logsJsonInvalidate()
     }
-    def after = _logsJsonOwnerJobIds(prefix, window)
-    if (after instanceof String) {
-        return out + [error: "The delete was sent, but the jobs list could not be read back: ${after}", note: "Read ${check} to see what is left."]
+    String sent = out.requestError != null ? "the request failed (${out.requestError})" : "the hub replied '${out.reply ?: ''}'"
+    Map after = _logsJsonOwnerJobIds(prefix, window)
+    if (after.state != "ready") {
+        String reason = after.state == "failed" ? "the Logs page read failed: ${after.error}" : "the Logs page read is still in progress"
+        return out + [error: "The delete request was sent (${sent}), but the jobs list could not be read back: ${reason}.".toString(),
+                      note: "Do not repeat the delete. Read ${check} in a few seconds; an empty list confirms it.".toString()]
     }
-    out.deletedJobIds = before - after
-    out.remainingJobIds = after - (after - before)
+    List beforeIds = before.ids as List
+    List afterIds = after.ids as List
+    out.deletedJobIds = beforeIds - afterIds
+    // Only jobs listed before the delete count as remaining: a job the owner scheduled again during
+    // this call is new, not one the delete missed.
+    out.remainingJobIds = afterIds - (afterIds - beforeIds)
     out.success = !out.remainingJobIds
-    if (!out.success) out.error = "The hub still lists ${out.remainingJobIds.size()} of this ${type}'s jobs."
-    out.note = "The ${type} schedules jobs again only if its own code does, for example when its settings are saved."
+    if (!out.success) {
+        String left = "The hub still lists ${out.remainingJobIds.size()} of this ${type}'s jobs."
+        out.error = out.requestError != null ? "The delete request failed: ${out.requestError}. ${left}".toString() : left
+        out.note = "Read ${check} to see what is left. The ${type} schedules jobs again only if its own code does, for example when its settings are saved."
+        return out
+    }
+    mcpLog("warn", "monitoring", "Deleted ${out.deletedJobIds.size()} scheduled jobs of ${type} ${id}: ${out.deletedJobIds.join(', ')}")
+    String replyNote = out.reply?.toString()?.toLowerCase()?.contains("reboot") ? "The hub's reply asks for a reboot; the" : "The"
+    out.note = "${replyNote} jobs list no longer shows the deleted jobs. The ${type} schedules jobs again only if its own code does, for example when its settings are saved.".toString()
     return out
 }
 
-// The owner's job ids on the Logs page, or the reason they could not be read.
-private def _logsJsonOwnerJobIds(String prefix, Map window) {
+// The owner's job ids on the Logs page: [state: ready, ids], [state: pending] or [state: failed, error].
+private Map _logsJsonOwnerJobIds(String prefix, Map window) {
     try {
         Map snap = _logsJsonSnapshot(window)
-        if (snap.state != "ready") return snap.state == "failed" ? "Logs page read failed: ${snap.error}".toString() : "Logs page read still in progress"
-        return (snap.snapshot.jobs ?: [])*.id*.toString().grep(~("${prefix}(Recur|Once)\\..+".toString()))
+        if (snap.state != "ready") return [state: snap.state, error: snap.error]
+        return [state: "ready", ids: (snap.snapshot.jobs ?: [])*.id*.toString().grep(~("${prefix}(Recur|Once)\\..+".toString()))]
     } catch (Exception e) {
-        return "Logs page read failed: ${e.message ?: e.class.simpleName}".toString()
+        return [state: "failed", error: e.message ?: e.class.simpleName]
     }
 }
 
@@ -1297,24 +1319,29 @@ private def _logsJsonOwnerJobIds(String prefix, Map window) {
 private Map _deleteHubLogData(String mode) {
     boolean past = mode == "past"
     String path = past ? "/hub/advanced/deletePastLogs" : "/hub/advanced/resetDeviceRuntimeStats"
+    String verify = past ? "hub_get_logs(mode='past', limit=1)" : "hub_get_logs(mode='devices')"
+    String unsure = "The hub may still have applied it: read ${verify} before repeating."
     String reply
     try {
         reply = hubInternalGet(path, null, 30)?.toString()?.trim()
     } catch (Exception e) {
         mcpLogError("monitoring", "${path} failed", e)
-        return [success: false, mode: mode, error: "The request failed: ${e.message ?: e.class.simpleName}"]
+        return [success: false, mode: mode, error: "The request failed: ${e.message ?: e.class.simpleName}", note: unsure]
     } finally {
         _logsJsonInvalidate()
+        // A kept past-log read would serve the deleted rows, and a read still in flight with no caller
+        // waiting on it could publish them; a slot a caller is waiting on stays, and so does a device read.
+        if (past) {
+            synchronized (NATIVE_LOG_SNAPSHOTS) {
+                NATIVE_LOG_SNAPSHOTS.keySet().removeAll(NATIVE_LOG_SNAPSHOTS.findAll { k, v -> v instanceof Map && v.work == null && !v.readers }.keySet())
+            }
+        }
     }
     if (!(past ? reply?.startsWith("done") : reply == "ok")) {
-        return [success: false, mode: mode, reply: reply, error: "The hub did not accept ${path}: ${reply ?: 'empty reply'}"]
+        return [success: false, mode: mode, reply: reply, error: "The hub did not accept ${path}: ${reply ?: 'empty reply'}", note: unsure]
     }
     mcpLog("warn", "monitoring", "hub_delete_logs mode=${mode}: ${reply}")
     if (!past) return [success: true, mode: mode, reply: reply]
-    // A past-log read kept for a repeat would otherwise serve the deleted rows.
-    synchronized (NATIVE_LOG_SNAPSHOTS) {
-        NATIVE_LOG_SNAPSHOTS.keySet().removeAll(NATIVE_LOG_SNAPSHOTS.findAll { k, v -> v instanceof Map && v.work == null && v.pending != true && !v.readers }.keySet())
-    }
     return [success: true, mode: mode, reply: reply,
             note: "The hub writes no new past-log rows until it reboots: hub_reboot(confirm=true). The MCP log is unaffected."]
 }
@@ -1324,8 +1351,7 @@ private Map _deleteHubLogData(String mode) {
 // against uptime x its threshold), reading this app's row before and after to prove it.
 private Map _deleteAppRuntimeStats(Map args) {
     if (args.confirm != true) {
-        return [success: false, isError: true, mode: "appRuntimeStats",
-                error: "Resetting the hub's app runtime statistics needs confirm=true: it zeroes the busy time of every app on the Logs page's App Stats tab, not only this one."]
+        throw new IllegalArgumentException("Resetting the hub's app runtime statistics needs confirm=true: it zeroes the busy time of every app on the Logs page's App Stats tab, not only this one.")
     }
     // Both reads share one observation window from here, which keeps the call near the request's budget.
     Map window = [__reqT0: now()]
@@ -1462,7 +1488,7 @@ private Map _logsJsonProvenance(Map snap) {
             budgeted: _logsJsonUsesBackgroundFetch()]
 }
 
-// withinFiveSeconds: hub_get_logs fresh, which accepts a snapshot only while about 5 s old.
+// withinFiveSeconds: accept the snapshot only while it is about 5 s old (a read that passed fresh).
 private Map _logsJsonFreshSnapshot(boolean withinFiveSeconds) {
     synchronized (LOGS_JSON_SNAPSHOT) {
         def snap = LOGS_JSON_SNAPSHOT.snapshot
@@ -1548,7 +1574,7 @@ private Map _logsJsonRecentFetchError() {
 }
 
 // Resolve the snapshot for one request. Exactly one of:
-//   [state: "ready", snapshot: ...]   a snapshot inside its TTL (5 s when the caller passed fresh;
+//   [state: "ready", snapshot: ...]   a snapshot inside its TTL (5 s when args carry fresh;
 //                                     fetched inline when unbudgeted)
 //   [state: "pending"]                a budgeted request whose worker has not landed yet
 //   [state: "failed", error: ...]     the most recent worker failure; a retry is already scheduled
@@ -1660,11 +1686,13 @@ def toolGetHubPerformance(args) {
         } catch (Exception e) { mcpLog("debug", "monitoring", "cpu${m}min unreadable: ${e.message}") }
         current.put("cpuLoad${m}min".toString(), load)
     }
-    // "Processors <n>" then "Load Average <x>" (which repeats cpu1min); the colon varies by firmware.
+    // "Processors <n>" then "Load Average <x>" (which repeats cpu1min); the colon is optional.
     current.cpuCount = "unavailable"
     try {
-        def cpu = (hubInternalGet("/hub/cpuInfo") ?: "") =~ /(?m)^Processors\s*:?\s*(\d+)/
+        String cpuText = hubInternalGet("/hub/cpuInfo") ?: ""
+        def cpu = cpuText =~ /(?m)^Processors\s*:?\s*(\d+)/
         if (cpu.find()) current.cpuCount = cpu.group(1).toLong()
+        else mcpLog("warn", "monitoring", "cpuInfo answered without a Processors line: ${cpuText.take(80)}")
     } catch (Exception e) { mcpLog("debug", "monitoring", "cpuInfo unreadable: ${e.message}") }
 
     try { current.uptimeSeconds = location.hub?.uptime } catch (Exception e) { current.uptimeSeconds = "unavailable" }
@@ -1763,25 +1791,36 @@ def toolGetHubPerformance(args) {
         historyFile: csvFileName
     ]
     if (args.includeTableRowCounts == true) {
-        // CSV "Name,Size,Rows" (Size in bytes), largest first; the header and malformed lines read as
-        // non-numbers. A reply with no table at all is unreadable, not a hub without tables.
+        // CSV with a header naming the columns (Name, Size in bytes, Rows), largest first. The columns
+        // are found by header name; a reply without that header, or with no table at all, is unreadable.
         result.tableRowCounts = "unavailable"
         try {
-            def tables = []
-            int empty = 0, skipped = 0
-            for (line in (hubInternalGet("/hub/advanced/getTableRowCounts") ?: "").readLines()) {
-                def parts = line.split(",") as List
-                def size = _hubNumber(parts[1])
-                def rows = _hubNumber(parts[2])
-                if (!(size instanceof Number && rows instanceof Number)) {
-                    if (line.trim() && !line.startsWith("Name,")) skipped++
-                } else if (rows == 0) empty++
-                else tables << [name: parts[0], sizeBytes: size, rows: rows]
-            }
-            if (tables || empty) {
-                result.tableRowCounts = tables
-                result.tablesEmpty = empty
-                if (skipped) result.tableRowsSkipped = skipped
+            List lines = (hubInternalGet("/hub/advanced/getTableRowCounts") ?: "").readLines()
+            String first = lines ? lines[0].toString() : ""
+            List header = first.split(",").collect { it.trim().toLowerCase() }
+            int nameAt = header.indexOf("name"), sizeAt = header.indexOf("size"), rowsAt = header.indexOf("rows")
+            if (nameAt < 0 || sizeAt < 0 || rowsAt < 0) {
+                String shown = first.length() > 80 ? first.take(80) + "..." : first
+                result.tableRowCountsNote = "The hub's table list did not start with a Name, Size, Rows header; its first line was: '${shown}'".toString()
+                mcpLog("warn", "monitoring", "getTableRowCounts header not recognised: ${shown}")
+            } else {
+                def tables = []
+                int empty = 0, skipped = 0
+                int width = [nameAt, sizeAt, rowsAt].max() + 1
+                for (line in lines.drop(1)) {
+                    if (!line.trim()) continue
+                    def parts = line.split(",", -1) as List
+                    def size = parts.size() >= width ? _hubNumber(parts[sizeAt]) : null
+                    def rows = parts.size() >= width ? _hubNumber(parts[rowsAt]) : null
+                    if (!(size instanceof Number && rows instanceof Number)) skipped++
+                    else if (rows == 0) empty++
+                    else tables << [name: parts[nameAt].trim(), sizeBytes: size, rows: rows]
+                }
+                if (tables || empty) {
+                    result.tableRowCounts = tables
+                    result.tablesEmpty = empty
+                    if (skipped) result.tableRowsSkipped = skipped
+                }
             }
         } catch (Exception e) { mcpLog("debug", "monitoring", "getTableRowCounts unreadable: ${e.message}") }
     }

@@ -571,7 +571,7 @@ These are undocumented endpoints on the Hubitat hub at `http://127.0.0.1:8080`:
 |------|---------|
 | `/hub/advanced/freeOSMemory` | Free memory in KB (text) |
 | `/hub/advanced/internalTempCelsius` | CPU temperature (text) |
-| `/hub/advanced/databaseSize` | Database size in KB (text) |
+| `/hub/advanced/databaseSize` | Database size in MB (text) |
 | `/hub/advanced/getExcessiveLoadThreshold` | The per-app load limiter's threshold, % of uptime (stock 33). Read by the load-limiter guard once per code load and again by each check job. |
 | `/hub/advanced/resetAppRuntimeStats` | Zeroes every app's App Stats busy counter (uptime is untouched); answers `ok`. Used by the load-limiter guard, the refused-call retry in `executeTool()`, and `hub_delete_logs(mode='appRuntimeStats')`. |
 | `/hub/advanced/resetDeviceRuntimeStats` | Zeroes every Device Stats row's total and count (the rows stay listed); answers `ok`. `hub_delete_logs(mode='deviceRuntimeStats')`. |
