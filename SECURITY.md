@@ -27,7 +27,7 @@ The protected-app boundary covers generic installed-app/native-rule tools and bo
 
 Authorized code maintenance retains its existing gates. The optional `hub_update_app(triggerUpdated=...)` lifecycle refresh additionally requires Developer Mode when its target instance is protected, because it re-submits that instance's Done form and settings. If the refresh is refused, the preceding code save still stands and the result reports `partial:true`, `updatedFired:false`, and repair guidance. Unprotected instances retain their existing refresh behavior.
 
-Device maintenance retains its existing behavior: `hub_call_device_swap` can rewrite device bindings inside protected apps, and `hub_call_device_replace` can change the hardware behind a device those apps reference. Their existing master, confirmation, backup, device-access, and per-tool gates still apply; Protected apps does not add a gate to these device operations.
+Device maintenance retains its existing behavior: `hub_call_device_swap` and `hub_call_device_replace` can change the hardware behind a device that protected apps reference. Their existing master, confirmation, backup, device-access, and per-tool gates still apply; Protected apps does not add a gate to these device operations.
 
 ### Intentional change: `hub_get_info` PII default
 
