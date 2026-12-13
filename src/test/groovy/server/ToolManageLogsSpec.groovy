@@ -2597,15 +2597,15 @@ class ToolManageLogsSpec extends ToolSpecBase {
         'a malformed jobId'  | [mode: 'scheduledJobs', jobId: 'nodot', confirm: true]              || 'is not a scheduled-job id'
         'a system job'       | [mode: 'scheduledJobs', jobId: 'system.sunJob', confirm: true]      || 'System jobs cannot be deleted'
         'no confirm'         | [mode: 'scheduledJobs', jobId: 'app12Once.run']                     || 'needs confirm=true'
-        'jobId on mcp'       | [mode: 'mcp', jobId: 'app1Once.run']                                || "apply to mode='scheduledJobs' only"
+        'jobId on mcp'       | [mode: 'mcp', jobId: 'app1Once.run']                                || "Only mode='scheduledJobs' takes jobId"
         'confirm on mcp'     | [mode: 'mcp', confirm: true]                                        || "confirm does not apply to mode='mcp'"
         'past without confirm' | [mode: 'past']                                                    || "mode='past' needs confirm=true"
         'past with confirm=false' | [mode: 'past', confirm: false]                                 || 'hub_reboot(confirm=true, purgeLogs=true) clears them and keeps logging'
-        'jobId on past'      | [mode: 'past', jobId: 'app1Once.run', confirm: true]                || "Parameters jobId apply to mode='scheduledJobs' only"
-        'appId on past'      | [mode: 'past', appId: '5', confirm: true]                           || "Parameters appId apply to mode='scheduledJobs' only"
-        'deviceId on device stats' | [mode: 'deviceRuntimeStats', deviceId: 5, confirm: true]      || "Parameters deviceId apply to mode='scheduledJobs' only"
+        'jobId on past'      | [mode: 'past', jobId: 'app1Once.run', confirm: true]                || "Only mode='scheduledJobs' takes jobId"
+        'appId on past'      | [mode: 'past', appId: '5', confirm: true]                           || "Only mode='scheduledJobs' takes appId"
+        'deviceId on device stats' | [mode: 'deviceRuntimeStats', deviceId: 5, confirm: true]      || "Only mode='scheduledJobs' takes deviceId"
         'device stats without confirm' | [mode: 'deviceRuntimeStats']                              || "mode='deviceRuntimeStats' needs confirm=true"
-        'appId on app stats' | [mode: 'appRuntimeStats', appId: 5, confirm: true]                  || "Parameters appId apply to mode='scheduledJobs' only"
+        'appId on app stats' | [mode: 'appRuntimeStats', appId: 5, confirm: true]                  || "Only mode='scheduledJobs' takes appId"
         'appId and jobId'    | [mode: 'scheduledJobs', jobId: 'app5Once.run', appId: 5, confirm: true] || 'Pass one of jobId, appId or deviceId, not jobId and appId'
         'appId and deviceId' | [mode: 'scheduledJobs', appId: '5', deviceId: '6', confirm: true]   || 'not appId and deviceId'
         'appId 0'            | [mode: 'scheduledJobs', appId: 0, confirm: true]                    || 'appId must be a positive whole number'

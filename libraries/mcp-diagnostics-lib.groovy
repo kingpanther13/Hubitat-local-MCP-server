@@ -1169,7 +1169,7 @@ def toolDeleteLogs(args) {
         throw new IllegalArgumentException("mode must be 'mcp' (clear the MCP log), 'past' (delete the hub's past logs), 'scheduledJobs' (delete one scheduled job, or every job of one app or device), 'appRuntimeStats' or 'deviceRuntimeStats' (reset every app's or device's runtime statistics).")
     }
     List owners = ["jobId", "appId", "deviceId"].findAll(this.&_argPresent.curry(args))
-    if (mode != "scheduledJobs" && owners) throw new IllegalArgumentException("Parameters ${owners.join(', ')} apply to mode='scheduledJobs' only")
+    if (mode != "scheduledJobs" && owners) throw new IllegalArgumentException("Only mode='scheduledJobs' takes ${owners.join(', ')}")
     if (mode == "appRuntimeStats") return _deleteAppRuntimeStats(args)
     if (mode == "mcp") {
         if (_argPresent(args, "confirm")) throw new IllegalArgumentException("Parameter confirm does not apply to mode='mcp'")
