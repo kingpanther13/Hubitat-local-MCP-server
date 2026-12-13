@@ -1460,6 +1460,21 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         'it was refused'  | 'taken' | null                                               | ['a|50', 'b|50', 'a|77'] | ['c|77']
     }
 
+    def 'a rename\'s drop of the kept form pages is logged at the default log level'() {
+        given:
+        settingsMap.mcpLogLevel = 'error'
+        seed('old', 'Number', 7)
+        keepFormPages()
+        def entries = script.initDebugLogs().entries
+        entries.clear()
+        when:
+        script.toolSetVariable([name: 'old', newName: 'new'])
+        then:
+        entries.any { it.entry.level == 'info' && it.entry.message.startsWith('Dropped 3 kept form page(s)') && it.entry.message.contains("hub variable 'old'") }
+        cleanup:
+        ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_OVERSIZED'].each { formMap(it).clear() }
+    }
+
     def 'a rename drops every kept form page again after its Done presses, so a page opened during them is not kept'() {
         given:
         seed('old', 'Number', 7, [[id: 50, label: 'Porch']])

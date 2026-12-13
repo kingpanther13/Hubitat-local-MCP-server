@@ -349,11 +349,12 @@ void _nfForgetAllApps(String name) {
     int dropped = NATIVE_FORM_CONTEXTS.size()
     NATIVE_FORM_CONTEXTS.clear()
     NATIVE_FORM_OVERSIZED.clear()
-    if (dropped) mcpLog("info", "rm-native", "Dropped ${dropped} kept form page(s) of every caller: a rename or delete of hub variable '${name}' may have landed".toString())
+    // Recorded past the log level, as the write audit records are, so the drop is on record at the default level.
+    if (dropped) _mcpLogRecord(initDebugLogs(), "info", "rm-native", "Dropped ${dropped} kept form page(s) of every caller: a rename or delete of hub variable '${name}' may have landed".toString(), null, null)
 }
 
 private String _nfOneCallAdvice() {
-    'Open it again and send the open, the submits and the Done (or Dones) that save the page in one call, using the controlIds from that page or from hub_get_app_config; a call holds at most 16 steps, so a larger change goes in several such calls, each with its own open and Dones. See Native Rule Forms in hub_get_tool_guide(section=\'set_rule_reference\').'
+    'Open it again and send the open, the submits and the Done (or Dones) that save the page in one call, using the controlIds from that page (args.controlsFor returns the controls it names whole); a call holds at most 16 steps, so a larger change goes in several such calls, each with its own open and Dones. See Native Rule Forms in hub_get_tool_guide(section=\'set_rule_reference\').'
 }
 
 // The refusal for a submit with nothing kept to submit against.
@@ -594,14 +595,14 @@ private Map _nfCompactPage(Map pub, List optionsFor) {
 // This runs on every reply, so a failure before the reply is known to be too large returns it unchanged rather than
 // turning a successful call into an error; a failure after that (or any for a page too large to keep, which is
 // presumed too large) gives the last-resort reply, built from short values without measuring.
-private Map _nfFitReply(Map result, String idKey) { _nfFit(result, idKey, null, 1) }
-private Map _nfFitRetained(Map result, String idKey, List optionsFor) { _nfFit(result, idKey, optionsFor, 2) }
-private Map _nfFitPageless(Map result, String idKey) { _nfFit(result, idKey, null, 0) }
+private Map _nfFitReply(Map result, String idKey, List controlsFor = null) { _nfFit(result, idKey, null, 1, controlsFor) }
+private Map _nfFitRetained(Map result, String idKey, List optionsFor, List controlsFor = null) { _nfFit(result, idKey, optionsFor, 2, controlsFor) }
+private Map _nfFitPageless(Map result, String idKey) { _nfFit(result, idKey, null, 0, null) }
 
 // shape: 0 a reply with no page, 1 a page too large to keep, 2 a page kept for the next call. Untyped numbers and flags,
 // and the size check in a closure, in these fitters: a typed number, or a call to one of this app's own methods beside a
 // comparison, makes Groovy compile the statement twice, and the server's class is near its constant-pool budget.
-private Map _nfFit(Map result, String idKey, List optionsFor, shape) {
+private Map _nfFit(Map result, String idKey, List optionsFor, shape, List controlsFor) {
     def known = shape == 1
     try {
         if (_redactsAccessTokens()) result = _redactAccessTokens(result)
@@ -629,9 +630,11 @@ private Map _nfFit(Map result, String idKey, List optionsFor, shape) {
             result = compact
         }
         Map outcome = result.findAll { k, v -> k in ['success', idKey, 'completed', 'backup', 'closed', 'notRetained', 'compact', 'page', 'localVariablesError', 'defaultsPosted', 'defaultsNotPosted', 'labelRestored', 'note', 'fieldsNotLanded', 'error'] }
+        // A control named in controlsFor stays whole at both steps that list controls; past them it goes with the rest.
+        List wanted = controlsFor ?: [], named = result.controls.findAll { it.controlId in wanted }
         Map titled = [controls: result.controls.collect { Map control ->
-            control.title instanceof CharSequence ? control + [title: _cutTextMiddle(control.title, 20, 40, 4, '...')] : control
-        }, unsupported: result.unsupported], ids = [controlIds: result.controls*.controlId, unsupported: result.unsupported]
+            control.title instanceof CharSequence && !(control.controlId in wanted) ? control + [title: _cutTextMiddle(control.title, 20, 40, 4, '...')] : control
+        }, unsupported: result.unsupported], ids = [controlIds: result.controls*.controlId, unsupported: result.unsupported] + (named ? [controls: named] : [:])
         // Each field keeps its compact form, with a long text value given as its length, as a download-only file's
         // content is (supported:false tells the two apart).
         Map page = outcome + [fields: (result.get('fields') ?: []).collect { Map field ->
@@ -640,12 +643,13 @@ private Map _nfFit(Map result, String idKey, List optionsFor, shape) {
             out
         }, messages: (result.messages ?: []).collect { _cutTextMiddle(it, 200, 100, 60, null) }]
         String cut = "any field's text value over 200 characters (given as valueLength; the fields are otherwise in compact form) and the middle of each message over 360 characters"
-        String shortened = 'shortens each control title over 64 characters to its first 20 and last 40'
-        String dropped = "each control's title, kind, link page, confirmation, disabled flag and submitOnChange flag"
-        _nfFirstFit([[page + titled, "${cut}, and ${shortened}"], [page + ids, "${cut}, and ${dropped}, and lists only its controlIds"],
+        String whole = 'a control named in controlsFor comes back whole'
+        String shortened = "shortens each control title over 64 characters to its first 20 and last 40 (${whole})"
+        String dropped = "each control's title, kind, link page, confirmation, disabled flag and submitOnChange flag, and lists only its controlIds (${whole})"
+        _nfFirstFit([[page + titled, "${cut}, and ${shortened}"], [page + ids, "${cut}, and ${dropped}"],
             [outcome + titled, "its fields and messages and ${shortened}"],
-            [outcome + ids, "its fields, its messages and ${dropped}, and lists only its controlIds"],
-            [outcome, "its fields, its messages and ${dropped}, even its controlIds and unsupported"]],
+            [outcome + ids, "its fields, its messages and ${dropped}"],
+            [outcome, "its fields, its messages, its controls, even those named in controlsFor, its controlIds and unsupported"]],
             result.oversizedNote ? 'oversizedNote' : 'responseLimitNote',
             "${result.oversizedNote ?: 'This page is kept for the next call.'} The page is too large to show within the response limit, so this reply leaves out",
             '; the steps listed in completed ran.', fits) ?: _nfMinimalReply(result, idKey, fits, null)
@@ -890,10 +894,11 @@ private Map _nfLabelReport(Map outcome) {
 Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
     String idKey = toolName == 'hub_set_rule' ? 'ruleId' : 'appId'
     def rawId = args.get(idKey)
-    if (args.keySet().any { !(it in [idKey, 'steps', 'optionsFor', 'confirm', 'bestPracticeKey']) } || _exactIntId(rawId) == null) throw new IllegalArgumentException("A positive ${idKey} is required".toString())
+    if (args.keySet().any { !(it in [idKey, 'steps', 'optionsFor', 'controlsFor', 'confirm', 'bestPracticeKey']) } || _exactIntId(rawId) == null) throw new IllegalArgumentException("A positive ${idKey} is required".toString())
     if (!(args.steps instanceof List) || args.steps.size() < 1 || args.steps.size() > 16) throw new IllegalArgumentException('Provide 1 through 16 open/submit steps')
-    List optionsFor = args.optionsFor ?: []
+    List optionsFor = args.optionsFor ?: [], controlsFor = args.controlsFor ?: []
     if (!(optionsFor instanceof List) || optionsFor.size() > 32 || optionsFor.any { !(it instanceof String) }) throw new IllegalArgumentException('optionsFor must contain at most 32 field names')
+    if (!(controlsFor instanceof List) || controlsFor.size() > 32 || controlsFor.any { !(it instanceof String) }) throw new IllegalArgumentException('controlsFor must contain at most 32 controlIds')
     args.steps.each { step ->
         if (!(step instanceof Map) || !(step.kind in ['open', 'submit'])) throw new IllegalArgumentException('Unknown form step')
         List keys = step.kind == 'open' ? ['kind', 'page', 'from'] : ['kind', 'expectPage', 'fields', 'activate']
@@ -988,7 +993,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
             }
         }
         Map result = [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]) + (context ? _nfOversizedReply(_nfMaskPage(_nfPublic(context, optionsFor), _nfPageMask(id, nativeApp, pageLock, context, pageSettings)), notRetained, optionsFor) : [closed: true]) + _nfLabelReport(labelOutcome)
-        context ? (notRetained ? _nfFitReply(result, idKey) : _nfFitRetained(result, idKey, optionsFor)) : _nfFitPageless(result, idKey)
+        context ? (notRetained ? _nfFitReply(result, idKey, controlsFor) : _nfFitRetained(result, idKey, optionsFor, controlsFor)) : _nfFitPageless(result, idKey)
     } catch (Exception failure) {
         // The page's own error text can quote a stored value (RM's "For input string" quotes the setting it failed on),
         // so it is masked as the page would be.

@@ -1677,7 +1677,7 @@ class NativeFormsSpec extends ToolSpecBase {
         result.fields.find { it.name == 'count' }.range == '0..10'
         result.fields.every { !it.containsKey('description') }
         result.messages.contains('Message 5') && result.messages.contains('Message 299')
-        result.oversizedNote.contains('leaves out any field\'s text value over 200 characters (given as valueLength; the fields are otherwise in compact form) and the middle of each message over 360 characters, and shortens each control title over 64 characters to its first 20 and last 40; the steps listed in completed ran.')
+        result.oversizedNote.contains('leaves out any field\'s text value over 200 characters (given as valueLength; the fields are otherwise in compact form) and the middle of each message over 360 characters, and shortens each control title over 64 characters to its first 20 and last 40 (a control named in controlsFor comes back whole); the steps listed in completed ran.')
         result.compact == true
         !received.responseTooLarge
         received.completed.size() == 2
@@ -1697,8 +1697,7 @@ class NativeFormsSpec extends ToolSpecBase {
         result.containsKey('backup') && !result.containsKey('closed') && result.notRetained
         result.page.name == 'edit'
         !result.containsKey('controlIds') && !result.containsKey('controls') && !result.containsKey('fields') && !result.containsKey('unsupported')
-        result.oversizedNote.contains('even its controlIds and unsupported;')
-        result.oversizedNote.contains('submitOnChange flag')
+        result.oversizedNote.contains('its controls, even those named in controlsFor, its controlIds and unsupported;')
         result.compact == true
         !received.responseTooLarge
         received.completed.size() == 2
@@ -1816,7 +1815,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         reply.controls.size() == 300 && reply.controls.every { it.title.length() == 63 && it.title.endsWith('Will Be Activated' + 'x' * 23) }
         reply.defaultsNotPostedCount == 400 && !reply.containsKey('controlIds')
-        reply.oversizedNote.endsWith('shortens each control title over 64 characters to its first 20 and last 40, and gives the defaults reports as counts; the steps listed in completed ran.')
+        reply.oversizedNote.endsWith('shortens each control title over 64 characters to its first 20 and last 40 (a control named in controlsFor comes back whole), and gives the defaults reports as counts; the steps listed in completed ran.')
     }
 
     def 'a middle cut hides an access token before cutting, so a cut cannot strip the label and keep the token'() {
@@ -1952,10 +1951,57 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         !titled.containsKey('fields') && !titled.containsKey('messages') && !titled.containsKey('controlIds')
         titled.controls.size() == 300 && titled.controls.every { it.title.length() == 63 }
-        titled.oversizedNote.endsWith('leaves out its fields and messages and shortens each control title over 64 characters to its first 20 and last 40; the steps listed in completed ran.')
+        titled.oversizedNote.endsWith('leaves out its fields and messages and shortens each control title over 64 characters to its first 20 and last 40 (a control named in controlsFor comes back whole); the steps listed in completed ran.')
         !ids.containsKey('fields') && !ids.containsKey('messages') && !ids.containsKey('controls')
         ids.controlIds.size() == 1500
-        ids.oversizedNote.endsWith("leaves out its fields, its messages and each control's title, kind, link page, confirmation, disabled flag and submitOnChange flag, and lists only its controlIds; the steps listed in completed ran.")
+        ids.oversizedNote.endsWith("leaves out its fields, its messages and each control's title, kind, link page, confirmation, disabled flag and submitOnChange flag, and lists only its controlIds (a control named in controlsFor comes back whole); the steps listed in completed ran.")
+    }
+
+    def 'controlsFor keeps the named controls whole beside the controlIds, and past that step they go with the rest'() {
+        given:
+        Map base = [success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], compact: true,
+            notRetained: [reason: 'r'], page: [name: 'edit'], oversizedNote: 'N', unsupported: [], messages: [], fields: []]
+        String longId = 'b1_' + ('n' * 400)
+        when:
+        def ids = script._nfFitReply(base + [controls: (0..<1500).collect { [controlId: "c${it}".toString(), title: 'T' * 60, kind: 'link', page: 'p'] }], 'appId', ['c7', 'c9', 'absent'])
+        def alone = script._nfFitReply(base + [controls: (0..<300).collect { [controlId: "b${it}_".toString() + ('n' * 400), title: 'B'] }], 'appId', [longId])
+        then:
+        ids.controlIds.size() == 1500
+        ids.controls == [[controlId: 'c7', title: 'T' * 60, kind: 'link', page: 'p'], [controlId: 'c9', title: 'T' * 60, kind: 'link', page: 'p']]
+        !alone.containsKey('controls') && !alone.containsKey('controlIds')
+        alone.oversizedNote.contains('its controls, even those named in controlsFor')
+    }
+
+    def 'controlsFor keeps a named control\'s whole title where the others are shortened, through dispatch (useGateways=#useGateways)'() {
+        given:
+        settingsMap.useGateways = useGateways
+        String title = '"B5" ' + ('"q" ' * 60) + 'Will Be Activated'
+        (0..<300).each { i ->
+            model.configPage.sections[0].input << [element: 'input', name: "b${i}".toString(), type: 'button', title: "\"B${i}\" ".toString() + ('"q" ' * 60) + 'Will Be Activated', submitOnChange: true]
+            model.configPage.sections[0].input << [element: 'paragraph', title: "Message ${i}".toString()]
+        }
+        when:
+        def response = mcpDriver.callTool('hub_set_native_app', [operation: 'form', appId: 42, confirm: true, args: [steps: [[kind: 'open']], controlsFor: ['b5||']]])
+        def inner = mcpDriver.parseInner(response)
+        then:
+        response.result.isError != true
+        inner.success && inner.notRetained && inner.compact == true
+        inner.controls.find { it.controlId == 'b5||' }.title == title
+        inner.controls.find { it.controlId == 'b6||' }.title.length() == 63
+        inner.oversizedNote.contains('(a control named in controlsFor comes back whole)')
+        where:
+        useGateways << [true, false]
+    }
+
+    def 'controlsFor must be a list of at most 32 controlIds, checked before anything is sent'() {
+        when:
+        script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'open']], controlsFor: value])
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message == 'controlsFor must contain at most 32 controlIds'
+        calls.isEmpty()
+        where:
+        value << [['x'] * 33, [5]]
     }
 
     def 'a kept rule page whose fields and messages overflow takes the shortened-controls step with its own lead, and counts the defaults when they overflow too'() {
@@ -1971,7 +2017,7 @@ class NativeFormsSpec extends ToolSpecBase {
         reply.controls.every { it.keySet() == ['controlId', 'title'] as Set && it.title == 'H' * 20 + '...' + 'q' * 23 + 'Will Be Activated' }
         reply.compact == true
         reply.defaultsNotPostedCount == 400 && !reply.containsKey('defaultsNotPosted')
-        reply.responseLimitNote == 'This page is kept for the next call. The page is too large to show within the response limit, so this reply leaves out its fields and messages and shortens each control title over 64 characters to its first 20 and last 40, and gives the defaults reports as counts; the steps listed in completed ran.'
+        reply.responseLimitNote == 'This page is kept for the next call. The page is too large to show within the response limit, so this reply leaves out its fields and messages and shortens each control title over 64 characters to its first 20 and last 40 (a control named in controlsFor comes back whole), and gives the defaults reports as counts; the steps listed in completed ran.'
         !reply.containsKey('oversizedNote')
     }
 
@@ -2017,7 +2063,7 @@ class NativeFormsSpec extends ToolSpecBase {
         withIds.controlIds.size() == 1500 && withIds.unsupported == ['u']
         and: 'the control titles go before the fields and messages do'
         withIds.messages == ['m'] && withIds.fields == []
-        withIds.oversizedNote.endsWith("leaves out any field's text value over 200 characters (given as valueLength; the fields are otherwise in compact form) and the middle of each message over 360 characters, and each control's title, kind, link page, confirmation, disabled flag and submitOnChange flag, and lists only its controlIds; the steps listed in completed ran.")
+        withIds.oversizedNote.endsWith("leaves out any field's text value over 200 characters (given as valueLength; the fields are otherwise in compact form) and the middle of each message over 360 characters, and each control's title, kind, link page, confirmation, disabled flag and submitOnChange flag, and lists only its controlIds (a control named in controlsFor comes back whole); the steps listed in completed ran.")
         !alone.containsKey('controlIds') && !alone.containsKey('messages') && !alone.containsKey('fields')
     }
 
@@ -2035,7 +2081,7 @@ class NativeFormsSpec extends ToolSpecBase {
         reply.defaultsPostedCount == 1 && reply.defaultsNotPostedCount == 400
         reply.completed.size() == 1
         reply.controlIds.size() == 1500
-        reply.oversizedNote.contains('lists only its controlIds, and gives the defaults reports as counts')
+        reply.oversizedNote.contains('lists only its controlIds (a control named in controlsFor comes back whole), and gives the defaults reports as counts')
         script._toolResultEnvelopeBytes(reply) <= script._responseSizeLimitBytes() - 2048
     }
 
@@ -2065,7 +2111,7 @@ class NativeFormsSpec extends ToolSpecBase {
         reply.defaultsNotPostedCount == 400 && !reply.containsKey('defaultsNotPosted')
         !reply.containsKey('controlIds') && !reply.containsKey('controls') && !reply.containsKey('unsupported')
         reply.page == [name: 'edit', title: 'Edit']
-        reply.oversizedNote.contains('even its controlIds and unsupported, and gives the defaults reports as counts')
+        reply.oversizedNote.contains('its controlIds and unsupported, and gives the defaults reports as counts')
         script._toolResultEnvelopeBytes(reply) <= script._responseSizeLimitBytes() - 2048
     }
 

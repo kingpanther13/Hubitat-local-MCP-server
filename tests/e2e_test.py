@@ -6908,8 +6908,9 @@ class TestRunner:
         # and both Dones in one call change exactly that one flag, which lives in app state.
         modes = [str(m["id"]) for m in (self.client.call_tool("hub_list_modes", {}).get("modes") or [])]
         assert len(modes) >= 2, f"this scenario needs at least two hub modes: {modes}"
-        # A Virtual Dimmer has eight buttons per period on onDevicesPage.
-        dimmers = self._ensure_scaffold_dimmers(256 // (8 * len(modes)) + 1)
+        # In a dimmer-only room each dimmer has six buttons per mode on onDevicesPage (sw, xo, on, sx, dm,
+        # cx), so this many dimmers pass 256 controls whatever the mode count, without the 24 KiB bound.
+        dimmers = self._ensure_scaffold_dimmers(256 // (6 * len(modes)) + 1)
         label = f"{PREFIX}RoomLightsOversized"
         cw = self._soft_write(
             lambda: self._native_app("create", {"appType": "room_lighting", "name": label, "fields": {"roomDevsL": dimmers}}),
@@ -6939,18 +6940,23 @@ class TestRunner:
                                           {"kind": "submit", "expectPage": "mainPage", "activate": "_action_update|Done|"})
             assert setup["completed"][2].get("retained") is False, f"the all-modes page should be past the bounds: {setup['completed']}"
 
-            opened = self._native_app_form(app_id, {"kind": "open", "page": "onDevicesPage", "from": "mainPage"})
+            device, mode = dimmers[0], modes[0]
+            button_id = f"sw%7E{device}%7E{mode}||"
+            # controlsFor names a control the reply must return whole, whatever it has to shorten to fit.
+            opened = self._native_app("form", {"steps": [{"kind": "open", "page": "onDevicesPage", "from": "mainPage"}],
+                                               "controlsFor": [button_id]}, app_id)
+            assert opened.get("success") is True, f"native app form open failed: {opened}"
             # Nothing closed the form: a page too large to keep says notRetained, not closed.
             assert "closed" not in opened and opened.get("compact") is True, f"oversized reply shape: {sorted(opened)}"
             assert "in one call" in str(opened.get("oversizedNote")), f"oversizedNote missing or changed: {opened.get('oversizedNote')}"
             # A compact page's fields drop their descriptions (schedTypeL has one) but keep their value and options.
             sched = self._native_app_field(opened, "schedTypeL")
             assert "description" not in sched and sched.get("value") == "Hub Modes" and sched.get("options"), sched
-            assert opened["notRetained"]["controls"] > 256 or opened["notRetained"].get("bytes", 0) > 24576, opened["notRetained"]
+            assert opened["notRetained"]["controls"] > 256, opened["notRetained"]
             assert all(set(c) <= {"controlId", "title", "kind", "page", "confirmation", "submitOnChange", "disabled"} for c in opened["controls"]), opened["controls"][:3]
-            device, mode = dimmers[0], modes[0]
-            button = next((c for c in opened["controls"] if c["controlId"] == f"sw%7E{device}%7E{mode}||"), None)
-            assert button and "Will Be Activated" in button["title"], f"sw~{device}~{mode} not found or not active: {button}"
+            button = next((c for c in opened["controls"] if c["controlId"] == button_id), None)
+            assert button and button["title"].endswith("Will Be Activated") and "..." not in button["title"], \
+                f"sw~{device}~{mode} not found whole, or not active: {button}"
 
             # Nothing is kept, so a later submit is refused before anything is sent, and says why.
             later = self._native_app("form", {"steps": [{"kind": "submit", "expectPage": "onDevicesPage",

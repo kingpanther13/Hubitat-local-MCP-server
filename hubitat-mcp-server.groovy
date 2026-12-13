@@ -9815,8 +9815,8 @@ def mcpLog(String level, String component, String message, String ruleId = null,
     _mcpLogRecord(buffer, level, component, message, ruleId, extraData)
 }
 
-// The recording half of mcpLog, past the level threshold. Only mcpLog and the write audit
-// records call it; the audit records skip the threshold so they exist at the default level.
+// The recording half of mcpLog, past the level threshold. Besides mcpLog, only the write audit
+// records and the drop of every kept form page call it, to skip the threshold so they exist at the default level.
 private void _mcpLogRecord(Map buffer, String level, String component, String message, String ruleId, Map extraData) {
     def raw = [timestamp: now(), level: level, component: component, message: message, ruleId: ruleId]
     ["duration", "ruleName", "details", "stackTrace"].each { key -> if (extraData?.get(key)) raw[key] = extraData[key] }
