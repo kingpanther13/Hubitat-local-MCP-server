@@ -16089,9 +16089,19 @@ def updated() {}
                              ({"mode": "hubEvents", "minLevel": "warn"}, "minLevel applies to past, mcp"),
                              ({"mode": "mcp", "fresh": True}, "Parameters fresh do not apply to log mode 'mcp'")):
             self._expect_tool_refusal("hub_read_diagnostics", {"tool": "hub_get_logs", "args": args}, needle)
-        # Past logs are not this tool's to delete: the refusal names hub_reboot instead of rebooting.
-        self._expect_tool_refusal("hub_manage_logs", {"tool": "hub_delete_logs", "args": {"mode": "past", "confirm": True}},
-                                  "hub_reboot(confirm=true, purgeLogs=true)")
+        # Deleting the past logs needs confirm. Never sent with confirm here: the shared hub would then
+        # write no past-log rows until it reboots.
+        self._expect_tool_refusal("hub_manage_logs", {"tool": "hub_delete_logs", "args": {"mode": "past"}},
+                                  "mode='past' needs confirm=true")
+        self._expect_tool_refusal("hub_manage_logs", {"tool": "hub_delete_logs", "args": {
+            "mode": "scheduledJobs", "appId": 1, "jobId": "app1Recur.x", "confirm": True}}, "not jobId and appId")
+        self._delete_jobs_of_a_device_without_jobs()
+        # Device runtime statistics: confirm first, then a reset every row survives with total 0.
+        self._expect_tool_refusal("hub_manage_logs", {"tool": "hub_delete_logs", "args": {"mode": "deviceRuntimeStats"}},
+                                  "mode='deviceRuntimeStats' needs confirm=true")
+        reset = self.client.call_tool("hub_manage_logs", {
+            "tool": "hub_delete_logs", "args": {"mode": "deviceRuntimeStats", "confirm": True}})
+        assert reset.get("success") is True and reset.get("reply") == "ok", f"deviceRuntimeStats reset: {reset}"
         # Read the baseline last: each refusal above logged a line the clear must remove too.
         before = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {"mode": "mcp", "limit": 0}})
         last = max(e.get("timestamp") or 0 for e in before["entries"])
@@ -16123,6 +16133,37 @@ def updated() {}
         after_ms = (stats.get("after") or {}).get("totalMs")
         assert isinstance(before_ms, (int, float)) and isinstance(after_ms, (int, float)) and \
             (after_ms == 0 or after_ms < before_ms), f"the reset must drop the server app's total: {stats}"
+
+    def _delete_jobs_of_a_device_without_jobs(self) -> None:
+        """Deleting every job of a device the hub lists none for is refused without a hub request
+        (the hub's own delete answers "done" for any id). Uses a permanent fixture switch no test
+        schedules anything on; if it ever has jobs, the leg is skipped rather than deleting them."""
+        dev_id = self._ensure_perm_fixture("scene_member")
+        listed = self.client.call_tool("hub_read_diagnostics", {
+            "tool": "hub_get_logs", "args": {"mode": "scheduledJobs", "deviceId": dev_id, "fresh": True}})
+        for _ in range(5):
+            if listed.get("status") != "in_progress":
+                break
+            time.sleep(2)
+            listed = self.client.call_tool("hub_read_diagnostics", {
+                "tool": "hub_get_logs", "args": {"mode": "scheduledJobs", "deviceId": dev_id, "fresh": True}})
+        assert isinstance(listed.get("entries"), list), f"scheduledJobs read for device {dev_id}: {listed}"
+        if listed["entries"]:
+            print(f"    device {dev_id} has scheduled jobs; skipping the no-jobs delete leg")
+            return
+        result: dict = {}
+        for _ in range(5):
+            try:
+                result = self.client.call_tool("hub_manage_logs", {"tool": "hub_delete_logs", "args": {
+                    "mode": "scheduledJobs", "deviceId": dev_id, "confirm": True}})
+            except McpToolError as exc:
+                result = {"success": False, "error": str(exc)}
+            # Over the cloud a large Logs page can still be loading; a repeat joins that read.
+            if "still in progress" not in str(result.get("error", "")):
+                break
+            time.sleep(2)
+        assert result.get("success") is False and "lists no scheduled jobs" in str(result.get("error", "")) \
+            and "deletedJobIds" not in result, f"a device with no jobs must be refused without a delete: {result}"
 
     def _apps_uptime_seconds(self) -> int | None:
         """App Stats' uptime (since its last reset) from hub_get_logs(mode='apps'), polled up to 60 s."""

@@ -1159,25 +1159,33 @@ private Date _pastLogTime(Map entry, TimeZone zone) {
     return sdf.parse(text)
 }
 
-// hub_delete_logs: clear the MCP app's own log, delete one scheduled job the way the Logs page's
-// Delete button does (/hub/advanced/deleteScheduledJob, which removes that one Quartz job; the page
-// offers no Delete on system jobs, so neither does this), or reset the hub's app runtime statistics.
+// hub_delete_logs: clear the MCP app's own log, delete the hub's past logs, delete one scheduled job the
+// way the Logs page's Delete button does (/hub/advanced/deleteScheduledJob, which removes that one
+// Quartz job; the page offers no Delete on system jobs, so neither does this) or every job of one app
+// or device, or reset the hub's app or device runtime statistics.
 def toolDeleteLogs(args) {
     String mode = args.mode?.toString()
-    if (!(mode in ["mcp", "scheduledJobs", "appRuntimeStats"])) {
-        throw new IllegalArgumentException("mode must be 'mcp' (clear the MCP log), 'scheduledJobs' (delete one scheduled job) or 'appRuntimeStats' (reset every app's runtime statistics). The hub's past logs have no delete; its Reboot dialog offers a log purge: hub_reboot(confirm=true, purgeLogs=true).")
+    if (!(mode in ["mcp", "past", "scheduledJobs", "appRuntimeStats", "deviceRuntimeStats"])) {
+        throw new IllegalArgumentException("mode must be 'mcp' (clear the MCP log), 'past' (delete the hub's past logs), 'scheduledJobs' (delete one scheduled job, or every job of one app or device), 'appRuntimeStats' or 'deviceRuntimeStats' (reset every app's or device's runtime statistics).")
     }
+    List owners = ["jobId", "appId", "deviceId"].findAll(this.&_argPresent.curry(args))
+    if (mode != "scheduledJobs" && owners) throw new IllegalArgumentException("Parameters ${owners.join(', ')} apply to mode='scheduledJobs' only")
     if (mode == "appRuntimeStats") return _deleteAppRuntimeStats(args)
     if (mode == "mcp") {
-        def stray = ["jobId", "confirm"].findAll(this.&_argPresent.curry(args))
-        if (stray) throw new IllegalArgumentException("Parameters ${stray.join(', ')} apply to mode='scheduledJobs' only")
+        if (_argPresent(args, "confirm")) throw new IllegalArgumentException("Parameter confirm does not apply to mode='mcp'")
         Map cleared = clearDebugLogEntries()
         mcpLog("info", "server", "MCP log cleared (${cleared.clearedCount != null ? "${cleared.clearedCount} entries" : 'entry count not loaded'})")
         return [success: true, mode: mode] + cleared
     }
+    if (mode != "scheduledJobs") {
+        if (args.confirm != true) throw new IllegalArgumentException("mode='${mode}' needs confirm=true: it cannot be undone.${mode == 'past' ? ' The hub then writes no new past-log rows until it reboots; hub_reboot(confirm=true, purgeLogs=true) clears them and keeps logging.' : ''}")
+        return _deleteHubLogData(mode)
+    }
+    if (owners.size() > 1) throw new IllegalArgumentException("Pass one of jobId, appId or deviceId, not ${owners.join(' and ')}")
+    if (owners && owners[0] != "jobId") return _deleteOwnerJobs(args, owners[0] as String)
     if (args.jobId != null && !(args.jobId instanceof String)) throw new IllegalArgumentException("jobId must be a string, e.g. app12Recur.poll")
     String jobId = args.jobId?.trim()
-    if (!jobId) throw new IllegalArgumentException("jobId is required: the id of a row from hub_get_logs(mode='scheduledJobs'), e.g. app12Recur.poll")
+    if (!jobId) throw new IllegalArgumentException("jobId is required: the id of a row from hub_get_logs(mode='scheduledJobs'), e.g. app12Recur.poll; or pass appId or deviceId to delete every job of one app or device")
     def key = jobId =~ /^([^.]+)\.(.+)$/
     if (!key.matches()) throw new IllegalArgumentException("jobId '${jobId}' is not a scheduled-job id (group.name, e.g. app12Recur.poll)")
     if (jobId.startsWith("system.")) throw new IllegalArgumentException("System jobs cannot be deleted; the Logs page offers no Delete for them either")
@@ -1186,23 +1194,7 @@ def toolDeleteLogs(args) {
         throw new IllegalArgumentException("jobId '${jobId}' names no app or device on this hub; read current ids with hub_get_logs(mode='scheduledJobs')")
     }
     Map owner = ownerMatch.matches() ? [type: ownerMatch.group(1) == "dev" ? "device" : "app", id: ownerMatch.group(2) as Integer] : null
-    // A job's owner is guarded like the owner itself: a device outside this server's device access,
-    // a protected app, and (for a client token) the MCP app's own background workers.
-    if (owner?.type == "device") {
-        try {
-            _requireDeviceToolAccess(owner.id.toString())
-        } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("Job ${jobId} belongs to device ${owner.id}, which is outside this server's device access, so it cannot be deleted here.")
-        }
-    } else if (owner?.type == "app") {
-        String ownerId = owner.id.toString()
-        if (callerClient != null && ownerId == app.id?.toString()) {
-            throw new IllegalArgumentException("A per-client access token cannot delete the MCP Rule Server app's own scheduled jobs.")
-        }
-        if (_protectedAppIds().contains(ownerId)) {
-            throw new IllegalArgumentException("App ${ownerId} is protected, so its scheduled jobs cannot be deleted. Manage Protected apps on the Advanced page of the MCP server's Hubitat app.")
-        }
-    }
+    if (owner) _requireJobOwnerAccess(owner.type as String, owner.id.toString(), jobId)
     if (args.confirm != true) throw new IllegalArgumentException("Deleting scheduled job ${jobId} needs confirm=true")
     String reply
     try {
@@ -1230,11 +1222,107 @@ def toolDeleteLogs(args) {
     return [success: false, isError: true, jobId: jobId, error: "The hub did not delete ${jobId}: ${reply ?: 'empty reply'}"]
 }
 
+// A job's owner is guarded like the owner itself: a device outside this server's device access,
+// a protected app, and (for a client token) the MCP app's own background workers. jobId is null
+// when every job of the owner is the target.
+private void _requireJobOwnerAccess(String type, String ownerId, String jobId) {
+    if (type == "device") {
+        try {
+            _requireDeviceToolAccess(ownerId)
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("${jobId ? "Job ${jobId} belongs to device ${ownerId}, which is" : "Device ${ownerId} is"} outside this server's device access, so its scheduled jobs cannot be deleted here.")
+        }
+        return
+    }
+    if (callerClient != null && ownerId == app.id?.toString()) {
+        throw new IllegalArgumentException("A per-client access token cannot delete the MCP Rule Server app's own scheduled jobs.")
+    }
+    if (_protectedAppIds().contains(ownerId)) {
+        throw new IllegalArgumentException("App ${ownerId} is protected, so its scheduled jobs cannot be deleted. Manage Protected apps on the Advanced page of the MCP server's Hubitat app.")
+    }
+}
+
+// mode='scheduledJobs' with appId or deviceId: the hub's deleteAppJobs/deleteDeviceJobs reply "done"
+// for any id, so the jobs list read before and after is the only proof of what went.
+private Map _deleteOwnerJobs(Map args, String idKey) {
+    def raw = args[idKey]
+    String id = raw instanceof String || raw instanceof Integer || raw instanceof Long ? raw.toString().trim() : ""
+    if (!(id ==~ /[1-9]\d{0,8}/)) throw new IllegalArgumentException("${idKey} must be a positive whole number, as a string or an integer, e.g. 12")
+    String type = idKey == "appId" ? "app" : "device"
+    _requireJobOwnerAccess(type, id, null)
+    if (args.confirm != true) throw new IllegalArgumentException("Deleting every scheduled job of ${type} ${id} needs confirm=true")
+    String prefix = (type == "app" ? "app" : "dev") + id
+    Map out = [success: false, mode: "scheduledJobs", (idKey): id]
+    String check = "hub_get_logs(mode='scheduledJobs', ${idKey}='${id}')"
+    // One observation window for both reads; fresh takes a read at most about 5 s old, so a repeat
+    // joins a read still in flight instead of starting over.
+    Map window = [__reqT0: now(), fresh: true]
+    def before = _logsJsonOwnerJobIds(prefix, window)
+    if (before instanceof String) return out + [error: "Nothing was deleted: ${before}. Repeat the identical call."]
+    if (!before) return out + [error: "The hub lists no scheduled jobs for ${type} ${id}, so nothing was deleted.", note: "Read current jobs with ${check}."]
+    String path = "/hub/advanced/delete${type == 'app' ? 'App' : 'Device'}Jobs/${id}"
+    try {
+        out.reply = hubInternalGet(path, null, 30)?.toString()?.trim()
+    } catch (Exception e) {
+        mcpLogError("monitoring", "${path} failed", e)
+        out.requestError = e.message ?: e.class.simpleName
+    } finally {
+        _logsJsonInvalidate()
+    }
+    def after = _logsJsonOwnerJobIds(prefix, window)
+    if (after instanceof String) {
+        return out + [error: "The delete was sent, but the jobs list could not be read back: ${after}", note: "Read ${check} to see what is left."]
+    }
+    out.deletedJobIds = before - after
+    out.remainingJobIds = after - (after - before)
+    out.success = !out.remainingJobIds
+    if (!out.success) out.error = "The hub still lists ${out.remainingJobIds.size()} of this ${type}'s jobs."
+    out.note = "The ${type} schedules jobs again only if its own code does, for example when its settings are saved."
+    return out
+}
+
+// The owner's job ids on the Logs page, or the reason they could not be read.
+private def _logsJsonOwnerJobIds(String prefix, Map window) {
+    try {
+        Map snap = _logsJsonSnapshot(window)
+        if (snap.state != "ready") return snap.state == "failed" ? "Logs page read failed: ${snap.error}".toString() : "Logs page read still in progress"
+        return (snap.snapshot.jobs ?: [])*.id*.toString().grep(~("${prefix}(Recur|Once)\\..+".toString()))
+    } catch (Exception e) {
+        return "Logs page read failed: ${e.message ?: e.class.simpleName}".toString()
+    }
+}
+
+// mode='past' empties the past log, after which the hub writes no new rows to it until it reboots;
+// mode='deviceRuntimeStats' zeroes every Device Stats row's total and count, keeping the rows.
+private Map _deleteHubLogData(String mode) {
+    boolean past = mode == "past"
+    String path = past ? "/hub/advanced/deletePastLogs" : "/hub/advanced/resetDeviceRuntimeStats"
+    String reply
+    try {
+        reply = hubInternalGet(path, null, 30)?.toString()?.trim()
+    } catch (Exception e) {
+        mcpLogError("monitoring", "${path} failed", e)
+        return [success: false, mode: mode, error: "The request failed: ${e.message ?: e.class.simpleName}"]
+    } finally {
+        _logsJsonInvalidate()
+    }
+    if (!(past ? reply?.startsWith("done") : reply == "ok")) {
+        return [success: false, mode: mode, reply: reply, error: "The hub did not accept ${path}: ${reply ?: 'empty reply'}"]
+    }
+    mcpLog("warn", "monitoring", "hub_delete_logs mode=${mode}: ${reply}")
+    if (!past) return [success: true, mode: mode, reply: reply]
+    // A past-log read kept for a repeat would otherwise serve the deleted rows.
+    synchronized (NATIVE_LOG_SNAPSHOTS) {
+        NATIVE_LOG_SNAPSHOTS.keySet().removeAll(NATIVE_LOG_SNAPSHOTS.findAll { k, v -> v instanceof Map && v.work == null && v.pending != true && !v.readers }.keySet())
+    }
+    return [success: true, mode: mode, reply: reply,
+            note: "The hub writes no new past-log rows until it reboots: hub_reboot(confirm=true). The MCP log is unaffected."]
+}
+
 // mode='appRuntimeStats': zero every app's App Stats busy counter (the limiter compares this app's
 // busy time plus that of the app or device it calls -- its own a second time when it calls itself --
 // against uptime x its threshold), reading this app's row before and after to prove it.
 private Map _deleteAppRuntimeStats(Map args) {
-    if (_argPresent(args, "jobId")) throw new IllegalArgumentException("Parameter jobId applies to mode='scheduledJobs' only")
     if (args.confirm != true) {
         return [success: false, isError: true, mode: "appRuntimeStats",
                 error: "Resetting the hub's app runtime statistics needs confirm=true: it zeroes the busy time of every app on the Logs page's App Stats tab, not only this one."]
@@ -3122,13 +3210,15 @@ def _getAllToolDefinitions_partDiagnostics() {
         ],
         [
             name: "hub_delete_logs",
-            description: """Clear the MCP app's own log (mode='mcp'), delete one scheduled job like the Logs page's Delete button (mode='scheduledJobs'), or reset the hub's app runtime statistics (mode='appRuntimeStats'). A scheduled-job delete removes only that timer; its app or device schedules it again only if its own code does. The runtime-statistics reset zeroes every app's App Stats busy time[[FLAT_TRIM]] -- the hub's per-app load limiter compares this app's busy time plus that of the app or device it calls (its own a second time when it calls itself) against uptime x its threshold, refusing an app's calls with "generates excessive hub load" once over -- and returns this app's row before and after[[/FLAT_TRIM]]. Cannot be undone. The hub's past logs have no delete; its Reboot dialog offers a log purge: hub_reboot(confirm=true, purgeLogs=true).""",
+            description: """Clear the MCP app's own log (mode='mcp'), delete the hub's past logs (mode='past'), delete one scheduled job by jobId or every job of one app or device by appId or deviceId (mode='scheduledJobs'), or reset every app's or device's runtime statistics (mode='appRuntimeStats' or 'deviceRuntimeStats'). Every mode but mcp needs confirm=true and cannot be undone. After mode='past' the hub writes no new past-log rows until it reboots; hub_reboot(confirm=true, purgeLogs=true) clears them and keeps logging. A scheduled-job delete removes only the timers; their app or device schedules them again only if its own code does[[FLAT_TRIM]]. Deleting an app's or device's jobs reads the jobs list before and after and returns deletedJobIds and remainingJobIds; an owner with no listed jobs is refused before any request. The app runtime-statistics reset zeroes every app's App Stats busy time -- the hub's per-app load limiter compares this app's busy time plus that of the app or device it calls (its own a second time when it calls itself) against uptime x its threshold, refusing an app's calls with "generates excessive hub load" once over -- and returns this app's row before and after. See hub_get_tool_guide(section='performance_diagnostics')[[/FLAT_TRIM]].""",
             inputSchema: [
                 type: "object",
                 properties: [
-                    mode: [type: "string", enum: ["mcp", "scheduledJobs", "appRuntimeStats"]],
+                    mode: [type: "string", enum: ["mcp", "past", "scheduledJobs", "appRuntimeStats", "deviceRuntimeStats"]],
                     jobId: [type: "string", description: "Job id from hub_get_logs(mode='scheduledJobs')."],
-                    confirm: [type: "boolean", description: "Must be true to delete a job or reset the app runtime statistics."]
+                    appId: [type: ["string", "integer"], description: "scheduledJobs: delete every job of this app."],
+                    deviceId: [type: ["string", "integer"], description: "scheduledJobs: delete every job of this device."],
+                    confirm: [type: "boolean", description: "Must be true for every mode except mcp."]
                 ],
                 required: ["mode"]
             ]
@@ -3377,7 +3467,7 @@ def _toolDisplayMeta_partDiagnostics() {
     return [
         // Diagnostics + logs
         hub_get_logs: [title: "Get Logs", summary: "Any Logs page tab (log history, stats, cloud calls, events, jobs, hub actions) or the MCP log."],
-        hub_delete_logs: [title: "Delete Logs", summary: "Clear the MCP log, delete one scheduled job, or reset the hub's app runtime statistics."],
+        hub_delete_logs: [title: "Delete Logs", summary: "Clear the MCP log or the hub's past logs, delete scheduled jobs, or reset app or device runtime statistics."],
         hub_get_metrics: [title: "Get Hub Metrics", summary: "Hub metrics with CSV trend history."],
         hub_get_memory_history: [title: "Get Memory History", summary: "Free-memory and CPU-load history with summary stats."],
         hub_call_gc: [title: "Force Garbage Collection", summary: "Force JVM garbage collection and report freed memory."],

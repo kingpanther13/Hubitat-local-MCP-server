@@ -5888,16 +5888,16 @@ def getGatewayConfig() {
             ],
             // Option B: manage_logs_diagnostics split into logs + diagnostics
             hub_manage_logs: [
-                description: "The hub's Logs page and MCP log settings: log history, device/app runtime stats, cloud calls, location and hub events, scheduled and running jobs, hub actions, the MCP log, deleting a scheduled job, and the MCP log level. (Device and app event history: use hub_list_device_events.)",
+                description: "The hub's Logs page and MCP log settings: log history, device/app runtime stats, cloud calls, location and hub events, scheduled and running jobs, hub actions, the MCP log, deleting past logs, scheduled jobs and runtime stats, and the MCP log level. (Device and app event history: use hub_list_device_events.)",
                 tools: ["hub_get_logs", "hub_delete_logs", "hub_set_log_level"],
                 summaries: [
                     hub_get_logs: "Read Logs page tabs or the MCP log. Args: mode (one tab or a list: past default, devices, apps, cloudCalls, locationEvents, hubEvents, scheduledJobs, runningJobs, hubActions, mcp, status), level or minLevel, summary, fresh, deviceId|appId, pattern/patterns, since/until, sortBy (devices/apps only), limit, cursor, pageSize (50 per tab when several are listed); each mode takes its own subset",
-                    hub_delete_logs: "Clear the MCP log, delete one scheduled job like the Logs page's Delete button, or reset the hub's app runtime statistics (the per-app load limiter's busy counter); past logs have no delete, only the reboot's log purge: hub_reboot(confirm=true, purgeLogs=true). Args: mode (mcp|scheduledJobs|appRuntimeStats), jobId, confirm",
+                    hub_delete_logs: "Clear the MCP log, delete the hub's past logs (no new rows until a reboot; hub_reboot(confirm=true, purgeLogs=true) clears them and keeps logging), delete one scheduled job or every job of one app or device, or reset the hub's app runtime statistics (the per-app load limiter's busy counter) or device runtime statistics. Args: mode (mcp|past|scheduledJobs|appRuntimeStats|deviceRuntimeStats), jobId|appId|deviceId, confirm",
                     hub_set_log_level: "Set minimum log level threshold. Args: level (debug/info/warn/error)"
                 ],
                 searchHints: [
                     hub_get_logs: "errors warnings severity count summary fresh trace syslog recent device app regex time window since until performance stats slow cpu busy hog state size cloud calls location events mode hsm hub events reboot low memory scheduled jobs cron timer recurring running hub actions mcp internal status",
-                    hub_delete_logs: "wipe reset clear mcp log remove cancel unschedule scheduled job timer app runtime stats busy excessive hub load limiter",
+                    hub_delete_logs: "wipe reset clear mcp log past logs erase history remove cancel unschedule scheduled job timer all jobs of an app device runtime stats busy excessive hub load limiter",
                     hub_set_log_level: "verbosity debug trace quiet"
                 ]
             ],
@@ -12669,6 +12669,13 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 - `summary: true` (past and mcp) returns counts instead of rows, over every row that passes the other filters (level or minLevel, pattern/patterns, since/until, deviceId/appId, component, ruleId); limit, cursor and pageSize do not apply, and a non-empty cursor is refused. past returns `total` and `matched`, mcp `totalStored` and `matched`; both add `byLevel` (lowercase level to count) and `bySource` (past: the row's `name`, mcp: its `component`), busiest first and at most 50, with `sourcesOmitted` counting the rest; a row with no level or source counts under `""`.
 - The stats and job tabs (devices, apps, scheduledJobs, runningJobs, hubActions) share one read of the Logs page, kept for 30 s, and past over a budgeted transport keeps its background read for 30 s too; the `snapshot` block shows when a read was taken. With `fresh: true` those modes use a kept read only if it is about 5 seconds old at most, and otherwise read again, which over a budgeted transport can answer `in_progress` like any other read; repeat promptly after an `in_progress` answer, because a repeat more than about 5 s after the read lands reads again. cloudCalls, locationEvents and hubEvents are read on every call, and mcp is served live from the app's own log, not cached; none of them takes `fresh`. `fresh` and `summary` take no cursor page: pass `fresh` with cursor `''`, then follow nextCursor without it, since later pages reuse the first page's read while it is kept (30 s). A mode list already returns first pages, so it takes no cursor.
 
+### hub_delete_logs
+
+- Every mode but `mcp` needs `confirm: true`; none can be undone. `jobId`, `appId` and `deviceId` apply to `scheduledJobs` only.
+- `past` empties the hub's past log, and the hub then writes no new past-log rows until it reboots (hub_reboot(confirm=true)). To clear the past log and keep logging, use hub_reboot(confirm=true, purgeLogs=true) instead.
+- `scheduledJobs` takes exactly one of `jobId` (one job, like the Logs page's Delete button; system jobs cannot be deleted), `appId` or `deviceId` (every job of that app or device, a positive whole number as a string or an integer). The owner is guarded like the owner itself: a device outside this server's device access, a protected app, and for a per-client token the MCP app itself are refused. An owner with no listed jobs returns `success: false` and nothing is sent. Otherwise the jobs list is read before and after the delete, and the result carries `deletedJobIds` and `remainingJobIds` (`success: false` while any remain). The app or device schedules jobs again only if its own code does, for example when its settings are saved.
+- `appRuntimeStats` zeroes every app's App Stats busy time and returns this app's row before and after; section slow_ops explains the per-app load limiter it clears. `deviceRuntimeStats` zeroes every Device Stats row's total and count; the rows stay listed.
+
 ### hub_report_issue
 
 With the opt-in advanced setting "Keep recent errors for bug reports" (off by default), reports include up to ten recent server errors kept in app state (they survive native log rollover), in a section ahead of the native log history. With it off, reports read errors from the native log history only. On a bug report with no `failingTool`, the newest retained error inside the report's log window that names a tool supplies it for the title and the prefilled form field only; the result marks it `failingToolSource: "retained_error"`, and the log scope stays whatever the caller passed. Privacy controls also apply to retained errors; hub_delete_logs(mode='mcp') clears them.
@@ -13241,7 +13248,7 @@ def getToolGuideSubSections() {
             performance_overview: [],
             performance_devices: ["hub_list_devices", "hub_list_device_events", "hub_get_device",
                                   "hub_get_device_health", "hub_get_compatible_devices"],
-            performance_diagnostics: ["hub_get_radio_details", "hub_get_metrics", "hub_report_issue", "hub_get_logs"]
+            performance_diagnostics: ["hub_get_radio_details", "hub_get_metrics", "hub_report_issue", "hub_get_logs", "hub_delete_logs"]
         ],
         builtin_app_tools: [
             builtin_app_tools_overview: [],
