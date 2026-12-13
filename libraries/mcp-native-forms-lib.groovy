@@ -350,7 +350,8 @@ void _nfForgetAllApps(String name) {
     NATIVE_FORM_CONTEXTS.clear()
     NATIVE_FORM_OVERSIZED.clear()
     // Recorded past the log level, as the write audit records are, so the drop is on record at the default level.
-    if (dropped) _mcpLogRecord(initDebugLogs(), "info", "rm-native", "Dropped ${dropped} kept form page(s) of every caller: a rename or delete of hub variable '${name}' may have landed".toString(), null, null)
+    // A failure to log must not turn the rename or delete that called this into an error.
+    if (dropped) { try { _mcpLogRecord(initDebugLogs(), "info", "rm-native", "Dropped ${dropped} kept form page(s) of every caller: a rename or delete of hub variable '${name}' may have landed".toString(), null, null) } catch (Exception ignored) { } }
 }
 
 private String _nfOneCallAdvice() {
@@ -630,7 +631,7 @@ private Map _nfFit(Map result, String idKey, List optionsFor, shape, List contro
             result = compact
         }
         Map outcome = result.findAll { k, v -> k in ['success', idKey, 'completed', 'backup', 'closed', 'notRetained', 'compact', 'page', 'localVariablesError', 'defaultsPosted', 'defaultsNotPosted', 'labelRestored', 'note', 'fieldsNotLanded', 'error'] }
-        // A control named in controlsFor stays whole at both steps that list controls; past them it goes with the rest.
+        // A control named in controlsFor stays whole at every step that lists controls, and on its own after them.
         List wanted = controlsFor ?: [], named = result.controls.findAll { it.controlId in wanted }
         Map titled = [controls: result.controls.collect { Map control ->
             control.title instanceof CharSequence && !(control.controlId in wanted) ? control + [title: _cutTextMiddle(control.title, 20, 40, 4, '...')] : control
@@ -643,13 +644,14 @@ private Map _nfFit(Map result, String idKey, List optionsFor, shape, List contro
             out
         }, messages: (result.messages ?: []).collect { _cutTextMiddle(it, 200, 100, 60, null) }]
         String cut = "any field's text value over 200 characters (given as valueLength; the fields are otherwise in compact form) and the middle of each message over 360 characters"
-        String whole = 'a control named in controlsFor comes back whole'
+        String whole = named ? 'except the controls named in controlsFor, which come back whole' : 'name a control in controlsFor to get it whole'
         String shortened = "shortens each control title over 64 characters to its first 20 and last 40 (${whole})"
         String dropped = "each control's title, kind, link page, confirmation, disabled flag and submitOnChange flag, and lists only its controlIds (${whole})"
         _nfFirstFit([[page + titled, "${cut}, and ${shortened}"], [page + ids, "${cut}, and ${dropped}"],
             [outcome + titled, "its fields and messages and ${shortened}"],
             [outcome + ids, "its fields, its messages and ${dropped}"],
-            [outcome, "its fields, its messages, its controls, even those named in controlsFor, its controlIds and unsupported"]],
+            named ? [outcome + [controls: named], 'its fields, its messages, its controlIds, unsupported and every control except those named in controlsFor'] : null,
+            [outcome, "its fields, its messages, its controls (any named in controlsFor too), its controlIds and unsupported, so change this page in the hub's own UI"]],
             result.oversizedNote ? 'oversizedNote' : 'responseLimitNote',
             "${result.oversizedNote ?: 'This page is kept for the next call.'} The page is too large to show within the response limit, so this reply leaves out",
             '; the steps listed in completed ran.', fits) ?: _nfMinimalReply(result, idKey, fits, null)

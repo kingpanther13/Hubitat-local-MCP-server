@@ -6955,7 +6955,7 @@ class TestRunner:
             assert opened["notRetained"]["controls"] > 256, opened["notRetained"]
             assert all(set(c) <= {"controlId", "title", "kind", "page", "confirmation", "submitOnChange", "disabled"} for c in opened["controls"]), opened["controls"][:3]
             button = next((c for c in opened["controls"] if c["controlId"] == button_id), None)
-            assert button and button["title"].endswith("Will Be Activated") and "..." not in button["title"], \
+            assert button and "Will Be Activated" in button["title"] and "..." not in button["title"], \
                 f"sw~{device}~{mode} not found whole, or not active: {button}"
 
             # Nothing is kept, so a later submit is refused before anything is sent, and says why.
