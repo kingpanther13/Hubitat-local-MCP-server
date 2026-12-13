@@ -445,7 +445,8 @@ private Map _hubReadSnapshot(Map query, Map args, Map deviceRead) {
     synchronized (NATIVE_LOG_SNAPSHOTS) {
         NATIVE_LOG_SNAPSHOTS.entrySet().findAll { entry ->
             Map value = entry.value as Map
-            // Health permits serial 30s traceroute + 90s speedtest + inventory/ping work.
+            // Health permits serial 30s traceroute + 30s gateway ping + 90s speedtest + ping work, plus
+            // the Troubleshooting Center scan and the LED blink.
             // Retention outlasts those HTTP deadlines; it is not a worker cancellation timer.
             long pendingTtl = value.work?.tool == "hub_get_device_health" ? 240000L : 90000L
             // fresh (hub_get_logs): the slot for this call's scope (deviceId/appId) counts only while
@@ -1836,29 +1837,116 @@ def toolForceGarbageCollection(args) {
     return result
 }
 
-private Map _deviceHealthInventory() {
-    Set allowedIds = _mcpAuthorizedIds(getChildDevices() ?: [])
-    if (allowedIds != null && !allowedIds) {
-        return [devices: [], message: "No devices selected for MCP access and no MCP-managed virtual devices"]
-    }
-    // The Devices page carries activity for every device in one read, including children.
-    Map byId = [:]
-    for (record in _readDevicesPage()) {
-        if (allowedIds == null || allowedIds.contains(record.id)) {
-            byId.put(record.id, [id: record.id, label: record.label, lastActivity: record.lastActivity])
+// GET /hub/reliability/checkins is the Troubleshooting Center's only read; its other endpoints
+// (snooze, exclude, settings save, device test) change the hub and stay in the hub UI.
+private Map _troubleshootingCenter(Number resolvedSinceHours = null) {
+    try {
+        def data = new groovy.json.JsonSlurper().parseText(hubInternalGet("/hub/reliability/checkins") ?: "")
+        if (!(data instanceof Map) || !(data.findings instanceof List)) throw new IllegalStateException("unexpected shape")
+        // null (bypass) sees every device; otherwise selected devices plus MCP-owned children.
+        Set allowed = _mcpAuthorizedIds(getChildDevices() ?: [])
+        Map out = [findingsWithheld: 0]
+        ["generatedAt", "thresholdHours", "monitoredDeviceCount", "findings", "appFindings", "generalFindings",
+         "settings", "backgroundScanIntervalHours", "lastBackgroundScanAt"].each { if (data.containsKey(it)) out.put(it, data.get(it)) }
+        // Snoozes and history entries share one key per finding: a general finding's id, else
+        // device:/app:<findingType>:<id>. The hub lists a snoozed finding like any other.
+        Map snoozes = (data.settings instanceof Map && data.settings.snoozedUntil instanceof Map) ? data.settings.snoozedUntil : [:]
+        List history = data.history instanceof List ? data.history.findAll { it instanceof Map } : []
+        long nowMs = now()
+        [findings: "device:", appFindings: "app:", generalFindings: null].each { key, prefix ->
+            def list = out.get(key)
+            if (!(list instanceof List)) return
+            list.each { f ->
+                if (!(f instanceof Map)) return
+                String fKey = prefix == null ? f.id?.toString() : "${prefix}${f.findingType}:${prefix == 'device:' ? f.deviceId : f.appId}".toString()
+                def until = snoozes.get(fKey)
+                if (until instanceof Number && ((Number) until).longValue() > nowMs) f.put("snoozedUntil", until)
+                // A reopened finding keeps its resolved entry beside the open one; the open one dates this occurrence.
+                List seen = history.findAll { it.findingId?.toString() == fKey }
+                def entry = seen.find { it.resolvedAt == null } ?: seen.max { _tcTimeMs(it.firstSeenAt) ?: 0L }
+                if (entry?.firstSeenAt != null) f.put("firstSeenAt", entry.firstSeenAt)
+            }
         }
+        if (resolvedSinceHours != null) {
+            long since = nowMs - (long) (resolvedSinceHours.doubleValue() * 3600000d)
+            List recent = history.findAll { Long at = _tcTimeMs(it.resolvedAt); at != null && at >= since }
+            out.recentlyResolved = recent.sort { -_tcTimeMs(it.resolvedAt) }.collect {
+                [findingId: it.findingId, findingType: it.findingType, title: it.title, firstSeenAt: it.firstSeenAt, resolvedAt: it.resolvedAt]
+            }
+        }
+        if (allowed == null) return out
+        // Device-keyed general findings (low battery, weak signal, failed node) name a device too.
+        Set hiddenIds = []
+        int withheld = 0
+        ["findings", "generalFindings"].each { key ->
+            if (out[key] instanceof List) {
+                out[key] = out[key].findAll { f ->
+                    boolean keep = !(f instanceof Map) || f.deviceId == null || allowed.contains(f.deviceId.toString())
+                    if (!keep) { withheld++; hiddenIds << f.id?.toString() }
+                    keep
+                }
+            }
+        }
+        // Device-related keys start device: and end in the device id even when the middle part is not
+        // the findingType (device:network:<id>). Other general keys (radio:..., hub:...) are not
+        // per-device, so only the current finding's id can match them.
+        Closure hiddenKey = { String k -> hiddenIds.contains(k) || (k.startsWith("device:") && !allowed.contains(k.tokenize(":").last())) }
+        if (out.recentlyResolved instanceof List) {
+            out.recentlyResolved = out.recentlyResolved.findAll { e ->
+                boolean hide = hiddenKey(e.findingId?.toString() ?: "")
+                if (hide) withheld++
+                !hide
+            }
+        }
+        if (out.settings instanceof Map) {
+            Map settings = new LinkedHashMap(out.settings)
+            ["excludedDeviceIds", "onDemandDeviceIds"].each { key ->
+                if (settings[key] instanceof List) settings[key] = settings[key].findAll { allowed.contains(it?.toString()) }
+            }
+            if (settings.snoozedUntil instanceof Map) {
+                settings.snoozedUntil = settings.snoozedUntil.findAll { k, v -> !hiddenKey(k.toString()) }
+            }
+            out.settings = settings
+        }
+        out.findingsWithheld = withheld
+        return out
+    } catch (Exception e) {
+        // Response text is not logged: the hub's reply can carry device names and settings.
+        mcpLog("warn", "monitoring", "hub_get_device_health Troubleshooting Center read failed (${e.class.simpleName})")
+        return [error: "Troubleshooting Center read failed (${e.class.simpleName}).",
+            note: "The Troubleshooting Center needs hub firmware 2.5.3 or later; on 2.5.3 or later, retry. The rest of this result is unaffected. See hub_get_tool_guide(section='performance_devices')."]
     }
-    // A missing selected/owned device is an unknown result, not proof that it is healthy or absent.
-    allowedIds?.each { id ->
-        if (!byId.containsKey(id)) byId.put(id, [id: id, metadataUnavailable: true])
+}
+
+// Pages the findings lists and recentlyResolved as one sequence, so a page is bounded whichever list is long.
+private Map _pageTroubleshooting(Map tc, String pageCursor) {
+    if (pageCursor == null || tc.error) return tc
+    List keys = ["findings", "appFindings", "generalFindings", "recentlyResolved"].findAll { tc.get(it) instanceof List }
+    int total = keys.sum(0) { tc.get(it).size() } as int
+    int start = pageCursor ? pageCursor.toInteger() : 0
+    if (start > 0 && start >= total) {
+        throw new IllegalArgumentException("troubleshootingCursor ${pageCursor} is out of range (size=${total}): the findings changed, or resolvedSinceHours differs from the first page. Start again with ''.")
     }
-    return [devices: byId.values() as List]
+    int end = Math.min(start + 50, total)
+    int before = 0
+    keys.each { key ->
+        List rows = tc.get(key)
+        int from = Math.min(Math.max(start - before, 0), rows.size())
+        int to = Math.min(Math.max(end - before, 0), rows.size())
+        tc.put(key, rows.subList(from, to))
+        before += rows.size()
+    }
+    tc.total = total
+    if (end < total) tc.nextCursor = end.toString()
+    return tc
+}
+
+// History times are epoch ms; anything else reads as no time.
+private Long _tcTimeMs(v) {
+    return v instanceof Number ? ((Number) v).longValue() : null
 }
 
 def toolDeviceHealthCheck(args) {
-    def staleHours = args.staleHours ?: 24
-    def includeHealthy = args.includeHealthy ?: false
-    def cursor = args.cursor
     def pingHosts = (args.pingHosts ?: []) as List
     // ?: treats explicit 0 as absent, so distinguish null from 0 here. Accept Number to keep
     // the friendly "between 1 and 5" message for non-numeric input instead of a cast exception.
@@ -1877,43 +1965,67 @@ def toolDeviceHealthCheck(args) {
     if (pingCount < 1 || pingCount > 5) {
         throw new IllegalArgumentException("pingCount must be between 1 and 5 (got ${pingCount})")
     }
+    if (args.includeTroubleshooting != null && !(args.includeTroubleshooting instanceof Boolean)) {
+        throw new IllegalArgumentException("includeTroubleshooting must be a boolean (got ${args.includeTroubleshooting})")
+    }
+    if (args.pingGateway != null && !(args.pingGateway instanceof Boolean)) {
+        throw new IllegalArgumentException("pingGateway must be a boolean (got ${args.pingGateway})")
+    }
+    def resolvedHours = args.resolvedSinceHours
+    if (resolvedHours != null) {
+        if (args.includeTroubleshooting != true) throw new IllegalArgumentException("resolvedSinceHours needs includeTroubleshooting=true")
+        if (!(resolvedHours instanceof Number) || resolvedHours <= 0 || resolvedHours > 168) {
+            throw new IllegalArgumentException("resolvedSinceHours must be a number above 0 and at most 168 (got ${resolvedHours})")
+        }
+    }
+
+    def tcCursor = args.troubleshootingCursor
+    if (tcCursor != null) {
+        if (args.includeTroubleshooting != true) throw new IllegalArgumentException("troubleshootingCursor needs includeTroubleshooting=true")
+        if (!(tcCursor instanceof String) || !(tcCursor ==~ /\d{0,9}/)) {
+            throw new IllegalArgumentException('troubleshootingCursor must be "" for the first page or a prior troubleshootingCenter.nextCursor')
+        }
+    }
+
+    // Validated before any read: the Troubleshooting Center read and the pings run first below.
+    String tracerouteHost = null
+    if (args?.tracerouteHost != null) {
+        tracerouteHost = args.tracerouteHost.toString().trim()
+        // Same dotted-quad IPv4 validation runPingChecks uses; hostnames are rejected
+        // (the hub's traceroute endpoint takes a literal IPv4 in the path).
+        if (!(tracerouteHost ==~ /^(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)$/)) {
+            throw new IllegalArgumentException("traceroute must be a dotted-quad IPv4 literal (hostnames not supported, pass an IP), got '${tracerouteHost}'")
+        }
+    }
+
+    if (!pingHosts && args.pingGateway != true && tracerouteHost == null && args.speedtest != true &&
+            args.identifyHub != true && args.includeTroubleshooting != true) {
+        throw new IllegalArgumentException("No check was requested. For devices with no recent activity use hub_list_devices(staleHours=24); " +
+            "for the hub's own device findings pass includeTroubleshooting: true; for network checks pass pingHosts, pingGateway, tracerouteHost or speedtest.")
+    }
+
+    // Read before the probes: an out-of-range cursor is refused before the LED blinks.
+    Map troubleshooting = args.includeTroubleshooting ?
+        _pageTroubleshooting(_troubleshootingCenter((Number) resolvedHours), (String) tcCursor) : null
 
     def pingResults = pingHosts ? runPingChecks(pingHosts, pingCount) : null
 
-    // Optional WAN/route network diagnostics, both read-only (GET, no hub mutation).
+    // Optional WAN/route network diagnostics, each read-only (GET, no hub mutation).
     Map tracerouteResult = null
-    if (args?.tracerouteHost != null) {
-        def host = args.tracerouteHost.toString().trim()
-        // Same dotted-quad IPv4 validation runPingChecks uses; hostnames are rejected
-        // (the hub's traceroute endpoint takes a literal IPv4 in the path).
-        if (!(host ==~ /^(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)$/)) {
-            throw new IllegalArgumentException("traceroute must be a dotted-quad IPv4 literal (hostnames not supported, pass an IP), got '${host}'")
-        }
-        def endpoint = "/hub/networkTest/traceroute/${host}"
-        tracerouteResult = [host: host, endpoint: endpoint]
-        try {
-            def txt = hubInternalGet(endpoint, [:], 30)
-            tracerouteResult.output = txt?.take(8000)
-        } catch (Exception e) {
-            tracerouteResult.error = "traceroute failed: ${e.message}"
-            mcpLog("warn", "monitoring", "hub_get_device_health traceroute to ${host} failed: ${e.message}")
-        }
+    if (tracerouteHost != null) {
+        String endpoint = "/hub/networkTest/traceroute/${tracerouteHost}".toString()
+        tracerouteResult = [host: tracerouteHost] +
+            _healthTextProbe(endpoint, "traceroute", "traceroute") { hubInternalGet(endpoint, [:], 30) }
     }
 
-    Map speedtestResult = null
-    if (args?.speedtest == true) {
-        def endpoint = "/hub/networkTest/speedtest"
-        speedtestResult = [endpoint: endpoint]
-        try {
-            // Synchronous WAN download test (~10 MB from a fixed Hubitat S3 URL). Slow links are
-            // exactly what's being diagnosed, so allow 90s -- 10 MB under ~1 Mbps exceeds the 30s default.
-            def txt = hubInternalGet(endpoint, [:], 90)
-            speedtestResult.output = txt?.take(8000)
-        } catch (Exception e) {
-            speedtestResult.error = "speedtest failed: ${e.message}"
-            mcpLog("warn", "monitoring", "hub_get_device_health speedtest failed: ${e.message}")
-        }
-    }
+    // The hub's Network Test page pings its default gateway through this endpoint (plain text).
+    Map pingGatewayResult = args?.pingGateway == true ?
+        _healthTextProbe("/hub/networkTest/ping/gateway", "gateway ping", "gateway ping log") { hubInternalGet("/hub/networkTest/ping/gateway", [:], 30) } : null
+
+    // Synchronous WAN download test (~10 MB from a fixed Hubitat S3 URL). Slow links are
+    // exactly what's being diagnosed, so allow 90s -- 10 MB under ~1 Mbps exceeds the 30s default.
+    Map speedtestResult = args?.speedtest == true ?
+        _healthTextProbe("/hub/networkTest/speedtest", "speedtest", "speedtest log") { hubInternalGet("/hub/networkTest/speedtest", [:], 90) } : null
 
     Map identifyHubFields = null
     if (args?.identifyHub == true) {
@@ -1927,154 +2039,43 @@ def toolDeviceHealthCheck(args) {
         }
     }
 
-    def inventory
-    try {
-        inventory = _deviceHealthInventory()
-    } catch (Exception e) {
-        // Native response text may contain settings; retain operation and failure class only.
-        mcpLog("error", "monitoring", "hub_get_device_health native inventory failed (${e.class.simpleName})")
-        inventory = [success: false, error: "Native device inventory could not be read (${e.class.simpleName})."]
+    def result = [checkedAt: formatTimestamp(now())]
+    if (pingResults != null) result.pingResults = pingResults
+    if (pingGatewayResult != null) result.pingGateway = pingGatewayResult
+    if (tracerouteResult != null) result.traceroute = tracerouteResult
+    if (speedtestResult != null) result.speedtest = speedtestResult
+    if (identifyHubFields != null) result.putAll(identifyHubFields)
+    if (troubleshooting != null) result.troubleshootingCenter = troubleshooting
+
+    // A reachable host that does not answer is a result; only a probe that could not run failed.
+    Map failed = [pingHosts: pingResults != null && pingResults.every { it.error != null },
+                  pingGateway: pingGatewayResult?.error != null,
+                  tracerouteHost: tracerouteResult?.error != null,
+                  speedtest: speedtestResult?.error != null,
+                  identifyHub: identifyHubFields?.identifyHubTriggered == false,
+                  includeTroubleshooting: troubleshooting?.error != null]
+    int requested = [pingResults, pingGatewayResult, tracerouteResult, speedtestResult, identifyHubFields, troubleshooting].count { it != null }
+    List failedChecks = failed.findAll { it.value }.collect { it.key }
+    if (failedChecks.size() == requested) {
+        return [success: false, error: "Every requested check failed: ${failedChecks.join(', ')}.".toString(),
+                note: "Each section below carries the hub's error. Check that the hub is reachable, then retry the checks that failed."] + result
     }
-    if (inventory?.success == false || !(inventory?.devices instanceof List)) {
-        def failedResult = [success: false,
-            error: inventory?.error ?: "Native device inventory returned an unexpected response.",
-            note: inventory?.note ?: "Retry the native inventory read; device health could not be assessed."]
-        if (pingResults != null) failedResult.pingResults = pingResults
-        if (tracerouteResult != null) failedResult.traceroute = tracerouteResult
-        if (speedtestResult != null) failedResult.speedtest = speedtestResult
-        if (identifyHubFields != null) failedResult.putAll(identifyHubFields)
-        return failedResult
-    }
-    def devices = inventory.devices
-    if (!devices) {
-        def emptyResult = [
-            message: inventory.message ?: "No devices available for MCP access",
-            summary: [totalDevices: 0, healthyCount: 0, staleCount: 0, unknownCount: 0]
-        ]
-        if (pingResults != null) emptyResult.pingResults = pingResults
-        if (tracerouteResult != null) emptyResult.traceroute = tracerouteResult
-        if (speedtestResult != null) emptyResult.speedtest = speedtestResult
-        if (identifyHubFields != null) emptyResult.putAll(identifyHubFields)
-        return emptyResult
-    }
-
-    def staleThreshold = now() - (staleHours * 3600000L)
-
-    def healthy = []
-    def stale = []
-    def unknown = []
-
-    devices.each { device ->
-        try {
-            def deviceLabel = device.label ?: device.name ?: "Device ${device.id}"
-            def entry = [
-                id: device.id.toString(),
-                name: deviceLabel
-            ]
-            if (device.metadataUnavailable == true) {
-                entry.lastActivity = "unavailable"
-                entry.hoursAgo = null
-                entry.metadataUnavailable = true
-                unknown << entry
-                return
-            }
-
-            def lastActivity = device.lastActivity != null ? _parseSinceArg(device.lastActivity) : null
-            if (device.lastActivity != null && lastActivity == null) {
-                mcpLog("error", "monitoring", "hub_get_device_health could not parse native lastActivity for device ${device.id}")
-                entry.lastActivity = "unavailable"
-                entry.hoursAgo = null
-                entry.metadataUnavailable = true
-                unknown << entry
-                return
-            }
-
-            if (lastActivity) {
-                try {
-                    entry.lastActivity = lastActivity.format("yyyy-MM-dd'T'HH:mm:ss.SSSZ")
-                    def activityTime = lastActivity.getTime()
-                    // `as double`: Groovy decimal literals are BigDecimal, so 0/10.0
-                    // renders as "0E+1" for fresh devices -- coerce to a plain double.
-                    entry.hoursAgo = (Math.round((now() - activityTime) / 3600000.0 * 10) / 10.0) as double
-
-                    if (activityTime < staleThreshold) {
-                        stale << entry
-                    } else {
-                        healthy << entry
-                    }
-                } catch (Exception e) {
-                    entry.lastActivity = "error: ${e.message}"
-                    unknown << entry
-                }
-            } else {
-                entry.lastActivity = "never"
-                entry.hoursAgo = null
-                unknown << entry
-            }
-        } catch (Exception e) {
-            // Skip device entirely if we can't even get basic info. Log so the failure
-            // shows up in hub_get_logs MCP mode / hub_report_issue; surface errorClass on the
-            // entry so an LLM triaging the result can distinguish transient (NPE) from
-            // systemic (MissingMethodException) without re-running.
-            mcpLog("warn", "monitoring", "hub_get_device_health failed to inspect device ${device?.id}: ${e.class.simpleName}: ${e.message}")
-            unknown << [id: device.id?.toString() ?: "unknown", name: "Error: ${e.message}", lastActivity: "error", errorClass: e.class.simpleName]
-        }
-    }
-
-    // Sort stale by most-stale first
-    stale.sort { a, b -> (b.hoursAgo ?: 0) <=> (a.hoursAgo ?: 0) }
-
-    // Only stale is paged; unknown/healthy stay in full so the summary call still resolves in one request.
-    def paged = _paginateList(stale, cursor, 100, "hub_get_device_health")
-
-    def result = [
-        summary: [
-            totalDevices: devices.size(),
-            healthyCount: healthy.size(),
-            staleCount: stale.size(),
-            unknownCount: unknown.size(),
-            staleThresholdHours: staleHours,
-            checkedAt: formatTimestamp(now())
-        ],
-        staleDevices: paged.page,
-        unknownDevices: unknown
-    ]
-    if (cursor != null) {
-        result.total = stale.size()
-        // staleDevicesInPage distinguishes the page slice from summary.staleCount (the
-        // full count) on size-equal hubs.
-        result.summary.staleDevicesInPage = paged.page.size()
-        if (paged.nextCursor != null) result.nextCursor = paged.nextCursor
-    }
-
-    if (includeHealthy) {
-        result.healthyDevices = healthy
-    }
-
-    if (stale.size() > 0 || unknown.size() > 0) {
-        result.recommendation = "Found ${stale.size()} stale and ${unknown.size()} unknown devices. " +
-            "Stale devices may have dead batteries, be out of range, or be orphaned/ghost devices. " +
-            "Use 'hub_get_device' on individual devices for more details."
-    }
-
-    if (pingResults != null) {
-        result.pingResults = pingResults
-    }
-
-    if (tracerouteResult != null) {
-        result.traceroute = tracerouteResult
-    }
-
-    if (speedtestResult != null) {
-        result.speedtest = speedtestResult
-    }
-
-    if (identifyHubFields != null) {
-        result.putAll(identifyHubFields)
-    }
-
-    mcpLog("info", "monitoring", "Device health check: ${healthy.size()} healthy, ${stale.size()} stale, ${unknown.size()} unknown (threshold: ${staleHours}h)")
     return result
+}
+
+// One plain-text Network Test read: output on success, error when the request fails or the body is blank.
+private Map _healthTextProbe(String endpoint, String label, String emptyName, Closure fetch) {
+    Map out = [endpoint: endpoint]
+    try {
+        def txt = fetch()
+        if (txt?.toString()?.trim()) out.output = txt.toString().take(8000)
+        else out.error = "the hub returned an empty ${emptyName}".toString()
+    } catch (Exception e) {
+        String msg = e.message ?: e.toString()
+        out.error = "${label} failed: ${msg}".toString()
+        mcpLog("warn", "monitoring", "hub_get_device_health ${label} ${endpoint} failed: ${msg}")
+    }
+    return out
 }
 
 def runPingChecks(List rawHosts, Integer count) {
@@ -3157,18 +3158,19 @@ def _getAllToolDefinitions_partDiagnostics() {
         ],
         [
             name: "hub_get_device_health",
-            description: "Hub network diagnostics + device-staleness checks. Checks selected devices and MCP-managed children, or all hub devices when allowlist bypass is enabled, for no activity in staleHours.",
+            description: "Hub network diagnostics (ping LAN hosts or the default gateway, traceroute, WAN speedtest, identify-LED blink) and, with includeTroubleshooting, the hub's own Troubleshooting Center findings (silent devices, low battery, weak signal, rules with no trigger evidence). Run any combination; a call with no option is refused. For devices with no activity in N hours use hub_list_devices(staleHours=N).",
             inputSchema: [
                 type: "object",
                 properties: [
-                    staleHours: [type: "integer", description: "Flag devices with no activity in this many hours. Default: 24.", default: 24],
-                    includeHealthy: [type: "boolean", description: "Include healthy devices in the response (can be large). Default: false.", default: false],
                     pingHosts: [type: "array", items: [type: "string"], description: "Optional IPv4 addresses to ICMP-ping (max 5 per call)."],
                     pingCount: [type: "integer", description: "Packets to send per host (1-5). Default: 3.", default: 3],
+                    pingGateway: [type: "boolean", description: "If true, ping the hub's default gateway (router), as the hub's Network Test page does; plain-text ping log returned under pingGateway.output. Default: false.", default: false],
                     tracerouteHost: [type: "string", description: "Optional single IPv4 dotted-quad host (e.g. '8.8.8.8') to traceroute; plain-text route table returned under traceroute.output."],
                     speedtest: [type: "boolean", description: "If true, run the hub's WAN download speedtest; plain-text wget log with the measured speed returned under speedtest.output. Default: false."],
                     identifyHub: [type: "boolean", description: "Blink hub LED to identify hub. Default: false.", default: false],
-                    cursor: [type: "string", description: "Opt-in pagination cursor for the staleDevices array.[[FLAT_TRIM]] Omit to get all stale devices in one response (subject to the universal response-size guard). Pass nextCursor from a prior call to fetch the next page (page size 100). unknownDevices and healthyDevices are always returned in full alongside the page.[[/FLAT_TRIM]]"]
+                    includeTroubleshooting: [type: "boolean", description: "Also read the hub's Troubleshooting Center findings (firmware 2.5.3+) under troubleshootingCenter. Default: false.[[FLAT_TRIM]] See hub_get_tool_guide(section='performance_devices').[[/FLAT_TRIM]]", default: false],
+                    resolvedSinceHours: [type: "number", description: "With includeTroubleshooting, list findings resolved in the last N hours (max 168) under recentlyResolved."],
+                    troubleshootingCursor: [type: "string", description: "Page the findings 50 at a time: '' first, then troubleshootingCenter.nextCursor."]
                 ]
             ]
         ],
@@ -3336,9 +3338,10 @@ def _readOnlyToolNames_partDiagnostics() {
         // hub_get_metrics is read by default (recordSnapshot defaults false;
         // pass recordSnapshot=true to also persist a CSV snapshot to File Manager).
         "hub_get_metrics",
-        // hub_get_device_health has an optional identifyHub LED blink, but its
-        // primary mode is staleness + ICMP-ping observation; treating as read
-        // matches user expectation for a "health check" tool.
+        // hub_get_device_health has an optional identifyHub LED blink, and its Troubleshooting
+        // Center read updates the last-seen time of open history entries as opening that page
+        // does, but its primary mode is network probes + Troubleshooting Center reads; treating
+        // as read matches user expectation for a "health check" tool.
         "hub_get_device_health"
     ]
 }
@@ -3378,7 +3381,7 @@ def _toolDisplayMeta_partDiagnostics() {
         hub_get_metrics: [title: "Get Hub Metrics", summary: "Hub metrics with CSV trend history."],
         hub_get_memory_history: [title: "Get Memory History", summary: "Free-memory and CPU-load history with summary stats."],
         hub_call_gc: [title: "Force Garbage Collection", summary: "Force JVM garbage collection and report freed memory."],
-        hub_get_device_health: [title: "Get Device Health", summary: "Find stale devices, ICMP-ping LAN hosts, run traceroute/WAN speedtest, and optionally blink the hub identify LED."],
+        hub_get_device_health: [title: "Get Device Health", summary: "Read Troubleshooting Center findings, ping LAN hosts or the gateway, run traceroute/speedtest, or blink the hub LED."],
         hub_get_radio_details: [title: "Get Radio Details", summary: "Radio details, topology, node state, status, channel scan, SmartStart, firmware, Zigbee activity, Z-Wave backup jobs."],
         hub_set_zwave: [title: "Set Z-Wave Radio", summary: "Enable/disable the Z-Wave radio, set region and long-range channel, or switch to or from Z-Wave JS."],
         hub_set_zigbee: [title: "Set Zigbee Radio", summary: "Enable/disable the radio, set channel/power, radio settings (rebuild-on-reboot, ping-inactive), or per-device keep-alive ping."],

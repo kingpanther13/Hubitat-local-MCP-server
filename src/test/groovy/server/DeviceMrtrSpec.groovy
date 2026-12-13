@@ -116,7 +116,7 @@ class DeviceMrtrSpec extends ToolSpecBase {
         settingsMap.enableMandatoryBPS = true
         int reads = 0
         String label = 'Before'
-        script.metaClass.toolGetDevice = { id, mode, sections, fields, cursor, waitFor, reqT0 ->
+        script.metaClass.toolGetDevice = { id, mode, sections, fields, cursor, waitFor, reqT0, dependentsCursor ->
             reads++; clock.addAndGet(12000L)
             [id: '88', label: label, nextCursor: 'unchanged-cursor', preferences: [token: 'private-pref']]
         }
@@ -365,7 +365,7 @@ class DeviceMrtrSpec extends ToolSpecBase {
             clock.addAndGet(12000L)
             [health: [ok: true], ruleId: 7, localVariables: [[name: 'apiKey', type: 'string', value: script._redactsCredentials() ? '***redacted (password)***' : 'R14SECRET']]]
         }
-        script.metaClass.toolGetDevice = { id, mode, sections, fields, cursor, waitFor, reqT0 ->
+        script.metaClass.toolGetDevice = { id, mode, sections, fields, cursor, waitFor, reqT0, dependentsCursor ->
             clock.addAndGet(12000L); [id: '88', label: 'Lock', attributes: [token: script._redactsAccessTokens() ? '***redacted (access token)***' : 'R14SECRET']]
         }
         script.metaClass._resolveCaller = { -> script.callerClient = [id: '1', label: 'Alpha']; null }
@@ -419,7 +419,7 @@ class DeviceMrtrSpec extends ToolSpecBase {
     def "device read cannot replay a cached profile after scope is revoked"() {
         given:
         settingsMap.selectedDevices = [new TestDevice(id: 88, label: 'Private')]
-        script.metaClass.toolGetDevice = { id, mode, sections, fields, cursor, waitFor, reqT0 ->
+        script.metaClass.toolGetDevice = { id, mode, sections, fields, cursor, waitFor, reqT0, dependentsCursor ->
             [id: '88', label: 'private-device-profile']
         }
         Map args = [deviceId: '88']
@@ -440,7 +440,7 @@ class DeviceMrtrSpec extends ToolSpecBase {
     def "a quickly completed device read needs one HTTP call but the next call is fresh"() {
         given:
         int reads = 0
-        script.metaClass.toolGetDevice = { id, mode, sections, fields, cursor, waitFor, reqT0 ->
+        script.metaClass.toolGetDevice = { id, mode, sections, fields, cursor, waitFor, reqT0, dependentsCursor ->
             [id: '88', label: "Read ${++reads}".toString()]
         }
         RUN_IN_MILLIS_OVERRIDE.set({ List scheduled ->
@@ -464,7 +464,7 @@ class DeviceMrtrSpec extends ToolSpecBase {
     def "device read scheduler failure is an error with no inline fallback"() {
         given:
         int reads = 0
-        script.metaClass.toolGetDevice = { id, mode, sections, fields, cursor, waitFor, reqT0 ->
+        script.metaClass.toolGetDevice = { id, mode, sections, fields, cursor, waitFor, reqT0, dependentsCursor ->
             reads++; [id: '88']
         }
         RUN_IN_MILLIS_OVERRIDE.set({ List scheduled -> throw new IllegalStateException('scheduler unavailable') })
@@ -482,7 +482,7 @@ class DeviceMrtrSpec extends ToolSpecBase {
     def "a lost device snapshot fails its continuation without starting another fetch"() {
         given:
         int reads = 0
-        script.metaClass.toolGetDevice = { id, mode, sections, fields, cursor, waitFor, reqT0 -> reads++; [id: '88'] }
+        script.metaClass.toolGetDevice = { id, mode, sections, fields, cursor, waitFor, reqT0, dependentsCursor -> reads++; [id: '88'] }
         String token = call('hub_get_device', [deviceId: '88']).result.requestState
         assert token != null
         (scriptStaticField('NATIVE_LOG_SNAPSHOTS') as Map).clear()

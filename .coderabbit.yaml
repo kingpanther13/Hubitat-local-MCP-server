@@ -17,7 +17,8 @@ reviews:
   auto_title_instructions: ''
   review_status: true
   review_info: true
-  review_details: false
+  # On, so each review lists the guideline files it applied and any it skipped.
+  review_details: true
   review_progress: true
   commit_status: true
   fail_commit_status: false
@@ -254,10 +255,22 @@ knowledge_base:
     enabled: true
   code_guidelines:
     enabled: true
-    # AGENTS.md, CLAUDE.md and REVIEW.md are read by default. File names are case-sensitive,
-    # so this repo's REVIEW.MD needs its own entry.
+    # AGENTS.md, CLAUDE.md and REVIEW.md are read by default, and custom entries are added to
+    # the defaults. File names are case-sensitive, so this repo's REVIEW.MD needs its own entry.
+    # CodeRabbit decides per changed file which guideline files apply. applyTo states it outright:
+    # REVIEW.MD and CONTRIBUTING.md cover every file, and each chapter covers the code it governs
+    # (a plain path would apply a file under docs/ only to docs/).
     filePatterns:
-      - '**/REVIEW.MD'
+      - files: 'REVIEW.MD'
+        applyTo: '**'
+      - files: 'CONTRIBUTING.md'
+        applyTo: '**'
+      - files: 'SECURITY.md'
+        applyTo: '*.groovy,libraries/**,src/**,tests/**'
+      - files: 'docs/agents/tool-design.md,docs/agents/permissions.md,docs/agents/mcp-protocol.md,docs/agents/library-modules.md'
+        applyTo: '*.groovy,libraries/**,src/**,tests/**,tools/**,SKILL.md,TOOL_GUIDE.md'
+      - files: 'docs/agents/github-workflow.md'
+        applyTo: '.github/**,*.groovy,tests/**,docs/**'
   learnings:
     scope: auto
     approval_delay: 0
