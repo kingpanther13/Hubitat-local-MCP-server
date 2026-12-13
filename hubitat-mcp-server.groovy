@@ -1540,13 +1540,14 @@ mappings {
 }
 
 // The hub's hard JSON-RPC response cap (131072 = 128 KiB). Method-constant, not `private static final`
-// (script-scope rejects the field in the Hubitat sandbox). Only the outer LAN render guard derives from it;
-// tool results are held to the separate cap in _responseSizeLimitBytes().
+// (script-scope rejects the field in the Hubitat sandbox). Only the outer render guard derives from it (on the LAN,
+// and for tools/list over the cloud); tool results are held to the separate cap in _responseSizeLimitBytes().
 def hubResponseCapBytes() { 131072 }
 
-// One tool-result cap on every transport. The cloud relay drops a response body over about 100 KB as a 504 even
-// though the hub answered (measured: 99,689 bytes delivered, 104,261 dropped). The LAN could take more, but a
-// background worker has no request to name the transport, so a per-transport cap could size a cloud result against
+// One tool-result cap on every transport. The cloud relay dropped a tool result of 104,261 bytes as a 504 even
+// though the hub answered (99,689 bytes delivered), yet a 110,839-byte tools/list (120,447 escaped) has passed;
+// the escaped size below may be the real limit, and this cap keeps tool results under the measured drop. The LAN
+// could take more, but a background worker has no request to name the transport, so a per-transport cap could size a cloud result against
 // the LAN's cap.
 def _responseSizeLimitBytes() { 99000 }
 
@@ -2040,8 +2041,13 @@ def _handleMcpRequestBody() {
 
     // Safety guard: hub enforces 128KB response limit — use byte length for accurate sizing
     // =124000 on the LAN, ~7 KB under the 131072-byte (128 KiB) hub cap; 99,500 over the cloud relay.
+    // tools/list keeps 124,000 over the cloud too: the flat catalog (about 111 KB) is larger than 99,500 and
+    // measured to pass the real relay, and without it a flat-mode cloud client gets no tools at all. The relay's
+    // escaped-size check below still applies to it.
     boolean cloudResponse = _isCloudRequest()
-    def maxResponseSize = cloudResponse ? 99500 : hubResponseCapBytes() - 7072
+    boolean toolsListResponse = requestBody instanceof Map && requestBody.method == "tools/list"
+    int hubGuardBytes = hubResponseCapBytes() - 7072
+    def maxResponseSize = (cloudResponse && !toolsListResponse) ? 99500 : hubGuardBytes
     // Only compute byte length for large responses (avoid byte array allocation for small ones)
     def responseBytes = jsonResponse.length() > (maxResponseSize - 8000) ? jsonResponse.getBytes("UTF-8").length : jsonResponse.length()
     // Over the cloud the relay escapes the body once more (see _relayMessageLimitBytes()).
@@ -2060,7 +2066,7 @@ def _handleMcpRequestBody() {
         def errResp = jsonRpcError(
             echoId,
             -32603,
-            "Response too large (${responseBytes} bytes exceeds the ${maxResponseSize}-byte limit ${_isCloudRequest() ? 'of the cloud relay' : 'under the hub\'s 128 KiB cap'}). Try requesting less data or use a more specific query."
+            "Response too large (${responseBytes} bytes exceeds the ${maxResponseSize}-byte limit ${maxResponseSize != hubGuardBytes ? 'of the cloud relay' : 'under the hub\'s 128 KiB cap'}). Try requesting less data or use a more specific query."
         )
         jsonResponse = groovy.json.JsonOutput.toJson(errResp)
         // Body and status must stay in lockstep. The guard REPLACED the body, so any
