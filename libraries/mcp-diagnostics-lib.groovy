@@ -17,16 +17,17 @@ def toolGetRadioDetails(args) {
     // and the background worker drops the key). Over the cloud relay that response is dropped long before a
     // scan ends, so the call is refused before the scan starts.
     String refusal = scan != null && !(scan instanceof Boolean) ? "${name} must be a boolean (true or false), got: ${scan}" :
-        radio != null && !(radio in ["zwave", "zigbee", "matter"]) ? "radio must be 'zwave', 'zigbee', or 'matter' (or omit for both Z-Wave and Zigbee)" :
-        scan && radio != "zwave" && radio != "matter" && args.__reqT0 != null && _isCloudRequest() ?
+        radio != null && !(radio in ["zwave", "zigbee", "matter", "thread"]) ? "radio must be 'zwave', 'zigbee', 'matter', or 'thread' (or omit for both Z-Wave and Zigbee)" :
+        scan && !(radio in ["zwave", "matter", "thread"]) && args.__reqT0 != null && _isCloudRequest() ?
             "A Zigbee channel scan takes about 20 seconds and cannot be answered over the cloud by this client. Call the hub's LAN address, or use an MCP 2026-07-28 client with the cloud time budget on." : null
     if (refusal) throw new IllegalArgumentException(refusal)
     def result
     if (radio == "zwave") result = toolGetZwaveDetails(args)
     else if (radio == "zigbee") result = toolGetZigbeeDetails(args)
     else if (radio == "matter") result = toolGetMatterDetails(args)
-    // OMIT (both-shape) is deliberately Z-Wave + Zigbee only -- Matter is opt-in
-    // via radio="matter" so existing callers that omit radio keep their shape.
+    else if (radio == "thread") result = toolGetThreadDetails()
+    // OMIT (both-shape) is deliberately Z-Wave + Zigbee only -- Matter and Thread are opt-in
+    // so existing callers that omit radio keep their shape.
     else result = [zwave: toolGetZwaveDetails(args), zigbee: toolGetZigbeeDetails(args)]
     _attachRadioIncludes(result, args, radio)
     return result
@@ -58,7 +59,7 @@ private void _attachRadioIncludes(result, args, String radio) {
             if (zwaveJs) {
                 result.nodeDetails = _radioGetSafe("/hub/zwave2/nodeDetails", [node: nodeId])
                 result.linkReliability = _radioGetSafe("/hub/zwave2/linkReliability/status", [node: nodeId])
-            } else if (radio != "zigbee") {
+            } else if (!(radio in ["zigbee", "thread"])) {
                 result.nodeDetailsNote = (zwData == null) ? "nodeDetails and linkReliability need the Z-Wave details, which could not be read." :
                                                             "nodeDetails and linkReliability need the Z-Wave JS stack; this hub runs the legacy stack."
             }
@@ -67,8 +68,8 @@ private void _attachRadioIncludes(result, args, String radio) {
 
     if (radio == "matter") result.wifiCredentials = _radioGetSafe("/hub/matter/wifiCredentials")
 
-    // The Zigbee includes run for radio='zigbee' or an omitted radio; a Z-Wave or Matter read asked for no Zigbee work.
-    boolean zigbee = radio != "matter" && radio != "zwave"
+    // The Zigbee includes run for radio='zigbee' or an omitted radio; a Z-Wave, Matter or Thread read asked for no Zigbee work.
+    boolean zigbee = !(radio in ["zwave", "matter", "thread"])
     if (args?.includeDevices && zigbee) result.zigbeeDevices = _zigbeeDeviceActivity()
 
     if (args?.backupJobId) {
@@ -265,6 +266,28 @@ def toolGetMatterDetails(args) {
 
     mcpLog("info", "hub-admin", "Retrieved Matter details")
     return result
+}
+
+// The hub's Thread page, separate from Matter. A hub without a Thread radio still answers (enabled:false).
+// The details already carry borderRouters and borderRouterDiscovery, so /hub/thread/borderRouters/json,
+// whose GET starts a discovery, is never called.
+def toolGetThreadDetails() {
+    def endpoint = "/hub/threadDetails/json"
+    def fault = "empty response"
+    try {
+        def text = hubInternalGet(endpoint)
+        if (text) {
+            try { return [source: "hub_api", endpoint: endpoint, threadData: new groovy.json.JsonSlurper().parseText(text)] }
+            catch (Exception parseErr) {
+                return [source: "hub_api_raw", endpoint: endpoint, rawResponse: text.take(3000), note: "Response was not JSON format"]
+            }
+        }
+    } catch (Exception e) {
+        fault = e.message
+    }
+    mcpLog("warn", "hub-admin", "Thread endpoint ${endpoint} failed: ${fault}")
+    return [success: false, endpoint: endpoint, error: "Thread query failed: ${fault}",
+            note: "A hub without a Thread radio still answers this read (enabled:false), so this is a hub fault: retry."]
 }
 
 def toolGetZwaveDetails(args) {
@@ -2602,10 +2625,10 @@ private Map _zwNormalizeKeys(Map keys) {
     return keys.collectEntries { k, v -> [(k.toString()): (v == null ? "" : v.toString().trim().replaceFirst(/(?i)^0x/, ""))] }
 }
 
-// hub_call_zigbee: non-idempotent Zigbee operations (radio reboot, network rebuild).
+// hub_call_zigbee: non-idempotent Zigbee operations (radio reboot, network rebuild, trust center key clear).
 def toolCallZigbee(args) {
     def action = args.action?.toString()
-    if (!action) throw new IllegalArgumentException("action is required: radio_reboot or rebuild_network. For a channel scan use hub_get_radio_details(includeChannelScan=true).")
+    if (!action) throw new IllegalArgumentException("action is required: radio_reboot, rebuild_network, or clear_trust_center_keys. For a channel scan use hub_get_radio_details(includeChannelScan=true).")
     try {
         def resp
         switch (action) {
@@ -2618,8 +2641,14 @@ def toolCallZigbee(args) {
                 resp = _radioGet("/hub/rebuildZigbeeNetwork")
                 return [success: true, action: action, message: "Zigbee network rebuild started.",
                         warning: "Rebuilding takes time; Zigbee devices may be briefly unresponsive.", response: resp]
+            case "clear_trust_center_keys":
+                requireDestructiveConfirm(args.confirm)
+                // The hub's own web UI never calls this endpoint; its reply is passed through unparsed.
+                resp = _radioGet("/hub/clearZigbeeTrustCenterKeys")
+                return [success: true, action: action, message: "Zigbee trust center key clear requested.",
+                        warning: "This changes the Zigbee radio's security state. Check that Zigbee devices still report: hub_get_radio_details(radio='zigbee', includeDevices=true).", response: resp]
             default:
-                throw new IllegalArgumentException("Unknown action '${action}'. Valid: radio_reboot, rebuild_network. For a channel scan use hub_get_radio_details(includeChannelScan=true).")
+                throw new IllegalArgumentException("Unknown action '${action}'. Valid: radio_reboot, rebuild_network, clear_trust_center_keys. For a channel scan use hub_get_radio_details(includeChannelScan=true).")
         }
     } catch (IllegalArgumentException iae) {
         throw iae
@@ -3109,11 +3138,11 @@ def _getAllToolDefinitions_partDiagnostics() {
         ],
         [
             name: "hub_get_radio_details",
-            description: """Get Z-Wave/Zigbee/Matter radio info and the read-only radio surface. The include* flags and nodeId attach extra read blocks.[[FLAT_TRIM]] Requires Read master.[[/FLAT_TRIM]]""",
+            description: """Get Z-Wave/Zigbee/Matter/Thread radio info and the read-only radio surface. The include* flags and nodeId attach extra read blocks.[[FLAT_TRIM]] Requires Read master.[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
-                    radio: [type: "string", enum: ["zwave", "zigbee", "matter"], description: "Which radio to query. Omit for both Z-Wave and Zigbee; 'matter' for the Matter fabric.[[FLAT_TRIM]] With radio='matter' it also returns the commissioned-device list and the Wi-Fi network the hub gives Matter devices when pairing (never the password).[[/FLAT_TRIM]]"],
+                    radio: [type: "string", enum: ["zwave", "zigbee", "matter", "thread"], description: "Which radio to query. Omit for both Z-Wave and Zigbee; 'matter' for the Matter fabric.[[FLAT_TRIM]] With radio='matter' it also returns the commissioned-device list and the Wi-Fi network the hub gives Matter devices when pairing (never the password). radio='thread' returns the hub's Thread page (state, channel, border routers) under threadData.[[/FLAT_TRIM]]"],
                     includeTopology: [type: "boolean", description: "Also include the mesh route/topology map. Z-Wave/Zigbee only. Default false."],
                     nodeId: [type: "string", description: "Per-node status for this id (Z-Wave, or Matter commissioning with radio='matter').[[FLAT_TRIM]] On Z-Wave JS it adds the interview details and link-test status.[[/FLAT_TRIM]]"],
                     includeStatus: [type: "boolean", description: "Attach lifecycle status pollers under result.status. Default false.[[FLAT_TRIM]] Repair, join, exclude, antenna test, node replace, Zigbee, Z-Wave JS readiness, Z-Wave local backup, batch firmware.[[/FLAT_TRIM]]"],
@@ -3191,7 +3220,8 @@ def _getAllToolDefinitions_partDiagnostics() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    action: [type: "string", enum: ["radio_reboot", "rebuild_network"], description: "radio_reboot (restart the Zigbee chip) or rebuild_network (rebuild the mesh)."],
+                    action: [type: "string", enum: ["radio_reboot", "rebuild_network", "clear_trust_center_keys"], description: "radio_reboot (restart the Zigbee chip), rebuild_network (rebuild the mesh), or clear_trust_center_keys (changes radio security)."],
+                    confirm: [type: "boolean", description: "Required true for clear_trust_center_keys.[[FLAT_TRIM]] A hub backup <24h is also enforced.[[/FLAT_TRIM]]"]
                 ],
                 required: ["action"]
             ]
@@ -3319,7 +3349,7 @@ def _toolDisplayMeta_partDiagnostics() {
         hub_set_zwave: [title: "Set Z-Wave Radio", summary: "Enable/disable the Z-Wave radio, set region and long-range channel, or switch to or from Z-Wave JS."],
         hub_set_zigbee: [title: "Set Zigbee Radio", summary: "Enable/disable the radio, set channel/power, radio settings (rebuild-on-reboot, ping-inactive), or per-device keep-alive ping."],
         hub_call_zwave: [title: "Z-Wave Operations", summary: "Z-Wave repair, inclusion, exclusion, node maintenance, link tests, CC commands, and Z-Wave network backup."],
-        hub_call_zigbee: [title: "Zigbee Operations", summary: "Reboot the Zigbee radio or rebuild the network."],
+        hub_call_zigbee: [title: "Zigbee Operations", summary: "Reboot the Zigbee radio, rebuild the network, or clear its trust center keys."],
         hub_call_matter: [title: "Matter Operations", summary: "Enable/disable Matter, pair or cancel pairing a device by setup code, or open a pairing window."],
         hub_call_destructive_ops: [title: "Destructive Hub Ops", summary: "Reset a radio, flash firmware, disconnect WiFi/Ethernet, or disable the cloud controller (irreversible)."],
         hub_list_captured_states: [title: "List Captured States", summary: "List saved device state snapshots."],

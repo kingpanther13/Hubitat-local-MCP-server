@@ -37,6 +37,10 @@ class RadioGatewaySpec extends ToolSpecBase {
         }
     }
 
+    // GET /hub/threadDetails/json on 2.5.3.149, a C-7 without a Thread chip and Thread disabled.
+    static final String THREAD_DETAILS = '{"enabled":false,"threadRcpDetected":false,"threadRcpVersion":null,"zigbeeEzspDetected":false,"runtimeInstalled":false,"ready":false,"matterEnabled":false,"matterOnline":false,"running":false,"otbrRunning":false,"threadInterfacePresent":false,"otbrLeader":false,"otbrAttached":false,"threadState":"unknown","threadChannel":null,"defaultThreadChannel":25,"threadChannelChangeDelayMs":300000,"threadChannelChangeInProgress":false,"threadChannelChangeRemainingMs":0,"requestedThreadChannel":null,"borderRouterDataset":null,"borderRouterDatasetConfigured":false,"threadMatterDevicesPresent":false,"threadNetworkResetWarningRequired":false,"backboneInterface":"eth0","status":"Disabled","lastStateUpdated":0,"borderRouterDiscoveryRunning":false,"borderRouters":[],"borderRouterDiscovery":{"running":false,"lastScanCompletedAt":0,"lastScanServiceCount":0,"lastScanError":"","borderRouterCount":0},"extraBreadcrumb":"Thread details"}'
+    static final String THREAD_PATH = '/hub/threadDetails/json'
+
     private Map gw() { script.getGatewayConfig() }
     private List allNames() { script.getAllToolDefinitions()*.name }
 
@@ -771,7 +775,7 @@ class RadioGatewaySpec extends ToolSpecBase {
         def action = script.getAllToolDefinitions().find { it.name == 'hub_call_zigbee' }.inputSchema.properties.action
 
         then:
-        action.enum == ['radio_reboot', 'rebuild_network']
+        action.enum == ['radio_reboot', 'rebuild_network', 'clear_trust_center_keys']
         !action.description.contains('channel_scan')
     }
 
@@ -781,7 +785,7 @@ class RadioGatewaySpec extends ToolSpecBase {
 
         then:
         def ex = thrown(IllegalArgumentException)
-        ex.message == "Unknown action 'channel_scan'. Valid: radio_reboot, rebuild_network. For a channel scan use hub_get_radio_details(includeChannelScan=true)."
+        ex.message == "Unknown action 'channel_scan'. Valid: radio_reboot, rebuild_network, clear_trust_center_keys. For a channel scan use hub_get_radio_details(includeChannelScan=true)."
         hubGet.calls.isEmpty()
     }
 
@@ -804,7 +808,207 @@ class RadioGatewaySpec extends ToolSpecBase {
         when: script.toolCallZigbee([:])
         then:
         def ex = thrown(IllegalArgumentException)
-        ex.message == 'action is required: radio_reboot or rebuild_network. For a channel scan use hub_get_radio_details(includeChannelScan=true).'
+        ex.message == 'action is required: radio_reboot, rebuild_network, or clear_trust_center_keys. For a channel scan use hub_get_radio_details(includeChannelScan=true).'
+        hubGet.calls.isEmpty()
+    }
+
+    // ---- hub_call_zigbee clear_trust_center_keys ----
+
+    def "hub_call_zigbee clear_trust_center_keys is refused without confirm before any hub call"() {
+        given:
+        enableWrite()
+
+        when:
+        script.toolCallZigbee([action: 'clear_trust_center_keys'])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.startsWith('SAFETY CHECK FAILED')
+        hubGet.calls.isEmpty()
+    }
+
+    def "hub_call_zigbee clear_trust_center_keys without a recent backup is refused before the clear"() {
+        given:
+        settingsMap.enableWrite = true
+        hubGet.register('/hub2/localBackups') { p -> '[]' }
+
+        when:
+        script.toolCallZigbee([action: 'clear_trust_center_keys', confirm: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.startsWith('BACKUP REQUIRED')
+        !hubGet.calls.any { it.path == '/hub/clearZigbeeTrustCenterKeys' }
+    }
+
+    // The endpoint's reply has not been captured from a live hub yet; this body is a placeholder.
+    def "hub_call_zigbee clear_trust_center_keys with confirm sends one GET and passes the reply through"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/clearZigbeeTrustCenterKeys') { p -> 'done' }
+
+        when:
+        def r = script.toolCallZigbee([action: 'clear_trust_center_keys', confirm: true])
+
+        then:
+        hubGet.calls*.key == ['/hub/clearZigbeeTrustCenterKeys']
+        r.success == true
+        r.action == 'clear_trust_center_keys'
+        r.response == 'done'
+        r.warning.contains("hub_get_radio_details(radio='zigbee', includeDevices=true)")
+    }
+
+    def "hub_call_zigbee clear_trust_center_keys reports a hub failure as success:false"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/clearZigbeeTrustCenterKeys') { p -> throw new RuntimeException('HTTP 500') }
+
+        when:
+        def r = script.toolCallZigbee([action: 'clear_trust_center_keys', confirm: true])
+
+        then:
+        r.success == false
+        r.action == 'clear_trust_center_keys'
+        r.error == "Zigbee action 'clear_trust_center_keys' failed: HTTP 500"
+        hubGet.calls*.path == ['/hub/clearZigbeeTrustCenterKeys']
+    }
+
+    @spock.lang.Unroll
+    def "dispatch: hub_call_zigbee clear_trust_center_keys #label (useGateways=#useGateways)"() {
+        given:
+        enableWrite()
+        settingsMap.useGateways = useGateways
+        hubGet.register('/hub/clearZigbeeTrustCenterKeys') { p -> 'done' }
+        Map leafArgs = [action: 'clear_trust_center_keys'] + (confirm ? [confirm: true] : [:])
+
+        when:
+        def response = useGateways ?
+            mcpDriver.callTool('hub_manage_radio', [tool: 'hub_call_zigbee', args: leafArgs]) :
+            mcpDriver.callTool('hub_call_zigbee', leafArgs)
+        def inner = mcpDriver.parseInner(response)
+
+        then:
+        response.error == null
+        (response.result.isError == true) == !confirm
+        confirm ? inner.success == true : inner.error.startsWith('SAFETY CHECK FAILED')
+        hubGet.calls*.path == (confirm ? ['/hub/clearZigbeeTrustCenterKeys'] : [])
+
+        where:
+        label                    | confirm | useGateways
+        'is refused w/o confirm' | false   | true
+        'is refused w/o confirm' | false   | false
+        'runs with confirm'      | true    | true
+        'runs with confirm'      | true    | false
+    }
+
+    // ---- hub_get_radio_details radio='thread' ----
+
+    @spock.lang.Unroll
+    def "radio='#radio' reads the Thread page once and returns it under threadData, with no scan"() {
+        given:
+        hubGet.register(THREAD_PATH) { p -> THREAD_DETAILS }
+
+        when:
+        def r = script.toolGetRadioDetails([radio: radio, includeChannelScan: true])
+
+        then:
+        hubGet.calls*.key == [THREAD_PATH]
+        r.source == 'hub_api'
+        r.endpoint == THREAD_PATH
+        r.threadData == new JsonSlurper().parseText(THREAD_DETAILS)
+        r.threadData.enabled == false
+        r.threadData.extraBreadcrumb == 'Thread details'
+        !r.containsKey('channelScan')
+        !r.containsKey('zigbeeData')
+        !r.containsKey('success')
+        !script._deviceSnapshotRead('hub_get_radio_details', [radio: radio, includeChannelScan: true])
+
+        where:
+        radio << ['thread', 'Thread', 'THREAD']
+    }
+
+    def "radio='thread' reports a hub failure as success:false"() {
+        given:
+        hubGet.register(THREAD_PATH) { p -> throw new RuntimeException('Read timed out') }
+
+        when:
+        def r = script.toolGetRadioDetails([radio: 'thread'])
+
+        then:
+        r.success == false
+        r.endpoint == THREAD_PATH
+        r.error == 'Thread query failed: Read timed out'
+        r.note.contains('retry')
+        !r.containsKey('threadData')
+        hubGet.calls*.path == [THREAD_PATH]
+    }
+
+    def "radio='thread' hands back a non-JSON reply as rawResponse"() {
+        given:
+        hubGet.register(THREAD_PATH) { p -> '<html>Login</html>' }
+
+        when:
+        def r = script.toolGetRadioDetails([radio: 'thread'])
+
+        then:
+        r.source == 'hub_api_raw'
+        r.rawResponse == '<html>Login</html>'
+        r.note == 'Response was not JSON format'
+        !r.containsKey('threadData')
+    }
+
+    def "radio='thread' with an empty reply is a failure, not an empty read"() {
+        given:
+        hubGet.register(THREAD_PATH) { p -> '' }
+
+        when:
+        def r = script.toolGetRadioDetails([radio: 'thread'])
+
+        then:
+        r.success == false
+        r.error == 'Thread query failed: empty response'
+    }
+
+    @spock.lang.Unroll
+    def "dispatch: radio='thread' through #outer, hub answers=#respond (useGateways=#useGateways)"() {
+        given:
+        settingsMap.enableRead = true
+        settingsMap.useGateways = useGateways
+        hubGet.register(THREAD_PATH) { p ->
+            if (!respond) throw new RuntimeException('HTTP 500')
+            THREAD_DETAILS
+        }
+        Map leafArgs = [radio: 'Thread', includeChannelScan: true]
+
+        when:
+        def response = outer == 'hub_get_radio_details' ?
+            mcpDriver.callTool(outer, leafArgs) : mcpDriver.callTool(outer, [tool: 'hub_get_radio_details', args: leafArgs])
+        def inner = mcpDriver.parseInner(response)
+
+        then:
+        response.error == null
+        response.id == mcpDriver.lastSentId
+        (response.result.isError == true) == !respond
+        respond ? inner.threadData.status == 'Disabled' : inner.error == 'Thread query failed: HTTP 500'
+        hubGet.calls*.path == [THREAD_PATH]
+        runInMillisCalls.isEmpty()
+
+        where:
+        outer                   | useGateways | respond
+        'hub_get_radio_details' | false       | true
+        'hub_read_diagnostics'  | true        | true
+        'hub_manage_radio'      | true        | true
+        'hub_get_radio_details' | false       | false
+        'hub_read_diagnostics'  | true        | false
+    }
+
+    def "an unknown radio is refused with the four valid values before any hub call"() {
+        when:
+        script.toolGetRadioDetails([radio: 'bluetooth'])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message == "radio must be 'zwave', 'zigbee', 'matter', or 'thread' (or omit for both Z-Wave and Zigbee)"
         hubGet.calls.isEmpty()
     }
 
@@ -893,6 +1097,7 @@ class RadioGatewaySpec extends ToolSpecBase {
         hubGet.register('/hub/zwaveDetails/json') { p -> JsonOutput.toJson([enabled: true]) }
         hubGet.register('/hub/zigbeeDetails/json') { p -> JsonOutput.toJson([enabled: true, channel: 20]) }
         hubGet.register('/hub/matterDetails/json') { p -> JsonOutput.toJson([enabled: true]) }
+        hubGet.register(THREAD_PATH) { p -> THREAD_DETAILS }
         hubGet.register('/hub/zigbeeChannelScanJson') { p -> JsonOutput.toJson([[channel: 11]]) }
         Map args = [includeChannelScan: true]
         if (radio != null) args.radio = radio
@@ -913,6 +1118,7 @@ class RadioGatewaySpec extends ToolSpecBase {
         'omitted' | null     | 1
         'zwave'   | 'zwave'  | 0
         'matter'  | 'matter' | 0
+        'thread'  | 'thread' | 0
     }
 
     @spock.lang.Unroll

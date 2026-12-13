@@ -3504,6 +3504,13 @@ class TestRunner:
             # No Matter radio on this hub -- the note must steer toward the C-8 / C-8 Pro requirement.
             assert "matter" in str(result.get("note", "")).lower(), \
                 f"sdk_only fallback missing an actionable Matter note: {result}"
+        # radio='thread' reads the hub's own Thread page, which answers even on a hub without a
+        # Thread radio (enabled:false there).
+        thread = self.client.call_tool("hub_get_radio_details", {"radio": "thread"})
+        assert isinstance(thread, dict), f"hub_get_radio_details radio='thread' did not return an object: {thread}"
+        thread_data = thread.get("threadData")
+        assert isinstance(thread_data, dict) and isinstance(thread_data.get("enabled"), bool), \
+            f"radio='thread' did not return threadData with a boolean enabled: {str(thread)[:400]}"
 
     def _client_source(self) -> str | None:
         """The transport the hub saw this suite's requests arrive over: 'cloud' or 'local'."""
@@ -3846,6 +3853,9 @@ class TestRunner:
             "hub_call_zigbee", {"action": "rebuild_network"}, "hub_call_zigbee(rebuild_network)")
         # channel_scan was removed (it only fetched the scan page); the scan runs through
         # hub_get_radio_details(includeChannelScan=true), above.
+        # clear_trust_center_keys changes radio security: without confirm it is refused, so this
+        # leg clears nothing on the test hub.
+        self._expect_tool_refusal("hub_call_zigbee", {"action": "clear_trust_center_keys"}, "SAFETY CHECK FAILED")
         refusal = self._expect_tool_refusal("hub_call_zigbee", {"action": "channel_scan"},
                                             "Unknown action 'channel_scan'")
         assert "hub_get_radio_details(includeChannelScan=true)" in refusal, \

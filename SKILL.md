@@ -112,7 +112,7 @@ Read gateways (`hub_read_*`, every sub-tool read-only):
 |---------|-------|--------|
 | `hub_read_apps_code` | 9 | List apps/drivers/libraries/bundles, get source, backups (list/get), app config inspection with linked pages, HPM package state (read-only) |
 | `hub_read_devices` | 5 | List/get devices (with an optional attribute wait), device events, compatible-device catalog search, Hub Mesh read incl. available device/variable links (read-only) |
-| `hub_read_diagnostics` | 6 | Logs page tabs (log history, stats, cloud calls, events, jobs, hub actions) and the MCP log, metrics, memory history, device health, radio details (zwave/zigbee), captured states (read-only) |
+| `hub_read_diagnostics` | 6 | Logs page tabs (log history, stats, cloud calls, events, jobs, hub actions) and the MCP log, metrics, memory history, device health, radio details (Z-Wave/Zigbee/Matter/Thread), captured states (read-only) |
 | `hub_read_files` | 2 | File Manager list + read (read-only) |
 | `hub_read_rooms` | 2 | Room list + one room by id (read-only) |
 | `hub_read_rules` | 5 | Custom-engine rule get/test, native rule list, rule read (health, document, local variables), Visual Rules Builder rule list/read (read-only) |
@@ -130,7 +130,7 @@ Manage gateways (`hub_manage_*`, contain at least one write):
 | `hub_manage_code` | 10 | Install/update apps+drivers+libraries, install/delete/export HPM-style bundles (delete optionally with the code it delivered), delete item (app/driver/library) (write) |
 | `hub_manage_devices` | 10 | Device command/swap/replace/create/update (writes, incl. Hub Mesh device link/unlink) + list/get devices (with an optional attribute wait), events, Hub Mesh (reads) |
 | `hub_manage_logs` | 3 | Logs page and MCP log read, delete (MCP log clear or one scheduled job), MCP log level |
-| `hub_manage_diagnostics` | 7 | Diagnostics, state capture/delete, radio details (zwave/zigbee), memory history, metrics, GC |
+| `hub_manage_diagnostics` | 7 | Diagnostics, state capture/delete, radio details (Z-Wave/Zigbee/Matter/Thread), memory history, metrics, GC |
 | `hub_manage_files` | 4 | File Manager CRUD |
 | `hub_manage_radio` | 6 | Z-Wave/Zigbee/Matter radio admin — radio details, configure (`hub_set_zwave`/`hub_set_zigbee`), and radio ops incl. Z-Wave network repair (`hub_call_zwave`/`hub_call_zigbee`/`hub_call_matter`); destructive radio ops are in `hub_manage_destructive_ops` |
 | `hub_manage_native_rules_and_apps` | 11 | Rule Machine read/create/update/forms through `hub_set_rule`; create, field updates and native forms for every other classic app through `hub_set_native_app`; runtime control, disable/delete/clone/export/import and rule health. |

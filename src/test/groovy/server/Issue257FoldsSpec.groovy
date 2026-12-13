@@ -98,9 +98,9 @@ class Issue257FoldsSpec extends ToolSpecBase {
         result.note?.toLowerCase()?.contains("matter")
     }
 
-    def "invalid radio value throws (matter is the only added member)"() {
+    def "invalid radio value throws"() {
         when:
-        script.toolGetRadioDetails([radio: "thread"])
+        script.toolGetRadioDetails([radio: "bluetooth"])
 
         then:
         thrown(IllegalArgumentException)

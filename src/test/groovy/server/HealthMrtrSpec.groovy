@@ -374,6 +374,7 @@ class HealthMrtrSpec extends ToolSpecBase {
         settingsMap.relayBudgetMs = relayBudgetMs
         settingsMap.remove('lanBudgetMs')
         hubGet.register('/hub/zwaveDetails/json') { JsonOutput.toJson([enabled: true]) }
+        hubGet.register(RadioGatewaySpec.THREAD_PATH) { RadioGatewaySpec.THREAD_DETAILS }
 
         when:
         def response = oneCall(version, args)
@@ -383,7 +384,8 @@ class HealthMrtrSpec extends ToolSpecBase {
         response.result.resultType == (version == '2026-07-28' ? 'complete' : null)
         response.result.requestState == null
         response.result.isError != true
-        payload.zigbeeData?.channel == (args.radio in ['zwave', 'ZWave'] ? null : 20)
+        payload.zigbeeData?.channel == (args.radio?.toLowerCase() in ['zwave', 'thread'] ? null : 20)
+        (payload.threadData?.enabled == false) == (args.radio?.toLowerCase() == 'thread')
         payload.channelScan*.channel == (scans ? [11, 15] : null)
         hubGet.calls*.path.count(SCAN_PATH) == scans
         scanTimeouts == (scans ? [90] : [])
@@ -401,6 +403,8 @@ class HealthMrtrSpec extends ToolSpecBase {
         // No scan runs for a Z-Wave read, so nothing is refused.
         'Z-Wave over cloud legacy' | true  | 6000          | null         | [radio: 'zwave', includeChannelScan: true]   | 0
         'capitalised Z-Wave'       | true  | 6000          | '2026-07-28' | [radio: 'ZWave', includeChannelScan: true]   | 0
+        'Thread over cloud legacy' | true  | 6000          | null         | [radio: 'Thread', includeChannelScan: true]  | 0
+        'Thread over cloud modern' | true  | 6000          | '2026-07-28' | [radio: 'thread', includeChannelScan: true]  | 0
     }
 
     // The cloud relay drops a one-response scan long before it ends, so such a call is refused before it starts one.

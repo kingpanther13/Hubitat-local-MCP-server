@@ -353,7 +353,7 @@ Call a gateway with no arguments to see full parameter schemas. Call with `tool=
 | `hub_get_metrics` | Retrieve hub metrics with CSV trend history (read-only by default; does not record a new snapshot) |
 | `hub_get_memory_history` | Free OS memory and CPU load history with summary stats (Read master) |
 | `hub_get_device_health` | The hub's Troubleshooting Center findings (silent devices, low battery) and network probes (ping, gateway ping, traceroute, speedtest) |
-| `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices) or Zigbee (channel, PAN ID, devices). `radio`: "zwave" or "zigbee"; omit for both. |
+| `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices), Zigbee (channel, PAN ID, devices), Matter (fabric, devices) or Thread (state, channel, border routers). `radio`: "zwave", "zigbee", "matter" or "thread"; omit for Z-Wave + Zigbee. |
 | `hub_list_captured_states` | List saved device state snapshots |
 
 Monitoring tools are gated by the Read master (ON by default). The network config read is available through `hub_get_info` (`includeNetwork=true`); the automatic-backup schedule is included in `hub_list_backups` (hub scopes).
@@ -547,7 +547,7 @@ Read tools are gated by the Read master; the delete and set-level writes by the 
 | `hub_get_memory_history` | Free OS memory and CPU load history with summary stats (Read master) (also in `hub_read_diagnostics`) |
 | `hub_call_gc` | Force JVM garbage collection; returns before/after free memory (Write master) |
 | `hub_get_device_health` | The hub's Troubleshooting Center findings (silent devices, low battery) and network probes (ping, gateway ping, traceroute, speedtest) (also in `hub_read_diagnostics`) |
-| `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices) or Zigbee (channel, PAN ID, devices). `radio`: "zwave" or "zigbee"; omit for both. (also in `hub_read_diagnostics`, `hub_manage_radio`) |
+| `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices), Zigbee (channel, PAN ID, devices), Matter (fabric, devices) or Thread (state, channel, border routers). `radio`: "zwave", "zigbee", "matter" or "thread"; omit for Z-Wave + Zigbee. (also in `hub_read_diagnostics`, `hub_manage_radio`) |
 | `hub_list_captured_states` | List saved device state snapshots (also in `hub_read_diagnostics`) |
 | `hub_delete_captured_state` | Delete a captured device state snapshot. Omit `stateId` to delete all snapshots. |
 
@@ -558,11 +558,11 @@ Read tools are gated by the Read master; the delete and set-level writes by the 
 
 | Tool | Description |
 |------|-------------|
-| `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices) or Zigbee (channel, PAN ID, devices). `radio`: "zwave" or "zigbee"; omit for both. (also in `hub_read_diagnostics`, `hub_manage_diagnostics`) |
+| `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices), Zigbee (channel, PAN ID, devices), Matter (fabric, devices) or Thread (state, channel, border routers). `radio`: "zwave", "zigbee", "matter" or "thread"; omit for Z-Wave + Zigbee. (also in `hub_read_diagnostics`, `hub_manage_diagnostics`) |
 | `hub_set_zwave` | Configure Z-Wave radio settings |
 | `hub_call_zwave` | Z-Wave radio operations including network repair (5-30 min) via `action` |
 | `hub_set_zigbee` | Configure Zigbee radio settings |
-| `hub_call_zigbee` | Zigbee radio operations via `action` |
+| `hub_call_zigbee` | Zigbee radio reboot, network rebuild, or trust center key clear (needs `confirm`) via `action` |
 | `hub_call_matter` | Matter radio operations via `action` |
 
 Non-destructive radio operations. Destructive radio ops (reset/wipe, firmware update) — along with network disconnects and cloud-controller disable — live in `hub_manage_destructive_ops` as `hub_call_destructive_ops`. Read tools are gated by the Read master; writes by the Write master (both ON by default).
