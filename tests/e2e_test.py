@@ -3599,12 +3599,9 @@ class TestRunner:
         else:
             assert "error" in pg, f"pingGateway produced neither output nor a structured error: {pg}"
 
-        # A call with no option runs nothing and names where stale-device checks live;
-        # the removed stale-device arguments are refused with that same pointer.
-        bare = self.client.call_tool("hub_get_device_health", {})
-        assert isinstance(bare, dict) and "hub_list_devices(staleHours=" in str(bare.get("note")), \
-            f"a call with no option must return a note naming hub_list_devices(staleHours=...): {bare}"
-        assert "summary" not in bare and "staleDevices" not in bare, f"stale-device output must be gone: {list(bare)}"
+        # A call with no option is refused and names where stale-device checks live;
+        # the removed stale-device arguments are refused with a matching pointer.
+        self._expect_tool_refusal("hub_get_device_health", {}, "hub_list_devices(staleHours=")
         self._expect_tool_refusal("hub_get_device_health", {"staleHours": 24}, "hub_list_devices(staleHours=N)")
 
     @test("diagnostics")
@@ -13204,14 +13201,14 @@ def updated() {}
         made = []
         try:
             for suffix, driver in (("Source", "Virtual Switch"), ("Target", "Virtual Switch"),
-                                   ("Motion", "Virtual Motion Sensor")):
+                                   ("Motion", "Virtual Motion Sensor"), ("Dimmer", "Virtual Dimmer")):
                 type_id = self._driver_type_id(driver)
                 created = self.client.call_tool("hub_manage_devices", {
                     "tool": "hub_create_device",
                     "args": {"deviceTypeId": type_id, "label": f"{PREFIX}Swap_{suffix}", "confirm": True}})
                 assert created.get("deviceId"), f"could not create the swap fixture: {created}"
                 made.append(str(created["deviceId"]))
-            src, tgt, motion = made
+            src, tgt, motion, dimmer = made
             refused = self.client.call_tool_failure("hub_manage_devices", {
                 "tool": "hub_call_device_swap",
                 "args": {"fromDeviceId": src, "toDeviceId": motion, "confirm": True}})
@@ -13241,6 +13238,14 @@ def updated() {}
                     "tool": "hub_get_device", "args": {"deviceId": d, "mode": "configuration",
                                                        "fields": ["label", "deviceNetworkId"]}}) for d in (src, tgt)}
                 assert unchanged == before, f"review changed the devices: before={before} after={unchanged}"
+                # Switch -> Dimmer: the toDevice (dimmer) apps would move onto the switch hardware,
+                # which lacks SwitchLevel; the fromDevice apps move onto the dimmer, which has it.
+                to_dimmer = self.client.call_tool("hub_manage_devices", {
+                    "tool": "hub_call_device_swap", "args": {"fromDeviceId": src, "toDeviceId": dimmer, "review": True}})
+                assert to_dimmer.get("success") is True and to_dimmer.get("review") is True, to_dimmer
+                assert "SwitchLevel" in (to_dimmer["toDevice"].get("missingFeatures") or []), to_dimmer
+                assert "SwitchLevel" not in (to_dimmer["fromDevice"].get("missingFeatures") or []), to_dimmer
+                assert "Check the apps under" in str(to_dimmer.get("note")), to_dimmer
                 result = self.client.call_tool("hub_manage_devices", {
                     "tool": "hub_call_device_swap",
                     "args": {"fromDeviceId": src, "toDeviceId": tgt, "confirm": True}})

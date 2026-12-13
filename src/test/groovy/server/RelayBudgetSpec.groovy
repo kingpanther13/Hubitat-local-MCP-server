@@ -158,6 +158,30 @@ class RelayBudgetSpec extends ToolSpecBase {
         ran == 1
     }
 
+    @Unroll
+    def "with the Read master OFF and Write ON, #tool(#mode) is refused as a read and never runs"() {
+        given:
+        settingsMap.enableRead = false
+        settingsMap.enableWrite = true
+        settingsMap.enableMandatoryBPS = true
+        def ran = 0
+        script.metaClass."${impl}" = { Map a -> ran++; [success: true] }
+
+        when:
+        script.executeTool(tool, args)
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.startsWith('Read tools are disabled')
+        ex.message.contains(tool)
+        ran == 0
+
+        where:
+        tool                      | mode          | impl                   | args
+        'hub_call_device_swap'    | 'review'      | 'toolCallDeviceSwap'    | [fromDeviceId: '12', toDeviceId: '13', review: true]
+        'hub_call_device_replace' | 'listOptions' | 'toolCallDeviceReplace' | [oldDeviceId: '12', listOptions: true]
+    }
+
     def "a client token with Read only may review a swap but not apply one"() {
         given:
         script.callerClient = [id: '1', label: 'Reader']

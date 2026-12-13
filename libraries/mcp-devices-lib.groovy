@@ -3995,7 +3995,14 @@ def toolDeleteDevice(args) {
 
 def toolCallDeviceSwap(args) {
     boolean reviewOnly = args?.review == true
-    if (!reviewOnly) requireDestructiveConfirm(args?.confirm as Boolean)
+    if (!reviewOnly) {
+        try {
+            requireDestructiveConfirm(args?.confirm as Boolean)
+        } catch (IllegalArgumentException e) {
+            if (args?.confirm as Boolean) throw e
+            throw new IllegalArgumentException("${e.message} Or pass review: true to preview the swap without changing anything.".toString())
+        }
+    }
     def fromId = args?.fromDeviceId?.toString()?.trim()
     def toId = args?.toDeviceId?.toString()?.trim()
     if (!fromId) throw new IllegalArgumentException("fromDeviceId is required")
@@ -4019,16 +4026,26 @@ def toolCallDeviceSwap(args) {
         return [success: false, error: "The hub's answer was not a usable swap review for devices ${fromId} and ${toId}.".toString(),
                 note: "Nothing was swapped. Check both devices with hub_get_device and the Hub Security credentials, then retry."]
     }
+    // Without both app lists and both function lists the result could not say what a swap moves.
+    def lacking = [['original.apps', review.original.apps], ['original.features', review.original.features],
+                   ['replacement.apps', review.replacement.apps], ['replacement.features', review.replacement.features]]
+        .findAll { !(it[1] instanceof List) }.collect { it[0] }
+    if (lacking) {
+        mcpLog("warn", "device-swap", "review of ${fromId} -> ${toId} lacked ${lacking.join(', ')}")
+        return [success: false, error: "The hub's swap review for devices ${fromId} and ${toId} lacked ${lacking.join(', ')}.".toString(),
+                note: "Nothing was swapped. Check which apps use each device by hand with hub_get_device(mode='details', sections=['relationships']) on both ids, then retry."]
+    }
     def side = { String id, Map apps, Map identity, List missing ->
-        def out = [id: id, name: identity.name, apps: (apps.apps instanceof List) ? apps.apps.collect { [id: it?.id, name: it?.name] } : null]
+        def out = [id: id, name: identity.name, apps: apps.apps.collect { [id: it?.id, name: it?.name] }]
         if (missing) out.missingFeatures = missing
         out
     }
-    // Each side's apps end up on the other hardware, so each loses what the other lacks.
-    def fromMissing = (review.original.features ?: []) - (review.replacement.features ?: [])
-    def toMissing = (review.replacement.features ?: []) - (review.original.features ?: [])
+    // Device-level difference: each side's apps move to the other hardware, so each side lists the
+    // functions that hardware lacks (whether an app uses them is not checked).
+    def fromMissing = review.original.features - review.replacement.features
+    def toMissing = review.replacement.features - review.original.features
     String missingNote = (fromMissing || toMissing) ?
-        " Check the apps under ${[fromMissing ? 'fromDevice' : null, toMissing ? 'toDevice' : null].findAll().join(' and ')}: the hardware they move to lacks the listed missingFeatures.".toString() : ""
+        " Check the apps under ${[fromMissing ? 'fromDevice' : null, toMissing ? 'toDevice' : null].findAll().join(' and ')}: the hardware they move to lacks the listed missingFeatures (whether an app uses them is not checked).".toString() : ""
     if (reviewOnly) {
         mcpLog("info", "device-swap", "Reviewed swap ${fromId} -> ${toId}")
         return [success: true, review: true,
@@ -4351,7 +4368,7 @@ Pre-flight (mandatory): 1) hub backup <24h (hub_create_backup); 2) review=true o
                 properties: [
                     fromDeviceId: [type: "string", description: "Device the apps use today (from hub_list_devices).[[FLAT_TRIM]] Its id keeps every app reference and takes on the replacement's identity.[[/FLAT_TRIM]]"],
                     toDeviceId: [type: "string", description: "Replacement device ID. Must share a function with fromDeviceId — on mismatch the error lists the compatible candidates."],
-                    review: [type: "boolean", description: "Read-only: list each device's apps and the functions they would lose, without swapping (no confirm)."],
+                    review: [type: "boolean", description: "Read-only: list each device's apps and the functions the hardware they would move to lacks, without swapping (no confirm)."],
                     confirm: [type: "boolean", description: "REQUIRED to apply (omit for review): confirms a hub backup exists (<24h) and the user approved the swap."]
                 ],
                 required: ["fromDeviceId", "toDeviceId"]

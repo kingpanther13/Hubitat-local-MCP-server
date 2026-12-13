@@ -190,8 +190,8 @@ def test_health_probes_require_completed_bounded_transport(method, failure):
             raise et.McpToolError(tool, "Unknown hub_get_device_health argument: staleHours. Note: for devices "
                                         "with no recent activity use hub_list_devices(staleHours=N)")
         if not args:
-            return {"checkedAt": "2026-12-13T00:00:00.000+0000",
-                    "note": "No check was requested. For devices with no recent activity use hub_list_devices(staleHours=24)"}
+            raise et.McpToolError(tool, "No check was requested. For devices with no recent activity use "
+                                        "hub_list_devices(staleHours=24)")
         return {"traceroute": {"host": args.get("tracerouteHost"), "output": "route"},
                 "pingGateway": {"output": "3 packets transmitted, 3 received"},
                 "speedtest": {"output": "download complete"}}
@@ -210,6 +210,31 @@ def test_health_probes_require_completed_bounded_transport(method, failure):
             invoke()
     else:
         invoke()
+
+
+@pytest.mark.parametrize("failure", ["accepts_stale_hours", "bare_call_not_refused", "empty_gateway_section"])
+def test_device_health_traceroute_catches_a_regressed_health_leg(failure):
+    def call_tool(tool, args):
+        assert tool == "hub_get_device_health"
+        if "staleHours" in args and failure != "accepts_stale_hours":
+            raise et.McpToolError(tool, "Unknown hub_get_device_health argument: staleHours. Note: for devices "
+                                        "with no recent activity use hub_list_devices(staleHours=N)")
+        if not args and failure != "bare_call_not_refused":
+            raise et.McpToolError(tool, "No check was requested. For devices with no recent activity use "
+                                        "hub_list_devices(staleHours=24)")
+        if args.get("pingGateway"):
+            return {"pingGateway": {} if failure == "empty_gateway_section" else {"output": "0% packet loss"}}
+        if args.get("tracerouteHost"):
+            return {"traceroute": {"host": args["tracerouteHost"], "output": "route"}}
+        return {"checkedAt": "2026-12-13T00:00:00.000+0000"}
+
+    runner = et.TestRunner.__new__(et.TestRunner)
+    runner.client = SimpleNamespace(
+        call_tool=call_tool, _last_continuation_rounds=0, _last_logical_elapsed=1.0,
+        _last_http_legs=[(1.0, 200, True)],
+    )
+    with pytest.raises(AssertionError):
+        runner.test_device_health_traceroute()
 
 
 @pytest.mark.parametrize("failure", [None, "slow_leg", "history", "accepts_bad_flag"])

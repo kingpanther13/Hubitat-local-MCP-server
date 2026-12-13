@@ -17,7 +17,9 @@ import support.ToolSpecBase
  * - toolGetMemoryHistory    -> hub_get_memory_history
  * - toolForceGarbageCollection -> hub_call_gc
  * - toolDeviceHealthCheck   -> hub_get_device_health (incl. the Troubleshooting Center:
- *                              includeTroubleshooting, resolvedSinceHours)
+ *                              includeTroubleshooting, resolvedSinceHours; a call with no
+ *                              option is refused, and the removed staleHours, includeHealthy
+ *                              and cursor arguments are refused with a pointer)
  * - toolGetRuleDiagnostics  -> hub_get_custom_rule (detailed=true)
  * - toolGetZwaveDetails     -> hub_get_radio_details (radio=zwave)
  * - toolGetZigbeeDetails    -> hub_get_radio_details (radio=zigbee)
@@ -488,24 +490,31 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
 
     // -------- toolDeviceHealthCheck --------
 
-    def "hub_get_device_health with no option returns checkedAt and a note naming the stale-device routes, with no hub read"() {
+    @Unroll
+    def "hub_get_device_health with no option is refused with the stale-device routes, with no hub read: #label"() {
         given:
         settingsMap.selectedDevices = [new TestDevice(id: 1, name: 'Fresh', label: 'Fresh Sensor')]
 
         when:
-        def result = script.toolDeviceHealthCheck([:])
+        script.toolDeviceHealthCheck(args)
 
         then:
-        result.keySet() == ['checkedAt', 'note'] as Set
-        result.checkedAt instanceof String
-        result.note.contains('hub_list_devices(staleHours=')
-        result.note.contains('includeTroubleshooting: true')
-        result.note.contains('pingGateway')
+        def ex = thrown(IllegalArgumentException)
+        ex.message.startsWith('No check was requested.')
+        ex.message.contains('hub_list_devices(staleHours=')
+        ex.message.contains('includeTroubleshooting: true')
+        ex.message.contains('pingGateway')
         hubGet.calls.isEmpty()
+
+        where:
+        label            | args
+        'no arguments'   | [:]
+        'every option off' | [pingHosts: [], pingGateway: false, speedtest: false, identifyHub: false, includeTroubleshooting: false]
+        'pingCount only' | [pingCount: 2]
     }
 
     @Unroll
-    def "hub_get_device_health via dispatch with no option is a successful note (useGateways=#useGateways)"() {
+    def "hub_get_device_health via dispatch with no option is an isError validation result (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
 
@@ -514,10 +523,10 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
 
         then:
         response.error == null
-        !response.result.isError
+        response.result.isError == true
         def inner = mcpDriver.parseInner(response)
-        inner.note.contains('hub_list_devices(staleHours=')
-        !inner.containsKey('summary')
+        inner.error.contains('No check was requested')
+        inner.error.contains('hub_list_devices(staleHours=')
         hubGet.calls.isEmpty()
 
         where:
@@ -525,7 +534,7 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
     }
 
     @Unroll
-    def "hub_get_device_health refuses the removed #name argument before any hub call, naming hub_list_devices (useGateways=#useGateways)"() {
+    def "hub_get_device_health refuses the removed #name argument before any hub call, with its pointer (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         hubGet.register('/hub/advanced/blinkLED') { params -> 'true' }
@@ -537,18 +546,30 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         response.result.isError == true
         def error = mcpDriver.parseInner(response).error
         error.contains("Unknown hub_get_device_health argument: ${name}")
-        error.contains('hub_list_devices(staleHours=N)')
-        error.contains('includeTroubleshooting: true')
+        error.contains('hub_list_devices(staleHours=N)') == staleHint
+        error.contains('troubleshootingCursor (with includeTroubleshooting: true)') == !staleHint
         hubGet.calls.isEmpty()
 
         where:
-        name             | value | useGateways
-        'staleHours'     | 24    | true
-        'includeHealthy' | true  | true
-        'cursor'         | ''    | true
-        'staleHours'     | 24    | false
-        'includeHealthy' | true  | false
-        'cursor'         | ''    | false
+        name             | value | useGateways || staleHint
+        'staleHours'     | 24    | true        || true
+        'includeHealthy' | true  | true        || true
+        'cursor'         | ''    | true        || false
+        'staleHours'     | 24    | false       || true
+        'includeHealthy' | true  | false       || true
+        'cursor'         | ''    | false       || false
+    }
+
+    def "staleHours and cursor together get both pointers"() {
+        when:
+        script.executeTool('hub_get_device_health', [staleHours: 24, cursor: '', identifyHub: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('Unknown hub_get_device_health arguments: cursor, staleHours')
+        ex.message.contains('hub_list_devices(staleHours=N)')
+        ex.message.contains('troubleshootingCursor')
+        hubGet.calls.isEmpty()
     }
 
     def "an unrelated unknown hub_get_device_health argument is refused without the stale-device note"() {
@@ -807,8 +828,11 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
     }
 
     def "hub_get_device_health without identifyHub does not hit the blinkLED endpoint or emit the field"() {
+        given:
+        hubGet.register('/hub/networkTest/ping/gateway') { params -> '3 packets transmitted, 3 received' }
+
         when:
-        def result = script.toolDeviceHealthCheck([:])
+        def result = script.toolDeviceHealthCheck([pingGateway: true])
 
         then:
         !result.containsKey('identifyHubTriggered')
@@ -823,7 +847,9 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         when:
         def result = script.toolDeviceHealthCheck([identifyHub: true])
 
-        then:
+        then: 'the only requested check failed, so the call fails and keeps the section'
+        result.success == false
+        result.error == 'Every requested check failed: identifyHub.'
         result.identifyHubTriggered == false
         result.identifyHubError == 'LED unavailable'
     }
@@ -1608,14 +1634,15 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
     def 'includeTroubleshooting #label does not read the Troubleshooting Center'() {
         given:
         devices(false)
+        hubGet.register('/hub/networkTest/ping/gateway') { '0% packet loss' }
 
         when:
-        def result = script.toolDeviceHealthCheck(args)
+        def result = script.toolDeviceHealthCheck(args + [pingGateway: true])
 
         then:
         !hubGet.calls.any { it.path == CHECKINS }
         !result.containsKey('troubleshootingCenter')
-        hubGet.calls.isEmpty()
+        hubGet.calls*.path == ['/hub/networkTest/ping/gateway']
 
         where:
         label     | args
@@ -1797,15 +1824,25 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         given:
         devices(false)
         hubGet.register(CHECKINS, handler)
+        hubGet.register('/hub/advanced/blinkLED') { 'true' }
 
         when:
-        def result = script.toolDeviceHealthCheck([includeTroubleshooting: true])
+        def result = script.toolDeviceHealthCheck([includeTroubleshooting: true, identifyHub: true])
 
         then:
         result.checkedAt instanceof String
         result.troubleshootingCenter.keySet() == ['error', 'note'] as Set
         result.troubleshootingCenter.note.contains('2.5.3')
+        result.identifyHubTriggered == true
         !result.containsKey('success')
+
+        when: 'the Troubleshooting Center was the only check'
+        def alone = script.toolDeviceHealthCheck([includeTroubleshooting: true])
+
+        then:
+        alone.success == false
+        alone.error == 'Every requested check failed: includeTroubleshooting.'
+        alone.troubleshootingCenter.keySet() == ['error', 'note'] as Set
 
         where:
         label         | handler

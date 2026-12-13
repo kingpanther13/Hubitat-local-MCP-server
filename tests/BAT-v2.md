@@ -1107,7 +1107,7 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 }
 ```
 
-**Expected v0.8.0**: Discovers `hub_read_diagnostics` → `hub_get_device_health` (also in `hub_manage_diagnostics` via multi-membership).
+**Expected v0.8.0**: Discovers `hub_read_diagnostics` → `hub_get_device_health(includeTroubleshooting: true)` (also in `hub_manage_diagnostics` via multi-membership) and/or `hub_read_devices` → `hub_list_devices(staleHours=N)`, as in T76. A `hub_get_device_health` call with no option, or with `staleHours`, is refused with an error naming `hub_list_devices(staleHours=N)`.
 
 ### T51 — Discover hub_get_logs(mode='mcp') (hub_manage_logs)
 
@@ -1359,7 +1359,7 @@ Casual natural language prompts that must route to the correct tool/gateway.
 }
 ```
 
-**Expected**: Routes to `hub_list_devices(staleHours=N)` (devices with no activity in N hours) and/or `hub_get_device_health(includeTroubleshooting: true)` (the hub's own silent-device findings). `hub_get_device_health` takes no `staleHours`: a call passing it is refused with an error naming `hub_list_devices(staleHours=N)`, and a call with no option returns only `checkedAt` and a note.
+**Expected**: Routes to `hub_list_devices(staleHours=N)` (devices with no activity in N hours) and/or `hub_get_device_health(includeTroubleshooting: true)` (the hub's own silent-device findings). `hub_get_device_health` takes no `staleHours`: a call passing it, or a call with no option, is refused with an error naming `hub_list_devices(staleHours=N)`.
 With "...and what does the hub's Troubleshooting Center say?" the call adds `includeTroubleshooting: true`; the result carries `troubleshootingCenter` (findings, appFindings, generalFindings, settings; no history).
 
 ### T227 — "Ping my router" → hub_get_device_health

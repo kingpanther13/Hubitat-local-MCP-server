@@ -445,7 +445,8 @@ private Map _hubReadSnapshot(Map query, Map args, Map deviceRead) {
     synchronized (NATIVE_LOG_SNAPSHOTS) {
         NATIVE_LOG_SNAPSHOTS.entrySet().findAll { entry ->
             Map value = entry.value as Map
-            // Health permits serial 30s traceroute + 30s gateway ping + 90s speedtest + ping work.
+            // Health permits serial 30s traceroute + 30s gateway ping + 90s speedtest + ping work, plus
+            // the Troubleshooting Center scan and the LED blink.
             // Retention outlasts those HTTP deadlines; it is not a worker cancellation timer.
             long pendingTtl = value.work?.tool == "hub_get_device_health" ? 240000L : 90000L
             long ttl = value.pending == true ? pendingTtl : 30000L
@@ -1869,6 +1870,9 @@ def toolDeviceHealthCheck(args) {
     if (args.includeTroubleshooting != null && !(args.includeTroubleshooting instanceof Boolean)) {
         throw new IllegalArgumentException("includeTroubleshooting must be a boolean (got ${args.includeTroubleshooting})")
     }
+    if (args.pingGateway != null && !(args.pingGateway instanceof Boolean)) {
+        throw new IllegalArgumentException("pingGateway must be a boolean (got ${args.pingGateway})")
+    }
     def resolvedHours = args.resolvedSinceHours
     if (resolvedHours != null) {
         if (args.includeTroubleshooting != true) throw new IllegalArgumentException("resolvedSinceHours needs includeTroubleshooting=true")
@@ -1885,60 +1889,45 @@ def toolDeviceHealthCheck(args) {
         }
     }
 
+    // Validated before any read: the Troubleshooting Center read and the pings run first below.
+    String tracerouteHost = null
+    if (args?.tracerouteHost != null) {
+        tracerouteHost = args.tracerouteHost.toString().trim()
+        // Same dotted-quad IPv4 validation runPingChecks uses; hostnames are rejected
+        // (the hub's traceroute endpoint takes a literal IPv4 in the path).
+        if (!(tracerouteHost ==~ /^(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)$/)) {
+            throw new IllegalArgumentException("traceroute must be a dotted-quad IPv4 literal (hostnames not supported, pass an IP), got '${tracerouteHost}'")
+        }
+    }
+
+    if (!pingHosts && args.pingGateway != true && tracerouteHost == null && args.speedtest != true &&
+            args.identifyHub != true && args.includeTroubleshooting != true) {
+        throw new IllegalArgumentException("No check was requested. For devices with no recent activity use hub_list_devices(staleHours=24); " +
+            "for the hub's own device findings pass includeTroubleshooting: true; for network checks pass pingHosts, pingGateway, tracerouteHost or speedtest.")
+    }
+
     // Read before the probes: an out-of-range cursor is refused before the LED blinks.
     Map troubleshooting = args.includeTroubleshooting ?
         _pageTroubleshooting(_troubleshootingCenter((Number) resolvedHours), (String) tcCursor) : null
 
     def pingResults = pingHosts ? runPingChecks(pingHosts, pingCount) : null
 
-    // Optional WAN/route network diagnostics, both read-only (GET, no hub mutation).
+    // Optional WAN/route network diagnostics, each read-only (GET, no hub mutation).
     Map tracerouteResult = null
-    if (args?.tracerouteHost != null) {
-        def host = args.tracerouteHost.toString().trim()
-        // Same dotted-quad IPv4 validation runPingChecks uses; hostnames are rejected
-        // (the hub's traceroute endpoint takes a literal IPv4 in the path).
-        if (!(host ==~ /^(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)$/)) {
-            throw new IllegalArgumentException("traceroute must be a dotted-quad IPv4 literal (hostnames not supported, pass an IP), got '${host}'")
-        }
-        def endpoint = "/hub/networkTest/traceroute/${host}"
-        tracerouteResult = [host: host, endpoint: endpoint]
-        try {
-            def txt = hubInternalGet(endpoint, [:], 30)
-            tracerouteResult.output = txt?.take(8000)
-        } catch (Exception e) {
-            tracerouteResult.error = "traceroute failed: ${e.message}"
-            mcpLog("warn", "monitoring", "hub_get_device_health traceroute to ${host} failed: ${e.message}")
-        }
+    if (tracerouteHost != null) {
+        String endpoint = "/hub/networkTest/traceroute/${tracerouteHost}".toString()
+        tracerouteResult = [host: tracerouteHost] +
+            _healthTextProbe(endpoint, "traceroute", "traceroute") { hubInternalGet(endpoint, [:], 30) }
     }
 
     // The hub's Network Test page pings its default gateway through this endpoint (plain text).
-    Map pingGatewayResult = null
-    if (args?.pingGateway == true) {
-        def endpoint = "/hub/networkTest/ping/gateway"
-        pingGatewayResult = [endpoint: endpoint]
-        try {
-            def txt = hubInternalGet(endpoint, [:], 30)
-            pingGatewayResult.output = txt?.take(8000)
-        } catch (Exception e) {
-            pingGatewayResult.error = "gateway ping failed: ${e.message}"
-            mcpLog("warn", "monitoring", "hub_get_device_health gateway ping failed: ${e.message}")
-        }
-    }
+    Map pingGatewayResult = args?.pingGateway == true ?
+        _healthTextProbe("/hub/networkTest/ping/gateway", "gateway ping", "gateway ping log") { hubInternalGet("/hub/networkTest/ping/gateway", [:], 30) } : null
 
-    Map speedtestResult = null
-    if (args?.speedtest == true) {
-        def endpoint = "/hub/networkTest/speedtest"
-        speedtestResult = [endpoint: endpoint]
-        try {
-            // Synchronous WAN download test (~10 MB from a fixed Hubitat S3 URL). Slow links are
-            // exactly what's being diagnosed, so allow 90s -- 10 MB under ~1 Mbps exceeds the 30s default.
-            def txt = hubInternalGet(endpoint, [:], 90)
-            speedtestResult.output = txt?.take(8000)
-        } catch (Exception e) {
-            speedtestResult.error = "speedtest failed: ${e.message}"
-            mcpLog("warn", "monitoring", "hub_get_device_health speedtest failed: ${e.message}")
-        }
-    }
+    // Synchronous WAN download test (~10 MB from a fixed Hubitat S3 URL). Slow links are
+    // exactly what's being diagnosed, so allow 90s -- 10 MB under ~1 Mbps exceeds the 30s default.
+    Map speedtestResult = args?.speedtest == true ?
+        _healthTextProbe("/hub/networkTest/speedtest", "speedtest", "speedtest log") { hubInternalGet("/hub/networkTest/speedtest", [:], 90) } : null
 
     Map identifyHubFields = null
     if (args?.identifyHub == true) {
@@ -1959,11 +1948,36 @@ def toolDeviceHealthCheck(args) {
     if (speedtestResult != null) result.speedtest = speedtestResult
     if (identifyHubFields != null) result.putAll(identifyHubFields)
     if (troubleshooting != null) result.troubleshootingCenter = troubleshooting
-    if (result.size() == 1) {
-        result.note = "No check was requested. For devices with no recent activity use hub_list_devices(staleHours=24); " +
-            "for the hub's own device findings pass includeTroubleshooting: true; for network checks pass pingHosts, pingGateway, tracerouteHost or speedtest."
+
+    // A reachable host that does not answer is a result; only a probe that could not run failed.
+    Map failed = [pingHosts: pingResults != null && pingResults.every { it.error != null },
+                  pingGateway: pingGatewayResult?.error != null,
+                  tracerouteHost: tracerouteResult?.error != null,
+                  speedtest: speedtestResult?.error != null,
+                  identifyHub: identifyHubFields?.identifyHubTriggered == false,
+                  includeTroubleshooting: troubleshooting?.error != null]
+    int requested = [pingResults, pingGatewayResult, tracerouteResult, speedtestResult, identifyHubFields, troubleshooting].count { it != null }
+    List failedChecks = failed.findAll { it.value }.collect { it.key }
+    if (failedChecks.size() == requested) {
+        return [success: false, error: "Every requested check failed: ${failedChecks.join(', ')}.".toString(),
+                note: "Each section below carries the hub's error. Check that the hub is reachable, then retry the checks that failed."] + result
     }
     return result
+}
+
+// One plain-text Network Test read: output on success, error when the request fails or the body is blank.
+private Map _healthTextProbe(String endpoint, String label, String emptyName, Closure fetch) {
+    Map out = [endpoint: endpoint]
+    try {
+        def txt = fetch()
+        if (txt?.toString()?.trim()) out.output = txt.toString().take(8000)
+        else out.error = "the hub returned an empty ${emptyName}".toString()
+    } catch (Exception e) {
+        String msg = e.message ?: e.toString()
+        out.error = "${label} failed: ${msg}".toString()
+        mcpLog("warn", "monitoring", "hub_get_device_health ${label} ${endpoint} failed: ${msg}")
+    }
+    return out
 }
 
 def runPingChecks(List rawHosts, Integer count) {
@@ -3042,7 +3056,7 @@ def _getAllToolDefinitions_partDiagnostics() {
         ],
         [
             name: "hub_get_device_health",
-            description: "Hub network diagnostics (ping LAN hosts or the default gateway, traceroute, WAN speedtest, identify-LED blink) and, with includeTroubleshooting, the hub's own Troubleshooting Center findings (silent devices, low battery, weak signal, rules with no trigger evidence). Run any combination; a call with no option only returns a note. For devices with no activity in N hours use hub_list_devices(staleHours=N).",
+            description: "Hub network diagnostics (ping LAN hosts or the default gateway, traceroute, WAN speedtest, identify-LED blink) and, with includeTroubleshooting, the hub's own Troubleshooting Center findings (silent devices, low battery, weak signal, rules with no trigger evidence). Run any combination; a call with no option is refused. For devices with no activity in N hours use hub_list_devices(staleHours=N).",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -3222,9 +3236,10 @@ def _readOnlyToolNames_partDiagnostics() {
         // hub_get_metrics is read by default (recordSnapshot defaults false;
         // pass recordSnapshot=true to also persist a CSV snapshot to File Manager).
         "hub_get_metrics",
-        // hub_get_device_health has an optional identifyHub LED blink, but its
-        // primary mode is network probes + Troubleshooting Center reads; treating as read
-        // matches user expectation for a "health check" tool.
+        // hub_get_device_health has an optional identifyHub LED blink, and its Troubleshooting
+        // Center read updates the last-seen time of open history entries as opening that page
+        // does, but its primary mode is network probes + Troubleshooting Center reads; treating
+        // as read matches user expectation for a "health check" tool.
         "hub_get_device_health"
     ]
 }

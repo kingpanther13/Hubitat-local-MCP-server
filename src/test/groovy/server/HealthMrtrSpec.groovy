@@ -75,14 +75,32 @@ class HealthMrtrSpec extends ToolSpecBase {
         payload.pingGateway.output == 'original gateway ping'
         payload.remove('mrtr')
         mcpDriver.parseInner(replay) == payload
-        hubGet.calls*.path == ['/hub/networkTest/traceroute/8.8.8.8',
-            '/hub/networkTest/ping/gateway', '/hub/advanced/blinkLED']
+        hubGet.calls*.path.sort() == ['/hub/advanced/blinkLED', '/hub/networkTest/ping/gateway',
+            '/hub/networkTest/traceroute/8.8.8.8']
         !JsonOutput.toJson(atomicStateMap.mrtrRequests).contains('original route')
         !JsonOutput.toJson(payload).contains('readSnapshotFetchedAt')
         script._activeWrites().empty
 
         where:
         outer << ['hub_get_device_health', 'hub_read_diagnostics', 'hub_manage_diagnostics']
+    }
+
+    def 'a budgeted health call with a removed argument is refused at once, with no worker queued: #outer'() {
+        when:
+        def response = call(outer, [staleHours: 24, identifyHub: true])
+
+        then:
+        response.error == null
+        response.result.resultType == 'complete'
+        response.result.isError == true
+        response.result.requestState == null
+        mcpDriver.parseInner(response).error.contains('hub_list_devices(staleHours=N)')
+        runInMillisCalls.empty
+        hubGet.calls.empty
+        script._activeWrites().empty
+
+        where:
+        outer << ['hub_get_device_health', 'hub_read_diagnostics']
     }
 
     def 'a fast health worker answers once and a new call fetches again'() {

@@ -50,10 +50,14 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
     }
 
     private static String reviewJson(Map o = [:]) {
-        JsonOutput.toJson([
+        Map body = [
             original   : [apps: APPS + [[id: 40, name: 'Swap Rule']], id: 101, features: o.features ?: ['Switch'], name: 'BAT Swap Source'],
             token      : TOKEN,
-            replacement: [apps: APPS, id: o.toId ?: 202, features: o.toFeatures ?: ['Switch'], name: 'BAT Swap Target']].findAll { it.key != o.without })
+            replacement: [apps: APPS, id: o.toId ?: 202, features: o.toFeatures ?: ['Switch'], name: 'BAT Swap Target']].findAll { it.key != o.without }
+        // drop: 'part.field' removes one field; set: [part.field: value] replaces it.
+        if (o.drop) { def (part, field) = o.drop.tokenize('.'); body[part].remove(field) }
+        o.set?.each { k, v -> def (part, field) = k.tokenize('.'); body[part][field] = v }
+        JsonOutput.toJson(body)
     }
 
     private List captureLogs() {
@@ -116,7 +120,7 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "each side names the functions its apps lose on the other hardware: #label (review=#review)"() {
+    def "each side names the functions the hardware its apps move to lacks: #label (review=#review)"() {
         given:
         enableWriteWithBackup()
         registerDevices()
@@ -212,11 +216,42 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
         then:
         def ex = thrown(IllegalArgumentException)
         ex.message.contains('confirm=true')
+        ex.message.endsWith('Or pass review: true to preview the swap without changing anything.')
         hubGet.calls.empty
         posts.empty
 
         where:
         review << [false, 'true']
+    }
+
+    @spock.lang.Unroll
+    def "a review that lacks #field swaps nothing and points at the relationships read (review=#review)"() {
+        given:
+        def logged = captureLogs()
+        enableWriteWithBackup()
+        registerDevices()
+        hubGet.register(PATH) { params -> reviewJson(answer) }
+
+        when:
+        def result = script.toolCallDeviceSwap([fromDeviceId: '101', toDeviceId: '202'] + (review ? [review: true] : [confirm: true]))
+
+        then:
+        result.success == false
+        result.error == "The hub's swap review for devices 101 and 202 lacked ${field}.".toString()
+        result.note.startsWith('Nothing was swapped.')
+        result.note.contains("hub_get_device(mode='details', sections=['relationships'])")
+        !(JsonOutput.toJson(result) + logged).contains(TOKEN)
+        hubGet.calls*.path == [PATH]
+        posts.empty
+
+        where:
+        [field, answer, review] << [
+            ['original.apps', [drop: 'original.apps']],
+            ['replacement.apps', [drop: 'replacement.apps']],
+            ['original.features', [drop: 'original.features']],
+            ['replacement.features', [set: ['replacement.features': 'Switch']]],
+            ['original.apps, replacement.features', [set: ['original.apps': null, 'replacement.features': [:]]]],
+        ].collectMany { row -> [false, true].collect { row + [it] } }
     }
 
     @spock.lang.Unroll
@@ -426,7 +461,10 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
 
         then:
         def ex = thrown(IllegalArgumentException)
+        ex.message.startsWith('SAFETY CHECK FAILED')
         ex.message.contains('confirm=true')
+        ex.message.endsWith('Or pass review: true to preview the swap without changing anything.')
+        hubGet.calls.empty
     }
 
     def "confirm without a recent backup throws BACKUP REQUIRED"() {
@@ -436,9 +474,10 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
         when:
         script.toolCallDeviceSwap([fromDeviceId: '101', toDeviceId: '202', confirm: true])
 
-        then:
+        then: 'the review hint is only for a missing confirm'
         def ex = thrown(IllegalArgumentException)
         ex.message.contains('BACKUP REQUIRED')
+        !ex.message.contains('review: true')
     }
 
     @spock.lang.Unroll
@@ -453,6 +492,7 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
         response.error == null
         response.result.isError == true
         mcpDriver.parseInner(response).error.contains('confirm=true')
+        mcpDriver.parseInner(response).error.contains('Or pass review: true to preview the swap without changing anything.')
 
         where:
         useGateways << [true, false]
