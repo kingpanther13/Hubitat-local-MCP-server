@@ -22,7 +22,7 @@
 # (polling) and claims it the moment it frees, the holder's TTL lapses, OR the holding CI run is
 # found to have finished — a stranded lease from a hard-killed cancellation (GitHub can force-kill
 # a cancelled job's `if: always()` release step) is reclaimed at once instead of waiting out its
-# 30-min TTL. A run blocked by a manual hub session that GitHub's `concurrency` group can't see (a
+# 120-min TTL. A run blocked by a manual hub session that GitHub's `concurrency` group can't see (a
 # human holding the lease by hand) still starts on its own instead of needing a re-run. Cross-PR CI queueing
 # is GitHub native concurrency's job now (the hub-e2e-serialized group), not the lease's. A brief
 # read failure or a malformed/corrupt lease value mid-wait is polled through, never treated as
@@ -41,7 +41,7 @@ set -euo pipefail
 BY="${1:?Usage: $0 <by-identifier>}"
 : "${WATCHDOG_URL:?WATCHDOG_URL env var required (watchdog v3 cloud OAuth URL with access_token)}"
 
-LEASE_DURATION_MIN=30
+LEASE_DURATION_MIN=120
 LEASE_WAIT_TIMEOUT_S="${LEASE_WAIT_TIMEOUT_S:-14400}"
 LEASE_UNREACHABLE_TIMEOUT_S="${LEASE_UNREACHABLE_TIMEOUT_S:-120}"
 LEASE_POLL_INTERVAL_S="${LEASE_POLL_INTERVAL_S:-30}"
@@ -103,7 +103,7 @@ set_lease_value() {
 }
 
 # True (exit 0) ONLY when the lease holder is a GitHub Actions run that has already FINISHED, so
-# its lease is stranded and reclaimable NOW rather than after the full 30-min TTL. This is the
+# its lease is stranded and reclaimable NOW rather than after the full 120-min TTL. This is the
 # safety net for a cancelled run: GitHub sends SIGINT->SIGTERM->kill within ~10s and hard-caps
 # cleanup at 5 min, so a cancelled job's `if: always()` lease-release can be force-killed before
 # it runs, leaving the lease held until its TTL. Fail-CLOSED: a holder that isn't a `ci-run-<N>`
@@ -230,12 +230,12 @@ set_lease_value "$CLAIM_JSON" || { echo "::error::The watchdog did not confirm t
 # Post-write race-check: re-read after a short delay. If "by" isn't us, someone else's claim
 # landed last and stole the lease — abort. Ride out a lone transient read failure here the way
 # the wait loop does (one retry) so a blip in this 2s window doesn't fail a claim that actually
-# landed; a sustained failure still aborts safely (the 30-min TTL bounds the lease we wrote).
+# landed; a sustained failure still aborts safely (the 120-min TTL bounds the lease we wrote).
 sleep "$VERIFY_SLEEP_S"
 if ! AFTER="$(get_lease_value)"; then
   echo "::warning::Post-write verify read failed transiently; re-reading once."
   sleep "$VERIFY_SLEEP_S"
-  AFTER="$(get_lease_value)" || { echo "::error::Could not re-read the lease to verify our claim after writing; aborting (the 30-min TTL bounds the lease we wrote)."; exit 1; }
+  AFTER="$(get_lease_value)" || { echo "::error::Could not re-read the lease to verify our claim after writing; aborting (the 120-min TTL bounds the lease we wrote)."; exit 1; }
 fi
 AFTER_BY="$(printf '%s' "$AFTER" | jq -r '.by // ""' 2>/dev/null || echo "")"
 

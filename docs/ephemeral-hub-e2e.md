@@ -151,6 +151,11 @@ only when the provider run succeeded, failure when it did not complete within th
 not be read, or was never started while that job ran. The PR's own `e2e` job cannot change that
 status.
 
+The provider run is a separate run in another repository, so cancelling the requesting run, by
+hand or by a later commit, does not stop it. Each `request-hub` job therefore ends with a step that
+runs only on cancellation and cancels the unfinished provider runs it dispatched, found by the
+test run's ID and kind in their names (`request_ephemeral_hub.sh cancel`).
+
 The `e2e` job waits up to 35 minutes for that artifact and applies the same entry check. It prints
 the three logs with workflow commands disabled, writes the counts and failed tests to the step
 summary, and uploads the files as its results. It passes only when `e2e.status` and `sdk.status`
