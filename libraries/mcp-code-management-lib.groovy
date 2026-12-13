@@ -767,10 +767,11 @@ private Object _appConfigDisplayMasked(Object node, Map mask, String key, boolea
 
 // An input whose value is one of its choices (an option key, device ids, mode ids), sent back as it stands. Every
 // form field carries an options key, so only a non-empty one counts.
+// A toggle counts: its value is only true or false, never a secret, though a secret elsewhere can hold the same word.
 boolean _appConfigChoiceInput(Map field) {
     String type = field.type?.toString()
     def options = field.options
-    ((options instanceof Collection || options instanceof Map) && !options.isEmpty()) || _nrIsDeviceType(type) || type == 'mode' || field.selected != null
+    ((options instanceof Collection || options instanceof Map) && !options.isEmpty()) || _nrIsDeviceType(type) || type in ['mode', 'bool'] || field.selected != null
 }
 
 // The text values (minLength characters or more) that masking replaced, each -> its marker: raw beside its masked copy,

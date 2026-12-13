@@ -6940,6 +6940,7 @@ def pageMore() {
         section {
             input "note2", "text", title: "Second note", required: false
             input "usePassword", "bool", title: "Use password", required: false
+            input "authToken2", "text", title: "Second token", required: false
         }
     }
 }
@@ -7032,6 +7033,16 @@ def updated() {}
             for where, text in (("configPageError", boom_config.get("configPageError")), ("the form", boom_form.get("error")),
                                 ("the update", boom_update.get("error"))):
                 assert "***redacted (password)***" in str(text), f"{where} did not carry the masked page error: {text}"
+            # A toggle beside a credential holding the same word reads as stored, in the page and in the form.
+            same = self._native_app("update", {"fields": {"authToken2": "true"}, "page": "pageMore"}, instance_id)
+            assert same.get("success") is True, f"storing the second token failed: {same}"
+            more_config = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance_id, "pageName": "pageMore"}})
+            more_form = self._native_app_form(instance_id, {"kind": "open", "page": "pageMore"})
+            for where, rows in (("hub_get_app_config", [i for s in (more_config.get("page") or {}).get("sections", []) for i in s.get("inputs", [])]),
+                                ("the form", more_form.get("fields", []))):
+                values = {r.get("name"): r.get("value") for r in rows if r.get("name") in ("usePassword", "authToken2")}
+                assert str(values.get("usePassword")).lower() == "true" and values.get("authToken2") == "***redacted (password)***", \
+                    f"{where} masked the toggle or showed the token: {values}"
             # A board pin and a status code next to a credential word are not credentials.
             assert named.get("doorLedPin") == "13" and named.get("lockErrorCode") == "E42", \
                 f"includeSettings hid a board pin or status code: {named}"

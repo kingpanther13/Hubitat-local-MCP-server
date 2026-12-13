@@ -1247,6 +1247,25 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         script.toolGetAppConfig([appId: 35, includeSettings: true]).settings == [brokerPw: '***redacted (password)***', authToken: '***redacted (password)***']
     }
 
+    // Live: a toggle beside a credential holding the same word read as the marker.
+    def "a toggle's value reads as stored when a secret on the page holds the same word"() {
+        given:
+        settingsMap.enableRead = true
+        def sections = [[title: '', input: [[name: 'usePassword', type: 'bool', title: 'Use'], [name: 'lockPin', type: 'text', title: 'PIN']],
+            body: [[element: 'paragraph', description: 'PIN is true']]]]
+        hubGet.register('/installedapp/configure/json/35') { params ->
+            makeAppConfigJson([configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: sections],
+                               settings: [usePassword: 'true', lockPin: 'true']])
+        }
+
+        when:
+        def result = script.toolGetAppConfig([appId: 35])
+
+        then:
+        result.page.sections[0].inputs.collectEntries { [(it.name): it.value.toString()] } == [usePassword: 'true', lockPin: '***redacted (password)***']
+        result.page.sections[0].paragraphs == ['PIN is ***redacted (password)***']
+    }
+
     // Live: the 2 in a Set Variable "Token" action read as a secret, and masked the 2 in unrelated text too.
     @spock.lang.Unroll
     def "a Rule Machine token position reads as stored and masks nothing (#flags)"() {
