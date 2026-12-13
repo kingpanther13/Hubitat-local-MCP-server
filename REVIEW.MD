@@ -20,27 +20,29 @@ A finding that has not been verified live means nothing until someone verifies i
 
 ## Review state
 
-Every real finding is expected to be fixed in the PR before it merges (`AGENTS.md` § PR workflow). No finding is advisory: a custom check below, a tool-design rule or a wording fix is asked for the same way a bug is.
+Every real finding is expected to be fixed in the PR before it merges (`AGENTS.md` § No deferrals). No finding is advisory: a custom check below, a tool-design rule or a wording fix is asked for the same way a bug is. The one thing not to raise is a purely cosmetic point, style or formatting that changes neither behaviour nor meaning: an author may drop one.
 
-- Post "Request changes" while any finding stands that should hold up the merge. This is the normal state for a review that has findings.
-- Post "Approve" only when nothing should hold up the merge.
-- The state is the reviewer's call. The two lines above are the default, and a reviewer may post a different state where they judge it right: a "Comment" review that only asks questions, or an approval with a small finding left over, which then goes into the next push if one is coming. An AI agent drafting a review for a person's account asks that person which state to post.
+- Post "Request changes" while any real finding stands. This is the normal state for a review that has findings.
+- Post "Approve" only when none stands, or when a human has deferred what is left (see below). An approved PR is merged, not pushed to.
+- The state is the reviewer's call. The two lines above are the default, and a reviewer may post a different state where they judge it right, such as a "Comment" review that only asks questions. An AI agent drafting a review for a person's account asks that person which state to post.
 
 Severity labels say how serious a finding is, not whether it gets fixed. Label documentation-only and wording findings as nitpicks, not Minor or Major, so they are batched into a push that is happening anyway rather than restart the full e2e run for one sentence.
 
-When everything else is settled and only small findings remain, a human reviewer or contributor may choose to defer them rather than spend a CI cycle; a documentation-only fix is the usual case. An AI agent never makes that choice on a person's behalf: it raises the finding, fixes it, or asks.
+When everything else is settled and only small findings remain, a human maintainer or the owner may defer them rather than spend a CI cycle, and the owner has the final say. A deferred finding goes into an issue or another open PR, never only into a comment. A documentation-only finding left at that point always goes to another PR: a settled PR is not pushed for one. An AI agent never makes that choice on a person's behalf: it raises the finding, fixes it, or asks.
+
+Ask for the missing work, not for a note of where it will go. A PR body, comment or reply that lists work as left, as later or as another PR's job is a finding: ask for that work in this PR. Do not offer a stack for work a review adds. It goes into the PR, whatever its size (`AGENTS.md` § One issue, one PR).
 
 ### Problems that were there before the PR
 
-A problem that predates the PR is still a finding when it is in a file the PR edits, or one or two files away and made wrong by the change (`AGENTS.md` § Boy Scout rule and scope). Raise it and expect it fixed in the same PR. List these findings apart from the ones the PR introduced and cite the Boy Scout rule, so the author knows why they are asked to fix code they did not break.
+A small problem you find while reviewing is still a finding when it predates the PR, sits outside its diff or has nothing to do with its change (`AGENTS.md` § Boy Scout rule and scope). Raise it and expect it fixed in the same PR. List these findings apart from the ones the PR introduced and cite the Boy Scout rule, so the author knows why they are asked to fix code they did not break.
 
-An AI agent does not wave a real finding through as "non-blocking", "follow-up", "pre-existing" or "out of scope". A human may use those terms: deferring is their choice, as described above. When the fix is large (a broad surface, a separate subsystem), say so in the finding: the owner decides whether it is fixed here or elsewhere.
+An AI agent does not wave a real finding through as "non-blocking", "follow-up", "pre-existing", "unrelated" or "out of scope". A human maintainer or the owner may defer one, as described above. When the fix is large (more than about 500 added lines), say so in the finding: a human maintainer or the owner decides whether it is fixed here or goes into an issue.
 
 ### Pushback and re-review
 
 Pushback is expected. When the author pushes back, check their evidence. Withdraw the finding and say so when they are right; keep it, with what you ran, when they are not. Disagreeing does not close a finding, and a finding is not kept alive without evidence.
 
-A review is not finished when it is posted. After the author pushes fixes or replies, review again: check each earlier finding against the new head, resolve the threads that are fixed, and review what the push changed. Repeat until nothing should hold up the merge, then approve. A reviewer who requested changes owes the re-review that clears it.
+A review is not finished when it is posted. After the author pushes fixes or replies, review again: check each earlier finding against the new head, resolve the threads that are fixed, and review what the push changed. Repeat until no real finding stands, or a human has deferred what is left, then approve. A reviewer who requested changes owes the re-review that clears it.
 
 ## Regressions to check for first
 
@@ -68,11 +70,11 @@ Link to these docs from your review comments when relevant; do not paste their c
 
 ## Dependency-bot exemption
 
-PRs authored by `dependabot[bot]` or `renovate[bot]` are automatic dependency updates. They do not carry user-facing release notes by design. **Skip custom checks 1–3** for those PRs and continue your normal code review.
+PRs authored by `dependabot[bot]` or `renovate[bot]` are automatic dependency updates. They do not carry user-facing release notes by design and close no issue. **Skip custom checks 1–3 and 7** for those PRs and continue your normal code review.
 
 ## Custom review checks
 
-A mismatch found by one of the checks below is a finding like any other (see [Review state](#review-state)). Checks 3 and 4 are judgement calls: say what in the diff led you to the finding, so the author can show where you misread it.
+A mismatch found by one of the checks below is a finding like any other (see [Review state](#review-state)). Checks 3, 4 and 7 are judgement calls: say what in the diff led you to the finding, so the author can show where you misread it.
 
 ### 1. Release Notes section presence
 
@@ -131,6 +133,16 @@ Flag any new version check, fallback or alternate code path whose only purpose i
 
 A PR that changes code a hub runs (the server app, the rule app or a library) needs a live test on a physical Hubitat hub before it merges (`CONTRIBUTING.md` § Live testing on a physical hub). Check that the PR's Testing section says what was run on the hub and at which commit, or asks a maintainer to run it. If it says neither, ask the author which applies. A note asking a maintainer to run the test is a valid answer, not a finding against the author. The live test is then still owed before merge, so say in the review that it is outstanding.
 
+### 7. The PR closes its issue
+
+Generally a PR closes its issue (`AGENTS.md` § One issue, one PR). Read the linked issue's body and comments and compare its items with the diff. Raise a finding, and ask for the remaining items in this PR, when:
+
+- the PR says `Part of #N`, `Refs #N` or similar, and is neither one of a named stack nor a part of an issue whose body says it takes several PRs;
+- the PR says `Closes #N` and an item of the issue is not in the diff;
+- a PR on an issue that takes several PRs leaves out something from the part it claims.
+
+Judge a PR in a stack together with the rest of its stack, not against the whole issue on its own. Name the item you believe is missing.
+
 ## What not to raise
 
 Each bullet below is a settled project decision. Do not raise a finding that only restates it. Each is scoped: outside that scope, review normally, and a real bug is still a real bug. If you believe a case below does happen, name the hub response or tool call that triggers it so the author can reproduce it live.
@@ -164,7 +176,7 @@ Each bullet below is a settled project decision. Do not raise a finding that onl
 - Only current stable firmware is supported (check 5), and only Rule Machine 5.1. Older Rule Machine versions are deprecated and not supported. Do not cite an older Rule Machine or Visual Rules Builder version in a finding, and do not ask for handling, fallbacks, backups or BAT grading branches for one.
 - `hubitat-mcp-rule.groovy` and the `custom_*` tools are a legacy engine: bug fixes only, no new features, no new E2E or BAT coverage. Do not ask for new behaviour or tests there, or for new code that handles interplay with it; suggest the native Rule Machine side instead.
 - Do not ask for `outputSchema` or `structuredContent`; the project does not use them.
-- When the PR body says the PR supersedes or folds in other work, or a `Closes` link is intentional, treat that scope as approved. Do not ask to split it out.
+- When the PR body says the PR supersedes or folds in other work, or a `Closes` link is intentional, treat that scope as approved. Do not ask to split it out, and do not ask for a large PR to be split into smaller ones: one larger diff is preferred to several PRs.
 
 ### Tests and CI
 

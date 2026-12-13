@@ -40,12 +40,22 @@ Use [`.github/pull_request_template.md`](.github/pull_request_template.md) and k
 
 - **Summary** — 1–3 bullets, what and why.
 - **Type of change** — tick exactly one box. The ticked box must match your title prefix.
-- **Changes** — key changes; reference issues with `Closes #N` / `Fixes #N` / `Part of #N`.
+- **Changes** — key changes, starting with `Closes #N`. Use `Part of #N` only for a PR in a named stack, or on an issue whose body says it takes several PRs (see [One issue, one PR](#one-issue-one-pr)).
 - **Release Notes** — bulleted, end-user-facing (see next section).
 - **Testing** — how you verified the change, including the live test on a physical hub (or a note asking a maintainer to run it).
-- **Checklist** — unit tests, sandbox lint, `./gradlew test`, the live test on a physical hub, tested BAT revision and results or an explicit pending-execution note, doc updates.
+- **Checklist** — every item of the linked issue, unit tests, sandbox lint, `./gradlew test`, the live test on a physical hub, tested BAT revision and results or an explicit pending-execution note, doc updates.
 
 Open the PR as a draft (`gh pr create --draft`). The author flips it to ready-for-review when it is ready. An AI agent should never flip it without the explicit approval of the author.
+
+### One issue, one PR
+
+Generally a PR closes its issue: every item in the issue is done in it. Every PR costs a review and a full CI and e2e run, so one larger diff is better than several small PRs. When in doubt, take the larger diff.
+
+- A change that would be very large from the start can be opened as stacked PRs, which are opened together and merged together. Some issues need that. Stacks are rare.
+- A few issues take several separate PRs. Such an issue says so in its body, with a checklist of its parts, and a PR on it finishes the whole part it claims.
+- Collaborators open PRs from a branch in this repo, not a fork, so that they can be stacked; throwaway test runs before the PR is opened stay on your fork (see [Fast lanes on a fork before a PR](docs/testing.md#fast-lanes-on-a-fork-before-a-pr)). If you work from a fork, keep to one PR.
+
+The full rules are in [AGENTS.md](AGENTS.md#one-issue-one-pr).
 
 ### Title prefixes
 
@@ -106,9 +116,9 @@ If your PR changes tool behaviour, run the relevant existing BAT scenarios and r
 - CodeRabbit reviews each push automatically, following [`REVIEW.MD`](REVIEW.MD) (wired up in [`.coderabbit.yaml`](.coderabbit.yaml)).
 - All reviews have been done with AI assistance and as such are likely to contain errors, please live verify everything before fixing. Pushback is OK and expected. This covers the maintainers' reviews as well as CodeRabbit's.
 - A review finding counts only once it has been verified live, and that includes a claim that a comment or docstring is wrong. Reproduce a finding on a hub before changing code for it. If it cannot be verified or reproduced, it is probably not a real finding: say so in the thread.
-- Every real finding is expected to be fixed in the PR, including the custom checks in `REVIEW.MD` (Release Notes presence, title prefix, tool-design conventions and the like) and small problems that were already in the files you touched (the [Boy Scout rule](AGENTS.md#boy-scout-rule-and-scope)). Expect a "Request changes" review while findings stand; which state to post is the reviewer's call.
+- Every real finding is expected to be fixed in the PR, including the custom checks in `REVIEW.MD` (Release Notes presence, title prefix, tool-design conventions and the like) and small problems you come across along the way, inside your diff or outside it (the [Boy Scout rule](AGENTS.md#boy-scout-rule-and-scope)). A purely cosmetic finding may be dropped. Expect a "Request changes" review while findings stand; which state to post is the reviewer's call.
 - Fix each finding or push back with evidence, and the reviewer reviews again. This repeats until the review is an approval.
-- When everything else is settled and only small findings remain, most often documentation-only ones, you or the reviewer may choose to defer them rather than spend a CI cycle. An AI agent never makes that choice for you.
+- When everything else is settled and only small findings remain, a human maintainer or the owner may defer them to an issue or another open PR rather than spend a CI cycle. Documentation-only findings left at that point go to another PR. An AI agent never makes that choice. An approved PR is merged, not pushed to.
 - A PR that changes code a hub runs merges only after a live test on a physical hub, run by you or by a maintainer (see [Live testing on a physical hub](#live-testing-on-a-physical-hub)).
 - The owner makes the final call on merge.
 
