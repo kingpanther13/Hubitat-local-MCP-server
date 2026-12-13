@@ -22,7 +22,7 @@ Run the fast lanes before you open a PR or push to one, so the push is green the
    done
    ```
 
-4. When every lane is green, live-test the change on a hub, then push the PR branch. Delete the throwaway branch when the PR is done.
+4. When every lane is green, live-test the change on a hub if it changes code a hub runs, then push the PR branch. A docs, CI or test change has nothing to live-test, and a contributor without a hub asks a maintainer in the PR's Testing section (see [Live testing on a physical hub](../CONTRIBUTING.md#live-testing-on-a-physical-hub)). Delete the throwaway branch when the PR is done.
 
 Never start `hub-e2e.yml` or `hub-e2e-ephemeral.yml` on a fork: they need the test hub's secrets.
 

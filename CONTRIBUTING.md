@@ -43,7 +43,7 @@ Use [`.github/pull_request_template.md`](.github/pull_request_template.md) and k
 - **Changes** — key changes, starting with `Closes #N`. Use `Part of #N` only for a PR in a named stack, or on an issue whose body says it takes several PRs (see [One issue, one PR](#one-issue-one-pr)).
 - **Release Notes** — bulleted, end-user-facing (see next section).
 - **Testing** — how you verified the change, including the live test on a physical hub (or a note asking a maintainer to run it).
-- **Checklist** — every item of the linked issue, unit tests, sandbox lint, `./gradlew test`, the live test on a physical hub, tested BAT revision and results or an explicit pending-execution note, doc updates.
+- **Checklist** — every item of the linked issue (or of the part this PR claims, for an issue that takes several PRs), unit tests, sandbox lint, `./gradlew test`, the live test on a physical hub, tested BAT revision and results or an explicit pending-execution note, doc updates.
 
 Open the PR as a draft (`gh pr create --draft`). The author flips it to ready-for-review when it is ready. An AI agent should never flip it without the explicit approval of the author.
 

@@ -96,7 +96,7 @@ Read [docs/agents/github-workflow.md](docs/agents/github-workflow.md) before edi
 
 ## One issue, one PR
 
-- Before starting on an issue, and before saying a PR closes it, read its body and every comment, and check each item against the diff.
+- Before starting on an issue, and before saying a PR closes it, read its body and every comment, and check each item against the diff and what is already merged.
 - Generally a PR closes its issue: every item in the issue is done in it, and the body says `Closes #N`, not `Refs #N` or `Related to #N`. One issue that spans several tools is still one PR, and several issues on the same tool go in one PR.
 - Prefer one larger PR to several small ones. Every PR costs a review and a full CI and e2e run, so a chain of small PRs is slower than one large diff. When in doubt, take the larger diff.
 - 1,000 to 2,000 added lines, tests included, is a rough guide, not a limit. Do not leave an item out or plan work to fit it, and do not explain a PR's size in its body.
@@ -114,7 +114,7 @@ Read [docs/agents/github-workflow.md](docs/agents/github-workflow.md) before edi
 ## No deferrals
 
 - After a review, fix every finding that is real. "Unrelated", "pre-existing", "out of scope", "follow-up", "non-blocking", "same on main", "next PR" and "can be added later" are not reasons, whether they come from you, a reviewer or a bot: verify the problem, then fix it.
-- Work that is left is never recorded only in a PR body, a comment or a chat message, where it gets missed. It is fixed in the PR, or a human has deferred it and it is in an issue.
+- Work that is left is never recorded only in a PR body, a comment or a chat message, where it gets missed. It is fixed in the PR, or a human has deferred it and it is in an issue or another open PR.
 - Only a human maintainer or the owner may defer, never an AI agent, and the owner has the final say. The usual case is a PR where everything else is settled and a small finding is not worth another CI run: it goes into an issue or another open PR. A docs-only finding left at that point always goes to another PR; never push a settled PR for one. An approved PR is merged, not pushed to.
 - Two kinds of finding may be dropped, with a line saying why: a purely cosmetic one, and one that cannot be reproduced live, which is probably not real. An item of the issue that your hub cannot exercise is different: say what blocked it and ask a maintainer to run it.
 

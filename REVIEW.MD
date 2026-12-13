@@ -30,7 +30,7 @@ Severity labels say how serious a finding is, not whether it gets fixed. Label d
 
 When everything else is settled and only small findings remain, a human maintainer or the owner may defer them rather than spend a CI cycle, and the owner has the final say. A deferred finding goes into an issue or another open PR, never only into a comment. A documentation-only finding left at that point always goes to another PR: a settled PR is not pushed for one. An AI agent never makes that choice on a person's behalf: it raises the finding, fixes it, or asks.
 
-Ask for the missing work, not for a note of where it will go. A PR body, comment or reply that lists work as left, as later or as another PR's job is a finding: ask for that work in this PR. Do not offer a stack for work a review adds. It goes into the PR, whatever its size (`AGENTS.md` § One issue, one PR).
+Ask for the missing work, not for a note of where it will go. A PR body, comment or reply that lists work as left, as later or as another PR's job is a finding, unless a human maintainer or the owner deferred that work as described above: ask for that work in this PR. Do not offer a stack for work a review adds. It goes into the PR, whatever its size (`AGENTS.md` § One issue, one PR).
 
 ### Problems that were there before the PR
 
@@ -135,10 +135,10 @@ A PR that changes code a hub runs (the server app, the rule app or a library) ne
 
 ### 7. The PR closes its issue
 
-Generally a PR closes its issue (`AGENTS.md` § One issue, one PR). Read the linked issue's body and comments and compare its items with the diff. Raise a finding, and ask for the remaining items in this PR, when:
+Generally a PR closes its issue (`AGENTS.md` § One issue, one PR). Read the linked issue's body and comments and compare its items with the diff and with what is already merged: an item an earlier PR finished is done. Raise a finding, and ask for the remaining items in this PR, when:
 
 - the PR says `Part of #N`, `Refs #N` or similar, and is neither one of a named stack nor a part of an issue whose body says it takes several PRs;
-- the PR says `Closes #N` and an item of the issue is not in the diff;
+- the PR says `Closes #N` and an item of the issue is neither in the diff nor already merged;
 - a PR on an issue that takes several PRs leaves out something from the part it claims.
 
 Judge a PR in a stack together with the rest of its stack, not against the whole issue on its own. Name the item you believe is missing.

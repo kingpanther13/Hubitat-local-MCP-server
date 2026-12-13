@@ -43,7 +43,7 @@
 
 - [ ] **Unit tests added for any new MCP tools, regressions, or bug fixes** (required — see [docs/testing.md](docs/testing.md) for the harness + recipes)
 - [ ] **e2e tests added for new tools and/or regression tests added for any bug fix** (see `tests/e2e_test.py`)
-- [ ] Every item of the linked issue is done here, or this PR is one of a named stack that does it (see [AGENTS.md](AGENTS.md#one-issue-one-pr))
+- [ ] Every item of the linked issue is done here or already merged, or this PR is one of a named stack that does it. For an issue that takes several PRs: every item of the part this PR claims (see [AGENTS.md](AGENTS.md#one-issue-one-pr))
 - [ ] Sandbox lint passes: `python tests/sandbox_lint.py`
 - [ ] `./gradlew test` passes locally (or CI confirms)
 - [ ] Live-tested on a physical hub, with the tested commit and results under Testing, or a note there asking a maintainer to run it (required before merge for any change to code a hub runs — see [CONTRIBUTING.md](CONTRIBUTING.md#live-testing-on-a-physical-hub))
