@@ -14900,6 +14900,8 @@ def updated() {}
         assert isinstance(result.get("freeMemoryKB"), int), f"freeMemoryKB must be a number: {result.get('freeMemoryKB')!r}"
         assert isinstance(result.get("databaseSizeMB"), int) and "databaseSizeKB" not in result, \
             f"database size must be databaseSizeMB, a number: {result.get('databaseSizeMB')!r}"
+        assert isinstance(result.get("databaseAlertThresholdMB"), int), \
+            f"databaseAlertThresholdMB must be the hub's threshold, a number: {result.get('databaseAlertThresholdMB')!r}"
         assert isinstance(result.get("mcpDeviceCount"), int), f"mcpDeviceCount must be a number: {result.get('mcpDeviceCount')!r}"
         # Client identity is derived from THIS request and nothing is persisted, so the record
         # handed back describes the very call that fetched it. Shape only here -- the
@@ -15580,9 +15582,24 @@ def updated() {}
         cur = res.get("current") or {}
         assert isinstance(cur.get("freeMemoryKB"), int) and isinstance(cur.get("databaseSizeMB"), int), \
             f"current readings must be numbers, database size in MB: {cur}"
+        for key in ("cpuLoad1min", "cpuLoad5min", "cpuLoad15min", "cpuCount", "databaseAlertThresholdMB"):
+            assert isinstance(cur.get(key), (int, float)) and not isinstance(cur.get(key), bool), \
+                f"current.{key} must be a number: {cur.get(key)!r}"
+        size, limit = cur.get("databaseSizeMB"), cur.get("databaseAlertThresholdMB")
+        if isinstance(size, int) and isinstance(limit, int):
+            assert ("databaseWarning" in cur) == (size > limit), \
+                f"databaseWarning must appear exactly when {size} MB is over the {limit} MB threshold: {cur.get('databaseWarning')!r}"
+        assert "tableRowCounts" not in res, "tableRowCounts must be absent without includeTableRowCounts=true"
         trends = res.get("trends") or []
         if not trends:
             assert "recordSnapshot=true" in str(res.get("trendNote")), f"an empty trend must say why: {res.get('trendNote')!r}"
+        tables = self.client.call_tool("hub_manage_diagnostics", {
+            "tool": "hub_get_metrics", "args": {"includeTableRowCounts": True}})
+        rows = tables.get("tableRowCounts")
+        assert isinstance(rows, list) and rows, f"includeTableRowCounts=true must list the tables: {rows!r}"
+        assert all(set(r) == {"name", "sizeBytes", "rows"} and isinstance(r["rows"], int) and r["rows"] > 0
+                   and isinstance(r["sizeBytes"], int) for r in rows), f"table rows malformed: {rows[:5]!r}"
+        assert isinstance(tables.get("tablesEmpty"), int), f"tablesEmpty must be a count: {tables.get('tablesEmpty')!r}"
 
     @test("system_tools")
     def test_get_memory_history(self) -> None:

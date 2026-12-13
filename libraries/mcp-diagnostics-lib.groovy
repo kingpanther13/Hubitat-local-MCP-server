@@ -1561,11 +1561,22 @@ def toolGetHubPerformance(args) {
         } catch (Exception nfe) { /* non-numeric */ }
     } catch (Exception e) { current.internalTempC = "unavailable" }
 
-    // The hub reports its database size in MB.
+    _putDatabaseSize(current)
+
+    for (m in [1, 5, 15]) {
+        def load = "unavailable"
+        try {
+            def raw = hubInternalGet("/hub/advanced/cpu${m}min")?.trim()
+            if (raw) load = _hubNumber(raw)
+        } catch (Exception e) { mcpLog("debug", "monitoring", "cpu${m}min unreadable: ${e.message}") }
+        current.put("cpuLoad${m}min".toString(), load)
+    }
+    // "Processors <n>" then "Load Average <x>" (which repeats cpu1min); the colon varies by firmware.
+    current.cpuCount = "unavailable"
     try {
-        current.databaseSizeMB = _hubNumber(hubInternalGet("/hub/advanced/databaseSize"))
-        if (current.databaseSizeMB instanceof Number && current.databaseSizeMB > 500) current.databaseWarning = "LARGE DATABASE: ${current.databaseSizeMB} MB. Consider cleaning up old data."
-    } catch (Exception e) { current.databaseSizeMB = "unavailable" }
+        def cpu = (hubInternalGet("/hub/cpuInfo") ?: "") =~ /(?m)^Processors\s*:?\s*(\d+)/
+        if (cpu.find()) current.cpuCount = cpu.group(1).toLong()
+    } catch (Exception e) { mcpLog("debug", "monitoring", "cpuInfo unreadable: ${e.message}") }
 
     try { current.uptimeSeconds = location.hub?.uptime } catch (Exception e) { current.uptimeSeconds = "unavailable" }
     if (current.uptimeSeconds && current.uptimeSeconds instanceof Number) {
@@ -1649,12 +1660,12 @@ def toolGetHubPerformance(args) {
     if (newest == null && skippedRows > 0) trendNote = "No readable trend points: ${skippedRows} row(s) of ${csvFileName} could not be read. For the hub's own memory history use hub_get_memory_history.".toString()
     else if (newest == null) trendNote = "No trend points: they are recorded only by calls with recordSnapshot=true. For the hub's own memory history use hub_get_memory_history."
     else if (now() - newest > 86400000L) trendNote = "The newest trend point is from ${formatTimestamp(newest)}: points are recorded only by calls with recordSnapshot=true. For the hub's own memory history use hub_get_memory_history.".toString()
-    return [
+    def result = [
         current: current,
-        // The hub's OWN active health alerts (from /hub2/hubData) sit alongside the locally-derived
-        // memory/temp/DB warnings on `current` -- e.g. the hub's hubLargeDatabase/hubLowMemory flags
-        // complement (and may differ in threshold from) the databaseWarning/memoryWarning above. null
-        // when /hub2/hubData is unreadable.
+        // The hub's OWN active health alerts (on current firmware its alert feed /hub/alertsJson, with
+        // keys such as HUB_LARGE_DATABASE; /hub2/hubData's alert flags before that) sit alongside the
+        // locally-derived warnings on `current` and may differ in threshold from them. null when
+        // /hub2/hubData is unreadable.
         healthAlerts: _healthAlertsFromHub2(_getHub2HubData()),
         trends: trends,
         trendPointsAvailable: history.size(),
@@ -1662,6 +1673,30 @@ def toolGetHubPerformance(args) {
         trendRowsSkipped: skippedRows ?: null,
         historyFile: csvFileName
     ]
+    if (args.includeTableRowCounts == true) {
+        // CSV "Name,Size,Rows" (Size in bytes), largest first; the header and malformed lines read as
+        // non-numbers. A reply with no table at all is unreadable, not a hub without tables.
+        result.tableRowCounts = "unavailable"
+        try {
+            def tables = []
+            int empty = 0, skipped = 0
+            for (line in (hubInternalGet("/hub/advanced/getTableRowCounts") ?: "").readLines()) {
+                def parts = line.split(",") as List
+                def size = _hubNumber(parts[1])
+                def rows = _hubNumber(parts[2])
+                if (!(size instanceof Number && rows instanceof Number)) {
+                    if (line.trim() && !line.startsWith("Name,")) skipped++
+                } else if (rows == 0) empty++
+                else tables << [name: parts[0], sizeBytes: size, rows: rows]
+            }
+            if (tables || empty) {
+                result.tableRowCounts = tables
+                result.tablesEmpty = empty
+                if (skipped) result.tableRowsSkipped = skipped
+            }
+        } catch (Exception e) { mcpLog("debug", "monitoring", "getTableRowCounts unreadable: ${e.message}") }
+    }
+    return result
 }
 
 def toolGetMemoryHistory(args) {
@@ -3099,12 +3134,13 @@ def _getAllToolDefinitions_partDiagnostics() {
         ],
         [
             name: "hub_get_metrics",
-            description: "Retrieve hub metrics (memory, temp, DB size) with CSV trend history. Trend history is sparse/stale[[FLAT_TRIM]] — the hub never auto-samples, so points exist only from earlier recordSnapshot=true calls[[/FLAT_TRIM]].[[FLAT_TRIM]] Requires Read master.[[/FLAT_TRIM]]",
+            description: "Retrieve hub metrics (memory, CPU load, temp, DB size, optional per-table row counts) with CSV trend history. Trend history is sparse/stale[[FLAT_TRIM]] — the hub never auto-samples, so points exist only from earlier recordSnapshot=true calls[[/FLAT_TRIM]].[[FLAT_TRIM]] Requires Read master.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
                     recordSnapshot: [type: "boolean", description: "If true, also append this snapshot to the performance-history CSV in the hub File Manager — the tool's only write side-effect. Default: false (read-only).", default: false],
-                    trendPoints: [type: "integer", description: "Number of recent historical data points to include. Default: 10, max: 50.", default: 10]
+                    trendPoints: [type: "integer", description: "Number of recent historical data points to include. Default: 10, max: 50.", default: 10],
+                    includeTableRowCounts: [type: "boolean", description: "If true, also return tableRowCounts: database tables with their name, sizeBytes and rows, largest first; empty tables are only counted in tablesEmpty. Default: false.", default: false]
                 ]
             ]
         ],

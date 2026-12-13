@@ -119,11 +119,15 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         hubGet.register('/hub/advanced/freeOSMemory') { params -> '123456' }
         hubGet.register('/hub/advanced/internalTempCelsius') { params -> '45.5' }
         hubGet.register('/hub/advanced/databaseSize') { params -> '20' }
+        hubGet.register('/hub/advanced/databaseAlertThreshold') { params -> '300' }
+        hubGet.register('/hub/advanced/cpu1min') { params -> '0.71923828125' }
+        hubGet.register('/hub/cpuInfo') { params -> 'Processors 2\nLoad Average 0.71923828125\n' }
+        hubGet.register('/hub/advanced/getTableRowCounts') { params -> 'Name,Size,Rows\nFINGERPRINT,112243,1385\nHUB_VAR,0,0\n' }
         script.metaClass.downloadHubFile = { String fileName -> null }
         script.metaClass.uploadHubFile = { String fileName, byte[] content -> }
 
         when: 'recordSnapshot=true exercises the CSV-recording dispatch path (default is read-only now)'
-        def response = mcpDriver.callTool('hub_get_metrics', [recordSnapshot: true])
+        def response = mcpDriver.callTool('hub_get_metrics', [recordSnapshot: true, includeTableRowCounts: true])
 
         then:
         response.error == null
@@ -132,6 +136,11 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         inner.current.freeMemoryKB == 123456L
         inner.current.internalTempC == 45.5
         inner.current.uptimeFormatted == '2d 0h 0m'
+        inner.current.cpuLoad1min == 0.71923828125
+        inner.current.cpuCount == 2
+        inner.current.databaseAlertThresholdMB == 300
+        inner.tableRowCounts == [[name: 'FINGERPRINT', sizeBytes: 112243, rows: 1385]]
+        inner.tablesEmpty == 1
         inner.trendPointsAvailable == 1
 
         where:
@@ -175,13 +184,15 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         result.current.temperatureWarning.contains('75')
     }
 
-    def "hub_get_metrics warns on large database"() {
+    @spock.lang.Unroll
+    def "hub_get_metrics warns on a database over the hub's own alert threshold: #label"() {
         given:
         settingsMap.enableRead = true
         sharedLocation.hub = new TestHub(uptime: 3600G)
         hubGet.register('/hub/advanced/freeOSMemory') { params -> '200000' }
         hubGet.register('/hub/advanced/internalTempCelsius') { params -> '40' }
-        hubGet.register('/hub/advanced/databaseSize') { params -> '600' }  // MB; >500 triggers warning
+        hubGet.register('/hub/advanced/databaseSize') { params -> size }
+        if (threshold != null) hubGet.register('/hub/advanced/databaseAlertThreshold') { params -> threshold }
         script.metaClass.downloadHubFile = { String fileName -> null }
         script.metaClass.uploadHubFile = { String fileName, byte[] content -> }
 
@@ -189,7 +200,141 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         def result = script.toolGetHubPerformance([recordSnapshot: false])
 
         then:
-        result.current.databaseWarning.contains('LARGE DATABASE')
+        result.current.databaseAlertThresholdMB == thresholdMB
+        (result.current.databaseWarning ?: '').contains(warning)
+        result.current.containsKey('databaseWarning') == (warning != '')
+
+        where:
+        label                     | size  | threshold || thresholdMB   | warning
+        'above the threshold'     | '301' | '300'     || 300L          | "LARGE DATABASE: 301 MB, over the hub's 300 MB alert threshold"
+        'at the threshold'        | '300' | '300'     || 300L          | ''
+        'below the threshold'     | '11'  | '300'     || 300L          | ''
+        'threshold unreadable'    | '900' | null      || 'unavailable' | ''
+        'empty threshold reply'   | '900' | ''        || 'unavailable' | ''
+        'zero threshold'          | '900' | '0'       || 'unavailable' | ''
+        'non-numeric threshold'   | '900' | 'n/a'     || 'unavailable' | ''
+    }
+
+    def "hub_get_metrics reports the hub's CPU load averages and processor count"() {
+        given:
+        settingsMap.enableRead = true
+        sharedLocation.hub = new TestHub(uptime: 3600G)
+        hubGet.register('/hub/advanced/freeOSMemory') { params -> '200000' }
+        hubGet.register('/hub/advanced/internalTempCelsius') { params -> '40' }
+        hubGet.register('/hub/advanced/databaseSize') { params -> '11' }
+        hubGet.register('/hub/advanced/cpu1min') { params -> '0.71923828125' }
+        hubGet.register('/hub/advanced/cpu5min') { params -> '1.02' }
+        hubGet.register('/hub/cpuInfo') { params -> 'Processors 2\nLoad Average 0.71923828125\n' }
+        script.metaClass.downloadHubFile = { String fileName -> null }
+        script.metaClass.uploadHubFile = { String fileName, byte[] content -> }
+
+        when: 'cpu15min is left unstubbed, standing in for a failed read'
+        def result = script.toolGetHubPerformance([:])
+
+        then:
+        result.current.cpuLoad1min == 0.71923828125G
+        result.current.cpuLoad5min == 1.02G
+        result.current.cpuLoad15min == 'unavailable'
+        result.current.cpuCount == 2L
+
+        and: 'the table row counts are opt-in'
+        !result.containsKey('tableRowCounts')
+        !result.containsKey('tablesEmpty')
+    }
+
+    def "includeTableRowCounts lists the tables with rows in the hub's order and counts the empty ones"() {
+        given:
+        settingsMap.enableRead = true
+        sharedLocation.hub = new TestHub(uptime: 3600G)
+        hubGet.register('/hub/advanced/freeOSMemory') { params -> '200000' }
+        hubGet.register('/hub/advanced/internalTempCelsius') { params -> '40' }
+        hubGet.register('/hub/advanced/databaseSize') { params -> '11' }
+        hubGet.register('/hub/advanced/getTableRowCounts') { params ->
+            'Name,Size,Rows\nFINGERPRINT,112243,1385\nCOMMAND,94415,1217\nbroken line\nDEVICE_ATTR,0,0\nHUB_VAR,0,0\n' }
+        script.metaClass.downloadHubFile = { String fileName -> null }
+        script.metaClass.uploadHubFile = { String fileName, byte[] content -> }
+
+        when:
+        def result = script.toolGetHubPerformance([includeTableRowCounts: true])
+
+        then:
+        result.tableRowCounts == [[name: 'FINGERPRINT', sizeBytes: 112243L, rows: 1385L], [name: 'COMMAND', sizeBytes: 94415L, rows: 1217L]]
+        result.tablesEmpty == 2
+        result.tableRowsSkipped == 1
+    }
+
+    def "an unreadable table list reads unavailable"() {
+        given:
+        settingsMap.enableRead = true
+        sharedLocation.hub = new TestHub(uptime: 3600G)
+        hubGet.register('/hub/advanced/freeOSMemory') { params -> '200000' }
+        hubGet.register('/hub/advanced/internalTempCelsius') { params -> '40' }
+        hubGet.register('/hub/advanced/databaseSize') { params -> '11' }
+        script.metaClass.downloadHubFile = { String fileName -> null }
+        script.metaClass.uploadHubFile = { String fileName, byte[] content -> }
+
+        when:
+        def result = script.toolGetHubPerformance([includeTableRowCounts: true])
+
+        then:
+        result.tableRowCounts == 'unavailable'
+        !result.containsKey('tablesEmpty')
+    }
+
+    @spock.lang.Unroll
+    def "an empty or tableless getTableRowCounts reply reads unavailable: #label"() {
+        given:
+        settingsMap.enableRead = true
+        sharedLocation.hub = new TestHub(uptime: 3600G)
+        hubGet.register('/hub/advanced/freeOSMemory') { params -> '200000' }
+        hubGet.register('/hub/advanced/internalTempCelsius') { params -> '40' }
+        hubGet.register('/hub/advanced/databaseSize') { params -> '11' }
+        hubGet.register('/hub/advanced/getTableRowCounts') { params -> body }
+        script.metaClass.downloadHubFile = { String fileName -> null }
+        script.metaClass.uploadHubFile = { String fileName, byte[] content -> }
+
+        when:
+        def result = script.toolGetHubPerformance([includeTableRowCounts: true])
+
+        then:
+        result.tableRowCounts == 'unavailable'
+        !result.containsKey('tablesEmpty')
+        !result.containsKey('tableRowsSkipped')
+
+        where:
+        label         | body
+        'empty body'  | ''
+        'header only' | 'Name,Size,Rows\n'
+        'no tables'   | '<html>error</html>\n'
+    }
+
+    @spock.lang.Unroll
+    def "empty CPU replies read unavailable: #label"() {
+        given:
+        settingsMap.enableRead = true
+        sharedLocation.hub = new TestHub(uptime: 3600G)
+        hubGet.register('/hub/advanced/freeOSMemory') { params -> '200000' }
+        hubGet.register('/hub/advanced/internalTempCelsius') { params -> '40' }
+        hubGet.register('/hub/advanced/databaseSize') { params -> '' }
+        hubGet.register('/hub/advanced/cpu1min') { params -> '' }
+        hubGet.register('/hub/cpuInfo') { params -> cpuInfo }
+        script.metaClass.downloadHubFile = { String fileName -> null }
+        script.metaClass.uploadHubFile = { String fileName, byte[] content -> }
+
+        when:
+        def result = script.toolGetHubPerformance([:])
+
+        then:
+        result.current.cpuCount == count
+        result.current.cpuLoad1min == 'unavailable'
+        result.current.databaseSizeMB == 'unavailable'
+        !result.current.containsKey('databaseWarning')
+
+        where:
+        label                | cpuInfo                                || count
+        'empty cpuInfo'      | ''                                     || 'unavailable'
+        'no Processors line' | 'Load Average 0.12\n'                  || 'unavailable'
+        'colon label'        | 'Processors: 4\nLoad Average: 0.12\n' || 4L
     }
 
     def "hub_get_metrics warns on low memory"() {
