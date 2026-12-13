@@ -400,7 +400,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         h.broken == false
         h.ok == false
         h.brokenRows == [[kind: 'condition', id: '1', setting: 'rDev_1', text: 'C is on'], [kind: 'action', id: null, text: "IF (**Broken Condition**) Log: 'gated'"]]
-        h.issues == ["Rule Machine marks 2 row(s) on the rule's page (brokenRows) but does not call the rule broken; an update that marks no new row is allowed."]
+        h.issues == ["Rule Machine marks 2 row(s) on the rule's page (brokenRows) but does not call the rule broken; the rule can still be updated."]
         h.checkErrors == []
     }
 

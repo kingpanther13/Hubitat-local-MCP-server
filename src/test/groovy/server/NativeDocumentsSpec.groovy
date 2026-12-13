@@ -1185,7 +1185,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         health.broken == false
         health.ok == false
         health.brokenRows == [[kind: 'condition', id: '4', setting: 'rDev_4', text: 'Switch is on']]
-        health.issues == ["Rule Machine marks 1 row(s) on the rule's page (brokenRows) but does not call the rule broken; an update that marks no new row is allowed."]
+        health.issues == ["Rule Machine marks 1 row(s) on the rule's page (brokenRows) but does not call the rule broken; the rule can still be updated."]
         renders.isEmpty()
     }
 

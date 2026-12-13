@@ -38,6 +38,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
     List raws
     List deleted
     List devices
+    List backupReasons
     boolean deleteFails
     boolean deleteSilent
     Closure postFailure
@@ -51,7 +52,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
     void setup() {
         script.callerClient = null
         pages = [:]; apps = [:]; replies = [:]
-        gets = []; posts = []; raws = []; deleted = []
+        gets = []; posts = []; raws = []; deleted = []; backupReasons = []
         devices = [[id: 7, label: 'Lamp'], [id: 8, label: 'Fan']]
         deleteFails = false
         deleteSilent = false
@@ -1177,19 +1178,21 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         !gets.any { it.startsWith('/installedapp/configure/json/') }
     }
 
-    def 'an update drops the caller cached form context of the app it changed'() {
+    def 'an update that writes drops every caller cached form context of the app it changed, and leaves other apps'() {
         given:
         existing(70L)
         pages['/installedapp/configure/json/70'] = [page(70L, notifierInputs(), [settings: [origLabel: 'N']]),
             page(70L, notifierInputs(), [settings: [origLabel: 'N', logging: 'true']])]
         sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()] = [appId: 70L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS').anotherCaller = [appId: 70L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS').otherApp = [appId: 71L, page: [name: 'mainPage']]
 
         when:
         def result = update(70L, [fields: [logging: true]])
 
         then:
         result.success
-        !sharedMap('NATIVE_FORM_CONTEXTS').containsKey(script._nfCallerKey())
+        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['otherApp'] as Set
 
         when: 'the form the update closed is submitted'
         int sent = posts.size()
@@ -1428,7 +1431,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
             [ok: false, unreadable: false, disabledTriggers: [], issues: []] + health
         }
         script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason, boolean strict = false, String key = null, String page = null ->
-            gets << "backup:${id}".toString(); [backupKey: "rm-rule_${id}_x".toString()]
+            gets << "backup:${id}".toString(); backupReasons << reason; [backupKey: "rm-rule_${id}_x".toString()]
         }
     }
 
@@ -1456,6 +1459,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         where:
         label                   | type              | health                                                                                         | rows                                          || error
         'a broken rule'         | 'Rule-5.1'        | [broken: true, disabledActions: [], brokenRows: [[kind: 'trigger', id: '5', setting: 'tDev5', text: 'Porch switch turns on']], checkErrors: []] | [[kind: 'trigger', id: '5']] || "Rule 91 is already broken: trigger 5 ('Porch switch turns on'); no change was written."
+        // disabledActions null as well: the broken verdict is reported before the unread one.
         'a broken Button Rule'  | 'Button Rule-5.1' | [broken: true, disabledActions: null, brokenRows: [], checkErrors: []]                         | []                                            || 'Rule 91 is already broken; no change was written.'
         'an unread broken flag' | 'Rule-5.1'        | [broken: null, disabledActions: [], brokenRows: [], checkErrors: ["the rule's broken() check failed (boom)"]] | [] || "Rule 91's broken flag could not be read before the write, so whether it is already broken is unknown; no change was written."
         'an unread state'       | 'Rule-5.1'        | [broken: false, disabledActions: null, brokenRows: [], checkErrors: ['compiled-state read failed: boom']] | [] || "Rule 91's compiled state could not be read before the write, so it is not known to be intact; no change was written."
@@ -1502,8 +1506,55 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.success
         result.fieldsApplied == ['comments']
         result.backup.backupKey == 'rm-rule_91_x'
+        backupReasons == ['pre-native-update']
         gets.take(3) == ['health:91', 'backup:91', '/installedapp/configure/json/91']
         posts.size() == 1
+    }
+
+    def 'a healthy Button Rule is updated, its health read before the backup'() {
+        given:
+        settingsMap.backupBeforeRuleEdits = true
+        existing(95L, 'Button Rule-5.1')
+        ruleHealth([broken: false, disabledActions: [], brokenRows: [], checkErrors: []], [])
+        List inputs = [input('comments', 'text')]
+        pages['/installedapp/configure/json/95'] = [page(95L, inputs), page(95L, inputs, [settings: [comments: 'x']])]
+
+        when:
+        def result = update(95L, [fields: [comments: 'x']])
+
+        then:
+        result.success
+        result.fieldsApplied == ['comments']
+        result.backup.backupKey == 'rm-rule_95_x'
+        backupReasons == ['pre-native-update']
+        gets.take(3) == ['health:95', 'backup:95', '/installedapp/configure/json/95']
+        posts.size() == 1
+    }
+
+    def 'an update refused before it writes leaves the caller form open, and a submit after it proceeds'() {
+        given:
+        existing(91L, 'Rule-5.1')
+        List inputs = [input('comments', 'text')]
+        pages['/installedapp/configure/json/91'] = page(91L, inputs)
+        replies['/installedapp/update/json'] = [page(91L, inputs, [settings: [comments: 'x']])]
+        assert script.toolSetNativeApp([operation: 'form', appId: 91L, confirm: true, args: [steps: [[kind: 'open']]]]).success
+        ruleHealth([broken: true, disabledActions: [], brokenRows: [], checkErrors: []], [])
+
+        when:
+        def refused = update(91L, [fields: [comments: 'x']])
+
+        then:
+        refused.success == false && refused.partial == false && refused.broken == true
+        sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()]?.appId == 91L
+        posts.isEmpty()
+
+        when:
+        def submitted = script.toolSetNativeApp([operation: 'form', appId: 91L, confirm: true,
+            args: [steps: [[kind: 'submit', expectPage: 'mainPage', fields: [comments: 'x']]]]])
+
+        then:
+        submitted.success
+        posts*.path == ['/installedapp/update/json']
     }
 
     def 'a Notifier update reads no rule health'() {
@@ -1547,7 +1598,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         given:
         controller()
         settingsMap.backupBeforeRuleEdits = true
-        script.metaClass._rmBackupBeforeEdit = { Integer id, String reason, String page = null -> gets << "backup:${id}".toString(); [backupKey: "k${id}".toString()] }
+        script.metaClass._rmBackupBeforeEdit = { Integer id, String reason, String page = null -> gets << "backup:${id}".toString(); [backupKey: "k${id}".toString(), reason: reason] }
         apps[95L] = [id: 95L, parentAppId: 60L, appType: [namespace: 'hubitat', name: 'Button Rule-5.1'], label: 'B', disabled: false]
         pages['/installedapp/configure/json/60'] = controllerPage([setButton('1 held'), addButton()])
         replies['/installedapp/update/json'] = [openedRule(95L)]
@@ -1558,6 +1609,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         result.success
         result.backup.backupKey == 'k60'
+        result.backup.reason == 'pre-native-create'
         gets.take(2) == ['backup:60', '/installedapp/configure/json/60']
     }
 

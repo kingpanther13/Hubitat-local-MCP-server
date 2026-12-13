@@ -11135,7 +11135,7 @@ Map _rmCheckRuleHealth(Integer appId, Map marked = null) {
             brokenNoted = true
             checkErrors << "the rule's broken() check failed (${brokenErr.message ?: brokenErr.toString()})".toString()
         }
-        // Unread rows are unknown, not none, so hub_set_rule refuses to update a rule whose rows went unread.
+        // Unread rows are unknown, not none, so an update of a rule whose rows went unread is refused.
         String rowsUnread = compiled == null ? "the rule's compiled state went unread" : (status == null || status.appSettingsMalformed ? "the rule's settings went unread" : null)
         if (rowsUnread == null) {
             try {
@@ -11156,7 +11156,7 @@ Map _rmCheckRuleHealth(Integer appId, Map marked = null) {
     if (labelHint) issues << "label contains *BROKEN* marker, a hint that the rule has a malformed trigger or action; no broken verdict could be read to confirm it".toString()
     boolean rmBroken = result.ruleFormat == "rm" && result.broken == true
     if (rmBroken) issues << "Rule Machine marks this rule broken: a trigger, condition or action refers to something that is gone; brokenRows lists the rows its page marks."
-    else if (result.brokenRows) issues << "Rule Machine marks ${result.brokenRows.size()} row(s) on the rule's page (brokenRows) but does not call the rule broken; an update that marks no new row is allowed.".toString()
+    else if (result.brokenRows) issues << "Rule Machine marks ${result.brokenRows.size()} row(s) on the rule's page (brokenRows) but does not call the rule broken; the rule can still be updated.".toString()
     if (compiled != null) {
         result.disabledActions = _rmDisabledRowIds(compiled, "disabledActions", checkErrors)
         result.disabledTriggers = _rmDisabledRowIds(compiled, "disabledTriggers", checkErrors)
@@ -11200,10 +11200,11 @@ Map _rmCheckRuleHealth(Integer appId, Map marked = null) {
 
 // Why an edit of a rule is refused before its backup and any write, or null when it may go ahead; tool is the editing
 // tool, whose guide section and form operation the notes name. A rule that is already broken is refused here, not
-// reported broken after the write; hub_get_rule reports the same health, so the read and the refusal agree. Of the
-// health verdicts, only broken() refuses: a row Rule Machine's page marks without calling the rule broken is editable
-// in the Hubitat UI too.
+// reported broken after the write; hub_get_rule reports the same health, so the read and the refusal agree. A rule
+// that broken() calls broken, or whose health went unread, is refused; a row Rule Machine's page marks without calling
+// the rule broken is not, since the Hubitat UI edits such a rule too.
 Map _rmHealthRefusal(Long id, Map beforeHealth, Map marked, String tool) {
+    if (!(tool in ['hub_set_rule', 'hub_set_native_app'])) throw new IllegalStateException("No rule health refusal is defined for ${tool}".toString())
     boolean document = tool == 'hub_set_rule'
     String section = document ? 'set_rule_reference' : 'set_native_app_reference'
     if (beforeHealth.broken == true) {

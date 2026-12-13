@@ -821,9 +821,9 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         when:
         def first = script._rmBackupBeforeEdit(504, "pre-native-form")
         clock[0] += 1000L
-        def second = script._rmBackupBeforeEdit(504, "pre-native-form")
+        def second = script._rmBackupBeforeEdit(504, "pre-native-update")
         clock[0] += 61 * 60 * 1000L
-        def later = script._rmBackupBeforeEdit(504, "pre-native-form")
+        def later = script._rmBackupBeforeEdit(504, "pre-native-update")
 
         then: 'the second edit reuses the first snapshot; an edit an hour later takes a new one'
         second.backupKey == first.backupKey
@@ -832,6 +832,11 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         later.baselineReused == false
         files.size() == 2
         !second.containsKey('retention')
+
+        and: 'a reused baseline keeps the reason it was first taken under'
+        first.reason == 'pre-native-form'
+        second.reason == 'pre-native-form'
+        later.reason == 'pre-native-update'
 
         and: 'the reply names the app, while the stored entry keeps the rm-rule key and type that restore and listing go by'
         [first, second, later].every { it.appId == 504 && !it.containsKey('ruleId') && !it.rollbackScope.contains('rule') }

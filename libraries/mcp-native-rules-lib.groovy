@@ -1850,7 +1850,7 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
             if (e.message?.contains("404")) {
                 throw new IllegalArgumentException("No rule/app with id ${ruleId} exists on this hub (configure/json returned 404). Nothing was changed. Use hub_list_rules for valid ids. See hub_get_tool_guide(section='set_rule_reference').")
             }
-            throw new IllegalArgumentException("Cannot back up rule ${ruleId}: configure/json failed -- ${e.message}")
+            throw new IllegalArgumentException("Cannot back up rule/app ${ruleId}: configure/json failed -- ${e.message}")
         }
         config = null
     }
@@ -1860,7 +1860,7 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
         // Tolerated only for an app with no settings or no page data (Visual Rules; the guard below):
         // statusJson is the one read that types every setting, so without it a password could not be told apart.
         // Record the failure in the snapshot so post-mortem sees why status was absent.
-        mcpLog("warn", "rm-native", "Backup for rule ${ruleId}: statusJson failed -- ${e.message}")
+        mcpLog("warn", "rm-native", "Backup for rule/app ${ruleId}: statusJson failed -- ${e.message}")
         status = [error: e.message ?: e.toString()]
     }
     // Only statusJson types every setting, so without it a password on another page could not be
@@ -2004,7 +2004,7 @@ private Map _rmWriteRuleSnapshotLocked(Integer ruleId, String reason, Map snapsh
     try {
         jsonBytes = groovy.json.JsonOutput.toJson(snapshot).getBytes("UTF-8")
     } catch (Exception e) {
-        throw new IllegalArgumentException("Cannot serialize backup for rule ${ruleId}: ${e.message}")
+        throw new IllegalArgumentException("Cannot serialize backup for rule/app ${ruleId}: ${e.message}")
     }
     try {
         uploadHubFile(fileName, jsonBytes)
@@ -2022,7 +2022,7 @@ private Map _rmWriteRuleSnapshotLocked(Integer ruleId, String reason, Map snapsh
         if (snapshot.captureFormat == 'native-rule-edit-v1') {
             try { deleteHubFile(fileName) } catch (Exception ignored) { }
         }
-        throw new IllegalArgumentException("Cannot save backup file '${fileName}' for rule ${ruleId}: ${e.message}")
+        throw new IllegalArgumentException("Cannot save backup file '${fileName}' for rule/app ${ruleId}: ${e.message}")
     }
 
     def suffix = fileName.substring(namePrefix.length(), fileName.length() - nameExt.length())
@@ -2847,9 +2847,9 @@ private boolean _rmReusableBackupFileMatches(Map entry, Integer ruleId) {
 }
 
 
-// The baseline of any app other than a Rule Machine 5.1 rule or Button Rule. The reply's appId and rollbackScope name it
-// as an app, while the stored entry (and the type the reply echoes) keeps the rm-rule key and type that listing,
-// restore, retention and reuse go by.
+// An app's File Manager baseline. The reply names it as an app (appId, rollbackScope); the stored entry and the type the
+// reply echoes keep the rm-rule key and type that listing, restore, retention and reuse go by. A reused baseline keeps
+// the reason it was first taken under.
 Map _rmBackupBeforeEdit(Integer appId, String reason, String activePage = null) {
     def reused = _withBackupLock("app ${appId} baseline (${reason})") { _rmBackupBeforeEditLocked(appId, reason) }
     Map backup = reused ?: _rmBackupRuleSnapshot(appId, reason, false, null, activePage)
@@ -3308,8 +3308,8 @@ private Map _naUpdate(Long id, Map args) {
     Map fields = args.get('fields')
     String page = args.page
     String guide = " See hub_get_tool_guide(section='set_native_app_reference')."
-    def marked = fields instanceof Map ? fields.find { k, v -> _isRedactionMarker(v) } : null
-    if (marked) throw new IllegalArgumentException("${marked.key} contains a redaction marker, not its real value; send the real value, or omit the field to keep the stored one")
+    def redacted = fields instanceof Map ? fields.find { k, v -> _isRedactionMarker(v) } : null
+    if (redacted) throw new IllegalArgumentException("${redacted.key} contains a redaction marker, not its real value; send the real value, or omit the field to keep the stored one")
     _requireUnprotectedAppMutation(id, 'edit')
     def nativeApp = getAppByAppId(id)
     if (nativeApp?.id?.toString() != id.toString()) throw new IllegalArgumentException('appId must identify an installed app')
@@ -3325,11 +3325,12 @@ private Map _naUpdate(Long id, Map args) {
         if (_rmIsEditableRuleType(nativeApp.appType?.namespace, nativeApp.appType?.name)) {
             // The rule's Done would save it as it stands, so one already broken, or whose health cannot be read, is refused
             // first. The health read calls the rule's own methods but renders no page.
-            Map rows = [:]
-            Map refusal = _rmHealthRefusal(id, _rmCheckRuleHealth(id.toInteger(), rows), rows, 'hub_set_native_app')
+            Map marked = [:]
+            Map refusal = _rmHealthRefusal(id, _rmCheckRuleHealth(id.toInteger(), marked), marked, 'hub_set_native_app')
             if (refusal) return refusal
         }
-        // Before any render, since rendering runs app code; a call refused after this point leaves this baseline, which the next write reuses for an hour.
+        // Before any render, since rendering runs app code. A call refused after this point keeps its backup: an app's File
+        // Manager baseline is reused by the next write for an hour, while a rule's export is taken fresh each time.
         backup = _nfBackup(id, nativeApp, page, 'pre-native-update')
         Map context
         String root = null
@@ -3405,7 +3406,10 @@ private Map _naUpdate(Long id, Map args) {
         return _naUpdateFailure(id, refused, backup, true, guide)
     } catch (Exception failure) {
         return _naUpdateFailure(id, failure, backup, attempted, guide)
-    } finally { _nfForget(id); _nfRelease(id) }
+    } finally {
+        if (attempted) _nfDropAppContexts(id)
+        _nfRelease(id)
+    }
 }
 
 private Map _naUpdateFailure(Long id, Exception failure, Map backup, boolean attempted, String guide) {

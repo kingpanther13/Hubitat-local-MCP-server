@@ -6992,6 +6992,13 @@ def updated() {}
                                                          "fields": {"doorLedPin": "14"}}]}, instance_id, refused=True)
             assert "Open the native form first" in str(stale.get("error")) and stale.get("reopenRequired") is True and \
                 stale.get("partial") is False, f"a submit after an update did not ask for a reopen: {stale}"
+            # An update refused before it writes leaves the open form alone: a submit after it goes through.
+            reopened = self._native_app_form(instance_id, {"kind": "open"})
+            unwritten = self._native_app("update", {"fields": {"notAnInput": "x"}}, instance_id, refused=True)
+            assert unwritten.get("success") is not True, f"an update of a field the page does not render was not refused: {unwritten}"
+            kept = self._native_app("form", {"steps": [{"kind": "submit", "expectPage": reopened["page"]["name"],
+                                                        "fields": {"doorLedPin": "13"}}]}, instance_id, tolerant=True)
+            assert kept.get("success") is True, f"an update refused before it wrote closed the open form: {kept}"
             boom_config = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance_id, "pageName": "pageBoom"}})
             boom_form = self._native_app("form", {"steps": [{"kind": "open", "page": "pageBoom"}]}, instance_id, refused=True)
             boom_update = self._native_app("update", {"page": "pageBoom", "fields": {"note": "x"}}, instance_id, refused=True)
@@ -7423,6 +7430,9 @@ def updated() {}
                                                   "buttonNumber": 99, "event": "pushed"}, refused=True)
             assert not refused.get("partial") and "backup" in refused, \
                 f"a button number the picker does not offer should be refused with its backup: {refused}"
+            if (refused.get("backup") or {}).get("backupKey"):
+                assert refused["backup"].get("reason") == "pre-native-create", \
+                    f"a button rule create's backup names another operation: {refused['backup']}"
             assert "not 99" in str(refused.get("error")) and "left unchanged" in str(refused.get("error")), refused
             assert _snake_case_keys(refused) == [], f"refused-create result keys must be camelCase: {refused}"
             ctrl_form = self._native_app_form(controller_id, {"kind": "open"})

@@ -1424,7 +1424,41 @@ class NativeFormsSpec extends ToolSpecBase {
         opened.page.name == 'edit'
         opened.backup.skipped
         !failed.success
+        // The context for this app is still live, so a corrected submit needs no reopen.
+        failed.reopenRequired == false
+        failed.partial == false
         logged.any { it.contains('hub_set_native_app form failed for app 42') && it.contains('expectPage does not match') }
+    }
+
+    def 'a submit whose caller context belongs to another app asks for a reopen and sends nothing'() {
+        given:
+        assert open().success
+        calls.clear()
+        when:
+        def result = script.toolCallAppForm([appId: 43, steps: [[kind: 'submit', expectPage: 'edit']], confirm: true])
+        then:
+        !result.success
+        result.reopenRequired == true
+        result.partial == false
+        result.error.contains('Open the native form first')
+        calls.empty
+        cachedContexts().values()*.appId == [42L]
+    }
+
+    def 'a submit after the caller context expired asks for a reopen and sends nothing'() {
+        given:
+        assert open().success
+        cachedContexts().values().first().expires = 0L
+        calls.clear()
+        when:
+        def result = submit()
+        then:
+        !result.success
+        result.reopenRequired == true
+        result.partial == false
+        result.error.contains('Open the native form first')
+        calls.empty
+        cachedContexts().isEmpty()
     }
 
     def 'native Remove is reported unsupported and is never a form control'() {

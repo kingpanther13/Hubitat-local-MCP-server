@@ -660,6 +660,11 @@ private void _nfForget(Long id) {
     if (NATIVE_FORM_CONTEXTS[key]?.appId == id) NATIVE_FORM_CONTEXTS.remove(key)
 }
 
+// A write to an app leaves every caller's cached page of it stale, so each caller's context for it ends.
+private void _nfDropAppContexts(Long id) {
+    NATIVE_FORM_CONTEXTS.entrySet().findAll { entry -> entry.value.appId?.toString() == id.toString() }.each { entry -> NATIVE_FORM_CONTEXTS.remove(entry.key, entry.value) }
+}
+
 Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
     String idKey = toolName == 'hub_set_rule' ? 'ruleId' : 'appId'
     def rawId = args.get(idKey)
@@ -748,7 +753,6 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
         // The page's own error text can quote a stored value (RM's "For input string" quotes the setting it failed on),
         // so it is masked as the page would be.
         // A lost response can follow a successful write; stale controls must never be replayed automatically.
-        // A submit refused for want of a context (expired, never opened, or ended by an update) needs a reopen too.
         if (attempted) NATIVE_FORM_CONTEXTS.remove(key)
         String error
         String unread = null
@@ -769,6 +773,8 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
             error = "The form failed, and its error text could not be masked (${unmasked.class.name}), so it is left out.".toString()
         }
         _nfLogFailure("${toolName} form failed for app ${id}: ${error}".toString(), failure, mask)
+        // No live context for this app afterwards (expired, never opened, replaced by another app, ended by an update, or
+        // dropped by this failure) means the next step must reopen.
         [success: false, (idKey): id, partial: attempted, completed: completed, error: error,
          reopenRequired: attempted || NATIVE_FORM_CONTEXTS[key]?.appId != id, remainingSteps: args.steps.size() - completed.size()] + (unread ? [note: _nfUncheckedNote(unread)] : [:]) + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (backup == null ? [:] : [backup: backup]) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page, closed: true] : [:]) + (createdId == null ? [:] : [createdAppId: createdId])
     } finally { _nfRelease(id) }
