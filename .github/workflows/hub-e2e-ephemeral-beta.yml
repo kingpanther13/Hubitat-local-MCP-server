@@ -62,6 +62,7 @@ jobs:
           HUB_KIND: ${{ matrix.kind }}
         run: bash .github/scripts/request_ephemeral_hub.sh key "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/pub"
       - name: Dispatch the hub and fetch its results or encrypted session
+        id: hub
         if: steps.configured.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_CI_TOKEN }}
@@ -93,6 +94,15 @@ jobs:
           retention-days: 1
           if-no-files-found: error
           overwrite: true
+      # The provider run is a separate run that a cancel here does not reach: cancel it too.
+      - name: Cancel the provider run
+        if: ${{ cancelled() && steps.hub.outcome != 'skipped' }}
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_CI_TOKEN }}
+          PROVIDER: ${{ secrets.SOFTWARE_HUB_PROVIDER }}
+          CONSUMER_RUN_ID: ${{ github.run_id }}
+          HUB_KIND: ${{ matrix.kind }}
+        run: bash .github/scripts/request_ephemeral_hub.sh cancel
 
   e2e:
     name: e2e (ephemeral beta hub, ${{ matrix.kind }})

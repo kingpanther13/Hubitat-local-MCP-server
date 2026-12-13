@@ -1,6 +1,8 @@
 # Code Review Guide — Hubitat MCP Server
 
-Instructions for reviewing pull requests on this repo, written for AI review agents (CodeRabbit and others) and followed by human reviewers too. Author-facing rules for writing code live in [AGENTS.md](AGENTS.md); this file says what to check, what not to raise, and how much weight each finding carries.
+Instructions for reviewing pull requests on this repo, written for AI review agents (CodeRabbit and others) and followed by human reviewers too. Author-facing rules for writing code live in [AGENTS.md](AGENTS.md); this file says what to check, what not to raise, which review state to post, and how a review is carried through to approval.
+
+In this file "you" means whoever is reviewing, human or AI agent. A rule that applies only to AI agents says "an AI agent", and one that applies only to people says "a human".
 
 ## How to start every PR review
 
@@ -14,13 +16,35 @@ This is a hard requirement. Authors should know up front to check a finding on a
 
 Live testing is mandatory on this project, and it applies to review findings as much as to code. Verify every finding before you raise it: reproduce it with a real tool call on a hub, and check a claim that a comment or docstring is inaccurate against what the code actually does. Say in the finding what you ran and what happened.
 
-A finding that has not been verified live means nothing until someone verifies it. A finding that cannot be verified or reproduced is probably not a legitimate finding: do not raise it as fact. If you cannot run anything yourself, say plainly that the finding is unverified, so the author reproduces it before changing any code.
+A finding that has not been verified live means nothing until someone verifies it. A finding that cannot be verified or reproduced is probably not a legitimate finding: do not raise it as fact. If you cannot run anything yourself, say plainly that the finding is unverified, so the author reproduces it before changing any code. An unverified finding still needs an answer: the author fixes it once it reproduces, or shows that it does not.
 
-## Which findings can block
+## Review state
 
-Most findings are advisory: phrase them as suggestions and let the author decide. Naming, wording, description and style suggestions, the custom checks below, and tool-design conventions never justify a "Request changes" review on their own. Label documentation-only and wording findings as nitpicks, not Minor or Major: the maintainer batches them rather than restart the full e2e run for one sentence.
+Every real finding is expected to be fixed in the PR before it merges (`AGENTS.md` § PR workflow). No finding is advisory: a custom check below, a tool-design rule or a wording fix is asked for the same way a bug is.
 
-A "Request changes" review is warranted only for a concrete regression you can point to in the diff:
+- Post "Request changes" while any finding stands that should hold up the merge. This is the normal state for a review that has findings.
+- Post "Approve" only when nothing should hold up the merge.
+- The state is the reviewer's call. The two lines above are the default, and a reviewer may post a different state where they judge it right: a "Comment" review that only asks questions, or an approval with a small finding left over, which then goes into the next push if one is coming. An AI agent drafting a review for a person's account asks that person which state to post.
+
+Severity labels say how serious a finding is, not whether it gets fixed. Label documentation-only and wording findings as nitpicks, not Minor or Major, so they are batched into a push that is happening anyway rather than restart the full e2e run for one sentence.
+
+When everything else is settled and only small findings remain, a human reviewer or contributor may choose to defer them rather than spend a CI cycle; a documentation-only fix is the usual case. An AI agent never makes that choice on a person's behalf: it raises the finding, fixes it, or asks.
+
+### Problems that were there before the PR
+
+A problem that predates the PR is still a finding when it is in a file the PR edits, or one or two files away and made wrong by the change (`AGENTS.md` § Boy Scout rule and scope). Raise it and expect it fixed in the same PR. List these findings apart from the ones the PR introduced and cite the Boy Scout rule, so the author knows why they are asked to fix code they did not break.
+
+An AI agent does not wave a real finding through as "non-blocking", "follow-up", "pre-existing" or "out of scope". A human may use those terms: deferring is their choice, as described above. When the fix is large (a broad surface, a separate subsystem), say so in the finding: the owner decides whether it is fixed here or elsewhere.
+
+### Pushback and re-review
+
+Pushback is expected. When the author pushes back, check their evidence. Withdraw the finding and say so when they are right; keep it, with what you ran, when they are not. Disagreeing does not close a finding, and a finding is not kept alive without evidence.
+
+A review is not finished when it is posted. After the author pushes fixes or replies, review again: check each earlier finding against the new head, resolve the threads that are fixed, and review what the push changed. Repeat until nothing should hold up the merge, then approve. A reviewer who requested changes owes the re-review that clears it.
+
+## Regressions to check for first
+
+These are the most serious findings. Look for each of them in every diff:
 
 - **Permissions** — a tool runs or shows up when the Read/Write masters, a per-tool override, a per-client token or Developer Mode should hide or refuse it, or a destructive write skips its `confirm` and backup check.
 - **Data handling** — masking of a secret, token or password that used to apply stops applying, a secret reaches anyone beyond the calling client (logs, bug reports, another client's token), or a write can destroy data the caller did not ask to change.
@@ -48,7 +72,7 @@ PRs authored by `dependabot[bot]` or `renovate[bot]` are automatic dependency up
 
 ## Custom review checks
 
-The checks below are **soft requests**, not blockers. Phrase them as suggestions in your review ("Consider adding…", "Could you clarify…"). Do not use a "Request changes" review state or lower the overall verdict because of one of these. The author may push back; if they do, defer to them.
+A mismatch found by one of the checks below is a finding like any other (see [Review state](#review-state)). Checks 3 and 4 are judgement calls: say what in the diff led you to the finding, so the author can show where you misread it.
 
 ### 1. Release Notes section presence
 
@@ -72,32 +96,32 @@ Every PR title should start with one of these prefixes (lowercase, trailing colo
 
 (`build:` is reserved for Dependabot — contributors are instructed not to use it.)
 
-The PR template has a "Type of change" checkbox section. The prefix the author chose for the PR title and the box they ticked must agree. If they disagree (for example, the title is `feat:` but the `fix` box is ticked), call it out as a suggestion and ask the author to correct one of them so the metadata is consistent.
+The PR template has a "Type of change" checkbox section. The prefix the author chose for the PR title and the box they ticked must agree. If they disagree (for example, the title is `feat:` but the `fix` box is ticked), ask the author to correct one of them so the metadata is consistent.
 
 ### 3. Prefix and checkbox match what the PR actually does
 
-Best-effort judgment: read the diff and decide whether the prefix and ticked checkbox accurately describe the change.
+Best-effort judgement: read the diff and decide whether the prefix and ticked checkbox accurately describe the change.
 
-- If the title says `feat:` but the diff is purely an internal refactor with no new user-visible capability, suggest a `refactor:` reclassification.
-- If the title says `fix:` but the diff adds a new tool or new behavior, suggest `feat:`.
-- If the title says `docs:` but the diff edits Groovy logic, suggest the appropriate code prefix.
+- If the title says `feat:` but the diff is purely an internal refactor with no new user-visible capability, ask for `refactor:`.
+- If the title says `fix:` but the diff adds a new tool or a new capability, ask for `feat:`. A bug fix that changes behaviour, such as accepting a supported input it used to reject, stays `fix:`.
+- If the title says `docs:` but the diff edits Groovy logic, ask for the matching code prefix.
 
-This check is judgmental and you may misread the diff. That is expected and acceptable. Raise it as a suggestion only ("This looks more like a refactor than a feature — would you consider relabeling?"), not as a hard finding. Author pushback ends the discussion.
+You may misread the diff, so name what in it led you to the other label. If the author shows the label is right, withdraw the finding.
 
-### 4. New MCP tools follow the tool design rules
+### 4. New and renamed MCP tools follow the tool design rules
 
 When a PR adds or renames an MCP tool, best-effort judgement: does the tool follow the conventions in [docs/agents/tool-design.md](docs/agents/tool-design.md)? Eight broad areas to look at:
 
 1. **Naming** — `hub_` prefix present; verb from the allowed vocabulary; `manage_` used only for gateways (or the documented flat-multi-action exception).
-2. **Parameter names** — camelCase, matching the hub's own MCP tools, and unambiguous (e.g. `deviceId` not `id`); semantic over wired. Tool result keys are camelCase too.
+2. **Parameter names** — camelCase, matching the hub's own MCP tools, and unambiguous (e.g. `deviceId` not `id`). Tool result keys are camelCase too. Hub wire names passed through unchanged are exempt.
 3. **Annotations** — all four hints (`readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`) set explicitly.
 4. **Description quality** — concise first line; usage guidance; write-tool safety warnings present; semantic IDs over opaque UUIDs.
 5. **Consolidation candidates** — verb-pair tools (enable/disable, pause/resume, etc.) suggested for merge into a single `set_<noun>_<attribute>` tool; always-called-in-sequence tools flagged. Do not suggest merging tools whose error modes, safety gates or payload shapes differ (`docs/agents/tool-design.md` § When to merge tools, item 5).
 6. **Schema design** — `enum` for fixed-set free-text params; `required` only when applicable; no `outputSchema` declarations or `structuredContent` emission.
 7. **Error contracts** — validation throws `IllegalArgumentException`; runtime returns `[success: false, error, note]`, which `_renderToolResult` sends with `isError: true` (a tool need not set it); error text is recovery-oriented.
-8. **Pagination** — cursor support on any tool that can return a long list.
+8. **Pagination** — cursor support on any tool that can return a long list, unless its response always fits the result cap.
 
-Raise mismatches as suggestions only (e.g. "Consider `hub_get_room_health` instead of `check_room_health` — `check` folds into `get` in the verb vocabulary"). Author pushback ends the discussion.
+Name the rule and the fix in the finding (e.g. "`check_room_health` should be `hub_get_room_health`: `check` folds into `get` in the verb table").
 
 ### 5. No new fallbacks for firmware older than current stable
 
@@ -105,7 +129,7 @@ Flag any new version check, fallback or alternate code path whose only purpose i
 
 ### 6. Live test on a physical hub is recorded
 
-A PR that changes code a hub runs (the server app, the rule app or a library) needs a live test on a physical Hubitat hub before it merges (`CONTRIBUTING.md` § Live testing on a physical hub). Check that the PR's Testing section says what was run on the hub and at which commit, or asks a maintainer to run it. If it says neither, ask the author which applies. A maintainer runs the test when the author cannot or will not, so a missing live test is a reminder for the maintainer, never a reason for "Request changes".
+A PR that changes code a hub runs (the server app, the rule app or a library) needs a live test on a physical Hubitat hub before it merges (`CONTRIBUTING.md` § Live testing on a physical hub). Check that the PR's Testing section says what was run on the hub and at which commit, or asks a maintainer to run it. If it says neither, ask the author which applies. A note asking a maintainer to run the test is a valid answer, not a finding against the author. The live test is then still owed before merge, so say in the review that it is outstanding.
 
 ## What not to raise
 
@@ -130,7 +154,7 @@ Each bullet below is a settled project decision. Do not raise a finding that onl
 
 ### Security and redaction
 
-- The authenticated MCP client is the authorized principal. A client holding the main token can already reboot or shut down the hub; a client holding a per-client token is authorized for what that token's tool list and Read/Write switches allow. Do not raise findings whose attacker is a client acting within its own token's access, or the hub's own local process, and do not treat the redaction settings or the best-practice acknowledgment key as authorization boundaries. A per-client token getting past its own limits, and exposure to anyone beyond the calling client (other clients' tokens, logs, bug reports, public output), are still in scope and can block.
+- The authenticated MCP client is the authorized principal. A client holding the main token can already reboot or shut down the hub; a client holding a per-client token is authorized for what that token's tool list and Read/Write switches allow. Do not raise findings whose attacker is a client acting within its own token's access, or the hub's own local process, and do not treat the redaction settings or the best-practice acknowledgment key as authorization boundaries. A per-client token getting past its own limits, and exposure to anyone beyond the calling client (other clients' tokens, logs, bug reports, public output), are still in scope.
 - A token or password nested in another app's state or settings is a stored credential, and masking it under "Hide passwords and credentials" is intended, not over-redaction.
 - In `executeTool()`, the Read/Write master gate answers before argument validation, including the unknown-key check, on purpose: a tool hidden by the masters must not reveal its parameters through a validation error. Do not ask to reorder them.
 
