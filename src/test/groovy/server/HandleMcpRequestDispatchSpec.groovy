@@ -754,7 +754,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         'hub_list_devices'        | 'filter'
         'hub_list_apps'           | 'cursor'
         'hub_get_app_config'      | 'includeSettings'
-        'hub_get_device_health' | 'includeHealthy'
+        'hub_get_device_health' | 'troubleshootingCursor'
         'hub_get_memory_history'  | 'limit'
         'hub_get_logs'        | 'pattern'
         'hub_export_native_app'   | 'saveAs'

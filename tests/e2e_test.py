@@ -3588,6 +3588,25 @@ class TestRunner:
         assert ("output" in tr) or ("error" in tr), \
             f"traceroute produced neither output nor a structured error: {tr}"
 
+        # The gateway ping answers with the hub's plain-text ping log; like the traceroute,
+        # an explicit probe error is the only accepted alternative to output.
+        result = self._call_health_probe({"pingGateway": True})
+        self._assert_health_probe_transport()
+        pg = result.get("pingGateway") if isinstance(result, dict) else None
+        assert isinstance(pg, dict), f"pingGateway did not attach a pingGateway object: {result}"
+        if "output" in pg:
+            assert isinstance(pg["output"], str) and pg["output"].strip(), f"pingGateway output is empty: {pg}"
+        else:
+            assert "error" in pg, f"pingGateway produced neither output nor a structured error: {pg}"
+
+        # A call with no option runs nothing and names where stale-device checks live;
+        # the removed stale-device arguments are refused with that same pointer.
+        bare = self.client.call_tool("hub_get_device_health", {})
+        assert isinstance(bare, dict) and "hub_list_devices(staleHours=" in str(bare.get("note")), \
+            f"a call with no option must return a note naming hub_list_devices(staleHours=...): {bare}"
+        assert "summary" not in bare and "staleDevices" not in bare, f"stale-device output must be gone: {list(bare)}"
+        self._expect_tool_refusal("hub_get_device_health", {"staleHours": 24}, "hub_list_devices(staleHours=N)")
+
     @test("diagnostics")
     def test_device_health_recently_resolved(self) -> None:
         # Each Troubleshooting Center read runs a scan of several seconds, so it goes

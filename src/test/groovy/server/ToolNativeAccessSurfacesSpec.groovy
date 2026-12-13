@@ -6,78 +6,28 @@ import support.TestDevice
 import support.ToolSpecBase
 
 class ToolNativeAccessSurfacesSpec extends ToolSpecBase {
-    private void nativeDevices() {
-        settingsMap.selectedDevices = [new TestDevice(id: 1, name: 'SDK old name')]
-        childDevicesList << new TestDevice(id: 2, name: 'SDK child old name')
-        hubGet.register('/hub2/devicesList') {
-            JsonOutput.toJson([devices: (1..3).collect { id ->
-                [data: [id: id, name: "Native ${id}", lastActivity:
-                    id == 1 ? '2009-02-13T23:31:30.000Z' : (id == 2 ? '2009-02-11T23:31:30.000Z' : null)]]
-            }])
-        }
-        (1..3).each { id ->
-            hubGet.register("/device/fullJson/${id}") {
-                JsonOutput.toJson([device: [id: id, name: "Native ${id}", label: "Native ${id}",
-                    lastActivityTime: id == 1 ? '2009-02-13T23:31:30.000Z' :
-                        (id == 2 ? '2009-02-11T23:31:30.000Z' : null), currentStates: [:]], commands: []])
-            }
-        }
-    }
-
     @Unroll
-    def 'health uses native activity and includes allowed children with bypass #bypass'() {
+    def 'health Troubleshooting Center findings keep selected devices and MCP-owned children with bypass #bypass'() {
         given:
-        nativeDevices()
+        settingsMap.selectedDevices = [new TestDevice(id: 1, name: 'SDK selected')]
+        childDevicesList << new TestDevice(id: 2, name: 'SDK child')
         settingsMap.bypassDeviceAllowlist = bypass
+        hubGet.register('/hub/reliability/checkins') {
+            JsonOutput.toJson([findings: (1..3).collect { id ->
+                [deviceId: id, deviceName: "Native ${id}", findingType: 'silentDevice', severity: 'warning']
+            }, appFindings: [], generalFindings: []])
+        }
 
         when:
-        def result = script.toolDeviceHealthCheck([includeHealthy: true])
+        def result = script.toolDeviceHealthCheck([includeTroubleshooting: true])
 
         then:
-        result.summary.totalDevices == (bypass ? 3 : 2)
-        result.summary.healthyCount == 1
-        result.summary.staleCount == 1
-        result.summary.unknownCount == (bypass ? 1 : 0)
-        result.healthyDevices*.name == ['Native 1']
-        result.staleDevices*.id == ['2']
-        result.staleDevices[0].hoursAgo == 48.0d
-        !hubGet.calls.any { it.path.startsWith('/device/fullJson/') }
+        result.troubleshootingCenter.findings*.deviceId == (bypass ? [1, 2, 3] : [1, 2])
+        result.troubleshootingCenter.findingsWithheld == (bypass ? 0 : 1)
+        !hubGet.calls.any { it.path == '/hub2/devicesList' || it.path.startsWith('/device/fullJson/') }
 
         where:
         bypass << [false, true]
-    }
-
-    def 'health includes native bypass inventory when there are no selected devices'() {
-        given:
-        nativeDevices()
-        settingsMap.selectedDevices = []
-        childDevicesList.clear()
-        settingsMap.bypassDeviceAllowlist = true
-
-        when:
-        def result = script.toolDeviceHealthCheck([:])
-
-        then:
-        result.summary.totalDevices == 3
-        result.staleDevices*.id == ['2']
-    }
-
-    def 'health inventory failure is explicit and preserves completed network diagnostics'() {
-        given:
-        nativeDevices()
-        hubGet.register('/hub2/devicesList') { throw new IOException('offline') }
-        hubGet.register('/hub/networkTest/traceroute/1.1.1.1') { 'route output' }
-        hubGet.register('/hub/networkTest/speedtest') { 'speed output' }
-
-        when:
-        def result = script.toolDeviceHealthCheck([tracerouteHost: '1.1.1.1', speedtest: true])
-
-        then:
-        result.success == false
-        result.error
-        !result.containsKey('summary')
-        result.traceroute.output == 'route output'
-        result.speedtest.output == 'speed output'
     }
 
     @Unroll

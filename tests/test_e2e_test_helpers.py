@@ -186,7 +186,14 @@ def test_health_probes_require_completed_bounded_transport(method, failure):
         assert tool == "hub_get_device_health"
         if failure == "relay":
             raise et.McpError("504 Gateway Timeout")
+        if "staleHours" in args:
+            raise et.McpToolError(tool, "Unknown hub_get_device_health argument: staleHours. Note: for devices "
+                                        "with no recent activity use hub_list_devices(staleHours=N)")
+        if not args:
+            return {"checkedAt": "2026-12-13T00:00:00.000+0000",
+                    "note": "No check was requested. For devices with no recent activity use hub_list_devices(staleHours=24)"}
         return {"traceroute": {"host": args.get("tracerouteHost"), "output": "route"},
+                "pingGateway": {"output": "3 packets transmitted, 3 received"},
                 "speedtest": {"output": "download complete"}}
 
     runner = et.TestRunner.__new__(et.TestRunner)

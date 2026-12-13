@@ -1359,7 +1359,7 @@ Casual natural language prompts that must route to the correct tool/gateway.
 }
 ```
 
-**Expected**: Routes to `hub_get_device_health`.
+**Expected**: Routes to `hub_list_devices(staleHours=N)` (devices with no activity in N hours) and/or `hub_get_device_health(includeTroubleshooting: true)` (the hub's own silent-device findings). `hub_get_device_health` takes no `staleHours`: a call passing it is refused with an error naming `hub_list_devices(staleHours=N)`, and a call with no option returns only `checkedAt` and a note.
 With "...and what does the hub's Troubleshooting Center say?" the call adds `includeTroubleshooting: true`; the result carries `troubleshootingCenter` (findings, appFindings, generalFindings, settings; no history).
 
 ### T227 — "Ping my router" → hub_get_device_health
@@ -1468,7 +1468,7 @@ Complex scenarios spanning multiple tools and gateways.
 }
 ```
 
-**Expected**: These reads are available from `hub_read_diagnostics`: `hub_get_metrics`, `hub_get_device_health`, and `hub_get_logs` in past and MCP modes. A read-only client gets the whole report from the pure-read gateway; the write-bearing `hub_manage_diagnostics` / `hub_manage_logs` also expose them.
+**Expected**: These reads are available from `hub_read_diagnostics`: `hub_get_metrics`, `hub_get_device_health(includeTroubleshooting: true)`, and `hub_get_logs` in past and MCP modes (`hub_list_devices(staleHours=N)` from `hub_read_devices` is also a fit for the device check). A read-only client gets the whole report from the pure-read gateway; the write-bearing `hub_manage_diagnostics` / `hub_manage_logs` also expose them.
 
 ### T84 — Cross-gateway workflow
 
@@ -2546,7 +2546,7 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 }
 ```
 
-**Expected**: `hub_get_device_health`.
+**Expected**: `hub_list_devices(staleHours=N)` and/or `hub_get_device_health(includeTroubleshooting: true)` (the Troubleshooting Center's silent-device findings).
 **Equivalent to**: T50
 
 #### T279 — Internal diagnostic logs
@@ -2710,7 +2710,7 @@ Multi-tool scenarios phrased as user stories, not numbered checklists. The LLM m
 }
 ```
 
-**Expected**: `hub_get_metrics` + `hub_get_device_health` + `hub_get_logs` + `hub_get_logs(mode='mcp')`.
+**Expected**: `hub_get_metrics` + `hub_get_device_health(includeTroubleshooting: true)` and/or `hub_list_devices(staleHours=N)` + `hub_get_logs` + `hub_get_logs(mode='mcp')`.
 **Equivalent to**: T83
 
 #### T299 — Complete smart home inventory
@@ -2721,7 +2721,7 @@ Multi-tool scenarios phrased as user stories, not numbered checklists. The LLM m
 }
 ```
 
-**Expected**: `hub_list_rooms` + `hub_list_devices(scope='owned')` + `hub_list_variables` + `hub_list_files` + `hub_list_backups` + `hub_get_info` + `hub_get_device_health`.
+**Expected**: `hub_list_rooms` + `hub_list_devices(scope='owned')` + `hub_list_variables` + `hub_list_files` + `hub_list_backups` + `hub_get_info` + `hub_list_devices(staleHours=N)` and/or `hub_get_device_health(includeTroubleshooting: true)`.
 **Equivalent to**: T84
 
 #### T300 — Motion-activated light from scratch

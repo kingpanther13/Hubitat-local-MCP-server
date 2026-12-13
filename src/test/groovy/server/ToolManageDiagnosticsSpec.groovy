@@ -486,191 +486,80 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         result.summary.contains('could not read memory values')
     }
 
-    private List nativeHealthRows = []
-
-    private void nativeHealthDevice(TestDevice device, Long activityTime) {
-        nativeHealthRows << [data: [id: device.id, name: device.label ?: device.name, lastActivity: activityTime]]
-        hubGet.register('/hub2/devicesList') {
-            JsonOutput.toJson([devices: nativeHealthRows])
-        }
-    }
-
     // -------- toolDeviceHealthCheck --------
 
-    def "hub_get_device_health returns empty summary when no devices are selected"() {
+    def "hub_get_device_health with no option returns checkedAt and a note naming the stale-device routes, with no hub read"() {
+        given:
+        settingsMap.selectedDevices = [new TestDevice(id: 1, name: 'Fresh', label: 'Fresh Sensor')]
+
         when:
         def result = script.toolDeviceHealthCheck([:])
 
         then:
-        result.message.contains('No devices selected')
-        result.summary.totalDevices == 0
+        result.keySet() == ['checkedAt', 'note'] as Set
+        result.checkedAt instanceof String
+        result.note.contains('hub_list_devices(staleHours=')
+        result.note.contains('includeTroubleshooting: true')
+        result.note.contains('pingGateway')
+        hubGet.calls.isEmpty()
     }
 
-    def "hub_get_device_health classifies devices as healthy, stale, and unknown"() {
-        given:
-        def nowMs = 1234567890000L
-        def fresh = new TestDevice(id: 1, name: 'Fresh', label: 'Fresh Sensor')
-        nativeHealthDevice(fresh, nowMs - 3600000L)  // 1h ago
-        def stale = new TestDevice(id: 2, name: 'Stale', label: 'Stale Sensor')
-        nativeHealthDevice(stale, nowMs - (48 * 3600000L))  // 48h ago
-        def never = new TestDevice(id: 3, name: 'Never', label: 'Never-reported')
-        nativeHealthDevice(never, null)
-        settingsMap.selectedDevices = [fresh, stale, never]
-
-        when:
-        def result = script.toolDeviceHealthCheck([staleHours: 24])
-
-        then:
-        result.summary.totalDevices == 3
-        result.summary.healthyCount == 1
-        result.summary.staleCount == 1
-        result.summary.unknownCount == 1
-        hubGet.calls.count { it.path == '/hub2/devicesList' } == 1
-        !hubGet.calls.any { it.path.startsWith('/device/fullJson/') }
-        result.staleDevices[0].name == 'Stale Sensor'
-        result.unknownDevices[0].lastActivity == 'never'
-        result.recommendation.contains('1 stale and 1 unknown')
-    }
-
-    @spock.lang.Unroll
-    def "hub_get_device_health via dispatch classifies devices (useGateways=#useGateways)"() {
+    @Unroll
+    def "hub_get_device_health via dispatch with no option is a successful note (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
-        def nowMs = 1234567890000L
-        def fresh = new TestDevice(id: 1, name: 'Fresh', label: 'Fresh Sensor')
-        nativeHealthDevice(fresh, nowMs - 3600000L)
-        def stale = new TestDevice(id: 2, name: 'Stale', label: 'Stale Sensor')
-        nativeHealthDevice(stale, nowMs - (48 * 3600000L))
-        settingsMap.selectedDevices = [fresh, stale]
 
         when:
-        def response = mcpDriver.callTool('hub_get_device_health', [staleHours: 24])
+        def response = mcpDriver.callTool('hub_get_device_health', [:])
 
         then:
         response.error == null
         !response.result.isError
         def inner = mcpDriver.parseInner(response)
-        inner.summary.totalDevices == 2
-        inner.summary.healthyCount == 1
-        inner.summary.staleCount == 1
+        inner.note.contains('hub_list_devices(staleHours=')
+        !inner.containsKey('summary')
+        hubGet.calls.isEmpty()
 
         where:
         useGateways << [true, false]
     }
 
-    def "hub_get_device_health includeHealthy=true attaches healthyDevices list"() {
+    @Unroll
+    def "hub_get_device_health refuses the removed #name argument before any hub call, naming hub_list_devices (useGateways=#useGateways)"() {
         given:
-        def nowMs = 1234567890000L
-        def fresh = new TestDevice(id: 1, name: 'Fresh', label: 'Fresh Sensor')
-        nativeHealthDevice(fresh, nowMs - 600000L)
-        settingsMap.selectedDevices = [fresh]
+        settingsMap.useGateways = useGateways
+        hubGet.register('/hub/advanced/blinkLED') { params -> 'true' }
 
-        when:
-        def result = script.toolDeviceHealthCheck([includeHealthy: true])
+        when: 'a probe rides along, so a call that got through would have blinked the LED'
+        def response = mcpDriver.callTool('hub_get_device_health', [(name): value, identifyHub: true])
 
         then:
-        result.healthyDevices.size() == 1
-        result.healthyDevices[0].name == 'Fresh Sensor'
+        response.result.isError == true
+        def error = mcpDriver.parseInner(response).error
+        error.contains("Unknown hub_get_device_health argument: ${name}")
+        error.contains('hub_list_devices(staleHours=N)')
+        error.contains('includeTroubleshooting: true')
+        hubGet.calls.isEmpty()
+
+        where:
+        name             | value | useGateways
+        'staleHours'     | 24    | true
+        'includeHealthy' | true  | true
+        'cursor'         | ''    | true
+        'staleHours'     | 24    | false
+        'includeHealthy' | true  | false
+        'cursor'         | ''    | false
     }
 
-    def "hub_get_device_health cursor paginates staleDevices and emits nextCursor (#174)"() {
-        given: '150 stale devices -> 2 pages of 100 + 50'
-        def nowMs = 1234567890000L
-        def staleDevs = (0..<150).collect { i ->
-            def d = new TestDevice(id: 1000 + i, name: "S${i}", label: "Stale Sensor ${i}")
-            nativeHealthDevice(d, nowMs - (48 * 3600000L))
-            d
-        }
-        settingsMap.selectedDevices = staleDevs
-
-        when: 'first page (cursor="")'
-        def page1 = script.toolDeviceHealthCheck([staleHours: 24, cursor: ''])
-
-        then: 'page is bounded but the summary still reflects the full stale count'
-        page1.summary.staleCount == 150
-        page1.staleDevices.size() == 100
-        page1.nextCursor == '100'
-
-        and: 'top-level total mirrors hub_list_apps so paginating clients read the same shape across tools'
-        page1.total == 150
-
-        when: 'second page (cursor=100)'
-        def page2 = script.toolDeviceHealthCheck([staleHours: 24, cursor: '100'])
-
-        then: 'remaining 50 stale devices, no nextCursor'
-        page2.staleDevices.size() == 50
-        page2.total == 150
-        !page2.containsKey('nextCursor')
-    }
-
-    def "hub_get_device_health without cursor returns the full staleDevices list (backward compatible)"() {
-        given:
-        def nowMs = 1234567890000L
-        def stale = new TestDevice(id: 1, name: 'S', label: 'Stale')
-        nativeHealthDevice(stale, nowMs - (48 * 3600000L))
-        settingsMap.selectedDevices = [stale]
-
+    def "an unrelated unknown hub_get_device_health argument is refused without the stale-device note"() {
         when:
-        def result = script.toolDeviceHealthCheck([staleHours: 24])
-
-        then: 'no cursor=null leaks pagination fields'
-        result.staleDevices.size() == 1
-        result.containsKey('nextCursor') == false
-    }
-
-    def "hub_get_device_health cursor='0' on an empty stale list returns an empty page (no IOOBE)"() {
-        // Selected device exists (so we don't take the "No devices selected" early-return)
-        // but it's healthy -- stale list is therefore empty when cursor is supplied.
-        given:
-        def nowMs = 1234567890000L
-        def fresh = new TestDevice(id: 1, name: 'F', label: 'Fresh')
-        nativeHealthDevice(fresh, nowMs - 600000L)
-        settingsMap.selectedDevices = [fresh]
-
-        when:
-        def result = script.toolDeviceHealthCheck([staleHours: 24, cursor: '0'])
-
-        then:
-        result.staleDevices == []
-        result.total == 0
-        !result.containsKey('nextCursor')
-    }
-
-    def "hub_get_device_health cursor='5' on an empty stale list throws IllegalArgumentException with the friendly out-of-range message"() {
-        // Regression guard for the empty-list edge case -- without the offset>0 clause in
-        // _parseListCursor, subList(5, 0) would throw a JVM gibberish IAE that the dispatch
-        // layer surfaces as "Invalid params: fromIndex(5) > toIndex(0)" with no actionable
-        // hint that the real cause is a stale cursor against a now-empty list.
-        given:
-        def nowMs = 1234567890000L
-        def fresh = new TestDevice(id: 1, name: 'F', label: 'Fresh')
-        nativeHealthDevice(fresh, nowMs - 600000L)
-        settingsMap.selectedDevices = [fresh]
-
-        when:
-        script.toolDeviceHealthCheck([staleHours: 24, cursor: '5'])
+        script.executeTool('hub_get_device_health', [pingHost: '10.0.0.1'])
 
         then:
         def ex = thrown(IllegalArgumentException)
-        ex.message.toLowerCase().contains('out of range')
-        ex.message.contains('size=0')
-        !ex.message.contains('fromIndex')
-    }
-
-    def "hub_get_device_health cursor rejects non-numeric values"() {
-        given:
-        def nowMs = 1234567890000L
-        def stale = new TestDevice(id: 1, name: 'S', label: 'Stale')
-        nativeHealthDevice(stale, nowMs - (48 * 3600000L))
-        settingsMap.selectedDevices = [stale]
-
-        when:
-        script.toolDeviceHealthCheck([cursor: 'banana'])
-
-        then:
-        def ex = thrown(IllegalArgumentException)
-        ex.message.toLowerCase().contains('cursor')
-        ex.message.contains('hub_get_device_health')
+        ex.message.contains('Unknown hub_get_device_health argument: pingHost')
+        !ex.message.contains('hub_list_devices')
+        hubGet.calls.isEmpty()
     }
 
     def "hub_get_device_health pingHosts: happy + failure paths populate pingResults"() {
@@ -906,43 +795,18 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
 
     def "hub_get_device_health identifyHub=true fires /hub/advanced/blinkLED and surfaces identifyHubTriggered=true"() {
         given:
-        def nowMs = 1234567890000L
-        def fresh = new TestDevice(id: 1, name: 'Fresh', label: 'Fresh Sensor')
-        nativeHealthDevice(fresh, nowMs - 600000L)
-        settingsMap.selectedDevices = [fresh]
         hubGet.register('/hub/advanced/blinkLED') { params -> 'true' }
 
         when:
         def result = script.toolDeviceHealthCheck([identifyHub: true])
 
         then:
-        result.identifyHubTriggered == true
-        !result.containsKey('identifyHubError')
-        hubGet.calls.any { it.path == '/hub/advanced/blinkLED' }
-    }
-
-    def "hub_get_device_health identifyHub=true with no devices selected still triggers blink and reports it"() {
-        given:
-        // settingsMap.selectedDevices intentionally absent — triggers the early-return path
-        hubGet.register('/hub/advanced/blinkLED') { params -> 'true' }
-
-        when:
-        def result = script.toolDeviceHealthCheck([identifyHub: true])
-
-        then:
-        result.message.contains('No devices selected')
         result.identifyHubTriggered == true
         !result.containsKey('identifyHubError')
         hubGet.calls.any { it.path == '/hub/advanced/blinkLED' }
     }
 
     def "hub_get_device_health without identifyHub does not hit the blinkLED endpoint or emit the field"() {
-        given:
-        def nowMs = 1234567890000L
-        def fresh = new TestDevice(id: 1, name: 'Fresh', label: 'Fresh Sensor')
-        nativeHealthDevice(fresh, nowMs - 600000L)
-        settingsMap.selectedDevices = [fresh]
-
         when:
         def result = script.toolDeviceHealthCheck([:])
 
@@ -1007,7 +871,7 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         ex.message.contains('three')
     }
 
-    def "hub_get_device_health pingHosts work even when no devices are selected"() {
+    def "hub_get_device_health pingHosts alone returns pingResults without the no-option note"() {
         given:
         def network = new NetworkUtilsMock()
         network.pingResponses['192.168.1.1'] = [packetsTransmitted: 3, packetsReceived: 3, packetLoss: 0, rttAvg: 1.0, rttMin: 1.0, rttMax: 1.0]
@@ -1017,7 +881,7 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         def result = script.toolDeviceHealthCheck([pingHosts: ['192.168.1.1']])
 
         then:
-        result.message.contains('No devices selected')
+        !result.containsKey('note')
         result.pingResults.size() == 1
         result.pingResults[0].reachable == true
 
@@ -1738,10 +1602,6 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
     private void devices(boolean bypass) {
         settingsMap.bypassDeviceAllowlist = bypass
         settingsMap.selectedDevices = [new TestDevice(id: 1, name: 'Kitchen Motion')]
-        hubGet.register('/hub2/devicesList') {
-            JsonOutput.toJson([devices: [[data: [id: 1, name: 'Kitchen Motion', lastActivity: '2009-02-13T23:31:30.000Z']],
-                                         [data: [id: 7, name: 'Garage Contact', lastActivity: '2009-02-13T23:31:30.000Z']]]])
-        }
     }
 
     @Unroll
@@ -1755,7 +1615,7 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         then:
         !hubGet.calls.any { it.path == CHECKINS }
         !result.containsKey('troubleshootingCenter')
-        result.summary.totalDevices == 1
+        hubGet.calls.isEmpty()
 
         where:
         label     | args
@@ -1784,7 +1644,7 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         tc.settings.snoozedUntil.size() == 5
         tc.findingsWithheld == 0
         !tc.containsKey('recentlyResolved')
-        result.summary.totalDevices == 2
+        !result.containsKey('note')
     }
 
     def 'a finding snoozed now carries snoozedUntil, matched by its own snooze key; an expired snooze is not shown'() {
@@ -1942,7 +1802,7 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         def result = script.toolDeviceHealthCheck([includeTroubleshooting: true])
 
         then:
-        result.summary.totalDevices == 1
+        result.checkedAt instanceof String
         result.troubleshootingCenter.keySet() == ['error', 'note'] as Set
         result.troubleshootingCenter.note.contains('2.5.3')
         !result.containsKey('success')
@@ -1955,21 +1815,7 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         'no findings' | { '{"settings":{}}' }
     }
 
-    def 'the failed-inventory path still carries the Troubleshooting Center'() {
-        given:
-        devices(true)
-        hubGet.register('/hub2/devicesList') { throw new IOException('offline') }
-        hubGet.register(CHECKINS) { JsonOutput.toJson(checkins()) }
-
-        when:
-        def result = script.toolDeviceHealthCheck([includeTroubleshooting: true])
-
-        then:
-        result.success == false
-        result.troubleshootingCenter.findings.size() == 2
-    }
-
-    def 'the empty-inventory path still carries the Troubleshooting Center and withholds every device finding'() {
+    def 'with no device selected and bypass OFF every device finding is withheld'() {
         given:
         hubGet.register(CHECKINS) { JsonOutput.toJson(checkins()) }
 
@@ -1977,7 +1823,6 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         def result = script.toolDeviceHealthCheck([includeTroubleshooting: true])
 
         then:
-        result.summary.totalDevices == 0
         result.troubleshootingCenter.findings == []
         result.troubleshootingCenter.findingsWithheld == 3
         result.troubleshootingCenter.appFindings.size() == 1

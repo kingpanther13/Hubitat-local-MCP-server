@@ -271,44 +271,86 @@ class Issue257FoldsSpec extends ToolSpecBase {
         // Would have thrown an Unstubbed hubInternalGet if it had fired.
     }
 
-    def "traceroute + speedtest also attach on the no-devices-selected early return"() {
+    // ---- pingGateway on hub_get_device_health ----------------------------
+
+    def "pingGateway happy path returns the hub's plain-text ping log under result.pingGateway"() {
         given:
         settingsMap.enableRead = true
-        settingsMap.selectedDevices = null
-        hubGet.register('/hub/networkTest/traceroute/8.8.8.8') { params -> "route ok" }
-        hubGet.register('/hub/networkTest/speedtest') { params -> "1.5 MB/s" }
+        hubGet.register('/hub/networkTest/ping/gateway') { params ->
+            "PING 192.168.1.1 (192.168.1.1): 56 data bytes\n64 bytes from 192.168.1.1: icmp_seq=0 ttl=64 time=0.6 ms\n" +
+            "3 packets transmitted, 3 packets received, 0% packet loss"
+        }
 
         when:
-        def result = script.toolDeviceHealthCheck([tracerouteHost: "8.8.8.8", speedtest: true])
+        def result = script.toolDeviceHealthCheck([pingGateway: true])
 
         then:
-        result.message == "No devices selected for MCP access and no MCP-managed virtual devices"
-        result.traceroute.output == "route ok"
-        result.speedtest.output == "1.5 MB/s"
+        result.pingGateway.endpoint == "/hub/networkTest/ping/gateway"
+        result.pingGateway.output.contains("0% packet loss")
+        !result.pingGateway.containsKey("error")
+        !result.containsKey("note")
+        hubGet.calls*.path == ['/hub/networkTest/ping/gateway']
     }
 
-    def "traceroute + speedtest attach on the normal (devices-present) return path too"() {
+    def "pingGateway output is capped at 8000 characters, like traceroute's"() {
         given:
         settingsMap.enableRead = true
-        // A populated selection skips the no-devices early return and reaches the
-        // bottom-of-function attach. The device has no lastActivity -> 'unknown',
-        // which is fine: we only need the populated-result path exercised.
-        settingsMap.selectedDevices = [new TestDevice(id: 1, name: "d1", label: "Living Room Light")]
-        hubGet.register('/hub2/devicesList') { params ->
-            JsonOutput.toJson([devices: [[data: [id: 1, name: "Living Room Light", lastActivity: null]]]])
-        }
-        hubGet.register('/hub/networkTest/traceroute/8.8.8.8') { params -> "1  router  0.5 ms\n2  8.8.8.8  12 ms" }
-        hubGet.register('/hub/networkTest/speedtest') { params -> "(2.7 MB/s) saved [10485760/10485760]" }
+        hubGet.register('/hub/networkTest/ping/gateway') { params -> 'x' * 9000 }
+
+        expect:
+        script.toolDeviceHealthCheck([pingGateway: true]).pingGateway.output.length() == 8000
+    }
+
+    def "pingGateway fetch failure sets result.pingGateway.error and leaves the other sections intact"() {
+        given:
+        settingsMap.enableRead = true
+        // No handler registered for the ping path -> fetch throws -> caught.
+        hubGet.register('/hub/networkTest/traceroute/8.8.8.8') { params -> "route ok" }
 
         when:
-        def result = script.toolDeviceHealthCheck([tracerouteHost: "8.8.8.8", speedtest: true])
+        def result = script.toolDeviceHealthCheck([pingGateway: true, tracerouteHost: "8.8.8.8"])
 
         then:
-        // Reached the populated-result path, not the early "No devices selected" return.
-        !result.containsKey("message")
-        result.summary.totalDevices == 1
+        result.pingGateway.error?.toLowerCase()?.contains("gateway ping failed")
+        !result.pingGateway.containsKey("output")
+        result.traceroute.output == "route ok"
+        !result.containsKey("success")
+    }
+
+    def "pingGateway=false (or omitted) does not ping the gateway"() {
+        given:
+        settingsMap.enableRead = true
+
+        when:
+        def result = script.toolDeviceHealthCheck(args)
+
+        then: 'an unstubbed hubInternalGet would have thrown had it fired'
+        result.pingGateway == null
+        hubGet.calls.isEmpty()
+
+        where:
+        args << [[pingGateway: false], [:]]
+    }
+
+    def "traceroute + speedtest + pingGateway attach together without any device inventory read"() {
+        given:
+        settingsMap.enableRead = true
+        settingsMap.selectedDevices = [new TestDevice(id: 1, name: "d1", label: "Living Room Light")]
+        hubGet.register('/hub/networkTest/traceroute/8.8.8.8') { params -> "1  router  0.5 ms\n2  8.8.8.8  12 ms" }
+        hubGet.register('/hub/networkTest/speedtest') { params -> "(2.7 MB/s) saved [10485760/10485760]" }
+        hubGet.register('/hub/networkTest/ping/gateway') { params -> "0% packet loss" }
+
+        when:
+        def result = script.toolDeviceHealthCheck([tracerouteHost: "8.8.8.8", speedtest: true, pingGateway: true])
+
+        then:
         result.traceroute.output.contains("8.8.8.8")
         result.speedtest.output.contains("MB/s")
+        result.pingGateway.output == "0% packet loss"
+        result.checkedAt instanceof String
+        !result.containsKey("note")
+        !result.containsKey("summary")
+        !hubGet.calls.any { it.path == '/hub2/devicesList' }
     }
 
     // ---- Dispatch via executeTool ---------------------------------------
