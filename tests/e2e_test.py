@@ -3958,11 +3958,17 @@ class TestRunner:
                 assert prefs["usePassword"].get("value") is True and "redacted" not in prefs["usePassword"], prefs
                 assert prefs["lockPin"].get("value") == "***redacted (password)***", prefs
             finally:
+                # Best effort: a failed delete is reported, not raised, so it never replaces the result.
+                cleanup = [("hub_manage_code", {"tool": "hub_delete_item", "args": {
+                    "type": "driver", "itemId": driver["driverId"], "confirm": True}})]
                 if toggle_dni:
-                    self.client.call_tool_result("hub_manage_virtual_device", {
-                        "action": "delete", "deviceNetworkId": toggle_dni, "confirm": True})
-                self.client.call_tool_result("hub_manage_code", {
-                    "tool": "hub_delete_item", "args": {"type": "driver", "itemId": driver["driverId"], "confirm": True}})
+                    cleanup.insert(0, ("hub_manage_virtual_device", {
+                        "action": "delete", "deviceNetworkId": toggle_dni, "confirm": True}))
+                for tool, args in cleanup:
+                    try:
+                        self.client.call_tool_result(tool, args)
+                    except (McpError, McpToolError) as exc:
+                        print(f"  [WARN] toggle fixture cleanup: {tool} failed: {exc}")
             # A credential-named ATTRIBUTE (a lock's lockCodes) hides the same way in the command
             # snapshot and the event rows, where the description repeats the value.
             lock_label = f"{PREFIX}LockCodes"

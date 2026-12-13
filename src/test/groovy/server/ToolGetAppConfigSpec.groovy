@@ -1230,14 +1230,14 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         flags << [[:], [includeSettings: true], [includeStatus: true]]
     }
 
-    def "the word true is masked in a password setting and read as stored in a credential-named text one"() {
+    def "the word true is masked in a password or credential-named text setting"() {
         given:
         settingsMap.enableRead = true
         hubGet.register('/installedapp/configure/json/35') { params -> makeAppConfigJson([settings: [brokerPw: 'true', authToken: 'true']]) }
         registerStatusJson([brokerPw: 'password', authToken: 'text'])
 
         expect:
-        script.toolGetAppConfig([appId: 35, includeSettings: true]).settings == [brokerPw: '***redacted (password)***', authToken: 'true']
+        script.toolGetAppConfig([appId: 35, includeSettings: true]).settings == [brokerPw: '***redacted (password)***', authToken: '***redacted (password)***']
     }
 
     // Live: the 2 in a Set Variable "Token" action read as a secret, and masked the 2 in unrelated text too.
