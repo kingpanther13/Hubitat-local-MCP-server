@@ -1697,7 +1697,7 @@ class NativeFormsSpec extends ToolSpecBase {
         result.containsKey('backup') && !result.containsKey('closed') && result.notRetained
         result.page.name == 'edit'
         !result.containsKey('controlIds') && !result.containsKey('controls') && !result.containsKey('fields') && !result.containsKey('unsupported')
-        result.oversizedNote.contains("its controls (any named in controlsFor too), its controlIds and unsupported, so change this page in the hub's own UI;")
+        result.oversizedNote.contains("its controls (any named in controlsFor too), its controlIds and unsupported, so name fewer controls in controlsFor or change this page in the hub's own UI;")
         result.compact == true
         !received.responseTooLarge
         received.completed.size() == 2
@@ -1966,17 +1966,21 @@ class NativeFormsSpec extends ToolSpecBase {
         def ids = script._nfFitReply(base + [controls: (0..<1500).collect { [controlId: "c${it}".toString(), title: 'T' * 60, kind: 'link', page: 'p'] }], 'appId', ['c7', 'c9', 'absent'])
         def alone = script._nfFitReply(base + [controls: longIds.collect { [controlId: it, title: 'B'] }], 'appId', [longIds[1]])
         def many = script._nfFitReply(base + [controls: longIds.collect { [controlId: it, title: 'B'] }], 'appId', longIds.take(32))
+        def unmatched = script._nfFitReply(base + [controls: (0..<1500).collect { [controlId: "c${it}".toString(), title: 'T' * 60] }], 'appId', ['absent'])
         then:
         ids.controlIds.size() == 1500
         ids.controls == [[controlId: 'c7', title: 'T' * 60, kind: 'link', page: 'p'], [controlId: 'c9', title: 'T' * 60, kind: 'link', page: 'p']]
         ids.oversizedNote.contains('lists only its controlIds (except the controls named in controlsFor, which come back whole)')
         alone.controls == [[controlId: longIds[1], title: 'B']] && !alone.containsKey('controlIds')
         alone.oversizedNote.contains('every control except those named in controlsFor')
-        many.controls.size() == 32
-        and: 'a named control that is too large to list is dropped with the rest, and the note says to use the hub UI'
+        many.controls == longIds.take(32).collect { [controlId: it, title: 'B'] } && !many.containsKey('controlIds') && !many.containsKey('unsupported')
+        many.oversizedNote.contains('its fields, its messages, its controlIds, unsupported and every control except those named in controlsFor;')
+        !unmatched.containsKey('controls') && unmatched.controlIds.size() == 1500
+        unmatched.oversizedNote.contains('lists only its controlIds (no controlId in controlsFor is on this page)')
+        and: 'named controls too large to list are dropped with the rest, and the note says to name fewer or use the hub UI'
         def huge = script._nfFitReply(base + [controls: longIds.collect { [controlId: it, title: 'B' * 6000] }], 'appId', longIds.take(32))
         !huge.containsKey('controls') && !huge.containsKey('controlIds')
-        huge.oversizedNote.contains("its controls (any named in controlsFor too), its controlIds and unsupported, so change this page in the hub's own UI")
+        huge.oversizedNote.contains("its controls (any named in controlsFor too), its controlIds and unsupported, so name fewer controls in controlsFor or change this page in the hub's own UI;")
     }
 
     def 'controlsFor keeps a named control whole on a page kept for the next call whose reply is shortened'() {
@@ -1987,7 +1991,9 @@ class NativeFormsSpec extends ToolSpecBase {
         when:
         def reply = script._nfFitRetained(result, 'appId', [], ['b3||'])
         then:
-        !reply.containsKey('oversizedNote') && reply.responseLimitNote
+        !reply.containsKey('oversizedNote')
+        reply.responseLimitNote.startsWith('This page is kept for the next call.')
+        reply.responseLimitNote.contains('shortens each control title over 64 characters to its first 20 and last 40 (except the controls named in controlsFor, which come back whole)')
         reply.controls.find { it.controlId == 'b3||' }.title == 'H3 ' + 'q' * 400 + ' Will Be Activated'
         reply.controls.find { it.controlId == 'b4||' }.title.length() == 63
     }
@@ -1995,7 +2001,10 @@ class NativeFormsSpec extends ToolSpecBase {
     def 'controlsFor keeps a named control\'s whole title where the others are shortened, through dispatch (#tool, useGateways=#useGateways)'() {
         given:
         settingsMap.useGateways = useGateways
-        if (tool == 'hub_set_rule') rulePageWithSecrets()
+        if (tool == 'hub_set_rule') {
+            script.metaClass.getAppByAppId = { Long id -> [id: id, appType: [namespace: 'hubitat', name: 'Rule-5.1'], disabled: false] }
+            script.metaClass._nrHandle = { Long id -> [getAllLocalVars: { -> [:] }] as Expando }
+        }
         String title = '"B5" ' + ('"q" ' * 60) + 'Will Be Activated'
         (0..<300).each { i ->
             model.configPage.sections[0].input << [element: 'input', name: "b${i}".toString(), type: 'button', title: "\"B${i}\" ".toString() + ('"q" ' * 60) + 'Will Be Activated', submitOnChange: true]
@@ -2137,7 +2146,7 @@ class NativeFormsSpec extends ToolSpecBase {
         reply.defaultsNotPostedCount == 400 && !reply.containsKey('defaultsNotPosted')
         !reply.containsKey('controlIds') && !reply.containsKey('controls') && !reply.containsKey('unsupported')
         reply.page == [name: 'edit', title: 'Edit']
-        reply.oversizedNote.contains("in the hub's own UI, and gives the defaults reports as counts")
+        reply.oversizedNote.contains("its controlIds and unsupported, so name fewer controls in controlsFor or change this page in the hub's own UI, and gives the defaults reports as counts")
         script._toolResultEnvelopeBytes(reply) <= script._responseSizeLimitBytes() - 2048
     }
 

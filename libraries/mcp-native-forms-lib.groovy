@@ -590,7 +590,8 @@ private Map _nfCompactPage(Map pub, List optionsFor) {
 //   per-mode activation buttons end in their state), and unsupported; the same with only the controlIds in place of
 //   the controls (a caller needs the fields to set them and the messages for the page's status, and a control is
 //   pressed by its controlId); the outcome with the shortened controls and unsupported; the outcome with only the
-//   controlIds and unsupported; the outcome alone; and last the minimal reply;
+//   controlIds and unsupported; the outcome with only the controls named in controlsFor; the outcome alone; and last
+//   the minimal reply (a control named in controlsFor keeps its whole title at every step that lists controls);
 // - a reply with no page (a failed call, or a closed form): the counts, then the note cut, the error cut (the
 //   vendor's own message, so after the note), both, and last the minimal reply.
 // This runs on every reply, so a failure before the reply is known to be too large returns it unchanged rather than
@@ -644,14 +645,14 @@ private Map _nfFit(Map result, String idKey, List optionsFor, shape, List contro
             out
         }, messages: (result.messages ?: []).collect { _cutTextMiddle(it, 200, 100, 60, null) }]
         String cut = "any field's text value over 200 characters (given as valueLength; the fields are otherwise in compact form) and the middle of each message over 360 characters"
-        String whole = named ? 'except the controls named in controlsFor, which come back whole' : 'name a control in controlsFor to get it whole'
+        String whole = named ? 'except the controls named in controlsFor, which come back whole' : wanted ? 'no controlId in controlsFor is on this page' : 'name a control in controlsFor to get it whole'
         String shortened = "shortens each control title over 64 characters to its first 20 and last 40 (${whole})"
         String dropped = "each control's title, kind, link page, confirmation, disabled flag and submitOnChange flag, and lists only its controlIds (${whole})"
         _nfFirstFit([[page + titled, "${cut}, and ${shortened}"], [page + ids, "${cut}, and ${dropped}"],
             [outcome + titled, "its fields and messages and ${shortened}"],
             [outcome + ids, "its fields, its messages and ${dropped}"],
             named ? [outcome + [controls: named], 'its fields, its messages, its controlIds, unsupported and every control except those named in controlsFor'] : null,
-            [outcome, "its fields, its messages, its controls (any named in controlsFor too), its controlIds and unsupported, so change this page in the hub's own UI"]],
+            [outcome, "its fields, its messages, its controls (any named in controlsFor too), its controlIds and unsupported, so name fewer controls in controlsFor or change this page in the hub's own UI"]],
             result.oversizedNote ? 'oversizedNote' : 'responseLimitNote',
             "${result.oversizedNote ?: 'This page is kept for the next call.'} The page is too large to show within the response limit, so this reply leaves out",
             '; the steps listed in completed ran.', fits) ?: _nfMinimalReply(result, idKey, fits, null)
