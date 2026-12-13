@@ -1190,6 +1190,17 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         result.success
         !sharedMap('NATIVE_FORM_CONTEXTS').containsKey(script._nfCallerKey())
+
+        when: 'the form the update closed is submitted'
+        int sent = posts.size()
+        def submitted = script.toolSetNativeApp([operation: 'form', appId: 70L, confirm: true,
+            args: [steps: [[kind: 'submit', expectPage: 'mainPage', fields: [logging: false]]]]])
+
+        then: 'it is refused before anything is sent, and asks for a reopen'
+        submitted.success == false
+        submitted.error.contains('Open the native form first')
+        submitted.reopenRequired == true && submitted.partial == false
+        posts.size() == sent
     }
 
     def 'an app whose default page does not render is refused before any write'() {
@@ -1384,7 +1395,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
     def 'an update takes its backup before the first render, and a refused update still took it'() {
         given:
         settingsMap.backupBeforeRuleEdits = true
-        script.metaClass._rmBackupBeforeEdit = { Integer id, String reason, String page = null -> gets << "backup:${id}".toString(); [backupKey: "k${id}".toString()] }
+        script.metaClass._rmBackupBeforeEdit = { Integer id, String reason, String page = null -> gets << "backup:${id}".toString(); [backupKey: "k${id}".toString(), reason: reason] }
         existing(70L)
         pages['/installedapp/configure/json/70'] = [page(70L, notifierInputs(), [settings: [origLabel: 'N']]),
             page(70L, notifierInputs(), [settings: [origLabel: 'N', logging: 'true']])]
@@ -1395,6 +1406,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         result.success
         result.backup.backupKey == 'k70'
+        result.backup.reason == 'pre-native-update'
         gets.take(2) == ['backup:70', '/installedapp/configure/json/70']
 
         when: 'a field the page does not render is refused after the backup, before any post'

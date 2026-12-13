@@ -3246,7 +3246,7 @@ private Map _naCreateButtonRule(Map args) {
     Long openedId = null
     try {
         // Before any render, since rendering runs app code; a refused call leaves this baseline, which the next write reuses for an hour.
-        backup = _nfBackup(controllerId, controller, null)
+        backup = _nfBackup(controllerId, controller, null, 'pre-native-create')
         Map context = _nfContext(controllerId, _nfPage(controllerId))
         Map setBut = _naSetBut(context, wanted)
         if (!setBut) {
@@ -3330,7 +3330,7 @@ private Map _naUpdate(Long id, Map args) {
             if (refusal) return refusal
         }
         // Before any render, since rendering runs app code; a call refused after this point leaves this baseline, which the next write reuses for an hour.
-        backup = _nfBackup(id, nativeApp, page)
+        backup = _nfBackup(id, nativeApp, page, 'pre-native-update')
         Map context
         String root = null
         String rendering = 'its default page'

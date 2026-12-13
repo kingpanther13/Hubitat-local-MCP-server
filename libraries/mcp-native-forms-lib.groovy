@@ -486,13 +486,13 @@ private Map _nfMaskPage(Map pub, Map pageMask) {
 // Rules use their exact native export, the Rule Machine parent has no child state to restore, and
 // every other classic app uses the generic configuration snapshot of the page being worked on (page
 // is null for the default page), since rendering another page can reset a stateful wizard. Skipped
-// when pre-edit backups are off.
-private Map _nfBackup(Long id, def nativeApp, String page) {
+// when pre-edit backups are off. reason names the operation the backup is taken for.
+private Map _nfBackup(Long id, def nativeApp, String page, String reason = 'pre-native-form') {
     boolean builtIn = nativeApp?.appType?.namespace == 'hubitat'
     if (builtIn && nativeApp.appType.name == 'Rule Machine') return [skipped: true, reason: 'Parent creation/navigation has no existing child state to restore; opening a child starts its own protected workflow']
-    if (_rmIsEditableRuleType(nativeApp?.appType?.namespace, nativeApp?.appType?.name)) return _ndEditBackup(id, 'pre-native-form')
+    if (_rmIsEditableRuleType(nativeApp?.appType?.namespace, nativeApp?.appType?.name)) return _ndEditBackup(id, reason)
     if (_effectiveBackupSetting('backupBeforeRuleEdits') == 'false') return [skipped: true, reason: 'Automatic pre-edit backups are disabled']
-    _rmBackupBeforeEdit(id.toInteger(), 'pre-native-form', page)
+    _rmBackupBeforeEdit(id.toInteger(), reason, page)
 }
 
 private Map _nfDefaultsReport(List posted, List rejected) {
@@ -748,6 +748,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
         // The page's own error text can quote a stored value (RM's "For input string" quotes the setting it failed on),
         // so it is masked as the page would be.
         // A lost response can follow a successful write; stale controls must never be replayed automatically.
+        // A submit refused for want of a context (expired, never opened, or ended by an update) needs a reopen too.
         if (attempted) NATIVE_FORM_CONTEXTS.remove(key)
         String error
         String unread = null
@@ -769,7 +770,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
         }
         _nfLogFailure("${toolName} form failed for app ${id}: ${error}".toString(), failure, mask)
         [success: false, (idKey): id, partial: attempted, completed: completed, error: error,
-         reopenRequired: attempted, remainingSteps: args.steps.size() - completed.size()] + (unread ? [note: _nfUncheckedNote(unread)] : [:]) + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (backup == null ? [:] : [backup: backup]) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page, closed: true] : [:]) + (createdId == null ? [:] : [createdAppId: createdId])
+         reopenRequired: attempted || NATIVE_FORM_CONTEXTS[key]?.appId != id, remainingSteps: args.steps.size() - completed.size()] + (unread ? [note: _nfUncheckedNote(unread)] : [:]) + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (backup == null ? [:] : [backup: backup]) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page, closed: true] : [:]) + (createdId == null ? [:] : [createdAppId: createdId])
     } finally { _nfRelease(id) }
 }
 
