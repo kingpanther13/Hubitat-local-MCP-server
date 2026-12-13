@@ -272,7 +272,7 @@ The radio firmware-flash `action` values (the bullet above summarizes these as "
 - `set_channel` (channel 11 to 26): the network moves after a delay. `threadChannelChangeDelayMs` is returned only when the hub reports it; follow `threadChannelChangeInProgress` and `threadChannelChangeRemainingMs` in the Thread details.
 - `network_create` (optional channel) forms a new network with this hub as border router. `network_join` (ipAddress) imports the network of another border router: get its `ipAddress` from `discover_border_routers`. Both return `otbrAttached`; while it is false the border router is still attaching, so poll hub_get_radio_details(radio='thread').
 - `network_detach` (confirm=true plus a backup <24h) makes the hub leave its Thread network; Thread devices on it can no longer reach this hub. To erase the network instead use hub_call_destructive_ops(target='thread', action='reset').
-- `discover_border_routers` starts a discovery and returns `borderRouters` and `discovery` (whether a scan is running, its last result). Results arrive over time: call it again or read hub_get_radio_details(radio='thread').
+- `discover_border_routers` starts a discovery and returns `borderRouters` and `discovery` (whether a scan is running, its last result). Results arrive over time: call it again or read hub_get_radio_details(radio='thread'). `stop_discovery` ends a running discovery and returns `running`.
 - `log_snapshot` asks the hub to save a Thread log snapshot.
 - hub_call_destructive_ops(target='thread', action='reset') erases the network (irreversible). Its success, too, means the hub accepted the reset: confirm it in hub_get_radio_details(radio='thread').
 

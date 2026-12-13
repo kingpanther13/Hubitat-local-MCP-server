@@ -1122,8 +1122,7 @@ class RadioGatewaySpec extends ToolSpecBase {
         'JSON with error'   | { p -> JsonOutput.toJson([error: 'Radio offline']) }              | 'Radio offline'                                                | ''
     }
 
-    // What a hub without a Zigbee radio returns from the scan endpoint is not yet captured; today an
-    // empty row list is handed back as the scan itself, with no error.
+    // A hub with Zigbee off answers the scan endpoint with HTTP 500 (the error map); an empty list is not a failure.
     def "an empty channel scan row list is returned as the scan"() {
         given:
         hubGet.register('/hub/zigbeeDetails/json') { p -> JsonOutput.toJson([enabled: true, channel: 20]) }
@@ -1770,6 +1769,20 @@ class RadioGatewaySpec extends ToolSpecBase {
         r.borderRouters == []
         r.discovery.running == true
         r.note.contains("action='network_join'")
+    }
+
+    def "hub_call_thread stop_discovery GETs the stop route and returns running"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/thread/borderRouters/stop') { p -> '{"success":true,"running":false}' }
+
+        when:
+        def r = script.toolCallThread([action: 'stop_discovery'])
+
+        then:
+        hubGet.calls*.key == ['/hub/thread/borderRouters/stop']
+        r.success == true
+        r.running == false
     }
 
     def "hub_call_thread reports a thrown hub fault as success:false"() {

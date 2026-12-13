@@ -3536,6 +3536,10 @@ class TestRunner:
         if thread_data.get("enabled") is False:
             self._expect_tool_refusal("hub_call_thread", {"action": "set_channel", "channel": 15},
                                       "The hub refused set_channel")
+        # Stopping a border-router discovery changes no Thread setting.
+        stopped = self.client.call_tool("hub_call_thread", {"action": "stop_discovery"})
+        assert isinstance(stopped, dict) and stopped.get("success") is True and stopped.get("running") is False, \
+            f"stop_discovery did not report a stopped discovery: {str(stopped)[:300]}"
         self._expect_tool_refusal("hub_call_matter", {"action": "scan"}, "reinstall, unpair")
         self._expect_tool_refusal("hub_get_radio_details", {"radio": "bluetooth"},
                                   "radio must be 'zwave', 'zigbee', 'matter', or 'thread'")

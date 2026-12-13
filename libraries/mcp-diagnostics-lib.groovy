@@ -2786,7 +2786,7 @@ def toolCallThread(args) {
     // A closure carries its constants in its own class, off the server class's constant pool.
     return { wrapped ->
         def action = args.action?.toString()
-        if (!action) throw new IllegalArgumentException("action is required: enable, disable, set_channel, network_create, network_join, network_detach, log_snapshot, or discover_border_routers.")
+        if (!action) throw new IllegalArgumentException("action is required: enable, disable, set_channel, network_create, network_join, network_detach, log_snapshot, discover_border_routers, or stop_discovery.")
         Integer channel = null
         if (action == "set_channel") {
             if (args.channel == null) throw new IllegalArgumentException("set_channel requires channel (the Thread channel, 11 to 26).")
@@ -2860,8 +2860,12 @@ def toolCallThread(args) {
                     if (_threadRefused(resp)) return _threadRefusal(action, resp)
                     return [success: true, action: action, borderRouters: resp.borderRouters ?: [], discovery: resp.discovery,
                             note: "Discovery keeps running after this call: call again, or read hub_get_radio_details(radio='thread'), for later results. Pass a router's ipAddress to action='network_join'."]
+                case "stop_discovery":
+                    resp = _radioGet("/hub/thread/borderRouters/stop")
+                    if (_threadRefused(resp)) return _threadRefusal(action, resp)
+                    return [success: true, action: action, running: resp.running, message: "Border-router discovery stop accepted by the hub.", response: resp]
                 default:
-                    throw new IllegalArgumentException("Unknown action '${action}'. Valid: enable, disable, set_channel, network_create, network_join, network_detach, log_snapshot, discover_border_routers.")
+                    throw new IllegalArgumentException("Unknown action '${action}'. Valid: enable, disable, set_channel, network_create, network_join, network_detach, log_snapshot, discover_border_routers, stop_discovery.")
             }
         } catch (IllegalArgumentException iae) {
             throw iae
@@ -3414,7 +3418,7 @@ def _getAllToolDefinitions_partDiagnostics() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    action: [type: "string", enum: ["enable", "disable", "set_channel", "network_create", "network_join", "network_detach", "log_snapshot", "discover_border_routers"], description: "The Thread operation.[[FLAT_TRIM]] network_join imports the network of another border router; network_detach leaves the current network.[[/FLAT_TRIM]]"],
+                    action: [type: "string", enum: ["enable", "disable", "set_channel", "network_create", "network_join", "network_detach", "log_snapshot", "discover_border_routers", "stop_discovery"], description: "The Thread operation.[[FLAT_TRIM]] network_join imports the network of another border router; network_detach leaves the current network.[[/FLAT_TRIM]]"],
                     channel: [type: "integer", description: "Thread channel 11 to 26 (set_channel, network_create)."],
                     ipAddress: [type: "string", description: "network_join only: a border router's IP address.[[FLAT_TRIM]] Take it from action='discover_border_routers'.[[/FLAT_TRIM]]"],
                     confirm: [type: "boolean", description: "Required true for disable and network_detach (backup <24h also enforced)."]
