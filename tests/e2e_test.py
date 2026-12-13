@@ -3948,6 +3948,17 @@ class TestRunner:
                 assert tok_nested.get("success") is True and not re.search(r"E2ETKIN|E2ETKTAIL", json.dumps([tok_nested, tok_listed])) and \
                     [d.get("notes") for d in tok_listed.get("devices", [])] == ["http://h.invalid/?access_token=***redacted (access token)***&x=1"], \
                     f"an access token holding a URL password must be masked whole: {tok_nested} {tok_listed}"
+                # A token that only starts with marker text is masked whole, not left as already masked. Hide
+                # passwords and credentials is off here, so only the access-token pass masks it.
+                try:
+                    self._mcp_settings({"redactCredentials": False})
+                    tok_pre = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"notes": "http://h.invalid/?access_token=***redactedE2ETKPRE&x=1"}})
+                    tok_pre_listed = self.client.call_tool("hub_list_devices", {"deviceIds": [dev_id], "fields": ["notes"]})
+                finally:
+                    self._mcp_settings({"redactCredentials": True})
+                assert tok_pre.get("success") is True and "E2ETKPRE" not in json.dumps([tok_pre, tok_pre_listed]) and \
+                    [d.get("notes") for d in tok_pre_listed.get("devices", [])] == ["http://h.invalid/?access_token=***redacted (access token)***&x=1"], \
+                    f"an access token that only starts with a marker must be masked whole: {tok_pre} {tok_pre_listed}"
             finally:
                 self.client.call_tool("hub_manage_mcp", {"tool": "hub_update_mcp_settings",
                                                          "args": {"settings": {"redactAccessTokens": False}, "confirm": True}})

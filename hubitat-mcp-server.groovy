@@ -5531,10 +5531,11 @@ private def _redactAccessTokens(value) {
         String text = value.toString()
         boolean clientTokens = text.contains("clientTokens")
         if (!clientTokens && !text.toLowerCase().contains("access")) return value
-        // A value already masked (a page scrub runs first) is left whole: the marker has spaces in it. A value starting
-        // with $ is a Groovy expression in source code (${state.accessToken}), never a token, and masking it would break
-        // the source if it were written back.
-        String masked = text.replaceAll(/(?i)(access_?token=)(?!\*\*\*redacted|\$)[^&\s"'<>#]+/, '$1' + marker)
+        // A value that is exactly the marker (a page scrub runs first) is left whole; any other value is masked whole,
+        // markers inside it included, so a value that only starts with marker text shows nothing after it. A value
+        // starting with $ is a Groovy expression in source code (${state.accessToken}), never a token, and masking it
+        // would break the source if it were written back.
+        String masked = text.replaceAll(/(?i)(access_?token=)(?!\*\*\*redacted \(access token\)\*\*\*(?:[&\s"'<>#]|$)|\$)(?:\*\*\*redacted \((?:access token|password)\)\*\*\*|[^&\s"'<>#])++/, '$1' + marker)
                             .replaceAll(/(?i)("access_?token"\s*:\s*")[^"]*(")/, '$1' + marker + '$2')
         // Once clientTokens appears, every "token" string value in the text is masked: a
         // serialized clientTokens map carries each token under that key, and over-masking is safe.

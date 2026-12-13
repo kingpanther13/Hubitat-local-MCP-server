@@ -54,6 +54,21 @@ class AccessTokenRedactionSpec extends ToolSpecBase {
         'http://h/x?accessToken=TOK1&a=1'                                 || 'http://h/x?accessToken=' + MARKER + '&a=1'
     }
 
+    // A value that is exactly the marker stays; one that only starts with marker text is masked whole.
+    def "an access token that only starts with a marker is masked whole"() {
+        expect:
+        script._redactAccessTokens(text) == expected
+
+        where:
+        text                                                          || expected
+        'http://h/?access_token=' + MARKER + '&a=1'                    || 'http://h/?access_token=' + MARKER + '&a=1'
+        'http://h/?access_token=' + MARKER                             || 'http://h/?access_token=' + MARKER
+        'http://h/?access_token=***redactedSECRET&a=1'                 || 'http://h/?access_token=' + MARKER + '&a=1'
+        'http://h/?access_token=' + MARKER + 'SECRET&a=1'              || 'http://h/?access_token=' + MARKER + '&a=1'
+        'http://h/?access_token=' + PASSWORD_MARKER + 'SECRET&a=1'     || 'http://h/?access_token=' + MARKER + '&a=1'
+        'http://h/?access_token=A' + MARKER + 'B c'                    || 'http://h/?access_token=' + MARKER + ' c'
+    }
+
     @spock.lang.Unroll
     def "tokens come back unchanged when redactAccessTokens is off (useGateways=#useGateways)"() {
         given:
