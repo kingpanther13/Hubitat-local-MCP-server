@@ -652,7 +652,7 @@ private Map _nfFit(Map result, String idKey, List optionsFor, shape, List contro
             [outcome + titled, "its fields and messages and ${shortened}"],
             [outcome + ids, "its fields, its messages and ${dropped}"],
             named ? [outcome + [controls: named], 'its fields, its messages, its controlIds, unsupported and every control except those named in controlsFor'] : null,
-            [outcome, "its fields, its messages, its controls (any named in controlsFor too), its controlIds and unsupported, so name fewer controls in controlsFor or change this page in the hub's own UI"]],
+            [outcome, "its fields, its messages, its controls, its controlIds and unsupported (${named ? 'the controls named in controlsFor too, so name fewer' : wanted ? 'no controlId in controlsFor is on this page, so name ones that are' : 'name the controls you need in controlsFor to get them'}, or change this page in the hub's own UI)"]],
             result.oversizedNote ? 'oversizedNote' : 'responseLimitNote',
             "${result.oversizedNote ?: 'This page is kept for the next call.'} The page is too large to show within the response limit, so this reply leaves out",
             '; the steps listed in completed ran.', fits) ?: _nfMinimalReply(result, idKey, fits, null)

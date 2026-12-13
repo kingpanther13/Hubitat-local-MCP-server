@@ -1475,22 +1475,31 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_OVERSIZED'].each { formMap(it).clear() }
     }
 
-    def 'a failure to log the drop of the kept form pages does not fail the rename, and the pages are still dropped'() {
+    def 'a failure to log the drop of the kept form pages does not fail the #label, and the pages are still dropped'() {
         given:
-        seed('old', 'Number', 7)
+        settingsMap.mcpLogLevel = 'error'
+        seed(name, 'Number', 7)
         keepFormPages()
+        persistWrites = true
+        List refused = []
         script.metaClass._mcpLogRecord = { Map buffer, String level, String component, String message, String ruleId, Map extraData ->
+            refused << message
             throw new IllegalStateException('log buffer unavailable')
         }
         when:
-        def result = script.toolSetVariable([name: 'old', newName: 'new'])
+        def result = call(script)
         then:
         noExceptionThrown()
         result.success != false && !result.error
-        posts()*.path.contains('/hub2/variables/rename')
+        refused.any { it.startsWith('Dropped 3 kept form page(s)') }
+        posts()*.path.any { it.startsWith(path) }
         formMap('NATIVE_FORM_CONTEXTS').isEmpty() && formMap('NATIVE_FORM_OVERSIZED').isEmpty()
         cleanup:
         ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_OVERSIZED'].each { formMap(it).clear() }
+        where:
+        label    | name      | path                     | call
+        'rename' | 'old'     | '/hub2/variables/rename' | { s -> s.toolSetVariable([name: 'old', newName: 'new']) }
+        'delete' | 'Counter' | '/hub2/variables/'       | { s -> s.toolDeleteHubVariable([confirm: true, name: 'Counter']) }
     }
 
     def 'a rename drops every kept form page again after its Done presses, so a page opened during them is not kept'() {
