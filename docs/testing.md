@@ -65,7 +65,7 @@ runtime is Groovy 2.4.x, so a 3.0-green can still hide hub failures:
   `executeTool` does; writes to `@Field` variables must stay outside the closure). A change that
   shrinks the class should lower the entry in the same change; the lane prints the new number but
   does not fail. Keys are class names (the file's base name), so the source and its `dist/` build
-  share one entry, and a key that matches no checked file fails. In a PR the lane also fails if an
+  share one entry, and in the full `parse24` run a key that matches no checked file fails. In a PR the lane also fails if an
   entry was raised or removed compared with the base branch.
   `parse24` runs its positive/negative fixtures first;
   they can also run directly via `parse_check.groovy --self-test <absolute-repo-root>`.

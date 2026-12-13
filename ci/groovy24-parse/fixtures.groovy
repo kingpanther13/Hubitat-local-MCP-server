@@ -200,27 +200,30 @@ try {
         if (!ok) failures++
         println "SELF-TEST ${ok ? 'PASS' : 'FAIL'} ${name}${ok ? '' : ": got ${got}"}"
     }
-    // The checks after every file is measured: an entry no file matched fails, and so does a raised
-    // or unreadable base-branch baseline; a missing one only notes that nothing was compared.
+    // The checks after every file is measured: an entry no file matched fails (only on the complete
+    // file set), and so does a raised or unreadable base-branch baseline; a missing one only notes
+    // that nothing was compared.
     File baseJson = new File(scratch, 'base.json')
-    def runBaselines = { Map head, Set seen, String basePath ->
+    def runBaselines = { Map head, Set seen, String basePath, boolean allFiles = true ->
         def bytes = new ByteArrayOutputStream()
         def stream = new PrintStream(bytes, true, 'UTF-8')
         def stdout = System.out
         def stderr = System.err
         int rc
-        try { System.setOut(stream); System.setErr(stream); rc = checkBaselines(head, seen, basePath) }
+        try { System.setOut(stream); System.setErr(stream); rc = checkBaselines(head, seen, basePath, allFiles) }
         finally { System.setOut(stdout); System.setErr(stderr); stream.close() }
         [rc, bytes.toString('UTF-8')]
     }
     baseJson.setText('{"a": 10}', 'UTF-8')
-    [['baselines-matched', [a: 10], ['a'], null, 0, null],
-     ['baselines-unmatched', [a: 10, typo: 5], ['a'], null, 1, 'FAIL (class-size baseline entry matched no checked file): typo'],
-     ['baselines-base-same', [a: 10], ['a'], baseJson.absolutePath, 0, null],
-     ['baselines-base-raised', [a: 11], ['a'], baseJson.absolutePath, 1, 'a was raised from 10 to 11'],
-     ['baselines-base-missing', [a: 10], ['a'], new File(scratch, 'absent.json').absolutePath, 0, 'NOTE class-size baseline: the base branch has none'],
-    ].each { name, head, seen, basePath, wantRc, wantText ->
-        def (rc, out) = runBaselines(head, seen as Set, basePath)
+    [['baselines-matched', [a: 10], ['a'], null, true, 0, null],
+     ['baselines-unmatched', [a: 10, typo: 5], ['a'], null, true, 1, 'FAIL (class-size baseline entry matched no checked file): typo'],
+     ['baselines-unmatched-some-files', [a: 10, typo: 5], ['a'], null, false, 0, null],
+     ['baselines-base-same', [a: 10], ['a'], baseJson.absolutePath, true, 0, null],
+     ['baselines-base-raised', [a: 11], ['a'], baseJson.absolutePath, true, 1, 'a was raised from 10 to 11'],
+     ['baselines-base-raised-some-files', [a: 11], [], baseJson.absolutePath, false, 1, 'a was raised from 10 to 11'],
+     ['baselines-base-missing', [a: 10], ['a'], new File(scratch, 'absent.json').absolutePath, true, 0, 'NOTE class-size baseline: the base branch has none'],
+    ].each { name, head, seen, basePath, allFiles, wantRc, wantText ->
+        def (rc, out) = runBaselines(head, seen as Set, basePath, allFiles)
         boolean ok = rc == wantRc && (wantText ? out.contains(wantText) : !out.contains('FAIL'))
         if (!ok) failures++
         println "SELF-TEST ${ok ? 'PASS' : 'FAIL'} ${name}${ok ? '' : ": rc=${rc}\n${out}"}"

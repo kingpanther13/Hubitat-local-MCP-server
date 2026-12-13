@@ -75,19 +75,23 @@ class HubNamespaceResolver extends ClassNodeResolver {
 CLASS_CP_BUDGET = 64000
 METHOD_CODE_BUDGET = 60000
 
-if (!args || (args[0] == '--self-test' && args.length != 2)) {
-    System.err.println "usage: parse_check.groovy <file.groovy> [...] | --self-test <repo-root>"
+// --all marks the complete parse24 file set: only then can a baseline entry that matched no file be
+// called a typo. A run on a few files still checks each one against its entry.
+boolean allFiles = args && args[0] == '--all'
+List<String> inputs = (args as List).drop(allFiles ? 1 : 0)
+if (!inputs || (inputs[0] == '--self-test' && (allFiles || inputs.size() != 2))) {
+    System.err.println "usage: parse_check.groovy [--all] <file.groovy> [...] | --self-test <repo-root>"
     System.exit(2)
 }
 
 // Inputs can be deployed fixtures below the root, including a missing expected file.
-boolean selfTest = args[0] == '--self-test'
-File repoRoot = new File(selfTest ? args[1] : args[0]).absoluteFile
+boolean selfTest = inputs[0] == '--self-test'
+File repoRoot = new File(selfTest ? inputs[1] : inputs[0]).absoluteFile
 while (repoRoot != null && !new File(repoRoot, 'src/test/groovy/support/IncludeResolver.groovy').isFile()) {
     repoRoot = repoRoot.parentFile
 }
 if (repoRoot == null) {
-    System.err.println "MISSING include-resolver above input: ${args[-1]}"
+    System.err.println "MISSING include-resolver above input: ${inputs[-1]}"
     System.exit(1)
 }
 File resolverFile = new File(repoRoot, 'src/test/groovy/support/IncludeResolver.groovy')
@@ -384,11 +388,12 @@ def baselineRaises(Map head, Map base) {
     }.findAll()
 }
 
-// The checks that need every file measured first: a baseline entry no file matched, and (on a pull
-// request) an entry raised or removed compared with the base branch's copy at basePath. Returns rc.
-def checkBaselines(Map head, Set measured, String basePath) {
+// The checks that need every file measured first: a baseline entry no file matched (only when allFiles,
+// the complete parse24 set), and (on a pull request) an entry raised or removed compared with the base
+// branch's copy at basePath. Returns rc.
+def checkBaselines(Map head, Set measured, String basePath, boolean allFiles) {
     int rc = 0
-    def unmatched = (head.keySet() - measured).sort()
+    def unmatched = allFiles ? (head.keySet() - measured).sort() : []
     if (unmatched) {
         System.err.println "FAIL (class-size baseline entry matched no checked file): ${unmatched.join(', ')}"
         System.err.println "  Each key must be the name of a checked class (its file's base name). Fix the key or remove the entry."
@@ -480,6 +485,6 @@ if (selfTest) {
     System.exit(new GroovyShell(binding).evaluate(new File(repoRoot, 'ci/groovy24-parse/fixtures.groovy')) as int)
 }
 int rc = 0
-args.each { rc |= checkFile(it) }
-rc |= checkBaselines(CLASS_CP_BASELINE, MEASURED_CLASSES, System.getenv('CLASS_CP_BASE_BASELINE'))
+inputs.each { rc |= checkFile(it) }
+rc |= checkBaselines(CLASS_CP_BASELINE, MEASURED_CLASSES, System.getenv('CLASS_CP_BASE_BASELINE'), allFiles)
 System.exit(rc)

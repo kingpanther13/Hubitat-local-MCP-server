@@ -64,5 +64,5 @@ tasks.register('parse24', JavaExec) {
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(11) }
     classpath = configurations.groovy24
     mainClass = 'groovy.ui.GroovyMain'
-    args = [new File(projectDir, 'parse_check.groovy').absolutePath] + productionFiles*.absolutePath
+    args = [new File(projectDir, 'parse_check.groovy').absolutePath, '--all'] + productionFiles*.absolutePath
 }
