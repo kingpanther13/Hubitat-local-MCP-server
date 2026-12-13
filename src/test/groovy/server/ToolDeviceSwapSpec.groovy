@@ -53,7 +53,7 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
         JsonOutput.toJson([
             original   : [apps: APPS + [[id: 40, name: 'Swap Rule']], id: 101, features: o.features ?: ['Switch'], name: 'BAT Swap Source'],
             token      : TOKEN,
-            replacement: [apps: APPS, id: o.toId ?: 202, features: ['Switch'], name: 'BAT Swap Target']].findAll { it.key != o.without })
+            replacement: [apps: APPS, id: o.toId ?: 202, features: o.toFeatures ?: ['Switch'], name: 'BAT Swap Target']].findAll { it.key != o.without })
     }
 
     private List captureLogs() {
@@ -115,19 +115,172 @@ class ToolDeviceSwapSpec extends ToolSpecBase {
         posts[0].headers == ['X-Hubitat-Swap-Review': TOKEN, Cookie: 'HUBSESSION=abc']
     }
 
-    def "functions the replacement lacks are named"() {
+    @spock.lang.Unroll
+    def "each side names the functions its apps lose on the other hardware: #label (review=#review)"() {
         given:
         enableWriteWithBackup()
         registerDevices()
-        hubGet.register(PATH) { params -> reviewJson(features: ['Switch', 'SwitchLevel']) }
-        postHook = { reviewJson(features: ['Switch', 'SwitchLevel']) }
+        hubGet.register(PATH) { params -> reviewJson(features: fromFeatures, toFeatures: toFeatures) }
+        postHook = { reviewJson(features: fromFeatures, toFeatures: toFeatures) }
 
         when:
-        def result = swap()
+        def result = script.toolCallDeviceSwap([fromDeviceId: '101', toDeviceId: '202', confirm: true, review: review])
 
         then:
-        result.missingFeatures == ['SwitchLevel']
-        result.note.contains('missingFeatures')
+        result.success == true
+        result.fromDevice.name == (review ? 'BAT Swap Source' : 'BAT Swap Target')
+        result.toDevice.name == (review ? 'BAT Swap Target' : 'BAT Swap Source')
+        result.fromDevice.missingFeatures == fromMissing
+        result.toDevice.missingFeatures == toMissing
+        result.fromDevice.containsKey('missingFeatures') == (fromMissing != null)
+        result.toDevice.containsKey('missingFeatures') == (toMissing != null)
+        !result.containsKey('missingFeatures')
+        result.note.contains('Check the apps under') == (fromMissing || toMissing)
+        result.note.contains('fromDevice and toDevice:') == (fromMissing && toMissing)
+        posts.size() == (review ? 0 : 1)
+
+        where:
+        [label, fromFeatures, toFeatures, fromMissing, toMissing, review] << [
+            ['switch to dimmer', ['Switch'], ['Switch', 'SwitchLevel'], null, ['SwitchLevel']],
+            ['dimmer to switch', ['Switch', 'SwitchLevel'], ['Switch'], ['SwitchLevel'], null],
+            ['both lose one', ['Switch', 'SwitchLevel'], ['Switch', 'ColorControl'], ['SwitchLevel'], ['ColorControl']],
+            ['same functions', ['Switch'], ['Switch'], null, null],
+        ].collectMany { row -> [false, true].collect { row + [it] } }
+    }
+
+    // -------- review: true --------
+
+    @spock.lang.Unroll
+    def "review returns both sides as they are today, never posts and needs no confirm or backup (useGateways=#useGateways)"() {
+        given:
+        def logged = captureLogs()
+        settingsMap.useGateways = useGateways
+        registerDevices()
+        hubGet.register(PATH) { params -> reviewJson(toFeatures: ['Switch', 'SwitchLevel']) }
+
+        when:
+        def args = [fromDeviceId: '101', toDeviceId: '202', review: true]
+        def response = useGateways ? mcpDriver.callTool('hub_manage_devices', [tool: 'hub_call_device_swap', args: args]) :
+            mcpDriver.callTool('hub_call_device_swap', args)
+        def result = mcpDriver.parseInner(response)
+
+        then:
+        !response.result.isError
+        result == [success: true, review: true,
+                   fromDevice: [id: '101', name: 'BAT Swap Source', apps: APPS + [[id: 40, name: 'Swap Rule']]],
+                   toDevice: [id: '202', name: 'BAT Swap Target', apps: APPS, missingFeatures: ['SwitchLevel']],
+                   note: result.note]
+        result.note.startsWith('Nothing was swapped.')
+        result.note.contains("fromDevice apps on 'BAT Swap Target'")
+        result.note.contains("toDevice apps on 'BAT Swap Source'")
+        result.note.contains('Check the apps under toDevice:')
+        result.note.contains('confirm: true')
+        hubGet.calls*.path == [PATH]
+        posts.empty
+        !(JsonOutput.toJson(response) + logged).contains(TOKEN)
+
+        where:
+        useGateways << [true, false]
+    }
+
+    def "review plus confirm never swaps"() {
+        given:
+        enableWriteWithBackup()
+        registerDevices()
+        hubGet.register(PATH) { params -> reviewJson() }
+
+        when:
+        def result = script.toolCallDeviceSwap([fromDeviceId: '101', toDeviceId: '202', review: true, confirm: true])
+
+        then:
+        result.success == true
+        result.review == true
+        !result.containsKey('swapped')
+        hubGet.calls*.path == [PATH]
+        posts.empty
+    }
+
+    @spock.lang.Unroll
+    def "only a boolean true review skips confirm: review=#review"() {
+        given:
+        registerDevices()
+        hubGet.register(PATH) { params -> reviewJson() }
+
+        when:
+        script.toolCallDeviceSwap([fromDeviceId: '101', toDeviceId: '202', review: review])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('confirm=true')
+        hubGet.calls.empty
+        posts.empty
+
+        where:
+        review << [false, 'true']
+    }
+
+    @spock.lang.Unroll
+    def "review still validates and checks access before any hub request: #label"() {
+        given:
+        registerDevices()
+
+        when:
+        script.toolCallDeviceSwap(args + [review: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains(message)
+        hubGet.calls.empty
+        posts.empty
+
+        where:
+        label            | args                                       || message
+        'no fromDevice'  | [toDeviceId: '202']                        || 'fromDeviceId is required'
+        'no toDevice'    | [fromDeviceId: '101']                      || 'toDeviceId is required'
+        'same device'    | [fromDeviceId: '101', toDeviceId: '101']   || 'must be different'
+        'from no access' | [fromDeviceId: '999', toDeviceId: '202']   || 'Device not found'
+        'to no access'   | [fromDeviceId: '101', toDeviceId: '999']   || 'Device not found'
+    }
+
+    def "review maps the hub's refusal like a swap does"() {
+        given:
+        registerDevices()
+        hubGet.register(PATH) { params -> throw new HubRefusal(409, [message: 'Not this pair.']) }
+        hubGet.register('/hub2/swapDevice/devices') { params -> JsonOutput.toJson([row(101, 'Switch')]) }
+
+        when:
+        def result = script.toolCallDeviceSwap([fromDeviceId: '101', toDeviceId: '202', review: true])
+
+        then:
+        result.success == false
+        result.error == 'Not this pair.'
+        result.notEligible == ['202']
+        result.note.contains('Nothing was swapped')
+        posts.empty
+    }
+
+    @spock.lang.Unroll
+    def "a review that fails returns the not-swapped error: #label"() {
+        given:
+        def logged = captureLogs()
+        registerDevices()
+        hubGet.register(PATH) { params -> answer instanceof Exception ? { throw answer }() : answer }
+
+        when:
+        def result = script.toolCallDeviceSwap([fromDeviceId: '101', toDeviceId: '202', review: true])
+
+        then:
+        result.success == false
+        result.error.contains(error)
+        result.note.contains('Nothing was swapped')
+        !(JsonOutput.toJson(result) + logged).contains(TOKEN)
+        posts.empty
+
+        where:
+        label         | answer                                 || error
+        'hub error'   | new HubRefusal(500, [message: 'Boom']) || 'could not review the swap: Boom'
+        'a login page'| '<html>login</html>'                   || 'not a usable swap review'
+        'no token'    | reviewJson(without: 'token')           || 'not a usable swap review'
     }
 
     @spock.lang.Unroll

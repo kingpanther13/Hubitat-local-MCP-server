@@ -13207,6 +13207,21 @@ def updated() {}
                 before = {d: self.client.call_tool("hub_read_devices", {
                     "tool": "hub_get_device", "args": {"deviceId": d, "mode": "configuration",
                                                        "fields": ["label", "deviceNetworkId"]}}) for d in (src, tgt)}
+                # review: true swaps nothing and needs no confirm. Both fixtures are Virtual Switches,
+                # so neither side loses a function.
+                review = self.client.call_tool("hub_manage_devices", {
+                    "tool": "hub_call_device_swap", "args": {"fromDeviceId": src, "toDeviceId": tgt, "review": True}})
+                assert review.get("success") is True and review.get("review") is True, review
+                assert review["fromDevice"].get("id") == src and review["toDevice"].get("id") == tgt, review
+                assert review["fromDevice"].get("name") == f"{PREFIX}Swap_Source", review
+                assert str(app_id) in {str(a.get("id")) for a in review["fromDevice"].get("apps") or []}, review
+                assert str(app_id) not in {str(a.get("id")) for a in review["toDevice"].get("apps") or []}, review
+                assert "missingFeatures" not in review["fromDevice"] and "missingFeatures" not in review["toDevice"], review
+                assert "swapped" not in review and "token" not in json.dumps(review), review
+                unchanged = {d: self.client.call_tool("hub_read_devices", {
+                    "tool": "hub_get_device", "args": {"deviceId": d, "mode": "configuration",
+                                                       "fields": ["label", "deviceNetworkId"]}}) for d in (src, tgt)}
+                assert unchanged == before, f"review changed the devices: before={before} after={unchanged}"
                 result = self.client.call_tool("hub_manage_devices", {
                     "tool": "hub_call_device_swap",
                     "args": {"fromDeviceId": src, "toDeviceId": tgt, "confirm": True}})
@@ -13216,6 +13231,7 @@ def updated() {}
                 assert result["toDevice"].get("name") == f"{PREFIX}Swap_Source", result
                 assert str(app_id) in {str(a.get("id")) for a in result["fromDevice"].get("apps") or []}, \
                     f"the hub's app list for {src} lacks the rule {app_id}: {result}"
+                assert "missingFeatures" not in result["fromDevice"] and "missingFeatures" not in result["toDevice"], result
                 assert "missingFeatures" not in result and "token" not in result, result
                 after_src = self.client.call_tool("hub_read_devices", {
                     "tool": "hub_get_device", "args": {"deviceId": src, "mode": "configuration",

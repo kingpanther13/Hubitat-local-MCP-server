@@ -3994,7 +3994,8 @@ def toolDeleteDevice(args) {
 }
 
 def toolCallDeviceSwap(args) {
-    requireDestructiveConfirm(args?.confirm as Boolean)
+    boolean reviewOnly = args?.review == true
+    if (!reviewOnly) requireDestructiveConfirm(args?.confirm as Boolean)
     def fromId = args?.fromDeviceId?.toString()?.trim()
     def toId = args?.toDeviceId?.toString()?.trim()
     if (!fromId) throw new IllegalArgumentException("fromDeviceId is required")
@@ -4018,6 +4019,24 @@ def toolCallDeviceSwap(args) {
         return [success: false, error: "The hub's answer was not a usable swap review for devices ${fromId} and ${toId}.".toString(),
                 note: "Nothing was swapped. Check both devices with hub_get_device and the Hub Security credentials, then retry."]
     }
+    def side = { String id, Map apps, Map identity, List missing ->
+        def out = [id: id, name: identity.name, apps: (apps.apps instanceof List) ? apps.apps.collect { [id: it?.id, name: it?.name] } : null]
+        if (missing) out.missingFeatures = missing
+        out
+    }
+    // Each side's apps end up on the other hardware, so each loses what the other lacks.
+    def fromMissing = (review.original.features ?: []) - (review.replacement.features ?: [])
+    def toMissing = (review.replacement.features ?: []) - (review.original.features ?: [])
+    String missingNote = (fromMissing || toMissing) ?
+        " Check the apps under ${[fromMissing ? 'fromDevice' : null, toMissing ? 'toDevice' : null].findAll().join(' and ')}: the hardware they move to lacks the listed missingFeatures.".toString() : ""
+    if (reviewOnly) {
+        mcpLog("info", "device-swap", "Reviewed swap ${fromId} -> ${toId}")
+        return [success: true, review: true,
+                fromDevice: side(fromId, review.original, review.original, fromMissing),
+                toDevice: side(toId, review.replacement, review.replacement, toMissing),
+                note: ("Nothing was swapped. A swap would run the fromDevice apps on '${review.replacement.name}' and the toDevice apps on '${review.original.name}'." +
+                    missingNote + " To apply, call again with confirm: true instead of review.").toString()]
+    }
 
     boolean confirmed = false
     String failure = "the hub's answer was not a swap result"
@@ -4040,18 +4059,11 @@ def toolCallDeviceSwap(args) {
     }
 
     mcpLog("info", "device-swap", "Swapped ${fromId} -> ${toId}")
-    def side = { String id, Map apps, Map identity ->
-        [id: id, name: identity.name, apps: (apps.apps instanceof List) ? apps.apps.collect { [id: it?.id, name: it?.name] } : null]
-    }
-    def result = [success: true, swapped: [from: fromId, to: toId],
-                  fromDevice: side(fromId, review.original, review.replacement),
-                  toDevice: side(toId, review.replacement, review.original)]
-    def missing = (review.original.features ?: []) - (review.replacement.features ?: [])
-    if (missing) result.missingFeatures = missing
-    result.note = ("The apps listed under fromDevice now run on '${review.replacement.name}'; those under toDevice now run on '${review.original.name}': re-point any automations there before removing that hardware." +
-        (missing ? " The replacement lacks missingFeatures: check the fromDevice apps that use them." : "") +
-        " Running the swap again reverses it.").toString()
-    return result
+    return [success: true, swapped: [from: fromId, to: toId],
+            fromDevice: side(fromId, review.original, review.replacement, fromMissing),
+            toDevice: side(toId, review.replacement, review.original, toMissing),
+            note: ("The apps listed under fromDevice now run on '${review.replacement.name}'; those under toDevice now run on '${review.original.name}': re-point any automations there before removing that hardware." +
+                missingNote + " Running the swap again reverses it.").toString()]
 }
 
 // A swap review or result for exactly these two devices, or null. The body holds the review token,
@@ -4333,15 +4345,16 @@ PRE-FLIGHT: 1) Backup <24h 2) hub_get_device to verify 3) Warn user 4) Z-Wave/Zi
             name: "hub_call_device_swap",
             description: """⚠️ DESTRUCTIVE: Swap a device — apps and rules using fromDeviceId run on toDeviceId's hardware afterwards. Running it again swaps them back.[[FLAT_TRIM]] The hub exchanges the two devices' identities (name, label, network id, driver, room, current state; event history stays): app references stay on both ids, so fromDeviceId's apps run on the replacement and toDeviceId's apps on the old device.[[/FLAT_TRIM]]
 
-Pre-flight (mandatory): 1) hub backup <24h (hub_create_backup); 2) hub_get_device(mode='details', sections=['relationships']) on both ids — fromDeviceId's apps move to the new hardware, toDeviceId's to the old; 3) confirm with the user.""",
+Pre-flight (mandatory): 1) hub backup <24h (hub_create_backup); 2) review=true on the same ids — fromDeviceId's apps move to the new hardware, toDeviceId's to the old; 3) confirm with the user.""",
             inputSchema: [
                 type: "object",
                 properties: [
                     fromDeviceId: [type: "string", description: "Device the apps use today (from hub_list_devices).[[FLAT_TRIM]] Its id keeps every app reference and takes on the replacement's identity.[[/FLAT_TRIM]]"],
                     toDeviceId: [type: "string", description: "Replacement device ID. Must share a function with fromDeviceId — on mismatch the error lists the compatible candidates."],
-                    confirm: [type: "boolean", description: "REQUIRED: Must be true. Confirms a hub backup exists (<24h) and the user approved the swap."]
+                    review: [type: "boolean", description: "Read-only: list each device's apps and the functions they would lose, without swapping (no confirm)."],
+                    confirm: [type: "boolean", description: "REQUIRED to apply (omit for review): confirms a hub backup exists (<24h) and the user approved the swap."]
                 ],
-                required: ["fromDeviceId", "toDeviceId", "confirm"]
+                required: ["fromDeviceId", "toDeviceId"]
             ]
         ],
         [
