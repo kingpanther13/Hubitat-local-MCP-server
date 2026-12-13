@@ -3491,6 +3491,10 @@ class TestRunner:
         assert "wifiCredentials" in result, f"radio='matter' did not attach wifiCredentials: {sorted(result)}"
         assert '"password"' not in json.dumps(result.get("wifiCredentials")), "Matter Wi-Fi read leaked a password field"
         self._expect_tool_refusal("hub_call_matter", {"action": "cancel_pair"}, "cancel_pair requires nodeId")
+        # reinstall and unpair change the radio, so both refuse before any hub call without confirm.
+        self._expect_tool_refusal("hub_call_matter", {"action": "reinstall"}, "SAFETY CHECK FAILED")
+        self._expect_tool_refusal("hub_call_matter", {"action": "unpair", "deviceId": "999999"}, "SAFETY CHECK FAILED")
+        self._expect_tool_refusal("hub_call_matter", {"action": "unpair", "confirm": True}, "unpair requires deviceId")
         source = result.get("source")
         assert source in ("hub_api", "hub_api_raw", "sdk_only"), \
             f"radio='matter' did not set a recognized source (fold path didn't fire?): {result}"
@@ -3511,6 +3515,11 @@ class TestRunner:
         thread_data = thread.get("threadData")
         assert isinstance(thread_data, dict) and isinstance(thread_data.get("enabled"), bool), \
             f"radio='thread' did not return threadData with a boolean enabled: {str(thread)[:400]}"
+        # hub_call_thread refusals that fire before any hub call, so nothing on the Thread page changes.
+        self._expect_tool_refusal("hub_call_thread", {"action": "set_channel"}, "set_channel requires channel")
+        self._expect_tool_refusal("hub_call_thread", {"action": "network_join"}, "network_join requires ipAddress")
+        self._expect_tool_refusal("hub_call_thread", {"action": "disable"}, "SAFETY CHECK FAILED")
+        self._expect_tool_refusal("hub_call_thread", {"action": "network_detach"}, "SAFETY CHECK FAILED")
 
     def _client_source(self) -> str | None:
         """The transport the hub saw this suite's requests arrive over: 'cloud' or 'local'."""
@@ -3701,7 +3710,8 @@ class TestRunner:
         # exists and routes. The radio write tools must appear in the disclosure.
         listing = self.client.call_tool("hub_manage_radio", {})
         text = json.dumps(listing) if not isinstance(listing, str) else listing
-        for sub in ("hub_set_zwave", "hub_call_zwave", "hub_set_zigbee", "hub_call_zigbee", "hub_call_matter"):
+        for sub in ("hub_set_zwave", "hub_call_zwave", "hub_set_zigbee", "hub_call_zigbee", "hub_call_matter",
+                    "hub_call_thread"):
             assert sub in text, f"hub_manage_radio catalog missing sub-tool {sub}: {text[:400]}"
 
     # ---- hub_manage_radio WRITE ops (#257 radio surface) ----
@@ -4015,6 +4025,9 @@ class TestRunner:
         # A batch firmware run without its target nodes is refused before anything is flashed.
         self._expect_tool_refusal("hub_call_destructive_ops", {"target": "zwave", "action": "device_firmware_batch_start",
                                                                "nodeId": "4", "confirm": True}, "batch.nodeIds")
+        # The Thread network reset is refused by the same gate before anything is erased.
+        self._expect_tool_refusal("hub_call_destructive_ops", {"target": "thread", "action": "reset", "confirm": False},
+                                  "SAFETY CHECK FAILED")
 
     @test("native_apps")
     def test_set_native_app_guide_meta_call_via_gateway(self) -> None:

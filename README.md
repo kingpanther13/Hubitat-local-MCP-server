@@ -1,6 +1,6 @@
 # Hubitat MCP Server
 
-A native [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that runs directly on your Hubitat Elevation hub. Instead of running a separate Node.js server on another machine, this runs natively on the hub itself — with a built-in rule engine and 109 MCP tools (36 on `tools/list` via category gateways).
+A native [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that runs directly on your Hubitat Elevation hub. Instead of running a separate Node.js server on another machine, this runs natively on the hub itself — with a built-in rule engine and 110 MCP tools (36 on `tools/list` via category gateways).
 
 > **BETA SOFTWARE**: This project is ~99% AI-generated ("vibe coded") using Claude. It's a work in progress — contributions and [bug reports](https://github.com/kingpanther13/Hubitat-local-MCP-server/issues) are welcome!
 
@@ -24,7 +24,7 @@ This app lets AI assistants like Claude control your Hubitat smart home through 
 
 > "What's the hub's health status?"
 
-Behind the scenes, the AI uses MCP tools to control devices, create automation rules, manage rooms, query system state, and administer the hub. The server exposes 109 tools total — 13 core tools are always visible, while the rest are organized behind 23 domain-named gateways to keep the tool list manageable. If your client handles long tool lists well, you can disable the gateways via the **Consolidate tools behind category gateways** setting and every tool is exposed individually instead. (Counts here describe the shipped catalog; the runtime count on `tools/list` varies based on enabled settings.)
+Behind the scenes, the AI uses MCP tools to control devices, create automation rules, manage rooms, query system state, and administer the hub. The server exposes 110 tools total — 13 core tools are always visible, while the rest are organized behind 23 domain-named gateways to keep the tool list manageable. If your client handles long tool lists well, you can disable the gateways via the **Consolidate tools behind category gateways** setting and every tool is exposed individually instead. (Counts here describe the shipped catalog; the runtime count on `tools/list` varies based on enabled settings.)
 
 ## Requirements
 
@@ -255,9 +255,9 @@ For free remote access without a Hubitat Cloud subscription:
 
 ## Features
 
-### MCP Tools (109 total — 36 on tools/list)
+### MCP Tools (110 total — 36 on tools/list)
 
-The server has 109 tools total. To keep the MCP `tools/list` manageable, **13 core tools** are always visible and the remaining tools are organized behind **23 domain-named gateways** (8 read-only `hub_read_*` gateways + 15 write-bearing `hub_manage_*` gateways). The AI sees 36 items on `tools/list` (13 + 23 gateways). A tool may appear under more than one gateway — read tools inside a mixed `hub_manage_*` gateway are also surfaced in a pure-read `hub_read_*` gateway. Each gateway's description includes tool summaries (always visible to the AI), and calling a gateway with no arguments returns full parameter schemas on demand.
+The server has 110 tools total. To keep the MCP `tools/list` manageable, **13 core tools** are always visible and the remaining tools are organized behind **23 domain-named gateways** (8 read-only `hub_read_*` gateways + 15 write-bearing `hub_manage_*` gateways). The AI sees 36 items on `tools/list` (13 + 23 gateways). A tool may appear under more than one gateway — read tools inside a mixed `hub_manage_*` gateway are also surfaced in a pure-read `hub_read_*` gateway. Each gateway's description includes tool summaries (always visible to the AI), and calling a gateway with no arguments returns full parameter schemas on demand.
 
 #### Core Tools (13) — Always visible on tools/list
 
@@ -485,7 +485,7 @@ Monitoring tools are gated by the Read master (ON by default). The network confi
 | `hub_reboot` | Reboot the hub (1-3 min downtime) |
 | `hub_shutdown` | Power OFF the hub (requires physical restart) |
 | `hub_delete_device` | Permanently delete any device (**no undo**) |
-| `hub_call_destructive_ops` | Destructive hub operations by `target`: radio reset/wipe + firmware (zwave/zigbee/matter), network disconnect (WiFi/Ethernet), or cloud-controller disable/enable (**no undo / disconnects**) |
+| `hub_call_destructive_ops` | Destructive hub operations by `target`: radio reset/wipe + firmware (zwave/zigbee/matter; thread reset only), network disconnect (WiFi/Ethernet), or cloud-controller disable/enable (**no undo / disconnects**) |
 
 All operations are disruptive. These tools are gated by the Write master (ON by default) and enforce a **three-layer safety gate**: Write master enabled + hub backup within 24 hours + explicit `confirm=true`.
 
@@ -554,7 +554,7 @@ Read tools are gated by the Read master; the delete and set-level writes by the 
 </details>
 
 <details>
-<summary><b>hub_manage_radio</b> (6) — Z-Wave, Zigbee, and Matter radio administration</summary>
+<summary><b>hub_manage_radio</b> (7) — Z-Wave, Zigbee, Matter, and Thread radio administration</summary>
 
 | Tool | Description |
 |------|-------------|
@@ -563,7 +563,8 @@ Read tools are gated by the Read master; the delete and set-level writes by the 
 | `hub_call_zwave` | Z-Wave radio operations including network repair (5-30 min) via `action` |
 | `hub_set_zigbee` | Configure Zigbee radio settings |
 | `hub_call_zigbee` | Zigbee radio reboot, network rebuild, or trust center key clear (needs `confirm`) via `action` |
-| `hub_call_matter` | Matter radio operations via `action` |
+| `hub_call_matter` | Matter radio operations via `action`, including reinstall and unpair (both need `confirm`) |
+| `hub_call_thread` | Thread radio operations via `action`: enable/disable, channel, network create/join/leave, log snapshot, border router discovery |
 
 Non-destructive radio operations. Destructive radio ops (reset/wipe, firmware update) — along with network disconnects and cloud-controller disable — live in `hub_manage_destructive_ops` as `hub_call_destructive_ops`. Read tools are gated by the Read master; writes by the Write master (both ON by default).
 
