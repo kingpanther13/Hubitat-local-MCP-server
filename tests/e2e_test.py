@@ -3564,6 +3564,23 @@ class TestRunner:
                 print(f"    health failure diagnostics unavailable: {diagnostic_error}")
             raise
 
+    def _call_health_probe_one_check(self, args: dict) -> dict:
+        """One network check alone: a check the hub could not run makes the whole call a
+        tool error (success:false) that still carries the section and its error."""
+        # Called directly, not through _call_health_probe: its failure diagnostics would make
+        # another call and replace the transport evidence the caller asserts next.
+        try:
+            return self.client.call_tool("hub_get_device_health", args)
+        except McpToolError as e:
+            try:
+                body = json.loads(e.content_text)
+            except (json.JSONDecodeError, TypeError):
+                body = None
+            if not (isinstance(body, dict) and body.get("success") is False
+                    and str(body.get("error", "")).startswith("Every requested check failed:")):
+                raise
+            return body
+
     def _assert_health_probe_transport(self) -> None:
         legs = self.client._last_http_legs
         rounds = self.client._last_continuation_rounds
@@ -3579,7 +3596,7 @@ class TestRunner:
     def test_device_health_traceroute(self) -> None:
         # A route can legitimately be unavailable; require its explicit probe error
         # or output, with the requested host, instead of accepting transport loss.
-        result = self._call_health_probe({"tracerouteHost": "8.8.8.8"})
+        result = self._call_health_probe_one_check({"tracerouteHost": "8.8.8.8"})
         self._assert_health_probe_transport()
         assert isinstance(result, dict), "hub_get_device_health did not return an object"
         tr = result.get("traceroute")
@@ -3590,7 +3607,7 @@ class TestRunner:
 
         # The gateway ping answers with the hub's plain-text ping log; like the traceroute,
         # an explicit probe error is the only accepted alternative to output.
-        result = self._call_health_probe({"pingGateway": True})
+        result = self._call_health_probe_one_check({"pingGateway": True})
         self._assert_health_probe_transport()
         pg = result.get("pingGateway") if isinstance(result, dict) else None
         assert isinstance(pg, dict), f"pingGateway did not attach a pingGateway object: {result}"
