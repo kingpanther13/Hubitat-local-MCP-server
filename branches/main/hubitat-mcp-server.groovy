@@ -28763,7 +28763,9 @@ def _handleMcpRequestBody() {
         jsonResponse = groovy.json.JsonOutput.toJson(response)
     }
     boolean cloudResponse = _isCloudRequest()
-    def maxResponseSize = cloudResponse ? 99500 : hubResponseCapBytes() - 7072
+    boolean toolsListResponse = requestBody instanceof Map && requestBody.method == "tools/list"
+    int hubGuardBytes = hubResponseCapBytes() - 7072
+    def maxResponseSize = (cloudResponse && !toolsListResponse) ? 99500 : hubGuardBytes
     def responseBytes = jsonResponse.length() > (maxResponseSize - 8000) ? jsonResponse.getBytes("UTF-8").length : jsonResponse.length()
     if (cloudResponse && responseBytes <= maxResponseSize && responseBytes * 2 > _relayMessageLimitBytes()) {
         int relayBytes = groovy.json.JsonOutput.toJson(jsonResponse).getBytes("UTF-8").length
@@ -28778,7 +28780,7 @@ def _handleMcpRequestBody() {
         def errResp = jsonRpcError(
             echoId,
             -32603,
-            "Response too large (${responseBytes} bytes exceeds the ${maxResponseSize}-byte limit ${_isCloudRequest() ? 'of the cloud relay' : 'under the hub\'s 128 KiB cap'}). Try requesting less data or use a more specific query."
+            "Response too large (${responseBytes} bytes exceeds the ${maxResponseSize}-byte limit ${maxResponseSize != hubGuardBytes ? 'of the cloud relay' : 'under the hub\'s 128 KiB cap'}). Try requesting less data or use a more specific query."
         )
         jsonResponse = groovy.json.JsonOutput.toJson(errResp)
         httpStatus = null
