@@ -106,9 +106,11 @@ If your PR changes tool behaviour, run the relevant existing BAT scenarios and r
 - CodeRabbit reviews each push automatically, following [`REVIEW.MD`](REVIEW.MD) (wired up in [`.coderabbit.yaml`](.coderabbit.yaml)).
 - All reviews have been done with AI assistance and as such are likely to contain errors, please live verify everything before fixing. Pushback is OK and expected. This covers the maintainers' reviews as well as CodeRabbit's.
 - A review finding counts only once it has been verified live, and that includes a claim that a comment or docstring is wrong. Reproduce a finding on a hub before changing code for it. If it cannot be verified or reproduced, it is probably not a real finding: say so in the thread.
-- The custom checks in `REVIEW.MD` (Release Notes presence, title prefix, tool-design conventions and the like) are suggestions, not hard blocks. `REVIEW.MD` lists the few kinds of finding that can block.
+- Every real finding is expected to be fixed in the PR, including the custom checks in `REVIEW.MD` (Release Notes presence, title prefix, tool-design conventions and the like) and small problems that were already in the files you touched (the [Boy Scout rule](AGENTS.md#boy-scout-rule-and-scope)). Expect a "Request changes" review while findings stand; which state to post is the reviewer's call.
+- Fix each finding or push back with evidence, and the reviewer reviews again. This repeats until the review is an approval.
+- When everything else is settled and only small findings remain, most often documentation-only ones, you or the reviewer may choose to defer them rather than spend a CI cycle. An AI agent never makes that choice for you.
 - A PR that changes code a hub runs merges only after a live test on a physical hub, run by you or by a maintainer (see [Live testing on a physical hub](#live-testing-on-a-physical-hub)).
-- The maintainer makes the final call on merge.
+- The owner makes the final call on merge.
 
 ## Things to avoid
 

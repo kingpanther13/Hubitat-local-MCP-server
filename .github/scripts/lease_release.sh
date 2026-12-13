@@ -10,12 +10,12 @@
 # hold it (or it is already empty). A run must NEVER clear a DIFFERENT run's live lease --
 # e.g. a slow or cancelled run releasing after another run has legitimately claimed would
 # otherwise blank the new holder's live value. A degraded/error read (`jq -e`) falls to
-# "unreadable" -> leave it alone; the 30-min
+# "unreadable" -> leave it alone; the 120-min
 # TTL bounds it. With NO argument (a base-workflow call that predates this arg) it falls back
 # to the old UNCONDITIONAL clear, so a pull_request_target run executing main's workflow file
 # still releases its own lease.
 #
-# Always exits 0 even if the call fails — the lease has a 30-min TTL safety net, and this
+# Always exits 0 even if the call fails — the lease has a 120-min TTL safety net, and this
 # script runs in `if: always()` steps where a non-zero exit would mask the real test failure.
 
 set -uo pipefail
@@ -30,7 +30,7 @@ clear_lease() {
       | jq -e '.result.content[0].text | fromjson | .success == true' >/dev/null 2>&1; then
     echo "Lease released."
   else
-    echo "::warning::Lease release failed — relying on 30-min TTL to clear it."
+    echo "::warning::Lease release failed — relying on the 120-min TTL to clear it."
   fi
 }
 
@@ -49,14 +49,14 @@ LEASE="$(curl -sS --fail --max-time 30 -X POST "$WATCHDOG_URL" \
 [ "$(printf '%s' "$LEASE" | jq -c . 2>/dev/null)" = "{}" ] && LEASE=""
 
 if [ "$LEASE" = "__unreadable__" ]; then
-  echo "::warning::Could not read the lease before release; NOT clearing it (the 30-min TTL will bound it)."
+  echo "::warning::Could not read the lease before release; NOT clearing it (the 120-min TTL will bound it)."
 elif [ -z "$LEASE" ]; then
   echo "Lease already empty; nothing to release."
 else
   # read-then-clear is not atomic (the variable write has no compare-and-swap). If our
   # TTL lapsed between this read and the clear, another run could reclaim and our clear would
   # blank ITS fresh lease -- a milder replay of the bug this fixes. The window is ~2 back-to-back
-  # POSTs and the 30-min TTL bounds the worst case; fully closing it needs hub-side CAS.
+  # POSTs and the 120-min TTL bounds the worst case; fully closing it needs hub-side CAS.
   HOLDER="$(printf '%s' "$LEASE" | jq -r '.by // ""' 2>/dev/null || echo "")"
   if [ "$HOLDER" = "$BY" ]; then
     clear_lease

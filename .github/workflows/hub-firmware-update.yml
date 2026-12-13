@@ -1,0 +1,50 @@
+name: Hub firmware update (test hub)
+
+# Installs a pending Hubitat firmware update on the physical e2e test hub through the standing
+# watchdog, so the hub stays on current stable firmware between e2e runs. Every e2e run also checks
+# before its install (hub-e2e.yml, "Watchdog - firmware update"), so a run never waits on this one.
+# It waits its turn in the e2e job's hub-e2e-serialized group and takes the hub lease, so it never
+# overlaps an e2e run or a person holding the hub. Logic: watchdog_v3.py firmware-update.
+
+on:
+  schedule:
+    - cron: '55 5 * * *'  # daily 05:55 UTC = 12:55 AM Eastern standard time (1:55 AM during daylight time)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read  # lease_acquire.sh reclaims a lease whose holding run has finished
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    concurrency:
+      group: hub-e2e-serialized
+      # queue:max so this queues behind pending e2e runs instead of evicting one (see hub-e2e.yml).
+      queue: max
+      cancel-in-progress: false
+    env:
+      MCP_URL: ${{ secrets.LEVEL99_TEST_HUB_MCP_URL }}
+      WATCHDOG_URL: ${{ secrets.WATCHDOG31_MCP_URL }}
+      GH_TOKEN: ${{ github.token }}
+      # A person holding the hub fails this run instead of blocking the e2e queue; the next one retries.
+      LEASE_WAIT_TIMEOUT_S: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Mask hub tokens
+        run: |
+          for U in "$MCP_URL" "$WATCHDOG_URL"; do
+            TOKEN="$(printf '%s' "$U" | sed -nE 's|.*access_token=(.*)|\1|p')"
+            if [ -n "$TOKEN" ]; then echo "::add-mask::$TOKEN"; fi
+          done
+      - name: Acquire test hub lease
+        id: lease
+        run: bash .github/scripts/lease_acquire.sh "ci-run-${{ github.run_id }}"
+      - name: Install a pending firmware update
+        run: python3 .github/scripts/watchdog_v3.py firmware-update
+      - name: Release test hub lease
+        if: always() && steps.lease.outcome == 'success'
+        run: bash .github/scripts/lease_release.sh "ci-run-${{ github.run_id }}"

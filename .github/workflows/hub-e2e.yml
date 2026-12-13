@@ -123,7 +123,7 @@ permissions:
 # Cancelling mid-run is safe: a cancelled job releases its deployment hold, purges fixtures, and
 # still releases the lease. Every run leaves the hub on its PR's code (a hard kill possibly with a held
 # deployment) until the next run, whose prepare step releases the hold and whose install replaces the
-# code; the 30-min lease TTL frees the hub.
+# code; the 120-min lease TTL frees the hub.
 # group + cancel-in-progress: a run that should SUPERSEDE another -- a commit/reopen/dispatch, the
 # FIRST full-run label, OR the e2e:skip label add (which must cancel whatever is in flight and then
 # posts the gate pending) -- shares the per-branch group, so cancel-in-progress (true) cancels the
@@ -603,9 +603,9 @@ jobs:
     # Bounds the EXECUTING job. Cross-PR queueing happens BEFORE this clock starts (a run waits its
     # turn in the hub-e2e-serialized concurrency group, and behind the approve gate, both in
     # queued/waiting state -- neither counts against timeout-minutes). So this covers: up to a 4h
-    # wait for a HUMAN-held lease to free (LEASE_WAIT_TIMEOUT_S in lease_acquire.sh) + the ~30-min
-    # post-acquisition run window. The lease is claimed only AFTER that wait, so the run itself
-    # always stays within the 30-min lease TTL.
+    # wait for a HUMAN-held lease to free (LEASE_WAIT_TIMEOUT_S in lease_acquire.sh) + the
+    # post-acquisition run. The lease is claimed only AFTER that wait, and its 120-min TTL covers the
+    # run itself.
     timeout-minutes: 270
 
     # Serialization model: GitHub's NATIVE concurrency does the cross-PR FIFO QUEUE; the lease is
@@ -884,6 +884,19 @@ jobs:
       - name: Watchdog - prepare
         if: steps.gate.outputs.available == 'true' && inputs.skip_install != 'true'
         run: bash .github/scripts/mcp_arm_watchdog.sh
+
+      # Install a pending hub firmware update before this run's install, so a run never waits on the
+      # scheduled one (hub-firmware-update.yml). With none pending the hub does nothing; an install is
+      # followed through the outage, and failing to come back fails the run. A PR branch from before
+      # this step has no firmware-update command and skips it.
+      - name: Watchdog - firmware update
+        if: steps.gate.outputs.available == 'true' && inputs.skip_install != 'true'
+        run: |
+          if ! python3 .github/scripts/watchdog_v3.py firmware-update --help >/dev/null 2>&1; then
+            echo "::notice::This branch's watchdog_v3.py has no firmware-update command; skipped."
+            exit 0
+          fi
+          python3 .github/scripts/watchdog_v3.py firmware-update
 
       # Install THIS PR's package through watchdog v3: one background operation saves the built child
       # and then the built parent (libraries inlined, one compile), and reports each stage. The script follows
