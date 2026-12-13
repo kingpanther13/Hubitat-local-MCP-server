@@ -1481,20 +1481,29 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         seed(name, 'Number', 7)
         keepFormPages()
         persistWrites = true
-        List refused = []
-        script.metaClass._mcpLogRecord = { Map buffer, String level, String component, String message, String ruleId, Map extraData ->
-            refused << message
-            throw new IllegalStateException('log buffer unavailable')
+        // Recording a log entry reads the caller's label; at the default level only the drop's record gets that far,
+        // and it runs right after the kept pages are cleared.
+        List failedAfterDrop = []
+        Map kept = formMap('NATIVE_FORM_CONTEXTS')
+        script.callerClient = new LinkedHashMap([id: 'c1']) {
+            Object get(Object key) {
+                if (key == 'label') {
+                    failedAfterDrop << kept.isEmpty()
+                    throw new IllegalStateException('log buffer unavailable')
+                }
+                super.get(key)
+            }
         }
         when:
         def result = call(script)
         then:
         noExceptionThrown()
         result.success != false && !result.error
-        refused.any { it.startsWith('Dropped 3 kept form page(s)') }
+        failedAfterDrop == [true]
         posts()*.path.any { it.startsWith(path) }
         formMap('NATIVE_FORM_CONTEXTS').isEmpty() && formMap('NATIVE_FORM_OVERSIZED').isEmpty()
         cleanup:
+        script.callerClient = null
         ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_OVERSIZED'].each { formMap(it).clear() }
         where:
         label    | name      | path                     | call
