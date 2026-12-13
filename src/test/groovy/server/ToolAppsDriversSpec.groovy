@@ -940,6 +940,29 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         'app'    | '{"id":null,"name":null,"version":null,"source":null,"status":"success"}'     || 'No app code with ID 1 was found'
     }
 
+    @spock.lang.Unroll
+    def "toolGetSource returns success:false with a recovery note when the hub sends no source: #type #body"() {
+        given:
+        enableRead()
+        hubGet.register("/${type}/ajax/code".toString()) { params -> body }
+
+        when:
+        def result = script.toolGetSource([type: type, id: '1'])
+
+        then:
+        result.success == false
+        result[type + 'Id'] == '1'
+        result.error.contains(error)
+        result.note.contains(note)
+        !result.containsKey('source')
+
+        where:
+        type     | body                                                                          || error                              | note
+        'app'    | '{"id":1,"name":"ActionTiles","version":1,"source":"","status":"success"}'    || 'no source for app ID 1'          | 'isBuiltIn=false'
+        'driver' | '{"id":1,"version":1,"source":"","status":"success"}'                         || 'no source for driver ID 1'       | 'hub_list_drivers'
+        'app'    | '{"id":null,"name":null,"version":null,"source":null,"status":"success"}'     || 'No app code with ID 1 was found' | "hub_list_apps(scope='types')"
+    }
+
     def "hub_get_source app chunks large sources and saves a File Manager copy"() {
         given:
         enableRead()

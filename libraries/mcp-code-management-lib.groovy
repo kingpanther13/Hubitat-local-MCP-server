@@ -333,9 +333,13 @@ def toolGetItemSource(String type, String idParam, args) {
 
         // The hub answers success with no source for its own built-in code, and for an app ID that does not exist (id null).
         if (!parsed.source) {
-            return [success: false, (idParam): itemId, error: (parsed.id == null ?
-                "No ${type} code with ID ${itemId} was found on the hub. Find the ID with ${type == 'app' ? "hub_list_apps(scope='types')" : 'hub_list_drivers'}." :
-                "The hub returned no source for ${type} ID ${itemId}${parsed.name ? " (${parsed.name})" : ''}: it does not share the code of its built-in apps and drivers. Only user-installed code can be read.").toString()]
+            String listTool = type == 'app' ? "hub_list_apps(scope='types')" : 'hub_list_drivers'
+            return parsed.id == null ?
+                [success: false, (idParam): itemId, error: "No ${type} code with ID ${itemId} was found on the hub.".toString(),
+                 note: "Find the ${type} code ID with ${listTool} and call again.".toString()] :
+                [success: false, (idParam): itemId, error: "The hub returned no source for ${type} ID ${itemId}${parsed.name ? " (${parsed.name})" : ''}: it does not share the code of its built-in apps and drivers.".toString(),
+                 note: (type == 'app' ? "Only user-installed code can be read: pick an app type with isBuiltIn=false from hub_list_apps(scope='types')." :
+                    "Only user-installed code can be read: hub_list_drivers lists the user drivers.")]
         }
         String fullSource = parsed.source
         def totalLength = fullSource.length()

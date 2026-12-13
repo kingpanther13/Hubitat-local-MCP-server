@@ -14727,9 +14727,10 @@ def updated() {}
         # The hub answers success with no source for built-in code and for an app ID that does not exist.
         types = self.client.call_tool("hub_list_apps", {"scope": "types", "nameFilter": "Rule Machine"})
         built_in = next(a for a in types.get("apps") or [] if a.get("isBuiltIn"))
-        for code_id, expected in ((built_in["id"], "built-in"), (999999, "was found")):
+        for code_id, expected, recovery in ((built_in["id"], "built-in", "isBuiltIn=false"), (999999, "was found", "hub_list_apps")):
             refused = self.client.call_tool_failure("hub_get_source", {"type": "app", "id": str(code_id)})
-            assert refused.get("success") is False and expected in refused.get("error", ""), refused
+            assert refused.get("success") is False and expected in refused.get("error", "") \
+                and recovery in refused.get("note", ""), refused
         name = f"{PREFIX}chunk.txt"
         try:
             wr = self.client.call_tool("hub_manage_files", {"tool": "hub_write_file", "args": {
