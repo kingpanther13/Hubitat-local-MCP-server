@@ -90,10 +90,8 @@ class HealthMrtrSpec extends ToolSpecBase {
             'original route'
         }
         hubGet.register('/hub/advanced/blinkLED') { 'ok' }
-        hubGet.register('/hub2/devicesList') {
-            JsonOutput.toJson([devices: [[data: [id: 88, name: 'Original', lastActivity: null]]]])
-        }
-        Map args = [tracerouteHost: '8.8.8.8', identifyHub: true]
+        hubGet.register('/hub/networkTest/ping/gateway') { 'original gateway ping' }
+        Map args = [tracerouteHost: '8.8.8.8', pingGateway: true, identifyHub: true]
         long started = clock.get()
 
         when:
@@ -119,17 +117,35 @@ class HealthMrtrSpec extends ToolSpecBase {
         def payload = mcpDriver.parseInner(complete)
         payload.traceroute.output == 'original route'
         payload.identifyHubTriggered == true
-        payload.summary.totalDevices == 1
+        payload.pingGateway.output == 'original gateway ping'
         payload.remove('mrtr')
         mcpDriver.parseInner(replay) == payload
-        hubGet.calls*.path == ['/hub/networkTest/traceroute/8.8.8.8',
-            '/hub/advanced/blinkLED', '/hub2/devicesList']
+        hubGet.calls*.path.sort() == ['/hub/advanced/blinkLED', '/hub/networkTest/ping/gateway',
+            '/hub/networkTest/traceroute/8.8.8.8']
         !JsonOutput.toJson(atomicStateMap.mrtrRequests).contains('original route')
         !JsonOutput.toJson(payload).contains('readSnapshotFetchedAt')
         script._activeWrites().empty
 
         where:
         outer << ['hub_get_device_health', 'hub_read_diagnostics', 'hub_manage_diagnostics']
+    }
+
+    def 'a budgeted health call with a removed argument is refused at once, with no worker queued: #outer'() {
+        when:
+        def response = call(outer, [staleHours: 24, identifyHub: true])
+
+        then:
+        response.error == null
+        response.result.resultType == 'complete'
+        response.result.isError == true
+        response.result.requestState == null
+        mcpDriver.parseInner(response).error.contains('hub_list_devices(staleHours=N)')
+        runInMillisCalls.empty
+        hubGet.calls.empty
+        script._activeWrites().empty
+
+        where:
+        outer << ['hub_get_device_health', 'hub_read_diagnostics']
     }
 
     def 'a fast health worker answers once and a new call fetches again'() {
@@ -186,7 +202,6 @@ class HealthMrtrSpec extends ToolSpecBase {
         given:
         settingsMap.selectedDevices = [new TestDevice(id: 88)]
         hubGet.register('/hub/networkTest/traceroute/8.8.8.8') { 'private-route' }
-        hubGet.register('/hub2/devicesList') { JsonOutput.toJson([devices: []]) }
         Map args = [tracerouteHost: '8.8.8.8']
         String token = call('hub_read_diagnostics', args).result.requestState
         finish(runInMillisCalls[0])
