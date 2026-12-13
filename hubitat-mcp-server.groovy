@@ -896,7 +896,7 @@ String _clientToolDenial(String toolName, args = null) {
         return "${ext} cannot target the MCP Rule Server app itself from ${who}."
     }
     if (_alwaysGrantedToolNames().contains(toolName)) return null
-    boolean isRead = getReadOnlyToolNames().contains(toolName) || _isDeviceReplaceOptionsOnlyCall(toolName, a) || _isRuleReadCall(toolName, a)
+    boolean isRead = getReadOnlyToolNames().contains(toolName) || _isDeviceReplaceOptionsOnlyCall(toolName, a) || _isDeviceSwapReviewCall(toolName, a) || _isRuleReadCall(toolName, a)
     if (isRead && !_clientAllows(id, "clientRead")) return "Read tools are disabled for ${who}, so ${ext} cannot run."
     if (!isRead && !_clientAllows(id, "clientWrite")) return "Write tools are disabled for ${who}, so ${ext} cannot run."
     return null
@@ -3316,6 +3316,7 @@ private Map _writeOutcome(result) {
                 : [outcome: "partial", error: "paused with remaining work in the result"]
         }
         if (r.partial == true) return [outcome: "partial", error: _writeOutcomeCode(r, "some items did not apply")]
+        if (r.outcomeUnknown == true) return [outcome: "unknown", error: _writeOutcomeCode(r, "the hub did not confirm the write")]
         if (_isFailureResult(r)) {
             // A failure that lists applied work changed the hub before it failed.
             boolean appliedSome = r.applied instanceof List && !r.applied.isEmpty()
@@ -3512,7 +3513,7 @@ private boolean _isActualWriteCall(outerToolName, leafToolName, args) {
     if (leaf == "hub_get_metrics") return safeArgs.recordSnapshot == true
     if (leaf == "hub_update_firmware" && safeArgs.statusOnly == true) return false
     if (getReadOnlyToolNames().contains(leaf)) return false
-    if (_isDeviceReplaceOptionsOnlyCall(leaf, safeArgs) || _isRuleReadCall(leaf, safeArgs)) return false
+    if (_isDeviceReplaceOptionsOnlyCall(leaf, safeArgs) || _isDeviceSwapReviewCall(leaf, safeArgs) || _isRuleReadCall(leaf, safeArgs)) return false
     if (leaf == 'hub_set_native_app' && _isNativeAppSchemaOnlyCall(safeArgs)) return false
     if (leaf == "hub_update_package" && safeArgs.dryRun == true) return false
     return true
@@ -5593,7 +5594,7 @@ def _responseTooLargeSuggestion(String toolName) {
         case "hub_list_files":
             return "Pagination here is OPT-IN: with no cursor the tool returns the WHOLE listing, so a large File Manager has no natural page break. Re-issue with cursor='' to page through it, or narrow with filter='<substring of the name>'."
         case "hub_get_device_health":
-            return "Set includeHealthy=false (the default), narrow staleHours, or pass cursor to page through staleDevices."
+            return "Pass troubleshootingCursor='' to page through the Troubleshooting Center findings, or run fewer probes per call."
         case "hub_get_memory_history":
             return "Pass a smaller limit (e.g. 100). limit=0 returns the entire hub ring buffer which can be thousands of entries."
         case "hub_get_logs":
@@ -5817,7 +5818,7 @@ def getGatewayConfig() {
             ],
             hub_read_apps_code: [
                 description: "Read-only inspection of installed apps, drivers, libraries, code bundles, code backups, and HPM packages: list apps (by code type or running instance), list drivers, view Groovy source, list installed bundles, browse code backups, inspect an installed app's config/pages, and list HPM-tracked packages. All operations are read-only; writes live in hub_manage_code.",
-                tools: ["hub_list_apps", "hub_list_drivers", "hub_get_source", "hub_list_libraries", "hub_list_bundles", "hub_list_backups", "hub_get_backup", "hub_list_device_dependents", "hub_get_app_config", "hub_list_hpm_packages"],
+                tools: ["hub_list_apps", "hub_list_drivers", "hub_get_source", "hub_list_libraries", "hub_list_bundles", "hub_list_backups", "hub_get_backup", "hub_get_app_config", "hub_list_hpm_packages"],
                 summaries: [
                     hub_list_apps: "List installed apps. scope='types' (all app TYPES: community + built-in, each with its menu tab) or 'instances' (running apps with parent/child tree). Args: scope, filter?, nameFilter?, includeHidden?, cursor?",
                     hub_list_drivers: "List device driver types. include='user' (default) = user-installed; include='all' = full catalog (system+virtual+user), paged 50 at a time, each id usable with hub_create_device. Args: include?, nameFilter?, cursor?",
@@ -5826,7 +5827,6 @@ def getGatewayConfig() {
                     hub_list_bundles: "List installed code bundles (the Bundle-Manager containers HPM delivers code in; distinct from Libraries Code). Returns id, name, namespace, sourceUrl, the code ids it stored (codeIds) and a contains summary of their names. Find a bundle id for hub_delete_bundle/hub_export_bundle. Args: cursor?",
                     hub_list_backups: "List backups. scope=source (code) | hub_local | hub_cloud | hub | all (hub scopes also return the automatic-backup schedule and network-share settings). Args: scope?, cursor?",
                     hub_get_backup: "Get source from a backup. Args: backupKey",
-                    hub_list_device_dependents: "List all apps that reference a device (Room Lighting, Rule Machine, Groups, etc.). Args: deviceId",
                     hub_get_app_config: "Read an installed app's configuration page (sections, inputs, current values), its form controls and the pages it links to (page.hrefs). Works for Rule Machine, Room Lighting, Basic Rules, HPM, etc. includeStatus adds the app's state, subscriptions and scheduled jobs. Args: appId, pageName?, includeSettings?, includeStatus?, summary?",
                     hub_list_hpm_packages: "List all HPM-tracked packages (name, version, beta flag, apps, drivers, files). includeDrift=true surfaces missing-required/orphan components. Args: hpmAppId?, includeDrift?, packageFilter?"
                 ],
@@ -5838,7 +5838,6 @@ def getGatewayConfig() {
                     hub_list_bundles: "list show installed bundles bundle manager hpm package zip containers code delivery discover bundle id apps drivers libraries",
                     hub_list_backups: "list show backups code source whole hub database local cloud full backup restore points schedule frequency automatic daily time when backups run network share smb nas",
                     hub_get_backup: "view read saved previous version revision",
-                    hub_list_device_dependents: "which apps use device reference inUseBy appsUsing dependencies affected by",
                     hub_get_app_config: "read inspect app configuration page settings inputs values rule machine room lighting hpm mode manager page names sub-pages pageName multi-page navigation discover hrefs buttons controls disabled actions",
                     hub_list_hpm_packages: "package manager HPM tracked installed manifest version inventory community apps drivers drift orphan missing required"
                 ]
@@ -5909,7 +5908,7 @@ def getGatewayConfig() {
                     hub_get_metrics: "Get hub metrics (memory, temp, DB) with CSV trend history + the hub's own health alerts (radio offline, backup failures, low memory, DB bloat, safeMode). Read-only by default; recordSnapshot=true also persists a snapshot. Args: recordSnapshot, trendPoints",
                     hub_get_memory_history: "Get free OS memory and CPU load history. Returns most recent entries with summary stats. Args: limit (default 100, 0 for all). Requires Read master",
                     hub_call_gc: "Force JVM garbage collection to reclaim memory. Returns before/after free memory. Requires the Write master",
-                    hub_get_device_health: "Check device staleness; run network diagnostics: ICMP-ping arbitrary IPs (router, NAS, server), traceroute to one IPv4, WAN download speedtest; and/or blink the hub identify-LED. Args: staleHours, includeHealthy, pingHosts (max 5 IPv4), pingCount (1-5), tracerouteHost (IPv4), speedtest (bool), identifyHub",
+                    hub_get_device_health: "Read the hub Troubleshooting Center findings (silent devices, low battery, weak signal); run network diagnostics: ICMP-ping arbitrary IPs (router, NAS, server), ping the default gateway, traceroute to one IPv4, WAN download speedtest; and/or blink the hub identify-LED. Stale devices: hub_list_devices(staleHours). Args: pingHosts (max 5 IPv4), pingCount (1-5), pingGateway (bool), tracerouteHost (IPv4), speedtest (bool), identifyHub, includeTroubleshooting, resolvedSinceHours, troubleshootingCursor",
                     hub_get_radio_details: "Z-Wave/Zigbee/Matter radio info + the read-only radio surface (topology, per-node state, status pollers, channel scan, SmartStart, firmware lists, Zigbee last-message times, Z-Wave backup jobs, Matter Wi-Fi). Args: radio (zwave|zigbee|matter, omit for Z-Wave+Zigbee), nodeId?, includeTopology/includeStatus/includeLogs/includeChannelScan/includeSmartStart/includeFirmware/includeDevices?, backupJobId?. Requires Read master",
                     hub_list_captured_states: "List saved device state snapshots",
                     hub_delete_captured_state: "Delete a captured state by stateId, or ALL captured states when stateId is omitted. Args: stateId (optional)"
@@ -5918,7 +5917,7 @@ def getGatewayConfig() {
                     hub_get_metrics: "temperature database size trending monitoring over time health alerts safe mode radio offline backup failed low memory",
                     hub_get_memory_history: "ram free used leak trending over time java heap nio",
                     hub_call_gc: "gc garbage collection free reclaim ram cleanup java heap memory",
-                    hub_get_device_health: "stale offline dead unresponsive battery not reporting ping icmp reachable network ip lan host router gateway traceroute route hops speedtest bandwidth wan download internet speed identify led blink locate physical hub",
+                    hub_get_device_health: "silent offline dead unresponsive battery not reporting ping icmp reachable network ip lan host router default gateway traceroute route hops speedtest bandwidth wan download internet speed identify led blink locate physical hub troubleshooting center reliability check-in findings low battery radio unhealthy",
                     hub_get_radio_details: "zwave zigbee matter thread fabric mesh network frequency firmware 908mhz 700 800 series channel pan coordinator 2400mhz radio commissioned node topology smartstart status zwave js interview last message wifi backup job",
                     hub_list_captured_states: "saved snapshot bookmark remember device values",
                     hub_delete_captured_state: "remove delete clear saved snapshot bookmark all"
@@ -5961,13 +5960,13 @@ def getGatewayConfig() {
                 ]
             ],
             hub_read_diagnostics: [
-                description: "Read-only hub health, logs, and diagnostics: the Logs page (log history, runtime stats, cloud calls, location and hub events, jobs, hub actions), the MCP log, hub metrics, free-memory/CPU history, device health/staleness, Z-Wave/Zigbee radio details, and saved state snapshots. All operations are read-only; the matching writes (gc, Z-Wave repair, clear the MCP log, delete a scheduled job, set log level, delete snapshots) live in hub_manage_logs / hub_manage_diagnostics.",
+                description: "Read-only hub health, logs, and diagnostics: the Logs page (log history, runtime stats, cloud calls, location and hub events, jobs, hub actions), the MCP log, hub metrics, free-memory/CPU history, device health (Troubleshooting Center findings, network probes), Z-Wave/Zigbee radio details, and saved state snapshots. All operations are read-only; the matching writes (gc, Z-Wave repair, clear the MCP log, delete a scheduled job, set log level, delete snapshots) live in hub_manage_logs / hub_manage_diagnostics.",
                 tools: ["hub_get_logs", "hub_get_metrics", "hub_get_memory_history", "hub_get_device_health", "hub_get_radio_details", "hub_list_captured_states"],
                 summaries: [
                     hub_get_logs: "Read Logs page tabs or the MCP log. Args: mode (one tab or a list: past default, devices, apps, cloudCalls, locationEvents, hubEvents, scheduledJobs, runningJobs, hubActions, mcp, status), level, deviceId|appId, pattern/patterns, since/until, sortBy (devices/apps only), limit, cursor, pageSize (50 per tab when several are listed); each mode takes its own subset",
                     hub_get_metrics: "Get hub metrics (memory, temp, DB) with CSV trend history + the hub's own health alerts (radio offline, backup failures, low memory, DB bloat, safeMode). Read-only by default; pass recordSnapshot=true to also append a snapshot to the File Manager. Args: recordSnapshot?, trendPoints?",
                     hub_get_memory_history: "Get free OS memory and CPU load history with summary stats. Args: limit",
-                    hub_get_device_health: "Check device staleness; run network diagnostics (ICMP-ping arbitrary IPs, traceroute to one IPv4, WAN download speedtest); and/or blink the hub identify-LED. Args: staleHours, includeHealthy, pingHosts, pingCount, tracerouteHost, speedtest, identifyHub",
+                    hub_get_device_health: "Read the hub Troubleshooting Center findings (silent devices, low battery, weak signal); run network diagnostics (ICMP-ping arbitrary IPs or the default gateway, traceroute to one IPv4, WAN download speedtest); and/or blink the hub identify-LED. Stale devices: hub_list_devices(staleHours). Args: pingHosts, pingCount, pingGateway, tracerouteHost, speedtest, identifyHub, includeTroubleshooting, resolvedSinceHours, troubleshootingCursor",
                     hub_get_radio_details: "Z-Wave and/or Zigbee radio info (firmware, channel, PAN/home ID, device count), or Matter fabric/device details. Args: radio (zwave|zigbee|matter, omit for Z-Wave+Zigbee)",
                     hub_list_captured_states: "List saved device state snapshots"
                 ],
@@ -5975,7 +5974,7 @@ def getGatewayConfig() {
                     hub_get_logs: "errors warnings messages trace syslog output recent latest device app scope regex pattern filter time window since until performance stats slow cpu busy hog state size cloud calls location events mode hsm hub events reboot low memory scheduled jobs cron timer recurring running next hub actions",
                     hub_get_metrics: "temperature database size trending monitoring memory over time snapshot history health alerts safe mode radio offline backup failed weak mesh",
                     hub_get_memory_history: "ram free used leak trending over time java heap nio",
-                    hub_get_device_health: "stale offline dead unresponsive battery not reporting ping icmp reachable network ip lan host router traceroute route hops speedtest bandwidth wan download internet speed identify led blink locate",
+                    hub_get_device_health: "silent offline dead unresponsive battery not reporting ping icmp reachable network ip lan host router default gateway traceroute route hops speedtest bandwidth wan download internet speed identify led blink locate troubleshooting center reliability check-in findings low battery radio unhealthy",
                     hub_get_radio_details: "zwave zigbee matter thread fabric mesh network frequency firmware channel pan coordinator radio commissioned node",
                     hub_list_captured_states: "saved snapshot bookmark remember device values"
                 ]
@@ -6047,14 +6046,14 @@ def getGatewayConfig() {
                 tools: ["hub_list_devices", "hub_get_device", "hub_list_device_events", "hub_get_compatible_devices", "hub_get_hub_mesh"],
                 summaries: [
                     hub_list_devices: "List devices with current states from the hub's Devices page; format='context' = plain-text house snapshot (mode + one line per device). Args: scope? (authorized/all/owned), format? (summary/detailed/ids/context), labelFilter?, capabilityFilter?, roomFilter?, disabled?, staleHours?, changedSince?, stateFilter?, attributeNames?, fields?, limit?, cursor?, deviceIds?, waitFor? (needs deviceIds, max 20: block until an attribute matches, mode any/all)",
-                    hub_get_device: "Inspect one device. Args: deviceId, mode? (summary/configuration/details), sections? (details mode), fields? (configuration/details field selector), cursor? (continue one oversized scalar), waitFor? (summary mode: block until an attribute matches). Configuration mode discovers editable fields, saved preferences, driver identity, and read status before an update.",
+                    hub_get_device: "Inspect one device. Args: deviceId, mode? (summary/configuration/details), sections? (details mode), fields? (configuration/details field selector), cursor? (continue one oversized scalar), dependentsCursor? (page relationships.appsUsing), waitFor? (summary mode: block until an attribute matches). Configuration mode discovers editable fields, saved preferences, driver identity, and read status before an update.",
                     hub_list_device_events: "Recent device events, a time-windowed history (hoursBack, max 168), an absolute bookmark (since -- events after an exact timestamp; round-trip a returned date) with an optional end (until), per-app events (appId), or location and hub events (mode/HSM/hub-variable, reboots/low memory; omit deviceId/appId). Args: deviceId?, appId?, hoursBack?, since?, until?, attribute?, limit?",
                     hub_get_compatible_devices: "Search Hubitat's compatible-device catalog (brands/models + pairing/exclude/factory-reset instructions). Args: query?, brand?, protocol?, deviceType?, includeInstructions?, cursor?",
                     hub_get_hub_mesh: "Read Hub Mesh (hub-to-hub device/variable sharing on the LAN): enabled state, peer hubs, shared/linked devices + hub variables, sync interval, mode-following hub. Args: includeToken?"
                 ],
                 searchHints: [
                     hub_list_devices: "show all devices switches lights sensors locks state inventory enumerate context summary snapshot overview house whats on right now changed since room stale disabled virtual owned deviceIds wait until poll verify confirm batch multiple devices any all converge across",
-                    hub_get_device: "device detail capabilities attributes commands info inspect one configuration editable fields preferences driver identity saved settings read attribute value wait until poll threshold sensor verify state changed inclusion compare numeric range debounce stable",
+                    hub_get_device: "device detail capabilities attributes commands info inspect one configuration editable fields preferences driver identity saved settings read attribute value wait until poll threshold sensor verify state changed inclusion compare numeric range debounce stable which apps use device dependents in use by appsUsing references before delete",
                     hub_list_device_events: "device history events timeline recent location mode hsm variable activity hub reboot restart low memory lowMemory startup app rule automation emitted since bookmark timestamp after new events change watch why caused produced by triggered button command source provenance",
                     hub_get_compatible_devices: "compatible devices catalog supported hardware brands models pairing join exclude factory reset instructions how to pair driver protocol zigbee zwave matter lan",
                     hub_get_hub_mesh: "hub mesh share devices between hubs link remote second hub peer hubs multi hub connect two hubs mesh token follow modes another hub sync interval linked device shared variable hub to hub"
@@ -6101,24 +6100,24 @@ def getGatewayConfig() {
                 tools: ["hub_call_device_command", "hub_call_device_swap", "hub_call_device_replace", "hub_update_device", "hub_create_device", "hub_list_devices", "hub_get_device", "hub_list_device_events", "hub_get_hub_mesh", "hub_update_hub_mesh"],
                 summaries: [
                     hub_call_device_command: "Send one device command, or batch up to 20 mixed commands in one call (commands cannot be combined with waitFor). Args: deviceId, command, parameters?, waitFor? | commands: [{deviceId, command, parameters?}]",
-                    hub_call_device_swap: "Swap a device: apps/rules using fromDeviceId run on toDeviceId's hardware afterwards (the hub exchanges the two identities). Args: fromDeviceId, toDeviceId, confirm",
+                    hub_call_device_swap: "Swap a device: apps/rules using fromDeviceId run on toDeviceId's hardware afterwards (the hub exchanges the two identities); review=true previews it. Args: fromDeviceId, toDeviceId, review?, confirm",
                     hub_call_device_replace: "Replace a dead device's hardware while KEEPING its id + all app/rule references (re-points to newDeviceId; listOptions=true reads compatible candidates). Args: oldDeviceId, newDeviceId?, listOptions?, confirm",
                     hub_update_device: "Change a device's Device Info fields, driver preferences, assistants or enabled state after hub_get_device(mode='configuration'). Args: deviceId, fields?, preferences?, confirm (for requiresConfirmation fields)",
                     hub_create_device: "Create a device from a driver-type id (hub_list_drivers include='all'); for LAN/integration/software drivers, NOT radio hardware (pair those). Args: deviceTypeId, label?, confirm",
                     hub_list_devices: "List devices with current states from the hub's Devices page; format='context' = plain-text house snapshot. Args: scope?, format?, labelFilter?, capabilityFilter?, roomFilter?, disabled?, staleHours?, changedSince?, stateFilter?, attributeNames?, fields?, limit?, cursor?, deviceIds?, waitFor? (needs deviceIds, max 20: block until an attribute matches, mode any/all)",
-                    hub_get_device: "Inspect one device. Args: deviceId, mode? (summary/configuration/details), sections? (details mode), fields? (configuration/details field selector), cursor? (continue one oversized scalar), waitFor? (summary mode: block until an attribute matches). Configuration mode discovers editable fields and preference definitions/current values before an update.",
+                    hub_get_device: "Inspect one device. Args: deviceId, mode? (summary/configuration/details), sections? (details mode), fields? (configuration/details field selector), cursor? (continue one oversized scalar), dependentsCursor? (page relationships.appsUsing), waitFor? (summary mode: block until an attribute matches). Configuration mode discovers editable fields and preference definitions/current values before an update.",
                     hub_list_device_events: "Recent device events, a time-windowed history, an absolute bookmark (since) with an optional end (until), per-app events (appId), or location and hub events (reboots, low memory). Args: deviceId?, appId?, hoursBack?, since?, until?, attribute?, limit?",
                     hub_get_hub_mesh: "Read Hub Mesh (hub-to-hub device/variable sharing on the LAN): enabled state, peer hubs, shared/linked devices + hub variables, sync interval, mode-following hub. Args: includeToken?",
                     hub_update_hub_mesh: "Change Hub Mesh settings (enable/disable needs a hub reboot; per-device sharing is hub_update_device fields.meshEnabled). Args: enabled?, fullRefreshInterval? (0/120/300/3600), modeHubId? ('none'=local modes), peerHubId?+peerToken?"
                 ],
                 searchHints: [
                     hub_call_device_command: "send command control turn on off set level dim lock unlock device run batch multiple several devices mixed commands ad hoc one call",
-                    hub_call_device_swap: "swap replace device exchange identities move automations new hardware retire failing hardware",
+                    hub_call_device_swap: "swap replace device exchange identities move automations new hardware retire failing hardware review preview",
                     hub_call_device_replace: "replace device hardware failed dead broken re-point preserve keep id references rules dashboard compatible replacement candidates getReplacementOptions",
                     hub_update_device: "rename relabel move room device edit configuration preferences driver type zigbee history limits dashboard mesh retry homekit alexa google assistant tags",
                     hub_create_device: "create add device from driver type instantiate lan integration cloud software component install new deviceTypeId driverId",
                     hub_list_devices: "show all devices switches lights sensors locks state inventory context summary snapshot overview house whats on right now changed since room stale disabled virtual owned deviceIds wait until poll verify confirm batch multiple devices any all converge across",
-                    hub_get_device: "device detail capabilities attributes commands info inspect one configuration editable fields preferences driver identity saved settings read attribute value wait until poll threshold sensor verify state changed inclusion compare numeric range debounce stable",
+                    hub_get_device: "device detail capabilities attributes commands info inspect one configuration editable fields preferences driver identity saved settings read attribute value wait until poll threshold sensor verify state changed inclusion compare numeric range debounce stable which apps use device dependents in use by appsUsing references before delete",
                     hub_list_device_events: "device history events timeline recent location mode hsm variable activity hub reboot restart low memory lowMemory startup app rule automation emitted since bookmark timestamp after new events change watch why caused produced by triggered button command source provenance",
                     hub_get_hub_mesh: "hub mesh share devices between hubs link remote second hub peer hubs multi hub connect two hubs mesh token follow modes another hub sync interval linked device shared variable hub to hub",
                     hub_update_hub_mesh: "enable disable hub mesh share devices between hubs link remote second hub peer hubs multi hub connect two hubs mesh token follow modes another hub sync interval full refresh linked device hub to hub"
@@ -6958,7 +6957,13 @@ def _rejectUnknownArgs(toolName, args) {
         !allowed.contains(it) && it != "bestPracticeKey" && !it.startsWith("__")
     }
     if (!unknown) return
-    throw new IllegalArgumentException("Unknown ${_externalToolName(toolName as String)} argument${unknown.size() == 1 ? '' : 's'}: ${unknown.sort().join(', ')}. Nothing was changed. ${allowed ? "Valid arguments: ${allowed.join(', ')}." : 'This tool takes no arguments.'}${toolName == 'hub_update_device' ? ' Note: device fields go in fields and driver preferences in preferences.' : ''}")
+    String hint = ''
+    if (toolName == 'hub_update_device') hint = ' Note: device fields go in fields and driver preferences in preferences.'
+    if (toolName == 'hub_get_device_health') {
+        if (unknown.intersect(['staleHours', 'includeHealthy'])) hint += " Note: for devices with no recent activity use hub_list_devices(staleHours=N); for the hub's own device findings pass includeTroubleshooting: true."
+        if (unknown.contains('cursor')) hint += " Note: to page the Troubleshooting Center findings pass troubleshootingCursor (with includeTroubleshooting: true)."
+    }
+    throw new IllegalArgumentException("Unknown ${_externalToolName(toolName as String)} argument${unknown.size() == 1 ? '' : 's'}: ${unknown.sort().join(', ')}. Nothing was changed. ${allowed ? "Valid arguments: ${allowed.join(', ')}." : 'This tool takes no arguments.'}${hint}")
 }
 
 // hub_call_device_replace(listOptions: true) short-circuits to a candidate READ before any
@@ -6967,6 +6972,11 @@ def _rejectUnknownArgs(toolName, args) {
 // The tool itself stays a write -- only this argument shape is a read.
 def _isDeviceReplaceOptionsOnlyCall(toolName, args) {
     return toolName == 'hub_call_device_replace' && (args instanceof Map) && args.listOptions == true
+}
+
+// hub_call_device_swap(review: true) only reads the hub's swap review, so it is a read the same way.
+def _isDeviceSwapReviewCall(toolName, args) {
+    return toolName == 'hub_call_device_swap' && (args instanceof Map) && args.review == true
 }
 
 // bpsChecked: the key was already validated for this slice's initial call (continuations).
@@ -6994,7 +7004,7 @@ def executeTool(toolName, args, boolean bpsChecked = false) {
         // `== false` blocks (null/unset => allowed).
         def isGatewayName = getGatewayConfig().containsKey(toolName)
         if (!isGatewayName) {
-            boolean isReadShapedWrite = _isDeviceReplaceOptionsOnlyCall(toolName, args) || _isRuleReadCall(toolName, args)
+            boolean isReadShapedWrite = _isDeviceReplaceOptionsOnlyCall(toolName, args) || _isDeviceSwapReviewCall(toolName, args) || _isRuleReadCall(toolName, args)
             if (isReadShapedWrite) {
                 if (settings.enableRead == false) {
                     throw new IllegalArgumentException("Read tools are disabled. Enable 'Read Tools' in MCP Rule Server app settings to use ${toolName} for this read operation.")
@@ -7023,12 +7033,13 @@ def executeTool(toolName, args, boolean bpsChecked = false) {
         // computed above -- gateway names short-circuit (sub-tools gate on re-entry). Exempt, because
         // they mutate nothing or must never lock the caller out: hub_get_tool_guide (it publishes the
         // keys), hub_update_mcp_settings (the toggle-off escape hatch), a device replace options-only
-        // call, a hub_set_rule read, a hub_set_rule or hub_set_native_app help or schema probe, and a
+        // call, a device swap review, a hub_set_rule read, a hub_set_rule or hub_set_native_app help or schema probe, and a
         // hub_update_package dry run.
         if (!isGatewayName && settings.enableMandatoryBPS != false
                 && !getReadOnlyToolNames().contains(toolName)
                 && !(toolName in ['hub_get_tool_guide', 'hub_update_mcp_settings'])
                 && !_isDeviceReplaceOptionsOnlyCall(toolName, args ?: [:])
+                && !_isDeviceSwapReviewCall(toolName, args ?: [:])
                 && !_isRuleReadCall(toolName, args ?: [:])
                 && !(toolName == 'hub_set_native_app' && _isNativeAppSchemaOnlyCall(args))
                 && !(toolName == 'hub_update_package' && args instanceof Map && args.dryRun == true)
@@ -7079,7 +7090,7 @@ def executeTool(toolName, args, boolean bpsChecked = false) {
         switch (toolName) {
             // Device Tools
             case "hub_list_devices": return toolListDevices(args)
-            case "hub_get_device": return toolGetDevice(args.deviceId, args.mode ?: "summary", args.sections, args.get("fields"), args.cursor, args.waitFor, args.__reqT0)
+            case "hub_get_device": return toolGetDevice(args.deviceId, args.mode ?: "summary", args.sections, args.get("fields"), args.cursor, args.waitFor, args.__reqT0, args.dependentsCursor)
             case "hub_call_device_command": return toolSendCommand(args.deviceId, args.command, args.parameters, args.waitFor, args.commands, args.__reqT0, args.includeState != false)
             case "hub_call_device_swap": return toolCallDeviceSwap(args)
             case "hub_call_device_replace": return toolCallDeviceReplace(args)
@@ -7220,9 +7231,6 @@ def executeTool(toolName, args, boolean bpsChecked = false) {
             case "hub_read_file": return toolReadFile(args)
             case "hub_write_file": return toolWriteFile(args)
             case "hub_delete_file": return toolDeleteFile(args)
-
-            // Installed Apps Integration
-            case "hub_list_device_dependents": return toolGetDeviceInUseBy(args)
 
             // HPM Package State
             case "hub_list_hpm_packages": return toolListHpmPackagesWithDrift(args)
@@ -8123,6 +8131,23 @@ private Integer _httpStatusOf(Exception e) {
     try { return resp?.status as Integer } catch (Exception ignore) { return null }
 }
 
+// A refused hub request answers with {"message": ...}; that reason is what the caller can act on.
+private String _hubErrorMessage(Exception e) {
+    def message = null
+    try {
+        def resp = e.response
+        def data = resp?.data
+        if (data instanceof Map) message = data.message
+        else if (data != null) {
+            String text = _readRespText(resp)
+            def parsed = null
+            try { parsed = text ? new groovy.json.JsonSlurper().parseText(text) : null } catch (Exception ignored) { }
+            message = (parsed instanceof Map) ? parsed.message : text
+        }
+    } catch (Exception ignored) { }
+    return (message ?: e.message ?: e.class.simpleName).toString().take(200)
+}
+
 /**
  * Check if an exception indicates an auth failure that should be retried with a fresh cookie.
  * If so, clears the cached cookie and returns true.
@@ -8168,7 +8193,7 @@ private String _redactSecretsInPath(String path) {
 }
 
 /**
- * Shared core for the six hubInternal* variants: cookie attach, request, duck-typed body read
+ * Shared core for the hubInternal* variants: cookie attach, request, duck-typed body read
  * (read failures re-thrown, never swallowed into a Reader.toString() junk string), and the single
  * cookie-refresh retry. The thin wrappers below project their return shape.
  *
@@ -8199,7 +8224,7 @@ private _hubRequest(String method, String path, Map opts = [:]) {
     if (opts.query) params.query = opts.query
     if (opts.requestContentType) params.requestContentType = opts.requestContentType
     if (opts.followRedirects != null) params.followRedirects = opts.followRedirects
-    def headers = [:]
+    def headers = [:] + (opts.headers ?: [:])
     if (opts.keepAlive) headers["Connection"] = "keep-alive"
     if (cookie || opts.cookie) headers["Cookie"] = [cookie, opts.cookie].findAll { it }.join("; ")
     if (headers) params.headers = headers
@@ -8252,7 +8277,7 @@ private _hubRequest(String method, String path, Map opts = [:]) {
             }
         }
         _hubRtOutcome = e.class.simpleName
-        if (shouldRetryWithFreshCookie(e, opts.isRetry)) {
+        if (shouldRetryWithFreshCookie(e, opts.isRetry == true)) {
             // Log this attempt on its own before recursing, so the outer finally does not
             // fold the retry's duration into the failed attempt's line.
             _hubRtLogged = true
@@ -8342,62 +8367,6 @@ def hubInternalGetRaw(String path, Map query = null, int timeout = 30, boolean i
     // followRedirects:false + handle3xx so the 302 Location header (new-child id) is readable.
     _hubRequest('GET', path, [query: query, timeout: timeout, returnShape: 'struct',
                               followRedirects: false, handle3xx: true, isRetry: isRetry])
-}
-
-/**
- * Resolve a name-addressed installed-app alias to its instance id via the
- * hub's /installedapp/direct/<alias> redirect chain (two explicit hops):
- *   GET /installedapp/direct/<alias>  -> 302 Location: /installedapp/create/<typeId>
- *   GET /installedapp/create/<typeId> -> 302 Location: /installedapp/configure/<instanceId>
- * Returns the instance id, or null on any failure (non-redirect status,
- * missing/unparseable Location, exception) so callers can fall back to other
- * discovery. The configure page itself is never fetched -- the id lives in
- * the Location header, and following further would render HTML for nothing.
- *
- * Get-or-create caveat: the create hop is the hub's "open this app" flow.
- * For singleton system apps (e.g. hubVariables) it returns the EXISTING
- * instance every time, so probing is side-effect free. For transient tool
- * apps (e.g. swapDevice) every call CREATES a fresh instance -- callers own
- * cleanup of any instance they don't drive to completion.
- */
-private Integer _resolveDirectAppId(String alias) {
-    def path = "/installedapp/direct/${alias}"
-    // Two hops max: direct -> create -> configure. Each hop re-validates the
-    // redirect shape so a hub that auto-followed an absolute Location (200
-    // with no Location header -- see hubInternalGetRaw's caveat) degrades to
-    // null instead of mis-parsing an HTML body.
-    for (int hop = 1; hop <= 2; hop++) {
-        def resp = null
-        try {
-            resp = hubInternalGetRaw(path)
-        } catch (Exception e) {
-            mcpLog("debug", "hub-admin", "_resolveDirectAppId(${alias}): hop ${hop} GET ${path} threw ${e.toString()}")
-            mcpLog("warn", "hub-admin", "_resolveDirectAppId(${alias}) -> null: hop ${hop} GET threw ${e.class.simpleName}: ${e.message}")
-            return null
-        }
-        Integer status = null
-        try { status = resp?.status as Integer } catch (Exception ignore) { status = null }
-        def location = resp?.location?.toString()
-        if (status == null || status < 300 || status >= 400 || !location) {
-            mcpLog("debug", "hub-admin", "_resolveDirectAppId(${alias}): hop ${hop} ${path} status=${status} location=${location} -- not a redirect")
-            mcpLog("warn", "hub-admin", "_resolveDirectAppId(${alias}) -> null: hop ${hop} returned status=${status} instead of a redirect -- a 200 with no Location usually means the hub auto-followed an absolute Location (hubInternalGetRaw caveat)")
-            return null
-        }
-        def cfg = (location =~ /\/installedapp\/configure\/(\d+)/)
-        if (cfg) return cfg[0][1] as Integer
-        def create = (location =~ /\/installedapp\/create\/(\d+)/)
-        if (create && hop == 1) {
-            // Rebuild the hop-2 path from the captured type id rather than
-            // following the Location verbatim -- normalizes absolute URLs and
-            // guarantees we never follow past the expected chain.
-            path = "/installedapp/create/${create[0][1]}"
-            continue
-        }
-        mcpLog("debug", "hub-admin", "_resolveDirectAppId(${alias}): hop ${hop} unexpected Location ${location}")
-        mcpLog("warn", "hub-admin", "_resolveDirectAppId(${alias}) -> null: hop ${hop} redirected to an unexpected Location shape -- the direct/create/configure chain may have changed on this firmware (the debug-logging toggle surfaces the raw Location in the hub logs)")
-        return null
-    }
-    return null
 }
 
 /**
@@ -8515,6 +8484,11 @@ private Map _httpFetchUrl(String url) {
  */
 def hubInternalPost(String path, Map body = null, int timeout = 30, boolean isRetry = false) {
     _hubRequest('POST', path, [body: body, timeout: timeout, returnShape: 'text', isRetry: isRetry])
+}
+
+// A body-less POST that carries extra request headers.
+def hubInternalPostWithHeaders(String path, Map headers, int timeout = 120) {
+    _hubRequest('POST', path, [headers: headers, timeout: timeout, returnShape: 'text'])
 }
 
 /**
@@ -12062,11 +12036,13 @@ A malformed `waitFor` spec is rejected before the command fires, so the device i
 
 ### hub_call_device_swap
 
-Drives the hub's built-in Swap Device tool; use to move automations onto new hardware or swap out a failing device without editing each automation.
+Runs the hub's own Swap Device: use it to move automations onto new hardware or swap out a failing device without editing each automation.
 
-The hub exchanges the two device records' identities -- name, label, network id, driver, room, notes and current state; event history stays with the id -- and leaves every app and rule reference on its id. Afterwards `fromDeviceId` (the id its apps use) is the replacement hardware, and `toDeviceId` holds the old device's identity, so any app that used `toDeviceId` now runs on the OLD hardware. Check `hub_list_device_dependents` for BOTH ids before swapping. The tool verifies the swap by that exchange and returns `swapped`, `identityExchanged`, the post-swap `fromDevice` / `toDevice`, and `fromDeviceDependents` / `toDeviceDependents` (how many apps used each id before the swap); it suggests removing `toDeviceId` only when nothing used it. Running it again swaps the devices back, so never retry a swap whose outcome is unconfirmed -- inspect both devices with `hub_get_device` first. The swap runs when the hub renders the transient Swap Device instance's page, and every render swaps again, so the tool renders it once and deletes it; a `leftoverSwapInstance` in the result must be deleted without opening its page.
+The hub exchanges the two device records' identities -- name, label, network id, driver, room, notes and current state; event history stays with the id -- and leaves every app and rule reference on its id. Afterwards `fromDeviceId` (the id its apps use) is the replacement hardware, and `toDeviceId` holds the old device's identity, so any app that used `toDeviceId` now runs on the OLD hardware. Before swapping, call it with `review: true` (no `confirm`): it swaps nothing and returns both sides as the hub reviews them, each with its current name, `apps` and any `missingFeatures`. Then call again with `confirm: true` to apply.
 
-The hub only offers compatible replacement devices: an incompatible toDeviceId fails with a structured error listing the compatible options. Child devices (including every MCP-created virtual device) are not eligible.
+The swap result gives `fromDevice` and `toDevice`, each with its id, its name after the swap and `apps`, the hub's own list of the apps that use that id. The list includes this MCP server and the hub's automatic dashboards (All Devices, Devices without room), so an entry does not always mean an automation. A side's `missingFeatures` (present only when non-empty) lists the functions the hardware these apps would move to lacks, compared device to device (whether an app uses them is not checked): `fromDevice.missingFeatures` are the original's functions the replacement lacks, `toDevice.missingFeatures` the replacement's functions the original lacks. If the hub's review lacks either device's app or function list, nothing is swapped and `error` names the missing list.
+
+The two devices must share at least one function (Switch, SwitchLevel, ...). When the hub refuses a pair, `error` is the hub's own reason, usually with `notEligible` (ids the hub does not offer for swapping) or `compatibleOptions` (up to 30 devices that would work, among those MCP can access; `compatibleOptionCount` is the full count). A device owned by an app, including every virtual device made with `hub_manage_virtual_device`, is never eligible. Running the swap again reverses it, so never retry when the result has `outcomeUnknown: true` (the hub did not confirm it) -- compare both devices with `hub_get_device` first.
 
 ### hub_call_device_replace
 
@@ -12596,10 +12572,10 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 
 **hub_list_device_events:**
 - Default: most-recent events for a device (deviceId + limit)
-- Add hoursBack for up to 7 days of relative history; omit deviceId for location-level events (mode/HSM/hub variable)
+- Add hoursBack (hours, over 0 and up to 168 = 7 days; fractions such as 0.5 work) for relative history; omit deviceId for location-level events (mode/HSM/hub variable)
 - Add since for an absolute bookmark -- return only events AFTER an exact timestamp (ISO-8601 in the same format the tool emits in date/sinceTimestamp -- a numeric offset in either spelling (-0600 or -06:00), e.g. 2026-06-23T10:00:00.000-0600; a trailing Z for UTC and a millis-less variant are also accepted -- or epoch milliseconds). since takes precedence over hoursBack; a future since yields an empty list. Both since and hoursBack route to history mode
 - Change-watching loop: record a returned event date, run your action, then pass that date back as since to get exactly the new events. The response echoes sinceMode ("explicit" when since drove it, "relative" for hoursBack) and the bounding field (since or hoursBack)
-- appId (mutually exclusive with deviceId) returns the events an installed app/rule emitted; rows are {name, value, description, date}
+- appId (mutually exclusive with deviceId) returns the events an installed app/rule emitted itself; rows are {name, value, description, date}. A command an app sent to a device is not one of them: it shows on that device's events, as a `command-*` row (e.g. `command-on`) that shows who sent it
 - With neither deviceId nor appId, the tool reads the hub's location event log: mode, hsmStatus/hsmAlert, hub-variable changes, sunrise/sunset and system events. The result carries `source: 'location'` and no device fields.
 
 - Use the attribute filter to reduce data volume
@@ -12608,8 +12584,8 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 
 **Cursor pagination.** List tools that take `cursor` return the whole list when it is omitted, subject to the guard. These always return one page: `hub_list_backups` (scope=source), with `hasMore: true` and `nextCursor` when more backups follow; `hub_list_drivers(include='all')`, whose full catalog is too large for one response; and `hub_list_devices` in `format='context'` when `limit` is unset. Pass `cursor: ""` for the first page, then pass each returned `nextCursor` until it is absent. A malformed or out-of-range cursor is rejected as a validation error. Page sizes:
 - 25: `hub_list_hpm_packages`.
-- 50: `hub_list_apps` (pages the filtered set), `hub_list_drivers`, `hub_list_libraries`, `hub_list_bundles`, `hub_list_dashboards`, `hub_list_rules`, `hub_get_custom_rule` (list mode), `hub_list_captured_states`, `hub_list_backups` (scope=source, newest first), and `hub_list_devices` in `format='context'` when `limit` is unset (the other formats are unpaged until a `cursor` or a positive `limit` is given).
-- 100: `hub_list_variables` (hubVariables; ruleVariables stay whole), `hub_list_files`, `hub_list_rooms`, `hub_list_device_dependents` (appsUsing), `hub_get_logs` (50 per tab when several are listed), `hub_get_memory_history`, and `hub_get_device_health` (staleDevices).
+- 50: `hub_list_apps` (pages the filtered set), `hub_list_drivers`, `hub_list_libraries`, `hub_list_bundles`, `hub_list_dashboards`, `hub_list_rules`, `hub_get_custom_rule` (list mode), `hub_list_captured_states`, `hub_list_backups` (scope=source, newest first), `hub_list_devices` in `format='context'` when `limit` is unset (the other formats are unpaged until a `cursor` or a positive `limit` is given), and `hub_get_device_health` (Troubleshooting Center findings, via `troubleshootingCursor`).
+- 100: `hub_list_variables` (hubVariables; ruleVariables stay whole), `hub_list_files`, `hub_list_rooms`, `hub_get_device` (relationships.appsUsing, via `dependentsCursor`), `hub_get_logs` (50 per tab when several are listed), and `hub_get_memory_history`.
 - `hub_get_device` and `hub_get_tool_guide` page oversized responses automatically.
 
 ### hub_get_radio_details (read-only Z-Wave/Zigbee/Matter radio surface)
@@ -12628,15 +12604,22 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 - backupJobId: the stage, percent and report of a Z-Wave backup, import or restore job (`zwaveBackupJob`).
 - radio='matter' also returns `wifiCredentials`: the networks the hub sees, the selected and stored SSID, and whether a password is stored (never the password).
 
-### hub_get_device_health (device-staleness check + LAN/WAN network probes)
-- Stale checks cover selected devices plus MCP-owned children with bypass OFF, and all native hub devices with bypass ON. Use hub_list_devices(scope='owned') for an ownership-scoped child inventory.
-- Health reads activity from one read of the hub's Devices page (the same read hub_list_devices uses). A null activity is reported as never; an unparseable activity, or an allowed device missing from the page, is reported as unavailable with metadataUnavailable: true, and counted as unknown.
-- pingHosts/tracerouteHost/speedtest are independent read-only network probes, runnable in any combination; each param documents its own mechanics and result location.
+### hub_get_device_health (Troubleshooting Center findings + LAN/WAN network probes)
+- Stale devices: this tool does not list devices by last activity. Use hub_list_devices(staleHours=N) for devices with no activity in N hours, or includeTroubleshooting: true for the hub's own silent-device verdicts. A call with no option is refused with an error naming these; staleHours and includeHealthy are refused the same way, and cursor with a pointer to troubleshootingCursor.
+- pingHosts/pingGateway/tracerouteHost/speedtest are independent read-only network probes, runnable in any combination; each param documents its own mechanics and result location.
 - pingHosts: each entry is sent through hubitat.helper.NetworkUtils.ping() and reported under pingResults with reachable/rttAvg/packetLoss. Hostnames are not resolved -- pass IPs only.
+- pingGateway: the hub pings its own default gateway, as its Network Test page does; the plain-text ping log (capped at 8,000 characters) is under pingGateway.output, or pingGateway.error if the hub's request failed (30s timeout) or returned an empty log. The other sections are unaffected by a failure.
+- When every requested check fails (each probe has an `error`, the Troubleshooting Center read failed, identifyHubTriggered is false), the result is `success: false` with `error` naming the failed checks; the sections are still returned. A partial failure is still a success, with the error inside the failed section. A ping host that does not answer is a result, not a failure.
 - tracerouteHost: hostnames are rejected -- pass an IP (dotted-quad).
 - speedtest: fixed 10 MB Hubitat S3 blob, no caller input; a few seconds on a fast link, up to ~90s on slow ones.
-- Budgeted modern calls run the complete health check in a background read; continuations and terminal replay reuse its result without repeating probes or the LED blink. Traceroute keeps its 30s timeout and speedtest its 90s timeout. Long probes or combinations may exceed the eight-slice continuation window or the client's retry limit; `slow_read_timeout` is an explicit failure and does not cancel the worker. Do not automatically start another health check after a timeout.
-- **Cursor pagination (staleDevices):** page size 100. Omit the cursor to get all stale devices in one response (subject to the response-size guard). unknownDevices and healthyDevices are always returned in full alongside the page.
+- Budgeted modern calls run the complete health check in a background read; continuations and terminal replay reuse its result without repeating probes or the LED blink. Traceroute and the gateway ping keep their 30s timeouts and speedtest its 90s timeout. Long probes or combinations may exceed the eight-slice continuation window or the client's retry limit; `slow_read_timeout` is an explicit failure and does not cancel the worker. Do not automatically start another health check after a timeout.
+- **includeTroubleshooting=true** adds `troubleshootingCenter`: the hub's own Troubleshooting Center scan (hub firmware 2.5.3 or later) -- generatedAt, thresholdHours, monitoredDeviceCount, findings (device check-in findings), appFindings (rules with no trigger evidence or overdue schedules), generalFindings (the hub's own radio, cloud, load and device-signal verdicts), settings (thresholds, ignored and on-demand devices, snoozes), backgroundScanIntervalHours and lastBackgroundScanAt. Every finding has findingType, severity and recommendations. Device findings (findingType silentDevice) carry deviceId, deviceName, deviceType, protocol, hoursSilent, lastCommunicationAt and affectedApps, and no id or title; app findings carry appId, appName, appType, title, explanation and metrics; general findings carry id, title, subtitle, explanation, metrics, observedAt, affectedApps and, for a device verdict, deviceId. Snoozed findings are still listed; one snoozed now carries snoozedUntil (epoch ms), the same value as settings.snoozedUntil, which is keyed by a general finding's id, or device:<kind>:<deviceId> / app:<kind>:<appId>. A finding the hub's history lists also carries firstSeenAt (when this occurrence began, epoch ms); a reopened finding is dated by its open entry. The hub runs a fresh scan on each read, which takes a few seconds on a large hub. The raw first/last-seen history is omitted.
+- **resolvedSinceHours** (needs includeTroubleshooting=true; above 0, at most 168) adds `troubleshootingCenter.recentlyResolved`: history entries resolved in the last N hours, newest first, each with findingId, findingType, title, firstSeenAt and resolvedAt (epoch ms). The hub keeps at most 100 history entries, so a long window may be incomplete.
+- **Paging the findings:** without a cursor every list comes back whole, which can be large on a hub with many rules. `troubleshootingCursor: ""` pages findings, appFindings, generalFindings and recentlyResolved as one sequence in that order, 50 entries in all per page, and adds `troubleshootingCenter.total` and `troubleshootingCenter.nextCursor`; pass nextCursor back, with the same resolvedSinceHours, until it is absent. A list whose turn has not come, or is done, is an empty array on that page. Each page is a fresh hub scan, so findings that change between pages can shift.
+- With allowlist bypass OFF, findings for devices outside the selected devices and MCP-owned children are removed, with the device ids and snoozes in settings; recentlyResolved entries keyed to such a device (`device:` keys) or to a removed finding are removed too. `findingsWithheld` (on every successful read; 0 when nothing was removed) counts every removed finding and entry. App and hub-wide findings are kept. With allowlist bypass ON every monitored device's findings are returned.
+- On older firmware, or if the hub's reply is unreadable, `troubleshootingCenter` holds `error` and `note` and the rest of the result is unchanged.
+- Radio health: hub_get_radio_details returns the hub's own radio details, including its `healthy` flag (zwaveData/zigbeeData), so this tool does not repeat it.
+- MCP does not offer the Troubleshooting Center's writes (snooze, ignore, settings, device tests): make those changes in the hub's Troubleshooting Center page. Each read also updates the last-seen time of the open entries in that page's history, as opening the page does.
 
 ### hub_get_metrics (hub metrics + the hub's own health alerts)
 - `current` snapshot fields: timestamp, timestampEpoch, freeMemoryKB, internalTempC, databaseSizeMB (the hub reports its database size in MB), uptimeSeconds, uptimeFormatted; the readings are numbers (a reading the hub did not answer with a number stays as its text). `current` also carries locally-derived warning notes when thresholds are crossed: memoryWarning (<50 MB free), temperatureWarning (>70 °C), databaseWarning (>500 MB) — with softer memoryNote/temperatureNote variants below those thresholds.
@@ -12699,6 +12682,8 @@ Issue-type routing: `issueType` picks the GitHub issue template behind `submitUr
 
 Use when you need a single device's complete profile — e.g. to discover which commands it supports and which attributes it has reported before calling hub_call_device_command. Attributes are reported current states only (details mode says so via `attributeCoverage`): an attribute the driver declares but has never set is absent, not unsupported. For a multi-device listing use hub_list_devices instead.
 
+**Dependents.** `mode='details'` with `sections=['relationships']` lists every app that uses the device in `appsUsing` -- check it before deleting, disabling or replacing a device. The list joins the device page's own list with the apps only the platform's app-usage lookup reports (the page leaves some out, such as Easy Mobile Dashboards that show every device). Rows carry id, name (the app type), label, trueLabel, disabled and `source`: `devicePage`, or `platform` for a row only the lookup reports. A `devicePage` row for a legacy Hubitat Dashboard that has the device selected carries `legacyDashboard: true`. A `platform` row carries `parentAppId` when the hub's Apps list places it under a parent, and `notAddedByUser: true` when the app is missing from the Apps list or hidden there (itself or its parent): an app the hub created on its own, such as the Easy Mobile Dashboard it keeps for every room and for All Devices, not something the user set up. The Apps list is read only when the lookup reports such rows. `appsUsingCount` is the larger of the device page's own count and the rows listed. `platformLookup: "unavailable"` means the lookup failed, so such apps may be missing; `appListLookup: "unavailable"` means the Apps list could not be read, so `platform` rows lack those markers. `countMismatch` flags a device page whose count disagrees with its list, and `appsUsingError` a device page list in an unexpected shape. `parentApp` is the device's parent app, by id, name, label and parentAppId. The list is whole by default; `dependentsCursor: ""` pages it 100 at a time, adding `dependentsTotal` (the row count of the whole list) and `dependentsNextCursor`.
+
 Only query devices the user has mentioned or that are relevant to their request. Do not probe random devices.
 
 To read one attribute, take it from `attributes[]` by name; an absent entry means the driver never reported it.
@@ -12741,7 +12726,6 @@ A single tool can also be switched off under **Advanced: Per-tool Overrides**. A
 
 - **hub_list_apps(scope='instances')** lists every installed app, disabled ones included, as a flat tree with `parentId` pointers. Built-in apps have `user=false`, user-installed apps `user=true`. A hidden parent is left out and its children move up to the nearest visible ancestor. `filter`: `builtin`, `user`, `disabled`, `parents` (apps with children, such as Rule Machine), `children` (individual rules and scenes). `appTypeId` is the type's code-class id, the same id as its scope='types' row, `hub_get_source(type='app', id)` and the hub's /app/editor/<id> page, or null when the hub omits it. Some built-in child types (Rule-5.1) are missing from scope='types'; for those, the parent's appTypeId names the parent app. A retired app type carries `deprecated: true`.
 - **hub_list_apps(scope='types')** lists community types (Apps Code, first) and built-in types. Each row adds `system`/`isBuiltIn` (true for built-in) and `menu`, the Apps/Automations/Integrations tab the type declares, null when it declares none or for a community type outside the hub's apps catalog (a child-app template). If the catalog read fails, community types still list, with `menu` null, no built-ins and a note.
-- **hub_list_device_dependents** — check it before deleting, disabling or replacing a device. `appsUsing` rows carry id, name (the app type), label, trueLabel and disabled.
 - **hub_get_app_config** renders one page as opening it in the UI does, which runs the app's page code.
   - The page's links are in `page.hrefs`: `{page, title}` for a sub-page, `{url, title}` for an external link, with the summary the page prints under a link as `description`. A sub-page's own links are in its `page.hrefs` (Room Lighting's optionsOnPage is linked from onMeansPage). A linked page's inputs are not in `sections`: read them with `pageName`.
   - `controls` are the page's buttons and links as hub_set_rule(operation='form') (Rule Machine) or hub_set_native_app(operation='form') returns them; activate one there by passing its controlId as a step's activate value after opening the same page.
@@ -12899,10 +12883,6 @@ The `force` flag selects which hub admin-layer endpoint performs the delete:
 - If `packageFilter` matches nothing, the result has `filterMatchedZero:true` plus `availablePackages[]` (the tracked package names), so you can tell a misspelled filter from a clean hub.
 
 **Cursor pagination:** page size 25. Each package entry carries its full app/driver/file inventory, so individual entries can be large.
-
-### hub_list_device_dependents
-
-Referencing app types it can surface include: Room Lighting instances, Rule Machine rules, Groups and Scenes, Mode Manager, dashboards, Maker API, and the Echo Skill. On firmware 2.5.2 and later the list also includes apps that only the platform's own app-usage lookup reports, such as Easy Mobile Dashboards that show every device; `count` then covers them too. `platformLookup: "unavailable"` means that lookup failed, so such apps may be missing. `parentApp` is the device's parent app, by id, name and label.
 
 ### hub_clone_native_app
 
@@ -13232,13 +13212,12 @@ def getToolGuideSubSections() {
         performance: [
             performance_overview: [],
             performance_devices: ["hub_list_devices", "hub_list_device_events", "hub_get_device",
-                                  "hub_get_compatible_devices"],
+                                  "hub_get_device_health", "hub_get_compatible_devices"],
             performance_diagnostics: ["hub_get_radio_details", "hub_get_metrics", "hub_report_issue"]
         ],
         builtin_app_tools: [
             builtin_app_tools_overview: [],
-            builtin_app_tools_apps: ["hub_read_apps_code", "hub_list_drivers", "hub_list_hpm_packages",
-                                     "hub_list_device_dependents"],
+            builtin_app_tools_apps: ["hub_read_apps_code", "hub_list_drivers", "hub_list_hpm_packages"],
             builtin_app_tools_rules: ["hub_manage_native_rules_and_apps", "hub_call_rule",
                                       "hub_get_rule"],
             builtin_app_tools_crud: ["Safety model for native CRUD", "CRUD workflow example",
