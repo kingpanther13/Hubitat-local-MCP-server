@@ -576,6 +576,8 @@ def toolGetAppConfig(args) {
             formError = "${unexpected.class.simpleName}: ${unexpected.message}".toString()
         }
         def passwordInputNames = [] as Set
+        // Each page input's own type, for the page-text check when the form above could not be read.
+        Map pageInputTypes = [:]
         def sections = []
         def pageHrefs = []
         for (s in parsed.configPage.sections) {
@@ -593,6 +595,7 @@ def toolGetAppConfig(args) {
                 if (element == 'input' && b.name && b.type != 'button') {
                     if (!seen.add(b.name.toString())) continue
                     if (b.type == 'password') passwordInputNames << b.name.toString()
+                    if (b.type) pageInputTypes.put(b.name.toString(), b.type.toString())
                     section.inputs << _appConfigInput(b, formFields?.get(b.name.toString()), parsed.settings)
                 } else if (element in ['label', 'mode']) {
                     Map appField = formFields?.get(element == 'mode' ? 'mode[mode]' : 'label')
@@ -720,7 +723,7 @@ def toolGetAppConfig(args) {
         // The page can print a stored secret (a paragraph quoting a password input) whether or not settings were asked for.
         // A setting this page does not type is judged by its name only when it holds free text: an off-page lock-code
         // device picker holds device ids.
-        Map pageTypes = (formFields ?: [:]).collectEntries { k, f -> [(k): f.type] } + passwordInputNames.collectEntries { [(it): 'password'] }
+        Map pageTypes = pageInputTypes + (formFields ?: [:]).findAll { k, f -> f?.type }.collectEntries { k, f -> [(k): f.type] } + passwordInputNames.collectEntries { [(it): 'password'] }
         if (parsed.settings instanceof Map) _appConfigStoredSecrets(parsed.settings.findAll { k, v -> pageTypes.containsKey(k?.toString()) || v instanceof CharSequence }, pageTypes, hidden)
         // An access token is masked by the central pass, after this point, so its raw value is collected here.
         if (maskTokens && parsed.settings instanceof Map) _appConfigMaskedLeaves(parsed.settings, _redactAccessTokens(parsed.settings), hidden)

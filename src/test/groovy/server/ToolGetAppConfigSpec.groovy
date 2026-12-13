@@ -4100,6 +4100,24 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         result.note.contains('Input values and controls are withheld') && result.note.contains('includeSettings=true')
     }
 
+    def "a page the form engine cannot model still masks a credential-named text input's stored true in its text"() {
+        given: 'the page types authToken as text, so its stored "true" is a credential, not an untyped toggle'
+        settingsMap.enableRead = true
+        hubGet.register('/installedapp/configure/json/35') { params ->
+            makeAppConfigJson([settings: [authToken: 'true'], configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: [[title: 'S', input: [
+                [element: 'input', name: 'authToken', type: 'text', title: 'First'],
+                [element: 'input', name: 'authToken', type: 'text', title: 'Second']],
+                body: [[element: 'paragraph', description: 'Token is true']]]]]])
+        }
+
+        when:
+        def result = script.toolGetAppConfig([appId: 35])
+
+        then:
+        result.formError == 'Native form contains ambiguous fields'
+        result.page.sections[0].paragraphs == ['Token is ***redacted (password)***']
+    }
+
     @spock.lang.Unroll
     def "_rmIsRuleAppType('#namespace', '#name') == #expected"() {
         expect:
