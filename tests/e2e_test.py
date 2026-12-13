@@ -8670,6 +8670,21 @@ def updated() {}
         assert isinstance(result.get("entries"), list), f"scheduled jobs read: {result}"
         return result["entries"]
 
+    def _delete_owner_jobs(self, args: dict) -> dict:
+        """hub_delete_logs for every job of one app or device. A Logs page read still in progress sends
+        nothing and asks for a prompt repeat, so the call is repeated then; a refusal is returned as
+        success:false with its text."""
+        result: dict = {}
+        for _ in range(5):
+            try:
+                result = self.client.call_tool("hub_manage_logs", {"tool": "hub_delete_logs", "args": args})
+            except McpToolError as exc:
+                result = {"success": False, "error": str(exc)}
+            if "still in progress" not in str(result.get("error", "")) or "was sent" in str(result.get("error", "")):
+                break
+            time.sleep(2)
+        return result
+
     @test("native_apps")
     def test_periodic_trigger_deletion_preserves_other_rows(self) -> None:
         # A Periodic Schedule trigger built through the native form (no document contract exists for
@@ -8726,6 +8741,12 @@ def updated() {}
             relisted = self._logs_jobs(app_id)
             assert [job["id"] for job in relisted] == [job["id"] for job in owned], \
                 f"after a no-such-job delete the Logs page must be re-read: {relisted}"
+            # Every job of the rule at once: the result names what went, read back from the jobs list.
+            listed_ids = [job["id"] for job in relisted]
+            cleared = self._delete_owner_jobs({"mode": "scheduledJobs", "appId": str(app_id), "confirm": True})
+            assert cleared.get("success") is True and sorted(cleared.get("deletedJobIds") or []) == sorted(listed_ids) \
+                and cleared.get("remainingJobIds") == [], f"deleting every job of rule {app_id}: {cleared}"
+            assert not self._logs_jobs(app_id), "a job of the rule is still listed after deleting all of them"
             deleted = self._rm_update(app_id, [native_delete("trigger", periodic.pop())])
             assert deleted["document"]["triggers"] == before["triggers"] and deleted["document"]["actions"] == before["actions"], deleted
             assert not deleted["scheduledJobs"] and deleted["eventSubscriptions"], deleted
@@ -16071,7 +16092,7 @@ def updated() {}
         self._expect_tool_refusal("hub_read_diagnostics", {
             "tool": "hub_get_logs", "args": {"mode": "mcp", "pattern": "(a+)+\\1"}}, "(a backreference)")
         # minLevel keeps that level and the more severe ones; summary counts every matching row instead.
-        # It expects rows because each refusal above logged a warning.
+        # It expects rows because each refusal above logged an error line, which minLevel warn keeps.
         severe = self.client.call_tool("hub_read_diagnostics", {
             "tool": "hub_get_logs", "args": {"mode": "mcp", "minLevel": "warn", "limit": 0}})
         assert severe.get("entries") and all(e.get("level") in ("warn", "error") for e in severe["entries"]), \
@@ -16087,8 +16108,17 @@ def updated() {}
                              ({"mode": "mcp", "minLevel": "fatal"}, "minLevel must be one of"),
                              ({"mode": "mcp", "summary": "true"}, "summary must be true or false"),
                              ({"mode": "hubEvents", "minLevel": "warn"}, "minLevel applies to past, mcp"),
-                             ({"mode": "mcp", "fresh": True}, "Parameters fresh do not apply to log mode 'mcp'")):
+                             ({"mode": "mcp", "fresh": True}, "Parameters fresh do not apply to log mode 'mcp'"),
+                             ({"mode": "hubEvents", "summary": True}, "Parameters summary do not apply to log mode 'hubEvents'"),
+                             ({"mode": "scheduledJobs", "fresh": "yes"}, "fresh must be true or false")):
             self._expect_tool_refusal("hub_read_diagnostics", {"tool": "hub_get_logs", "args": args}, needle)
+        # hub_delete_logs refuses a bad argument before sending anything.
+        for args, needle in (({"mode": "past", "appId": "1", "confirm": True}, "Only mode='scheduledJobs' takes appId"),
+                             ({"mode": "mcp", "confirm": True}, "Parameter confirm does not apply to mode='mcp'"),
+                             ({"mode": "scheduledJobs", "appId": "abc", "confirm": True}, "appId must be a positive whole number"),
+                             ({"mode": "scheduledJobs", "appId": "999999998"}, "needs confirm=true"),
+                             ({"mode": "appRuntimeStats"}, "Resetting the hub's app runtime statistics needs confirm=true")):
+            self._expect_tool_refusal("hub_manage_logs", {"tool": "hub_delete_logs", "args": args}, needle)
         # Deleting the past logs needs confirm. Never sent with confirm here: the shared hub would then
         # write no past-log rows until it reboots.
         self._expect_tool_refusal("hub_manage_logs", {"tool": "hub_delete_logs", "args": {"mode": "past"}},
@@ -16102,6 +16132,18 @@ def updated() {}
         reset = self.client.call_tool("hub_manage_logs", {
             "tool": "hub_delete_logs", "args": {"mode": "deviceRuntimeStats", "confirm": True}})
         assert reset.get("success") is True and reset.get("reply") == "ok", f"deviceRuntimeStats reset: {reset}"
+        # The rows stay listed with their totals and counts back at (or, from activity since, near) zero.
+        stats_args = {"mode": "devices", "fresh": True}
+        device_stats = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": stats_args})
+        for _ in range(5):
+            if device_stats.get("status") != "in_progress":
+                break
+            time.sleep(2)
+            device_stats = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": stats_args})
+        rows = device_stats.get("entries")
+        assert isinstance(rows, list) and rows, f"Device Stats rows must stay listed after the reset: {device_stats}"
+        assert all((row.get("count") or 0) <= 3 and (row.get("total") or 0) <= 5000 for row in rows), \
+            f"Device Stats totals and counts were not reset: {rows}"
         # Read the baseline last: each refusal above logged a line the clear must remove too.
         before = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {"mode": "mcp", "limit": 0}})
         last = max(e.get("timestamp") or 0 for e in before["entries"])
@@ -16136,32 +16178,34 @@ def updated() {}
 
     def _delete_jobs_of_a_device_without_jobs(self) -> None:
         """Deleting every job of a device the hub lists none for is refused without a hub request
-        (the hub's own delete answers "done" for any id). Uses a permanent fixture switch no test
-        schedules anything on; if it ever has jobs, the leg is skipped rather than deleting them."""
-        dev_id = self._ensure_perm_fixture("scene_member")
-        listed = self.client.call_tool("hub_read_diagnostics", {
-            "tool": "hub_get_logs", "args": {"mode": "scheduledJobs", "deviceId": dev_id, "fresh": True}})
-        for _ in range(5):
-            if listed.get("status") != "in_progress":
+        (the hub's own delete answers "done" for any id). The device is one of the server's devices
+        that owns no job in a current read of the whole jobs list; the leg is skipped only when every
+        such device has jobs, rather than deleting them."""
+        owners: set[str] = set()
+        args: dict = {"mode": "scheduledJobs", "fresh": True, "pageSize": 100}
+        while True:
+            page = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": args})
+            for _ in range(5):
+                if page.get("status") != "in_progress":
+                    break
+                time.sleep(2)
+                page = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": args})
+            assert isinstance(page.get("entries"), list), f"scheduledJobs read: {page}"
+            owners |= {str((job.get("owner") or {}).get("id")) for job in page["entries"]
+                       if (job.get("owner") or {}).get("type") == "device"}
+            cursor = page.get("nextCursor")
+            if not cursor:
                 break
-            time.sleep(2)
-            listed = self.client.call_tool("hub_read_diagnostics", {
-                "tool": "hub_get_logs", "args": {"mode": "scheduledJobs", "deviceId": dev_id, "fresh": True}})
-        assert isinstance(listed.get("entries"), list), f"scheduledJobs read for device {dev_id}: {listed}"
-        if listed["entries"]:
-            print(f"    device {dev_id} has scheduled jobs; skipping the no-jobs delete leg")
+            args = {"mode": "scheduledJobs", "cursor": cursor, "pageSize": 100}
+        listed = self.client.call_tool("hub_list_devices", {"fields": ["id", "label"]})
+        devices = listed if isinstance(listed, list) else listed.get("devices", [])
+        candidates = [str(d.get("id")) for d in devices if isinstance(d, dict) and str(d.get("id")) not in owners]
+        if not candidates:
+            print("    every device of this server has scheduled jobs; skipping the no-jobs delete leg")
             return
-        result: dict = {}
-        for _ in range(5):
-            try:
-                result = self.client.call_tool("hub_manage_logs", {"tool": "hub_delete_logs", "args": {
-                    "mode": "scheduledJobs", "deviceId": dev_id, "confirm": True}})
-            except McpToolError as exc:
-                result = {"success": False, "error": str(exc)}
-            # Over the cloud a large Logs page can still be loading; a repeat joins that read.
-            if "still in progress" not in str(result.get("error", "")):
-                break
-            time.sleep(2)
+        dev_id = candidates[0]
+        # Over the cloud a large Logs page can still be loading; a prompt repeat is served by that read.
+        result = self._delete_owner_jobs({"mode": "scheduledJobs", "deviceId": dev_id, "confirm": True})
         assert result.get("success") is False and "lists no scheduled jobs" in str(result.get("error", "")) \
             and "deletedJobIds" not in result, f"a device with no jobs must be refused without a delete: {result}"
 
@@ -16967,6 +17011,31 @@ def updated() {}
             and "section='bundles'" in str(refused.get("note")), \
             f"a zip the hub cannot fetch did not return the hub's reason: {refused}"
         print("    BUNDLE_INSTALL unfetchable zip refused with the hub's reason")
+
+    @test("system_tools", ephemeral_only=True)
+    def test_delete_logs_past_ephemeral(self) -> None:
+        """Deleting the hub's past logs leaves no row dated before the delete. Ephemeral lane only:
+        afterwards the hub writes no past-log rows until it reboots, and the disposable hub ends
+        with the run, while the shared test hub would keep running without past logs."""
+        before = self._read_past_logs()
+        assert before, "the past log must hold a row before the delete"
+        mark = max((r.get("time") or r.get("name") or "") for r in before)
+        deleted = self.client.call_tool("hub_manage_logs", {"tool": "hub_delete_logs", "args": {"mode": "past", "confirm": True}})
+        assert deleted.get("success") is True and str(deleted.get("reply", "")).startswith("done"), f"past delete: {deleted}"
+        stale = [r for r in self._read_past_logs() if (r.get("time") or r.get("name") or "") <= mark]
+        assert not stale, f"past-log rows dated at or before {mark} survived the delete: {stale[:5]}"
+
+    def _read_past_logs(self) -> list:
+        """Every past-log row; a read still in progress is repeated, as its answer asks."""
+        args = {"mode": "past", "limit": 0}
+        result = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": args})
+        for _ in range(5):
+            if result.get("status") != "in_progress":
+                break
+            time.sleep(2)
+            result = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": args})
+        assert isinstance(result.get("entries"), list), f"past logs: {result}"
+        return result["entries"]
 
     def _listed_bundles(self) -> list:
         """hub_list_bundles' entries, asserting the listing itself succeeded so an absence
@@ -18606,6 +18675,9 @@ def updated() {}
         # A job's owner is guarded like the owner: an unselected device's job is refused before any delete.
         self._expect_tool_refusal("hub_manage_logs", {"tool": "hub_delete_logs", "args": {
             "mode": "scheduledJobs", "jobId": f"dev{unauth}Once.x", "confirm": True}},
+            "outside this server's device access")
+        self._expect_tool_refusal("hub_manage_logs", {"tool": "hub_delete_logs", "args": {
+            "mode": "scheduledJobs", "deviceId": unauth, "confirm": True}},
             "outside this server's device access")
         # A dashboard's deviceIds authorizes it to show and control a device, so it keeps the same
         # boundary: a create naming the unselected device is refused before anything is written.

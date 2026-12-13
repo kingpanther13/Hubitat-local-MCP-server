@@ -719,11 +719,11 @@ class LoadLimiterGuardSpec extends ToolSpecBase {
 
     def 'appRuntimeStats needs confirm=true and resets nothing without it'() {
         when:
-        def result = script.toolDeleteLogs([mode: 'appRuntimeStats'])
+        script.toolDeleteLogs([mode: 'appRuntimeStats'])
 
         then:
-        result.success == false
-        result.error.contains('confirm=true')
+        def e = thrown(IllegalArgumentException)
+        e.message.contains('confirm=true')
         resets() == 0
     }
 

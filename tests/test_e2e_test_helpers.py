@@ -546,7 +546,13 @@ def test_bypass_boundary_preserves_existing_preferences_and_requires_unknown_nam
                 log_bypasses.append(bypass)
                 return {"entries": [{"deviceId": "10", "message": "Unselected device log"}]}
             if name == "hub_manage_logs":
-                assert not bypass and arguments["args"]["jobId"] == "dev10Once.x"
+                delete_args = arguments["args"]
+                assert not bypass
+                if "deviceId" in delete_args:
+                    assert delete_args["deviceId"] == "10"
+                    raise et.McpToolError("hub_delete_logs", "Device 10 is outside this server's device access, "
+                                          "so its scheduled jobs cannot be deleted here.")
+                assert delete_args["jobId"] == "dev10Once.x"
                 raise et.McpToolError("hub_delete_logs", "Job dev10Once.x belongs to device 10, which is outside "
                                       "this server's device access, so it cannot be deleted here.")
             if name == "hub_manage_rooms":
@@ -747,7 +753,13 @@ def test_bypass_boundary_restores_exact_native_label_after_a_committed_rename_fa
                 log_bypasses.append(bypass)
                 return {"entries": [{"deviceId": "10", "message": "Unselected device log"}]}
             if name == "hub_manage_logs":
-                assert not bypass and arguments["args"]["jobId"] == "dev10Once.x"
+                delete_args = arguments["args"]
+                assert not bypass
+                if "deviceId" in delete_args:
+                    assert delete_args["deviceId"] == "10"
+                    raise et.McpToolError("hub_delete_logs", "Device 10 is outside this server's device access, "
+                                          "so its scheduled jobs cannot be deleted here.")
+                assert delete_args["jobId"] == "dev10Once.x"
                 raise et.McpToolError("hub_delete_logs", "Job dev10Once.x belongs to device 10, which is outside "
                                       "this server's device access, so it cannot be deleted here.")
             if name == "hub_manage_rooms":

@@ -304,12 +304,55 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         result.tableRowCounts == 'unavailable'
         !result.containsKey('tablesEmpty')
         !result.containsKey('tableRowsSkipped')
+        (result.tableRowCountsNote != null) == noted
+        !noted || result.tableRowCountsNote.contains("its first line was: '${body.readLines() ? body.readLines()[0] : ''}'")
 
         where:
-        label         | body
-        'empty body'  | ''
-        'header only' | 'Name,Size,Rows\n'
-        'no tables'   | '<html>error</html>\n'
+        label         | body                    || noted
+        'empty body'  | ''                      || true
+        'header only' | 'Name,Size,Rows\n'      || false
+        'no tables'   | '<html>error</html>\n'  || true
+    }
+
+    def "getTableRowCounts columns are found by header name, in any order and case"() {
+        given:
+        settingsMap.enableRead = true
+        sharedLocation.hub = new TestHub(uptime: 3600G)
+        hubGet.register('/hub/advanced/freeOSMemory') { params -> '200000' }
+        hubGet.register('/hub/advanced/internalTempCelsius') { params -> '40' }
+        hubGet.register('/hub/advanced/databaseSize') { params -> '11' }
+        hubGet.register('/hub/advanced/getTableRowCounts') { params -> 'name, ROWS ,Size\nFINGERPRINT,1385,112243\n\nHUB_VAR,0,0\n' }
+        script.metaClass.downloadHubFile = { String fileName -> null }
+        script.metaClass.uploadHubFile = { String fileName, byte[] content -> }
+
+        when:
+        def result = script.toolGetHubPerformance([includeTableRowCounts: true])
+
+        then:
+        result.tableRowCounts == [[name: 'FINGERPRINT', sizeBytes: 112243L, rows: 1385L]]
+        result.tablesEmpty == 1
+        !result.containsKey('tableRowsSkipped')
+        !result.containsKey('tableRowCountsNote')
+    }
+
+    def "an unrecognised getTableRowCounts header reads unavailable and names its first line, cut at 80 characters"() {
+        given:
+        String header = 'Table,Bytes,Count,' + ('x' * 100)
+        settingsMap.enableRead = true
+        sharedLocation.hub = new TestHub(uptime: 3600G)
+        hubGet.register('/hub/advanced/freeOSMemory') { params -> '200000' }
+        hubGet.register('/hub/advanced/internalTempCelsius') { params -> '40' }
+        hubGet.register('/hub/advanced/databaseSize') { params -> '11' }
+        hubGet.register('/hub/advanced/getTableRowCounts') { params -> header + '\nFINGERPRINT,112243,1385\n' }
+        script.metaClass.downloadHubFile = { String fileName -> null }
+        script.metaClass.uploadHubFile = { String fileName, byte[] content -> }
+
+        when:
+        def result = script.toolGetHubPerformance([includeTableRowCounts: true])
+
+        then:
+        result.tableRowCounts == 'unavailable'
+        result.tableRowCountsNote == "The hub's table list did not start with a Name, Size, Rows header; its first line was: '${header.take(80)}...'"
     }
 
     @spock.lang.Unroll
