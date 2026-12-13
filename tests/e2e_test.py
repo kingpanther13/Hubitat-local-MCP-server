@@ -6994,8 +6994,12 @@ def updated() {}
                 stale.get("partial") is False, f"a submit after an update did not ask for a reopen: {stale}"
             # An update refused before it writes leaves the open form alone: a submit after it goes through.
             reopened = self._native_app_form(instance_id, {"kind": "open"})
-            unwritten = self._native_app("update", {"fields": {"notAnInput": "x"}}, instance_id, refused=True)
-            assert unwritten.get("success") is not True, f"an update of a field the page does not render was not refused: {unwritten}"
+            try:
+                unwritten = self._native_app("update", {"fields": {"notAnInput": "x"}}, instance_id)
+            except McpToolError as exc:
+                assert "notAnInput" in exc.content_text, f"an update of an unrendered field was refused for another reason: {exc.content_text[:500]}"
+            else:
+                raise AssertionError(f"an update of a field the page does not render was not refused: {unwritten}")
             kept = self._native_app("form", {"steps": [{"kind": "submit", "expectPage": reopened["page"]["name"],
                                                         "fields": {"doorLedPin": "13"}}]}, instance_id, tolerant=True)
             assert kept.get("success") is True, f"an update refused before it wrote closed the open form: {kept}"
