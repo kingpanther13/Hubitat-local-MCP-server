@@ -126,6 +126,78 @@ class RelayBudgetSpec extends ToolSpecBase {
         ex.message.contains('hub_call_device_replace')
     }
 
+    def "hub_call_device_swap(review) answers the READ master, not the write gates"() {
+        given: 'writes disabled and the best-practice gate ON -- the review must still run'
+        settingsMap.enableWrite = false
+        settingsMap.enableMandatoryBPS = true
+        settingsMap.useGateways = false
+        script.initDebugLogs().entries.clear()
+        def ran = 0
+        script.metaClass.toolCallDeviceSwap = { Map a -> ran++; [success: true, review: true] }
+        def review = [fromDeviceId: '12', toDeviceId: '13', review: true]
+
+        when:
+        def response = mcpDriver.callTool('hub_call_device_swap', review)
+
+        then: 'it executed with no write-audit record, and the write cap classifies it as a read'
+        ran == 1
+        !response.result.isError
+        mcpDriver.parseInner(response).success == true
+        !script._isActualWriteCall('hub_call_device_swap', 'hub_call_device_swap', review)
+        !script._isActualWriteCall('hub_manage_devices', 'hub_call_device_swap', [tool: 'hub_call_device_swap', args: review])
+        script._isActualWriteCall('hub_call_device_swap', 'hub_call_device_swap', [fromDeviceId: '12', toDeviceId: '13', confirm: true])
+        !(script.toolGetHubLogs([mode: 'mcp', component: 'write', limit: 100]).entries as List).any { it.component == 'write' }
+
+        when: 'the same tool WITHOUT review is still gated as the write it is'
+        script.executeTool('hub_call_device_swap', [fromDeviceId: '12', toDeviceId: '13', confirm: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('Write tools are disabled')
+        ex.message.contains('hub_call_device_swap')
+        ran == 1
+    }
+
+    @Unroll
+    def "with the Read master OFF and Write ON, #tool(#mode) is refused as a read and never runs"() {
+        given:
+        settingsMap.enableRead = false
+        settingsMap.enableWrite = true
+        settingsMap.enableMandatoryBPS = true
+        def ran = 0
+        script.metaClass."${impl}" = { Map a -> ran++; [success: true] }
+
+        when:
+        script.executeTool(tool, args)
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.startsWith('Read tools are disabled')
+        ex.message.contains(tool)
+        ran == 0
+
+        where:
+        tool                      | mode          | impl                   | args
+        'hub_call_device_swap'    | 'review'      | 'toolCallDeviceSwap'    | [fromDeviceId: '12', toDeviceId: '13', review: true]
+        'hub_call_device_replace' | 'listOptions' | 'toolCallDeviceReplace' | [oldDeviceId: '12', listOptions: true]
+    }
+
+    def "a client token with Read only may review a swap but not apply one"() {
+        given:
+        script.callerClient = [id: '1', label: 'Reader']
+        settingsMap.clientTools_1 = ['hub_call_device_swap']
+        settingsMap.clientRead_1 = true
+        settingsMap.clientWrite_1 = false
+
+        expect:
+        script._clientToolDenial('hub_call_device_swap', [fromDeviceId: '12', toDeviceId: '13', review: true]) == null
+        script._clientToolDenial('hub_call_device_swap', [fromDeviceId: '12', toDeviceId: '13', confirm: true]).contains('Write tools are disabled')
+        script._clientToolDenial('hub_call_device_swap', [fromDeviceId: '12', toDeviceId: '13', review: 'true']).contains('Write tools are disabled')
+
+        cleanup:
+        script.callerClient = null
+    }
+
     @Unroll
     def "_timeBudgetExceeded fires only past the live budget for the request's source (#desc)"() {
         given:

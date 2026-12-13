@@ -699,8 +699,6 @@ class HubitatMcpClient:
         # actually observed. Kept as a list so repeated intentional refusals
         # authorize the same number of matching log lines, no more.
         self._expected_validation_logs: list[str] = []
-        # Mask token for safe logging: show first 4 chars only
-        self._masked_token = access_token[:4] + "..." if len(access_token) > 4 else "****"
 
     def _log(self, msg: str) -> None:
         if self.verbose:
@@ -833,9 +831,8 @@ class HubitatMcpClient:
         last_exc: Exception | None = None
         data: dict | None = None
         resp = None
-        # The ~119KB flat catalog is the largest response the relay carries, so it sits
-        # nearest the time ceiling and 504'd through all three attempts. Pure read: extra
-        # attempts cost only time.
+        # The flat catalog (about 111 KB) is the largest response the relay carries, so it sits
+        # nearest the time ceiling. Pure read: extra attempts cost only time.
         _attempts = 6 if method == "tools/list" else 3
         for attempt in range(_attempts):
             resp = None
@@ -1871,6 +1868,9 @@ class TestRunner:
         # Their refused updates must take no backup, which only shows while backups are on.
         "test_rule_health_broken_true_on_dangling_trigger",
         "test_set_rule_action_after_required_expression",
+        "test_rule_health_ui_shaped_else_endif_rows",
+        "test_set_rule_waitevents_on_offset_action_slot",
+        "test_set_rule_action_mutations",
     })
 
     def _rule_edit_backups(self, on: bool) -> None:
@@ -2922,12 +2922,12 @@ class TestRunner:
         rooms = self.client.call_tool("hub_list_rooms", flat=True)
         assert isinstance(rooms, dict) and "rooms" in rooms, f"flat hub_list_rooms dispatch failed: {rooms!r}"
 
-    # DISABLED (kept for future use, not deleted): this one test flips the hub to flat mode,
-    # and its flat tools/list reproducibly 504s on the e2e hub -- costing ~342s per run (the
-    # single most expensive test in the suite) before failing. Flat mode itself is not in
-    # doubt: the unit lane builds, measures and marker-checks the flat catalog on every push,
-    # and test_flat_leaf_dispatch_still_works proves flat leaf dispatch without flipping the
-    # hub. Re-enable by restoring the @test decorator below.
+    # DISABLED (kept for future use, not deleted): when this test was written its flat tools/list
+    # 504'd on every run, ~342s each, at about 119 KB, probably by escaping past the relay's
+    # 128,000-byte limit. The catalog is now about 111 KB (120 KB escaped) and
+    # test_metadata_after_mode_switch reads it over the relay; the unit lane builds, measures and
+    # marker-checks it on every push, and test_flat_leaf_dispatch_still_works proves flat leaf
+    # dispatch without flipping the hub. Re-enable by restoring the @test decorator below.
     # @test("infrastructure")
     def test_flat_mode_round_trip(self) -> None:
         """Issue #319: flat mode is a real client mode with behaviors the gateway-mode
@@ -3000,10 +3000,13 @@ class TestRunner:
 
     @test("infrastructure")
     def test_metadata_after_mode_switch(self) -> None:
-        # Explicit wire names avoid fetching the oversized flat tools/list catalog.
+        # Explicit wire names keep the calls from depending on the catalog read below.
         try:
             self.client.call_tool("hub_update_mcp_settings",
                 {"settings": {"useGateways": False}, "confirm": True}, flat=True)
+            # The flat catalog is larger than other cloud responses may be; it must still arrive whole.
+            names = {t.get("name") for t in self.client.list_tools().get("tools", [])}
+            assert "hub_list_rooms" in names and "hub_read_rooms" not in names, sorted(names)[:20]
             rooms = self.client.call_tool("hub_list_rooms", flat=True)
             assert isinstance(rooms, dict) and "rooms" in rooms, rooms
             try:
@@ -3358,6 +3361,18 @@ class TestRunner:
         by_int = self.client.call_tool("hub_list_device_events", {"deviceId": int(dev_id), "hoursBack": 168})
         assert by_int.get("deviceId") == str(dev_id) and by_int.get("source") == "device", \
             f"integer deviceId should echo as the string id {str(dev_id)!r}: {by_int}"
+        # A fractional hoursBack is a real window, not a crash; outside (0, 168] is refused.
+        half = self.client.call_tool("hub_list_device_events", {"deviceId": dev_id, "hoursBack": 0.5})
+        assert half.get("sinceMode") == "relative" and half.get("hoursBack") == 0.5 and \
+            isinstance(half.get("events"), list), f"hoursBack 0.5 must read a 30-minute window: {half}"
+        for bad in (0, 200, "24"):
+            self._expect_tool_refusal("hub_list_device_events", {"deviceId": dev_id, "hoursBack": bad},
+                                      "hoursBack must be a number greater than 0 and at most 168")
+        # With since, hoursBack is ignored rather than validated.
+        ignored = self.client.call_tool("hub_list_device_events", {
+            "deviceId": dev_id, "since": int(time.time() * 1000) - 3600000, "hoursBack": 500})
+        assert ignored.get("sinceMode") == "explicit" and "hoursBack" not in ignored and \
+            isinstance(ignored.get("events"), list), f"since must make hoursBack 500 ignored, not refused: {ignored}"
         bm = _bookmark_from(hist.get("events", []))
 
         # Seed only if the scaffold lacks >=2 distinct timestamps (rare -- it is the
@@ -3549,6 +3564,23 @@ class TestRunner:
                 print(f"    health failure diagnostics unavailable: {diagnostic_error}")
             raise
 
+    def _call_health_probe_one_check(self, args: dict) -> dict:
+        """One network check alone: a check the hub could not run makes the whole call a
+        tool error (success:false) that still carries the section and its error."""
+        # Called directly, not through _call_health_probe: its failure diagnostics would make
+        # another call and replace the transport evidence the caller asserts next.
+        try:
+            return self.client.call_tool("hub_get_device_health", args)
+        except McpToolError as e:
+            try:
+                body = json.loads(e.content_text)
+            except (json.JSONDecodeError, TypeError):
+                body = None
+            if not (isinstance(body, dict) and body.get("success") is False
+                    and str(body.get("error", "")).startswith("Every requested check failed:")):
+                raise
+            return body
+
     def _assert_health_probe_transport(self) -> None:
         legs = self.client._last_http_legs
         rounds = self.client._last_continuation_rounds
@@ -3564,7 +3596,7 @@ class TestRunner:
     def test_device_health_traceroute(self) -> None:
         # A route can legitimately be unavailable; require its explicit probe error
         # or output, with the requested host, instead of accepting transport loss.
-        result = self._call_health_probe({"tracerouteHost": "8.8.8.8"})
+        result = self._call_health_probe_one_check({"tracerouteHost": "8.8.8.8"})
         self._assert_health_probe_transport()
         assert isinstance(result, dict), "hub_get_device_health did not return an object"
         tr = result.get("traceroute")
@@ -3572,6 +3604,71 @@ class TestRunner:
         assert tr.get("host") == "8.8.8.8", f"traceroute did not echo the target host: {tr}"
         assert ("output" in tr) or ("error" in tr), \
             f"traceroute produced neither output nor a structured error: {tr}"
+
+        # The gateway ping answers with the hub's plain-text ping log; like the traceroute,
+        # an explicit probe error is the only accepted alternative to output.
+        result = self._call_health_probe_one_check({"pingGateway": True})
+        self._assert_health_probe_transport()
+        pg = result.get("pingGateway") if isinstance(result, dict) else None
+        assert isinstance(pg, dict), f"pingGateway did not attach a pingGateway object: {result}"
+        if "output" in pg:
+            assert isinstance(pg["output"], str) and pg["output"].strip(), f"pingGateway output is empty: {pg}"
+        else:
+            assert "error" in pg, f"pingGateway produced neither output nor a structured error: {pg}"
+
+        # A call with no option is refused and names where stale-device checks live;
+        # the removed stale-device arguments are refused with a matching pointer.
+        self._expect_tool_refusal("hub_get_device_health", {}, "hub_list_devices(staleHours=")
+        self._expect_tool_refusal("hub_get_device_health", {"staleHours": 24}, "hub_list_devices(staleHours=N)")
+
+    @test("diagnostics")
+    def test_device_health_recently_resolved(self) -> None:
+        # Each Troubleshooting Center read runs a scan of several seconds, so it goes
+        # through the health-probe transport checks. The e2e hub may have no findings
+        # and may have resolved nothing in the window, so only shape is pinned.
+        result = self._call_health_probe({"includeTroubleshooting": True})
+        self._assert_health_probe_transport()
+        tc = result.get("troubleshootingCenter") if isinstance(result, dict) else None
+        assert isinstance(tc, dict) and "error" not in tc, \
+            f"Troubleshooting Center section missing or unreadable (hub firmware 2.5.3+ expected): {tc}"
+        for key in ("findings", "appFindings", "generalFindings"):
+            assert isinstance(tc.get(key), list), f"troubleshootingCenter.{key} is not a list: {tc}"
+        assert isinstance(tc.get("settings"), dict), f"troubleshootingCenter.settings is not an object: {tc}"
+        assert "generatedAt" in tc and "monitoredDeviceCount" in tc, f"troubleshootingCenter scan fields missing: {tc}"
+        assert "history" not in tc, "troubleshootingCenter must omit the hub's history log"
+        # Key order is not part of the contract: a read that resumes from a continuation comes back reordered.
+        assert isinstance(tc.get("findingsWithheld"), int), \
+            f"troubleshootingCenter must carry an integer findingsWithheld: {list(tc)}"
+        assert "recentlyResolved" not in tc, "recentlyResolved must appear only when resolvedSinceHours is set"
+
+        result = self._call_health_probe({"includeTroubleshooting": True, "resolvedSinceHours": 24})
+        self._assert_health_probe_transport()
+        tc = result.get("troubleshootingCenter") if isinstance(result, dict) else None
+        assert isinstance(tc, dict) and "error" not in tc, f"Troubleshooting Center section missing: {tc}"
+        recent = tc.get("recentlyResolved")
+        assert isinstance(recent, list), f"recentlyResolved is not a list: {tc}"
+        for entry in recent:
+            assert set(entry) <= {"findingId", "findingType", "title", "firstSeenAt", "resolvedAt"}, \
+                f"recentlyResolved entry carries unexpected keys: {entry}"
+            assert isinstance(entry.get("resolvedAt"), int), f"resolvedAt is not epoch ms: {entry}"
+        assert isinstance(tc.get("findingsWithheld"), int), f"findingsWithheld missing: {tc}"
+        paged = self._call_health_probe({"includeTroubleshooting": True, "troubleshootingCursor": ""})
+        self._assert_health_probe_transport()
+        tc = paged.get("troubleshootingCenter") if isinstance(paged, dict) else None
+        assert isinstance(tc, dict) and "error" not in tc, f"Troubleshooting Center section missing: {tc}"
+        rows = sum(len(tc.get(key) or []) for key in ("findings", "appFindings", "generalFindings"))
+        assert isinstance(tc.get("total"), int) and rows == min(50, tc["total"]), \
+            f"troubleshootingCursor must page the findings 50 at a time: total={tc.get('total')}, rows={rows}"
+        assert ("nextCursor" in tc) == (tc["total"] > 50), f"nextCursor must appear only when a page is left: {tc}"
+        # Each refusal is a validation error; none runs a probe.
+        for args, needle in (({"resolvedSinceHours": 24}, "needs includeTroubleshooting=true"),
+                             ({"includeTroubleshooting": True, "resolvedSinceHours": 0}, "at most 168"),
+                             ({"includeTroubleshooting": True, "resolvedSinceHours": 200}, "at most 168"),
+                             ({"troubleshootingCursor": ""}, "troubleshootingCursor needs includeTroubleshooting=true"),
+                             ({"includeTroubleshooting": True, "troubleshootingCursor": "x"}, "troubleshootingCursor must be"),
+                             ({"includeTroubleshooting": True, "troubleshootingCursor": "99999"}, "is out of range"),
+                             ({"includeTroubleshooting": "yes"}, "includeTroubleshooting must be a boolean (got yes)")):
+            self._expect_tool_refusal("hub_get_device_health", args, needle)
 
     @test("diagnostics")
     def test_device_health_speedtest(self) -> None:
@@ -5012,8 +5109,8 @@ class TestRunner:
             except Exception as exc:
                 parts.append(f"event-history fetch failed: {exc}")
             try:
-                deps = self.client.call_tool("hub_read_apps_code", {
-                    "tool": "hub_list_device_dependents", "args": {"deviceId": dev_id},
+                deps = self.client.call_tool("hub_get_device", {
+                    "deviceId": dev_id, "mode": "details", "sections": ["relationships"],
                 })
                 parts.append(f"apps using this device: {json.dumps(deps)[:800]}")
             except Exception as exc:
@@ -8825,6 +8922,22 @@ def updated() {}
             values = self._rm_values(app_id)
             branches = {k.split(".", 1)[1] for k, v in values.items() if k.startswith("actSubType.") and v in ("getElse", "getEndIf")}
             assert len(branches) == 2, values
+            # Rule Machine stores no type on an END-IF, and its page has no type input, so an edit of it is refused
+            # before the backup and before the variable created earlier in the batch is written; so is an edit of an
+            # END-IF the same batch adds, by its predicted id.
+            end_if = next(row for row in branches if values["actSubType." + row] == "getEndIf")
+            assert not values.get("actType." + end_if), values
+            before, backups = self._rm_snapshot(app_id), self._rm_backup_keys(app_id)
+            new_block = [native_change("action", type="condActs", subtype="getIfThen", fields=[], expression=[condition]),
+                         native_change("terminator", subtype="endIf")]
+            for row, added in ((end_if, []), (str(max(int(row) for row in branches) + 2), new_block)):
+                edited = self._rm_call({"operation": "update", "ruleId": app_id, "confirm": True, "args": {"changes": [
+                    native_change("variable", operation="create", name="e2eEndIfLocal", type="integer", value=1), *added,
+                    native_change("action", id=row, type="condActs", subtype="getEndIf", fields=[])]}})
+                assert f"Action {row} (END-IF) has no stored type" in self._rm_refused(edited), edited
+                assert edited.get("partial") is False and "backup" not in edited, edited
+                assert self._rm_snapshot(app_id) == before, "a refused END-IF edit changed the rule"
+                assert self._rm_backup_keys(app_id) == backups, "a refused END-IF edit took a backup"
             exported = self.client.call_tool("hub_export_native_app", {"sourceAppId": app_id})
             assert exported.get("success") is True, exported
             document = json.loads(exported["jsonContent"])
@@ -9037,6 +9150,19 @@ def updated() {}
             assert [k for k, v in values.items() if re.fullmatch(r"tstate-\d+", k) and v == "on"] == ["tstate" + slot], values
             assert str(values["stays" + slot]).lower() == "true", values
             assert [int(values[name + slot]) for name in ("SHours", "SMins", "SSecs")] == [0, 5, 0], values
+            # An edit of a wait added earlier in the same batch keeps its event count; one that changes it is refused
+            # before the backup and before the batch's variable and new wait are written.
+            before, backups = self._rm_snapshot(app_id), self._rm_backup_keys(app_id)
+            predicted = str(max(int(row["id"]) for row in doc["actions"]) + 1)
+            event = self._rm_wait_event(switch)
+            recount = self._rm_call({"operation": "update", "ruleId": app_id, "confirm": True, "args": {"changes": [
+                native_change("variable", operation="create", name="e2eWaitLocal", type="integer", value=1),
+                native_change("action", type="delayActs", subtype="getWaitEvents", fields=[], events=[event]),
+                native_change("action", id=predicted, type="delayActs", subtype="getWaitEvents", fields=[], events=[event, event])]}})
+            assert "requires the existing event count" in self._rm_refused(recount), recount
+            assert recount.get("partial") is False and "backup" not in recount, recount
+            assert self._rm_snapshot(app_id) == before, "a refused wait recount changed the rule"
+            assert self._rm_backup_keys(app_id) == backups, "a refused wait recount took a backup"
         finally:
             self._delete_native(app_id)
 
@@ -9123,6 +9249,16 @@ def updated() {}
             self._rm_assert_stored(values, condition, {"rDev": [switch], "rCustomAttr": "switch", "state": "on"}, sep="_")
             page = self._rm_page(app_id)
             assert "fired" in page and "Broken Condition" not in page, page[:600]
+            # Repeat While takes the same expression tokens, on create and on edit.
+            looped = self._rm_update(app_id, [native_change("action", type="repeatActs", subtype="getWhile", expression=[condition],
+                                                            fields=[native_field("repeatSecond.#", "decimal", 10)]),
+                                              native_log("looping"), native_change("terminator", subtype="endRep")])["document"]
+            while_id = next(str(row["id"]) for row in looped["actions"] if row["value"]["method"] == "getWhile")
+            assert [row["value"]["method"] for row in looped["actions"]][-3:] == ["getWhile", "getLogMsg", "getEndRepeat"], looped["actions"]
+            self._rm_update(app_id, [native_change("action", id=while_id, type="repeatActs", subtype="getWhile", expression=[condition],
+                                                   fields=[native_field("repeatSecond.#", "decimal", 20)])])
+            page = self._rm_page(app_id)
+            assert "looping" in page and "END-REP" in page and "Broken Condition" not in page, page[:600]
         finally:
             self._delete_native(app_id)
 
@@ -9204,6 +9340,21 @@ def updated() {}
         app_id, created = self._rm_rule("ActMut", [native_log("remove-me-marker")])
         try:
             marker = str(created["actions"][0]["id"])
+            # An edit that changes an existing action's type or subtype is refused before the backup is taken and before
+            # the variable created earlier in the batch is written.
+            before, backups = self._rm_snapshot(app_id), self._rm_backup_keys(app_id)
+            for label, stored, edits in (
+                ("type", "messageActs", [native_change("action", id=marker, type="switchActs", subtype="getOnOffSwitch",
+                                        fields=[native_field("onOff.#", "bool", True)])]),
+                ("subtype", "getLogMsg", [native_change("action", id=marker, type="messageActs", subtype="getNotifyMsg", fields=[])]),
+            ):
+                retyped = self._rm_call({"operation": "update", "ruleId": app_id, "confirm": True, "args": {"changes": [
+                    native_change("variable", operation="create", name="e2eRetypeLocal", type="integer", value=1), *edits]}})
+                refused = self._rm_refused(retyped)
+                assert "keeps an action's type and subtype" in refused and f"is {stored}," in refused, (label, retyped)
+                assert retyped.get("partial") is False and "backup" not in retyped, (label, retyped)
+                assert self._rm_snapshot(app_id) == before, f"a refused {label} change changed the rule"
+                assert self._rm_backup_keys(app_id) == backups, f"a refused {label} change took a backup"
             added = self._rm_update(app_id, [native_log("one"), native_log("two")])
             assert len(added["document"]["actions"]) == 3, added["document"]["actions"]
             removed = self._rm_update(app_id, [native_delete("action", marker)])
@@ -10348,6 +10499,11 @@ def updated() {}
                 for step in capture:
                     done = self._native_app_configure(scene_app, step)
                     assert done.get("success") is True, f"re-capturing the scene fixture on its own member failed: {done}"
+            # The standing scene app uses its member, so the member's dependents list is never empty here.
+            rel = self.client.call_tool("hub_get_device", {
+                "deviceId": member, "mode": "details", "sections": ["relationships"]})["sections"]["relationships"]
+            assert any(str(row.get("id")) == str(scene_app) and row.get("source") in ("devicePage", "platform")
+                       for row in rel.get("appsUsing", [])), f"scene app {scene_app} missing from its member's appsUsing: {rel}"
             listed = self.client.call_tool("hub_list_devices", {"scope": "all", "labelFilter": label})
             activators = [str(d["id"]) for d in (listed.get("devices") or []) if d.get("label") == label]
             assert len(activators) == 1, f"expected one activator device labelled {label}: {listed}"
@@ -13350,10 +13506,7 @@ def updated() {}
         print(f"    Hubitat Package Manager: {count} settings read, no credential-named value exposed")
 
     # -----------------------------------------------------------------------
-    # GROUP 4g: device_swap (1 test) -- hub_call_device_swap child-device
-    # ineligibility: an MCP-created virtual switch must be refused by the
-    # hub's Swap Device tool with the structured eligibility error, and the
-    # transient Swap Device instance must not leak.
+    # GROUP 4g: device_swap -- hub_call_device_swap over the hub's own swap endpoints
     # -----------------------------------------------------------------------
 
     def _create_swap_switch(self, label: str) -> tuple[str, str]:
@@ -13385,37 +13538,68 @@ def updated() {}
 
     @test("device_swap")
     def test_call_device_swap_exchanges_identities(self) -> None:
-        # Issue #505: the hub's Swap Device exchanges the two device records' identities (label,
-        # name, network id, state) and leaves every app reference on its id. The tool must verify
-        # that exchange -- the old dependent-count check reported failure after every real swap,
-        # and its retry hint swapped the devices back. Free-standing throwaway switches come from
+        # The hub exchanges the two device records' identities (label, name, network id, state) and
+        # leaves every app reference on its id. Free-standing throwaway devices come from
         # hub_create_device (BAT_E2E_ labels, so the purge reclaims them if this test dies).
-        type_id = self._driver_type_id("Virtual Switch")
         made = []
         try:
-            for suffix in ("Source", "Target"):
+            for suffix, driver in (("Source", "Virtual Switch"), ("Target", "Virtual Switch"),
+                                   ("Motion", "Virtual Motion Sensor"), ("Dimmer", "Virtual Dimmer")):
+                type_id = self._driver_type_id(driver)
                 created = self.client.call_tool("hub_manage_devices", {
                     "tool": "hub_create_device",
                     "args": {"deviceTypeId": type_id, "label": f"{PREFIX}Swap_{suffix}", "confirm": True}})
                 assert created.get("deviceId"), f"could not create the swap fixture: {created}"
                 made.append(str(created["deviceId"]))
-            src, tgt = made
+            src, tgt, motion, dimmer = made
+            refused = self.client.call_tool_failure("hub_manage_devices", {
+                "tool": "hub_call_device_swap",
+                "args": {"fromDeviceId": src, "toDeviceId": motion, "confirm": True}})
+            assert "share a supported function" in refused.get("error", ""), refused
+            assert "notEligible" not in refused, refused
+            # The candidates are capped at 30, so a busy hub may not list this one.
+            options = {row.get("id") for row in refused.get("compatibleOptions") or []}
+            assert motion not in options and (tgt in options or refused["compatibleOptionCount"] > 30), refused
             app_id = self._create_native_rule("SwapRule", [native_change("trigger", capability="Switch", fields=[
                 native_field("tDev#", "capability.switch", [str(src)]), native_field("tstate#", "enum", "on")])])
             try:
                 before = {d: self.client.call_tool("hub_read_devices", {
                     "tool": "hub_get_device", "args": {"deviceId": d, "mode": "configuration",
-                                                       "fields": ["label", "deviceNetworkId"]}}) for d in made}
+                                                       "fields": ["label", "deviceNetworkId"]}}) for d in (src, tgt)}
+                # review: true swaps nothing and needs no confirm. Both fixtures are Virtual Switches,
+                # so neither side loses a function.
+                review = self.client.call_tool("hub_manage_devices", {
+                    "tool": "hub_call_device_swap", "args": {"fromDeviceId": src, "toDeviceId": tgt, "review": True}})
+                assert review.get("success") is True and review.get("review") is True, review
+                assert review["fromDevice"].get("id") == src and review["toDevice"].get("id") == tgt, review
+                assert review["fromDevice"].get("name") == f"{PREFIX}Swap_Source", review
+                assert str(app_id) in {str(a.get("id")) for a in review["fromDevice"].get("apps") or []}, review
+                assert str(app_id) not in {str(a.get("id")) for a in review["toDevice"].get("apps") or []}, review
+                assert "missingFeatures" not in review["fromDevice"] and "missingFeatures" not in review["toDevice"], review
+                assert "swapped" not in review and "token" not in json.dumps(review), review
+                unchanged = {d: self.client.call_tool("hub_read_devices", {
+                    "tool": "hub_get_device", "args": {"deviceId": d, "mode": "configuration",
+                                                       "fields": ["label", "deviceNetworkId"]}}) for d in (src, tgt)}
+                assert unchanged == before, f"review changed the devices: before={before} after={unchanged}"
+                # Switch -> Dimmer: the toDevice (dimmer) apps would move onto the switch hardware,
+                # which lacks SwitchLevel; the fromDevice apps move onto the dimmer, which has it.
+                to_dimmer = self.client.call_tool("hub_manage_devices", {
+                    "tool": "hub_call_device_swap", "args": {"fromDeviceId": src, "toDeviceId": dimmer, "review": True}})
+                assert to_dimmer.get("success") is True and to_dimmer.get("review") is True, to_dimmer
+                assert "SwitchLevel" in (to_dimmer["toDevice"].get("missingFeatures") or []), to_dimmer
+                assert "SwitchLevel" not in (to_dimmer["fromDevice"].get("missingFeatures") or []), to_dimmer
+                assert "Check the apps under" in str(to_dimmer.get("note")), to_dimmer
                 result = self.client.call_tool("hub_manage_devices", {
                     "tool": "hub_call_device_swap",
                     "args": {"fromDeviceId": src, "toDeviceId": tgt, "confirm": True}})
-                assert result.get("success") is True and result.get("identityExchanged") is True, \
-                    f"swap of two free-standing switches did not report the identity exchange: {result}"
+                assert result.get("success") is True, f"swap of two free-standing switches failed: {result}"
                 assert result.get("swapped") == {"from": src, "to": tgt}, result
-                assert (result.get("fromDeviceDependents") or 0) >= 1, result
-                assert "toDeviceDependents" in result, result
-                assert (result.get("fromDevice") or {}).get("label") == f"{PREFIX}Swap_Target", result
-                assert (result.get("toDevice") or {}).get("label") == f"{PREFIX}Swap_Source", result
+                assert result["fromDevice"].get("name") == f"{PREFIX}Swap_Target", result
+                assert result["toDevice"].get("name") == f"{PREFIX}Swap_Source", result
+                assert str(app_id) in {str(a.get("id")) for a in result["fromDevice"].get("apps") or []}, \
+                    f"the hub's app list for {src} lacks the rule {app_id}: {result}"
+                assert "missingFeatures" not in result["fromDevice"] and "missingFeatures" not in result["toDevice"], result
+                assert "missingFeatures" not in result and "token" not in result, result
                 after_src = self.client.call_tool("hub_read_devices", {
                     "tool": "hub_get_device", "args": {"deviceId": src, "mode": "configuration",
                                                        "fields": ["label", "deviceNetworkId"]}})
@@ -13439,55 +13623,20 @@ def updated() {}
                 except Exception as exc:  # the BAT_E2E_ purge reclaims a leftover
                     print(f"    [CLEANUP] swap fixture {dev} not deleted: {exc}")
 
-    def _swap_device_instance_ids(self) -> set[str]:
-        """Ids of installed 'Swap Device' app instances (the transient instances the
-        direct/swapDevice alias creates on every resolve). A single un-cursored
-        hub_list_apps call returns the FULL flattened instance list (pagination only
-        kicks in once a cursor is passed); includeHidden covers a pending
-        (installed:false) transient instance, should the hub list it as hidden."""
-        listing = self.client.call_tool("hub_read_apps_code", {
-            "tool": "hub_list_apps", "args": {"filter": "builtin", "includeHidden": True},
-        })
-        return {
-            str(a.get("id"))
-            for a in (listing.get("apps") or [])
-            if isinstance(a, dict)
-            and "swap device" in f"{a.get('type') or ''} {a.get('name') or ''}".lower()
-        }
-
     @test("device_swap")
     def test_call_device_swap_child_device_ineligibility(self) -> None:
-        # The hub's built-in Swap Device app offers only FREE-STANDING devices in its pickers
-        # (and oldDev additionally lists only devices referenced by at least one app) -- devices
-        # owned as another app's child/component device appear in NEITHER list (verified live on
-        # fw 2.5.0.143). hub_manage_virtual_device creates MCP child devices, so this scenario
-        # pins the eligibility refusal: the direct-alias resolver (transient Swap Device instance
-        # creation), the wizard configure/json fetch, the oldDev eligibility pre-check, the
-        # structured error envelope, and the transient-instance cleanup. The success path uses
-        # hub_create_device fixtures (test_call_device_swap_exchanges_identities).
+        # hub_manage_virtual_device creates MCP child devices, which the hub never offers for swapping.
         id_a, dni_a = self._create_swap_switch(f"{PREFIX}Swap_A")
         id_b, dni_b = self._create_swap_switch(f"{PREFIX}Swap_B")
         try:
-            swap_instances_before = self._swap_device_instance_ids()
-
             # A success here means the hub's eligibility rules changed.
             result = self.client.call_tool_failure("hub_manage_devices", {
                 "tool": "hub_call_device_swap",
                 "args": {"fromDeviceId": id_a, "toDeviceId": id_b, "confirm": True},
             })
-            blob = f"{result.get('error') or ''} {result.get('note') or ''}".lower()
-            assert "does not offer" in blob or "child" in blob, \
-                f"ineligibility failure does not name the eligibility rule: {result}"
-
-            # Cleanup contract: the failed call must not leak its transient Swap
-            # Device instance into the hub's Apps list. Compared as a before/after
-            # id-set delta so pre-existing leaked instances (prior runs, manual UI
-            # visits) cannot false-fail the run.
-            leaked = self._swap_device_instance_ids() - swap_instances_before
-            assert not leaked, \
-                f"hub_call_device_swap leaked transient Swap Device instance(s): {sorted(leaked)}"
-
-            print(f"    DEVICE_SWAP ok -- child-device fixture {id_a} refused as ineligible, no instance leak")
+            assert "eligible devices" in result.get("error", ""), result
+            assert result.get("notEligible") == [id_a, id_b], result
+            print(f"    DEVICE_SWAP ok -- child-device fixtures {id_a}, {id_b} refused as ineligible")
         finally:
             for dni in (dni_a, dni_b):
                 try:
@@ -15310,7 +15459,37 @@ def updated() {}
             "2026-01-01T00:00:02 INFO mcp-server-hubitat: reconnected on attempt 2\n"
             "curl -H 'Authorization: Bearer AAAAAAAAAAAAAAAA1' http://h/x\n"
             "hub_update_app oauth args: clientSecret=fakeClientSecret789\n"
-            'hub mesh result: {"peerToken":"fakePeerToken321"}'
+            'hub mesh result: {"peerToken":"fakePeerToken321"}\n'
+            "ClientSecret=fakeCapSecret654\n"
+            # A JSON string logged inside JSON: the value holds an escaped quote, \\\".
+            r'logged args: {\"clientSecret\":\"fakeEsc\\\"apedLEAK\"}' "\n"
+            "password: true,fakeFlagLeak1\n"
+            "X-API-Key: sk-fake12\n"
+            'password="fakeUnclosed1 next\n'
+            'password=" fakeUnclosed8 next\n'
+            "the one-time-token: expired yesterday\n"
+            "{includeToken: true,responseStatusCode=401}\n"
+            'includeToken=true,status="401"\n'
+            # Base64 padding after a flag lead-in ends the credential, even with a status code after it.
+            "clientSecret: true,fakeB64PadValue19==\n"
+            "password: true,fakePad401x= 401 Unauthorized\n"
+            "clientSecret=true,fakeEqFlag2\n"
+            'auth="fakeAuthQ3"\n'
+            r'clientSecret=\"fakeEscEq4\"' "\n"
+            "{X-Client-Secret: fakeHdr5x9,status:401}\n"
+            # A bracket followed by more value is part of a header credential; one that closes a
+            # structure still ends it.
+            "X-Client-Secret: )fakeBrkLead9\n"
+            "X-Client-Secret: ab1)fakeBrkTail10\n"
+            "(see X-Client-Secret: ab1). Then\n"
+            "Api-Key: sk-fake6\n"
+            # An X- header named for a secret or key loses a short value with no digit or marker;
+            # a token header with a prose value keeps it.
+            "X-Client-Secret: fakeShort!\n"
+            "x-api-key: fakeLowKey\n"
+            "X-Request-Token: missing\n"
+            # Truncated escaped JSON whose value holds an escaped quote, at the end of the text.
+            r'{\"clientSecret\":\"ab\\\"fakeTrunc7'
         )
         result = _report({
             "issueType": "bug",
@@ -15384,6 +15563,99 @@ def updated() {}
             f"a camelCase credential key was not redacted: {report!r}")
         assert "fakeClientSecret789" not in report and "fakePeerToken321" not in report, (
             f"a camelCase credential survived into the private-mode report: {report!r}")
+        # A capitalised camelCase key, an escaped quote inside an escaped-JSON value, a value that
+        # merely starts with a flag word, a short API-key header value and an unclosed quote.
+        for redacted in ("ClientSecret=<redacted>", r'{\"clientSecret\":\"<redacted>\"}',
+                         "password: <redacted>", "X-API-Key: <redacted>",
+                         'password="<redacted> next'):
+            assert redacted in report, f"{redacted!r} missing from the report: {report!r}"
+        for kept in ("the one-time-token: expired yesterday", "X-Request-Token: missing"):
+            assert kept in report, f"{kept!r} was redacted as a header credential: {report!r}"
+        assert "X-Client-Secret: <redacted>\nx-api-key: <redacted>" in report, (
+            f"a short X- header credential was not redacted: {report!r}")
+        for kept in ("{includeToken: true,responseStatusCode=401}", 'includeToken=true,status="401"'):
+            assert kept in report, f"a flag and the field after it were redacted as a credential: {report!r}"
+        # Also a short quoted value after a prose key, an escaped-quote value after `=`, a header
+        # value inside an inline object (the rest of the object survives), a bare Api-Key, a
+        # padded password whose status code survives, and a header value whose closing bracket
+        # ends a sentence.
+        for redacted in ('auth="<redacted>"', r'clientSecret=\"<redacted>\"',
+                         "{X-Client-Secret: <redacted>,status:401}", "Api-Key: <redacted>",
+                         "password: <redacted> 401 Unauthorized",
+                         "(see X-Client-Secret: <redacted>). Then"):
+            assert redacted in report, f"{redacted!r} missing from the report: {report!r}"
+        for leaked in ("fakeCapSecret654", "apedLEAK", "fakeFlagLeak1", "sk-fake12", "fakeUnclosed1",
+                       "fakeEqFlag2", "fakeAuthQ3", "fakeEscEq4", "fakeHdr5x9", "sk-fake6",
+                       "fakeTrunc7", "fakeB64PadValue19", "fakePad401x", "fakeUnclosed8",
+                       "fakeBrkLead9", "fakeBrkTail10", "fakeShort!", "fakeLowKey"):
+            assert leaked not in report, (
+                f"credential {leaked!r} survived into the private-mode report: {report!r}")
+
+        # A long paste once overflowed the hub's stack inside the scrubber, so the call failed;
+        # a long dotted run was rescanned from every dot. Each is about 10-20 KB here. A long
+        # hyphenated run and a long escaped-JSON value overflowed the stack the same way.
+        long_paste = ('password="' + "a" * 20000 + '" here\n'
+                      + "a." * 5000 + " token=fakeLong1\n"
+                      + "a-" * 5000 + "\n"
+                      + '{\\"clientSecret\\":\\"' + "a" * 20000 + '\\"}')
+        long_result = _report({
+            "issueType": "bug",
+            "title": "E2E long-paste probe",
+            "expected": "a long paste is scrubbed",
+            "actual": "the call failed",
+            # Agent-supplied fields reach the report, title, submit URL and result, so a
+            # credential in one is scrubbed there too, before a backtick is flattened to a space.
+            "llmClient": "hubitat-e2e-suite password=fakeField1",
+            "llmModel": "n/a token=`fakeField2`",
+            "failingTool": "hub_set_rule token=`fakeField3`",
+            # A value on the line after its key is joined to it by flattening, so it is caught after.
+            "nativeAppId": "12 password:\nfakeField4x",
+            "verbatimToolCalls": "hub_get_logs({}) -> long output",
+            "clientLogs": long_paste,
+        })
+        assert long_result.get("success") is True, f"long-paste hub_report_issue failed: {long_result}"
+        long_report = long_result.get("report") or ""
+        assert 'password="<redacted>" here' in long_report, (
+            f"the long quoted value was not redacted: {long_report[-600:]!r}")
+        assert "fakeLong1" not in long_report, (
+            f"a credential after a long dotted run survived: {long_report[-600:]!r}")
+        from urllib.parse import unquote_plus
+        field_blob = json.dumps(long_result) + unquote_plus(long_result.get("submitUrl") or "")
+        leaked_fields = [f"fakeField{i}" for i in range(1, 5) if f"fakeField{i}" in field_blob]
+        assert not leaked_fields, f"agent-supplied fields leaked {leaked_fields}: {field_blob[:800]!r}"
+        assert long_result.get("failingTool") == "hub_set_rule token=<redacted>", (
+            f"failingTool was not scrubbed: {long_result.get('failingTool')!r}")
+
+        # The client's self-reported name is rendered into the report too, so a credential in it
+        # is scrubbed there, backtick included. Identity is read from the request in hand.
+        self_resp = self.client.raw_request({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {
+                "name": "hub_report_issue",
+                # A one-line field over 1000 characters is replaced whole, and a scheme word alone
+                # is not taken as a header's value, so the next line is still caught.
+                "arguments": {"issueType": "bug", "title": "E2E self-report probe",
+                              "expected": "n/a", "actual": "n/a", "verbatimToolCalls": "n/a",
+                              "llmModel": "opus token=fakeBig5 " + "m" * 1001,
+                              "failingTool": "hub_set_rule X-Client-Secret: Bearer\nfakeBig6"},
+                "_meta": {
+                    "io.modelcontextprotocol/clientInfo": {
+                        "name": "hubitat-e2e-probe token=`fakeSelf1`", "version": "9.9.9",
+                    },
+                    "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSION,
+                },
+            },
+        })
+        assert self_resp.status_code == 200, f"self-report probe got HTTP {self_resp.status_code}"
+        self_result = json.loads(self_resp.json()["result"]["content"][0]["text"])
+        assert self_result.get("success") is True, f"self-report probe failed: {str(self_result)[:300]}"
+        self_blob = json.dumps(self_result) + unquote_plus(self_result.get("submitUrl") or "")
+        assert "fakeSelf1" not in self_blob, f"the client's self-reported name leaked: {self_blob[:800]!r}"
+        assert "hubitat-e2e-probe token=<redacted>" in (self_result.get("report") or ""), (
+            f"the scrubbed client name is missing from the report: {self_blob[:800]!r}")
+        assert "fakeBig5" not in self_blob and "- **Model:** <1021 characters omitted>" in self_result.get("report", ""), (
+            f"an oversized llmModel was not replaced whole: {self_blob[:800]!r}")
+        assert "fakeBig6" not in self_blob, f"a credential after a scheme word leaked: {self_blob[:800]!r}"
 
         # Public mode withholds both pasted sections outright, credentials or not, and
         # includeRawLogs=true cannot opt them back in.
@@ -18565,7 +18837,7 @@ def updated() {}
             ("hub_list_device_events", {"deviceId": unauth}),
             ("hub_update_device", {"deviceId": unauth, "fields": {"label": f"{SCAFFOLD_PREFIX}Configuration_StandaloneBypass"}}),
             ("hub_call_device_command", {"deviceId": unauth, "command": "captureConfiguration", "parameters": ["0"]}),
-            ("hub_list_device_dependents", {"deviceId": unauth}),
+            ("hub_get_device", {"deviceId": unauth, "mode": "details", "sections": ["relationships"]}),
         ]
         for tool, args in denied_calls:
             try:
@@ -18616,15 +18888,47 @@ def updated() {}
                 f"bypass events did not return the expected shape: {evs}"
             assert isinstance(evs.get("events"), list), f"events should be a list: {evs}"
             assert_device_logs_available()
-            dependents = self.client.call_tool("hub_list_device_dependents", {"deviceId": unauth})
-            assert str(dependents.get("deviceId")) == unauth and isinstance(dependents.get("appsUsing"), list), (
-                f"Bypass device dependents unavailable: {dependents}"
+            details = self.client.call_tool("hub_get_device", {
+                "deviceId": unauth, "mode": "details", "sections": ["relationships"],
+            })
+            dependents = (details.get("sections") or {}).get("relationships") or {}
+            assert str(details.get("id")) == unauth and isinstance(dependents.get("appsUsing"), list), (
+                f"Bypass device dependents unavailable: {details}"
             )
+            assert isinstance(dependents.get("appsUsingCount"), int) and \
+                dependents["appsUsingCount"] >= len(dependents["appsUsing"]), \
+                f"appsUsingCount must be at least the rows listed: {dependents}"
+            assert all(row.get("source") in ("devicePage", "platform") for row in dependents["appsUsing"]), \
+                f"every dependent row must say where it came from: {dependents}"
+            # The hub's own All Devices Easy Mobile Dashboard shows every device; only the platform lookup reports it.
+            assert any(row["source"] == "platform" and row.get("notAddedByUser") is True
+                       for row in dependents["appsUsing"]), f"no hub-created platform dependent: {dependents}"
             # The device page's parent app arrives as its identity only, never the raw app type.
             parent = dependents.get("parentApp")
             assert parent is None or set(parent) <= {"id", "name", "label", "parentAppId"}, \
                 f"parentApp must carry only its identity: {parent}"
-            assert "oauthClient" not in json.dumps(dependents), "hub_list_device_dependents leaked an OAuth client field"
+            assert "oauthClient" not in json.dumps(details), "hub_get_device relationships leaked an OAuth client field"
+            assert "dependents" not in (details.get("references") or {}), \
+                f"references must not point at a removed dependents tool: {details.get('references')}"
+            first_page = self.client.call_tool("hub_get_device", {
+                "deviceId": unauth, "mode": "details", "sections": ["relationships"], "dependentsCursor": "",
+            })["sections"]["relationships"]
+            assert first_page.get("dependentsTotal") == len(dependents["appsUsing"]) and \
+                len(first_page.get("appsUsing", [])) == min(100, len(dependents["appsUsing"])), \
+                f"dependentsCursor must page the same list 100 at a time: {first_page}"
+            self._expect_tool_refusal("hub_get_device", {
+                "deviceId": unauth, "mode": "summary", "dependentsCursor": "",
+            }, "dependentsCursor")
+            self._expect_tool_refusal("hub_get_device", {
+                "deviceId": unauth, "mode": "details", "sections": ["relationships"], "dependentsCursor": "abc",
+            }, "dependentsCursor must be")
+            self._expect_tool_refusal("hub_get_device", {
+                "deviceId": unauth, "mode": "details", "sections": ["identity"], "dependentsCursor": "",
+            }, "dependentsCursor pages relationships.appsUsing")
+            if len(dependents["appsUsing"]) <= 500:
+                self._expect_tool_refusal("hub_get_device", {
+                    "deviceId": unauth, "mode": "details", "sections": ["relationships"], "dependentsCursor": "500",
+                }, "dependentsCursor 500 is out of range")
 
             # Reversible writes are confined to the provisioned standalone fixture.
             configuration = self.client.call_tool("hub_get_device", {
@@ -20941,7 +21245,8 @@ def _inject_device_id(obj: dict, dev_id: str) -> dict:
 
 TEST_HUB_LEASE_VARIABLE = "_TEST_HUB_LEASED_BY"
 
-# E2E_LANE=ephemeral (hub-e2e-ephemeral.yml) runs on a public log; it changes log redaction only.
+# E2E_LANE=ephemeral (hub-e2e-ephemeral.yml) runs on a public log: it redacts hub identity from the
+# output and registers the tests marked ephemeral_only.
 EPHEMERAL_HUB_URL = re.compile(r"^https://[a-z0-9-]+\.trycloudflare\.com$")
 _REDACTED = "<redacted>"
 _IDENTITY_KEYS = frozenset({"localIP", "hubData", "hubUID", "zigbeeId", "network"})
@@ -21190,15 +21495,13 @@ def main() -> None:
     # Refused before anything is built: this runner (every mode, --cleanup-only included) sweeps
     # and pins settings, and it does that on the sacrificial test hub only.
     refuse_unless_ci_test_hub(config["hub_url"])
-    masked_token = config["access_token"][:4] + "..." \
-        if len(config["access_token"]) > 4 else "****"
-
     print("=" * 60)
     print("Hubitat MCP Server — E2E Test Runner")
     print("=" * 60)
     print(f"  Hub:   {hub_label(config['hub_url'])}")
     print(f"  App:   {config['app_id']}")
-    print(f"  Token: {masked_token}")
+    # Only whether it is set: GitHub masks the whole secret in logs, not a slice of it.
+    print(f"  Token: {'set' if config['access_token'] else 'missing'}")
     print()
 
     client = HubitatMcpClient(

@@ -1,6 +1,7 @@
 package server
 
 import groovy.json.JsonOutput
+import support.HubHttpException
 import support.RMUtilsMock
 import support.ToolSpecBase
 
@@ -701,8 +702,8 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
 
     @spock.lang.Unroll
     def "action=#action refuses to click when the rule's status page carries no appState"() {
-        given: 'a status page with no appState section, as a gone app answers {}'
-        hubGet.register('/installedapp/statusJson/119') { params -> '{}' }
+        given: 'a gone rule: the hub answers its status page with a 404, which reads as a page with no appState'
+        hubGet.register('/installedapp/statusJson/119') { params -> throw new HubHttpException(404) }
 
         when:
         def result = script.toolRunRmRule([ruleId: 119, action: action])
@@ -720,7 +721,7 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
     @spock.lang.Unroll
     def "a #label refusal before the click is marked unsent, so a retry slice keeps the earlier row that may record a landed click"() {
         given:
-        if (label == 'Rule Machine') hubGet.register('/installedapp/statusJson/141') { params -> '{}' }
+        if (label == 'Rule Machine') hubGet.register('/installedapp/statusJson/141') { params -> throw new HubHttpException(404) }
         else {
             appTypes[141] = 'Visual Rule Builder 2.0'
             hubGet.register('/app/ruleBuilderJson/141') { params -> '{}' }

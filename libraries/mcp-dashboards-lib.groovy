@@ -210,20 +210,18 @@ private Map _getDashboard(String id, Map read) {
 
 // Read /installedapp/statusJson/<id>. TRI-STATE: null when the read FAILED (the dashboard's kind is
 // then unknown, and an Easy write at a legacy id would misfire); else [present, legacy, easy] plus,
-// for a legacy dashboard, label and, when readable, accessToken / deviceIds / localAccess. statusJson
-// answers {} (not 404) for a removed or never-existing id, so present:false is a definitive "gone".
+// for a legacy dashboard, label and, when readable, accessToken / deviceIds / localAccess. A removed
+// or never-existing id reads as {} (the hub's 404), so present:false is a definitive "gone".
 // A present app that is neither kind may still be an Easy Dashboard under another app name, so
 // _notADashboard settles it from the dashboard list.
 private Map _dashboardStatus(String id) {
-    def parsed
+    Map parsed
     try {
-        def raw = hubInternalGet("/installedapp/statusJson/${id}")
-        parsed = raw ? new groovy.json.JsonSlurper().parseText(raw) : null
+        parsed = _rmFetchStatusJson(id as Integer)
     } catch (Exception e) {
         mcpLogError("dashboard", "dashboard status read failed for ${id}", e)
         return null
     }
-    if (!(parsed instanceof Map)) return null
     def ia = parsed.installedApp
     boolean present = ia instanceof Map && !ia.isEmpty()
     boolean systemApp = present && ia.systemAppType == true
@@ -692,7 +690,7 @@ private Map _updateDashboardLocked(String updateId, Map args) {
                 note: "Transient hub error (details logged); retry."]
     }
     if (status.present != true) {
-        // statusJson answers {} for a removed id: don't route a write at it as if it were Easy.
+        // A removed id reads as {}: don't route a write at it as if it were Easy.
         return [success: false, id: updateId,
                 error: "No dashboard found with id '${updateId}', so no update was attempted.",
                 note: "Call hub_list_dashboards to see valid ids."]
@@ -1020,7 +1018,7 @@ private Map _deleteDashboard(Map args) {
         if (parsed instanceof Map && parsed.success == true) return out + [success: true, message: "Dashboard ${dashId} deleted."]
         if (parsed instanceof Map) hubError = parsed.message ?: parsed.error
     }
-    // statusJson answers {} for a removed app: one small read confirms the delete by effect.
+    // A removed app reads as {} (the hub's 404): one small read confirms the delete by effect.
     def present = _dashboardStatus(dashId)?.present
     if (present == false) {
         return out + [success: true, message: "${status.legacy ? 'Legacy dashboard' : 'Dashboard'} ${dashId} deleted."]

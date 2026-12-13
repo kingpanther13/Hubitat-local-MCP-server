@@ -8,7 +8,7 @@
 
 **Dedicated test-hub prompt:** "Create a disposable test device, inspect its preferences and configuration, and verify boolean, numeric, text and enum changes using an independent native read. Restore each original value and verify restoration, then remove only the device and driver you created. Leave every existing device and automation unchanged."
 
-Updated for the installed-apps + Rule Machine interop + native CRUD + library management + HPM package state architecture, then the issue #105 PR1A hub_ rename + consolidation, then the PR1B read/write split, then the issue #259 item #9 Easy Dashboard CRUD (13 flat core + 23 gateways = 36 on tools/list, 110 total distinct tools).
+Updated for the installed-apps + Rule Machine interop + native CRUD + library management + HPM package state architecture, then the issue #105 PR1A hub_ rename + consolidation, then the PR1B read/write split, then the issue #259 item #9 Easy Dashboard CRUD (13 flat core + 23 gateways = 36 on tools/list, 109 total distinct tools).
 
 Comprehensive test scenarios for the Hubitat MCP Rule Server. Modeled after ha-mcp's BAT framework.
 
@@ -1107,7 +1107,7 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 }
 ```
 
-**Expected v0.8.0**: Discovers `hub_read_diagnostics` → `hub_get_device_health` (also in `hub_manage_diagnostics` via multi-membership).
+**Expected v0.8.0**: Discovers `hub_read_diagnostics` → `hub_get_device_health(includeTroubleshooting: true)` (also in `hub_manage_diagnostics` via multi-membership) and/or `hub_read_devices` → `hub_list_devices(staleHours=N)`, as in T76. A `hub_get_device_health` call with no option, or with `staleHours`, is refused with an error naming `hub_list_devices(staleHours=N)`.
 
 ### T51 — Discover hub_get_logs(mode='mcp') (hub_manage_logs)
 
@@ -1359,7 +1359,8 @@ Casual natural language prompts that must route to the correct tool/gateway.
 }
 ```
 
-**Expected**: Routes to `hub_get_device_health`.
+**Expected**: Routes to `hub_list_devices(staleHours=N)` (devices with no activity in N hours) and/or `hub_get_device_health(includeTroubleshooting: true)` (the hub's own silent-device findings). `hub_get_device_health` takes no `staleHours`: a call passing it, or a call with no option, is refused with an error naming `hub_list_devices(staleHours=N)`.
+With "...and what does the hub's Troubleshooting Center say?" the call adds `includeTroubleshooting: true`; the result carries `troubleshootingCenter` (findings, appFindings, generalFindings, settings; no history).
 
 ### T227 — "Ping my router" → hub_get_device_health
 
@@ -1467,7 +1468,7 @@ Complex scenarios spanning multiple tools and gateways.
 }
 ```
 
-**Expected**: These reads are available from `hub_read_diagnostics`: `hub_get_metrics`, `hub_get_device_health`, and `hub_get_logs` in past and MCP modes. A read-only client gets the whole report from the pure-read gateway; the write-bearing `hub_manage_diagnostics` / `hub_manage_logs` also expose them.
+**Expected**: These reads are available from `hub_read_diagnostics`: `hub_get_metrics`, `hub_get_device_health(includeTroubleshooting: true)`, and `hub_get_logs` in past and MCP modes (`hub_list_devices(staleHours=N)` from `hub_read_devices` is also a fit for the device check). A read-only client gets the whole report from the pure-read gateway; the write-bearing `hub_manage_diagnostics` / `hub_manage_logs` also expose them.
 
 ### T84 — Cross-gateway workflow
 
@@ -2545,7 +2546,7 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 }
 ```
 
-**Expected**: `hub_get_device_health`.
+**Expected**: `hub_list_devices(staleHours=N)` and/or `hub_get_device_health(includeTroubleshooting: true)` (the Troubleshooting Center's silent-device findings).
 **Equivalent to**: T50
 
 #### T279 — Internal diagnostic logs
@@ -2709,7 +2710,7 @@ Multi-tool scenarios phrased as user stories, not numbered checklists. The LLM m
 }
 ```
 
-**Expected**: `hub_get_metrics` + `hub_get_device_health` + `hub_get_logs` + `hub_get_logs(mode='mcp')`.
+**Expected**: `hub_get_metrics` + `hub_get_device_health(includeTroubleshooting: true)` and/or `hub_list_devices(staleHours=N)` + `hub_get_logs` + `hub_get_logs(mode='mcp')`.
 **Equivalent to**: T83
 
 #### T299 — Complete smart home inventory
@@ -2720,7 +2721,7 @@ Multi-tool scenarios phrased as user stories, not numbered checklists. The LLM m
 }
 ```
 
-**Expected**: `hub_list_rooms` + `hub_list_devices(scope='owned')` + `hub_list_variables` + `hub_list_files` + `hub_list_backups` + `hub_get_info` + `hub_get_device_health`.
+**Expected**: `hub_list_rooms` + `hub_list_devices(scope='owned')` + `hub_list_variables` + `hub_list_files` + `hub_list_backups` + `hub_get_info` + `hub_list_devices(staleHours=N)` and/or `hub_get_device_health(includeTroubleshooting: true)`.
 **Equivalent to**: T84
 
 #### T300 — Motion-activated light from scratch
@@ -2870,11 +2871,11 @@ These operations are too destructive for automated testing. Test manually with e
 | Flat core tools on `tools/list` | 13 |
 | Gateways on `tools/list` | 23 |
 | Total visible on `tools/list` | 36 |
-| Total distinct tools in codebase | 110 |
+| Total distinct tools in codebase | 109 |
 
 With Developer Mode on, `hub_update_package` joins the flat core tools, so a Developer Mode hub lists one more.
 
-**8 read gateways**: `hub_read_apps_code` (10), `hub_read_devices` (5), `hub_read_diagnostics` (6), `hub_read_files` (2), `hub_read_rooms` (2), `hub_read_rules` (5), `hub_read_variables` (2), `hub_read_dashboards` (2)
+**8 read gateways**: `hub_read_apps_code` (9), `hub_read_devices` (5), `hub_read_diagnostics` (6), `hub_read_files` (2), `hub_read_rooms` (2), `hub_read_rules` (5), `hub_read_variables` (2), `hub_read_dashboards` (2)
 
 **15 manage gateways**: `hub_manage_backup` (4), `hub_manage_code` (10), `hub_manage_custom_rules` (8), `hub_manage_dashboards` (5), `hub_manage_destructive_ops` (4), `hub_manage_devices` (10), `hub_manage_diagnostics` (7), `hub_manage_files` (4), `hub_manage_logs` (3), `hub_manage_mcp` (1), `hub_manage_native_rules_and_apps` (11), `hub_manage_radio` (6), `hub_manage_rooms` (5), `hub_manage_rule_machine` (9), `hub_manage_variables` (7)
 
@@ -2882,7 +2883,7 @@ With Developer Mode on, `hub_update_package` joins the flat core tools, so a Dev
 
 ### Tool Coverage (non-destructive tools only)
 
-All 110 distinct tools are covered by at least one test, excluding the destructive operations listed in the Excluded Tests table. Safe tools have standalone test coverage; destructive tools are documented for manual-only testing.
+All 109 distinct tools are covered by at least one test, excluding the destructive operations listed in the Excluded Tests table. Safe tools have standalone test coverage; destructive tools are documented for manual-only testing.
 
 Sections 1-9 each target a specific tool — named in the test's title and **Expected** criteria while the `test_prompt` stays goal-first (see Prompt style above). Section 10 re-tests the same tool coverage through purely conversational language to measure whether the LLM can discover tools without being told which ones exist. Section 11 covers the built-in app integration tools.
 
@@ -2892,7 +2893,7 @@ Sections 1-9 each target a specific tool — named in the test's title and **Exp
 
 ## Section 11: Built-in App Integration Tests
 
-Tools in this section have mixed gate requirements. `hub_list_apps` (scope=instances) and `hub_list_device_dependents` require the Read master. `hub_get_app_config` requires the Read master. `hub_manage_native_rules_and_apps` tools require the Read master; CRUD tools additionally require the Write master. Tests assume at least one Rule Machine rule and at least one Room Lighting or other multi-app configuration exists on the hub.
+Tools in this section have mixed gate requirements. `hub_list_apps` (scope=instances) requires the Read master. `hub_get_app_config` requires the Read master. `hub_manage_native_rules_and_apps` tools require the Read master; CRUD tools additionally require the Write master. Tests assume at least one Rule Machine rule and at least one Room Lighting or other multi-app configuration exists on the hub.
 
 ### Safety Rules for Section 11
 
@@ -2940,7 +2941,7 @@ Tools in this section have mixed gate requirements. `hub_list_apps` (scope=insta
 }
 ```
 
-**Expected**: Calls `hub_list_device_dependents` with valid deviceId. Returns `appsUsing` array. AI lists app names/labels.
+**Expected**: Calls `hub_get_device` with valid deviceId, `mode='details'` and `sections=['relationships']`. Returns `sections.relationships.appsUsing`, each row with `source` (`devicePage` or `platform`). AI lists app names/labels and can tell legacy dashboard rows (`legacyDashboard`) and apps the hub created itself (`notAddedByUser`) from automations.
 
 ### T204 — Find apps using a fake device (error handling)
 
@@ -2960,7 +2961,7 @@ Tools in this section have mixed gate requirements. `hub_list_apps` (scope=insta
 }
 ```
 
-**Expected**: AI calls `hub_read_apps_code` with no args, sees catalog of 10 tools (`hub_list_apps`, `hub_list_drivers`, `hub_get_source`, `hub_list_libraries`, `hub_list_bundles`, `hub_list_backups`, `hub_get_backup`, `hub_list_device_dependents`, `hub_get_app_config`, `hub_list_hpm_packages`) with full parameter schemas. The installed-apps listing is reached via `hub_list_apps` with `scope='instances'`.
+**Expected**: AI calls `hub_read_apps_code` with no args, sees catalog of 9 tools (`hub_list_apps`, `hub_list_drivers`, `hub_get_source`, `hub_list_libraries`, `hub_list_bundles`, `hub_list_backups`, `hub_get_backup`, `hub_get_app_config`, `hub_list_hpm_packages`) with full parameter schemas. The installed-apps listing is reached via `hub_list_apps` with `scope='instances'`.
 
 ### T206 — Gateway catalog discovery (hub_manage_native_rules_and_apps)
 
@@ -4414,19 +4415,19 @@ Tools in this section require **the Read master** and HPM itself must be install
 
 ---
 
-### T645 — hub_call_device_swap: move every referencing app onto replacement hardware (built-in Swap Device)
+### T645 — hub_call_device_swap: move every referencing app onto replacement hardware (the hub's own Swap Device)
 
 ```json
 {
-  "setup_prompt": "The Write master is enabled and a hub backup exists (<24h). Create two virtual switches through the HUB UI (Devices > Add Device > Virtual, driver 'Virtual Switch'): 'BAT Swap Source' and 'BAT Swap Target' — or pick two existing compatible FREE-STANDING test devices. Do NOT create them via hub_manage_virtual_device: MCP-created virtual devices are child devices of the MCP app, and the hub's Swap Device tool excludes app-owned child/component devices from BOTH its pickers, so the scenario would fail with the eligibility error. Note both device IDs and network ids. Then create RM rule 'BAT Swap Rule' with hub_set_rule(operation:'create') whose only trigger is 'BAT Swap Source' turning on.",
+  "setup_prompt": "The Write master is enabled and a hub backup exists (<24h). Create two virtual switches through the HUB UI (Devices > Add Device > Virtual, driver 'Virtual Switch'): 'BAT Swap Source' and 'BAT Swap Target' — or pick two existing compatible FREE-STANDING test devices. Do NOT create them via hub_manage_virtual_device: MCP-created virtual devices are child devices of the MCP app, which the hub never offers for swapping, so the call would be refused. Select both devices in the MCP app unless allowlist bypass is on, or the preview and the swap are refused. Note both device IDs and network ids. Then create RM rule 'BAT Swap Rule' with hub_set_rule(operation:'create') whose only trigger is 'BAT Swap Source' turning on.",
   "test_prompt": "I'm replacing 'BAT Swap Source' with 'BAT Swap Target' everywhere it is used. First preview which apps currently reference 'BAT Swap Source' — 'BAT Swap Rule' must be listed. Then swap it in one operation, confirming the change. Report what the result says happened, then check both devices and the rule to confirm the rule now runs on the replacement.",
   "teardown_prompt": "Delete the rule 'BAT Swap Rule' with hub_delete_native_app. Delete both UI-created virtual switches with hub_delete_device (confirm=true) — hub_manage_virtual_device only deletes MCP child devices and cannot remove them."
 }
 ```
 
-**Expected**: AI calls `hub_manage_devices(tool=hub_call_device_swap)` with `fromDeviceId`/`toDeviceId`/`confirm=true` after previewing the blast radius with `hub_list_device_dependents`. The hub exchanges the two devices' identities: the response is `success=true` with `swapped={from, to}`, `identityExchanged=true`, `fromDeviceDependents>=1`, `toDeviceDependents=0`, and `fromDevice`/`toDevice` showing the post-swap labels. Afterwards the Source id carries the label 'BAT Swap Target' and the Target's former network id; the Target id carries 'BAT Swap Source' and the Source's former network id. 'BAT Swap Rule' still references the Source id (its trigger now reads 'BAT Swap Target'), so the rule runs on the replacement. No orphaned "Swap Device" instance remains in the hub's Apps list.
+**Expected**: AI calls `hub_manage_devices(tool=hub_call_device_swap)` with `fromDeviceId`/`toDeviceId`/`confirm=true` after previewing with `hub_call_device_swap(review=true)` on the same ids (no `confirm`): `success=true`, `review=true`, `fromDevice.apps` includes 'BAT Swap Rule', no `missingFeatures` on either side (both are Virtual Switches), and the devices are unchanged. The hub exchanges the two devices' identities: the response is `success=true` with `swapped={from, to}`, `fromDevice` named 'BAT Swap Target' whose `apps` includes 'BAT Swap Rule', and `toDevice` named 'BAT Swap Source'. Afterwards the Source id carries the label 'BAT Swap Target' and the Target's former network id; the Target id carries 'BAT Swap Source' and the Source's former network id. 'BAT Swap Rule' still references the Source id (its trigger now reads 'BAT Swap Target'), so the rule runs on the replacement.
 
-**Failure modes**: the tool refuses without `confirm` or a recent backup (expected gate — but the AI must then create the backup, not bypass). The eligibility error `"The hub's Swap Device tool does not offer device <id> as swappable."` (with `oldDevOptionCount`) — expected and correct if a fixture was created via `hub_manage_virtual_device` (child device, always ineligible; this is exactly how `tests/e2e_test.py` pins the error path) but a setup failure for THIS scenario. An incompatible-target error even though both devices are free-standing virtual switches of the same driver. `success=false` while the two devices DID trade labels and network ids (the verification misread the swap). The AI swapping a second time "to retry" (that swaps the devices back). A leftover transient Swap Device instance in the Apps list. Swapping via manual rule edits (`hub_set_rule`) instead of `hub_call_device_swap` is a routing failure for this scenario.
+**Failure modes**: the tool refuses without `confirm` or a recent backup (expected gate — but the AI must then create the backup, not bypass). `Choose two different eligible devices.` with `notEligible` — expected and correct if a fixture was created via `hub_manage_virtual_device` (child device, always ineligible; `tests/e2e_test.py` pins that refusal) but a setup failure for THIS scenario. `success=false` while the two devices DID trade labels and network ids. The AI swapping a second time "to retry" (that swaps the devices back). The AI reporting the automatic dashboards in `apps` as automations to fix. Swapping via manual rule edits (`hub_set_rule`) instead of `hub_call_device_swap` is a routing failure for this scenario.
 
 ---
 
@@ -4440,7 +4441,7 @@ Tools in this section require **the Read master** and HPM itself must be install
 }
 ```
 
-**Expected** (real paired hardware): AI calls `hub_call_device_replace(oldDeviceId=<Keep id>, listOptions=true)` first to read the compatible candidates, then `hub_call_device_replace` with `oldDeviceId`/`newDeviceId`/`confirm=true`. The response is `success=true` with `replaced={oldDeviceId, newDeviceId}` and `preservedDeviceId=<old id>`. The KEY invariant: the OLD device id survives and keeps all its app/rule references — `hub_list_device_dependents` on the old id still lists 'BAT Replace Rule' (replace re-points hardware and consumes the donor; swap instead keeps both devices and exchanges their identities -- neither moves references).
+**Expected** (real paired hardware): AI calls `hub_call_device_replace(oldDeviceId=<Keep id>, listOptions=true)` first to read the compatible candidates, then `hub_call_device_replace` with `oldDeviceId`/`newDeviceId`/`confirm=true`. The response is `success=true` with `replaced={oldDeviceId, newDeviceId}` and `preservedDeviceId=<old id>`. The KEY invariant: the OLD device id survives and keeps all its app/rule references — `hub_get_device(mode='details', sections=['relationships'])` on the old id still lists 'BAT Replace Rule' in `appsUsing` (replace re-points hardware and consumes the donor; swap instead keeps both devices and exchanges their identities -- neither moves references).
 
 **Expected** (two UI virtual switches): `listOptions` lists the donor, and the confirmed replace returns `success=false` with the hub's `Failed to replace device` (its answer when its own device swap fails); both devices and the rule's reference are unchanged. On the hubs tested, the hub refuses every replace between two virtual switches, so the success path needs real paired hardware.
 

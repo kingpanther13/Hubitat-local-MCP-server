@@ -151,6 +151,11 @@ only when the provider run succeeded, failure when it did not complete within th
 not be read, or was never started while that job ran. The PR's own `e2e` job cannot change that
 status.
 
+The provider run is a separate run in another repository, so cancelling the requesting run, by
+hand or by a later commit, does not stop it. Each `request-hub` job therefore ends with a step that
+runs only on cancellation and cancels the unfinished provider runs it dispatched, found by the
+test run's ID and kind in their names (`request_ephemeral_hub.sh cancel`).
+
 The `e2e` job waits up to 35 minutes for that artifact and applies the same entry check. It prints
 the three logs with workflow commands disabled, writes the counts and failed tests to the step
 summary, and uploads the files as its results. It passes only when `e2e.status` and `sdk.status`
@@ -213,11 +218,12 @@ session. It then reads `hub_get_info` with health alerts once and masks the hub'
 value is written into the workflow source, because the runner prints step scripts to the public
 log. Uploaded logs bypass log masking, so the job replaces the same values in them before upload.
 
-`E2E_LANE=ephemeral` changes only what the scripts print. The suite labels the hub "ephemeral test
+`E2E_LANE=ephemeral` changes what the scripts print and registers the tests marked `ephemeral_only`,
+which hold a live token that only this lane scrubs from its logs. The suite labels the hub "ephemeral test
 hub", prints health alerts as counts, and drops `localIP`, `hubData`, `hubUID`, `zigbeeId` and the
 network block from failure messages. A stream filter also removes MAC addresses, tunnel hostnames
-and the identity values read at startup from every line. Test selection and assertions are the
-same as in the physical lane.
+and the identity values read at startup from every line. Apart from the `ephemeral_only` tests,
+test selection and assertions are the same as in the physical lane.
 
 ## Coverage
 

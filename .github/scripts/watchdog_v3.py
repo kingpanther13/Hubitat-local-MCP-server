@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drive the E2E hub through watchdog v3.2: prepare a run, install a commit, purge its fixtures.
+"""Drive the E2E hub through watchdog v3.2: prepare a run, install a commit, purge its fixtures, update its firmware.
 
 V3.1 replaces v3 (issue #522: it installs the built, libraries-inlined apps). Like v3 it never
 restores anything by itself, so every step here is explicit. A hub write is submitted once; a
@@ -573,6 +573,90 @@ def command_install_main(_args):
     log(f"Installed main {sha}: {json.dumps({k: result.get(k) for k in ('requestId', 'phase', 'hold', 'elapsedMs')})}")
 
 
+# The hub and both endpoints go dark while it installs and reboots; past this the job fails.
+FIRMWARE_WAIT_S = 45 * 60
+# After the new firmware answers, give the hub a minute to finish starting its apps.
+FIRMWARE_SETTLE_S = 60
+
+
+def update_check(reply):
+    """The hub's own update check from a hub_update_platform reply ({status, version, ...}).
+
+    The watchdog returns it as the hub's raw reply text, which also carries the owner's account
+    email: read only status and version from it, never print it.
+    """
+    raw = reply.get("checkForUpdate")
+    try:
+        check = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        check = None
+    if not isinstance(check, dict) or not isinstance(check.get("status"), str):
+        raise HubError("The firmware update reply carries no readable update check, so whether an install "
+                       "started is unknown; check the hub before the next run")
+    return check["status"], check.get("version")
+
+
+def wait_for_firmware(transport, v3, mcp, target, *, interval=30, wait_s=FIRMWARE_WAIT_S, settle_s=FIRMWARE_SETTLE_S):
+    """Poll until the watchdog reports `target` and the MCP endpoint answers, then let the hub settle."""
+    began = time.monotonic()
+    while True:
+        time.sleep(interval)
+        elapsed = int(time.monotonic() - began)
+        try:
+            version = transport.call(v3, "hub_get_info", {}).get("firmwareVersion")
+        except OSError:
+            version = None
+        if version == target:
+            try:
+                transport.probe(mcp)
+            except OSError:
+                state = f"on {target}, the MCP server not answering yet"
+            else:
+                log(f"The hub runs firmware {target} and both endpoints answer ({elapsed}s); settling {settle_s}s")
+                time.sleep(settle_s)
+                return
+        else:
+            state = f"reports {version}" if version else "not answering (installing or rebooting)"
+        if elapsed >= wait_s:
+            raise HubError(f"The hub did not come back on firmware {target} within {wait_s // 60} min (hub {state})")
+        log(f"Waiting for firmware {target} ({elapsed}s, hub {state})")
+
+
+def command_firmware_update(_args):
+    """Ask the watchdog once to install a pending firmware update, and wait for it.
+
+    The watchdog checks for an update first; with none pending the hub does nothing. The caller
+    holds the lease, so nothing else runs on the hub meanwhile.
+    """
+    transport, v3, mcp = endpoints()
+    clear_hold(transport, v3)  # v3 refuses the call while a deployment holds the hub
+    before = transport.call(v3, "hub_get_info", {}).get("firmwareVersion")
+    for _ in range(10):
+        try:
+            reply = transport.call(v3, "hub_update_platform", {"confirm": True})
+        except ToolError as error:
+            raise HubError(f"The hub refused the firmware update: {error}") from None
+        except OSError:
+            raise HubError("The firmware update request got no answer, so whether an install started is "
+                           "unknown; it was not resent. Check the hub before the next run") from None
+        if reply.get("busy") is not True:
+            break
+        log(f"A manual write ({reply.get('activeTool')}) is still running; nothing was scheduled, retrying")
+        time.sleep(30)
+    else:
+        raise HubError("The watchdog stayed busy with a manual write; the firmware update was not requested")
+    status, target = update_check(reply)
+    if status == "NO_UPDATE_AVAILABLE":
+        log(f"Hub firmware {before} is current.")
+        return
+    if reply.get("success") is not True and reply.get("updateMayHaveStarted") is not True:
+        raise HubError(f"The hub refused the firmware update: {reply.get('error')}")
+    if status != "UPDATE_AVAILABLE" or not target:
+        raise HubError(f"Unrecognised update check status {status}; check the hub before the next run")
+    log(f"Installing firmware {target} (running {before}); the hub goes dark until it reboots")
+    wait_for_firmware(transport, v3, mcp, str(target))
+
+
 def command_endpoint(_args):
     _transport, v3, _mcp = endpoints()
     print(v3)
@@ -589,6 +673,7 @@ def main(argv=None):
     teardown.add_argument("--cancelled", action="store_true", help="the run was cancelled: best effort, never fails")
     teardown.set_defaults(run=command_teardown)
     commands.add_parser("install-main").set_defaults(run=command_install_main)
+    commands.add_parser("firmware-update").set_defaults(run=command_firmware_update)
     commands.add_parser("endpoint").set_defaults(run=command_endpoint)
     args = parser.parse_args(argv)
     try:

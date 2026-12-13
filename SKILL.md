@@ -1,6 +1,6 @@
 ---
 name: hubitat-mcp-server
-description: Guide for developing and maintaining the Hubitat MCP Rule Server — a Groovy-based MCP server running natively on Hubitat Elevation hubs, exposing 110 tools (36 on tools/list via category gateway proxy) for device control, virtual device management, room management, rule automation, hub admin, file management, app/driver/library management, installed-app visibility, Rule Machine interoperability, native rule CRUD, Easy and legacy Hubitat® Dashboard CRUD, HPM package state introspection, and Developer Mode self-administration.
+description: Guide for developing and maintaining the Hubitat MCP Rule Server — a Groovy-based MCP server running natively on Hubitat Elevation hubs, exposing 109 tools (36 on tools/list via category gateway proxy) for device control, virtual device management, room management, rule automation, hub admin, file management, app/driver/library management, installed-app visibility, Rule Machine interoperability, native rule CRUD, Easy and legacy Hubitat® Dashboard CRUD, HPM package state introspection, and Developer Mode self-administration.
 license: MIT
 ---
 
@@ -32,7 +32,7 @@ The Hubitat-runtime code has no external dependencies -- everything runs inside 
 │  │  MCP Rule Server (parent app)             │  │
 │  │  - OAuth endpoint: /apps/api/<id>/mcp     │  │
 │  │  - JSON-RPC 2.0 handler                   │  │
-│  │  - 110 tools (36 on tools/list + gateways)│  │
+│  │  - 109 tools (36 on tools/list + gateways)│  │
 │  │  - Device access gate (selectedDevices)   │  │
 │  │  - Hub Admin tools (internal API calls)   │  │
 │  │  - Hub Security cookie auth               │  │
@@ -93,12 +93,12 @@ New code should be placed in the appropriate section. New sections should follow
 
 ### Category Gateway Proxy (v0.8.0+)
 
-The server uses a **category gateway proxy** pattern to reduce the MCP `tools/list` from 110 items to 36. This keeps frequently-used tools immediately accessible while organizing lesser-used tools behind domain-named gateways. Gateways come in two flavors: `hub_read_<noun>` gateways whose every sub-tool is read-only, and `hub_manage_<noun>` gateways that contain at least one write (mixed read+write or write-only). A tool MAY appear in more than one gateway (multi-membership) — reads are listed in BOTH their mixed `manage_` gateway AND a pure-read `read_` gateway.
+The server uses a **category gateway proxy** pattern to reduce the MCP `tools/list` from 109 items to 36. This keeps frequently-used tools immediately accessible while organizing lesser-used tools behind domain-named gateways. Gateways come in two flavors: `hub_read_<noun>` gateways whose every sub-tool is read-only, and `hub_manage_<noun>` gateways that contain at least one write (mixed read+write or write-only). A tool MAY appear in more than one gateway (multi-membership) — reads are listed in BOTH their mixed `manage_` gateway AND a pure-read `read_` gateway.
 
 **Architecture:**
 - `getGatewayConfig()` — defines 23 gateways, each with a description, tools list, and summaries map
 - `getToolDefinitions()` — returns 13 core tools + 23 gateway tool definitions (client-visible)
-- `getAllToolDefinitions()` — returns all 110 tool definitions (used internally by gateway catalog and `executeTool()` dispatch)
+- `getAllToolDefinitions()` — returns all 109 tool definitions (used internally by gateway catalog and `executeTool()` dispatch)
 - `handleGateway(gatewayName, toolName, toolArgs)` — catalog mode (no args → full schemas) or execute mode (tool + args → dispatch)
 
 **Gateway calling convention:**
@@ -110,7 +110,7 @@ The server uses a **category gateway proxy** pattern to reduce the MCP `tools/li
 Read gateways (`hub_read_*`, every sub-tool read-only):
 | Gateway | Tools | Domain |
 |---------|-------|--------|
-| `hub_read_apps_code` | 10 | List apps/drivers/libraries/bundles, get source, backups (list/get), device-in-use-by lookup, app config inspection with linked pages, HPM package state (read-only) |
+| `hub_read_apps_code` | 9 | List apps/drivers/libraries/bundles, get source, backups (list/get), app config inspection with linked pages, HPM package state (read-only) |
 | `hub_read_devices` | 5 | List/get devices (with an optional attribute wait), device events, compatible-device catalog search, Hub Mesh read incl. available device/variable links (read-only) |
 | `hub_read_diagnostics` | 6 | Logs page tabs (log history, stats, cloud calls, events, jobs, hub actions) and the MCP log, metrics, memory history, device health, radio details (zwave/zigbee), captured states (read-only) |
 | `hub_read_files` | 2 | File Manager list + read (read-only) |
@@ -141,7 +141,7 @@ Manage gateways (`hub_manage_*`, contain at least one write):
 
 **Flat (top-level) tools (13):** `hub_manage_virtual_device` (action enum: "create", "delete"), `hub_get_info` (comprehensive: hardware, health — memory, temp, DB size — and MCP stats always available; PII/location data — name, IP, timezone, coordinates, zip — included whenever the Read master is ON, which is the default, and excluded only when Read is explicitly OFF), `hub_list_modes`, `hub_manage_mode`, `hub_set_mode_manager`, `hub_get_hsm_status`, `hub_set_hsm`, `hub_set_system_settings` (hub name, time zone, location, zip, temperature scale, admin-UI dark mode, network config; a time-zone change reboots the hub and any network change can disconnect it, so both need `confirm`), `hub_create_backup`, `hub_update_firmware` (install the hub's pending platform/firmware update; app/firmware version reads fold into `hub_get_info` via `includeAppUpdate`), `hub_report_issue`, `hub_get_tool_guide`, `hub_search_tools` (BM25 natural language search across all tools).
 
-Device tools (`hub_list_devices` with `scope='owned'` to list only MCP-managed virtual devices and `deviceIds` to list only those devices (ids not found come back in `deviceIdsNotFound`), `hub_get_device` — both take an optional `waitFor` (`attribute` plus `expectedValue`/`expectedValues`) that block-polls the attribute until it matches or times out, optionally refined by `comparator` (eq/ne/gt/gte/lt/lte/between) and `stableForMs` (debounce; must be < timeoutMs) -- a numeric comparator on an attribute that reports a non-numeric value the whole window times out with `nonNumericAttribute: true`; on `hub_get_device` (summary mode only) it waits on one device, and on `hub_list_devices` it needs 1-20 `deviceIds` and takes `mode` (`all` = converge when every device matches, default; `any` = on the first to match), returning per-device results plus `convergedCount`; the result's `waitFor` block reports `converged` (false on a timeout, which is not a tool error); `timeoutMs` in MILLISECONDS, default 5000ms = 5 seconds, max 60000ms; waiting BLOCKS the MCP request, use sparingly, prefer event-driven flows — `hub_call_device_command` (also takes `commands: [{deviceId, command, parameters?}]`, max 20, mutually exclusive with `deviceId`/`command` and no `waitFor`, to reach several devices in one round trip instead of N -- where nearly all the wall-clock time of a multi-device intent goes), `hub_update_device`, and `hub_list_device_events` with `hoursBack` for a relative window up to 7 days (or `since` for an absolute bookmark -- events after an exact timestamp; round-trip a returned `date`) of device or location event history; omit `deviceId` for mode/HSM/hub-variable/sendLocationEvent location events) live in the `hub_read_devices` / `hub_manage_devices` gateways; `hub_call_device_swap` (replace a device across ALL apps/rules that reference it, via the hub's built-in Swap Device tool) is a write and lives only in `hub_manage_devices`. The MCP custom rule engine tools (`hub_get_custom_rule` — omit `ruleId` to list all custom-engine rules, `detailed=true` for comprehensive diagnostics on one rule — `hub_create_custom_rule`, `hub_update_custom_rule`) live in the `hub_read_rules` / `hub_manage_custom_rules` gateways; this engine is distinct from native Rule Machine, whose reading and authoring use `hub_set_rule` in the `hub_manage_rule_machine` and `hub_manage_native_rules_and_apps` gateways. Native rule forms are the same tool's `form` operation. The latter gateway also contains `hub_delete_native_app` / `hub_get_rule`; other classic apps retain generic editing through `hub_set_native_app`. Visual Rules Builder rules (Vue-JSON apps; VRB is the primary engine for new automations) are read/written via `hub_get_visual_rule` / `hub_set_visual_rule` / `hub_delete_visual_rule` in the `hub_manage_rule_machine` gateway (the read is also in `hub_read_rules`).
+Device tools (`hub_list_devices` with `scope='owned'` to list only MCP-managed virtual devices and `deviceIds` to list only those devices (ids not found come back in `deviceIdsNotFound`), `hub_get_device` — both take an optional `waitFor` (`attribute` plus `expectedValue`/`expectedValues`) that block-polls the attribute until it matches or times out, optionally refined by `comparator` (eq/ne/gt/gte/lt/lte/between) and `stableForMs` (debounce; must be < timeoutMs) -- a numeric comparator on an attribute that reports a non-numeric value the whole window times out with `nonNumericAttribute: true`; on `hub_get_device` (summary mode only) it waits on one device, and on `hub_list_devices` it needs 1-20 `deviceIds` and takes `mode` (`all` = converge when every device matches, default; `any` = on the first to match), returning per-device results plus `convergedCount`; the result's `waitFor` block reports `converged` (false on a timeout, which is not a tool error); `timeoutMs` in MILLISECONDS, default 5000ms = 5 seconds, max 60000ms; waiting BLOCKS the MCP request, use sparingly, prefer event-driven flows — `hub_call_device_command` (also takes `commands: [{deviceId, command, parameters?}]`, max 20, mutually exclusive with `deviceId`/`command` and no `waitFor`, to reach several devices in one round trip instead of N -- where nearly all the wall-clock time of a multi-device intent goes), `hub_update_device`, and `hub_list_device_events` with `hoursBack` for a relative window up to 7 days (or `since` for an absolute bookmark -- events after an exact timestamp; round-trip a returned `date`) of device or location event history; omit `deviceId` for mode/HSM/hub-variable/sendLocationEvent location events) live in the `hub_read_devices` / `hub_manage_devices` gateways; `hub_call_device_swap` (exchange two devices so the apps and rules on one run on the other's hardware, through the hub's own Swap Device) is a write and lives only in `hub_manage_devices`. The MCP custom rule engine tools (`hub_get_custom_rule` — omit `ruleId` to list all custom-engine rules, `detailed=true` for comprehensive diagnostics on one rule — `hub_create_custom_rule`, `hub_update_custom_rule`) live in the `hub_read_rules` / `hub_manage_custom_rules` gateways; this engine is distinct from native Rule Machine, whose reading and authoring use `hub_set_rule` in the `hub_manage_rule_machine` and `hub_manage_native_rules_and_apps` gateways. Native rule forms are the same tool's `form` operation. The latter gateway also contains `hub_delete_native_app` / `hub_get_rule`; other classic apps retain generic editing through `hub_set_native_app`. Visual Rules Builder rules (Vue-JSON apps; VRB is the primary engine for new automations) are read/written via `hub_get_visual_rule` / `hub_set_visual_rule` / `hub_delete_visual_rule` in the `hub_manage_rule_machine` gateway (the read is also in `hub_read_rules`).
 
 **Safety gates are preserved:** The Read/Write master gate runs centrally at the top of `executeTool()` (the dispatch chokepoint), and the destructive-tier `confirm`+backup check (`requireDestructiveConfirm(args.confirm)`) runs in the handlers of the destructive write tools. A gateway name routes back through `executeTool()`, which re-applies the master gate per sub-tool before the handler runs. No safety check is bypassed.
 
@@ -149,7 +149,7 @@ Device tools (`hub_list_devices` with `scope='owned'` to list only MCP-managed v
 
 Every new tool requires changes in exactly three places:
 
-**Design rules first** (see `AGENTS.md` § Tool design rules for full rationale and citations):
+**Design rules first** (see `docs/agents/tool-design.md` for full rationale and citations):
 
 0a. **Tool name follows the design rules** — `hub_` service prefix, verb from the allowed vocabulary, `manage_` only on gateways (or the narrow flat-multi-action exception), verb-noun order.
 0b. **All four annotation hints set explicitly** — `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`. Defaults for unannotated tools are the cautious posture; explicit is safer than implicit.
@@ -194,7 +194,7 @@ For write tools, include safety warnings and mandatory pre-flight checklists."""
 ]
 ```
 
-**Canonical example with annotations (new tools follow this shape; no `outputSchema` — publication has been removed, see AGENTS.md § Schema design):**
+**Canonical example with annotations (new tools follow this shape; no `outputSchema` — publication has been removed, see `docs/agents/tool-design.md` § Schemas):**
 
 ```groovy
 [
@@ -220,13 +220,13 @@ in the room — it surfaces stale-state warnings the device-level tools don't.""
 ]
 ```
 
-Full rationale and citations: `AGENTS.md` § Tool design rules.
+Full rationale and citations: `docs/agents/tool-design.md`.
 
 Rules:
 - `inputSchema` root is always `type: "object"` with `properties`
 - `required` array is only present when there are required params
 - No-argument tools use `properties: [:]`
-- No `outputSchema` or `structuredContent`: tool results are returned as JSON text in `content` (AGENTS.md § Schema design)
+- No `outputSchema` or `structuredContent`: tool results are returned as JSON text in `content` (`docs/agents/tool-design.md` § Schemas)
 - Descriptions should include usage guidance for the AI (this text is what the LLM sees when deciding which tool to call)
 - Write tools must have strong safety warnings in their descriptions with mandatory pre-flight checklists
 
@@ -419,7 +419,7 @@ Native requests use the fixed `http://127.0.0.1:8080` loopback endpoint on the h
 
 The backup index for app/driver/library source, rule snapshots, and pre-restore undo is the File Manager file `mcp-backup-index.json`, not app state.
 
-Legacy device captures live in per-app class-static memory, not `state` or `atomicState`. Existing `capturedDeviceStates` keys are imported and removed on capture-store access; captures are intentionally lost on app code reload or hub restart. See `docs/capture-storage.md`.
+Legacy device captures live in per-app class-static memory, not `state` or `atomicState`. Existing `capturedDeviceStates` keys are imported and removed on capture-store access; captures are intentionally lost on app code reload or hub restart.
 
 MCP log entries are emitted through Hubitat's native logger with structured metadata for recovery after reload. `atomicState.debugLogGeneration` is a small clear marker; do not put log entries or history arrays back into `state` or `atomicState`. The MCP memory view is bounded to 100 entries, and native recovery follows Hubitat's shared Past Logs retention. See `TOOL_GUIDE.md` for logging behavior.
 
@@ -625,7 +625,7 @@ These are undocumented endpoints on the Hubitat hub at `http://127.0.0.1:8080`:
 
 **Uncertain command outcome:** `outcomeUnknown: true` means the native command request failed without proving whether the device acted. Read the device state or event history before deciding whether to retry; blindly repeating a non-idempotent command can apply it twice.
 
-**Health probe continuation:** Modern, transport-budgeted `hub_get_device_health` calls execute through the existing read-snapshot worker. Traceroute, speedtest, health inventory and an optional identify blink run once per logical call; replay reads the same snapshot. Native endpoint timeouts are unchanged. The existing bounded continuation window can expire first on long speedtests or combined probes, returning `slow_read_timeout` while the worker may still be running; callers must not automatically launch another probe.
+**Health probe continuation:** Modern, transport-budgeted `hub_get_device_health` calls execute through the existing read-snapshot worker. Pings, the gateway ping, traceroute, speedtest, the Troubleshooting Center read and an optional identify blink run once per logical call; replay reads the same snapshot. Native endpoint timeouts are unchanged. The existing bounded continuation window can expire first on long speedtests or combined probes, returning `slow_read_timeout` while the worker may still be running; callers must not automatically launch another probe.
 
 **Partial virtual results:** `success: true, partialSuccess: true` means a created device or some inventory entries are usable, but native metadata or namespace verification is incomplete. Inspect the warnings and unreadable device IDs. A created ID/DNI already exists: repair or re-read it rather than creating another device. An entirely unreadable inventory returns `success: false, isError: true`; a partial inventory must not be treated as complete.
 
@@ -659,34 +659,6 @@ The server speaks the protocol versions in `supportedProtocolVersions()` — `20
 8. **Version strings in 9+ locations** — when bumping version, search for the current version string to find all locations across `hubitat-mcp-server.groovy`, `hubitat-mcp-rule.groovy`, `packageManifest.json`, `README.md`, and `SKILL.md`
 9. **Date/timestamp parsing** — `formatTimestamp()` tries 6 ISO 8601 format variations (with/without millis, with Z/offset/no timezone, space-separated) to handle differences across firmware versions and upstream APIs. Falls back to truncated raw string if no format matches. Never use a single strict `Date.parse()` format
 
-## Future Plans (Blue-Sky — Needs Research)
+## Future plans
 
-These are speculative feature ideas that need feasibility research before implementation. When the user asks "what should I work on next?" or similar, reference this list.
-
-### HPM Integration
-- Search HPM repositories for packages by keyword
-- Install/uninstall packages via HPM programmatically
-- Check for updates across all installed packages
-
-### App/Integration Discovery (Outside HPM)
-- Search for and install official Hubitat integrations not yet enabled
-- Discover and install community apps/drivers from GitHub, forums, etc.
-
-### Dashboard Management
-- Create, modify, delete dashboards programmatically
-- Prefer official Hubitat dashboards (home screen + mobile app visibility)
-- If official API isn't available, explore alternatives that can be set as defaults
-
-### Rule Machine Interoperability
-- Read native RM rules via their export/import/clone UI mechanism (API unknown)
-- Export MCP rules in RM-importable format
-- Import directly into native Rule Machine if API exists
-- Bidirectional sync between MCP rules and RM rules (long-shot)
-
-### Additional Ideas
-- Device creation — `hub_manage_virtual_device` creates MCP-owned children; `hub_create_device` creates standalone devices through the native hub UI endpoint. Choose the ownership model before creation.
-- Device pairing assistance (Z-Wave inclusion, Zigbee pairing, cloud device setup)
-- Notification/alert management (granular routing)
-- Scene management (create/modify/manage beyond activate_scene)
-- Energy monitoring aggregation and reports
-- Scheduled automated reports (hub health, device status, rule history)
+Planned work and ideas are tracked in [GitHub issues](https://github.com/kingpanther13/Hubitat-local-MCP-server/issues). When the user asks what to work on next, point them there, and suggest opening an issue for a new feature request.
