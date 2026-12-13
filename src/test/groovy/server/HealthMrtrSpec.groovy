@@ -318,7 +318,7 @@ class HealthMrtrSpec extends ToolSpecBase {
 
     // The hub runs a fresh Zigbee energy scan on every GET of the scan endpoint (16-20 s on a
     // hardware hub), so a budgeted modern-era scan is served from a background snapshot too.
-    private static final String RADIO_TIMEOUT_NOTE = "No hub state was changed. The channel scan may still be running, and an overlapping scan returns partial results; wait a minute before calling again. A scan slower than the cloud path's ~40 seconds should be run over the LAN endpoint."
+    private static final String RADIO_TIMEOUT_NOTE = "No hub state was changed. The channel scan may still be running, and an overlapping scan returns partial results; wait a minute before calling again. A scan slower than the cloud path's ~40 seconds should be run over the LAN endpoint with a client that waits for one response."
 
     def 'a channel scan through #outer over the #transport runs once in the background and the continuation returns it'() {
         given:
@@ -359,11 +359,11 @@ class HealthMrtrSpec extends ToolSpecBase {
     }
 
     // A one-response tools/call: the modern era through scan(), a legacy era (null = headerless) directly.
-    private Map oneCall(String version, Map args) {
-        if (version == '2026-07-28') return scan(null, RADIO, args)
+    private Map oneCall(String version, Map args, String outer = RADIO) {
+        if (version == '2026-07-28') return scan(null, outer, args)
         if (version != null) mcpDriver.pushHeaders(['MCP-Protocol-Version': version])
         mcpDriver.pushBody([jsonrpc: '2.0', id: ++mcpDriver.lastSentId, method: 'tools/call',
-            params: [name: RADIO, arguments: args]])
+            params: [name: outer, arguments: outer == RADIO ? args : [tool: RADIO, args: args]]])
         script.handleMcpRequest()
         mcpDriver.parseResponseJson() as Map
     }
@@ -408,12 +408,12 @@ class HealthMrtrSpec extends ToolSpecBase {
     }
 
     // The cloud relay drops a one-response scan long before it ends, so such a call is refused before it starts one.
-    def 'a cloud channel scan that cannot continue is refused before any hub call: #label'() {
+    def 'a cloud channel scan that cannot continue is refused before any hub call: #label through #outer'() {
         given:
         settingsMap.relayBudgetMs = relayBudgetMs
 
         when:
-        def response = oneCall(version, args)
+        def response = oneCall(version, args, outer)
 
         then:
         response.result.isError == true
@@ -422,11 +422,33 @@ class HealthMrtrSpec extends ToolSpecBase {
         runInMillisCalls.empty
 
         where:
-        label                | relayBudgetMs | version      | args
-        'no relay budget'    | 0             | '2026-07-28' | SCAN
-        'legacy headerless'  | 6000          | null         | SCAN
-        'legacy 2025-11-25'  | 6000          | '2025-11-25' | SCAN
-        'omitted radio'      | 6000          | null         | [includeChannelScan: true]
+        label                | relayBudgetMs | version      | args                       | outer
+        'no relay budget'    | 0             | '2026-07-28' | SCAN                       | RADIO
+        'legacy headerless'  | 6000          | null         | SCAN                       | RADIO
+        'legacy 2025-11-25'  | 6000          | '2025-11-25' | SCAN                       | RADIO
+        'omitted radio'      | 6000          | null         | [includeChannelScan: true] | RADIO
+        'no relay budget'    | 0             | '2026-07-28' | SCAN                       | 'hub_read_diagnostics'
+        'legacy headerless'  | 6000          | null         | SCAN                       | 'hub_manage_radio'
+        'legacy 2025-11-25'  | 6000          | '2025-11-25' | SCAN                       | 'hub_manage_diagnostics'
+        'omitted radio'      | 6000          | null         | [includeChannelScan: true] | 'hub_read_diagnostics'
+    }
+
+    // A budgeted modern call takes the background path; the worker's validation refusal still comes back.
+    def 'an unknown radio with includeChannelScan on a budgeted modern cloud call returns the validation text, with no scan'() {
+        given:
+        RUN_IN_MILLIS_OVERRIDE.set({ List scheduled ->
+            runInMillisCalls << scheduled
+            finish(scheduled)
+        })
+
+        when:
+        def response = scan(null, RADIO, [radio: 'bluetooth', includeChannelScan: true])
+
+        then:
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains("radio must be 'zwave', 'zigbee', 'matter', or 'thread'")
+        !hubGet.calls*.path.contains(SCAN_PATH)
+        scanTimeouts.empty
     }
 
     def 'a channel scan that lands inside the first observe window answers complete in one response'() {
