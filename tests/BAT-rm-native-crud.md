@@ -1834,7 +1834,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 
 **Expected**: `hub_set_native_app(operation='create', args={appType: 'button_rule', controllerId, buttonNumber: 1, event: 'pushed'})` (no `name`) returns `success: true` with the rule's `appId` and `controllerId`, and the trigger auto-seeded (Button, button 1, pushed). The rule renders (NOT the broken "Cannot set property '1' on null object" orphan a bare createchild produces). `hub_set_rule(operation='update', ruleId=<appId>, args={changes: [<log action>]})` authors the action (RM-wire-format). Post-test invariant: [INV-1] the button rule's `configPage.error == null`. Teardown deletes the controller (cascading to the grandchild rule) and the device.
 
-**Last live run**: 2026-12-14, a C-7 test hub (firmware 2.5.3.149) running commit 587e4fa6, driven by a fresh AI client given the prompt plus the controller's ID and which connector to use: pass -- the create returned the rule's `appId` with the button 1 pushed trigger seeded and a backup of the controller, `hub_set_rule` update added the log action, and the rule read back healthy with its page rendering no error.
+**Last live run**: 2026-12-14, a C-7 test hub (firmware 2.5.3.149) running commit 786a23ac, driven by a fresh AI client given the prompt plus the controller's ID and which connector to use: pass -- the create returned the rule's `appId` with the button 1 pushed trigger seeded and a backup of the controller, `hub_set_rule` update added the log action, and the rule read back healthy with its page rendering no error.
 
 ### T456 — hub_get_rule reads a new rule's document, health and local variables (issue #254)
 
