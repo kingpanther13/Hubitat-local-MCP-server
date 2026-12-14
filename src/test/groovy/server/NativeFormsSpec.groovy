@@ -2084,6 +2084,33 @@ class NativeFormsSpec extends ToolSpecBase {
         reply.oversizedNote == "The shared form cache is full, so this page is not kept. This reply would pass the response limit, so it leaves out the page's messages."
     }
 
+    def 'a full shared cache gives up the kept pages of apps deleted since, and keeps one whose app cannot be checked, saying so'() {
+        given: 'eight other callers: two keep pages of an app since deleted, one of an app that cannot be looked up'
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message] }
+        cachedContexts().putAll((1..8).collectEntries { n -> [("other${n}".toString()): [appId: n <= 2 ? 77L : n == 3 ? 78L : 99L, expires: Long.MAX_VALUE, bytes: 10]] })
+        script.metaClass.getAppByAppId = { Long id -> id == 77L ? null : id == 78L ? { throw new IllegalStateException('lookup failed') }() : [id: id, appType: [namespace: 'hubitat'], disabled: false] }
+        when:
+        def result = open()
+        then:
+        result.success && result.completed == [[kind: 'open', page: 'edit']] && !result.containsKey('notRetained')
+        cachedContexts().keySet() == ((3..8).collect { "other${it}".toString() } + [script._nfCallerKey()]) as Set
+        records.any { it.level == 'warn' && it.message.contains('Could not check whether app 78 of a kept form page still exists: java.lang.IllegalStateException') }
+    }
+
+    def 'a page too large to keep whose reply passes the limit only for its title gets the title cut and nothing else'() {
+        given:
+        Map result = [success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], page: [name: 'edit', title: 'T' * 120000], unsupported: [],
+            notRetained: [reason: 'more than 256 fields or controls'], compact: true, oversizedNote: 'This page is too large to keep.', messages: ['m'], fields: [],
+            controls: [[controlId: 'b1||', title: 'B' * 100]]]
+        when:
+        def reply = script._nfFitReply(result, 'appId')
+        then:
+        reply.page.title.length() < 1000 && reply.page.title.contains('characters cut')
+        reply.controls == result.controls && reply.messages == ['m']
+        reply.oversizedNote == 'This page is too large to keep. This reply would pass the response limit, so it cuts the middle of the page title.'
+    }
+
     def 'controlsFor keeps a named control\'s whole title where the others are shortened, through dispatch (#tool, useGateways=#useGateways)'() {
         given:
         settingsMap.useGateways = useGateways

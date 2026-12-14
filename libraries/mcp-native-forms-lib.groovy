@@ -334,10 +334,23 @@ private Map _nfCache(String key, Map context) {
     Map shared = [:]
     synchronized (NATIVE_FORM_CONTEXTS) {
         NATIVE_FORM_CONTEXTS.entrySet().findAll { entry -> entry.value.expires < now() && !NATIVE_FORM_BUSY.containsKey(entry.key) }.each { entry -> NATIVE_FORM_CONTEXTS.remove(entry.key) }
-        Map others = NATIVE_FORM_CONTEXTS.findAll { k, v -> k != key }
-        int total = others.values().sum { it.bytes } ?: 0
+        Map others = null
+        int total = 0
         // A full cache must not fail the step: a submit's post has already landed, and the next step (its Done) still runs.
-        full = total + size > 98304 ? 'would pass 96 KiB with this page' : others.size() >= 8 ? 'holds eight other caller workflows' : null
+        Closure measure = { ->
+            others = NATIVE_FORM_CONTEXTS.findAll { k, v -> k != key }
+            total = others.values().sum { it.bytes } ?: 0
+            full = total + size > 98304 ? 'would pass 96 KiB with this page' : others.size() >= 8 ? 'holds eight other caller workflows' : null
+        }
+        measure()
+        if (full) {
+            // A kept page of an app deleted since (by any tool, or in the hub UI) gives up its place.
+            others.each { k, v ->
+                try { if (getAppByAppId(v.appId as Long) == null) NATIVE_FORM_CONTEXTS.remove(k) }
+                catch (Exception unread) { mcpLog('warn', 'rm-native', "Could not check whether app ${v.appId} of a kept form page still exists: ${unread.class.name}") }
+            }
+            measure()
+        }
         if (full) shared = [bytes: size, cachedBytes: total, cachedCallers: others.size()]
         else NATIVE_FORM_CONTEXTS.put(key, cached)
     }
@@ -371,17 +384,6 @@ void _nfForgetApp(Object id, Boolean all) {
     String own = all ? null : _nfCallerKey()
     for (Map kept in [NATIVE_FORM_CONTEXTS, NATIVE_FORM_OVERSIZED]) {
         kept.entrySet().each { entry -> if (entry.value.appId?.toString() == id.toString() && (all || entry.key == own)) kept.remove(entry.key, entry.value) }
-    }
-}
-
-// Drops every caller's kept pages of apps no longer installed (a force-delete's children go with their parent).
-void _nfForgetGoneApps() {
-    for (Map kept in [NATIVE_FORM_CONTEXTS, NATIVE_FORM_OVERSIZED]) {
-        kept.entrySet().each { entry ->
-            def gone = false
-            try { gone = getAppByAppId(entry.value.appId as Long) == null } catch (Exception unread) { }
-            if (gone) kept.remove(entry.key, entry.value)
-        }
     }
 }
 
@@ -648,6 +650,10 @@ private Map _nfFit(Map result, String idKey, List optionsFor, shape, List contro
         def titleCut = result.page instanceof Map && result.page.title instanceof CharSequence && result.page.title.length() > 360
         if (titleCut) result = result + [page: result.page + [title: _cutTextMiddle(result.page.title, 200, 100, 60, null)]]
         String cutTitle = titleCut ? ', and cuts the middle of the page title' : ''
+        if (shape == 1 && titleCut) {
+            Map candidate = _nfFirstFit([[result, 'cuts the middle of the page title']], 'oversizedNote', "${result.oversizedNote} This reply would pass the response limit, so it", '.', fits)
+            if (candidate) return candidate
+        }
         if (shape == 2) {
             Map compact = _nfCompactPage(new LinkedHashMap(result), optionsFor, controlsFor) + [compact: true]
             Map trimmed = new LinkedHashMap(compact), base = new LinkedHashMap(result)

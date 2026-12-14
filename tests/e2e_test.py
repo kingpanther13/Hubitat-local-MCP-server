@@ -7027,6 +7027,7 @@ def titlePage() {
     dynamicPage(name: "titlePage", title: "T" * 120000, install: true, uninstall: true) {
         section {
             input "t1", "button", title: "Title one"
+            input "t2", "button", title: "Title two"
         }
     }
 }
@@ -7182,15 +7183,17 @@ def updated() {}
             assert dense_again.get("success") is True and app_state().get("pressed") == "dense_activation_toggle_7", \
                 f"pressing against the kept densePage failed: {sorted(dense_again)} {app_state().get('pressed')!r}"
 
-            # titlePage: kept, but its title alone passes the limit, so the title is cut in the middle and the rest of
-            # the page comes back as it is; t1 comes back whole, kind included.
+            # titlePage: kept, but its title alone passes the limit, so only the title is cut in the middle; the rest of
+            # the page, the unnamed t2 included, comes back as it is.
             titled = self._native_app("form", {"steps": [{"kind": "open", "page": "titlePage"}], "controlsFor": ["t1||"]}, app_id, tolerant=True)
-            t1 = next((c for c in titled.get("controls") or [] if c.get("controlId") == "t1||"), {})
+            kinds = {c.get("controlId"): c.get("kind") for c in titled.get("controls") or []}
             page_title = str((titled.get("page") or {}).get("title"))
             assert titled.get("success") is True and (titled.get("page") or {}).get("name") == "titlePage" \
                 and page_title.startswith("T" * 200) and len(page_title) < 1000 and "characters cut" in page_title, \
                 f"titlePage's title should be cut in the middle: {sorted(titled)} {page_title[:60]!r}...{page_title[-120:]!r}"
-            assert t1.get("kind") == "button" and t1.get("title") == "Title one", f"t1 should come back whole: {t1}"
+            assert "compact" not in titled and kinds.get("t1||") == "button" and kinds.get("t2||") == "button" \
+                and titled.get("responseLimitNote") == "This page is kept for the next call, but this reply would pass the response limit, so it cuts the middle of the page title.", \
+                f"only the title should be cut: {titled.get('responseLimitNote')!r} {kinds}"
 
             # revealPage: update's first post saves reveal and dflt's default, and the page that post renders asks
             # for need, so its Done is refused; the failure reply still lists the default the first post saved.
@@ -7250,6 +7253,7 @@ def updated() {}
         made: dict = {}
         client_id = None
         extra_ids: list = []
+        revoked_ids: list = []
         other_app = None
         try:
             app_id = self._create_throwaway_app(self.FORM_PAGES_APP, made)
@@ -7322,11 +7326,17 @@ def updated() {}
                 f"both steps should run unkept: {sorted(pressed)} {pressed.get('completed')}"
             assert before.startswith("Press (pressed: ") and after == f"Press (pressed: {int(before[16:-1]) + 1})", \
                 f"the press should have run once: {before!r} -> {after!r}"
+            # Revoking the filler clients drops their kept pages, so the suite's page is kept again.
+            for revoke_id in [client_id, *extra_ids]:
+                assert manage({"action": "revoke", "clientId": revoke_id}).get("success") is True, f"revoking client {revoke_id} failed"
+                revoked_ids.append(revoke_id)
+            freed = self._native_app("form", {"steps": [{"kind": "open", "page": "keptPage"}]}, app_id, tolerant=True)
+            assert freed.get("success") is True and "notRetained" not in freed, f"revoking the fillers should free the cache: {freed.get('notRetained')}"
         finally:
             # Best-effort, like the other cleanups, so it never hides the test's own failure: a client left behind (a
-            # failed revoke, or a create whose reply was lost) is revoked by the next run's sweep of this label above.
-            # Deleting the second instance drops the filler clients' kept pages of it.
-            for revoke_id in ([client_id] if client_id else []) + extra_ids:
+            # failed revoke, or a create whose reply was lost) is revoked by the next run's sweep of this label above,
+            # and a full cache gives up the deleted instance's kept pages.
+            for revoke_id in [i for i in ([client_id] if client_id else []) + extra_ids if i not in revoked_ids]:
                 try:
                     revoked = manage({"action": "revoke", "clientId": revoke_id})
                     if revoked.get("success") is not True:

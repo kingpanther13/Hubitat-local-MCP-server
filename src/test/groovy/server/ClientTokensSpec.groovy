@@ -326,6 +326,12 @@ class ClientTokensSpec extends ToolSpecBase {
         contexts.clear()
         contexts.put(script._nfClientKey('1'), [appId: 42L, expires: Long.MAX_VALUE, bytes: 10])
         contexts.put(script._nfClientKey('2'), [appId: 42L, expires: Long.MAX_VALUE, bytes: 10])
+        def recordsField = script.class.getDeclaredField('NATIVE_FORM_OVERSIZED')
+        recordsField.accessible = true
+        Map records = recordsField.get(null) as Map
+        records.clear()
+        records.put(script._nfClientKey('1'), [appId: 43L, page: 'big', expires: Long.MAX_VALUE])
+        records.put(script._nfClientKey('2'), [appId: 43L, page: 'big', expires: Long.MAX_VALUE])
         def rotated = manage([action: 'rotate', clientId: '1'])
         boolean keptAfterRotate = contexts.containsKey(script._nfClientKey('1'))
         def revoked = manage([action: 'revoke', clientId: '1'])
@@ -340,9 +346,11 @@ class ClientTokensSpec extends ToolSpecBase {
         and: 'the revoked client\'s kept form page goes with it; a rotation keeps it, and other callers keep theirs'
         keptAfterRotate
         contexts.keySet() == [script._nfClientKey('2')] as Set
+        records.keySet() == [script._nfClientKey('2')] as Set
 
         cleanup:
         contexts?.clear()
+        records?.clear()
     }
 
     @spock.lang.Unroll

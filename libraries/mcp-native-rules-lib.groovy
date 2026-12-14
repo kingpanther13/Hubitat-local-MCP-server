@@ -2660,9 +2660,8 @@ Map _rmRestoreRequiredExpression(Integer appId, Map snapshot) {
     }
 }
 
-// Remove every cached alias for a deleted parent, preserving unrelated parents, and every caller's kept form page of it.
+// Remove every cached alias for a deleted parent, preserving unrelated parents.
 private void _rmForgetDeletedParent(Integer appId) {
-    _nfForgetApp(appId, true)
     def ids = atomicState.parentAppIds
     if (ids instanceof Map) {
         def remaining = ids.findAll { key, value -> value?.toString() != appId.toString() }

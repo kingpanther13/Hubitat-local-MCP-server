@@ -11609,9 +11609,6 @@ private Map _rmForceDeleteApp(Integer appId) {
     if (resp?.status != null && resp.status >= 400) {
         throw new IllegalArgumentException("forcedelete failed for app ${appId}: status=${resp.status}")
     }
-    // Kept form pages of the app and of the children deleted with it would hold shared-cache slots and post to nothing.
-    _nfForgetApp(appId, true)
-    _nfForgetGoneApps()
     return resp
 }
 
