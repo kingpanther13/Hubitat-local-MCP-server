@@ -7575,7 +7575,7 @@ def updated() {}
                                                          "fields": {"doorLedPin": "14"}}]}, instance_id, refused=True)
             assert "Open the native form first" in str(stale.get("error")) and stale.get("reopenRequired") is True and \
                 stale.get("partial") is False, f"a submit after an update did not ask for a reopen: {stale}"
-            # An update refused before it writes leaves the open form alone: a submit after it goes through.
+            # An update refused before it writes ends only the caller's own form: a submit after it asks for a reopen.
             reopened = self._native_app_form(instance_id, {"kind": "open"})
             try:
                 unwritten = self._native_app("update", {"fields": {"notAnInput": "x"}}, instance_id)
@@ -7583,9 +7583,10 @@ def updated() {}
                 assert "notAnInput" in exc.content_text, f"an update of an unrendered field was refused for another reason: {exc.content_text[:500]}"
             else:
                 raise AssertionError(f"an update of a field the page does not render was not refused: {unwritten}")
-            kept = self._native_app("form", {"steps": [{"kind": "submit", "expectPage": reopened["page"]["name"],
-                                                        "fields": {"doorLedPin": "13"}}]}, instance_id, tolerant=True)
-            assert kept.get("success") is True, f"an update refused before it wrote closed the open form: {kept}"
+            ended = self._native_app("form", {"steps": [{"kind": "submit", "expectPage": reopened["page"]["name"],
+                                                         "fields": {"doorLedPin": "13"}}]}, instance_id, refused=True)
+            assert "Open the native form first" in str(ended.get("error")) and ended.get("reopenRequired") is True and \
+                ended.get("partial") is False, f"a submit after a refused update did not ask for a reopen: {ended}"
             boom_config = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance_id, "pageName": "pageBoom"}})
             boom_form = self._native_app("form", {"steps": [{"kind": "open", "page": "pageBoom"}]}, instance_id, refused=True)
             boom_update = self._native_app("update", {"page": "pageBoom", "fields": {"note": "x"}}, instance_id, refused=True)
