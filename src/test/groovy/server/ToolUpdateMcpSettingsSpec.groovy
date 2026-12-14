@@ -16,8 +16,8 @@ import support.ToolSpecBase
  *      (args.confirm, 24h backup). The universal Write master is enforced
  *      centrally in executeTool, not inside this tool.
  *   3. settings map must be a non-empty Map                       -> IllegalArgumentException
- *   4. each setting key must be in the v1 allowlist               -> IllegalArgumentException
- *   5. per-key sub-validation (e.g. mcpLogLevel ∈ getLogLevels()) -> IllegalArgumentException
+ *   4. a key must be a setting on the app's pages and not UI-only -> IllegalArgumentException
+ *   5. the value must fit the type, range and options the page gives that setting -> IllegalArgumentException
  *
  * All gates throw IllegalArgumentException so handleToolsCall routes through the clean
  * isError validation result Invalid params branch (vs. the broad Exception catch that would generate ERROR
@@ -46,6 +46,15 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
         // Validation assertions isolate settings writes from the one-time installation migration.
         atomicStateMap.protectedAppsPolicy = [ids: [sharedAppStub.id.toString()]]
         settingsMap.protectedAppIds = [sharedAppStub.id.toString()]
+        // The tool reads each setting's type, range and options from the app's own two settings pages.
+        hubGet.register('/installedapp/configure/json/1') { params -> settingsPage('main-page.json') }
+        hubGet.register('/installedapp/configure/json/1/advancedOverridesPage') { params -> settingsPage('advanced-page.json') }
+    }
+
+    private static String settingsPage(String name) {
+        def stream = ToolUpdateMcpSettingsSpec.getResourceAsStream("/mcp-settings/${name}")
+        assert stream != null: "Missing mcp-settings fixture: ${name}"
+        return stream.getText('UTF-8')
     }
 
     def cleanup() {
@@ -158,9 +167,9 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
         ex.message.contains('settings must be a non-empty map')
     }
 
-    // -------- Allowlist enforcement --------
+    // -------- UI-only settings and unknown keys --------
 
-    def "throws when setting key is not in the v1 allowlist"() {
+    def "refuses a UI-only setting and names every UI-only setting"() {
         given:
         enableDeveloperModeAndAdminWrite()
 
@@ -170,14 +179,104 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
         then:
         def ex = thrown(IllegalArgumentException)
         ex.message.contains("'enableWrite'")
-        ex.message.contains('not allowed')
-
-        and: 'error lists allowed keys to help the caller correct'
-        ex.message.contains('mcpLogLevel')
-        ex.message.contains('enableCustomRuleEngine')
+        ex.message.contains('can only be changed on the MCP Rule Server app page')
+        ['additionalAllowedOrigins', 'disabled_gateways', 'disabled_tools', 'enableDeveloperMode', 'enableWrite',
+         'enforceOriginValidation', 'protectedAppIds'].every { ex.message.contains(it) }
 
         and: 'no settings were written when validation fails'
         sharedAppStub.settingsStore.isEmpty()
+    }
+
+    @Unroll
+    def "refuses the UI-only setting #key and writes nothing"() {
+        given:
+        enableDeveloperModeAndAdminWrite()
+
+        when:
+        script.toolUpdateMcpSettings([settings: [debugLogging: true, (key): value], confirm: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains("'${key}' can only be changed on the MCP Rule Server app page")
+        sharedAppStub.settingsStore.isEmpty()
+
+        where:
+        key                        | value
+        'enableWrite'              | false
+        'enableDeveloperMode'      | false
+        'disabled_tools'           | ['hub_call_destructive_ops']
+        'disabled_gateways'        | ['hub_manage_backup']
+        'protectedAppIds'          | []
+        'enforceOriginValidation'  | false
+        'additionalAllowedOrigins' | 'https://evil.example'
+    }
+
+    def "writes a setting from the Advanced page with the type and range the page gives it"() {
+        given:
+        enableDeveloperModeAndAdminWrite()
+
+        when:
+        def result = script.toolUpdateMcpSettings([settings: [lanBudgetMs: '6000', retainReportErrors: 'true'], confirm: true])
+
+        then:
+        result.success == true
+        sharedAppStub.settingsStore['lanBudgetMs'] == [type: 'number', value: 6000]
+        sharedAppStub.settingsStore['retainReportErrors'] == [type: 'bool', value: true]
+    }
+
+    @Unroll
+    def "refuses #key=#value outside what the page offers and writes nothing"() {
+        given:
+        enableDeveloperModeAndAdminWrite()
+
+        when:
+        script.toolUpdateMcpSettings([settings: [debugLogging: true, (key): value], confirm: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains(message)
+        sharedAppStub.settingsStore.isEmpty()
+
+        where:
+        key                 | value     | message
+        'lanBudgetMs'       | 300001    | "'lanBudgetMs' must be from 0 to 300000"
+        'maxCapturedStates' | 0         | "'maxCapturedStates' must be from 1 to 100"
+        'loopGuardMax'      | 4         | "'loopGuardMax' must be from 5 to 200"
+        'mcpLogLevel'       | 'verbose' | "'mcpLogLevel' must be one of: debug, info, warn, error"
+        'mcpLogLevel'       | ['warn']  | "'mcpLogLevel' must be one of"
+    }
+
+    @Unroll
+    def "refuses #key, which is not a setting on the app's pages, and lists the settings"() {
+        given:
+        enableDeveloperModeAndAdminWrite()
+
+        when:
+        script.toolUpdateMcpSettings([settings: [(key): true], confirm: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains("'${key}' is not a setting on the MCP Rule Server app's pages")
+        def listed = ex.message.split('Settings: ')[1]
+        listed.contains('lanBudgetMs')
+        !listed.contains('resetOverridesBtn')
+        !listed.contains('protectedAppIds')
+        sharedAppStub.settingsStore.isEmpty()
+
+        where:
+        key << ['notASetting', 'resetOverridesBtn', 'hubToolNumber']
+    }
+
+    def "says the tool list changes when the tool-name digit is switched on"() {
+        given:
+        enableDeveloperModeAndAdminWrite()
+
+        when:
+        def result = script.toolUpdateMcpSettings([settings: [enableHubToolNumber: true], confirm: true])
+
+        then:
+        result.success == true
+        result.message.contains('reshapes the tool list')
     }
 
     def "rejects enableDeveloperMode itself (lockout protection — must remain UI-only to disable)"() {
@@ -472,8 +571,8 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
         where:
         stringValue | expected
         '50'        | 50
-        '0'         | 0
-        '999'       | 999
+        '1'         | 1
+        '100'       | 100
     }
 
     def "rejects non-numeric strings for number settings"() {
@@ -542,7 +641,7 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "rejects maxConcurrentWrites=#badValue naming both bounds"() {
+    def "rejects maxConcurrentWrites=#badValue with the range the page gives it"() {
         given:
         enableDeveloperModeAndAdminWrite()
 
@@ -552,11 +651,15 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
         then:
         def ex = thrown(IllegalArgumentException)
         ex.message.contains('maxConcurrentWrites')
-        ex.message.contains('between 0 and 100')
+        ex.message.contains(message)
         sharedAppStub.settingsStore.isEmpty()
 
         where:
-        badValue << [-1, 101, 2.5]
+        badValue | message
+        -1       | 'from 0 to 100'
+        101      | 'from 0 to 100'
+        2.5      | 'whole number'
+
     }
 
     @spock.lang.Unroll
@@ -864,7 +967,7 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
         then:
         response.result?.isError == true
         mcpDriver.parseInner(response).error.contains("'enableWrite'")
-        mcpDriver.parseInner(response).error.contains('not allowed')
+        mcpDriver.parseInner(response).error.contains('can only be changed on the MCP Rule Server app page')
         sharedAppStub.settingsStore.isEmpty()
 
         where:

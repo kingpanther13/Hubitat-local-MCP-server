@@ -1,0 +1,155 @@
+{
+ "app": {
+  "id": 1,
+  "name": "MCP Rule Server",
+  "label": "MCP Rule Server"
+ },
+ "configPage": {
+  "name": "mainPage",
+  "sections": [
+   {
+    "input": [
+     {
+      "name": "enableLocalAccess",
+      "type": "bool",
+      "multiple": false,
+      "range": null,
+      "defaultValue": true
+     },
+     {
+      "name": "enableCloudAccess",
+      "type": "bool",
+      "multiple": false,
+      "range": null,
+      "defaultValue": true
+     }
+    ]
+   },
+   {
+    "input": [
+     {
+      "name": "selectedDevices",
+      "type": "capability.*",
+      "multiple": true,
+      "range": null,
+      "defaultValue": null
+     },
+     {
+      "name": "bypassDeviceAllowlist",
+      "type": "bool",
+      "multiple": false,
+      "range": null,
+      "defaultValue": false
+     }
+    ]
+   },
+   {
+    "input": [
+     {
+      "name": "enableRead",
+      "type": "bool",
+      "multiple": false,
+      "range": null,
+      "defaultValue": true
+     },
+     {
+      "name": "enableWrite",
+      "type": "bool",
+      "multiple": false,
+      "range": null,
+      "defaultValue": true
+     }
+    ]
+   },
+   {
+    "input": [
+     {
+      "name": "enableMandatoryBPS",
+      "type": "bool",
+      "multiple": false,
+      "range": null,
+      "defaultValue": true
+     }
+    ]
+   },
+   {
+    "input": [
+     {
+      "name": "enableDeveloperMode",
+      "type": "bool",
+      "multiple": false,
+      "range": null,
+      "defaultValue": false
+     }
+    ]
+   },
+   {
+    "input": [
+     {
+      "name": "enableCustomRuleEngine",
+      "type": "bool",
+      "multiple": false,
+      "range": null,
+      "defaultValue": false
+     },
+     {
+      "name": "useGateways",
+      "type": "bool",
+      "multiple": false,
+      "range": null,
+      "defaultValue": true
+     },
+     {
+      "name": "mcpLogLevel",
+      "type": "enum",
+      "multiple": false,
+      "range": null,
+      "defaultValue": "error",
+      "options": [
+       {
+        "debug": "Debug (verbose)"
+       },
+       {
+        "info": "Info (normal)"
+       },
+       {
+        "warn": "Warnings only"
+       },
+       {
+        "error": "Errors only (recommended)"
+       }
+      ]
+     },
+     {
+      "name": "debugLogging",
+      "type": "bool",
+      "multiple": false,
+      "range": null,
+      "defaultValue": false
+     },
+     {
+      "name": "maxCapturedStates",
+      "type": "number",
+      "multiple": false,
+      "range": "1..100",
+      "defaultValue": 20
+     },
+     {
+      "name": "loopGuardMax",
+      "type": "number",
+      "multiple": false,
+      "range": "5..200",
+      "defaultValue": 30
+     },
+     {
+      "name": "loopGuardWindowSec",
+      "type": "number",
+      "multiple": false,
+      "range": "10..300",
+      "defaultValue": 60
+     }
+    ]
+   }
+  ]
+ }
+}
