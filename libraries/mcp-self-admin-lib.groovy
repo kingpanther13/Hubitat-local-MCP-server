@@ -106,6 +106,8 @@ def toolUpdateMcpSettings(args) {
             app.updateSetting(key, [type: types.get(key), value: value])
         }
     }
+    // The app page's Done runs updated(), which drops the kept errors when retention is turned off; this write does not.
+    if (updates.containsKey("retainReportErrors") && updates.retainReportErrors != true) atomicState.remove("reportErrors")
 
     // "applied" audits fire only now -- after EVERY write (scope + scalars) has completed -- so a
     // scalar write that throws mid-loop can never leave a falsely-reassuring "applied" line behind.

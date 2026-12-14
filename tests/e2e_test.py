@@ -17904,14 +17904,14 @@ def updated() {}
                     f"RM form must refuse the non-RM MCP app before accessing its editor: {message}"
             assert read_settings() == before, "refused generic edit changed persisted settings"
 
-        # The allowlist must stay closed even with Developer Mode on and self protected.
+        # The UI-only settings stay refused even with Developer Mode on and self protected.
         try:
             self.client.call_tool("hub_manage_mcp", {
                 "tool": "hub_update_mcp_settings",
                 "args": {"settings": {"protectedAppIds": before["protectedAppIds"]}, "confirm": True}})
             raise AssertionError("self-admin accepted the UI-only protection setting")
         except (McpError, McpToolError) as exc:
-            assert "protectedAppIds" in str(exc) and "not allowed" in str(exc), str(exc)
+            assert "'protectedAppIds' can only be changed on the MCP Rule Server app page" in str(exc), str(exc)
         assert read_settings() == before, "rejected protection-list update changed settings"
 
         try:

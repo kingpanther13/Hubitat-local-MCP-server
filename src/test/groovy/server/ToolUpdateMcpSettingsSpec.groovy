@@ -283,6 +283,24 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
         sharedAppStub.settingsStore.isEmpty()
     }
 
+    @Unroll
+    def "retainReportErrors=#value through the tool #outcome the kept errors, as the page's Done does"() {
+        given:
+        enableDeveloperModeAndAdminWrite()
+        atomicStateMap.reportErrors = [[timestamp: 1L, level: 'error', message: 'kept']]
+
+        when:
+        script.toolUpdateMcpSettings([settings: [retainReportErrors: value], confirm: true])
+
+        then:
+        (atomicStateMap.reportErrors != null) == kept
+
+        where:
+        value | kept  | outcome
+        false | false | 'discards'
+        true  | true  | 'keeps'
+    }
+
     def "says the tool list changes when the tool-name digit is switched on"() {
         given:
         enableDeveloperModeAndAdminWrite()
