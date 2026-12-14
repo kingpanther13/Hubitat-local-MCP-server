@@ -28,9 +28,11 @@ private Map _nfJson(Object value) {
     parsed
 }
 
-private Map _nfPost(String path, Map values) {
+// posted: marked once the hub took the post, before its answer is read, which can still report an error.
+private Map _nfPost(String path, Map values, Map posted = null) {
     def response = hubInternalPostFormRaw(path, _nfBody(values))
     if (response?.status != 200) throw new IllegalStateException("Native form request returned HTTP ${response?.status ?: 'no status'}; inspect the app before retrying".toString())
+    if (posted != null) posted.posted = true
     _nfJson(response.data)
 }
 
@@ -697,8 +699,10 @@ private Map _nfMinimalReply(Map result, String idKey, Closure fits, String why) 
     return { wrapped ->
     def full = fits != null
     Closure kept = { v -> v instanceof CharSequence && (full || v.length() <= 200) ? v.toString() : null }
-    Map reply = _nfCountDefaults(result.findAll { k, v -> k in ['success', idKey, 'partial', 'remainingSteps', 'reopenRequired', 'closed', 'notRetained', 'compact', 'createdAppId', 'navigatedAppId', 'labelRestored', 'fieldsNotLanded', 'defaultsPosted', 'defaultsNotPosted'] || (full && k in ['completed', 'backup']) })
-    if (!full) reply.completed = (result.completed ?: []).collect { Map step -> [kind: step.kind] + (step.retained == false ? [retained: false] : [:]) }
+    Map reply = _nfCountDefaults(result.findAll { k, v -> k in ['success', idKey, 'partial', 'remainingSteps', 'reopenRequired', 'closed', 'notRetained', 'compact', 'createdAppId', 'navigatedAppId', 'labelRestored', 'fieldsNotLanded', 'defaultsPosted', 'defaultsNotPosted',
+        'committed', 'installed', 'appType', 'controllerId', 'openedAppId', 'orphanCleanup', 'fieldsUnverified'] || (full && k in ['completed', 'backup']) })
+    def steps = result.containsKey('completed')
+    if (!full && steps) reply.completed = (result.completed ?: []).collect { Map step -> [kind: step.kind] + (step.retained == false ? [retained: false] : [:]) }
     def navigatedPage = kept(result.navigatedPage), pageName = kept(result.page instanceof Map ? result.page.name : null)
     def backupKey = full ? null : kept(result.backup instanceof Map ? result.backup.backupKey : null)
     if (navigatedPage) reply.navigatedPage = navigatedPage
@@ -709,7 +713,7 @@ private Map _nfMinimalReply(Map result, String idKey, Closure fits, String why) 
         if (text != null) reply.put(key, _cutTextMiddle(text, 700, 300, 0, null))
     }
     def counted = result.containsKey('defaultsPosted') || result.containsKey('defaultsNotPosted')
-    reply.responseLimitNote = "${full ? "Even the outcome is too long for the response limit, so this reply leaves out the page's title and content and localVariablesError, if any, ${counted ? 'gives the defaults reports as counts, ' : ''}and cuts a long error or note in the middle; the steps listed in completed ran." : "${why} the kind of each step that ran, the page name, navigated page and backup key when short, the error and note cut in the middle, the label result, the defaults counts and the short status keys."} Inspect the app before acting again.${result.oversizedNote ? ' ' + result.oversizedNote : ''}".toString()
+    reply.responseLimitNote = "${full ? "Even the outcome is too long for the response limit, so this reply leaves out the page's title and content and localVariablesError, if any, ${counted ? 'gives the defaults reports as counts, ' : ''}and cuts a long error or note in the middle${steps ? '; the steps listed in completed ran' : ''}." : "${why} the kind of each step that ran, the page name, navigated page and backup key when short, the error and note cut in the middle, the label result, the defaults counts and the short status keys."} Inspect the app before acting again.${result.oversizedNote ? ' ' + result.oversizedNote : ''}".toString()
     full && !fits(reply) ? _nfMinimalReply(result, idKey, null, 'Even the minimal reply is too long for the response limit, so this reply keeps only') : reply
     }.call(null)
 }
@@ -815,7 +819,8 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
 // Performs a prepared submit as the browser does. Returns the hub's answer as model, plus createdId
 // for a child it created (with createdMismatch when that child is not the requested type under this
 // parent), navigation for an app link, posted when the page itself was posted, and the label repair
-// of a mode write (labelRestored or labelLost).
+// of a mode write (labelRestored or labelLost). plan.posted is set once the hub took the page post, so a caller
+// knows it even when the answer reports an error or the label repair throws.
 private Map _nfExecute(Long id, Map plan) {
     Map control = plan.control
     Map body = plan.body
@@ -841,13 +846,12 @@ private Map _nfExecute(Long id, Map plan) {
         body.put(control.name, control.value ?: '')
         if (control.params != null) body["params_for${control.name}".toString()] = _nfEncode(groovy.json.JsonOutput.toJson(control.params))
     }
-    Map model = _nfPost('/installedapp/update/json', body)
-    plan.posted = true
+    Map model = _nfPost('/installedapp/update/json', body, plan)
     [model: model, posted: true] + (plan.relabel ? _nfRelabel(id, plan, model) : [:])
 }
 
-// _nfExecute, adding the plan's defaults reports to posted and rejected once its page was posted, even when the label
-// repair after the post throws.
+// _nfExecute, adding the plan's defaults reports to posted and rejected once the hub took its page post, even when
+// what follows the post throws.
 private Map _nfRun(Long id, Map plan, List posted, List rejected) {
     try { return _nfExecute(id, plan) }
     finally { if (plan.posted) { posted.addAll(plan.defaults); rejected.addAll(plan.rejected) } }

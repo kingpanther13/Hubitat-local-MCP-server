@@ -2245,6 +2245,26 @@ class NativeFormsSpec extends ToolSpecBase {
         first.success
     }
 
+    def 'a form submit whose post the hub took still reports its defaults when #label'() {
+        given:
+        model.defaultFields = true
+        model.modeMap = ['1': 'Day']
+        model.app.label = 'G'
+        model.configPage.sections[0].input << [element: 'input', name: 'luxOff', type: 'number', defaultValue: 100]
+        assert open().success
+        replies.addAll(answers)
+        when:
+        def result = submit(['mode[mode]': ['1']])
+        then:
+        !result.success
+        result.partial == true
+        result.defaultsPosted == ['luxOff']
+        where:
+        label                             | answers
+        'its answer reports an error'     | [[status: 200, data: JsonOutput.toJson([status: 'success', errorMessage: 'Rule is busy'])]]
+        'the label repair after it fails' | [[status: 200, data: JsonOutput.toJson([app: [id: 42, version: 4, label: 'Old']])], [status: 500, data: '']]
+    }
+
     def 'a kept page is stored compactly and restored as the page it was read from'() {
         given:
         model.defaultFields = true

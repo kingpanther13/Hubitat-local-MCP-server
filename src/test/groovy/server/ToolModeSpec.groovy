@@ -558,22 +558,24 @@ class ToolModeSpec extends ToolSpecBase {
         script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> [success: true] }
 
         when:
-        try { script.toolManageMode(args) } catch (Exception refused) { }
+        def thrown = null
+        try { script.toolManageMode(args) } catch (Exception refusal) { thrown = refusal }
 
         then:
+        (thrown != null) == refused
         formMap('NATIVE_FORM_CONTEXTS').keySet() == ['a|50'] as Set
 
         cleanup:
         formMap('NATIVE_FORM_CONTEXTS').clear()
 
         where:
-        action                         | args
-        'a create'                     | [action: 'create', name: 'Evening']
-        'an activate'                  | [action: 'activate', mode: 'Night']
-        'a rename of an unknown mode'  | [action: 'rename', mode: 'Nope', name: 'Evening']
-        'a rename without a name'      | [action: 'rename', mode: 'Night']
-        'a delete of an unknown mode'  | [action: 'delete', mode: 'Nope', confirm: true]
-        'a delete without confirm'     | [action: 'delete', mode: 'Night']
+        action                         | refused | args
+        'a create'                     | false   | [action: 'create', name: 'Evening']
+        'an activate'                  | false   | [action: 'activate', mode: 'Night']
+        'a rename of an unknown mode'  | true    | [action: 'rename', mode: 'Nope', name: 'Evening']
+        'a rename without a name'      | true    | [action: 'rename', mode: 'Night']
+        'a delete of an unknown mode'  | true    | [action: 'delete', mode: 'Nope', confirm: true]
+        'a delete without confirm'     | true    | [action: 'delete', mode: 'Night']
     }
 
     def "hub_list_modes omits modeManager when the payload lacks the manager keys"() {

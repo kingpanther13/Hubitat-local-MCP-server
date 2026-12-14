@@ -1637,21 +1637,30 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.defaultsPosted == ['count']
     }
 
-    def 'an update reply too long for the response limit gives the defaults reports as counts and keeps its outcome'() {
+    def 'a #operation reply too long for the response limit gives the defaults reports as counts and keeps its outcome'() {
         given:
-        existing(70L)
         List inputs = (0..<40).collect { input("d${it}_" + ('n' * 200), 'number', [defaultValue: 5]) }
-        pages['/installedapp/configure/json/70'] = [page(70L, inputs), page(70L, inputs, [settings: inputs.collectEntries { [(it.name): 5] }])]
+        Map stored = [settings: inputs.collectEntries { [(it.name): 5] }, installed: true, label: 'T']
+        if (operation == 'update') {
+            existing(70L)
+            pages['/installedapp/configure/json/70'] = [page(70L, inputs), page(70L, inputs, stored)]
+        } else {
+            parentAt(45L, 'Thermostat Scheduler 2.0', 'Thermostat Scheduler 2.0')
+            childAt(70L, 45L, 'Thermostat Scheduler 2.0', [page(70L, inputs), page(70L, inputs, stored)])
+        }
         script.metaClass._responseSizeLimitBytes = { -> 6000 }
 
         when:
-        def result = update(70L, [fields: [(inputs[0].name): 5]])
+        def result = operation == 'update' ? update(70L, [fields: [(inputs[0].name): 5]]) : create([appType: 'thermostat_scheduler', fields: [(inputs[0].name): 5]])
 
         then:
         result.success
         result.appId == 70L
         result.defaultsPostedCount == 39
         !result.containsKey('defaultsPosted')
+
+        where:
+        operation << ['update', 'create']
     }
 
     def 'a button rule while another form operation holds the controller is refused before any read'() {
