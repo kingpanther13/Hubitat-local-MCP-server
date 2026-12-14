@@ -474,6 +474,7 @@ private String _bugReportProse(String text) {
     if (text == null) return null
     String normalized = text.replace("\r\n", "\n").replace("\r", "\n")
     String open = null
+    String openPrefix = ""
     boolean inList = false
     normalized.split("\n", -1).each { String line ->
         if (line =~ /^[ \t]*+(?:>[ \t]*+)*+(?:[-*+]|\d{1,9}[.)])[ \t]/) inList = true
@@ -486,12 +487,17 @@ private String _bugReportProse(String text) {
         String rest = line.substring(head.length())
         if (open == null) {
             // A backtick fence's info string cannot hold a backtick; such a line opens nothing.
-            if (!(run.startsWith("`") && rest.contains("`"))) open = run
+            if (!(run.startsWith("`") && rest.contains("`"))) {
+                open = run
+                // The closer keeps the opener's container (indent and quote marks, a list marker as
+                // spaces): at column 0 it would end the list or quote and open a new fence instead.
+                openPrefix = head.substring(0, head.length() - run.length()).replaceAll(/[-*+]|\d{1,9}[.)]/) { String m -> " " * m.length() }
+            }
         } else if (run[0] == open[0] && run.length() >= open.length() && !rest.trim()) {
             open = null
         }
     }
-    return open == null ? normalized : normalized + "\n" + open
+    return open == null ? normalized : normalized + "\n" + openPrefix + open
 }
 
 private List _bugReportMissingContext(args, String issueType, Map client, String identityError) {
