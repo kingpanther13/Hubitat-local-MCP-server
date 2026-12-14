@@ -3849,6 +3849,54 @@ class TestRunner:
         assert self._resilient_radio_write(
             "hub_call_zwave", {"action": "repair_cancel"}, "hub_call_zwave(repair_cancel)")
 
+    def _first_round(self, leaf: str, args: dict, request_state: str | None = None) -> dict:
+        """One tools/call round with no automatic continuation, routed like call_tool."""
+        self.client._ensure_catalog_maps()
+        gateway = self.client._route_for(leaf)
+        params: dict[str, Any] = {"name": gateway, "arguments": {"tool": leaf, "args": args}} if gateway \
+            else {"name": leaf, "arguments": args}
+        if request_state:
+            params["requestState"] = request_state
+        return self.client._send("tools/call", params)
+
+    @staticmethod
+    def _round_text(result: dict) -> str:
+        return next((row.get("text", "") for row in result.get("content", []) if row.get("type") == "text"), "")
+
+    def _assert_scan_refused_with_read_pool_full(self) -> None:
+        # With every read requestState record held open, a channel scan is refused before it
+        # starts. Pings to unroutable addresses stay pending past the first response; each held
+        # read is then continued to its end so no record is left active for later tests.
+        held: list[tuple[dict, str]] = []
+        pool_full = False
+        try:
+            for i in range(12):
+                args = {"pingHosts": [f"10.255.255.{i + 1}"], "pingCount": 5}
+                res = self._first_round("hub_get_device_health", args)
+                if res.get("resultType") == "input_required":
+                    held.append((args, res["requestState"]))
+                elif "request_state_capacity" in self._round_text(res):
+                    pool_full = True
+                    break
+            if not held:
+                print("    read pool leg: this transport answers reads in one response; no record to hold")
+                return
+            assert pool_full, f"read pool never filled after {len(held)} held reads"
+            started = time.monotonic()
+            scan = self._first_round("hub_get_radio_details", {"radio": "zigbee", "includeChannelScan": True})
+            text = self._round_text(scan)
+            print(f"    read pool leg: {len(held)} reads held, scan refused in {time.monotonic() - started:.1f}s")
+            assert scan.get("isError") is True and not scan.get("requestState"), scan
+            assert "request_state_capacity" in text and "no channel scan was started" in text, text[:400]
+        finally:
+            for args, state in held:
+                for _ in range(40):
+                    res = self._first_round("hub_get_device_health", args, state)
+                    if res.get("resultType") != "input_required":
+                        break
+                    state = res["requestState"]
+                    time.sleep(0.25)
+
     @test("diagnostics")
     def test_call_zigbee_rebuild_network(self) -> None:
         # One live channel scan, sent BEFORE the rebuild: a rebuild in progress keeps the radio busy
@@ -3875,6 +3923,7 @@ class TestRunner:
                 f"unexpected channelScan (Zigbee radio online={radio_online}): {str(scan)[:400]}"
             assert not had_details or isinstance(result.get("zigbeeData"), dict), \
                 f"the scan read dropped zigbeeData: {str(result)[:400]}"
+        self._assert_scan_refused_with_read_pool_full()
         # The legacy-era cloud refusal of a channel scan lives in test_legacy_read_carries_no_result_type.
         # hub_call_zigbee(rebuild_network): non-idempotent mesh rebuild. Safe to trigger on a
         # no-device hub (nothing to disrupt). Resilient to a Zigbee-less hub / relay 5xx.
