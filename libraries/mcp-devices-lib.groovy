@@ -3152,9 +3152,9 @@ private Map _applyDeviceEdit(deviceId, Map fj, Map fields, Map send, Map prefere
             for (item in wanted) {
                 if (actual instanceof Map && actual.get(item.key)?.toString() == item.value) {
                     if (d.data instanceof Map && d.data.get(item.key)?.toString() == item.value) unchanged << "dataValue.${item.key}".toString()
-                    else changes << [property: "dataValue.${item.key}", newValue: _deviceConfigurationPublicValue(item.value, item.key)]
+                    else changes << _deviceEditValues([property: "dataValue.${item.key}"], [newValue: item.value], item.key)
                 }
-                else errors << [property: "dataValue.${item.key}", error: "Saved, but the data value reads back as ${groovy.json.JsonOutput.toJson(_deviceConfigurationPublicValue(actual.get(item.key), item.key))}; inspect device data before retrying."]
+                else errors << [property: "dataValue.${item.key}", error: "Saved, but the data value reads back as ${_deviceEditReadBack(actual.get(item.key), item.key)}; inspect device data before retrying."]
             }
             continue
         }
@@ -3165,13 +3165,13 @@ private Map _applyDeviceEdit(deviceId, Map fj, Map fields, Map send, Map prefere
         if (matches && (keepLink || _deviceEditReadable(name, fj) && _deviceEditValuesMatch(name, wanted, _deviceEditCurrentValue(name, fj)))) {
             unchanged << name
         } else if (matches) {
-            changes << [property: name, oldValue: _deviceConfigurationPublicValue(_deviceEditCurrentValue(name, fj), name),
-                        newValue: _deviceConfigurationPublicValue(name == 'room' ? (wanted ?: 'none') : wanted, name)]
+            changes << _deviceEditValues([property: name], [oldValue: _deviceEditCurrentValue(name, fj),
+                        newValue: name == 'room' ? (wanted ?: 'none') : wanted], name)
         } else {
             def assistantError = specs[name].save == 'assistants' ?
                 assistantResults?.get(name.replace('Enabled', ''))?.reason : null
             errors << [property: name, error: assistantError ? "Assistant update failed: ${assistantError}" :
-                "Saved, but ${name} reads back as ${groovy.json.JsonOutput.toJson(_deviceConfigurationPublicValue(actual, name))}; inspect the device before retrying."]
+                "Saved, but ${name} reads back as ${_deviceEditReadBack(actual, name)}; inspect the device before retrying."]
         }
     }
     if (preferences) {
@@ -3197,6 +3197,27 @@ private Map _applyDeviceEdit(deviceId, Map fj, Map fields, Map send, Map prefere
     }
     return result
 }
+
+// The caller sent these values, so a long one is reported by its length instead: echoing it could push the result past
+// the response-size cap, which replaces the whole result and with it the write's outcome.
+private Map _deviceEditValues(Map entry, Map values, name) {
+    values.each { key, value ->
+        def shown = _deviceConfigurationPublicValue(value, name)
+        String json = groovy.json.JsonOutput.toJson(shown)
+        if (json.length() <= _deviceEditEchoLimit()) entry.put(key, shown)
+        else entry.put("${key}Length".toString(), shown instanceof CharSequence ? shown.length() : json.length())
+    }
+    return entry
+}
+
+private String _deviceEditReadBack(value, name) {
+    def shown = _deviceConfigurationPublicValue(value, name)
+    String json = groovy.json.JsonOutput.toJson(shown)
+    return json.length() <= _deviceEditEchoLimit() ? json :
+        "a different value of ${shown instanceof CharSequence ? shown.length() : json.length()} characters"
+}
+
+private int _deviceEditEchoLimit() { 1000 }
 
 // Whether the read-back carries a well-formed value for the field, so a missing one never confirms a clear.
 private boolean _deviceEditReadable(String name, Map fj) {
@@ -3318,7 +3339,8 @@ private void _verifyDevicePreferenceWrite(String name, Map setting, List changes
         return
     }
     if (_devicePreferenceMatches(model, name, setting)) {
-        changes << [property: "preference.${name}", newValue: _devicePreferenceIsSecret(entry) ? [type: entry.type, value: _appConfigRedactedMarker()] : setting]
+        changes << (_devicePreferenceIsSecret(entry) ? [property: "preference.${name}", newValue: [type: entry.type, value: _appConfigRedactedMarker()]] :
+            _deviceEditValues([property: "preference.${name}"], [newValue: setting], name))
     } else {
         errors << [property: "preference.${name}", stage: "verify", status: "mismatch", error: "Saved, but the preference reads back as a different value. Inspect the device configuration before retrying."]
     }
@@ -3342,7 +3364,7 @@ private void _applyNativeDeviceDataValues(deviceId, Map values, List changes, Li
     if (!verify || errors) return
     def data = _fetchDeviceFullJson(deviceId)?.device?.data
     for (item in values) {
-        if (data instanceof Map && data.get(item.key)?.toString() == item.value) changes << [property: "dataValue.${item.key}", newValue: item.value]
+        if (data instanceof Map && data.get(item.key)?.toString() == item.value) changes << _deviceEditValues([property: "dataValue.${item.key}"], [newValue: item.value], item.key)
         else errors << [property: "dataValue.${item.key}", error: 'Native update accepted but the data value could not be confirmed; inspect device data before retrying.']
     }
 }

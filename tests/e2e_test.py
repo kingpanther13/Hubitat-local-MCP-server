@@ -4032,17 +4032,29 @@ class TestRunner:
                 f"enable + dataValues on a disabled device must land both: {re_enabled}"
             assert {row.get("property") for row in re_enabled.get("changes", [])} == {"enabled", "dataValue.afterEnable"}, \
                 f"both the enable and the data value must report as changes: {re_enabled}"
-            # A write whose result is over the 99,000-byte cap (the change echoes the value) still reports its
-            # outcome, without isError (call_tool raises on one), and steers to a read-back instead of a repeat. The
-            # value is sized just past the cap, to keep the request small; the fixture device and the value go with
-            # it in the finally below.
+            # A long written value is reported by its length instead of echoed, so the result stays under the
+            # 99,000-byte cap and keeps its outcome. The fixture device and the value go in the finally below.
             big = "Q" * 105000
             cut = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"dataValues": {"bigValue": big}}})
-            assert cut.get("responseTooLarge") is True and cut.get("success") is True, \
-                f"an oversized write result must keep success: {str(cut)[:500]}"
-            assert str(cut.get("deviceId")) == str(dev_id) and "changes" not in cut and cut.get("sizeLimitBytes") == 99000, \
-                f"wrong too-large envelope: {cut}"
-            assert "instead of repeating the write" in str(cut.get("suggestion")), f"write advice missing: {cut}"
+            assert cut.get("success") is True and "responseTooLarge" not in cut, \
+                f"a long data value must not push the write result past the cap: {str(cut)[:500]}"
+            assert cut.get("changes") == [{"property": "dataValue.bigValue", "newValueLength": 105000}], \
+                f"a long value must be reported by its length: {str(cut)[:500]}"
+            # A failing write beside a long value keeps its reason: the hub trims the label's trailing spaces, so the
+            # label's read-back check fails while the data value lands.
+            try:
+                failed = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {
+                    "label": f"{label}   ", "dataValues": {"bigValue": "R" * 105000}}})
+                raise AssertionError(f"a trimmed label must fail its read-back: {str(failed)[:500]}")
+            except McpToolError as exc:
+                failed = json.loads(exc.content_text)
+            assert failed.get("success") is False and "responseTooLarge" not in failed, \
+                f"the failed write must keep its outcome: {str(failed)[:500]}"
+            assert [row.get("property") for row in failed.get("errors", [])] == ["label"] and failed.get("message"), \
+                f"the failed write must keep errors and message: {str(failed)[:500]}"
+            assert {"property": "dataValue.bigValue", "newValueLength": 105000} in failed.get("changes", []), \
+                f"the landed long value must be reported by its length: {str(failed)[:500]}"
+            big = "R" * 105000
             fragments, cursor = [], None
             for _ in range(30):
                 page = self.client.call_tool("hub_get_device", {

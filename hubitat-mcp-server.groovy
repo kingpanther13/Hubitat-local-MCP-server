@@ -3444,12 +3444,15 @@ def _mrtrReadTools() {
 }
 
 // Reads served from a background snapshot: the worker runs the whole leaf and the request answers in_progress
-// until it lands.
-private Set _mrtrSnapshotReadTools() { ["hub_get_device", "hub_list_devices", "hub_get_device_health", "hub_list_rules", "hub_get_rule"] as Set }
+// until it lands. The value is whether the read depends on the MCP device selection, so a selection change during the
+// read refuses it; the rule reads never consult the selection.
+private Map _mrtrSnapshotReadTools() {
+    return [hub_get_device: true, hub_list_devices: true, hub_get_device_health: true, hub_list_rules: false, hub_get_rule: false]
+}
 
 // A waitFor runs inline on the request clock, so a budgeted transport ends it by the deadline.
 private boolean _deviceSnapshotRead(leaf, leafArgs) {
-    return _mrtrSnapshotReadTools().contains(leaf?.toString()) && !(leafArgs instanceof Map && leafArgs.waitFor != null)
+    return _mrtrSnapshotReadTools().containsKey(leaf?.toString()) && !(leafArgs instanceof Map && leafArgs.waitFor != null)
 }
 
 private def _executeWithDeviceReadContext(tool, Map args, Map context, boolean bpsChecked = false) {
@@ -4552,7 +4555,7 @@ private Map _mrtrCommitSlice(String stateId, Map rec, Map claim, Map executionAr
                     error: "The ${leaf} read did not finish within ${_mrtrMaxContinuationSlices()} continuation slices.",
                     note: leaf == "hub_get_device_health" ?
                         "The health check may still be running, including any requested identify LED blink. Do not automatically retry: that starts another health check. This requestState only replays this timeout. Wait for the hub's probes to settle before deciding whether to run fewer probes." :
-                        _mrtrSnapshotReadTools().contains(leaf) ?
+                        _mrtrSnapshotReadTools().containsKey(leaf) ?
                         "No hub state was changed. The background read may still be running. Start a fresh call with a smaller selection; if this repeats, inspect hub performance." :
                         "No hub state was changed. The log fetch is still running and its result is cached once it lands; repeat the identical call. If this repeats, inspect the hub's Logs page for a slow or failing fetch.",
                     mrtr: [continued: true, rounds: ((rec.rounds ?: 0) as Integer) + 1, startedAt: rec.startedAt]
@@ -5573,11 +5576,9 @@ def _resumableBudgetExceeded(Long requestT0) {
     return _timeBudgetExceeded(requestT0)
 }
 
-// Returned in place of the real result when the size guard trips. A write has already run by then, so the cut
-// result's outcome survives: success, partial and isError, a short status (an in_progress write must not read as
-// finished), up to four short top-level ids (without them a created entity can only be found by searching), and the
-// first 300 characters of any string error and note, so a failure can be corrected. Only those are kept, so the
-// envelope stays small. Callers pass a token-redacted result: the cut could split a token past the redaction regex.
+// Returned in place of the real result when the size guard trips. A write has already run by then, so the cut result's
+// outcome and reason survive: success, partial, isError and rejoined, and status, error, message, note and errors. When
+// the reason alone is still too large to send, only the outcome flags and the number of errors are kept.
 def _responseTooLargeEnvelope(String toolName, int actualBytes, int limitBytes, result) {
     Map envelope = [
         responseTooLarge: true,
@@ -5586,25 +5587,26 @@ def _responseTooLargeEnvelope(String toolName, int actualBytes, int limitBytes, 
         sizeLimitBytes: limitBytes,
         tool: _externalToolName(toolName)
     ]
-    if (result instanceof Map) {
-        int count = 0
-        for (entry in (result as Map).entrySet()) {
-            String key = entry.key?.toString()
-            def value = entry.value
-            boolean outcome = key == "success" || key == "partial"
-            if (outcome ? value instanceof Boolean : (count < 4 && key?.endsWith("Id") && key.length() <= 32 &&
-                    (value instanceof Number || (value instanceof CharSequence && value.toString().length() <= 64)))) {
-                envelope.put(key, value)
-                if (!outcome) count++
-            }
-        }
-        if (result.isError == true) envelope.isError = true
-        if (result.status instanceof CharSequence && result.status.toString().length() <= 32) envelope.status = result.status.toString()
-        if (result.error instanceof CharSequence) envelope.error = result.error.toString().take(300)
-        if (result.note instanceof CharSequence) envelope.note = result.note.toString().take(300)
-    }
-    envelope.suggestion = _responseTooLargeSuggestion(toolName)
-    return envelope
+    String suggestion = _responseTooLargeSuggestion(toolName)
+    if (!(result instanceof Map)) return envelope + [suggestion: suggestion]
+    Map cut = result as Map
+    ["success", "partial"].each { if (cut.get(it) instanceof Boolean) envelope.put(it, cut.get(it)) }
+    ["isError", "rejoined"].each { if (cut.get(it) == true) envelope.put(it, true) }
+    Map reason = [:]
+    ["status", "error", "message", "note"].each { if (cut.get(it) instanceof CharSequence) reason.put(it, cut.get(it).toString()) }
+    if (cut.errors instanceof List) reason.errors = cut.errors
+    Map full = envelope + reason + [suggestion: suggestion]
+    if (!reason || _responseFitsSizeLimits(full)) return full
+    if (cut.errors instanceof List) envelope.errorCount = (cut.errors as List).size()
+    return envelope + [suggestion: suggestion]
+}
+
+// Measured as _renderToolResult measures a result: the whole JSON-RPC response, and that response escaped once more as
+// the cloud relay carries it.
+private boolean _responseFitsSizeLimits(Map content) {
+    String wire = groovy.json.JsonOutput.toJson(jsonRpcResult(0, [content: [[type: "text", text: groovy.json.JsonOutput.toJson(content)]], isError: true]))
+    return wire.getBytes("UTF-8").length <= _responseSizeLimitBytes() &&
+        groovy.json.JsonOutput.toJson(wire).getBytes("UTF-8").length <= _relayMessageLimitBytes()
 }
 
 // Recovery hints for the responseTooLarge envelope. The default branch gives the narrowing hint to read-only tools and
@@ -12617,7 +12619,7 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 
 - Use the attribute filter to reduce data volume
 
-**Response-size guard.** Every tool result is measured before sending. A result over 99,000 bytes, on the LAN and through the cloud relay alike (the relay drops larger responses), or one whose JSON, escaped once more as the relay carries it, would pass 128,000 bytes (every backslash and quote counts twice), has its content replaced with `{responseTooLarge: true, truncated: true, estimatedBytes, sizeLimitBytes, tool, suggestion}`, plus the cut result's `success` and `partial`, a `status` of up to 32 characters, up to four short top-level ids (`deviceId`, `ruleId`, ...) and the first 300 characters of its `error` and `note`, when it had them. The envelope carries `isError: true` only when the cut result was a failure. On gateway calls, `tool` names the actual sub-tool. For a read, `suggestion` names the knob to narrow with (filters, limit, fields, `saveAs`, or `cursor`): re-issue a narrower call; do not repeat the same one. A write has already run when its result is measured: `success`, `partial` and `status`, when present, are its outcome (`in_progress` means it is still running), so read the target back with the matching read tool instead of repeating the write.
+**Response-size guard.** Every tool result is measured before sending. A result over 99,000 bytes, on the LAN and through the cloud relay alike (the relay drops larger responses), or one whose JSON, escaped once more as the relay carries it, would pass 128,000 bytes (every backslash and quote counts twice), has its content replaced with `{responseTooLarge: true, truncated: true, estimatedBytes, sizeLimitBytes, tool, suggestion}`, plus the cut result's `success`, `partial`, `rejoined`, `status`, `error`, `message`, `note` and `errors`, when it had them (when those are themselves too large to send, `errors` becomes an `errorCount` and the text is dropped). The envelope carries `isError: true` only when the cut result was a failure. On gateway calls, `tool` names the actual sub-tool. For a read, `suggestion` names the knob to narrow with (filters, limit, fields, `saveAs`, or `cursor`): re-issue a narrower call; do not repeat the same one. A write has already run when its result is measured: `success`, `partial` and `status`, when present, are its outcome (`in_progress` means it is still running), so read the target back with the matching read tool instead of repeating the write.
 
 **Cursor pagination.** List tools that take `cursor` return the whole list when it is omitted, subject to the guard. These always return one page: `hub_list_backups` (scope=source), with `hasMore: true` and `nextCursor` when more backups follow; `hub_list_drivers(include='all')`, whose full catalog is too large for one response; and `hub_list_devices` in `format='context'` when `limit` is unset. Pass `cursor: ""` for the first page, then pass each returned `nextCursor` until it is absent. A malformed or out-of-range cursor is rejected as a validation error. Page sizes:
 - 25: `hub_list_hpm_packages`.
@@ -13208,7 +13210,7 @@ Devices become unassigned (not deleted); the result reports `devicesUnassigned`.
 
 The cloud relay can end a request while the hub keeps working; a modern client continues the call by itself. Each slow-operation response (`in_progress`, `continuation_limit`, `too_many_writes_in_flight`, `slow_read_timeout`) says what to do next.
 
-- Make writes one at a time and split a large Rule Machine change batch; parallel writes are refused once the hub's write cap is full.
+- Make writes one at a time and split a large Rule Machine change batch; parallel writes are refused once the hub's write cap is full. Reads may go in parallel with each other, but not alongside a write or a change to the MCP device selection: wait for the write to finish, then read. A read that overlaps one may fail or describe the hub from before the change.
 - The hub's per-app load limiter refuses an app's calls ("generates excessive hub load") once this app's busy time plus that of the app or device it calls (its own a second time when it calls itself) passes uptime x the hub's threshold. The server watches its own busy time and resets the hub's app runtime statistics before that point. When a call is refused anyway and the automatic reset is on, the statistics are reset and, once the reset answers, a refused read or retry-safe write is repeated once unless half the request's time budget is spent; any other write is not repeated, because it may have run some steps first -- check its target before calling it again. A device command the limiter drops can still report success, so the early reset is what protects device commands; read the device back to confirm. The reset clears the Logs > App Stats tab for every app, not only this one, and restarts every app's limiter count; Device Stats are not touched. The guard watches only this app's own total, so a busy app or device it calls can still trip the limiter first. The automatic reset can be turned off under Advanced settings ("Reset the hub's app runtime statistics automatically", default on) and only runs while the Write master is on. To reset the statistics by hand, use hub_delete_logs(mode='appRuntimeStats', confirm=true); it returns this app's App Stats row before and after.
 - A write that fails with no result body, or whose response is lost, may still be running on the hub or may already have finished. Wait about 15 seconds. A continuation write from a 2026-07-28 client shows in `recentWrites` in `hub_get_info`, and an identical repeat while it is still active joins it instead of running it twice. Every other write leaves started and finished records in `hub_get_logs(mode="mcp", component="write")`, each carrying the JSON-RPC id you sent and the outcome (completed, failed, partial, accepted or unknown). A missing record does not prove the write never ran: read the target before repeating it, because repeating a finished write performs it again.
 '''

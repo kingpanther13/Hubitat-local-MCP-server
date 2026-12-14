@@ -335,7 +335,7 @@ class DeviceMrtrSpec extends ToolSpecBase {
         inner.responseTooLarge == true
         inner.tool == 'hub_get_rule'
         inner.success == success
-        inner.ruleId == 7
+        !inner.containsKey('ruleId')
         !inner.containsKey('actions')
         inner.suggestion == script._responseTooLargeSuggestion('hub_get_rule')
 
@@ -343,7 +343,7 @@ class DeviceMrtrSpec extends ToolSpecBase {
         success << [true, false]
     }
 
-    def "an oversized background read is cut from the token-redacted result, so a token split by the cut never leaks"() {
+    def "a token in the reason an oversized background read keeps is redacted"() {
         given:
         settingsMap.redactAccessTokens = true
         script.metaClass.toolGetNativeRule = { Map ruleArgs ->
@@ -362,7 +362,7 @@ class DeviceMrtrSpec extends ToolSpecBase {
         then:
         done.result.isError == true
         inner.responseTooLarge == true
-        inner.error.length() == 300
+        inner.error.startsWith('E' * 270)
         inner.error.contains('***redacted')
         !groovy.json.JsonOutput.toJson(done).contains('SSS')
     }

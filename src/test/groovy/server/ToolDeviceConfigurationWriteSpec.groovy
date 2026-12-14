@@ -704,6 +704,48 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
         !JsonOutput.toJson(result).contains('fixture-token')
     }
 
+    // Issue 607 item 4: echoing a long value pushed the result past the response-size cap, which hid the outcome.
+    def 'a long value is reported by its length, in changes and in a read-back error, so the result stays small (#label)'() {
+        given:
+        def model = fixture()
+        registerFixture(model, true)
+        stubPosts { path, body ->
+            model.device.data.put(body.args[0].value, stored != null && body.args[0].value == 'big' ? stored : body.args[1].value)
+            null
+        }
+
+        when:
+        def result = script.toolUpdateDevice([deviceId: '10', fields: [dataValues: [big: 'Q' * 105000, small: 'ok']]])
+
+        then:
+        JsonOutput.toJson(result).length() < 2000
+        result.success == (stored == null)
+        if (stored == null) {
+            assert result.changes == [[property: 'dataValue.big', newValueLength: 105000], [property: 'dataValue.small', newValue: 'ok']]
+        } else {
+            assert result.errors*.property == ['dataValue.big']
+            assert result.errors[0].error.contains('reads back as a different value of 104999 characters')
+            assert result.changes == [[property: 'dataValue.small', newValue: 'ok']]
+        }
+
+        where:
+        label         | stored
+        'landed'      | null
+        'mismatched'  | 'R' * 104999
+    }
+
+    @Unroll
+    def 'a value of #length characters is #outcome'() {
+        expect:
+        def entry = script._deviceEditValues([property: 'label'], [newValue: 'x' * length], 'label')
+        outcome == 'echoed' ? entry.newValue == 'x' * length : (entry.newValueLength == length && !entry.containsKey('newValue'))
+
+        where:
+        length | outcome
+        998    | 'echoed'
+        999    | 'reported by length'
+    }
+
     // ---- the single read-back ------------------------------------------------------------
 
     @Unroll
