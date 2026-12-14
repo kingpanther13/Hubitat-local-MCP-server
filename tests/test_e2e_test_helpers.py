@@ -108,6 +108,12 @@ def test_event_bookmark_reaches_history_after_expected_zero_refusals(refusal):
         if args["deviceId"] in (0, "0"):
             return _raw_tool_body({"success": False, "isError": True, "error": refusal}, is_error=True)
         assert str(args["deviceId"]) == "42"
+        hours = args.get("hoursBack")
+        # Like the hub: with since, hoursBack is ignored rather than validated.
+        if hours is not None and args.get("since") is None and (
+                not isinstance(hours, (int, float)) or not 0 < hours <= 168):
+            return _raw_tool_body({"success": False, "isError": True, "error":
+                                   "hoursBack must be a number greater than 0 and at most 168"}, is_error=True)
         since = args.get("since")
         explicit = since is not None
         until = args.get("until")
@@ -138,6 +144,20 @@ def test_event_bookmark_reaches_history_after_expected_zero_refusals(refusal):
     assert any(isinstance(call.get("since"), int) for call in calls)
 
 
+
+def _dependents_cursor_refusal(arguments: dict) -> str | None:
+    """The hub's dependentsCursor refusals, for a device whose dependents list is empty."""
+    if "dependentsCursor" not in arguments:
+        return None
+    cursor = arguments["dependentsCursor"]
+    if arguments.get("mode") != "details" or "relationships" not in arguments.get("sections", ["relationships"]):
+        return "dependentsCursor pages relationships.appsUsing: use it with mode='details' and the relationships section."
+    if not isinstance(cursor, str) or not (cursor == "" or cursor.isdigit()):
+        return 'dependentsCursor must be "" for the first page or a prior relationships.dependentsNextCursor.'
+    if cursor not in ("", "0"):
+        return f"dependentsCursor {cursor} is out of range (size=0); use relationships.dependentsNextCursor, or '' for the first page"
+    return None
+
 @pytest.mark.parametrize("result", [
     {"success": True, "source": "location", "events": []},
     {"success": False, "isError": True, "error": "Location event history fetch failed", "source": "location"},
@@ -166,7 +186,14 @@ def test_health_probes_require_completed_bounded_transport(method, failure):
         assert tool == "hub_get_device_health"
         if failure == "relay":
             raise et.McpError("504 Gateway Timeout")
+        if "staleHours" in args:
+            raise et.McpToolError(tool, "Unknown hub_get_device_health argument: staleHours. Note: for devices "
+                                        "with no recent activity use hub_list_devices(staleHours=N)")
+        if not args:
+            raise et.McpToolError(tool, "No check was requested. For devices with no recent activity use "
+                                        "hub_list_devices(staleHours=24)")
         return {"traceroute": {"host": args.get("tracerouteHost"), "output": "route"},
+                "pingGateway": {"output": "3 packets transmitted, 3 received"},
                 "speedtest": {"output": "download complete"}}
 
     runner = et.TestRunner.__new__(et.TestRunner)
@@ -185,16 +212,88 @@ def test_health_probes_require_completed_bounded_transport(method, failure):
         invoke()
 
 
-@pytest.mark.parametrize("failure", [None, "flip", "read", "restore"])
-def test_metadata_mode_switch_is_registered_and_restores_without_catalog(monkeypatch, failure):
+@pytest.mark.parametrize("failure", ["accepts_stale_hours", "bare_call_not_refused", "empty_gateway_section"])
+def test_device_health_traceroute_catches_a_regressed_health_leg(failure):
+    def call_tool(tool, args):
+        assert tool == "hub_get_device_health"
+        if "staleHours" in args and failure != "accepts_stale_hours":
+            raise et.McpToolError(tool, "Unknown hub_get_device_health argument: staleHours. Note: for devices "
+                                        "with no recent activity use hub_list_devices(staleHours=N)")
+        if not args and failure != "bare_call_not_refused":
+            raise et.McpToolError(tool, "No check was requested. For devices with no recent activity use "
+                                        "hub_list_devices(staleHours=24)")
+        if args.get("pingGateway"):
+            return {"pingGateway": {} if failure == "empty_gateway_section" else {"output": "0% packet loss"}}
+        if args.get("tracerouteHost"):
+            return {"traceroute": {"host": args["tracerouteHost"], "output": "route"}}
+        return {"checkedAt": "2026-12-13T00:00:00.000+0000"}
+
+    runner = et.TestRunner.__new__(et.TestRunner)
+    runner.client = SimpleNamespace(
+        call_tool=call_tool, _last_continuation_rounds=0, _last_logical_elapsed=1.0,
+        _last_http_legs=[(1.0, 200, True)],
+    )
+    with pytest.raises(AssertionError):
+        runner.test_device_health_traceroute()
+
+
+@pytest.mark.parametrize("failure", [None, "slow_leg", "history", "accepts_bad_flag"])
+def test_device_health_recently_resolved_pins_shape_transport_and_refusals(failure):
+    def call_tool(tool, args):
+        assert tool == "hub_get_device_health"
+        flag = args.get("includeTroubleshooting")
+        if flag is not True and failure != "accepts_bad_flag":
+            if flag is not None:
+                raise et.McpToolError(tool, f"includeTroubleshooting must be a boolean (got {flag})")
+            name = "troubleshootingCursor" if "troubleshootingCursor" in args else "resolvedSinceHours"
+            raise et.McpToolError(tool, f"{name} needs includeTroubleshooting=true")
+        hours = args.get("resolvedSinceHours")
+        if hours is not None and not 0 < hours <= 168:
+            raise et.McpToolError(tool, "resolvedSinceHours must be a number above 0 and at most 168")
+        cursor = args.get("troubleshootingCursor")
+        if cursor == "x":
+            raise et.McpToolError(tool, 'troubleshootingCursor must be "" for the first page')
+        if cursor:
+            raise et.McpToolError(tool, f"troubleshootingCursor {cursor} is out of range (size=0)")
+        tc = {"findingsWithheld": 0, "findings": [], "appFindings": [], "generalFindings": [],
+              "settings": {}, "generatedAt": 1765108800000, "monitoredDeviceCount": 0}
+        if failure == "history":
+            tc["history"] = []
+        if cursor is not None:
+            tc["total"] = 0
+        if hours is not None:
+            tc["recentlyResolved"] = [{"findingId": "device:checkin:42", "findingType": "checkin",
+                                       "title": "Kitchen", "firstSeenAt": 1, "resolvedAt": 2}]
+        return {"troubleshootingCenter": tc}
+
+    runner = et.TestRunner.__new__(et.TestRunner)
+    runner.client = SimpleNamespace(
+        call_tool=call_tool, _last_continuation_rounds=3, _last_logical_elapsed=12.0,
+        _last_http_legs=[(10.1 if failure == "slow_leg" else 4.0, 200, True)] * 3,
+    )
+    if failure is None:
+        runner.test_device_health_recently_resolved()
+    else:
+        with pytest.raises(AssertionError):
+            runner.test_device_health_recently_resolved()
+
+
+@pytest.mark.parametrize("failure", [None, "flip", "list", "read", "restore"])
+def test_metadata_mode_switch_is_registered_and_restores(monkeypatch, failure):
     name = "test_metadata_after_mode_switch"
     assert ("infrastructure", name, name) in et.TEST_REGISTRY
     client = et.HubitatMcpClient("http://hub.invalid", "1", "unused")
-    gateway, restores, missing, searches = True, 0, 0, 0
+    gateway, restores, missing, searches, lists = True, 0, 0, 0, 0
 
     def send(method, params=None, **_kwargs):
-        nonlocal gateway, restores, missing, searches
-        assert method == "tools/call", "mode regression must not fetch tools/list"
+        nonlocal gateway, restores, missing, searches, lists
+        if method == "tools/list":
+            assert not gateway, "only the flat catalog is read"
+            lists += 1
+            if failure == "list":
+                raise et.McpError("Response too large")
+            return {"tools": [{"name": "hub_list_rooms"}, {"name": "hub_get_info"}]}
+        assert method == "tools/call"
         tool, args = params["name"], params["arguments"]
         if tool == "hub_update_mcp_settings":
             wanted = args["settings"]["useGateways"]
@@ -226,12 +325,12 @@ def test_metadata_mode_switch_is_registered_and_restores_without_catalog(monkeyp
     monkeypatch.setattr(et.time, "sleep", lambda _seconds: None)
     runner = object.__new__(et.TestRunner)
     runner.client = client
-    if failure in {"flip", "read"}:
-        with pytest.raises(et.McpError, match=r"lost mode-change response|flat read failure"):
+    if failure in {"flip", "list", "read"}:
+        with pytest.raises(et.McpError, match=r"lost mode-change response|Response too large|flat read failure"):
             getattr(runner, name)()
     else:
         getattr(runner, name)()
-        assert (missing, searches) == (2, 1)
+        assert (missing, searches, lists) == (2, 1, 1)
     assert gateway
     assert restores == (2 if failure == "restore" else 1)
 
@@ -463,6 +562,15 @@ def test_bypass_boundary_preserves_existing_preferences_and_requires_unknown_nam
             if name == "hub_list_devices":
                 assert arguments == {"scope": "all", "labelFilter": f"{et.SCAFFOLD_PREFIX}Configuration_StandaloneBypass"}
                 return {"devices": [{"id": "10", "mcpAuthorized": True}]}
+            if name == "hub_get_device" and _dependents_cursor_refusal(arguments):
+                raise et.McpToolError("hub_get_device", _dependents_cursor_refusal(arguments))
+            if name == "hub_get_device" and arguments.get("sections") == ["relationships"]:
+                page = {"appsUsing": [{"id": 2, "source": "platform", "notAddedByUser": True}],
+                        "appsUsingCount": 1, "parentApp": None}
+                if "dependentsCursor" in arguments:
+                    page["dependentsTotal"] = 1
+                return {"id": "10", "sections": {"relationships": page},
+                        "references": {"events": {"tool": "hub_list_device_events"}}}
             if name == "hub_get_device":
                 if arguments.get("mode") == "configuration":
                     assert arguments.get("fields") == ["label"]
@@ -477,8 +585,6 @@ def test_bypass_boundary_preserves_existing_preferences_and_requires_unknown_nam
                         "commands": [{"name": "captureConfiguration"}]}
             if name == "hub_list_device_events":
                 return {"events": [], "count": 0}
-            if name == "hub_list_device_dependents":
-                return {"deviceId": "10", "appsUsing": []}
             if name == "hub_call_device_command":
                 assert arguments["command"] == "captureConfiguration"
                 native_observations.append({"nonce": arguments["parameters"][0]})
@@ -534,7 +640,7 @@ def test_bypass_boundary_preserves_existing_preferences_and_requires_unknown_nam
     assert dashboard_calls == _BOUNDARY_DASHBOARD_CALLS
     assert denied_tools == ["hub_get_device", "hub_get_device", "hub_list_device_events",
                             "hub_update_device", "hub_call_device_command",
-                            "hub_list_device_dependents"] + (["hub_get_device"] if rejection == "unknown" else [])
+                            "hub_get_device"] + (["hub_get_device"] if rejection == "unknown" else [])
     assert bypass_changes == [True, False, True, False, True, False]
     assert rooms.calls == ROOM_SELECTION_CALLS and rooms.rooms == {}
     assert rooms.device_calls == STALE_DEVICE_CALLS
@@ -657,14 +763,21 @@ def test_bypass_boundary_restores_exact_native_label_after_a_committed_rename_fa
             if name == "hub_list_devices":
                 assert arguments == {"scope": "all", "labelFilter": f"{et.SCAFFOLD_PREFIX}Configuration_StandaloneBypass"}
                 return {"devices": [{"id": "10", "mcpAuthorized": True}]}
+            if name == "hub_get_device" and _dependents_cursor_refusal(arguments):
+                raise et.McpToolError("hub_get_device", _dependents_cursor_refusal(arguments))
+            if name == "hub_get_device" and arguments.get("sections") == ["relationships"]:
+                page = {"appsUsing": [{"id": 2, "source": "platform", "notAddedByUser": True}],
+                        "appsUsingCount": 1, "parentApp": None}
+                if "dependentsCursor" in arguments:
+                    page["dependentsTotal"] = 1
+                return {"id": "10", "sections": {"relationships": page},
+                        "references": {"events": {"tool": "hub_list_device_events"}}}
             if name == "hub_get_device":
                 if arguments.get("mode") == "configuration":
                     return {"editableFields": [{"name": "label", "valuePresent": True, "value": current_label}]}
                 return {"id": "10", "name": "Fallback name", "label": "Summary fallback", "commands": []}
             if name == "hub_list_device_events":
                 return {"events": [], "count": 0}
-            if name == "hub_list_device_dependents":
-                return {"deviceId": "10", "appsUsing": []}
             if name == "hub_update_device" and "label" in arguments.get("fields", {}):
                 current_label = arguments["fields"]["label"]
                 label_attempts.append(current_label)
@@ -695,7 +808,7 @@ def test_bypass_boundary_restores_exact_native_label_after_a_committed_rename_fa
     assert dashboard_calls == _BOUNDARY_DASHBOARD_CALLS
     assert denied_tools == ["hub_get_device", "hub_get_device", "hub_list_device_events",
                             "hub_update_device", "hub_call_device_command",
-                            "hub_list_device_dependents"]
+                            "hub_get_device"]
     assert bypass_changes == [True, False, True, False, True, False]
     assert rooms.calls == ROOM_SELECTION_CALLS and rooms.rooms == {}
     assert rooms.device_calls == STALE_DEVICE_CALLS and rooms.on_hub == {"10"}

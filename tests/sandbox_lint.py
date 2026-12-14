@@ -2194,7 +2194,7 @@ def _run_envelope_parity_self_test() -> int:
 
 def check_read_write_split(src_override: str | None = None) -> list[dict]:
     """Enforce BOTH directions of the gateway read/write-split invariant
-    (AGENTS.md "Gateway read/write split" -- a hard CI failure):
+    (docs/agents/tool-design.md "Gateway read/write split" -- a hard CI failure):
 
       (A) No stranded read. Every tool in getReadOnlyToolNames() MUST be
           reachable from a hub_read_* gateway OR be a flat top-level tool. It may
@@ -2352,7 +2352,7 @@ def check_read_write_split(src_override: str | None = None) -> list[dict]:
             "rule": "read-write-split-stranded-read",
             "message": (
                 f"Read-only tool '{tool}' is reachable {where}; it is in NO hub_read_* gateway and is "
-                f"not a flat top-level tool. AGENTS.md 'Gateway read/write split' makes this a hard "
+                f"not a flat top-level tool. docs/agents/tool-design.md 'Gateway read/write split' makes this a hard "
                 f"failure: a read-only tool MUST be in a hub_read_* gateway (multi-gateway membership "
                 f"alongside a hub_manage_* gateway is fine) or be flat. Fix: add '{tool}' to the "
                 f"matching hub_read_* gateway's tools[] list, or -- if it is actually a write -- remove "
@@ -5339,7 +5339,7 @@ def main() -> int:
 
     # Enforce the gateway read/write-split invariant: a read-only tool must be
     # reachable from a hub_read_* gateway or be flat -- NEVER stranded behind only
-    # a hub_manage_* gateway (AGENTS.md "Gateway read/write split"). Catches the
+    # a hub_manage_* gateway (docs/agents/tool-design.md "Gateway read/write split"). Catches the
     # "a read got added to a manage gateway but never surfaced on the read side"
     # class, which mislabels the read as a write and hides it from the read path.
     all_findings.extend(check_read_write_split())

@@ -595,11 +595,15 @@ class ToolManageLogsSpec extends ToolSpecBase {
         def after = script.toolGetHubLogs([mode: 'locationEvents', since: '2009-02-13T22:00:00.000+0000'])
         def slice = script.toolGetHubLogs([mode: 'locationEvents', since: '2009-02-13T20:00:00.000+0000', until: '2009-02-13T22:00:00.000+0000'])
         def relative = script.toolGetHubLogs([mode: 'locationEvents', since: '2h'])
+        def seconds = script.toolGetHubLogs([mode: 'locationEvents', since: '7200s'])
+        def signed = script.toolGetHubLogs([mode: 'locationEvents', since: '-2h'])
 
         then:
         after.entries*.name == ['mode']
         slice.entries*.name == ['hsmStatus', 'variable:guestCount']
         relative.entries*.name == ['mode', 'hsmStatus']
+        seconds.entries*.name == relative.entries*.name
+        signed.entries*.name == relative.entries*.name
     }
 
     def "hub_get_logs event rows whose date cannot be read stay and are counted"() {
@@ -702,6 +706,10 @@ class ToolManageLogsSpec extends ToolSpecBase {
         'devices'        | [sortBy: 'totalMs']             || 'sortBy must be one of'
         'past'           | [since: '31d']                  || '30d cap'
         'past'           | [since: '43201m']               || '30d cap'
+        'past'           | [since: '2592001s']             || '30d cap'
+        'past'           | [since: '+2h']                  || "use a relative age like '90s', '30m', '2h' or '1d'"
+        'past'           | [since: '- 2h']                 || 'Cannot parse since'
+        'past'           | [since: '--2h']                 || 'Cannot parse since'
         'locationEvents' | [since: '999999999999999d']     || '30d cap'
         'past'           | [until: '9999999999999999999m'] || '30d cap'
         'past'           | [since: 'yesterday']            || 'Cannot parse since'
@@ -2782,6 +2790,8 @@ class ToolManageLogsSpec extends ToolSpecBase {
         [pattern: '^write$']                                       || ['hub_set_variable started']
         [patterns: ['validation', 'saved']]                        || ['Validation error in hub_get_logs', 'settings saved']
         [patterns: ['server', 'saved'], patternMode: 'all']        || ['settings saved']
+        [pattern: 'VALIDATION', patterns: ['saved']]               || ['Validation error in hub_get_logs', 'settings saved']
+        [pattern: 'server', patterns: ['hub_'], patternMode: 'all']  || ['Validation error in hub_get_logs']
         [pattern: 'hub_', level: 'warn']                           || ['hub_set_variable started']
         [pattern: 'no such line']                                  || []
         [pattern: 'error in\\x20hub_|\\07']                       || ['Validation error in hub_get_logs']
