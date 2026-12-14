@@ -736,6 +736,7 @@ Map _revokeClientToken(String id) {
     if (!revoked) return [success: false, error: "'${client.label}' was not revoked: its token is still in the hub's token list. Try Revoke again."]
     _retireAccessToken(client.token)
     _saveClientToken(id, null)
+    _nfForgetCaller(id)
     ["clientTools", "clientRead", "clientWrite", "clientLocal", "clientCloud", "clientToolNumber"].each {
         app.removeSetting("${it}_${id}".toString())
     }
@@ -11608,6 +11609,9 @@ private Map _rmForceDeleteApp(Integer appId) {
     if (resp?.status != null && resp.status >= 400) {
         throw new IllegalArgumentException("forcedelete failed for app ${appId}: status=${resp.status}")
     }
+    // Kept form pages of the app and of the children deleted with it would hold shared-cache slots and post to nothing.
+    _nfForgetApp(appId, true)
+    _nfForgetGoneApps()
     return resp
 }
 

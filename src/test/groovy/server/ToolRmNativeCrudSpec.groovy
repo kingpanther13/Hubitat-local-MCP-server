@@ -614,7 +614,10 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         contextsField.accessible = true
         Map contexts = contextsField.get(null) as Map
         contexts.clear()
-        contexts.putAll([a: [appId: 200L, expires: Long.MAX_VALUE, bytes: 10], b: [appId: 201L, expires: Long.MAX_VALUE, bytes: 10]])
+        contexts.putAll([a: [appId: 200L, expires: Long.MAX_VALUE, bytes: 10], b: [appId: 201L, expires: Long.MAX_VALUE, bytes: 10],
+                         c: [appId: 300L, expires: Long.MAX_VALUE, bytes: 10]])
+        // 300 is a child the force delete removed with its parent.
+        script.metaClass.getAppByAppId = { id -> id?.toString() == '300' ? null : [appType: [name: 'Rule-5.1', namespace: 'hubitat']] }
 
         when:
         def result = script.toolDeleteNativeApp([appId: 200, force: true, confirm: true])
@@ -645,6 +648,37 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
 
         cleanup:
         contexts?.clear()
+    }
+
+    def "a soft delete drops every caller's kept form page of the app only when the hub deletes it: #label"() {
+        given:
+        enableWrite()
+        hubGet.register('/installedapp/configure/json/200') { params -> ruleConfigJson(200, "to-delete") }
+        hubGet.register('/installedapp/statusJson/200') { params -> statusJson(200) }
+        hubGet.register('/installedapp/delete/200') { params -> JsonOutput.toJson(answer) }
+        def files = [:]
+        script.metaClass.uploadHubFile = { String fn, byte[] b -> files.put(fn, b) }
+        script.metaClass.downloadHubFile = { String fn -> files.get(fn) }
+        def contextsField = script.class.getDeclaredField('NATIVE_FORM_CONTEXTS')
+        contextsField.accessible = true
+        Map contexts = contextsField.get(null) as Map
+        contexts.clear()
+        contexts.putAll([a: [appId: 200L, expires: Long.MAX_VALUE, bytes: 10], b: [appId: 201L, expires: Long.MAX_VALUE, bytes: 10]])
+
+        when:
+        def result = script.toolDeleteNativeApp([appId: 200, confirm: true])
+
+        then:
+        result.success == deleted
+        contexts.keySet() == left as Set
+
+        cleanup:
+        contexts?.clear()
+
+        where:
+        label                 | answer                                              | deleted | left
+        'the hub deletes it'  | [success: true]                                     | true    | ['b']
+        'the hub refuses it'  | [success: false, message: 'app has child devices'] | false   | ['a', 'b']
     }
 
     def "delete_rm_rule reports a structured refusal when the pre-delete snapshot cannot be taken"() {

@@ -2026,24 +2026,62 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         [named, unnamed].every { reply ->
             reply.page.name == 'edit' && reply.page.title.length() < 1000 && reply.page.title.startsWith('T' * 200) && reply.page.title.contains('characters cut') &&
-                reply.fields*.name == ['f1'] && reply.controls*.controlId == ['b1||', 'b2||'] && reply.responseLimitNote.endsWith('and cuts the middle of the page title; the steps listed in completed ran.')
+                reply.fields == result.fields && reply.controls == result.controls && !reply.containsKey('compact') &&
+                reply.responseLimitNote == 'This page is kept for the next call, but this reply would pass the response limit, so it cuts the middle of the page title.'
         }
-        named.controls[0] == result.controls[0]
-        !unnamed.controls[0].containsKey('kind')
     }
 
-    def 'a page left out of a shared cache past 96 KiB comes back whole, with fewer than eight callers'() {
-        given:
-        cachedContexts().putAll((1..3).collectEntries { n -> [("other${n}".toString()): [appId: 99L, expires: Long.MAX_VALUE, bytes: 32768]] })
+    def 'a long page title is cut before the controls named in controlsFor are dropped, and then left out before them'() {
+        given: 'a named control whose title leaves room for the outcome and the page name, but not for a cut page title'
+        int room = script._responseSizeLimitBytes() - 2048
+        Map control = [controlId: 'b1||', title: '', kind: 'button', submitOnChange: true]
+        Map bare = [success: true, appId: 42, completed: [[kind: 'open', page: 'edit']], page: [name: 'edit'], compact: true, controls: [control],
+            responseLimitNote: "This page is kept for the next call. The page is too large to show within the response limit, so this reply leaves out its fields, its messages, its controlIds, unsupported, the page's title and every control except those named in controlsFor; the steps listed in completed ran."]
+        control.title = 'B' * (room - (script._toolResultEnvelopeBytes(bare) as int) - 50)
+        Map result = [success: true, appId: 42, completed: [[kind: 'open', page: 'edit']], page: [name: 'edit', title: 'T' * 120000], unsupported: [], messages: [],
+            fields: [], controls: [control]]
         when:
+        def reply = script._nfFitRetained(result, 'appId', [], ['b1||'])
+        then:
+        reply.page == [name: 'edit']
+        reply.controls == result.controls
+        reply.responseLimitNote.contains("its fields, its messages, its controlIds, unsupported, the page's title and every control except those named in controlsFor")
+    }
+
+    def 'a page that would take the shared cache past 96 KiB comes back whole and unkept, and one that brings it to exactly 96 KiB is kept'() {
+        given: 'the page\'s own kept size, then four other callers whose pages, each within the per-page bound, leave exactly room for it'
+        assert open().success
+        int size = cachedContexts().values().first().bytes as int
+        Closure seed = { int extra ->
+            cachedContexts().clear()
+            cachedContexts().putAll((1..3).collectEntries { n -> [("other${n}".toString()): [appId: 99L, expires: Long.MAX_VALUE, bytes: 24576]] })
+            cachedContexts().put('other4', [appId: 99L, expires: Long.MAX_VALUE, bytes: 98304 - 3 * 24576 - size + extra])
+        }
+        when:
+        seed(0)
+        def fitting = open()
+        seed(1)
         def result = open()
         then:
+        fitting.success && fitting.completed == [[kind: 'open', page: 'edit']] && !fitting.containsKey('notRetained')
         result.success && result.completed == [[kind: 'open', page: 'edit', retained: false]]
         result.notRetained.full == true && result.notRetained.reason.startsWith('the shared form cache is full: it would pass 96 KiB with this page')
-        result.notRetained.cachedBytes == 98304 && result.notRetained.cachedCallers == 3 && result.notRetained.bytes > 0
+        result.notRetained.cachedBytes == 98304 - size + 1 && result.notRetained.cachedCallers == 4 && result.notRetained.bytes == size
         !result.containsKey('compact') && result.controls.find { it.controlId == 'apply||clicked' }.kind == 'button'
         result.oversizedNote.startsWith('The shared form cache is full, so this page is not kept between calls and ran within this call only.')
-        cachedContexts().keySet() == ['other1', 'other2', 'other3'] as Set
+        cachedContexts().keySet() == ['other1', 'other2', 'other3', 'other4'] as Set
+    }
+
+    def 'a page left out of a full shared cache whose reply passes the limit is shortened under oversizedNote, keeping why it was not kept'() {
+        given:
+        Map result = [success: true, appId: 42, completed: [[kind: 'open', page: 'edit', retained: false]], page: [name: 'edit'], unsupported: [],
+            notRetained: [reason: 'the shared form cache is full', full: true], oversizedNote: 'The shared form cache is full, so this page is not kept.',
+            messages: ['M' * 120000], fields: [], controls: [[controlId: 'b1||', title: 'One', kind: 'button', submitOnChange: true]]]
+        when:
+        def reply = script._nfFitRetained(result, 'appId', [], [])
+        then:
+        !reply.containsKey('messages') && reply.controls == result.controls && !reply.containsKey('responseLimitNote')
+        reply.oversizedNote == "The shared form cache is full, so this page is not kept. This reply would pass the response limit, so it leaves out the page's messages."
     }
 
     def 'controlsFor keeps a named control\'s whole title where the others are shortened, through dispatch (#tool, useGateways=#useGateways)'() {

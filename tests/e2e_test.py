@@ -7182,8 +7182,8 @@ def updated() {}
             assert dense_again.get("success") is True and app_state().get("pressed") == "dense_activation_toggle_7", \
                 f"pressing against the kept densePage failed: {sorted(dense_again)} {app_state().get('pressed')!r}"
 
-            # titlePage: kept, but its title alone passes the limit, so the title is cut in the middle and the page
-            # comes back compact; the control named in controlsFor comes back whole, kind included.
+            # titlePage: kept, but its title alone passes the limit, so the title is cut in the middle and the rest of
+            # the page comes back as it is; t1 comes back whole, kind included.
             titled = self._native_app("form", {"steps": [{"kind": "open", "page": "titlePage"}], "controlsFor": ["t1||"]}, app_id, tolerant=True)
             t1 = next((c for c in titled.get("controls") or [] if c.get("controlId") == "t1||"), {})
             page_title = str((titled.get("page") or {}).get("title"))

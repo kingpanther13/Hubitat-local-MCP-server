@@ -12,7 +12,15 @@ private String _nfEntities(String value) {
     value.replace('&quot;', '"').replace('&#39;', "'").replace('&apos;', "'").replace('&lt;', '<').replace('&gt;', '>').replace('&nbsp;', ' ').replace('&amp;', '&')
 }
 private String _nfKey(Long id) { "${app?.id}:${id}".toString() }
-private String _nfCallerKey() { "${app.id}:caller:${callerClient == null ? 'main' : 'client:' + callerClient.id}".toString() }
+private String _nfCallerKey() { _nfClientKey(callerClient == null ? null : callerClient.id) }
+private String _nfClientKey(Object clientId) { "${app.id}:caller:${clientId == null ? 'main' : 'client:' + clientId}".toString() }
+
+// Drops a revoked client's kept page and record, which nothing can use again.
+void _nfForgetCaller(Object clientId) {
+    String key = _nfClientKey(clientId)
+    NATIVE_FORM_CONTEXTS.remove(key)
+    NATIVE_FORM_OVERSIZED.remove(key)
+}
 
 private Map _nfJson(Object value) {
     def parsed
@@ -366,6 +374,17 @@ void _nfForgetApp(Object id, Boolean all) {
     }
 }
 
+// Drops every caller's kept pages of apps no longer installed (a force-delete's children go with their parent).
+void _nfForgetGoneApps() {
+    for (Map kept in [NATIVE_FORM_CONTEXTS, NATIVE_FORM_OVERSIZED]) {
+        kept.entrySet().each { entry ->
+            def gone = false
+            try { gone = getAppByAppId(entry.value.appId as Long) == null } catch (Exception unread) { }
+            if (gone) kept.remove(entry.key, entry.value)
+        }
+    }
+}
+
 // Drops every caller's kept pages of every app: a renamed or deleted hub variable or mode leaves every selector of them stale.
 void _nfForgetAllApps(String name, String kind = 'hub variable', Object id = null) {
     int dropped = NATIVE_FORM_CONTEXTS.size()
@@ -568,9 +587,8 @@ private Map _nfMaskPage(Map pub, Map pageMask) {
 // The form is not closed: the page is not kept.
 private Map _nfOversizedReply(Map pub, Map notRetained, List optionsFor, List controlsFor) {
     if (!notRetained) return pub
-    if (notRetained.full) return pub + [notRetained: notRetained, oversizedNote: "The shared form cache is full, so this page is not kept between calls and ran within this call only. To change it: ${_nfOneCallAdvice()}".toString()]
-    _nfCompactPage(pub, optionsFor, controlsFor) + [notRetained: notRetained, compact: true,
-           oversizedNote: "This page is too large to keep between calls, so it ran within this call only. To change it: ${_nfOneCallAdvice()}".toString()]
+    String note = "${notRetained.full ? 'The shared form cache is full, so this page is not kept between calls and' : 'This page is too large to keep between calls, so it'} ran within this call only. To change it: ${_nfOneCallAdvice()}".toString()
+    notRetained.full ? pub + [notRetained: notRetained, oversizedNote: note] : _nfCompactPage(pub, optionsFor, controlsFor) + [notRetained: notRetained, compact: true, oversizedNote: note]
 }
 
 // Replaces the page's controls and fields with their compact forms, in place; a control named in controlsFor stays whole.
@@ -626,24 +644,24 @@ private Map _nfFit(Map result, String idKey, List optionsFor, shape, List contro
             Map note = base.note == null ? [:] : [note: _cutTextMiddle(base.note, 3000, 500, 500, null)]
             return [base, base + note, base + error, base + error + note].find(fits) ?: _nfMinimalReply(result, idKey, fits, null)
         }
+        // A page title is cut as a message is, first, so a long one cannot crowd out the page's content.
+        def titleCut = result.page instanceof Map && result.page.title instanceof CharSequence && result.page.title.length() > 360
+        if (titleCut) result = result + [page: result.page + [title: _cutTextMiddle(result.page.title, 200, 100, 60, null)]]
+        String cutTitle = titleCut ? ', and cuts the middle of the page title' : ''
         if (shape == 2) {
             Map compact = _nfCompactPage(new LinkedHashMap(result), optionsFor, controlsFor) + [compact: true]
             Map trimmed = new LinkedHashMap(compact), base = new LinkedHashMap(result)
             trimmed.remove('messages')
             base.remove('messages')
-            String summary = 'gives the page in compact form (no field descriptions, long option lists or download contents; each control keeps only what a caller needs, except one named in controlsFor)'
+            String summary = 'gives the page in compact form (no field descriptions, long option lists or download contents; each control keeps only what a caller needs, except those named in controlsFor)'
             def messages = result.messages instanceof List && !result.messages.isEmpty()
-            Map candidate = _nfFirstFit([[result, null], messages ? [base, "leaves out the page's messages"] : null,
-                [compact, summary], messages ? [trimmed, "${summary}, without its messages"] : null],
+            Map candidate = _nfFirstFit([[result, titleCut ? 'cuts the middle of the page title' : null], messages ? [base, "leaves out the page's messages${cutTitle}"] : null,
+                [compact, "${summary}${cutTitle}"], messages ? [trimmed, "${summary}, without its messages${cutTitle}"] : null],
                 result.oversizedNote ? 'oversizedNote' : 'responseLimitNote', "${result.oversizedNote ? result.oversizedNote + ' This reply' : 'This page is kept for the next call, but this reply'} would pass the response limit, so it", '.', fits)
             if (candidate) return candidate
             result = compact
         }
         Map outcome = result.findAll { k, v -> k in ['success', idKey, 'completed', 'backup', 'closed', 'notRetained', 'compact', 'page', 'localVariablesError', 'defaultsPosted', 'defaultsNotPosted', 'labelRestored', 'note', 'fieldsNotLanded', 'error'] }
-        // A page title is cut as a message is, so a long one cannot crowd out the page's content.
-        def titleCut = outcome.page instanceof Map && outcome.page.title instanceof CharSequence && outcome.page.title.length() > 360
-        if (titleCut) outcome.page = outcome.page + [title: _cutTextMiddle(outcome.page.title, 200, 100, 60, null)]
-        String cutTitle = titleCut ? ', and cuts the middle of the page title' : ''
         // A control named in controlsFor stays whole at every step that lists controls, and on its own after them.
         List wanted = controlsFor ?: [], named = result.controls.findAll { it.controlId in wanted }
         Map titled = [controls: result.controls.collect { Map control ->
@@ -664,6 +682,7 @@ private Map _nfFit(Map result, String idKey, List optionsFor, shape, List contro
             [outcome + titled, "its fields and messages and ${shortened}${cutTitle}"],
             [outcome + ids, "its fields, its messages and ${dropped}${cutTitle}"],
             named ? [outcome + [controls: named], "its fields, its messages, its controlIds, unsupported and every control except those named in controlsFor${cutTitle}"] : null,
+            named ? [outcome + [page: [name: result.page?.name], controls: named], "its fields, its messages, its controlIds, unsupported, the page's title and every control except those named in controlsFor"] : null,
             [outcome, "its fields, its messages, its controls, its controlIds and unsupported (${named ? 'the controls named in controlsFor too, so name fewer' : wanted ? 'no controlId in controlsFor is on this page, so name ones that are' : 'name the controls you need in controlsFor to get them'}, or change this page in the hub's own UI)${cutTitle}"]],
             result.oversizedNote ? 'oversizedNote' : 'responseLimitNote',
             "${result.oversizedNote ?: 'This page is kept for the next call.'} The page is too large to show within the response limit, so this reply leaves out",
