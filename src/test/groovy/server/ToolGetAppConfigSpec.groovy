@@ -1641,6 +1641,14 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         'http://h/w?q=a?b&room=den'                             | 'http://h/w?q=a?b&room=den'
         'http://h/a?q=?apikey=X&room=den'                       | 'http://h/a?q=?apikey=***redacted (password)***&room=den'
         'http://h/t?access_token=T?psw=x&room=den'              | 'http://h/t?access_token=T?psw=***redacted (password)***&room=den'
+        'http://u:VIS;token=SEC@cam.invalid/x'                  | 'http://u:***redacted (password)***@cam.invalid/x'
+        'http://u:VIS&key=SEC@cam.invalid/x?psw=pw'             | 'http://u:***redacted (password)***@cam.invalid/x?psw=***redacted (password)***'
+        // A secret value holding a URL with a password is masked whole, not cut at that password's marker.
+        'http://o/?token=PRE://u:pw@in/TAILSECRET&room=den'    | 'http://o/?token=***redacted (password)***&room=den'
+        // A whole marker is left as it is; a value that only starts with one is masked like any other.
+        'http://o/?token=***redacted (password)***&room=den'   | 'http://o/?token=***redacted (password)***&room=den'
+        'http://o/?token=***redactedSECRET&room=den'            | 'http://o/?token=***redacted (password)***&room=den'
+        'http://o/?token=***redacted (password)***SECRET&r=1'  | 'http://o/?token=***redacted (password)***&r=1'
         'GET http://h/x?psw=ab?cd<br>then'                      | 'GET http://h/x?psw=***redacted (password)***<br>then'
         // Every nested query is judged, however deep.
         'http://h/?a=?b=?c=?apikey=SECRET'                      | 'http://h/?a=?b=?c=?apikey=***redacted (password)***'
@@ -1667,6 +1675,23 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         'http://u:***redacted (password)***@h/x?psw=***redacted (password)***&room=den' | 'http://u:***redacted (password)***@h/x?psw=***redacted (password)***&room=den'
     }
 
+    // With Hide access tokens on, an access token holding a URL with a password is masked whole, not cut at that password.
+    def "an access token holding a URL password is masked whole with Hide access tokens on (#tokens)"() {
+        given:
+        settingsMap.redactAccessTokens = tokens
+
+        expect:
+        String masked = script._ruleSecretsMasked(url, [names: [], codes: []])
+        // The result renderer runs the token pass only with the setting on.
+        (tokens ? script._redactAccessTokens(masked) : masked) == expected
+
+        where:
+        tokens | url                                                        | expected
+        true   | 'http://h/?access_token=http://u:pw@i.invalid/TAIL&x=1'   | 'http://h/?access_token=***redacted (access token)***&x=1'
+        true   | 'http://h/?access_token=***redacted (access token)***&x=1' | 'http://h/?access_token=***redacted (access token)***&x=1'
+        false  | 'http://h/?access_token=http://u:pw@i.invalid/TAIL&x=1'   | 'http://h/?access_token=http://u:***redacted (password)***@i.invalid/TAIL&x=1'
+    }
+
     // Every appState string and string local is scanned, so a long one must not cost quadratic time or the stack.
     def "a 100 KB #shape string is masked in linear time"() {
         when:
@@ -1685,7 +1710,8 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         'nested query values' | 'http://h/x' + ('?a=' * 33000)   | null
         'scheme-like words'   | ('ab://' * 20000)            | null
         'password of @s'      | 'x://u:' + ('p@' * 50000)    | 'x://u:***redacted (password)***@'
-        'masked values'       | ('?psw=***redactedA' * 6000) | null
+        'masked values'       | ('&psw=***redacted (password)***' * 6000) | null
+        'marker-led values'   | ('?psw=***redacted (password)***A' * 6000) | '?psw=***redacted (password)***'
     }
 
     // The secret word starts the parameter name or follows a separator, so a word that merely ends in one is kept.

@@ -3992,6 +3992,96 @@ class TestRunner:
             assert data.get("manufacturerName") == "Zooz", \
                 f"manufacturer 634 (0x027A) must resolve to Zooz: {data}"
             assert data.get("userCode") == "***redacted (password)***", f"userCode must read hidden: {data}"
+            # A URL's user:password@ password and a secret-named query value inside a data value read the marker in the
+            # write's echo and both reads, while the stored value stays whole.
+            url = "http://u:E2EURLPASS@h.invalid/?token=E2EURLTOK&x=1"
+            masked_url = "http://u:***redacted (password)***@h.invalid/?token=***redacted (password)***&x=1"
+            url_write = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"dataValues": {"endpoint": url}}})
+            url_details = self.client.call_tool("hub_get_device", {"deviceId": dev_id, "mode": "details", "sections": ["data"]})
+            url_config = self.client.call_tool("hub_get_device", {"deviceId": dev_id, "mode": "configuration"})
+            for where, payload in (("the update", url_write), ("details", url_details), ("configuration", url_config)):
+                text = json.dumps(payload)
+                assert "E2EURLPASS" not in text and "E2EURLTOK" not in text, f"{where} returned a URL secret in clear: {payload}"
+            assert url_write.get("success") is True and \
+                {r.get("property"): r.get("newValue") for r in url_write.get("changes", [])}.get("dataValue.endpoint") == masked_url, \
+                f"the data value write must land and echo the URL masked: {url_write}"
+            assert ((url_details.get("sections") or {}).get("data") or {}).get("endpoint") == masked_url, f"details: {url_details}"
+            config_data = next((f.get("value") for f in url_config.get("editableFields", []) if f.get("name") == "dataValues"), None) or {}
+            assert config_data.get("endpoint") == masked_url, f"configuration: {config_data}"
+            self._expect_tool_refusal("hub_update_device", {"deviceId": dev_id, "fields": {"label": f"{label} ***redacted (password)***"}},
+                                      "Ask the user for the full text")
+            # A device's label is shown as stored, in the configuration read and a rename's change.
+            url_label = f"{label} http://u:E2ELBLPW@h.invalid/"
+            try:
+                relabel = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"label": url_label}})
+                label_config = self.client.call_tool("hub_get_device", {"deviceId": dev_id, "mode": "configuration", "fields": ["label"]})
+                label_identity = self.client.call_tool("hub_get_device", {"deviceId": dev_id, "mode": "details", "sections": ["identity"], "fields": ["label"]})
+            finally:
+                self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"label": label}})
+            assert relabel.get("success") is True and \
+                [(r.get("oldValue"), r.get("newValue"), "note" in r) for r in relabel.get("changes", []) if r.get("property") == "label"] == [(label, url_label, False)], \
+                f"a rename must show the label as stored: {relabel}"
+            assert [f.get("value") for f in label_config.get("editableFields", []) if f.get("name") == "label"] == [url_label], \
+                f"the configuration read must show the label as stored: {label_config}"
+            assert ((label_identity.get("sections") or {}).get("identity") or {}).get("label") == url_label, \
+                f"an identity read narrowed by fields must show the label as stored: {label_identity}"
+            # A URL parameter the setting-name test does not call a credential (a bare key, a hardware pin) stays, so
+            # the note reads as stored and can be edited.
+            esp = "ESP relay: http://esp.local/set?led_pin=13&key=brightness&sort=asc"
+            for notes in (esp, esp + " edited"):
+                esp_write = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"notes": notes}})
+                assert esp_write.get("success") is True and \
+                    [r.get("newValue") for r in esp_write.get("changes", []) if r.get("property") == "notes"] == [notes], \
+                    f"a note with led_pin= and key= must save and read as stored: {esp_write}"
+            # A Device Info field saves the raw URL; a change that shows a masked value says so, on either write.
+            for notes in ("http://u:E2ENOTE1@h.invalid/", "http://u:E2ENOTE2@h.invalid/"):
+                noted = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"notes": notes}})
+                assert noted.get("success") is True and "E2ENOTE" not in json.dumps(noted) and not noted.get("errors") and \
+                    [r.get("note") for r in noted.get("changes", []) if r.get("property") == "notes"] == ["secret parts masked"], \
+                    f"a masked notes change must land and say it was masked: {noted}"
+            listed_notes = self.client.call_tool("hub_list_devices", {"deviceIds": [dev_id], "fields": ["notes"]})
+            assert [d.get("notes") for d in listed_notes.get("devices", [])] == ["http://u:***redacted (password)***@h.invalid/"], \
+                f"hub_list_devices must return notes with the URL password masked: {listed_notes}"
+            # A URL password holding ';token=' is masked whole, its start included.
+            split_pw = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"notes": "http://u:E2EVIS;token=E2ESEC@h.invalid/"}})
+            split_listed = self.client.call_tool("hub_list_devices", {"deviceIds": [dev_id], "fields": ["notes"]})
+            assert split_pw.get("success") is True and not re.search(r"E2EVIS|E2ESEC", json.dumps([split_pw, split_listed])) and \
+                [d.get("notes") for d in split_listed.get("devices", [])] == ["http://u:***redacted (password)***@h.invalid/"], \
+                f"a URL password holding ';token=' must be masked whole: {split_pw} {split_listed}"
+            # A secret parameter whose value holds a URL with a password is masked whole, not cut at that password.
+            nested_pw = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"notes": "http://h.invalid/?token=E2EPRE://u:E2EIN@i.invalid/E2ETAIL&x=1"}})
+            nested_listed = self.client.call_tool("hub_list_devices", {"deviceIds": [dev_id], "fields": ["notes"]})
+            assert nested_pw.get("success") is True and not re.search(r"E2EPRE|E2EIN|E2ETAIL", json.dumps([nested_pw, nested_listed])) and \
+                [d.get("notes") for d in nested_listed.get("devices", [])] == ["http://h.invalid/?token=***redacted (password)***&x=1"], \
+                f"a secret parameter holding a URL password must be masked whole: {nested_pw} {nested_listed}"
+            # With Hide access tokens on, a change that shows a masked access token says so as well.
+            try:
+                self.client.call_tool("hub_manage_mcp", {"tool": "hub_update_mcp_settings",
+                                                         "args": {"settings": {"redactAccessTokens": True}, "confirm": True}})
+                tok_noted = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"notes": "http://h.invalid/?access_token=E2ENOTETK"}})
+                assert tok_noted.get("success") is True and "E2ENOTETK" not in json.dumps(tok_noted) and \
+                    [r.get("note") for r in tok_noted.get("changes", []) if r.get("property") == "notes"] == ["secret parts masked"], \
+                    f"a change showing a masked access token must say it was masked: {tok_noted}"
+                # An access token holding a URL with a password is masked whole, not cut at that password.
+                tok_nested = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"notes": "http://h.invalid/?access_token=http://u:E2ETKIN@i.invalid/E2ETKTAIL&x=1"}})
+                tok_listed = self.client.call_tool("hub_list_devices", {"deviceIds": [dev_id], "fields": ["notes"]})
+                assert tok_nested.get("success") is True and not re.search(r"E2ETKIN|E2ETKTAIL", json.dumps([tok_nested, tok_listed])) and \
+                    [d.get("notes") for d in tok_listed.get("devices", [])] == ["http://h.invalid/?access_token=***redacted (access token)***&x=1"], \
+                    f"an access token holding a URL password must be masked whole: {tok_nested} {tok_listed}"
+                # A token that only starts with marker text is masked whole, not left as already masked. Hide
+                # passwords and credentials is off here, so only the access-token pass masks it.
+                try:
+                    self._mcp_settings({"redactCredentials": False})
+                    tok_pre = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"notes": "http://h.invalid/?access_token=***redactedE2ETKPRE&x=1"}})
+                    tok_pre_listed = self.client.call_tool("hub_list_devices", {"deviceIds": [dev_id], "fields": ["notes"]})
+                finally:
+                    self._mcp_settings({"redactCredentials": True})
+                assert tok_pre.get("success") is True and "E2ETKPRE" not in json.dumps([tok_pre, tok_pre_listed]) and \
+                    [d.get("notes") for d in tok_pre_listed.get("devices", [])] == ["http://h.invalid/?access_token=***redacted (access token)***&x=1"], \
+                    f"an access token that only starts with a marker must be masked whole: {tok_pre} {tok_pre_listed}"
+            finally:
+                self.client.call_tool("hub_manage_mcp", {"tool": "hub_update_mcp_settings",
+                                                         "args": {"settings": {"redactAccessTokens": False}, "confirm": True}})
             # Writing a masked read back is refused, so the stored credential is never overwritten with the marker.
             # A value that merely contains a marker (a masked URL) is a masked read too.
             for edit in ({"fields": {"dataValues": {"userCode": "***redacted (password)***"}}},
@@ -4010,6 +4100,7 @@ class TestRunner:
             finally:
                 self._mcp_settings({"redactCredentials": True})
             assert stored.get("userCode") == "4321", f"the stored userCode changed: {stored}"
+            assert stored.get("endpoint") == url, f"the stored URL data value changed: {stored}"
             try:
                 empty = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"dataValues": {}}})
             except McpToolError as exc:
@@ -7035,10 +7126,12 @@ def updated() {}
             assert second.get("success") is True and key, f"the second edit took no snapshot: {second}"
             meta = self.client.call_tool("hub_get_backup", {"backupKey": key})
             content = self._rm_read_file(meta["fileName"])
-            # The password is not checked against the whole file: the stored page text prints it ("login: ..."),
-            # a leak that predates this test's paragraph and is tracked in #607.
-            assert secret not in json.dumps(json.loads(content).get("configJson", {}).get("settings")), \
-                "the pre-write snapshot stores the password setting in plain text"
+            # The stored page prints the password ("login: ..."); the snapshot masks it there, and the short one as a word.
+            assert secret not in content, "the pre-write snapshot stores the password, in a setting or in the page text"
+            stored_page = json.dumps(json.loads(content).get("configJson", {}).get("configPage"))
+            assert "login: ***redacted (password)***" in stored_page and "short: ***redacted (password)***; pw12 stays" in stored_page, \
+                f"the snapshot's page text does not mask the printed passwords: {stored_page}"
+            assert '"temperatureSensor"' in stored_page, f"the snapshot rewrote an input name holding a password: {stored_page}"
             assert api_key not in content and pin not in content, "the pre-write snapshot stores a credential-named text value"
             assert {"p", "apiKey", "disarmPin"} <= set(json.loads(content).get("redactedSettings") or []), \
                 f"the snapshot does not list the redacted settings: {sorted(json.loads(content))}"
@@ -14041,7 +14134,10 @@ def updated() {}
                 "name": keep, "connectorType": "Variable", "confirm": True}})
 
         var_name = f"{PREFIX}ConnVar_{_run_artifact_suffix()}"
-        self._create_hub_variable_visible(var_name, "Number", "0")
+        # A String variable holding a URL: its connector device's attribute carries a password and a secret query value.
+        url = "http://u:E2ECONNPW@h.invalid/?token=E2ECONNTOK&x=1"
+        masked_url = "http://u:***redacted (password)***@h.invalid/?token=***redacted (password)***&x=1"
+        self._create_hub_variable_visible(var_name, "String", url)
 
         def read() -> dict:
             return self.client.call_tool("hub_read_variables", {
@@ -14059,9 +14155,62 @@ def updated() {}
             assert linked.get("deviceId") is not None, f"no connector linked to {var_name}: {linked}"
             assert linked.get("connectorType") == "Variable" and linked.get("connectorLabel"), \
                 f"hub_get_variable did not report the connector type and label: {linked}"
-            listed_conn = self.client.call_tool("hub_read_variables", {"tool": "hub_list_variables", "args": {"type": "Number"}})
+            listed_conn = self.client.call_tool("hub_read_variables", {"tool": "hub_list_variables", "args": {"type": "String"}})
             conn_row = next((v for v in listed_conn.get("hubVariables") or [] if v.get("name") == var_name), None)
             assert conn_row and conn_row.get("connectorType") == "Variable", f"the list row lacks connectorType: {conn_row}"
+
+            # The connector's attribute reads the URL with its secrets masked, waitFor.finalValue included, while the wait
+            # and stateFilter compare the stored value: a wrong guess does not match.
+            conn_dev = str(linked["deviceId"])
+            # The connector reports its type as "Variable"; the device attribute itself is lower-case.
+            attr = "variable"
+            self.client.call_tool("hub_manage_variables", {"tool": "hub_set_variable", "args": {"name": var_name, "value": url}})
+            wrong_url = "http://u:WRONGGUESS@h.invalid/?token=NOPE&x=1"
+            for guess, comparator, converges, timeout in ((url, "eq", True, 8000), (wrong_url, "eq", False, 1500), (wrong_url, "ne", True, 8000)):
+                waited = self.client.call_tool("hub_get_device", {"deviceId": conn_dev, "waitFor": {
+                    "attribute": attr, "comparator": comparator, "expectedValue": guess, "timeoutMs": timeout, "pollIntervalMs": 500}})
+                block = waited.get("waitFor") or {}
+                assert block.get("converged") is converges and block.get("finalValue") == masked_url, \
+                    f"the wait on {attr} ({comparator}) must compare the stored URL and report it masked: {block}"
+                shown = next((a.get("value") for a in waited.get("attributes", []) if a.get("name") == attr), None)
+                assert shown == masked_url, f"the summary must show {attr} masked: {waited}"
+                assert "E2ECONN" not in json.dumps({k: v for k, v in waited.items() if k != "waitFor"} | {"finalValue": block.get("finalValue")}), \
+                    f"hub_get_device returned the URL secret in clear: {waited}"
+            listed_wait = self.client.call_tool("hub_list_devices", {"deviceIds": [conn_dev], "attributeNames": [attr], "waitFor": {
+                "attribute": attr, "expectedValue": url, "timeoutMs": 8000, "pollIntervalMs": 500}})
+            rows = (listed_wait.get("waitFor") or {}).get("devices") or []
+            assert [r.get("finalValue") for r in rows] == [masked_url] and \
+                ((listed_wait.get("devices") or [{}])[0].get("currentStates") or {}).get(attr) == masked_url, \
+                f"hub_list_devices must show the URL masked in the listing and waitFor.finalValue: {listed_wait}"
+            for guess, ids in ((url, [conn_dev]), (wrong_url, [])):
+                hit = self.client.call_tool("hub_list_devices", {"deviceIds": [conn_dev], "stateFilter": {attr: guess}})
+                assert [str(d.get("id")) for d in hit.get("devices") or []] == ids, f"stateFilter must compare the stored URL: {hit}"
+            # Each set is also a location event (variable:<name>), whose value and description carry the URL masked.
+            events = self.client.call_tool("hub_list_device_events", {"attribute": f"variable:{var_name}", "limit": 5}).get("events") or []
+            assert any(e.get("value") == masked_url and masked_url in str(e.get("description")) for e in events) and \
+                "E2ECONN" not in json.dumps(events), f"the variable's location events must show the URL masked: {events}"
+            # With Hide access tokens on, a URL's access_token= is still compared as stored, and an accessToken attribute
+            # cannot be filtered on.
+            tok_url = "http://h.invalid/?access_token=E2ECONNTK&x=1"
+            wrong_tok_url = tok_url.replace("E2ECONNTK", "E2EWRONG")
+            self.client.call_tool("hub_manage_variables", {"tool": "hub_set_variable", "args": {"name": var_name, "value": tok_url}})
+            try:
+                # Inside the try: a write that lands with its response lost still gets the setting turned back off.
+                self.client.call_tool("hub_manage_mcp", {"tool": "hub_update_mcp_settings",
+                                                         "args": {"settings": {"redactAccessTokens": True}, "confirm": True}})
+                for guess, converges, timeout in ((tok_url, True, 8000), (wrong_tok_url, False, 1500)):
+                    tok_wait = self.client.call_tool("hub_get_device", {"deviceId": conn_dev, "waitFor": {
+                        "attribute": attr, "expectedValue": guess, "timeoutMs": timeout, "pollIntervalMs": 500}})
+                    assert (tok_wait.get("waitFor") or {}).get("converged") is converges, \
+                        f"the wait must compare the stored access token: {tok_wait.get('waitFor')}"
+                for guess, ids in ((tok_url, [conn_dev]), (wrong_tok_url, [])):
+                    hit = self.client.call_tool("hub_list_devices", {"deviceIds": [conn_dev], "stateFilter": {attr: guess}})
+                    assert [str(d.get("id")) for d in hit.get("devices") or []] == ids, \
+                        f"stateFilter must compare the stored access token: {hit}"
+                self._expect_tool_refusal("hub_list_devices", {"stateFilter": {"accessToken": "E2ECONNTK"}}, "Hide access tokens")
+            finally:
+                self.client.call_tool("hub_manage_mcp", {"tool": "hub_update_mcp_settings",
+                                                         "args": {"settings": {"redactAccessTokens": False}, "confirm": True}})
 
             removed = self._soft_write(
                 lambda: self.client.call_tool("hub_manage_variables", {
