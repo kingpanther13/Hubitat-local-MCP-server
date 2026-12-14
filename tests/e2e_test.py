@@ -3912,7 +3912,27 @@ class TestRunner:
             config_data = next((f.get("value") for f in url_config.get("editableFields", []) if f.get("name") == "dataValues"), None) or {}
             assert config_data.get("endpoint") == masked_url, f"configuration: {config_data}"
             self._expect_tool_refusal("hub_update_device", {"deviceId": dev_id, "fields": {"label": f"{label} ***redacted (password)***"}},
-                                      "redaction marker")
+                                      "Ask the user for the full text")
+            # A device's label is shown as stored, in the configuration read and a rename's change.
+            url_label = f"{label} http://u:E2ELBLPW@h.invalid/"
+            try:
+                relabel = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"label": url_label}})
+                label_config = self.client.call_tool("hub_get_device", {"deviceId": dev_id, "mode": "configuration", "fields": ["label"]})
+            finally:
+                self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"label": label}})
+            assert relabel.get("success") is True and \
+                [(r.get("oldValue"), r.get("newValue"), "note" in r) for r in relabel.get("changes", []) if r.get("property") == "label"] == [(label, url_label, False)], \
+                f"a rename must show the label as stored: {relabel}"
+            assert [f.get("value") for f in label_config.get("editableFields", []) if f.get("name") == "label"] == [url_label], \
+                f"the configuration read must show the label as stored: {label_config}"
+            # A URL parameter the setting-name test does not call a credential (a bare key, a hardware pin) stays, so
+            # the note reads as stored and can be edited.
+            esp = "ESP relay: http://esp.local/set?led_pin=13&key=brightness&sort=asc"
+            for notes in (esp, esp + " edited"):
+                esp_write = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"notes": notes}})
+                assert esp_write.get("success") is True and \
+                    [r.get("newValue") for r in esp_write.get("changes", []) if r.get("property") == "notes"] == [notes], \
+                    f"a note with led_pin= and key= must save and read as stored: {esp_write}"
             # A Device Info field saves the raw URL; a change that shows a masked value says so, on either write.
             for notes in ("http://u:E2ENOTE1@h.invalid/", "http://u:E2ENOTE2@h.invalid/"):
                 noted = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"notes": notes}})
@@ -13987,18 +14007,19 @@ def updated() {}
             conn_row = next((v for v in listed_conn.get("hubVariables") or [] if v.get("name") == var_name), None)
             assert conn_row and conn_row.get("connectorType") == "Variable", f"the list row lacks connectorType: {conn_row}"
 
-            # The connector's attribute reads the URL with its secrets masked, waitFor.finalValue included, and a wrong
-            # guess at the password converges as the right one does, so a wait cannot confirm a guess.
+            # The connector's attribute reads the URL with its secrets masked, waitFor.finalValue included, while the wait
+            # and stateFilter compare the stored value: a wrong guess does not match.
             conn_dev = str(linked["deviceId"])
             # The connector reports its type as "Variable"; the device attribute itself is lower-case.
             attr = "variable"
             self.client.call_tool("hub_manage_variables", {"tool": "hub_set_variable", "args": {"name": var_name, "value": url}})
-            for guess in (url, "http://u:WRONGGUESS@h.invalid/?token=NOPE&x=1"):
+            wrong_url = "http://u:WRONGGUESS@h.invalid/?token=NOPE&x=1"
+            for guess, comparator, converges, timeout in ((url, "eq", True, 8000), (wrong_url, "eq", False, 1500), (wrong_url, "ne", True, 8000)):
                 waited = self.client.call_tool("hub_get_device", {"deviceId": conn_dev, "waitFor": {
-                    "attribute": attr, "expectedValue": guess, "timeoutMs": 8000, "pollIntervalMs": 500}})
+                    "attribute": attr, "comparator": comparator, "expectedValue": guess, "timeoutMs": timeout, "pollIntervalMs": 500}})
                 block = waited.get("waitFor") or {}
-                assert block.get("converged") is True and block.get("finalValue") == masked_url, \
-                    f"the wait on {attr} must converge on the masked URL whatever the guessed password: {block}"
+                assert block.get("converged") is converges and block.get("finalValue") == masked_url, \
+                    f"the wait on {attr} ({comparator}) must compare the stored URL and report it masked: {block}"
                 shown = next((a.get("value") for a in waited.get("attributes", []) if a.get("name") == attr), None)
                 assert shown == masked_url, f"the summary must show {attr} masked: {waited}"
                 assert "E2ECONN" not in json.dumps({k: v for k, v in waited.items() if k != "waitFor"} | {"finalValue": block.get("finalValue")}), \
@@ -14009,12 +14030,15 @@ def updated() {}
             assert [r.get("finalValue") for r in rows] == [masked_url] and \
                 ((listed_wait.get("devices") or [{}])[0].get("currentStates") or {}).get(attr) == masked_url, \
                 f"hub_list_devices must show the URL masked in the listing and waitFor.finalValue: {listed_wait}"
+            for guess, ids in ((url, [conn_dev]), (wrong_url, [])):
+                hit = self.client.call_tool("hub_list_devices", {"deviceIds": [conn_dev], "stateFilter": {attr: guess}})
+                assert [str(d.get("id")) for d in hit.get("devices") or []] == ids, f"stateFilter must compare the stored URL: {hit}"
             # Each set is also a location event (variable:<name>), whose value and description carry the URL masked.
             events = self.client.call_tool("hub_list_device_events", {"attribute": f"variable:{var_name}", "limit": 5}).get("events") or []
             assert any(e.get("value") == masked_url and masked_url in str(e.get("description")) for e in events) and \
                 "E2ECONN" not in json.dumps(events), f"the variable's location events must show the URL masked: {events}"
-            # With Hide access tokens on, a URL's access_token= is compared masked as well, so a right and a wrong guess match
-            # alike, and an accessToken attribute cannot be filtered on.
+            # With Hide access tokens on, a URL's access_token= is still compared as stored, and an accessToken attribute
+            # cannot be filtered on.
             tok_url = "http://h.invalid/?access_token=E2ECONNTK&x=1"
             wrong_tok_url = tok_url.replace("E2ECONNTK", "E2EWRONG")
             self.client.call_tool("hub_manage_variables", {"tool": "hub_set_variable", "args": {"name": var_name, "value": tok_url}})
@@ -14022,14 +14046,15 @@ def updated() {}
                 # Inside the try: a write that lands with its response lost still gets the setting turned back off.
                 self.client.call_tool("hub_manage_mcp", {"tool": "hub_update_mcp_settings",
                                                          "args": {"settings": {"redactAccessTokens": True}, "confirm": True}})
-                tok_wait = self.client.call_tool("hub_get_device", {"deviceId": conn_dev, "waitFor": {
-                    "attribute": attr, "expectedValue": wrong_tok_url, "timeoutMs": 8000, "pollIntervalMs": 500}})
-                assert (tok_wait.get("waitFor") or {}).get("converged") is True, \
-                    f"a wrong access-token guess must converge as a right one does: {tok_wait.get('waitFor')}"
-                for guess in (tok_url, wrong_tok_url):
+                for guess, converges, timeout in ((tok_url, True, 8000), (wrong_tok_url, False, 1500)):
+                    tok_wait = self.client.call_tool("hub_get_device", {"deviceId": conn_dev, "waitFor": {
+                        "attribute": attr, "expectedValue": guess, "timeoutMs": timeout, "pollIntervalMs": 500}})
+                    assert (tok_wait.get("waitFor") or {}).get("converged") is converges, \
+                        f"the wait must compare the stored access token: {tok_wait.get('waitFor')}"
+                for guess, ids in ((tok_url, [conn_dev]), (wrong_tok_url, [])):
                     hit = self.client.call_tool("hub_list_devices", {"deviceIds": [conn_dev], "stateFilter": {attr: guess}})
-                    assert [str(d.get("id")) for d in hit.get("devices") or []] == [conn_dev], \
-                        f"stateFilter must match a right and a wrong access-token guess alike: {hit}"
+                    assert [str(d.get("id")) for d in hit.get("devices") or []] == ids, \
+                        f"stateFilter must compare the stored access token: {hit}"
                 self._expect_tool_refusal("hub_list_devices", {"stateFilter": {"accessToken": "E2ECONNTK"}}, "Hide access tokens")
             finally:
                 self.client.call_tool("hub_manage_mcp", {"tool": "hub_update_mcp_settings",

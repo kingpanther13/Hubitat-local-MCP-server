@@ -254,7 +254,7 @@ class ToolNativeDeviceReadsSpec extends ToolSpecBase {
     }
 
     @Unroll
-    def 'waitFor.finalValue masks a URL secret and a guessed secret converges as a wrong one does (#surface, Hide #hide)'() {
+    def 'waitFor.finalValue masks a URL secret while the wait compares the stored value (#surface, Hide #hide)'() {
         given:
         fixture('selected')
         settingsMap.redactCredentials = hide
@@ -275,7 +275,7 @@ class ToolNativeDeviceReadsSpec extends ToolSpecBase {
         right.waitFor.finalValue == shown
         wrong.waitFor.finalValue == shown
         right.waitFor.converged == true
-        wrong.waitFor.converged == hide
+        wrong.waitFor.converged == false
         surface != 'hub_get_device' || right.attributes.find { it.name == 'image' }.value == right.waitFor.finalValue
         JsonOutput.toJson([right.waitFor.finalValue, wrong.waitFor.finalValue, right.attributes, right.state]).contains('I607W') == !hide
 

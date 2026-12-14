@@ -137,7 +137,7 @@ private Map _listDevicesOptions(Map args) {
         stateFilter = [:]
         args.stateFilter.each { k, v -> stateFilter.put(k.toString(), v.toString()) }
         // A hidden attribute (credential-named, or an access token) would confirm a guess at its value, one call per
-        // guess, so it is refused. Any other attribute is compared as a read shows it (see the listing).
+        // guess, so it is refused. Any other attribute is compared as stored.
         List hidden = stateFilter.keySet().findAll { _deviceAttributeHidden(it) } as List
         if (hidden) {
             throw new IllegalArgumentException("stateFilter cannot match ${hidden.join(', ')}: ${_hiddenAttributeReason()}")
@@ -203,7 +203,7 @@ private Map _listDevicesOptions(Map args) {
         roomFilter: args.roomFilter ?: null, disabled: args.disabled, staleHours: args.staleHours,
         stateFilter: stateFilter ?: null, sinceDate: sinceDate,
         attributeNames: args.attributeNames ?: null, limit: args.limit != null ? (Math.min(args.limit as long, (long) Integer.MAX_VALUE) as int) : 0,
-        cursor: args.cursor?.toString(), redact: _redactsCredentials(), redactTokens: _redactsAccessTokens(), deviceIds: deviceIds,
+        cursor: args.cursor?.toString(), redact: _redactsCredentials(), deviceIds: deviceIds,
         waitFor: args.waitFor != null ? _waitForSpec(args.waitFor, true, 60000, 200) : null]
     // Epoch-ms input echoes as canonical ISO, so the echo is always a timestamp string.
     if (sinceDate != null) {
@@ -266,9 +266,7 @@ def toolListDevices(Map args) {
     String lf = opts.labelFilter?.toLowerCase()
     String cf = opts.capabilityFilter
     String rf = opts.roomFilter
-    // With credentials hidden, the filter value and the attribute are both compared with their URL secrets masked, so a
-    // guessed secret matches the same devices whether it is right or not, and a value copied from a read still matches.
-    Map stateFilter = opts.stateFilter?.collectEntries { k, v -> [(k): _stateFilterValue(k, v, opts)] }
+    Map stateFilter = opts.stateFilter
     Long staleMs = opts.staleHours != null ? (long) (opts.staleHours * 3600000L) : null
     Long sinceMs = opts.sinceDate?.time
     long nowMs = now()
@@ -285,7 +283,7 @@ def toolListDevices(Map args) {
         } else if (cf != null) continue
         if (opts.disabled != null && candidate.disabled != opts.disabled) continue
         if (rf != null && !rf.equalsIgnoreCase(candidate.roomName ?: "")) continue
-        if (stateFilter != null && stateFilter.any { k, v -> _stateFilterValue(k, candidate.currentStates.get(k), opts) != v }) continue
+        if (stateFilter != null && stateFilter.any { k, v -> candidate.currentStates.get(k) != v }) continue
         if (staleMs != null || sinceMs != null) {
             // A device that never reported counts as stale and as not changed; an activity value
             // that does not parse is unknown, so neither filter keeps it.
@@ -445,24 +443,14 @@ private _listStateValue(String name, value, boolean redact) {
     return redact ? _devicePublicAttributeValue(name, value) : value
 }
 
-// The response masks access tokens only after the filter has run, so the comparison masks them itself.
-private _stateFilterValue(String name, value, Map opts) {
-    return _deviceComparedValue(_listStateValue(name, value, opts.redact), false, opts.redactTokens == true)
-}
-
-// A value compared by stateFilter or waitFor, masked as a read shows it, so a right and a wrong guess at a secret read alike.
-private _deviceComparedValue(value, boolean credentials, boolean tokens) {
-    def v = credentials ? _deviceConfigurationPublicValue(value) : value
-    return tokens && v instanceof CharSequence ? _redactAccessTokens(v.toString()) : v
-}
-
 // A hidden attribute reads whole as a marker, so a filter or wait on it would confirm a guess at its value.
 private boolean _deviceAttributeHidden(name) {
     return (_redactsCredentials() && _deviceConfigurationSecretKey(name)) || (_redactsAccessTokens() && name?.toString() ==~ /(?i)access_?token/)
 }
 
 private String _hiddenAttributeReason() {
-    return "credential-named attributes are hidden while 'Hide passwords and credentials' is on, and access tokens while 'Hide access tokens' is on."
+    return callerClient != null ? "credential-named attributes and access tokens are always hidden from a per-client access token." :
+        "credential-named attributes are hidden while 'Hide passwords and credentials' is on, and access tokens while 'Hide access tokens' is on."
 }
 
 private Map _emptyDeviceList(String format, String message) {
@@ -1010,11 +998,12 @@ private _deviceConfigurationPublicValue(value, key = '') {
         return copy
     }
     if (value instanceof List) return value.collect { _deviceConfigurationPublicValue(it) }
-    // A URL's user:password@ password and secret-named URL parameters (query, matrix, fragment), as the app and rule reads mask them.
-    // Both need an '=' or an '@', so text with neither skips the regex passes.
+    // A URL's user:password@ password and a URL parameter (query, matrix, fragment) whose name looks like a credential
+    // to the setting-name test, so a bare key= or a hardware led_pin= stays. Both need an '=' or an '@', so text with
+    // neither skips the regex passes.
     if (value instanceof CharSequence) {
         String text = value.toString()
-        return text.indexOf('=') < 0 && text.indexOf('@') < 0 ? value : _ruleSecretsMasked(text, [names: [], codes: []])
+        return text.indexOf('=') < 0 && text.indexOf('@') < 0 ? value : _ruleSecretsMasked(text, [names: [], codes: [], nameTestOnly: true])
     }
     return value
 }
@@ -1027,8 +1016,13 @@ private boolean _deviceShownMasked(shown, raw) {
     shown != raw || (_redactsAccessTokens() && _redactAccessTokens(shown) != shown)
 }
 
+// A device's own name and label are shown as stored, like hub_list_devices shows them; other fields are masked.
+private _deviceFieldPublicValue(value, key) {
+    key in ['name', 'label'] ? value : _deviceConfigurationPublicValue(value, key)
+}
+
 private String _deviceShownJson(value, key) {
-    def shown = _deviceConfigurationPublicValue(value, key)
+    def shown = _deviceFieldPublicValue(value, key)
     String text = groovy.json.JsonOutput.toJson(shown)
     _deviceShownMasked(shown, value) ? "${text} (${_deviceMaskedNote()})".toString() : text
 }
@@ -1103,10 +1097,11 @@ private Map _publicDevicePreference(Map entry) {
     return copy
 }
 
-private Map _deviceConfigurationProjection(Map source, List keys) {
+// asStored: keys returned unmasked (the device's own name and label).
+private Map _deviceConfigurationProjection(Map source, List keys, Collection asStored = []) {
     def result = [:]
     keys.each { key ->
-        if (source?.containsKey(key)) result.put(key, _deviceConfigurationPublicValue(source.get(key), key))
+        if (source?.containsKey(key)) result.put(key, key in asStored ? source.get(key) : _deviceConfigurationPublicValue(source.get(key), key))
     }
     return result
 }
@@ -1124,7 +1119,7 @@ private List _deviceConfigurationEditableFields(Map fj) {
         String unavailable = d ? _deviceEditUnavailable(name, fj) : 'The native device details could not be read.'
         field.writable = unavailable == null
         if (unavailable) field.reason = unavailable
-        if (d) field.value = _deviceConfigurationPublicValue(_deviceEditCurrentValue(name, fj), name)
+        if (d) field.value = _deviceFieldPublicValue(_deviceEditCurrentValue(name, fj), name)
         if (name == 'room') field.optionsReference = [gateway: 'hub_read_rooms', tool: 'hub_list_rooms', args: [:]]
         if (name == 'deviceTypeId') field.optionsReference = [gateway: 'hub_read_apps_code', tool: 'hub_list_drivers', args: [include: 'all']]
         if (name == 'dashboardIds' && fj?.dashboards instanceof List) field.options = fj.dashboards.collect { [id: it.id, name: it.name] }
@@ -1439,7 +1434,7 @@ private Map _deviceExpandedResult(deviceId, Map identity, Map fj, String mode, s
                     'deviceNetworkId', 'zigbeeId', 'lanId', 'endpointId', 'network', 'controllerType',
                     'roomId', 'roomName', 'roomAssigned', 'hubId', 'hubName', 'locationId', 'locationName',
                     'groupId', 'groupName', 'virtual', 'isComponent', 'disabled', 'status', 'orphan',
-                    'createTime', 'updateTime', 'lastActivityTime', 'version'])
+                    'createTime', 'updateTime', 'lastActivityTime', 'version'], ['name', 'label', 'displayName'])
                 value.driver = _deviceConfigurationInfo(fj).driver
                 break
             case 'attributes':
@@ -2292,11 +2287,6 @@ def _waitForCore(Map spec, List ids, boolean page, first, Long deadlineMs) {
     List readError = (0..<n).collect { false }
     def last = page ? [:] : first
     def pending = first
-    // A value with masked secret parts is reported and compared masked, against the expected values masked the same
-    // way, so a wait cannot confirm a guessed secret: a right and a wrong guess read alike.
-    boolean redact = _redactsCredentials()
-    boolean tokens = _redactsAccessTokens()
-    Set maskedMatchSet = (redact || tokens) ? spec.matchSet.collect { _deviceComparedValue(it, redact, tokens) } as Set : null
     // The whole any/all condition must hold continuously for stableForMs; a miss restarts the window.
     Long conditionTrueSince = null
     boolean pastDeadline = false
@@ -2334,19 +2324,13 @@ def _waitForCore(Map spec, List ids, boolean page, first, Long deadlineMs) {
         polledCount++
         for (int i = 0; i < n; i++) {
             def v = values[i]
-            boolean hiding = false
-            if ((redact || tokens) && v instanceof CharSequence) {
-                def shown = _deviceComparedValue(v, redact, tokens)
-                hiding = shown.toString() != v.toString()
-                if (hiding) values[i] = v = shown
-            }
             if (v != null) {
                 everNonNull[i] = true
                 String cur = v.toString()
                 if (lastNonNull[i] != null && cur != lastNonNull[i]) sawChange[i] = true
                 lastNonNull[i] = cur
             }
-            def eval = _evalAttrCondition(v, comparator, hiding ? maskedMatchSet : spec.matchSet, spec.numericThreshold, spec.betweenLow, spec.betweenHigh)
+            def eval = _evalAttrCondition(v, comparator, spec.matchSet, spec.numericThreshold, spec.betweenLow, spec.betweenHigh)
             matched[i] = eval[0]
             if (eval[1]) sawNumeric[i] = true
         }
@@ -2378,7 +2362,8 @@ def _waitForCore(Map spec, List ids, boolean page, first, Long deadlineMs) {
     int nonNumeric = 0
     boolean transitioning = false
     List rows = (0..<n).collect { i ->
-        Map row = [deviceId: ids[i], finalValue: values[i], matched: matched[i]]
+        // Compared as stored; only the reported value is masked.
+        Map row = [deviceId: ids[i], finalValue: _devicePublicAttributeValue(attribute, values[i]), matched: matched[i]]
         if (readError[i]) row.readError = true
         if (timedOut) {
             if (!everNonNull[i]) row.neverReported = true
@@ -2798,8 +2783,8 @@ private void _checkDeviceEditValue(String field, Map spec, value) {
     else if (field == 'tags' && (!(value instanceof List) || value.any { !(it instanceof String) || it.contains(',') })) bad = 'must be an array of strings without commas'
     else if (field == 'dashboardIds' && (!(value instanceof List) || value.any { !_deviceEditInteger(it, [:]) })) bad = 'must be an array of dashboard IDs'
     else if (field == 'dataValues' && (!(value instanceof Map) || !value || value.any { k, v -> !k?.toString()?.trim() || !(v instanceof String) })) bad = 'must be a non-empty object of string values keyed by data name'
-    else if (field == 'dataValues' && value.any { k, v -> _isRedactionMarker(v) }) bad = 'cannot take a value containing a redaction marker; send the real value, or omit the key to keep the stored one'
-    else if (field != 'dataValues' && _isRedactionMarker(value)) bad = 'cannot take a value containing a redaction marker; send the real value, or omit the field to keep the stored one'
+    else if (field == 'dataValues' && value.any { k, v -> _isRedactionMarker(v) }) bad = 'cannot take a value containing a redaction marker: the stored value holds a secret that reads masked. Ask the user for the full text, or omit the key to keep the stored one'
+    else if (field != 'dataValues' && _isRedactionMarker(value)) bad = 'cannot take a value containing a redaction marker: the stored value holds a secret that reads masked. Ask the user for the full text, or omit the field to keep the stored one'
     else if (field in ['name', 'deviceNetworkId'] && !value.trim()) bad = 'cannot be empty'
     if (bad) throw new IllegalArgumentException("${field} ${bad}")
 }
@@ -2808,7 +2793,7 @@ private _normalizedDevicePreferenceValue(Map entry, value) {
     if (value == null || (value instanceof String && !value.trim()) || (value instanceof List && value.isEmpty())) {
         throw new IllegalArgumentException("Preference '${entry.name}' cannot use a blank value; omit it to preserve the setting or use {clear:true} to remove an optional setting")
     }
-    if (_isRedactionMarker(value)) throw new IllegalArgumentException("Preference '${entry.name}' contains a redaction marker, not its real value; send the real value, or omit it to keep the stored one")
+    if (_isRedactionMarker(value)) throw new IllegalArgumentException("Preference '${entry.name}' contains a redaction marker: the stored value holds a secret that reads masked. Ask the user for the full text, or omit it to keep the stored one")
     def type = entry.type?.toString()
     if (type in ["bool", "boolean"]) {
         if (value instanceof Boolean) return value
@@ -3095,7 +3080,7 @@ private Map _applyDeviceEdit(deviceId, Map fj, Map fields, Map send, Map prefere
         } else if (matches) {
             def before = _deviceEditCurrentValue(name, fj)
             def shown = name == 'room' ? (wanted ?: 'none') : wanted
-            def change = [property: name, oldValue: _deviceConfigurationPublicValue(before, name), newValue: _deviceConfigurationPublicValue(shown, name)]
+            def change = [property: name, oldValue: _deviceFieldPublicValue(before, name), newValue: _deviceFieldPublicValue(shown, name)]
             if (_deviceShownMasked(change.oldValue, before) || _deviceShownMasked(change.newValue, shown)) change.note = _deviceMaskedNote()
             changes << change
         } else {

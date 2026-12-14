@@ -1435,9 +1435,46 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
         !JsonOutput.toJson(result).contains('PW7')
     }
 
-    @Unroll
-    def 'the configuration read masks a URL secret in a text preference while Hide is on (Hide #toggle)'() {
+    def 'a device name and label are shown as stored in the configuration and identity reads and a rename'() {
+        given: 'Hide on; a label holding a URL password'
+        def model = fixture()
+        model.device.label = 'Cam http://u:pw607@h.invalid/'
+        model.device.name = 'Cam http://u:pw607n@h.invalid/'
+        registerFixture(model, true)
+        stubPosts { path, body -> if (path == '/device/update') model.device.label = body.label; null }
+
+        when:
+        def config = script.toolGetDevice('10', 'configuration')
+        def identity = script.toolGetDevice('10', 'details', ['identity'])
+        def result = script.toolUpdateDevice([deviceId: '10', fields: [label: 'Cam http://u:pw608@h.invalid/']])
+
+        then:
+        config.editableFields.find { it.name == 'label' }.value == 'Cam http://u:pw607@h.invalid/'
+        config.editableFields.find { it.name == 'name' }.value == 'Cam http://u:pw607n@h.invalid/'
+        identity.sections.identity.label == 'Cam http://u:pw607@h.invalid/'
+        identity.sections.identity.name == 'Cam http://u:pw607n@h.invalid/'
+        result.success == true
+        result.changes == [[property: 'label', oldValue: 'Cam http://u:pw607@h.invalid/', newValue: 'Cam http://u:pw608@h.invalid/']]
+    }
+
+    def 'a field value holding a marker is refused with a next step'() {
         given:
+        def model = fixture()
+        registerFixture(model, true)
+        def posts = stubPosts { path, body -> null }
+
+        when:
+        script.toolUpdateDevice([deviceId: '10', fields: [notes: 'feed http://u:***redacted (password)***@h.invalid/ more']])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('the stored value holds a secret that reads masked. Ask the user for the full text, or omit the field')
+        posts.isEmpty()
+    }
+
+    @Unroll
+    def 'the configuration read masks a credential-named URL parameter in a text preference while Hide is on (Hide #toggle)'() {
+        given: 'sig is not a credential name to the setting-name test, so it stays'
         settingsMap.redactCredentials = toggle
         def model = fixture()
         model.settings << [name: 'callbackUrl', type: 'text', value: 'http://h.invalid/?apikey=I607KEY#sig=I607SIG']
@@ -1452,7 +1489,7 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
 
         where:
         toggle | shown
-        null   | 'http://h.invalid/?apikey=***redacted (password)***#sig=***redacted (password)***'
+        null   | 'http://h.invalid/?apikey=***redacted (password)***#sig=I607SIG'
         false  | 'http://h.invalid/?apikey=I607KEY#sig=I607SIG'
     }
 

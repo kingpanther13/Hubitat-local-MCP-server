@@ -1803,7 +1803,9 @@ private Set _rmRedactSnapshotPasswords(Map config, Map status, Map hidden = [:])
 
 // A page can print a dropped value in its own text (a paragraph quoting a password input), whatever the Hide
 // setting says, so the value is masked in the page's titles, descriptions, paragraphs, text and link URLs. Restore
-// reads the inputs' schema (name, type, range, pattern, default) and choices, which stay as stored. An app can also
+// reads the inputs' schema (name, type, range, pattern, default) and choices, which stay as stored, except that a
+// secret input's value and default were nulled above. This is best effort: a copy elsewhere (a default under the
+// section body, a link's params map, an encoded copy, a number in state) stays. An app can also
 // keep the value in its state, event subscriptions or scheduled jobs. Those of a Rule Machine rule or Button Rule
 // stay as stored, because restore replays that state; another app's are masked at every key, since its state keys
 // (a stored [name: password] map) are the app's own and carry none of a page's meanings.
