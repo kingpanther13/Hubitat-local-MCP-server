@@ -10423,7 +10423,7 @@ def updated() {}
             form = self._rm_submit(app_id, form, control=edit[0])
             form = self._rm_submit(app_id, form, control=self._rm_control(form, kind="href", page="doActPage"))
             token_field = next((f for f in form.get("fields") or [] if f.get("name") == "valToken." + token), None)
-            assert token_field is not None and self._rm_equal(token_field.get("value"), 2) and "redacted" not in token_field, \
+            assert token_field is not None and "redacted" not in token_field and self._rm_equal(token_field.get("value"), 2), \
                 f"the form read the token position as {token_field}"
         finally:
             for rule in (app_id, runner):
