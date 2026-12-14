@@ -410,6 +410,27 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.fieldsApplied == ['therm']
     }
 
+    def 'a create whose Done fails after the first post still reports the defaults that post sent'() {
+        given:
+        parentAt(45L, 'Thermostat Scheduler 2.0', 'Thermostat Scheduler 2.0')
+        List first = [input('therm', 'capability.switch', [multiple: true, required: true, submitOnChange: true]), input('lux', 'number', [defaultValue: 10]),
+                      input('pick', 'enum', [defaultValue: 'zzz', options: ['a']])]
+        childAt(93L, 45L, 'Thermostat Scheduler 2.0', [page(93L, first)])
+        replies['/installedapp/update/json'] = [page(93L, first, [settings: [therm: ['7': 'Lamp'], lux: 10]])]
+        postFailure = { String path, Map body -> if (body._action_update == 'Done') throw new IllegalStateException('relay dropped') }
+
+        when:
+        def result = create([appType: 'thermostat_scheduler', fields: [therm: ['7']]])
+
+        then:
+        !result.success
+        result.partial == true
+        result.appId == 93L
+        posts.size() == 2
+        result.defaultsPosted == ['lux']
+        result.defaultsNotPosted*.name == ['pick']
+    }
+
     def 'a first page with no Done is saved as the page posts it and reported uninstalled'() {
         given:
         parentAt(46L, 'childButtons', 'Basic Rule-1.0')
@@ -758,6 +779,32 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.fieldsNotLanded == ['perX']
         result.fieldsApplied == []
         !result.containsKey('fieldsConsumed')
+    }
+
+    def 'an update whose #label after the first post still reports the defaults that post sent'() {
+        given:
+        existing(76L, 'Thermostat Scheduler 2.0')
+        List picker = [input('origLabel', 'text'), input('perX', 'enum', [multiple: true, submitOnChange: true, options: ['1', '2']]),
+                       input('count', 'number', [defaultValue: 5]), input('pick', 'enum', [defaultValue: 'zzz', options: ['a']])]
+        List after = picker + [input('need', 'text', [required: true])]
+        pages['/installedapp/configure/json/76'] = [page(76L, picker)]
+        replies['/installedapp/update/json'] = [page(76L, refuses ? after : picker, [settings: [perX: ['1'], count: 5]])]
+        if (!refuses) postFailure = { String path, Map body -> if (body._action_update == 'Done') throw new IllegalStateException('relay dropped') }
+
+        when:
+        def result = update(76L, [fields: [perX: ['1']]])
+
+        then:
+        !result.success
+        result.partial == true
+        result.defaultsPosted == ['count']
+        result.defaultsNotPosted*.name == ['pick']
+        posts.size() == (refuses ? 1 : 2)
+
+        where:
+        label                               | refuses
+        'Done fails'                        | false
+        'Done is refused by the next page'  | true
     }
 
     def 'a password the hub did not keep is reported not landed, and its value never returned'() {

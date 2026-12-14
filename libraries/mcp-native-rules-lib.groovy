@@ -2964,10 +2964,9 @@ private String _naDone(Map context) { ['_action_update|Done|', '_action_previous
 // page as soon as it changes, and the Done is pressed on the page that post renders, so the inputs it
 // reveals save their defaults too. The fields were already checked against the first page.
 // committed: the hub accepted the page's install Done, which it answers with a location; a page it
-// renders again instead means the app's update did not run.
-private Map _naSave(Long id, Map context, Map supplied, String from, boolean existing) {
-    List posted = []
-    List rejected = []
+// renders again instead means the app's update did not run. posted and rejected collect the defaults reports as each
+// post lands, so a caller still has them when a later step throws.
+private Map _naSave(Long id, Map context, Map supplied, String from, boolean existing, List posted, List rejected) {
     Map label = [:]
     Map page = context
     Map pending = supplied
@@ -2995,7 +2994,7 @@ private Map _naSave(Long id, Map context, Map supplied, String from, boolean exi
     if (answer?.posted) { posted.addAll(plan.defaults); rejected.addAll(plan.rejected) }
     if (answer?.labelRestored || answer?.labelLost) label = answer.findAll { k, v -> k in ['labelRestored', 'labelLost'] }
     [answer: answer, done: done, page: page.page.name?.toString(), committed: done == '_action_update|Done|' && answer?.model?.location != null,
-     wrote: changed || answer?.posted == true, posted: posted, rejected: rejected] + label
+     wrote: changed || answer?.posted == true] + label
 }
 
 // Folds the label repair of a mode write into a create or update result.
@@ -3154,7 +3153,8 @@ private Map _naCreate(Map args) {
                     note: (cleanup == null ? 'The unfinished app was removed; nothing was created.' : "Delete app ${childId} with hub_delete_native_app before creating again.").toString() + guide + unchecked]
         }
         Map saved
-        try { saved = _naSave(childId, child, supplied, null, false) }
+        List posted = [], rejected = []
+        try { saved = _naSave(childId, child, supplied, null, false, posted, rejected) }
         catch (IllegalArgumentException refused) {
             // Only an input the first post revealed can be refused here: that post saved the page, but
             // the Done never ran, so the app is removed like any other refused create.
@@ -3164,7 +3164,7 @@ private Map _naCreate(Map args) {
         } catch (Exception failure) {
             Map masked = _nfFailureLogged(childId, "hub_set_native_app create: saving the first page of new app ${childId} failed".toString(), failure)
             return [success: false, partial: true, appType: type, appId: childId, error: masked.error,
-                    note: "App ${childId} exists and its page may already be saved. Open it with hub_set_native_app(operation:'form', appId:${childId}, args:{steps:[{kind:'open'}]}, confirm:true) to see its state, then finish or delete it; do not create it again.${guide}${masked.unchecked ? ' ' + masked.unchecked : ''}".toString()]
+                    note: "App ${childId} exists and its page may already be saved. Open it with hub_set_native_app(operation:'form', appId:${childId}, args:{steps:[{kind:'open'}]}, confirm:true) to see its state, then finish or delete it; do not create it again.${guide}${masked.unchecked ? ' ' + masked.unchecked : ''}".toString()] + _nfDefaultsReport(posted, rejected)
         }
         boolean refusedDone = saved.done && !saved.committed && saved.done != '_action_done|Done|'
         if (refusedDone) {
@@ -3181,7 +3181,7 @@ private Map _naCreate(Map args) {
                 "Create it through the parent's form, which shows what its first page asks for: hub_set_native_app(operation:'form', appId:${parentId}, args:{steps:[{kind:'open'}]}, confirm:true), then activate its create control.".toString())
         }
         Map written = saved.wrote ? supplied : [:]
-        Map report = _nfDefaultsReport(saved.posted, saved.rejected)
+        Map report = _nfDefaultsReport(posted, rejected)
         Map back
         try { back = _naReadBack(childId, child, written) }
         catch (Exception failure) {
@@ -3340,9 +3340,7 @@ private Map _naUpdate(Long id, Map args) {
         if (page && context.page.name != page) throw new IllegalArgumentException("App ${id} renders no page '${page}' (the hub rendered '${context.page.name}'); hub_get_app_config lists the pages a page links to under page.hrefs. Nothing was written.".toString())
         _nfPrepare(id, context, fields, _naDone(context), 'hub_set_native_app')
         attempted = true
-        Map saved = _naSave(id, context, fields, subPage ? root : null, true)
-        posted.addAll(saved.posted)
-        notPosted.addAll(saved.rejected)
+        Map saved = _naSave(id, context, fields, subPage ? root : null, true, posted, notPosted)
         boolean committed = saved.committed
         String uncommitted = null
         // A Done the hub answered by rendering a page again is a refusal; a page with no Done refused nothing.
@@ -3391,9 +3389,9 @@ private Map _naUpdate(Long id, Map args) {
         return result
     } catch (IllegalArgumentException refused) {
         if (!attempted) throw refused
-        return _naUpdateFailure(id, refused, backup, true, guide)
+        return _naUpdateFailure(id, refused, backup, true, guide) + _nfDefaultsReport(posted, notPosted)
     } catch (Exception failure) {
-        return _naUpdateFailure(id, failure, backup, attempted, guide)
+        return _naUpdateFailure(id, failure, backup, attempted, guide) + _nfDefaultsReport(posted, notPosted)
     } finally { _nfForgetApp(id, attempted); _nfRelease(id) }
 }
 
