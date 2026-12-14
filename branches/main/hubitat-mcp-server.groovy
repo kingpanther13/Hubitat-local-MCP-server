@@ -29107,13 +29107,14 @@ def _handleMcpRequestBody() {
     return render(renderArgs)
 }
 def _requestHeader(String name) {
+    boolean inRequest = requestStartedAt != null
     try {
         def headers = request?.headers
         if (!(headers instanceof Map)) {
-            _noteHeadersReadable(false)
+            if (inRequest) _noteHeadersReadable(false)
             return null
         }
-        _noteHeadersReadable(true)
+        if (inRequest) _noteHeadersReadable(true)
         String wanted = name?.toLowerCase()
         def hit = headers.find { k, v -> k?.toString()?.toLowerCase() == wanted }
         if (hit == null) return null
@@ -29121,7 +29122,7 @@ def _requestHeader(String name) {
         if (value instanceof List) value = value.isEmpty() ? null : value[0]
         return value == null ? null : value.toString().trim()
     } catch (Exception ignored) {
-        _noteHeadersReadable(false)
+        if (inRequest) _noteHeadersReadable(false)
         return null
     }
 }
