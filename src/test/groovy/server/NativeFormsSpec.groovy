@@ -1888,7 +1888,7 @@ class NativeFormsSpec extends ToolSpecBase {
         reply.error.contains('[... 200 characters cut')
         reply.note == 'label put back' && reply.labelRestored == true
         reply.responseLimitNote.startsWith('Even the outcome is too long for the response limit')
-        !reply.containsKey('localVariablesError') && reply.responseLimitNote.contains('localVariablesError')
+        !reply.containsKey('localVariablesError') && reply.responseLimitNote.contains('leaves out the page\'s title and content and localVariablesError, if any')
         reply.responseLimitNote.endsWith('Inspect the app before acting again. O')
     }
 
@@ -1985,13 +1985,11 @@ class NativeFormsSpec extends ToolSpecBase {
         unmatchedTitles.oversizedNote.contains('first 20 and last 40 (no controlId in controlsFor is on this page)')
         def unmatchedOutcome = script._nfFitReply(base + [controls: longIds.collect { [controlId: it, title: 'B'] }], 'appId', ['absent'])
         !unmatchedOutcome.containsKey('controls') && !unmatchedOutcome.containsKey('controlIds')
-        unmatchedOutcome.oversizedNote.contains('no controlId in controlsFor is on this page, so name ones that are')
-        unmatchedOutcome.oversizedNote.contains("change this page in the hub's own UI")
+        unmatchedOutcome.oversizedNote.contains("no controlId in controlsFor is on this page, so name ones that are, or change this page in the hub's own UI)")
         and: 'named controls too large to list are dropped with the rest, and the note says to name fewer or use the hub UI'
         def huge = script._nfFitReply(base + [controls: longIds.collect { [controlId: it, title: 'B' * 6000] }], 'appId', longIds.take(32))
         !huge.containsKey('controls') && !huge.containsKey('controlIds')
-        huge.oversizedNote.contains('the controls named in controlsFor too, so name fewer')
-        huge.oversizedNote.contains("change this page in the hub's own UI")
+        huge.oversizedNote.contains("the controls named in controlsFor too, so name fewer, or change this page in the hub's own UI)")
     }
 
     def 'controlsFor keeps a named control whole on a page kept for the next call whose reply is shortened'() {
