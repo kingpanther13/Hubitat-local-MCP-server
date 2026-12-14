@@ -521,8 +521,74 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'agent-behavior'    || 'agent_behavior' | 'agent_behavior.yml'
         'tool_description'  || 'agent_behavior' | 'agent_behavior.yml'
         'BUG'               || 'bug'            | 'bug_report.yml'
-        'garbage'           || 'bug'            | 'bug_report.yml'
         null                || 'bug'            | 'bug_report.yml'
+    }
+
+    @Unroll
+    def "a bad #arg is refused before anything is gathered: #value"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+        boolean gathered = false
+        script.metaClass.getDebugLogReadResult = { Map a -> gathered = true; [entries: []] }
+
+        when:
+        script.toolGenerateBugReport(baseArgs([(arg): value]))
+
+        then: 'the message names the argument and what it takes'
+        def e = thrown(IllegalArgumentException)
+        e.message.startsWith("${arg} must be")
+        e.message.contains(valid)
+        !gathered
+
+        where:
+        arg                          | value     | valid
+        // A misspelt mode once fell back to private, which includes the raw logs.
+        'privacyMode'                | 'publik'  | "'private' or 'public'"
+        'privacyMode'                | ''        | "'private' or 'public'"
+        'issueType'                  | 'bogus'   | 'bug, enhancement or agent_behavior'
+        'issueType'                  | 'garbage' | 'bug, enhancement or agent_behavior'
+        'includeRawLogs'             | 'false'   | 'true or false'
+        'includeRawLogs'             | 'yes'     | 'true or false'
+        'includeRawLogs'             | 0         | 'true or false'
+        'includeUnrelatedRecentLogs' | 'true'    | 'true or false'
+        'logWindowSeconds'           | 'abc'     | 'positive whole number'
+        'logWindowSeconds'           | '30'      | 'positive whole number'
+        'logWindowSeconds'           | -5        | 'positive whole number'
+        'logWindowSeconds'           | 0         | 'positive whole number'
+        'logWindowSeconds'           | 30.5      | 'positive whole number'
+    }
+
+    @Unroll
+    def "a valid #arg is accepted: #value"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([(arg): value]))
+
+        then:
+        result.success
+
+        where:
+        arg                          | value
+        'privacyMode'                | 'PUBLIC'
+        'privacyMode'                | 'Private'
+        'includeRawLogs'             | false
+        'includeUnrelatedRecentLogs' | true
+        'logWindowSeconds'           | 30
+        'logWindowSeconds'           | 86400L
+    }
+
+    def "privacyMode in any case selects the matching mode"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        expect:
+        script.toolGenerateBugReport(baseArgs([privacyMode: 'PUBLIC'])).privacyMode == 'public'
+        script.toolGenerateBugReport(baseArgs([privacyMode: null])).privacyMode == 'private'
     }
 
     // ---------- URL encoding ----------
@@ -714,6 +780,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'token=abc123', 'password: hunter22', 'clientSecret: fakeAbcdef1234567890', 'X-Client-Secret: abc123)def',
             'Authorization: Bearer abc', 'Cookie: a=b; c=d', 'password="abc next', '{\\"clientSecret\\":\\"ab\\"}',
             'secret: \'abc\'', 'clientSecret: true,YWJjZGVmZ2hpamtsbW5vcA==', 'api_key=<redacted>x',
+            'password = hunter2', 'https://u:p4ss@h/x', 'pin: 1234', '"pinCode":"1234"', 'token=abc1,deviceId=5',
         ]
     }
 
@@ -763,6 +830,41 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         then:
         result.suggestedTitle == '[bug] short title'
         !result.suggestedTitle.endsWith('...')
+    }
+
+    @Unroll
+    def "a line break in the title becomes one space everywhere it is used: #label"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([title: title]))
+        String url = URLDecoder.decode(result.submitUrl as String, 'UTF-8')
+
+        then:
+        result.report.startsWith('# Bug Report: line one line two\n')
+        result.suggestedTitle == '[bug] line one line two'
+        url.contains('title=[bug] line one line two&')
+
+        where:
+        label  | title
+        'LF'   | 'line one\nline two'
+        'CRLF' | 'line one\r\nline two'
+        'run'  | 'line one\r\n\n\rline two'
+    }
+
+    def "a title credential split across lines is still redacted once joined"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([title: 'login fails password:\nfakeTitle42x']))
+
+        then:
+        result.suggestedTitle == '[bug] login fails password: <redacted>'
+        !result.report.contains('fakeTitle42x')
     }
 
     // ---------- log scoping ----------
@@ -1355,80 +1457,68 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         !result.report.contains('_Not provided_')
     }
 
-    // ---------- word wrap ----------
+    // ---------- prose fields ----------
 
-    def "_bugReportWrap breaks a long line at word boundaries without exceeding the width"() {
-        given:
-        def line = ('word ' * 60).trim()
-
-        when:
-        def wrapped = script._bugReportWrap(line)
-
-        then:
-        line.length() > 290
-        wrapped.split('\n').size() > 2
-        wrapped.split('\n').every { it.length() <= 100 }
-
-        and: 'wrapping only replaces the chosen spaces, so no text is lost'
-        wrapped.replaceAll('\n', ' ') == line
-    }
-
-    def "_bugReportWrap preserves blank lines and existing line breaks"() {
-        expect:
-        script._bugReportWrap('first\n\nsecond') == 'first\n\nsecond'
-        script._bugReportWrap('  indented short line') == '  indented short line'
-        script._bugReportWrap(null) == null
-    }
-
-    def "_bugReportWrap never breaks a single word longer than the width"() {
-        given:
-        def word = 'z' * 150
-
-        expect:
-        script._bugReportWrap(word) == word
-    }
-
-    def "_bugReportWrap leaves lines inside a fenced block untouched"() {
-        given:
-        def fenced = '```\n' + ('x' * 300) + '\n```'
-
-        expect:
-        script._bugReportWrap(fenced) == fenced
-    }
-
-    def "an indented preformatted line is left unwrapped"() {
-        given:
-        sharedLocation.hub = new TestHub()
-        seedLogs([])
-        def indented = '    ' + ('alpha ' * 24) + 'ab'
-
-        when:
-        def result = script.toolGenerateBugReport(baseArgs([actual: indented]))
-
-        then: 'the words would wrap on their own; the leading indent is what marks it preformatted'
-        indented.length() == 150
-        result.report.contains(indented)
-    }
-
-    def "report wraps expected, actual and stepsToReproduce but not the title"() {
-        given:
+    def "the prose fields keep their own line breaks and are never re-wrapped"() {
+        given: 'GitHub renders every single newline, so a re-wrap leaves ragged lines and splits unindented code'
         sharedLocation.hub = new TestHub()
         seedLogs([])
         def longTitle = 'T' * 130
         def longProse = ('alpha ' * 60).trim()
+        def code = 'def x = [' + ('item, ' * 30) + 'last]'
 
         when:
         def result = script.toolGenerateBugReport(baseArgs([
             title            : longTitle,
             expected         : longProse,
-            actual           : longProse,
-            stepsToReproduce : longProse,
+            actual           : code,
+            stepsToReproduce : 'first\n\nsecond',
         ]))
 
-        then: 'the title stays on one line; the prose fields are wrapped'
+        then:
         result.report.contains('# Bug Report: ' + longTitle)
-        !result.report.contains(longProse)
-        result.report.split('\n').findAll { it.startsWith('alpha ') }.every { it.length() <= 100 }
+        result.report.contains('### Expected\n' + longProse + '\n')
+        result.report.contains('### Actual\n' + code + '\n')
+        result.report.contains('### Steps to Reproduce\nfirst\n\nsecond\n')
+    }
+
+    def "_bugReportProse turns CRLF and CR into LF"() {
+        expect:
+        script._bugReportProse('a\r\nb\rc') == 'a\nb\nc'
+        script._bugReportProse(null) == null
+    }
+
+    @Unroll
+    def "_bugReportProse closes a fence the field leaves open: #label"() {
+        expect:
+        script._bugReportProse(text) == expected
+
+        where:
+        label                        | text                                   | expected
+        'unclosed backticks'         | 'see\n```json\n{"a":1}'                | 'see\n```json\n{"a":1}\n```'
+        'unclosed tildes'            | '~~~~\nx'                              | '~~~~\nx\n~~~~'
+        'a longer run opens'         | '````\n```\nx'                         | '````\n```\nx\n````'
+        'indented three spaces'      | '   ```\nx'                            | '   ```\nx\n```'
+        'closed stays as is'         | '```\nx\n```\nafter'                   | '```\nx\n```\nafter'
+        'longer closer closes'       | '```\nx\n`````'                         | '```\nx\n`````'
+        'other char does not close'  | '```\nx\n~~~'                           | '```\nx\n~~~\n```'
+        'closer with text is content'| '```\nx\n``` y'                         | '```\nx\n``` y\n```'
+        'four-space indent is code'  | '    ```\nx'                           | '    ```\nx'
+        'backtick in info string'    | '```a`b\nx'                            | '```a`b\nx'
+        'inline code only'           | 'call `f()` then'                       | 'call `f()` then'
+    }
+
+    def "an unclosed fence in a prose field leaves the rest of the report outside any code block"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([expected: 'the payload\n```json\n{"a":1}']))
+
+        then: 'the fence closes at the end of the field, before the next heading'
+        result.report.contains('{"a":1}\n```\n\n### Actual\n')
+        result.report.findAll(/(?m)^```/).size() % 2 == 0
     }
 
     // ---------- missingContext / preflight ----------
@@ -1870,6 +1960,28 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
+    @Unroll
+    def "hub_report_issue via dispatch refuses a misspelt privacyMode with an isError result (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def response = mcpDriver.callTool('hub_report_issue', baseArgs([privacyMode: 'publik']))
+
+        then: 'a typo must not fall back to private mode, which includes the raw logs'
+        response.error == null
+        response.result.isError == true
+        def inner = mcpDriver.parseInner(response)
+        inner.success == false
+        inner.error.contains("privacyMode must be 'private' or 'public' (got 'publik')")
+        !inner.containsKey('report')
+
+        where:
+        useGateways << [true, false]
+    }
+
     // ---------- secret scrubbing + withheld raw sections ----------
 
     def "access tokens and Authorization values are redacted out of the pasted sections"() {
@@ -2077,6 +2189,26 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'primary.key="id"',
             'data-key="row1"',
             '<div data-auth="admin">',
+            // A short value after a colon must look like a credential to go.
+            'token: expired',
+            'clientSecret: rotated',
+            // A generic key in the = form needs a credential-shaped value.
+            '/devices?key=status&limit=5',
+            'sort by key=label, then',
+            'auth=bob',
+            'signature=none',
+            // A quoted flag word holds no credential.
+            '"signature":"none"',
+            '{"password": "null"}',
+            "{'token':'true'}",
+            '{\\"signature\\":\\"none\\"}',
+            // A PIN needs a digit or a marker; a URL with no password has none to hide.
+            'pin: high',
+            'GPIO pin=input',
+            'lockCode: unset',
+            'https://user@host/x',
+            'http://host:8080/x',
+            'token = getToken()',
         ]
     }
 
@@ -2159,6 +2291,102 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'clientSecret=\\"abcUNCLOSED9'              | 'abcUNCLOSED9'       | 'clientSecret=\\"<redacted>'
         '{\\"clientSecret\\":\\"ab\\\\\\"cdLEAKT'      | 'cdLEAKT'            | '{\\"clientSecret\\":\\"<redacted>'
         '"api-key": "s3cretAK1"'                   | 's3cretAK1'          | '"api-key": "<redacted>"'
+        // Spaces around the separator after a named key.
+        'password = fakeSp1x'                      | 'fakeSp1x'           | 'password = <redacted>'
+        'password= hunterSp'                       | 'hunterSp'           | 'password= <redacted>'
+        'clientSecret : fakeSp2'                   | 'fakeSp2'            | 'clientSecret : <redacted>'
+        'token = fakeSp3'                          | 'fakeSp3'            | 'token = <redacted>'
+        // A short value after a colon, once it is credential-shaped.
+        'token: ab1Lk'                             | 'ab1Lk'              | 'token: <redacted>'
+        'clientSecret: fake_x'                     | 'fake_x'             | 'clientSecret: <redacted>'
+        // URL userinfo loses only the password.
+        'https://user:fakeUrlPw1@host/x'           | 'fakeUrlPw1'         | 'https://user:<redacted>@host/x'
+        'ftp://bob:fake:Pw2@h.example:21/f'        | 'fake:Pw2'           | 'ftp://bob:<redacted>@h.example:21/f'
+        'see (https://u:fakeUrlPw3@h/x) now'       | 'fakeUrlPw3'         | 'see (https://u:<redacted>@h/x) now'
+        // A PIN, lock code or passcode is often four digits.
+        'pin: 9753'                                | '9753'               | 'pin: <redacted>'
+        'PIN=8642'                                 | '8642'               | 'PIN=<redacted>'
+        'lockCode=7314&slot=2'                     | '7314'               | 'lockCode=<redacted>&slot=2'
+        'lock_code: 5190'                          | '5190'               | 'lock_code: <redacted>'
+        'lockcode = 6284'                          | '6284'               | 'lockcode = <redacted>'
+        '{"pinCode":"3916"}'                       | '3916'               | '{"pinCode":"<redacted>"}'
+        'pin_code: 4073'                           | '4073'               | 'pin_code: <redacted>'
+        'passcode: 2468'                           | '2468'               | 'passcode: <redacted>'
+        'passCode=fake+Pc'                         | 'fake+Pc'            | 'passCode=<redacted>'
+        'pass_code: 1357'                          | '1357'               | 'pass_code: <redacted>'
+        '{\\"pin\\":\\"8024\\"}'                 | '8024'               | '{\\"pin\\":\\"<redacted>\\"}'
+    }
+
+    @Unroll
+    def "an unquoted = value ends at the next field or fragment: #payload"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([verbatimToolCalls: payload]))
+
+        then: 'the evidence after the credential survives'
+        result.report.contains(expected)
+        !result.report.contains(secret)
+
+        where:
+        payload                          | secret     | expected
+        'token=abc1,deviceId=5'          | 'abc1'     | 'token=<redacted>,deviceId=5'
+        'token=abc1#frag'                | 'abc1'     | 'token=<redacted>#frag'
+        'token=abc1;next'                | 'abc1'     | 'token=<redacted>;next'
+        'token=abc1&limit=5'             | 'abc1'     | 'token=<redacted>&limit=5'
+        'key=abc123,deviceId=5'          | 'abc123'   | 'key=<redacted>,deviceId=5'
+        // A flag word with more value glued on still crosses the comma: it is one credential.
+        'clientSecret=true,fakeGlued1'   | 'fakeGlued1' | 'clientSecret=<redacted>'
+        'token=none;fakeGlued2'          | 'fakeGlued2' | 'token=<redacted>'
+    }
+
+    @Unroll
+    def "a lock's lockCodes value is redacted whole (#label)"() {
+        given: 'each user code sits under a bare "code" key, which no other rule takes'
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([verbatimToolCalls: payload]))
+
+        then: 'the key and the text after the value survive'
+        result.report.contains(expected)
+        secrets.every { !result.report.contains(it) }
+
+        where:
+        label            | payload                                                                                                   | secrets                  | expected
+        'raw'            | 'lockCodes: {"1":{"name":"Front door","code":"1234"},"2":{"name":"Guest","code":"5678"}} then it jammed' | ['1234', '5678', 'Guest'] | 'lockCodes: <redacted> then it jammed'
+        'JSON object'    | '{"lockCodes":{"1":{"name":"Front","code":"2345"}},"battery":90}'                                       | ['2345']                 | '{"lockCodes":<redacted>,"battery":90}'
+        'quoted JSON'    | '"lockCodes":"{\\"1\\":{\\"name\\":\\"Front\\",\\"code\\":\\"3456\\"}}", "lock":"locked"'           | ['3456']                 | '"lockCodes":"<redacted>", "lock":"locked"'
+        'escaped twice'  | '{\\"lockCodes\\":\\"{\\\\\\"1\\\\\\":{\\\\\\"code\\\\\\":\\\\\\"4567\\\\\\"}}\\",\\"lock\\":\\"locked\\"}' | ['4567']        | '{\\"lockCodes\\":\\"<redacted>\\",\\"lock\\":\\"locked\\"}'
+        '= over lines'   | 'lockCodes={\n  "1": {"code": "5678"}\n}\nnext line'                                                     | ['5678']                 | 'lockCodes=<redacted>\nnext line'
+        'open object'    | 'lockCodes: {"1":{"code":"6789"\nnext line'                                                              | ['6789']                 | 'lockCodes: <redacted>\nnext line'
+        'code elsewhere' | 'lockCodes: {"1":{"code":"7890"}} and the reply {"code": 404}'                                         | ['7890']                 | 'lockCodes: <redacted> and the reply {"code": 404}'
+    }
+
+    @Unroll
+    def "a generic key in the = form needs a credential-shaped value: #payload"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([verbatimToolCalls: payload]))
+
+        then:
+        result.report.contains(expected)
+        !result.report.contains(secret)
+
+        where:
+        payload                          | secret          | expected
+        'key=abc123'                     | 'abc123'        | 'key=<redacted>'
+        'sig=Zx9fakeSig'                 | 'Zx9fakeSig'    | 'sig=<redacted>'
+        'auth=fake.Auth'                 | 'fake.Auth'     | 'auth=<redacted>'
+        'signature=fake_Sig'             | 'fake_Sig'      | 'signature=<redacted>'
+        'key=abcdefghijklmnopq'          | 'abcdefghijklmnopq' | 'key=<redacted>'
+        '/x?key=fakeK1&mode=on'          | 'fakeK1'        | '/x?key=<redacted>&mode=on'
     }
 
     @Unroll
@@ -2548,37 +2776,6 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         result.preflight[0].contains('hub_set_log_level is not available to this client')
         result.preflight[0].contains("ask the user to raise it in the app's settings")
         !result.preflight[0].contains("hub_set_log_level(level='debug')")
-    }
-
-    // ---------- wrap edge cases ----------
-
-    def "_bugReportWrap collapses a space run straddling the break into one line break"() {
-        given: 'the run spans the wrap column, so both halves of it sit at a boundary'
-        def line = ('x' * 98) + (' ' * 5) + ('y' * 20)
-
-        when:
-        def wrapped = script._bugReportWrap(line)
-
-        then: 'one break, no blank line, no trailing space, no leading space'
-        wrapped == ('x' * 98) + '\n' + ('y' * 20)
-    }
-
-    def "_bugReportWrap wraps CRLF input at the same column as LF"() {
-        given:
-        def body = ('alpha ' * 30).trim()
-
-        expect:
-        script._bugReportWrap(body + '\r\n' + body) == script._bugReportWrap(body + '\n' + body)
-        !script._bugReportWrap(body + '\r\n' + body).contains('\r')
-    }
-
-    def "_bugReportWrap leaves a markdown table row unwrapped"() {
-        given:
-        def row = '| ' + ('cell | ' * 30)
-
-        expect:
-        row.length() > 100
-        script._bugReportWrap(row) == row
     }
 
     def "the settings snapshot prints the capped captured-state limit next to the configured one"() {

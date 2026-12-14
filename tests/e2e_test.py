@@ -15796,7 +15796,19 @@ def updated() {}
             "for the switch event without any further interaction from the agent, because every "
             "required field was supplied on the very first call."
         )
-        assert len(long_expected) > 150, "the wrap assertion needs prose longer than the wrap width"
+        assert len(long_expected) > 150, "the no-wrap assertion needs prose longer than the old wrap width"
+
+        # A bad argument is refused before anything is gathered. A misspelt privacyMode once fell
+        # back to private, which includes the raw logs and the pasted sections.
+        base = {"title": "E2E refusal probe", "expected": "n/a", "actual": "n/a"}
+        for bad, needle in (
+            ({"privacyMode": "publik"}, "privacyMode must be 'private' or 'public'"),
+            ({"logWindowSeconds": "abc"}, "logWindowSeconds must be a positive whole number"),
+            ({"logWindowSeconds": -5}, "logWindowSeconds must be a positive whole number"),
+            ({"issueType": "bogus"}, "issueType must be bug, enhancement or agent_behavior"),
+            ({"includeRawLogs": "false"}, "includeRawLogs must be true or false"),
+        ):
+            self._expect_tool_refusal("hub_report_issue", {**base, **bad}, needle)
         # A pasted payload that carries its own bare ``` line -- the rendered block must open on a
         # LONGER backtick run, or the paste would close the block early.
         verbatim = 'hub_set_rule({"appId": 1}) ->\n```\nHTTP 500 Internal error\n```'
@@ -15841,12 +15853,30 @@ def updated() {}
             "X-Client-Secret: fakeShort!\n"
             "x-api-key: fakeLowKey\n"
             "X-Request-Token: missing\n"
+            # Spaced separators, a short credential-shaped colon value, URL userinfo and a PIN.
+            "password = fakeSpaced11x\n"
+            "clientSecret : fakeSp12\n"
+            "token: fk13Lk\n"
+            "https://e2euser:fakeUrlPw14@h.example/x\n"
+            "lockCode=fake15Pin&slot=2\n"
+            "pin: 9753\n"
+            # A lock's lockCodes value goes whole: each code sits under a bare "code" key.
+            'lockCodes: {"1":{"name":"E2E door","code":"fake18Code"}} then it jammed\n'
+            # The value after an unquoted credential ends at the next field; a generic key needs a
+            # credential shape; a quoted flag word and prose survive.
+            "token=fake16x,deviceId=5\n"
+            "token=fake17x#frag\n"
+            "/devices?key=status&limit=5\n"
+            '{"signature":"none"}\n'
+            "token: expired\n"
+            "pin: high\n"
             # Truncated escaped JSON whose value holds an escaped quote, at the end of the text.
             r'{\"clientSecret\":\"ab\\\"fakeTrunc7'
         )
         result = _report({
             "issueType": "bug",
-            "title": "E2E report-shape probe",
+            # A line break in the title becomes one space in the heading and the suggested title.
+            "title": "E2E report-shape probe\nsecond line",
             "expected": long_expected,
             "actual": "addTrigger returned an error",
             "stepsToReproduce": "1. call hub_set_rule with a switch trigger",
@@ -15894,9 +15924,13 @@ def updated() {}
             assert marker in report, f"report missing {marker!r}: {report[:800]!r}"
         assert "## Verbatim Tool Calls\n````text\n" in report, \
             f"verbatim fence did not escalate past the pasted ```: {report!r}"
-        expected_block = report.split("### Expected\n", 1)[1].split("\n### Actual", 1)[0]
-        too_long = [line for line in expected_block.split("\n") if len(line) > 100]
-        assert not too_long, f"expected prose was not wrapped at 100 chars: {too_long!r}"
+        # GitHub renders every line break, so the prose fields are never re-wrapped.
+        assert f"### Expected\n{long_expected}\n" in report, \
+            f"expected prose was re-wrapped: {report[:1500]!r}"
+        assert report.startswith("# Bug Report: E2E report-shape probe second line\n"), \
+            f"a title line break was not flattened in the heading: {report[:200]!r}"
+        assert result.get("suggestedTitle") == "[bug] E2E report-shape probe second line", \
+            f"a title line break was not flattened in suggestedTitle: {result.get('suggestedTitle')!r}"
         assert "access_token=<redacted>" in report, (
             f"the pasted access_token was not redacted: {report!r}")
         assert "Authorization: Bearer <redacted>" in report, (
@@ -15928,6 +15962,26 @@ def updated() {}
             f"a short X- header credential was not redacted: {report!r}")
         for kept in ("{includeToken: true,responseStatusCode=401}", 'includeToken=true,status="401"'):
             assert kept in report, f"a flag and the field after it were redacted as a credential: {report!r}"
+        for redacted in ("password = <redacted>", "clientSecret : <redacted>", "token: <redacted>",
+                         "https://e2euser:<redacted>@h.example/x", "lockCode=<redacted>&slot=2",
+                         "pin: <redacted>", "lockCodes: <redacted> then it jammed", "token=<redacted>,deviceId=5", "token=<redacted>#frag"):
+            assert redacted in report, f"{redacted!r} missing from the report: {report!r}"
+        for kept in ("/devices?key=status&limit=5", '{"signature":"none"}', "token: expired", "pin: high"):
+            assert kept in report, f"{kept!r} was redacted as a credential: {report!r}"
+
+        # An unclosed fence in a prose field is closed at the end of that field, so the next
+        # heading stays outside any code block.
+        fenced = _report({
+            "issueType": "bug",
+            "title": "E2E unclosed-fence probe",
+            "expected": "the payload\n```json\n{\"a\": 1}",
+            "actual": "the rest of the report vanished into the block",
+        })
+        assert fenced.get("success") is True, f"unclosed-fence hub_report_issue failed: {fenced}"
+        fenced_report = fenced.get("report") or ""
+        head = fenced_report.split("### Actual", 1)[0]
+        assert "### Actual" in fenced_report and head.count("\n```") % 2 == 0, (
+            f"'### Actual' sits inside the unclosed fence: {fenced_report[:1200]!r}")
         # Also a short quoted value after a prose key, an escaped-quote value after `=`, a header
         # value inside an inline object (the rest of the object survives), a bare Api-Key, a
         # padded password whose status code survives, and a header value whose closing bracket
@@ -15940,7 +15994,9 @@ def updated() {}
         for leaked in ("fakeCapSecret654", "apedLEAK", "fakeFlagLeak1", "sk-fake12", "fakeUnclosed1",
                        "fakeEqFlag2", "fakeAuthQ3", "fakeEscEq4", "fakeHdr5x9", "sk-fake6",
                        "fakeTrunc7", "fakeB64PadValue19", "fakePad401x", "fakeUnclosed8",
-                       "fakeBrkLead9", "fakeBrkTail10", "fakeShort!", "fakeLowKey"):
+                       "fakeBrkLead9", "fakeBrkTail10", "fakeShort!", "fakeLowKey",
+                       "fakeSpaced11x", "fakeSp12", "fk13Lk", "fakeUrlPw14", "fake15Pin",
+                       "fake16x", "fake17x", "fake18Code"):
             assert leaked not in report, (
                 f"credential {leaked!r} survived into the private-mode report: {report!r}")
 

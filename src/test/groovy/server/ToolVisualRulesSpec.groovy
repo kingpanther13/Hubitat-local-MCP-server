@@ -1217,8 +1217,10 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         hubGet.register('/app/ruleBuilder20Json/9') { params -> json(graphState) }
         hubGet.register('/app/ruleBuilderJson/9') { params -> json([graphAppState: true]) }
         hubGet.register('/app/ruleBuilderPause/9/true') { params -> graphState.rulePaused = true; '{"success":true}' }
+        // A Visual Rule's paused flag is read from the rule's own JSON, never from the status page,
+        // so the status page says the opposite here: health reading it would report false.
         hubGet.register('/installedapp/statusJson/9') { params ->
-            json([appState: [[name: 'paused', value: true]], eventSubscriptions: [[name: 'switch']], scheduledJobs: []])
+            json([appState: [[name: 'paused', value: false]], eventSubscriptions: [[name: 'switch']], scheduledJobs: []])
         }
 
         when:
