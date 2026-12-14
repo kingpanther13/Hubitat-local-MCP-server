@@ -3968,6 +3968,9 @@ class TestRunner:
         dataValues manufacturer="634" (0x027A = Zooz) PLUS a Z-Wave marker (inClusters) -- resolution
         is gated on the device data carrying a Z-Wave marker, so a numeric id alone is not labelled.
         The raw id is preserved for chaining and manufacturerName ("Zooz") is added beside it.
+        The same device then takes a 105,000-character data value: the write result reports it by length and stays
+        under the response cap, a failing label write beside it keeps its errors and message, and a paged read
+        confirms the value landed.
         """
         label = f"{PREFIX}ZwaveMfr"
         dev_id = self._create_virtual_switch_device(label)
@@ -14723,6 +14726,9 @@ def updated() {}
                         big = self.client.call_tool("hub_read_file", {"fileName": escaped, "length": 60000})
                         assert big.get("responseTooLarge") is True and "length" in str(big.get("suggestion")), \
                             f"a 30000-backslash chunk read at length 60000 was not refused as too large with a length hint: {big}"
+                        # The envelope keeps the cut read's outcome, and a successful read is not turned into an error.
+                        assert big.get("success") is True and "isError" not in big, \
+                            f"an oversized successful read must keep success and carry no isError: {big}"
                         small = self.client.call_tool("hub_read_file", {"fileName": escaped, "length": 10000})
                         assert small.get("success") is True and small.get("chunkLength") == 10000, \
                             f"a 10000-character chunk of backslashes did not fit: {({k: small.get(k) for k in ('success', 'chunkLength', 'responseTooLarge')})}"

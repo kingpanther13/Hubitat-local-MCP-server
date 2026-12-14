@@ -5396,7 +5396,7 @@ private def _renderToolResult(id, toolName, reactiveToolName, args, result, bool
             details: _toolLogDetails(reactiveToolName, toolName, args, [bytes: wireBytes, limit: responseSizeLimit])
         ])
         String tooLarge = groovy.json.JsonOutput.toJson(
-            _responseTooLargeEnvelope(reactiveToolName as String, wireBytes, responseSizeLimit, rendered))
+            _responseTooLargeEnvelope(reactiveToolName as String, wireBytes, responseSizeLimit, rendered, id))
         def body = [content: [[type: "text", text: tooLarge]]]
         if (envelopeBody.isError == true) body.isError = true
         return jsonRpcResult(id, body)
@@ -5576,39 +5576,6 @@ def _resumableBudgetExceeded(Long requestT0) {
     return _timeBudgetExceeded(requestT0)
 }
 
-// Returned in place of the real result when the size guard trips. A write has already run by then, so the cut result's
-// outcome and reason survive: success, partial, isError and rejoined, and status, error, message, note and errors. When
-// the reason alone is still too large to send, only the outcome flags and the number of errors are kept.
-def _responseTooLargeEnvelope(String toolName, int actualBytes, int limitBytes, result) {
-    Map envelope = [
-        responseTooLarge: true,
-        truncated: true,
-        estimatedBytes: actualBytes,
-        sizeLimitBytes: limitBytes,
-        tool: _externalToolName(toolName)
-    ]
-    String suggestion = _responseTooLargeSuggestion(toolName)
-    if (!(result instanceof Map)) return envelope + [suggestion: suggestion]
-    Map cut = result as Map
-    ["success", "partial"].each { if (cut.get(it) instanceof Boolean) envelope.put(it, cut.get(it)) }
-    ["isError", "rejoined"].each { if (cut.get(it) == true) envelope.put(it, true) }
-    Map reason = [:]
-    ["status", "error", "message", "note"].each { if (cut.get(it) instanceof CharSequence) reason.put(it, cut.get(it).toString()) }
-    if (cut.errors instanceof List) reason.errors = cut.errors
-    Map full = envelope + reason + [suggestion: suggestion]
-    if (!reason || _responseFitsSizeLimits(full)) return full
-    if (cut.errors instanceof List) envelope.errorCount = (cut.errors as List).size()
-    return envelope + [suggestion: suggestion]
-}
-
-// Measured as _renderToolResult measures a result: the whole JSON-RPC response, and that response escaped once more as
-// the cloud relay carries it.
-private boolean _responseFitsSizeLimits(Map content) {
-    String wire = groovy.json.JsonOutput.toJson(jsonRpcResult(0, [content: [[type: "text", text: groovy.json.JsonOutput.toJson(content)]], isError: true]))
-    return wire.getBytes("UTF-8").length <= _responseSizeLimitBytes() &&
-        groovy.json.JsonOutput.toJson(wire).getBytes("UTF-8").length <= _relayMessageLimitBytes()
-}
-
 // Recovery hints for the responseTooLarge envelope. The default branch gives the narrowing hint to read-only tools and
 // gateways and the read-back hint to every other tool; only add a case when those mislead.
 def _responseTooLargeSuggestion(String toolName) {
@@ -5651,8 +5618,8 @@ def _responseTooLargeSuggestion(String toolName) {
             if (!getReadOnlyToolNames().contains(toolName) && !getGatewayConfig().containsKey(toolName)) {
                 return "If this call changed the hub, it already ran before its result was measured: success and partial, when present, are its outcome. Read the target back with the matching hub_get_* or hub_list_* tool to see what landed, instead of repeating the write."
             }
-            // Reads that reach here are the tools worth a specific case. info level so it only surfaces when log level
-            // is elevated for debugging.
+            // A read-only tool here is worth a specific case (a gateway catalog call is not). info level so it only
+            // surfaces when log level is elevated for debugging.
             mcpLog("info", "server", "responseTooLarge for tool ${toolName} hit the generic suggestion branch -- consider adding a specific case", null, [details: [tool: toolName]])
             return "Narrow your query (filters, smaller limit, or projection of fields) or pass cursor if this tool supports pagination."
     }
@@ -12368,7 +12335,7 @@ Examples: `fields=["txtEnable"]` in configuration mode, or `sections=["state"], 
 
 If even one selected value exceeds the response budget, the tool returns `contentFormat="json-fragment"`, a `content` string (`contentText` for ChatGPT) and `nextCursor`. Repeat the same read with that cursor, concatenate the fragments in order, then parse the joined JSON. Pages retain the original redacted snapshot despite later telemetry changes. Continue within five minutes with the same device, mode, sections and fields. Expiry, eviction or a server reload requires restarting without cursor. At most eight snapshots and 2,097,152 characters of serialized JSON are retained in memory; select fewer fields if the budget is exceeded. Device authorization is checked on every page.
 
-`hub_update_device(deviceId, fields={...}, preferences={...}, confirm?)` saves the way the device page does, one save per page section, then reads the device back once and reports each field in `changes`, `unchanged` (it already had the requested value) or `errors`. Put `bestPracticeKey` beside them when mandatory best-practice acknowledgment is enabled. The whole request is checked before anything is written; a field the device does not offer (configuration reports `writable:false` with a `reason`) is refused.
+`hub_update_device(deviceId, fields={...}, preferences={...}, confirm?)` saves the way the device page does, one save per page section, then reads the device back once and reports each field in `changes`, `unchanged` (it already had the requested value) or `errors`. A value whose JSON passes 1,000 characters is reported by length instead of echoed: `newValueLength` / `oldValueLength`, or `valueLength` inside a preference's `newValue`. Put `bestPracticeKey` beside them when mandatory best-practice acknowledgment is enabled. The whole request is checked before anything is written; a field the device does not offer (configuration reports `writable:false` with a `reason`) is refused.
 
 - **Device Info save** (one request for all of these): `label`, `name`, `deviceNetworkId`, `room` (text matches a name, else an id; a number is an id; `""` clears), `tags` (replaces the set; `[]` clears), `notes`, `defaultIcon` (`""` clears), `maxEvents`/`maxStates` (1-2000), `spammyThreshold` (100-2000), `deviceTypeId`, `zigbeeId`, `dashboardIds` (the legacy Hubitat Dashboards that list this device; replaces the set; an Easy Dashboard picks its devices with `hub_update_dashboard` `deviceIds`), `meshEnabled`, `meshFullSync`. The hub rebuilds the device from this save, so every current value is sent with the change.
 - **Preferences save** (one request): `preferences`, `showOnHome`, `defaultCurrentState` (`""` selects None), `retryEnabled`. It runs the driver's `updated()`, as the page's Save Preferences does; settings that are not named keep their values.
@@ -12619,7 +12586,7 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 
 - Use the attribute filter to reduce data volume
 
-**Response-size guard.** Every tool result is measured before sending. A result over 99,000 bytes, on the LAN and through the cloud relay alike (the relay drops larger responses), or one whose JSON, escaped once more as the relay carries it, would pass 128,000 bytes (every backslash and quote counts twice), has its content replaced with `{responseTooLarge: true, truncated: true, estimatedBytes, sizeLimitBytes, tool, suggestion}`, plus the cut result's `success`, `partial`, `rejoined`, `status`, `error`, `message`, `note` and `errors`, when it had them (when those are themselves too large to send, `errors` becomes an `errorCount` and the text is dropped). The envelope carries `isError: true` only when the cut result was a failure. On gateway calls, `tool` names the actual sub-tool. For a read, `suggestion` names the knob to narrow with (filters, limit, fields, `saveAs`, or `cursor`): re-issue a narrower call; do not repeat the same one. A write has already run when its result is measured: `success`, `partial` and `status`, when present, are its outcome (`in_progress` means it is still running), so read the target back with the matching read tool instead of repeating the write.
+**Response-size guard.** Every tool result is measured before sending. A result over 99,000 bytes, on the LAN and through the cloud relay alike (the relay drops larger responses), or one whose JSON, escaped once more as the relay carries it, would pass 128,000 bytes (every backslash and quote counts twice), has its content replaced with `{responseTooLarge: true, truncated: true, estimatedBytes, sizeLimitBytes, tool, suggestion}`, plus the cut result's `success`, `partial`, `rejoined`, `status`, `error`, `message`, `note`, `stateError` and `errors`, when it had them. When those would themselves pass the limit, `errors` becomes an `errorCount` first, then the longest remaining text is dropped until the envelope fits. The envelope carries `isError: true` only when the cut result was a failure. On gateway calls, `tool` names the actual sub-tool. For a read, `suggestion` names the knob to narrow with (filters, limit, fields, `saveAs`, or `cursor`): re-issue a narrower call; do not repeat the same one. A write has already run when its result is measured: `success`, `partial` and `status`, when present, are its outcome (`in_progress` means it is still running), so read the target back with the matching read tool instead of repeating the write.
 
 **Cursor pagination.** List tools that take `cursor` return the whole list when it is omitted, subject to the guard. These always return one page: `hub_list_backups` (scope=source), with `hasMore: true` and `nextCursor` when more backups follow; `hub_list_drivers(include='all')`, whose full catalog is too large for one response; and `hub_list_devices` in `format='context'` when `limit` is unset. Pass `cursor: ""` for the first page, then pass each returned `nextCursor` until it is absent. A malformed or out-of-range cursor is rejected as a validation error. Page sizes:
 - 25: `hub_list_hpm_packages`.

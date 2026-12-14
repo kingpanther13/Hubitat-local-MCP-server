@@ -746,6 +746,14 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
         999    | 'reported by length'
     }
 
+    def 'a long old value and a long preference are reported by length, and the preference keeps its type'() {
+        expect:
+        script._deviceEditValues([property: 'label'], [oldValue: 'L' * 2000, newValue: 'short'], 'label') ==
+            [property: 'label', oldValueLength: 2000, newValue: 'short']
+        script._deviceEditValues([property: 'preference.notes'], [newValue: [type: 'text', value: 'x' * 2000]], 'notes') ==
+            [property: 'preference.notes', newValue: [type: 'text', valueLength: 2000]]
+    }
+
     // ---- the single read-back ------------------------------------------------------------
 
     @Unroll

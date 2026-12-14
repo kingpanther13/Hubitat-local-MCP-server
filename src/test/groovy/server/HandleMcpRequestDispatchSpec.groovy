@@ -901,7 +901,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         'hub_manage_devices'  | 'narrow your query'
     }
 
-    def "the too-large envelope keeps boolean outcomes, a true isError and rejoined, and string status, error, message, note and an errors list (#label)"() {
+    def "the too-large envelope keeps boolean outcomes, a true isError and rejoined, and string status, error, message, note, stateError and an errors list (#label)"() {
         expect:
         Map envelope = script._responseTooLargeEnvelope('hub_update_device', 1, 1, input)
         (envelope.keySet() - ['responseTooLarge', 'truncated', 'estimatedBytes', 'sizeLimitBytes', 'tool', 'suggestion']) == kept as Set
@@ -913,31 +913,48 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         'isError true'        | [isError: true]                                                      | ['isError']
         'isError false'       | [isError: false, rejoined: false]                                    | []
         'rejoined'            | [success: true, rejoined: true]                                      | ['success', 'rejoined']
-        'reason strings'      | [status: 'in_progress', error: 'e', message: 'm', note: 'n']         | ['status', 'error', 'message', 'note']
+        'reason strings'      | [status: 'in_progress', error: 'e', message: 'm', note: 'n', stateError: 's'] | ['status', 'error', 'message', 'note', 'stateError']
         'non-string reason'   | [status: [s: 1], error: [code: 1], message: 2, note: [text: 'n']]    | []
         'errors list'         | [errors: [[property: 'label', error: 'e']]]                          | ['errors']
         'errors not a list'   | [errors: 'e']                                                        | []
         'not a map'           | ['a', 'b']                                                           | []
     }
 
-    def "the too-large envelope keeps a long reason whole while it fits, and only the outcome and an error count once it does not"() {
+    def "the too-large envelope keeps a long reason whole while it fits, then trades errors for a count, then drops the longest text"() {
         when:
         Map fits = script._responseTooLargeEnvelope('hub_update_device', 1, 1,
             [success: false, isError: true, rejoined: true, message: 'M' * 5000, errors: [[property: 'p', error: 'E' * 5000]]])
-        Map over = script._responseTooLargeEnvelope('hub_update_device', 1, 1,
-            [success: false, partial: true, isError: true, rejoined: true, status: 'partial', message: 'M' * 120000,
+        Map manyErrors = script._responseTooLargeEnvelope('hub_update_device', 1, 1,
+            [success: false, partial: true, isError: true, status: 'partial', message: 'Updated 3 of 400',
+             errors: (1..400).collect { [property: "p${it}", error: 'E' * 300] }])
+        Map longMessage = script._responseTooLargeEnvelope('hub_update_device', 1, 1,
+            [success: false, partial: true, isError: true, rejoined: true, status: 'partial', note: 'short', message: 'M' * 120000,
              errors: [[property: 'p', error: 'e'], [property: 'q', error: 'e']]])
 
         then:
         fits.message == 'M' * 5000
         fits.errors[0].error == 'E' * 5000
-        (over.keySet() - ['responseTooLarge', 'truncated', 'estimatedBytes', 'sizeLimitBytes', 'tool', 'suggestion']) ==
-            ['success', 'partial', 'isError', 'rejoined', 'errorCount'] as Set
-        over.errorCount == 2
-        script._responseFitsSizeLimits(over)
+        manyErrors.message == 'Updated 3 of 400'
+        manyErrors.status == 'partial'
+        manyErrors.errorCount == 400
+        !manyErrors.containsKey('errors')
+        (longMessage.keySet() - ['responseTooLarge', 'truncated', 'estimatedBytes', 'sizeLimitBytes', 'tool', 'suggestion']) ==
+            ['success', 'partial', 'isError', 'rejoined', 'errorCount', 'status', 'note'] as Set
+        longMessage.errorCount == 2
+        script._responseFitsSizeLimits(longMessage, 0)
     }
 
-    // Review finding: a replayed oversized write came back without the rejoined marker its first reply lacked.
+    def "the fit check counts the request's own id"() {
+        given:
+        String longId = 'i' * 600
+        Map content = [responseTooLarge: true, message: 'M' * (script._responseSizeLimitBytes() - 500)]
+
+        expect:
+        script._responseFitsSizeLimits(content, 0)
+        !script._responseFitsSizeLimits(content, longId)
+    }
+
+    // A replayed oversized write must keep rejoined: true, or it reads as a first run and the caller may repeat it.
     def "an oversized rejoined replay keeps rejoined in the envelope"() {
         when:
         def response = script._renderToolResult(9, 'hub_update_device', 'hub_update_device', [:],
@@ -956,6 +973,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
 
         then:
         !envelope.containsKey('error')
+        !envelope.containsKey('errorCount')
         envelope.success == false
     }
 

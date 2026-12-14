@@ -3198,14 +3198,15 @@ private Map _applyDeviceEdit(deviceId, Map fj, Map fields, Map send, Map prefere
     return result
 }
 
-// The caller sent these values, so a long one is reported by its length instead: echoing it could push the result past
-// the response-size cap, which replaces the whole result and with it the write's outcome.
+// A long value, whether the caller sent it or the device already held it, is reported by its length: echoing it could
+// push the result past the response-size cap, whose envelope keeps the outcome but drops changes. A preference keeps
+// its type and reports the length of its value.
 private Map _deviceEditValues(Map entry, Map values, name) {
     values.each { key, value ->
         def shown = _deviceConfigurationPublicValue(value, name)
-        String json = groovy.json.JsonOutput.toJson(shown)
-        if (json.length() <= _deviceEditEchoLimit()) entry.put(key, shown)
-        else entry.put("${key}Length".toString(), shown instanceof CharSequence ? shown.length() : json.length())
+        if (groovy.json.JsonOutput.toJson(shown).length() <= _deviceEditEchoLimit()) entry.put(key, shown)
+        else if (shown instanceof Map && shown.containsKey("value")) entry.put(key, shown.findAll { it.key != "value" } + [valueLength: _deviceEditLength(shown.value)])
+        else entry.put("${key}Length".toString(), _deviceEditLength(shown))
     }
     return entry
 }
@@ -3213,9 +3214,10 @@ private Map _deviceEditValues(Map entry, Map values, name) {
 private String _deviceEditReadBack(value, name) {
     def shown = _deviceConfigurationPublicValue(value, name)
     String json = groovy.json.JsonOutput.toJson(shown)
-    return json.length() <= _deviceEditEchoLimit() ? json :
-        "a different value of ${shown instanceof CharSequence ? shown.length() : json.length()} characters"
+    return json.length() <= _deviceEditEchoLimit() ? json : "a different value of ${_deviceEditLength(shown)} characters"
 }
+
+private int _deviceEditLength(value) { value instanceof CharSequence ? value.length() : groovy.json.JsonOutput.toJson(value).length() }
 
 private int _deviceEditEchoLimit() { 1000 }
 
