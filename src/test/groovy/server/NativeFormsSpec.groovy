@@ -2015,18 +2015,35 @@ class NativeFormsSpec extends ToolSpecBase {
         !reply.controls.find { it.controlId == 'b4||' }.containsKey('kind')
     }
 
-    def 'a long page title leaves out the title before the controls named in controlsFor'() {
+    def 'a long page title is cut in the middle, so the page\'s fields and controls still come back'() {
         given:
         Map result = [success: true, appId: 42, completed: [[kind: 'open', page: 'edit']], page: [name: 'edit', title: 'T' * 120000], unsupported: [], messages: [],
-            fields: [], controls: [[controlId: 'b1||', title: 'One', kind: 'button', submitOnChange: true], [controlId: 'b2||', title: 'Two', kind: 'button', submitOnChange: true]]]
+            fields: [[name: 'f1', type: 'text', value: 'v']],
+            controls: [[controlId: 'b1||', title: 'One', kind: 'button', submitOnChange: true], [controlId: 'b2||', title: 'Two', kind: 'button', submitOnChange: true]]]
         when:
-        def reply = script._nfFitRetained(result, 'appId', [], ['b1||'])
+        def named = script._nfFitRetained(result, 'appId', [], ['b1||'])
         def unnamed = script._nfFitRetained(result, 'appId', [], [])
         then:
-        reply.page == [name: 'edit']
-        reply.controls == [result.controls[0]]
-        reply.responseLimitNote.contains("the page's title, its fields, its messages, its controlIds, unsupported and every control except those named in controlsFor")
-        !unnamed.containsKey('controls') && unnamed.responseLimitNote.startsWith('Even the outcome is too long')
+        [named, unnamed].every { reply ->
+            reply.page.name == 'edit' && reply.page.title.length() < 1000 && reply.page.title.startsWith('T' * 200) && reply.page.title.contains('characters cut') &&
+                reply.fields*.name == ['f1'] && reply.controls*.controlId == ['b1||', 'b2||'] && reply.responseLimitNote.endsWith('and cuts the middle of the page title; the steps listed in completed ran.')
+        }
+        named.controls[0] == result.controls[0]
+        !unnamed.controls[0].containsKey('kind')
+    }
+
+    def 'a page left out of a shared cache past 96 KiB comes back whole, with fewer than eight callers'() {
+        given:
+        cachedContexts().putAll((1..3).collectEntries { n -> [("other${n}".toString()): [appId: 99L, expires: Long.MAX_VALUE, bytes: 32768]] })
+        when:
+        def result = open()
+        then:
+        result.success && result.completed == [[kind: 'open', page: 'edit', retained: false]]
+        result.notRetained.full == true && result.notRetained.reason.startsWith('the shared form cache is full: it would pass 96 KiB with this page')
+        result.notRetained.cachedBytes == 98304 && result.notRetained.cachedCallers == 3 && result.notRetained.bytes > 0
+        !result.containsKey('compact') && result.controls.find { it.controlId == 'apply||clicked' }.kind == 'button'
+        result.oversizedNote.startsWith('The shared form cache is full, so this page is not kept between calls and ran within this call only.')
+        cachedContexts().keySet() == ['other1', 'other2', 'other3'] as Set
     }
 
     def 'controlsFor keeps a named control\'s whole title where the others are shortened, through dispatch (#tool, useGateways=#useGateways)'() {
@@ -2271,7 +2288,8 @@ class NativeFormsSpec extends ToolSpecBase {
         script.callerClient = null
         then:
         result.success && result.completed == [[kind: 'open', page: 'edit', retained: false], [kind: 'submit', page: 'edit', retained: false]]
-        result.notRetained.full == true && result.notRetained.reason.startsWith('the shared form cache is full')
+        result.notRetained.full == true && result.notRetained.reason.startsWith('the shared form cache is full: it holds eight other caller workflows')
+        result.notRetained.cachedCallers == 8 && !result.containsKey('compact')
         result.oversizedNote.startsWith('The shared form cache is full, so this page is not kept between calls and ran within this call only.')
         calls.findAll { it.path == '/installedapp/update/json' }*.body*.get('settings[count]') == ['1']
         !later.success && later.reopenRequired == true && later.partial == false

@@ -322,15 +322,18 @@ private Map _nfCache(String key, Map context) {
     cached.bytes = size
     // This page replaces any too-large one; a full shared cache records it again below.
     NATIVE_FORM_OVERSIZED.remove(key)
-    def full = false
+    String full = null
+    Map shared = [:]
     synchronized (NATIVE_FORM_CONTEXTS) {
         NATIVE_FORM_CONTEXTS.entrySet().findAll { entry -> entry.value.expires < now() && !NATIVE_FORM_BUSY.containsKey(entry.key) }.each { entry -> NATIVE_FORM_CONTEXTS.remove(entry.key) }
-        int total = NATIVE_FORM_CONTEXTS.findAll { k, v -> k != key }.values().sum { it.bytes } ?: 0
+        Map others = NATIVE_FORM_CONTEXTS.findAll { k, v -> k != key }
+        int total = others.values().sum { it.bytes } ?: 0
         // A full cache must not fail the step: a submit's post has already landed, and the next step (its Done) still runs.
-        full = total + size > 98304 || (!NATIVE_FORM_CONTEXTS.containsKey(key) && NATIVE_FORM_CONTEXTS.size() >= 8)
-        if (!full) NATIVE_FORM_CONTEXTS.put(key, cached)
+        full = total + size > 98304 ? 'would pass 96 KiB with this page' : others.size() >= 8 ? 'holds eight other caller workflows' : null
+        if (full) shared = [bytes: size, cachedBytes: total, cachedCallers: others.size()]
+        else NATIVE_FORM_CONTEXTS.put(key, cached)
     }
-    full ? _nfNotRetained(key, context, [reason: 'the shared form cache is full (96 KiB or eight caller workflows); inactive ones expire after five minutes', full: true] + info) : null
+    full ? _nfNotRetained(key, context, [reason: "the shared form cache is full: it ${full}; inactive workflows expire after five minutes".toString(), full: true] + info + shared) : null
 }
 
 // A kept page with the entries _nfCache leaves out put back, as _nfPrepare reads a page.
@@ -345,8 +348,8 @@ private Map _nfKept(Map kept) {
     kept + [fields: fields, controls: controls]
 }
 
-// Drops the caller's kept page and records, for this caller only, which page was too large to keep, so a later
-// submit can say why it has nothing to submit against. The record holds no page content.
+// Drops the caller's kept page and records, for this caller only, which page was not kept (too large, or the shared
+// cache full), so a later submit can say why it has nothing to submit against. The record holds no page content.
 private Map _nfNotRetained(String key, Map context, Map why) {
     NATIVE_FORM_CONTEXTS.remove(key)
     NATIVE_FORM_OVERSIZED.entrySet().each { entry -> if (entry.value.expires < now()) NATIVE_FORM_OVERSIZED.remove(entry.key, entry.value) }
@@ -561,12 +564,13 @@ private Map _nfMaskPage(Map pub, Map pageMask) {
 }
 
 // A page too large to keep is often too large to return whole (a 300-control Room Lighting page is over 50,000
-// characters), so it comes back compact. The form is not closed: the page is not kept.
+// characters), so it comes back compact; a page left out of a full shared cache comes back whole, as the fitter allows.
+// The form is not closed: the page is not kept.
 private Map _nfOversizedReply(Map pub, Map notRetained, List optionsFor, List controlsFor) {
     if (!notRetained) return pub
-    String why = notRetained.full ? 'The shared form cache is full, so this page is not kept between calls and' : 'This page is too large to keep between calls, so it'
+    if (notRetained.full) return pub + [notRetained: notRetained, oversizedNote: "The shared form cache is full, so this page is not kept between calls and ran within this call only. To change it: ${_nfOneCallAdvice()}".toString()]
     _nfCompactPage(pub, optionsFor, controlsFor) + [notRetained: notRetained, compact: true,
-           oversizedNote: "${why} ran within this call only. To change it: ${_nfOneCallAdvice()}".toString()]
+           oversizedNote: "This page is too large to keep between calls, so it ran within this call only. To change it: ${_nfOneCallAdvice()}".toString()]
 }
 
 // Replaces the page's controls and fields with their compact forms, in place; a control named in controlsFor stays whole.
@@ -604,7 +608,8 @@ private Map _nfFitReply(Map result, String idKey, List controlsFor = null) { _nf
 private Map _nfFitRetained(Map result, String idKey, List optionsFor, List controlsFor = null) { _nfFit(result, idKey, optionsFor, 2, controlsFor) }
 private Map _nfFitPageless(Map result, String idKey) { _nfFit(result, idKey, null, 0, null) }
 
-// shape: 0 a reply with no page, 1 a page too large to keep, 2 a page kept for the next call.
+// shape: 0 a reply with no page, 1 a page too large to keep, 2 a page kept for the next call or left out of a full
+// shared cache (oversizedNote says which).
 private Map _nfFit(Map result, String idKey, List optionsFor, shape, List controlsFor) {
     // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->
@@ -626,15 +631,19 @@ private Map _nfFit(Map result, String idKey, List optionsFor, shape, List contro
             Map trimmed = new LinkedHashMap(compact), base = new LinkedHashMap(result)
             trimmed.remove('messages')
             base.remove('messages')
-            String summary = 'gives the page in compact form (no field descriptions, long option lists or download contents; each control keeps only what a caller needs)'
+            String summary = 'gives the page in compact form (no field descriptions, long option lists or download contents; each control keeps only what a caller needs, except one named in controlsFor)'
             def messages = result.messages instanceof List && !result.messages.isEmpty()
             Map candidate = _nfFirstFit([[result, null], messages ? [base, "leaves out the page's messages"] : null,
                 [compact, summary], messages ? [trimmed, "${summary}, without its messages"] : null],
-                'responseLimitNote', 'This page is kept for the next call, but this reply would pass the response limit, so it', '.', fits)
+                result.oversizedNote ? 'oversizedNote' : 'responseLimitNote', "${result.oversizedNote ? result.oversizedNote + ' This reply' : 'This page is kept for the next call, but this reply'} would pass the response limit, so it", '.', fits)
             if (candidate) return candidate
             result = compact
         }
         Map outcome = result.findAll { k, v -> k in ['success', idKey, 'completed', 'backup', 'closed', 'notRetained', 'compact', 'page', 'localVariablesError', 'defaultsPosted', 'defaultsNotPosted', 'labelRestored', 'note', 'fieldsNotLanded', 'error'] }
+        // A page title is cut as a message is, so a long one cannot crowd out the page's content.
+        def titleCut = outcome.page instanceof Map && outcome.page.title instanceof CharSequence && outcome.page.title.length() > 360
+        if (titleCut) outcome.page = outcome.page + [title: _cutTextMiddle(outcome.page.title, 200, 100, 60, null)]
+        String cutTitle = titleCut ? ', and cuts the middle of the page title' : ''
         // A control named in controlsFor stays whole at every step that lists controls, and on its own after them.
         List wanted = controlsFor ?: [], named = result.controls.findAll { it.controlId in wanted }
         Map titled = [controls: result.controls.collect { Map control ->
@@ -651,12 +660,11 @@ private Map _nfFit(Map result, String idKey, List optionsFor, shape, List contro
         String whole = named ? 'except the controls named in controlsFor, which come back whole' : wanted ? 'no controlId in controlsFor is on this page' : 'name a control in controlsFor to get it whole'
         String shortened = "shortens each control title over 64 characters to its first 20 and last 40 (${whole})"
         String dropped = "each control's title, kind, link page, confirmation, disabled flag and submitOnChange flag, and lists only its controlIds (${whole})"
-        _nfFirstFit([[page + titled, "${cut}, and ${shortened}"], [page + ids, "${cut}, and ${dropped}"],
-            [outcome + titled, "its fields and messages and ${shortened}"],
-            [outcome + ids, "its fields, its messages and ${dropped}"],
-            named ? [outcome + [controls: named], 'its fields, its messages, its controlIds, unsupported and every control except those named in controlsFor'] : null,
-            named ? [outcome + [page: [name: result.page?.name], controls: named], "the page's title, its fields, its messages, its controlIds, unsupported and every control except those named in controlsFor"] : null,
-            [outcome, "its fields, its messages, its controls, its controlIds and unsupported (${named ? 'the controls named in controlsFor too, so name fewer' : wanted ? 'no controlId in controlsFor is on this page, so name ones that are' : 'name the controls you need in controlsFor to get them'}, or change this page in the hub's own UI)"]],
+        _nfFirstFit([[page + titled, "${cut}, and ${shortened}${cutTitle}"], [page + ids, "${cut}, and ${dropped}${cutTitle}"],
+            [outcome + titled, "its fields and messages and ${shortened}${cutTitle}"],
+            [outcome + ids, "its fields, its messages and ${dropped}${cutTitle}"],
+            named ? [outcome + [controls: named], "its fields, its messages, its controlIds, unsupported and every control except those named in controlsFor${cutTitle}"] : null,
+            [outcome, "its fields, its messages, its controls, its controlIds and unsupported (${named ? 'the controls named in controlsFor too, so name fewer' : wanted ? 'no controlId in controlsFor is on this page, so name ones that are' : 'name the controls you need in controlsFor to get them'}, or change this page in the hub's own UI)${cutTitle}"]],
             result.oversizedNote ? 'oversizedNote' : 'responseLimitNote',
             "${result.oversizedNote ?: 'This page is kept for the next call.'} The page is too large to show within the response limit, so this reply leaves out",
             '; the steps listed in completed ran.', fits) ?: _nfMinimalReply(result, idKey, fits, null)
@@ -947,7 +955,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
     List defaultsNotPosted = []
     boolean attempted = false
     // Set once this call has discarded the caller's kept page (an open) or found none usable for a submit (none,
-    // expired, too large to keep, another app's), so an error before any step ran still says to open the page again.
+    // expired, not kept, another app's), so an error before any step ran still says to open the page again.
     boolean reopen = false
     Long createdId = null
     Map navigation = null
@@ -1006,7 +1014,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
             }
         }
         Map result = [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]) + (context ? _nfOversizedReply(_nfMaskPage(_nfPublic(context, optionsFor), _nfPageMask(id, nativeApp, pageLock, context, pageSettings)), notRetained, optionsFor, controlsFor) : [closed: true]) + _nfLabelReport(labelOutcome)
-        context ? (notRetained ? _nfFitReply(result, idKey, controlsFor) : _nfFitRetained(result, idKey, optionsFor, controlsFor)) : _nfFitPageless(result, idKey)
+        context ? (notRetained && !notRetained.full ? _nfFitReply(result, idKey, controlsFor) : _nfFitRetained(result, idKey, optionsFor, controlsFor)) : _nfFitPageless(result, idKey)
     } catch (Exception failure) {
         // The page's own error text can quote a stored value (RM's "For input string" quotes the setting it failed on),
         // so it is masked as the page would be.

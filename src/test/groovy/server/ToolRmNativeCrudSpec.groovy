@@ -610,12 +610,18 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
             rawCalls << path
             [status: 302, location: "/installedapps", data: ""]
         }
+        def contextsField = script.class.getDeclaredField('NATIVE_FORM_CONTEXTS')
+        contextsField.accessible = true
+        Map contexts = contextsField.get(null) as Map
+        contexts.clear()
+        contexts.putAll([a: [appId: 200L, expires: Long.MAX_VALUE, bytes: 10], b: [appId: 201L, expires: Long.MAX_VALUE, bytes: 10]])
 
         when:
         def result = script.toolDeleteNativeApp([appId: 200, force: true, confirm: true])
 
         then:
         rawCalls.any { it == "/installedapp/forcedelete/200/quiet" }
+        contexts.keySet() == ['b'] as Set
         result.success == true
         result.mode == "forcedelete"
         result.backup?.backupKey?.startsWith("rm-rule_200_")
@@ -636,6 +642,9 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         def snapshot = new JsonSlurper().parseText(backup.source)
         snapshot.appId == 200
         snapshot.appLabel == 'to-delete'
+
+        cleanup:
+        contexts?.clear()
     }
 
     def "delete_rm_rule reports a structured refusal when the pre-delete snapshot cannot be taken"() {

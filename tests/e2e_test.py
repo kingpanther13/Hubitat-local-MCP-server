@@ -7182,13 +7182,15 @@ def updated() {}
             assert dense_again.get("success") is True and app_state().get("pressed") == "dense_activation_toggle_7", \
                 f"pressing against the kept densePage failed: {sorted(dense_again)} {app_state().get('pressed')!r}"
 
-            # titlePage: kept, but its title alone passes the limit, so the reply leaves the title out before the
-            # control named in controlsFor, which comes back whole, kind included.
+            # titlePage: kept, but its title alone passes the limit, so the title is cut in the middle and the page
+            # comes back compact; the control named in controlsFor comes back whole, kind included.
             titled = self._native_app("form", {"steps": [{"kind": "open", "page": "titlePage"}], "controlsFor": ["t1||"]}, app_id, tolerant=True)
             t1 = next((c for c in titled.get("controls") or [] if c.get("controlId") == "t1||"), {})
-            assert titled.get("success") is True and titled.get("page") == {"name": "titlePage"} \
-                and t1.get("kind") == "button" and t1.get("title") == "Title one", \
-                f"titlePage should return t1 whole without the page title: {sorted(titled)} {t1}"
+            page_title = str((titled.get("page") or {}).get("title"))
+            assert titled.get("success") is True and (titled.get("page") or {}).get("name") == "titlePage" \
+                and page_title.startswith("T" * 200) and len(page_title) < 1000 and "characters cut" in page_title, \
+                f"titlePage's title should be cut in the middle: {sorted(titled)} {page_title[:60]!r}...{page_title[-120:]!r}"
+            assert t1.get("kind") == "button" and t1.get("title") == "Title one", f"t1 should come back whole: {t1}"
 
             # revealPage: update's first post saves reveal and dflt's default, and the page that post renders asks
             # for need, so its Done is refused; the failure reply still lists the default the first post saved.
@@ -7235,19 +7237,20 @@ def updated() {}
     def test_set_native_app_form_cut_error_hides_tokens(self) -> None:
         """A client token always reads access tokens hidden. failPage's error is too long for one reply, so it is cut
         in the middle, and the cut drops the clientTokens name that marks the token after it; the token is hidden
-        anyway. The client token is also the second caller whose submit drops the suite's kept page, and with seven
-        more client tokens it fills the shared form cache. Ephemeral lane only: client tokens are live secrets,
-        scrubbed there."""
+        anyway. The client token is also the second caller whose submit drops the suite's kept page, and with up to
+        seven more client tokens it fills the shared form cache with a second instance's pages. Ephemeral lane only:
+        client tokens are live secrets, scrubbed there."""
         def manage(operation: dict) -> Any:
             return self.client.call_tool("hub_manage_mcp", {"tool": "hub_update_mcp_settings",
                                          "args": {"clientToken": operation, "confirm": True}})
 
         label = f"{PREFIX}CutClient"
-        for stale in [c["clientId"] for c in manage({"action": "list"}).get("clients", []) if c.get("label") == label]:
+        for stale in [c["clientId"] for c in manage({"action": "list"}).get("clients", []) if str(c.get("label") or "").startswith(label)]:
             manage({"action": "revoke", "clientId": stale})
         made: dict = {}
         client_id = None
         extra_ids: list = []
+        other_app = None
         try:
             app_id = self._create_throwaway_app(self.FORM_PAGES_APP, made)
             self._native_app("form", {"steps": [{"kind": "open", "page": "failPage"}, {"kind": "submit", "expectPage": "failPage", "activate": "arm||"}]},
@@ -7276,26 +7279,53 @@ def updated() {}
             stale = self._native_app("form", {"steps": [{"kind": "submit", "expectPage": "keptPage", "activate": "press||"}]}, app_id, tolerant=True)
             assert stale.get("success") is False and stale.get("reopenRequired") is True and stale.get("partial") is False \
                 and "Open the native form first" in str(stale.get("error")), f"another caller's submit should drop this caller's page: {stale}"
-            # The client token still keeps keptPage; seven more client tokens each keep it too, so the shared cache
-            # holds eight caller workflows. The suite's open is then not kept, and the press in the same call still runs.
-            for _ in range(7):
-                more = manage({"action": "create", "label": label, "access": {"tools": ["hub_set_native_app"]}})
-                assert more.get("success") is True, {k: v for k, v in more.items() if k not in ("token", "localUrl", "cloudUrl")}
-                extra_ids.append(more["clientId"])
-                _ephemeral_literals.add(more["token"])
-                other = HubitatMcpClient(self.client.hub_url, self.client.app_id, more["token"])
-                other.session.trust_env = False
-                kept = other.call_tool_result("hub_manage_native_rules_and_apps", {"tool": "hub_set_native_app", "args": {
-                    "operation": "form", "appId": int(app_id), "args": {"steps": [{"kind": "open", "page": "keptPage"}]}, "confirm": True}})
-                assert kept.get("success") is True and "notRetained" not in kept, f"another client's keptPage should be kept: {sorted(kept)}"
-            full = self._native_app("form", {"steps": [{"kind": "open", "page": "keptPage"},
-                                                       {"kind": "submit", "expectPage": "keptPage", "activate": "press||"}]}, app_id, tolerant=True)
-            steps = full.get("completed") or []
-            assert full.get("success") is True and [s.get("kind") for s in steps] == ["open", "submit"] and steps[0].get("retained") is False, \
-                f"a full shared cache should leave the open unkept and still run the press: {sorted(full)} {steps}"
+            # Client tokens fill the shared cache with pages of a second instance, which a submit to the first leaves
+            # alone: the client token and up to seven more, stopping early if a stray workflow already fills a slot.
+            inst = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"codeAppId": made["code"], "confirm": True}})
+            other_app = inst.get("instanceAppId")
+            assert inst.get("committed") is True and other_app, f"creating the second instance failed: {inst}"
+            fillers = [client]
+            for n in range(8):
+                filler = fillers[n] if n < len(fillers) else None
+                if filler is None:
+                    more = manage({"action": "create", "label": f"{label}{n}", "access": {"tools": ["hub_set_native_app"]}})
+                    assert more.get("success") is True, {k: v for k, v in more.items() if k not in ("token", "localUrl", "cloudUrl")}
+                    extra_ids.append(more["clientId"])
+                    _ephemeral_literals.add(more["token"])
+                    filler = HubitatMcpClient(self.client.hub_url, self.client.app_id, more["token"])
+                    filler.session.trust_env = False
+                    fillers.append(filler)
+                kept = filler.call_tool_result("hub_manage_native_rules_and_apps", {"tool": "hub_set_native_app", "args": {
+                    "operation": "form", "appId": int(other_app), "args": {"steps": [{"kind": "open", "page": "keptPage"}]}, "confirm": True}})
+                assert kept.get("success") is True, f"a filler client's open failed: {sorted(kept)}"
+                if (kept.get("notRetained") or {}).get("full") is True:
+                    break
+
+            def press_title(reply: dict) -> str:
+                return next((str(c.get("title")) for c in reply.get("controls") or [] if c.get("controlId") == "press||"), "")
+
+            # The suite's open is not kept: the reply says the cache is full and is not compact, and a later submit
+            # is refused, saying why.
+            opened = self._native_app("form", {"steps": [{"kind": "open", "page": "keptPage"}], "controlsFor": ["press||"]}, app_id, tolerant=True)
+            assert opened.get("success") is True and [s.get("retained") for s in opened.get("completed") or []] == [False] \
+                and (opened.get("notRetained") or {}).get("full") is True and "compact" not in opened \
+                and str(opened.get("oversizedNote")).startswith("The shared form cache is full"), \
+                f"a full shared cache should leave the page unkept: {sorted(opened)} {opened.get('notRetained')}"
+            refused = self._native_app("form", {"steps": [{"kind": "submit", "expectPage": "keptPage", "activate": "press||"}]}, app_id, refused=True)
+            assert "not kept between calls because the shared form cache was full" in str(refused.get("error")) \
+                and refused.get("reopenRequired") is True and refused.get("partial") is False, f"the later submit should say why: {refused}"
+            # Open and press in one call: the press posts, and the page it returns is still not kept.
+            pressed = self._native_app("form", {"steps": [{"kind": "open", "page": "keptPage"}, {"kind": "submit", "expectPage": "keptPage", "activate": "press||"}],
+                                                "controlsFor": ["press||"]}, app_id, tolerant=True)
+            before, after = press_title(opened), press_title(pressed)
+            assert pressed.get("success") is True and [s.get("retained") for s in pressed.get("completed") or []] == [False, False], \
+                f"both steps should run unkept: {sorted(pressed)} {pressed.get('completed')}"
+            assert before.startswith("Press (pressed: ") and after == f"Press (pressed: {int(before[16:-1]) + 1})", \
+                f"the press should have run once: {before!r} -> {after!r}"
         finally:
             # Best-effort, like the other cleanups, so it never hides the test's own failure: a client left behind (a
             # failed revoke, or a create whose reply was lost) is revoked by the next run's sweep of this label above.
+            # Deleting the second instance drops the filler clients' kept pages of it.
             for revoke_id in ([client_id] if client_id else []) + extra_ids:
                 try:
                     revoked = manage({"action": "revoke", "clientId": revoke_id})
@@ -7303,6 +7333,8 @@ def updated() {}
                         print(f"  [WARN] cut-error cleanup: revoking client {revoke_id} failed: {revoked.get('error')}")
                 except Exception as exc:
                     print(f"  [WARN] cut-error cleanup: revoking client {revoke_id} failed: {exc}")
+            if other_app:
+                self._delete_throwaway_app({"instance": other_app})
             self._delete_throwaway_app(made)
 
     PASSWORD_SNAPSHOT_APP: ClassVar[str] = """definition(name: "Deadman Test Target Password Snapshot", namespace: "mcptest",
