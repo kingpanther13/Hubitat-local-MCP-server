@@ -18,8 +18,9 @@
 //     a com.hubitat.* class only when listed.
 //
 //  3. CLASS SIZE -- compiles to bytecode and fails a class over CLASS_CP_BUDGET, a method over
-//     METHOD_CODE_BUDGET, or a class over its entry in class-size-baseline.json. The baseline is a
-//     ratchet: a class may shrink but not grow, and on a pull request no entry may be raised or removed.
+//     METHOD_CODE_BUDGET, or a class over its entry in class-size-baseline.json. On a pull request
+//     a class may also not grow past the base branch's measured size, and no entry may be raised or
+//     removed. After a merge, --lower-baseline lowers each entry to main's size.
 //
 // Hub classes are not on this classpath, so hubitat.* / com.hubitat.* names resolve to stand-ins and
 // the allowlist decides. Any other class CANONICALIZATION cannot resolve fails the file, as it does
@@ -75,18 +76,28 @@ class HubNamespaceResolver extends ClassNodeResolver {
 CLASS_CP_BUDGET = 64000
 METHOD_CODE_BUDGET = 60000
 
-// --all marks the complete parse24 file set: only then can a baseline entry that matched no file be
-// called a typo. A run on a few files still checks each one against its entry.
-boolean allFiles = args && args[0] == '--all'
-List<String> inputs = (args as List).drop(allFiles ? 1 : 0)
-if (!inputs || (inputs[0] == '--self-test' && (allFiles || inputs.size() != 2))) {
-    System.err.println "usage: parse_check.groovy [--all] <file.groovy> [...] | --self-test <repo-root>"
+// --all: the complete parse24 file set. --lower-baseline needs it. Null means a usage error.
+def parseArgs(List args) {
+    boolean allFiles = args && args[0] == '--all'
+    List rest = args.drop(allFiles ? 1 : 0)
+    boolean lower = allFiles && rest && rest[0] == '--lower-baseline'
+    List inputs = rest.drop(lower ? 1 : 0)
+    if (!inputs || inputs.any { it in ['--all', '--lower-baseline'] }) return null
+    boolean selfTest = inputs[0] == '--self-test'
+    if (selfTest && (allFiles || inputs.size() != 2)) return null
+    return [allFiles: allFiles, lower: lower, selfTest: selfTest, inputs: selfTest ? inputs.drop(1) : inputs]
+}
+def opts = parseArgs(args as List)
+if (opts == null) {
+    System.err.println "usage: parse_check.groovy [--all [--lower-baseline]] <file.groovy> [...] | --self-test <repo-root>"
     System.exit(2)
 }
+boolean allFiles = opts.allFiles
+boolean selfTest = opts.selfTest
+List<String> inputs = opts.inputs
 
 // Inputs can be deployed fixtures below the root, including a missing expected file.
-boolean selfTest = inputs[0] == '--self-test'
-File repoRoot = new File(selfTest ? inputs[1] : inputs[0]).absoluteFile
+File repoRoot = new File(inputs[0]).absoluteFile
 while (repoRoot != null && !new File(repoRoot, 'src/test/groovy/support/IncludeResolver.groovy').isFile()) {
     repoRoot = repoRoot.parentFile
 }
@@ -107,8 +118,7 @@ if (!allowFile.isFile()) {
     System.exit(1)
 }
 // Class-size ratchet (gate 3). Keys are class names, i.e. file base names: the source and its dist/
-// build share one entry. Comparing with the base branch's copy is what stops a PR from loosening
-// the limit and growing the class in one go.
+// build share one entry.
 File baselineFile = new File(repoRoot, 'ci/groovy24-parse/class-size-baseline.json')
 if (!baselineFile.isFile()) {
     System.err.println "MISSING class-size baseline: ${baselineFile}"
@@ -120,8 +130,11 @@ try {
     System.err.println "FAIL (class-size baseline unreadable): ${baselineFile}: ${e.message}"
     System.exit(1)
 }
-// Class names gate 3 measured, so a baseline entry no file matches fails instead of checking nothing.
-MEASURED_CLASSES = [] as Set
+CHECKED_CLASSES = [] as Set
+// Class name to count: on the base branch, and the largest here.
+BASE_COUNTS = [:]
+MAX_COUNTS = [:]
+BASE_REF = System.getenv('CLASS_CP_BASE_REF') ?: 'the base branch'
 
 // The doc spells nested classes both as Map$Entry and HashMap.Entry; compare with dots.
 def ALLOWED = allowFile.readLines('UTF-8')*.trim().findAll { it && !it.startsWith('#') }.collect { it.replace('$', '.') } as Set
@@ -257,6 +270,7 @@ def collectBlocked = { CompilationUnit cu, Map resolved ->
 def checkFile = { String path ->
     int rc = 0
     def f = new File(path)
+    CHECKED_CLASSES << (f.name - ~/\.groovy$/)
     if (!f.isFile()) {
         System.err.println "MISSING: ${path}"
         return 1
@@ -326,13 +340,11 @@ def checkFile = { String path ->
             System.err.println "  The hub refused to load the app at 65,439 here. Shrink the class before adding code."
             rc = 1
         }
-        MEASURED_CLASSES << size.name
-        def ratchet = ratchetFinding(size.name, size.cp, CLASS_CP_BASELINE)
-        if (ratchet?.fail) {
-            System.err.println "FAIL (class grew past its baseline): ${path}: ${ratchet.fail}"
+        MAX_COUNTS[size.name] = Math.max(MAX_COUNTS[size.name] ?: 0, size.cp)
+        def ratchet = ratchetFinding(size.name, size.cp, CLASS_CP_BASELINE, BASE_COUNTS[size.name], BASE_REF)
+        if (ratchet) {
+            System.err.println "FAIL (${ratchet.title}): ${path}: ${ratchet.text}"
             rc = 1
-        } else if (ratchet?.note) {
-            println "NOTE ${path}: ${ratchet.note}"
         }
         if (size.method.code > METHOD_CODE_BUDGET) {
             System.err.println "FAIL (method over budget): ${path}: ${size.method.name} is ${size.method.code} bytes of bytecode, budget ${METHOD_CODE_BUDGET}"
@@ -347,8 +359,33 @@ def checkFile = { String path ->
     return rc
 }
 
+// Measure path's counterpart in the base branch's tree into BASE_COUNTS. dist/ builds share their
+// source's key, and a file new in this change or without an entry has nothing to compare.
+def measureBase = { String path, File headRoot, File baseRoot ->
+    String rel = headRoot.absoluteFile.toPath().relativize(new File(path).absoluteFile.toPath()).toString().replace('\\', '/')
+    String name = new File(path).name - ~/\.groovy$/
+    File base = new File(baseRoot, rel)
+    if (rel.startsWith('dist/') || rel.startsWith('../') || !CLASS_CP_BASELINE.containsKey(name) || !base.isFile()) return 0
+    def size
+    try {
+        def mapped = resolverClass.resolveWithOrigins(base.getText('UTF-8'), new File(base.parentFile, 'libraries'), base)
+        size = classSize(base.name, mapped.source)
+    } catch (Throwable e) {
+        size = [error: (e.message ?: e.toString()).take(200)]
+    }
+    if (size.tooLarge || size.error) {
+        System.err.println "FAIL (class size on ${BASE_REF} not measured): ${rel}: ${size.message ?: size.error}"
+        System.err.println "  The ratchet compares with ${BASE_REF}'s size, so ${BASE_REF} itself must be fixed first."
+        return 1
+    }
+    BASE_COUNTS[size.name] = size.cp
+    println "BASE SIZE ${BASE_REF} ${rel}: ${size.name} uses ${size.cp} constant-pool entries"
+    return 0
+}
+
 // Parse a baseline: a JSON object of class name to constant-pool count, every value a positive whole number.
 def readBaseline(String text) {
+    if (!text?.trim()) throw new IllegalArgumentException('the file is empty; write a JSON object of class name to count')
     def parsed = new groovy.json.JsonSlurper().parseText(text)
     if (!(parsed instanceof Map)) throw new IllegalArgumentException('the baseline is not a JSON object of class name to count')
     parsed.each { name, count ->
@@ -360,21 +397,21 @@ def readBaseline(String text) {
     return parsed
 }
 
-// [fail: text] when a listed class is over its entry, [note: text] when it is under it, null otherwise.
-def ratchetFinding(String className, int cp, Map baseline) {
+// [title, text] when a listed class is over the lower of its entry and the base branch's size, else null.
+def ratchetFinding(String className, int cp, Map baseline, Integer baseCp, String baseRef) {
     if (!baseline.containsKey(className)) return null
     int entry = baseline[className]
-    if (cp > entry) {
-        return [fail: "${className} uses ${cp} constant-pool entries, ${cp - entry} more than its baseline ${entry}. " +
-            "The class sits near the JVM's limit, so it may not grow: free at least that many in this change, " +
-            "usually by running a call-heavy method body as a local closure (see executeTool; writes to @Field " +
-            "variables must stay outside the closure), and leave the baseline " +
-            "in ci/groovy24-parse/class-size-baseline.json as it is."]
+    String advice = "The class sits near the JVM's limit, so it may not grow: free at least that many in this change, " +
+        "usually by running a call-heavy method body as a local closure (see executeTool; writes to @Field " +
+        "variables must stay outside the closure), and leave ci/groovy24-parse/class-size-baseline.json as it is."
+    if (baseCp != null && baseCp < entry && cp > baseCp) {
+        return [title: "class grew past ${baseRef}'s size",
+            text: "${className} uses ${cp} constant-pool entries, ${cp - baseCp} more than ${baseRef} measures (${baseCp}); " +
+                "its entry ${entry} is lowered to that after the merge. ${advice}"]
     }
-    if (cp < entry) {
-        return [note: "${className} uses ${cp} constant-pool entries, ${entry - cp} under its baseline ${entry}: " +
-            "lower its entry in ci/groovy24-parse/class-size-baseline.json to ${cp} in this change, so the space stays freed " +
-            "(this is a note, not a failure)."]
+    if (cp > entry) {
+        return [title: 'class grew past its baseline',
+            text: "${className} uses ${cp} constant-pool entries, ${cp - entry} more than its baseline ${entry}. ${advice}"]
     }
     return null
 }
@@ -388,28 +425,39 @@ def baselineRaises(Map head, Map base) {
     }.findAll()
 }
 
-// The checks that need every file measured first: a baseline entry no file matched (only when allFiles,
-// the complete parse24 set), and (on a pull request) an entry raised or removed compared with the base
-// branch's copy at basePath. Returns rc.
-def checkBaselines(Map head, Set measured, String basePath, boolean allFiles) {
+// The checks that need every file checked first: on a full run, a baseline entry no file matched;
+// with the base branch's tree at baseRoot, an entry raised or removed compared with its baseline.
+// event is GITHUB_EVENT_NAME: a pull request without baseRoot fails. Returns rc.
+def checkBaselines(Map head, Set checked, String baseRoot, String baseRef, String event, boolean allFiles) {
     int rc = 0
-    def unmatched = allFiles ? (head.keySet() - measured).sort() : []
+    def unmatched = allFiles ? (head.keySet() - checked).sort() : []
     if (unmatched) {
         System.err.println "FAIL (class-size baseline entry matched no checked file): ${unmatched.join(', ')}"
         System.err.println "  Each key must be the name of a checked class (its file's base name). Fix the key or remove the entry."
         rc = 1
+    } else if (allFiles) {
+        println "OK   (class-size baseline): ${head.keySet().intersect(checked).size()} of ${head.size()} entries matched a checked file"
     }
-    if (!basePath) return rc
-    File baseFile = new File(basePath)
+    if (!baseRoot || !new File(baseRoot).isDirectory()) {
+        if (event == 'pull_request') {
+            System.err.println "FAIL (class-size baseline vs base branch): CLASS_CP_BASE_ROOT is ${baseRoot ? "not a directory: ${baseRoot}" : 'unset'}"
+            System.err.println "  The workflow step that checks out the base branch did not run or did not export it, so the ratchet cannot compare."
+            return 1
+        }
+        println "NOTE class-size baseline: no base branch given (CLASS_CP_BASE_ROOT), so the base comparison was skipped"
+        return rc
+    }
+    File baseFile = new File(baseRoot, 'ci/groovy24-parse/class-size-baseline.json')
     if (!baseFile.isFile()) {
-        println "NOTE class-size baseline: the base branch has none, so raised or removed entries are not checked"
+        println "NOTE class-size baseline: ${baseRef} has none, so raised or removed entries are not checked"
         return rc
     }
     Map base
     try {
         base = readBaseline(baseFile.getText('UTF-8'))
     } catch (Exception e) {
-        System.err.println "FAIL (base branch's class-size baseline unreadable): ${e.message}"
+        System.err.println "FAIL (${baseRef}'s class-size baseline unreadable): ${baseRef}:ci/groovy24-parse/class-size-baseline.json: ${e.message}"
+        System.err.println "  Fix the file on ${baseRef} itself; this change cannot."
         return 1
     }
     def raises = baselineRaises(head, base)
@@ -417,9 +465,20 @@ def checkBaselines(Map head, Set measured, String basePath, boolean allFiles) {
         System.err.println "FAIL (class-size baseline raised): ci/groovy24-parse/class-size-baseline.json"
         raises.each { System.err.println "  ${it}" }
         System.err.println "  A change may lower an entry, never raise or remove one. Free the entries instead."
-        rc = 1
+        return 1
     }
+    println "OK   (class-size baseline vs ${baseRef}): no entry raised or removed"
     return rc
+}
+
+// Each entry lowered to its class's largest measured count; never raised, no key added or removed.
+def lowerBaseline(Map baseline, Map measured) {
+    baseline.collectEntries { name, entry -> [name, measured[name] != null ? Math.min(entry, measured[name] as int) : entry] }
+}
+
+// The baseline file's own layout: one entry per line, two-space indent.
+def formatBaseline(Map baseline) {
+    '{\n' + baseline.collect { name, count -> "  ${groovy.json.JsonOutput.toJson(name)}: ${count}" }.join(',\n') + '\n}\n'
 }
 
 // Generate bytecode, then report the largest class's constant-pool count and the largest method's
@@ -481,10 +540,27 @@ def classFileSizes(String className, byte[] b) {
 if (selfTest) {
     def binding = new Binding([checkFile: checkFile, isAllowed: isAllowed, repoRoot: repoRoot, resolverClass: resolverClass,
         baselineRaises: this.&baselineRaises, readBaseline: this.&readBaseline, checkBaselines: this.&checkBaselines,
-        setBaseline: { Map m -> CLASS_CP_BASELINE = m }])
+        parseArgs: this.&parseArgs, measureBase: measureBase, lowerBaseline: this.&lowerBaseline,
+        formatBaseline: this.&formatBaseline, checkedClasses: { CHECKED_CLASSES },
+        setBaseline: { Map m -> CLASS_CP_BASELINE = m }, setBaseCounts: { Map m -> BASE_COUNTS = m }, setBaseRef: { String r -> BASE_REF = r }])
     System.exit(new GroovyShell(binding).evaluate(new File(repoRoot, 'ci/groovy24-parse/fixtures.groovy')) as int)
 }
+String baseRoot = System.getenv('CLASS_CP_BASE_ROOT')
 int rc = 0
+if (baseRoot && new File(baseRoot).isDirectory()) inputs.each { rc |= measureBase(it, repoRoot, new File(baseRoot)) }
 inputs.each { rc |= checkFile(it) }
-rc |= checkBaselines(CLASS_CP_BASELINE, MEASURED_CLASSES, System.getenv('CLASS_CP_BASE_BASELINE'), allFiles)
+rc |= checkBaselines(CLASS_CP_BASELINE, CHECKED_CLASSES, baseRoot, BASE_REF, System.getenv('GITHUB_EVENT_NAME'), allFiles)
+if (opts.lower) {
+    if (rc) {
+        System.err.println "FAIL (class-size baseline not lowered): a check above failed"
+        System.exit(rc)
+    }
+    Map lowered = lowerBaseline(CLASS_CP_BASELINE, MAX_COUNTS)
+    if (lowered == CLASS_CP_BASELINE) {
+        println "OK   (class-size baseline): every entry already matches its measured size; nothing to lower"
+    } else {
+        baselineFile.setText(formatBaseline(lowered), 'UTF-8')
+        println "LOWERED class-size baseline: ${CLASS_CP_BASELINE} -> ${lowered}"
+    }
+}
 System.exit(rc)

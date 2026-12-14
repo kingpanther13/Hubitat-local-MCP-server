@@ -3,8 +3,9 @@ on:
   push:
     branches: [main]
 
-# Single concurrency group covers both the version-bump release path and the
-# futureplans-to-README sync path so they cannot race against each other.
+# Single concurrency group covers the version-bump release path, the
+# futureplans-to-README sync path and the class-size baseline sync so they
+# cannot race against each other.
 concurrency:
   group: post-merge
   cancel-in-progress: false
@@ -18,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # Short-circuit on the bot's own pushes (release commits, futureplans-sync
-      # commits) so we don't recurse. The push event fires again when the bot's
+      # and class-size baseline commits) so we don't recurse. The push event fires again when the bot's
       # commit lands on main.
       - name: Guard against bot-commit recursion
         id: precheck
@@ -37,7 +38,7 @@ jobs:
           if [ "$COMMIT_AUTHOR_NAME" = "github-actions[bot]" ]; then
             FIRST_LINE=$(printf '%s' "$COMMIT_MSG" | head -n1)
             case "$FIRST_LINE" in
-              "chore(release):"*|"docs: sync Future Plans"*)
+              "chore(release):"*|"docs: sync Future Plans"*|"chore: lower the class-size baseline"*)
                 echo "::notice::Bot-authored bookkeeping commit (${FIRST_LINE}) — skipping to avoid loop"
                 ;;
               *)
@@ -308,3 +309,70 @@ jobs:
             git commit -m "docs: sync Future Plans from futureplans.md"
             git push origin main
           fi
+
+  # PRs never edit class-size-baseline.json: the parse lane holds each class to the lower of its
+  # entry and the base branch's measured size. This lowers each entry to main's size after a merge,
+  # never raising one. It runs after the release job so it measures main with any release commit.
+  sync-class-size-baseline:
+    needs: release
+    if: always() && github.repository == 'kingpanther13/Hubitat-local-MCP-server'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify deploy key secret is set
+        env:
+          SECRET: ${{ secrets.RELEASE_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SECRET:-}" ]; then
+            echo "::error::RELEASE_DEPLOY_KEY secret is empty or unset — actions/checkout would silently fall back to GITHUB_TOKEN HTTPS, which is rejected by the main-required-checks ruleset."
+            exit 1
+          fi
+
+      # Deploy key: the only actor main's ruleset lets push (see the release job).
+      - name: Checkout main via deploy key
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          # 17 for the Gradle daemon, 11 for the Groovy 2.4 runner (as in groovy24-parse.yml).
+          java-version: |
+            11
+            17
+      - uses: gradle/actions/setup-gradle@v6.4.1
+
+      # The task refuses to write when any parse-lane check fails on main. A push rejected because
+      # main moved is retried on the latest main, measured again: values from an older tree could
+      # sit above what the newer merge measures.
+      - name: Lower the baseline, commit and push
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3 4 5; do
+            ./gradlew -p ci/groovy24-parse lowerClassSizeBaseline --console=plain
+            git add ci/groovy24-parse/class-size-baseline.json
+            if git diff --staged --quiet; then
+              echo "No class-size baseline entry to lower."
+              exit 0
+            fi
+            git commit -q -m "chore: lower the class-size baseline to main's size"
+            if out=$(git push origin HEAD:main 2>&1); then
+              echo "$out"
+              echo "Lowered the class-size baseline (attempt ${attempt})."
+              exit 0
+            fi
+            echo "$out" >&2
+            if ! grep -qE 'non-fast-forward|fetch first' <<<"$out"; then
+              echo "::error::Push failed for a reason other than main moving; not retrying."
+              exit 1
+            fi
+            echo "Push rejected on attempt ${attempt}; measuring the latest main again."
+            git fetch --no-tags origin main
+            git reset --hard FETCH_HEAD
+          done
+          echo "::error::Could not push the class-size baseline after 5 attempts."
+          exit 1

@@ -77,14 +77,14 @@ runtime is Groovy 2.4.x, so a 3.0-green can still hide hub failures:
   declared variable, field, parameter, return, catch and loop types, imports and annotations.
   Last, it compiles each file to bytecode and fails a class over 64,000 constant-pool entries (the
   hub refused to load the server at 65,439), a method over 60,000 bytes, or a class grown past its
-  entry in [`class-size-baseline.json`](../ci/groovy24-parse/class-size-baseline.json). That file is a
-  ratchet: a change may not push the server class past its entry, so one that adds code usually has
-  to free as many entries as it adds, by running a call-heavy method body as a local closure (as
-  `executeTool` does; writes to `@Field` variables must stay outside the closure). A change that
-  shrinks the class should lower the entry in the same change; the lane prints the new number but
-  does not fail. Keys are class names (the file's base name), so the source and its `dist/` build
-  share one entry, and in the full `parse24` run a key that matches no checked file fails. In a PR the lane also fails if an
-  entry was raised or removed compared with the base branch.
+  entry in [`class-size-baseline.json`](../ci/groovy24-parse/class-size-baseline.json). Keys are
+  class names (the file's base name), so the source and its `dist/` build share one entry. In a PR
+  the limit is the lower of the entry and the size the same checker measures on the base branch,
+  so a change that adds code has to free as many entries as it adds, usually by running a
+  call-heavy method body as a local closure (as `executeTool` does; writes to `@Field` variables
+  must stay outside the closure). A change that shrinks the class leaves the baseline alone: after
+  the merge, `release.yml` lowers the entry to main's size. A PR that raises or removes an entry
+  fails, and the full `parse24` run fails a key that matches no checked file.
   `parse24` runs its positive/negative fixtures first;
   they can also run directly via `parse_check.groovy --self-test <absolute-repo-root>`.
 - **Groovy 2.5 Spock** (`ci/groovy2x-spock/`) — runs this same spec corpus against a Groovy 2.5

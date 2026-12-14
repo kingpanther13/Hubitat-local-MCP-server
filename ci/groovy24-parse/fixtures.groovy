@@ -89,8 +89,7 @@ def work(BigDecimal n, int[] counts, byte[][] raw) {
 File scratch = File.createTempDir('parse24-fixtures-', '')
 int failures = 0
 // blocked: [[location prefix, class], ...] expected as "blocked class reference" lines.
-// note: text the output must contain; without one, no lower-its-entry note may appear.
-def verify = { String name, File file, List expected, String error = null, List blocked = [], String note = null ->
+def verify = { String name, File file, List expected, String error = null, List blocked = [] ->
     def bytes = new ByteArrayOutputStream()
     def stream = new PrintStream(bytes, true, 'UTF-8')
     def stdout = System.out
@@ -112,7 +111,7 @@ def verify = { String name, File file, List expected, String error = null, List 
     expected.each { ok &= output.contains(it + ': closure parameters are null;') }
     blocked.each { prefix, cls -> ok &= blockedLines.any { it.startsWith(prefix) && it.endsWith(': blocked class reference ' + cls) } }
     if (error) ok &= output.contains(error)
-    ok &= note ? output.contains(note) : !output.contains('under its baseline')
+    ok &= !output.readLines().any { it.startsWith('NOTE') }
     if (rc == 0) ok &= output.contains('sandbox allowlist check')
     ok &= !output.contains('CLASS_GENERATION') && !output.contains('sandbox check SKIPPED')
     if (!ok) {
@@ -169,77 +168,173 @@ try {
     app.setText('#include test.Origin\n', 'UTF-8')
     verify('blocked-library-origin', app, [], null, [[lib.absolutePath + ':2:16:', 'java.util.ArrayDeque']])
 
-    // Class-size ratchet: measure a tiny class, then check it against baselines above, at and below it.
+    // Runs work with stdout and stderr captured; returns [rc, output].
+    def capture = { Closure work ->
+        def bytes = new ByteArrayOutputStream()
+        def stream = new PrintStream(bytes, true, 'UTF-8')
+        def stdout = System.out
+        def stderr = System.err
+        int rc
+        try { System.setOut(stream); System.setErr(stream); rc = work() as int }
+        finally { System.setOut(stdout); System.setErr(stderr); stream.close() }
+        [rc, bytes.toString('UTF-8')]
+    }
+    def report = { String name, boolean ok, String detail ->
+        if (!ok) failures++
+        println "SELF-TEST ${ok ? 'PASS' : 'FAIL'} ${name}${ok ? '' : ": ${detail}"}"
+    }
+
+    setBaseRef('main')
+    // Class-size ratchet: measure a tiny class, then check it against baselines and base-branch sizes
+    // above, at and below it.
     File sized = new File(scratch, 'ratchet-sample.groovy')
     sized.setText('def work(m) { m.a(); m.b(); m.c() }', 'UTF-8')
-    def sizeOut = new ByteArrayOutputStream()
-    def sizeStdout = System.out
-    try { System.setOut(new PrintStream(sizeOut, true, 'UTF-8')); checkFile(sized.absolutePath) } finally { System.setOut(sizeStdout) }
-    def measured = sizeOut.toString('UTF-8') =~ /ratchet-sample uses (\d+) constant-pool entries/
-    if (!measured.find()) throw new IllegalStateException("SELF-TEST FAIL ratchet-measure: the sample was not measured:\n${sizeOut.toString('UTF-8')}")
+    def (sizeRc, sizeOut) = capture { checkFile(sized.absolutePath) }
+    def measured = sizeOut =~ /ratchet-sample uses (\d+) constant-pool entries/
+    if (!measured.find()) throw new IllegalStateException("SELF-TEST FAIL ratchet-measure: the sample was not measured:\n${sizeOut}")
     int sampleCp = measured.group(1) as int
+    String grew = "FAIL (class grew past its baseline): ${sized.absolutePath}: ratchet-sample uses ${sampleCp} constant-pool entries"
     try {
         setBaseline(['ratchet-sample': sampleCp - 1])
-        verify('ratchet-grew', sized, [], "FAIL (class grew past its baseline): ${sized.absolutePath}: ratchet-sample uses ${sampleCp} constant-pool entries, 1 more than its baseline ${sampleCp - 1}")
+        verify('ratchet-grew', sized, [], "${grew}, 1 more than its baseline ${sampleCp - 1}")
         setBaseline(['ratchet-sample': sampleCp])
         verify('ratchet-equal', sized, [])
+        // A shrink passes with no note: the post-merge job lowers the entry.
         setBaseline(['ratchet-sample': sampleCp + 5])
-        verify('ratchet-shrank', sized, [], null, [], "5 under its baseline ${sampleCp + 5}: lower its entry")
+        verify('ratchet-shrank', sized, [])
         setBaseline(['some-other-class': 1])
         verify('ratchet-unlisted', sized, [])
+        // The limit is the lower of the entry and the base branch's measured size.
+        setBaseline(['ratchet-sample': sampleCp + 5])
+        setBaseCounts(['ratchet-sample': sampleCp - 2])
+        verify('ratchet-base-smaller', sized, [], "FAIL (class grew past main's size): ${sized.absolutePath}: ratchet-sample uses ${sampleCp} " +
+            "constant-pool entries, 2 more than main measures (${sampleCp - 2}); its entry ${sampleCp + 5} is lowered to that after the merge.")
+        setBaseCounts(['ratchet-sample': sampleCp + 3])
+        verify('ratchet-base-larger', sized, [])
+        setBaseline(['ratchet-sample': sampleCp - 1])
+        verify('ratchet-base-over-entry', sized, [], "${grew}, 1 more than its baseline ${sampleCp - 1}")
     } finally {
+        setBaseCounts([:])
         setBaseline(readBaseline(new File(repoRoot, 'ci/groovy24-parse/class-size-baseline.json').getText('UTF-8')))
     }
+
+    // measureBase: the same path in the base tree is measured with this checker; dist/ builds, files new
+    // in this change and files without an entry are skipped; a base file that cannot compile fails.
+    File baseTree = new File(scratch, 'base-tree')
+    File baseSample = new File(baseTree, 'ratchet-sample.groovy')
+    new File(baseTree, 'dist').mkdirs()
+    baseSample.setText('def work(m) { m.a(); m.b(); m.c(); m.d() }', 'UTF-8')
+    new File(baseTree, 'dist/ratchet-sample.groovy').setText('def x = 1', 'UTF-8')
+    File headDist = new File(scratch, 'dist/ratchet-sample.groovy')
+    headDist.parentFile.mkdirs()
+    headDist.setText('def x = 1', 'UTF-8')
+    File absentInBase = new File(scratch, 'ratchet-new.groovy')
+    absentInBase.setText('def x = 1', 'UTF-8')
+    try {
+        setBaseline(['ratchet-sample': 999999, 'ratchet-new': 999999])
+        def counts = [:]
+        setBaseCounts(counts)
+        def (mRc, mOut) = capture { measureBase(sized.absolutePath, scratch, baseTree) }
+        def baseMeasured = mOut =~ /BASE SIZE main ratchet-sample\.groovy: ratchet-sample uses (\d+) constant-pool entries/
+        report('base-measured', mRc == 0 && baseMeasured.find() && counts['ratchet-sample'] == (baseMeasured.group(1) as int) &&
+            counts['ratchet-sample'] > sampleCp, "rc=${mRc}, counts=${counts}\n${mOut}")
+        counts.clear()
+        def (dRc, dOut) = capture { measureBase(headDist.absolutePath, scratch, baseTree) + measureBase(absentInBase.absolutePath, scratch, baseTree) }
+        report('base-skipped', dRc == 0 && !counts && !dOut.trim(), "rc=${dRc}, counts=${counts}\n${dOut}")
+        baseSample.setText('def f = (x) -> x', 'UTF-8')
+        def (bRc, bOut) = capture { measureBase(sized.absolutePath, scratch, baseTree) }
+        report('base-unmeasurable', bRc == 1 && bOut.contains('FAIL (class size on main not measured): ratchet-sample.groovy: ') &&
+            bOut.contains('so main itself must be fixed first') && !counts, "rc=${bRc}\n${bOut}")
+    } finally {
+        setBaseCounts([:])
+        setBaseline(readBaseline(new File(repoRoot, 'ci/groovy24-parse/class-size-baseline.json').getText('UTF-8')))
+    }
+
+    // A file that fails an earlier gate still counts as checked, so its entry is not reported as unmatched.
+    File earlyFail = new File(scratch, 'early-fail.groovy')
+    earlyFail.setText('def f = (x) -> x', 'UTF-8')
+    verify('early-fail-parse', earlyFail, [], 'FAIL (Groovy 2.4.21 parse)')
+    def (efRc, efOut) = capture { checkBaselines(['early-fail': 5], checkedClasses(), null, 'main', null, true) }
+    report('early-fail-entry-matched', efRc == 0 && !efOut.contains('matched no checked file') &&
+        efOut.contains('OK   (class-size baseline): 1 of 1 entries matched a checked file'), "rc=${efRc}\n${efOut}")
+
     // The base-branch guard: lowering and adding pass; raising or removing an entry fails.
     [['ratchet-base-lowered', [a: 9, b: 5], [a: 10, b: 5], []],
      ['ratchet-base-added', [a: 10, c: 3], [a: 10], []],
      ['ratchet-base-raised', [a: 11], [a: 10], ['a was raised from 10 to 11']],
      ['ratchet-base-removed', [:], [a: 10], ['a was removed (base branch lists it at 10)']]].each { name, head, base, want ->
         def got = baselineRaises(head, base)*.toString()
-        boolean ok = got == want
-        if (!ok) failures++
-        println "SELF-TEST ${ok ? 'PASS' : 'FAIL'} ${name}${ok ? '' : ": got ${got}"}"
+        report(name, got == want, "got ${got}")
     }
-    // The checks after every file is measured: an entry no file matched fails (only on the complete
-    // file set), and so does a raised or unreadable base-branch baseline; a missing one only notes
-    // that nothing was compared.
-    File baseJson = new File(scratch, 'base.json')
-    def runBaselines = { Map head, Set seen, String basePath, boolean allFiles = true ->
-        def bytes = new ByteArrayOutputStream()
-        def stream = new PrintStream(bytes, true, 'UTF-8')
-        def stdout = System.out
-        def stderr = System.err
-        int rc
-        try { System.setOut(stream); System.setErr(stream); rc = checkBaselines(head, seen, basePath, allFiles) }
-        finally { System.setOut(stdout); System.setErr(stderr); stream.close() }
-        [rc, bytes.toString('UTF-8')]
+    // The checks after every file is checked. Every case lists the text it must print; a NOTE or
+    // FAIL it does not list fails the case.
+    File baseRootDir = new File(scratch, 'base-root')
+    File baseJson = new File(baseRootDir, 'ci/groovy24-parse/class-size-baseline.json')
+    baseJson.parentFile.mkdirs()
+    String root = baseRootDir.absolutePath
+    String noFile = new File(scratch, 'base-root-empty').with { mkdirs(); absolutePath }
+    String unmatchedFail = 'FAIL (class-size baseline entry matched no checked file): typo'
+    String baseOk = 'OK   (class-size baseline vs main): no entry raised or removed'
+    String skipped = 'NOTE class-size baseline: no base branch given (CLASS_CP_BASE_ROOT), so the base comparison was skipped'
+    String raised = 'FAIL (class-size baseline raised): ci/groovy24-parse/class-size-baseline.json'
+    String noBaseRoot = 'FAIL (class-size baseline vs base branch): CLASS_CP_BASE_ROOT is '
+    def baselineCases = [
+        // name, head, checked, baseRoot, event, allFiles, base file text, rc, texts
+        ['baselines-matched', [a: 10], ['a'], null, null, true, null, 0, ['OK   (class-size baseline): 1 of 1 entries matched a checked file', skipped]],
+        ['baselines-unmatched', [a: 10, typo: 5], ['a'], null, null, true, null, 1, [unmatchedFail, skipped]],
+        ['baselines-unmatched-some-files', [a: 10, typo: 5], ['a'], null, null, false, null, 0, [skipped]],
+        ['baselines-base-same', [a: 10], ['a'], root, 'pull_request', true, '{"a": 10}', 0, ['1 of 1 entries matched', baseOk]],
+        ['baselines-base-raised', [a: 11], ['a'], root, 'pull_request', true, '{"a": 10}', 1, [raised, 'a was raised from 10 to 11']],
+        ['baselines-base-raised-some-files', [a: 11], [], root, 'pull_request', false, '{"a": 10}', 1, [raised, 'a was raised from 10 to 11']],
+        ['baselines-base-missing', [a: 10], ['a'], noFile, 'pull_request', true, null, 0, ['NOTE class-size baseline: main has none']],
+        ['baselines-base-string', [a: 10], ['a'], root, 'pull_request', true, '{"a": "10"}', 1,
+            ["FAIL (main's class-size baseline unreadable): main:ci/groovy24-parse/class-size-baseline.json: entry a is \"10\" (a string); " +
+             'write a positive whole number without quotes', 'Fix the file on main itself; this change cannot.']],
+        ['baselines-base-empty', [a: 10], ['a'], root, 'pull_request', true, '', 1, ['class-size-baseline.json: the file is empty;']],
+        ['baselines-base-truncated', [a: 10], ['a'], root, 'pull_request', true, '{"a": ', 1, ["FAIL (main's class-size baseline unreadable)"]],
+        ['baselines-pr-no-base', [a: 10], ['a'], null, 'pull_request', true, null, 1, [noBaseRoot + 'unset']],
+        ['baselines-pr-base-not-dir', [a: 10], ['a'], new File(scratch, 'absent').absolutePath, 'pull_request', true, null, 1, [noBaseRoot + 'not a directory']],
+        ['baselines-dispatch-no-base', [a: 10], ['a'], null, 'workflow_dispatch', true, null, 0, [skipped]],
+    ]
+    baselineCases.each { name, head, seen, baseRoot, event, allFiles, baseText, wantRc, wantTexts ->
+        if (baseText != null) baseJson.setText(baseText, 'UTF-8')
+        def (rc, out) = capture { checkBaselines(head, seen as Set, baseRoot, 'main', event, allFiles) }
+        def flagged = out.readLines().findAll { it.startsWith('NOTE') || it.startsWith('FAIL') }
+        boolean ok = rc == wantRc && wantTexts.every { out.contains(it) } && flagged.every { line -> wantTexts.any { line.contains(it) } }
+        report(name, ok, "rc=${rc}\n${out}")
     }
-    baseJson.setText('{"a": 10}', 'UTF-8')
-    [['baselines-matched', [a: 10], ['a'], null, true, 0, null],
-     ['baselines-unmatched', [a: 10, typo: 5], ['a'], null, true, 1, 'FAIL (class-size baseline entry matched no checked file): typo'],
-     ['baselines-unmatched-some-files', [a: 10, typo: 5], ['a'], null, false, 0, null],
-     ['baselines-base-same', [a: 10], ['a'], baseJson.absolutePath, true, 0, null],
-     ['baselines-base-raised', [a: 11], ['a'], baseJson.absolutePath, true, 1, 'a was raised from 10 to 11'],
-     ['baselines-base-raised-some-files', [a: 11], [], baseJson.absolutePath, false, 1, 'a was raised from 10 to 11'],
-     ['baselines-base-missing', [a: 10], ['a'], new File(scratch, 'absent.json').absolutePath, true, 0, 'NOTE class-size baseline: the base branch has none'],
-    ].each { name, head, seen, basePath, allFiles, wantRc, wantText ->
-        def (rc, out) = runBaselines(head, seen as Set, basePath, allFiles)
-        boolean ok = rc == wantRc && (wantText ? out.contains(wantText) : !out.contains('FAIL'))
-        if (!ok) failures++
-        println "SELF-TEST ${ok ? 'PASS' : 'FAIL'} ${name}${ok ? '' : ": rc=${rc}\n${out}"}"
-    }
-    baseJson.setText('{"a": ', 'UTF-8')
-    def (badRc, badOut) = runBaselines([a: 10], ['a'] as Set, baseJson.absolutePath)
-    boolean badOk = badRc == 1 && badOut.contains("FAIL (base branch's class-size baseline unreadable)")
-    if (!badOk) failures++
-    println "SELF-TEST ${badOk ? 'PASS' : 'FAIL'} baselines-base-unreadable${badOk ? '' : ": rc=${badRc}\n${badOut}"}"
 
-    // A baseline that is not an object, or an entry that is not a positive whole number, is refused.
-    ['{"a": "61252"}', '{"a": 1.5}', '{"a": 0}', '[1]'].each { text ->
-        boolean refused = false
-        try { readBaseline(text) } catch (IllegalArgumentException ignored) { refused = true }
-        if (!refused) failures++
-        println "SELF-TEST ${refused ? 'PASS' : 'FAIL'} ratchet-bad-baseline ${text}"
+    // A baseline that is empty, not an object, or has an entry that is not a positive whole number, is refused.
+    [['{"a": "61252"}', 'entry a is "61252" (a string); write a positive whole number without quotes'],
+     ['{"a": 1.5}', 'entry a is 1.5; write a positive whole number without quotes'],
+     ['{"a": 0}', 'entry a is 0; write a positive whole number without quotes'],
+     ['[1]', 'the baseline is not a JSON object'],
+     [' \n', 'the file is empty']].each { text, want ->
+        String got = null
+        try { readBaseline(text) } catch (IllegalArgumentException e) { got = e.message }
+        report("ratchet-bad-baseline ${text.trim()}", got?.contains(want), "message ${got}")
+    }
+
+    // Lowering after a merge: an entry drops to the largest measured count, never rises, and keys the
+    // run did not measure stay; the file keeps its layout.
+    report('lower-baseline', lowerBaseline([a: 10, b: 5, c: 7], [a: 8, b: 9]) == [a: 8, b: 5, c: 7], 'wrong entries')
+    String realText = new File(repoRoot, 'ci/groovy24-parse/class-size-baseline.json').getText('UTF-8')
+    report('lower-baseline-format', formatBaseline(readBaseline(realText)) == realText &&
+        formatBaseline([a: 1, b: 2]) == '{\n  "a": 1,\n  "b": 2\n}\n', "formatted ${formatBaseline(readBaseline(realText))}")
+
+    // Argument parsing, so a broken --all (which turns the unmatched-entry check off) fails here.
+    [[['--all', 'a.groovy', 'b.groovy'], [allFiles: true, lower: false, selfTest: false, inputs: ['a.groovy', 'b.groovy']]],
+     [['a.groovy'], [allFiles: false, lower: false, selfTest: false, inputs: ['a.groovy']]],
+     [['--all', '--lower-baseline', 'a.groovy'], [allFiles: true, lower: true, selfTest: false, inputs: ['a.groovy']]],
+     [['--self-test', '/root'], [allFiles: false, lower: false, selfTest: true, inputs: ['/root']]],
+     [['--lower-baseline', 'a.groovy'], null],
+     [['a.groovy', '--all'], null],
+     [['--all', '--self-test', '/root'], null],
+     [['--self-test'], null],
+     [['--all'], null],
+     [[], null]].each { argv, want ->
+        def got = parseArgs(argv)
+        report("parse-args ${argv}", got == want, "got ${got}")
     }
 } finally {
     assert scratch.canonicalFile.parentFile == new File(System.getProperty('java.io.tmpdir')).canonicalFile
