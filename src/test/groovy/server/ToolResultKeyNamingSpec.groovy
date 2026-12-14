@@ -39,8 +39,8 @@ class ToolResultKeyNamingSpec extends ToolSpecBase {
     // Maps keyed by these hold this app's own persisted data, never a result.
     private static final Set<String> STORES = ['state', 'atomicState', 'settings'] as Set
 
-    // Sent to the hub, which names them: the legacy dashboard endpoints' request parameter.
-    private static final Set<String> HUB_REQUEST_KEYS = ['access_token'] as Set
+    // Sent to the hub, which names them: the legacy dashboard endpoints' request parameter and the swap endpoint's header.
+    private static final Set<String> HUB_REQUEST_KEYS = ['access_token', 'X-Hubitat-Swap-Review'] as Set
 
     static List<Map> nonCamelKeys(String name, String source) {
         CompilationUnit unit = new CompilationUnit()

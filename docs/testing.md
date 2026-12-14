@@ -8,6 +8,24 @@ Groovy unit tests run under Spock + HubitatCI via the Gradle wrapper. CI runs `.
 - **Build:** Gradle 9.8.1 via wrapper (`./gradlew test`)
 - **Python tests and E2E:** Python 3.11 or newer. The suite imports `datetime.UTC` and uses union type annotations and strict `zip`; CI selects the current Python 3 release.
 
+## Fast lanes on a fork before a PR
+
+Run the fast lanes before you open a PR or push to one, so the push is green the first time. Running them on your own machine is fine: the commands are in [AGENTS.md](../AGENTS.md#commands). If you cannot run them locally, a throwaway branch on your own fork runs the same lanes, so there is always a way to do it. They need no secrets and no hub.
+
+1. Turn Actions on for your fork (its Actions tab) and sync its `main`. On a manual run PR Guard compares against `origin/main`, which is the fork's.
+2. Push your work to a throwaway branch on the fork.
+3. Start each fast lane on that branch:
+
+   ```bash
+   for wf in unit-tests groovy24-parse groovy2x-spock sandbox-lint pr-guard python-tests ruff; do
+     gh workflow run "$wf.yml" --repo <you>/<fork> --ref <branch>
+   done
+   ```
+
+4. When every lane is green, live-test the change on a hub if it changes code a hub runs, then push the PR branch. A docs, CI or test change has nothing to live-test, and a contributor without a hub asks a maintainer in the PR's Testing section (see [Live testing on a physical hub](../CONTRIBUTING.md#live-testing-on-a-physical-hub)). Delete the throwaway branch when the PR is done.
+
+Never start `hub-e2e.yml` or `hub-e2e-ephemeral.yml` on a fork: they need the test hub's secrets.
+
 ## Physical hub E2E lane
 
 `hub-e2e.yml` runs the full E2E registry and the SDK conformance script against the shared test

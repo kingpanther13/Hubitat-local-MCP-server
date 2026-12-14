@@ -365,7 +365,7 @@ private String _hubVarsModelError(Exception e) {
 private void _hubVarsNativePost(String action, Map body) {
     def response
     try { response = hubInternalPostJson("/hub2/variables/${action}", groovy.json.JsonOutput.toJson(body)) }
-    catch (Exception e) { throw new IllegalStateException("Hub Variables ${action} failed: ${_hubVarsHubMessage(e)}", e) }
+    catch (Exception e) { throw new IllegalStateException("Hub Variables ${action} failed: ${_hubErrorMessage(e)}", e) }
     // A 2xx body that is not JSON (a login page, a proxy's page) does not come from the Hub Variables
     // handler, so it says nothing about whether the write ran.
     if (response instanceof Map && response._unparseable == true) {
@@ -387,23 +387,6 @@ private Exception _hubVarsWithTypeHint(Exception e, String name, String type) {
         default: return e
     }
     return new IllegalStateException("${e.message} ${hint}".toString(), e.cause)
-}
-
-// A refused write answers 400 with {"message": ...}; that reason is what the caller can act on.
-private String _hubVarsHubMessage(Exception e) {
-    def message = null
-    try {
-        def resp = e.response
-        def data = resp?.data
-        if (data instanceof Map) message = data.message
-        else if (data != null) {
-            String text = _readRespText(resp)
-            def parsed = null
-            try { parsed = text ? new groovy.json.JsonSlurper().parseText(text) : null } catch (Exception ignored) { }
-            message = (parsed instanceof Map) ? parsed.message : text
-        }
-    } catch (Exception ignored) { }
-    return (message ?: e.message ?: e.class.simpleName).toString().take(200)
 }
 
 // A 4xx answer means the hub refused the write, so nothing changed.
@@ -1172,7 +1155,7 @@ private String _hubVarsRenameDone(Map rule, String oldName, String newName) {
             try { new groovy.json.JsonSlurper().parseText(body.toString()) }
             catch (Exception e) { return "its Done answered with a page that is not the rule's response, so whether it ran is unknown" }
         }
-    } catch (Exception e) { return "its Done failed (${_hubVarsHubMessage(e)})".toString() }
+    } catch (Exception e) { return "its Done failed (${_hubErrorMessage(e)})".toString() }
     Map raw, status
     try {
         raw = _rmFetchStatusJson(id)
