@@ -7208,6 +7208,13 @@ def updated() {}
                 status = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": app_id, "summary": True, "includeStatus": True}})
                 return {row.get("name"): row.get("value") for row in status.get("appState") or []}
 
+            def unreadable_header_logs() -> set:
+                logs = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {
+                    "mode": "mcp", "pattern": "request.headers is NOT readable", "limit": 100}})
+                return {(e.get("timestamp"), e.get("message")) for e in logs.get("entries") or []}
+
+            headers_logged_before = unreadable_header_logs()
+
             # bigPage: a text input, a status paragraph and 300 buttons with long, quote-heavy titles ending in the
             # button's state; the reply keeps the fields and messages and shortens the titles to head and tail.
             result = self._native_app("form", {"steps": [{"kind": "open", "page": "bigPage"}, {"kind": "submit", "expectPage": "bigPage", "activate": "b7||"}]},
@@ -7336,9 +7343,12 @@ def updated() {}
             assert failed, f"recentWrites has no failed row for app {app_id}: {rows}"
             assert all(len(str(r.get("error") or "")) < 600 for r in rows), f"recentWrites kept a long error: {rows}"
             # The form calls above fit their replies in a background job, which has no request: that must not
-            # record the request headers as unreadable.
+            # record the request headers as unreadable. hub_get_info's own request can record them readable again
+            # before it reads them, so the error the flip logs is checked as well.
             assert (info.get("headerValidation") or {}).get("requestHeadersReadable") is True, \
                 f"a background form run marked readable headers unreadable: {info.get('headerValidation')}"
+            fresh = unreadable_header_logs() - headers_logged_before
+            assert not fresh, f"a background form run logged the request headers as unreadable: {sorted(fresh)}"
         finally:
             self._delete_throwaway_app(made)
 
