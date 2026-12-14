@@ -113,8 +113,8 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
     }
 
     def "the tool-result cap is 99,000 bytes on every transport and stays below the LAN render guard"() {
-        // The outer render guard (=124000 on the LAN, ~7 KB under the 128 KiB hub cap) keeps room for the flat
-        // tools/list; every tool result is held to 99,000 bytes, what the cloud relay delivers, on both transports.
+        // The outer render guard (=124000 on the LAN and for tools/list over the cloud, ~7 KB under the 128 KiB hub
+        // cap) keeps room for the flat tools/list; every tool result is held to 99,000 bytes, what the cloud relay delivers, on both transports.
         // That the cloud's outer guard sits above the cap is pinned by the oversized-result test, which needs the
         // responseTooLarge envelope, not the outer guard's error, over the cloud.
         expect:
@@ -334,6 +334,54 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
 
         and: 'no rooms leak through the envelope (the whole point of fail-soft)'
         inner.rooms == null
+    }
+
+    def "tools/list keeps the 124,000-byte limit over the cloud; only the relay's escaped limit is extra there (cloud=#cloud, #pad x #per)"() {
+        given: "a synthetic catalog between 99,500 and 124,000 bytes, plain or escape-heavy, or one over 124,000"
+        def tools = (1..100).collect { i -> [name: "synthetic_${i}", description: pad * per, inputSchema: [type: "object", properties: [:]]] }
+        script.metaClass.getToolDefinitions = { -> tools }
+        script.metaClass._isCloudRequest = { -> cloud }
+        String wire = groovy.json.JsonOutput.toJson(script.handleToolsList([id: 7]))
+        int wireBytes = wire.getBytes("UTF-8").length
+        int relayBytes = groovy.json.JsonOutput.toJson(wire).getBytes("UTF-8").length
+        assert wireBytes > 99500 && (per > 1050 ? wireBytes > 124000 : wireBytes < 124000)
+        assert pad == 'x' ? relayBytes <= 128000 || per > 1050 : relayBytes > 128000
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 7, method: 'tools/list', params: [:]])
+
+        when:
+        script.handleMcpRequest()
+
+        then:
+        def response = mcpDriver.parseResponseJson()
+        refusal ? response.error?.code == -32603 && response.error.message.contains(refusal)
+                : response.error == null && response.result.tools.size() == 100
+
+        where:
+        cloud | pad  | per  | refusal
+        true  | 'x'  | 1050 | null
+        false | 'x'  | 1050 | null
+        true  | '\\' | 560  | '128000-byte limit of the cloud relay'
+        false | '\\' | 560  | null
+        true  | 'x'  | 1300 | "124000-byte limit under the hub's 128 KiB cap"
+        false | 'x'  | 1300 | "124000-byte limit under the hub's 128 KiB cap"
+    }
+
+    def "any other response between 99,500 and 124,000 bytes is still refused over the cloud only (cloud=#cloud)"() {
+        given: 'a resources/read answer of about 110 KB'
+        script.metaClass.processJsonRpcMessage = { msg -> [jsonrpc: '2.0', id: msg.id, result: [contents: [[uri: 'hubitat://synthetic', mimeType: 'text/markdown', text: 'x' * 110000]]]] }
+        script.metaClass._isCloudRequest = { -> cloud }
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 8, method: 'resources/read', params: [uri: 'hubitat://synthetic']])
+
+        when:
+        script.handleMcpRequest()
+
+        then:
+        def response = mcpDriver.parseResponseJson()
+        cloud ? response.error?.code == -32603 && response.error.message.contains('99500-byte limit of the cloud relay')
+              : response.error == null && response.result.contents[0].text.size() == 110000
+
+        where:
+        cloud << [true, false]
     }
 
     def "a result over 99,000 bytes, or one escaping past 128,000 as the relay carries it, is held over the LAN as well as the cloud (#pad)"() {
@@ -2410,27 +2458,36 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         body.version ==~ /\d+\.\d+\.\d+.*/
     }
 
-    def "flat-mode tools/list catalog stays under the hub's 124,000-byte cap"() {
-        // Keep the catalog under the hub's 124,000-byte tools/list cap (over it, handleMcpRequest
-        // returns -32603 and useGateways=false clients see ZERO tools). Pin the
-        // budget so a future verbose description / un-stripped field fails loudly
-        // here instead of silently on a user's hub.
+    def "flat-mode tools/list catalog stays under the hub's 124,000-byte cap and the relay's escaped limit (Developer Mode #devMode)"() {
+        // Keep the catalog under the hub's 124,000-byte tools/list cap and, escaped once more as the cloud
+        // relay carries it, under 128,000 (over either, handleMcpRequest returns -32603 and useGateways=false
+        // clients on that transport see ZERO tools). Pin the budget so a future verbose description /
+        // un-stripped field fails loudly here instead of silently on a user's hub.
         given:
         settingsMap.useGateways = false
         settingsMap.enableCustomRuleEngine = true
+        settingsMap.enableDeveloperMode = devMode
 
         when: 'sized as the REAL wire response — that is what the outer guard measures'
         // Measuring handleToolsList's own envelope (not a bare [tools: ...] wrap) keeps
         // the tripwire honest: the JSON-RPC frame, the resultType/_meta decoration and
         // the ttlMs/cacheScope cache hints all spend budget on a user's hub too.
-        int flatBytes = groovy.json.JsonOutput.toJson(script.handleToolsList([id: 1])).getBytes("UTF-8").length
+        String flatJson = groovy.json.JsonOutput.toJson(script.handleToolsList([id: 1]))
+        int flatBytes = flatJson.getBytes("UTF-8").length
+        int relayBytes = groovy.json.JsonOutput.toJson(flatJson).getBytes("UTF-8").length
         int fullBytes = groovy.json.JsonOutput.toJson([tools: script.getAllToolDefinitions()]).getBytes("UTF-8").length
 
         then: 'the flat catalog fits under the cap'
         assert flatBytes < 124000 : "flat tools/list wire response is ${flatBytes} bytes, over the 124,000 cap"
 
+        and: 'and fits the relay once escaped, so cloud clients get it too'
+        assert relayBytes <= 128000 : "flat tools/list escapes to ${relayBytes} bytes over the relay, over its 128,000 limit"
+
         and: '[[FLAT_TRIM]] is load-bearing: the full definitions are materially larger'
         fullBytes > flatBytes
+
+        where:
+        devMode << [false, true]
     }
 
     def "output schemas stay absent from definitions and tools/list with a saved publication toggle"() {

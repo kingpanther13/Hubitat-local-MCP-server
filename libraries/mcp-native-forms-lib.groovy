@@ -2,6 +2,7 @@ library(name: "McpNativeFormsLib", namespace: "mcp", author: "kingpanther13", de
 
 @groovy.transform.Field static final Map NATIVE_FORM_CONTEXTS = new java.util.concurrent.ConcurrentHashMap()
 @groovy.transform.Field static final Map NATIVE_FORM_BUSY = new java.util.concurrent.ConcurrentHashMap()
+@groovy.transform.Field static final Map NATIVE_FORM_OVERSIZED = new java.util.concurrent.ConcurrentHashMap()
 
 private String _nfEncode(Object value) { java.net.URLEncoder.encode(value == null ? '' : value.toString(), 'UTF-8') }
 private String _nfBody(Map values) { values.collect { key, value -> "${_nfEncode(key)}=${_nfEncode(value)}" }.join('&') }
@@ -11,7 +12,15 @@ private String _nfEntities(String value) {
     value.replace('&quot;', '"').replace('&#39;', "'").replace('&apos;', "'").replace('&lt;', '<').replace('&gt;', '>').replace('&nbsp;', ' ').replace('&amp;', '&')
 }
 private String _nfKey(Long id) { "${app?.id}:${id}".toString() }
-private String _nfCallerKey() { "${app.id}:caller:${callerClient == null ? 'main' : 'client:' + callerClient.id}".toString() }
+private String _nfCallerKey() { _nfClientKey(callerClient == null ? null : callerClient.id) }
+private String _nfClientKey(Object clientId) { "${app.id}:caller:${clientId == null ? 'main' : 'client:' + clientId}".toString() }
+
+// Drops a revoked client's kept page and record, which nothing can use again.
+void _nfForgetCaller(Object clientId) {
+    String key = _nfClientKey(clientId)
+    NATIVE_FORM_CONTEXTS.remove(key)
+    NATIVE_FORM_OVERSIZED.remove(key)
+}
 
 private Map _nfJson(Object value) {
     def parsed
@@ -27,10 +36,18 @@ private Map _nfJson(Object value) {
     parsed
 }
 
-private Map _nfPost(String path, Map values) {
+// mark.posted is set once the hub took the post: it answered with a page, possibly one reporting an app error.
+private Map _nfPost(String path, Map values, Map mark = null) {
     def response = hubInternalPostFormRaw(path, _nfBody(values))
     if (response?.status != 200) throw new IllegalStateException("Native form request returned HTTP ${response?.status ?: 'no status'}; inspect the app before retrying".toString())
-    _nfJson(response.data)
+    Map answer
+    try { answer = _nfJson(response.data) }
+    catch (IllegalStateException failed) {
+        if (mark != null && failed.message?.startsWith('Native form reported an error')) mark.posted = true
+        throw failed
+    }
+    if (mark != null) mark.posted = true
+    answer
 }
 
 private List _nfOptions(Object options) {
@@ -168,6 +185,8 @@ private Map _nfWire(Map field, String encoded) {
 }
 
 private void _nfWalk(Object node, Map fields, Map controls, List messages, List unsupported, Map model, int position = 0) {
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    Closure body = { wrapped ->
     if (node instanceof List) { node.eachWithIndex { item, index -> _nfWalk(item, fields, controls, messages, unsupported, model, index) }; return }
     if (!(node instanceof Map)) return
     // Read before the chain: a comparison chain inside an else-if makes Groovy 2.4 compile the whole chain twice,
@@ -240,6 +259,8 @@ private void _nfWalk(Object node, Map fields, Map controls, List messages, List 
         if (node.element == 'paragraph' && value instanceof String && _nfText(value)) messages << _nfText(value)
     }
     ['sections', 'input', 'body', 'children'].each { key -> if (node[key] instanceof Map || node[key] instanceof List) _nfWalk(node[key], fields, controls, messages, unsupported, model) }
+    }
+    body.call(null)
 }
 
 // Whether a configure page belongs to a Rule Machine rule, matched on its type or app name as hub_get_app_config does.
@@ -289,30 +310,110 @@ private String _nfReloadPath(Long id, Map context) {
     "/installedapp/configure/json/${id}" + (pages ? '/' + pages.collect { _nfEncode(it) }.join('/') : '')
 }
 
-private void _nfCache(String key, Map context) {
-    if (context.get('fields').size() > 256 || context.controls.size() > 256) throw new IllegalStateException('Native form exceeds 256 fields or controls')
-    // Retain only execution descriptors. Titles, messages, values and option labels stay in the current response,
-    // except the app's label, which a mode[mode] submit posts again.
+// Returns null when the page was kept for later calls, or why it was not. A page past the per-page bounds still
+// runs for the rest of the current call, since each step works from the page the step before it returned; only
+// keeping it between calls is bounded, so the shared cache stays small.
+private Map _nfCache(String key, Map context) {
+    Map info = [fields: context.get('fields').size(), controls: context.controls.size()]
+    if (info.get('fields') > 256 || info.controls > 256) return _nfNotRetained(key, context, [reason: 'more than 256 fields or controls'] + info)
+    // Retain only execution descriptors, and those compactly (_nfKept restores them): a null or false entry is left out,
+    // a field's name is its key, and a control's name, value and stateAttribute are in its controlId. Titles, messages,
+    // values and option labels stay in the current response, except the app's label, which a mode[mode] submit posts again.
     Map cached = [appId: context.appId, page: [name: context.page.name], envelope: context.envelope, expires: context.expires,
                   fields: [:], controls: [:], backup: context.backup]
     context.get('fields').each { name, field ->
-        Map descriptor = field.findAll { k, v -> k in ['name', 'type', 'multiple', 'required', 'supported', 'device', 'disabled', 'present', 'capability', 'ignore', 'range', 'min', 'max', 'step', 'pattern', 'defaultValue', 'appField', 'sidecars', 'hubDefault', 'navProblem'] }
-        descriptor.optionKeys = field.options == null ? null : field.options*.value
+        Map descriptor = field.findAll { k, v -> v != null && (v != false || k == 'defaultValue') && k in ['type', 'multiple', 'required', 'device', 'disabled', 'present', 'capability', 'ignore', 'range', 'min', 'max', 'step', 'pattern', 'defaultValue', 'appField', 'sidecars', 'hubDefault', 'navProblem'] }
+        if (field.supported == false) descriptor.supported = false
+        if (field.options != null) descriptor.optionKeys = field.options*.value
         if (field.appField && name == 'label') descriptor.value = field.value
         cached.get('fields').put(name, descriptor)
     }
-    context.controls.each { name, control ->
-        cached.controls.put(name, control.findAll { k, v -> k in ['name', 'value', 'kind', 'stateAttribute', 'submitOnChange', 'params', 'disabled', 'page'] })
+    context.controls.each { id, control ->
+        cached.controls.put(id, control.findAll { k, v -> v != null && v != false && !(k == 'kind' && v == 'button') && k in ['kind', 'submitOnChange', 'params', 'disabled', 'page'] })
     }
     int size = groovy.json.JsonOutput.toJson(cached).getBytes('UTF-8').length
-    if (size > 24576) throw new IllegalStateException('Native execution descriptors exceed the 24 KiB per-app context bound')
+    if (size > 24576) return _nfNotRetained(key, context, [reason: 'execution descriptors over 24 KiB'] + info + [bytes: size])
     cached.bytes = size
+    // This page replaces any too-large one; a full shared cache records it again below.
+    NATIVE_FORM_OVERSIZED.remove(key)
+    String full = null
+    Map shared = [:]
     synchronized (NATIVE_FORM_CONTEXTS) {
         NATIVE_FORM_CONTEXTS.entrySet().findAll { entry -> entry.value.expires < now() && !NATIVE_FORM_BUSY.containsKey(entry.key) }.each { entry -> NATIVE_FORM_CONTEXTS.remove(entry.key) }
-        int total = NATIVE_FORM_CONTEXTS.findAll { k, v -> k != key }.values().sum { it.bytes } ?: 0
-        if (total + size > 98304 || (!NATIVE_FORM_CONTEXTS.containsKey(key) && NATIVE_FORM_CONTEXTS.size() >= 8)) throw new IllegalStateException('Native form context capacity reached; inactive caller workflows expire after five minutes')
-        NATIVE_FORM_CONTEXTS.put(key, cached)
+        Map others = [:]
+        int total = 0
+        // A full cache must not fail the step: a submit's post has already landed, and the next step (its Done) still runs.
+        for (pass in [0, 1]) {
+            if (pass == 1) {
+                if (!full) break
+                // A kept page of an app deleted since (by any tool, or in the hub UI) gives up its place.
+                others.each { k, v ->
+                    try { if (getAppByAppId(v.appId as Long) == null) NATIVE_FORM_CONTEXTS.remove(k) }
+                    catch (Exception unread) { mcpLog('warn', 'rm-native', "Could not check whether app ${v.appId} of a kept form page still exists: ${unread.class.name}") }
+                }
+            }
+            others = NATIVE_FORM_CONTEXTS.findAll { k, v -> k != key }
+            total = others.values().sum { it.bytes } ?: 0
+            full = total + size > 98304 ? 'would pass 96 KiB with this page' : others.size() >= 8 ? 'holds eight other caller workflows' : null
+        }
+        if (full) shared = [bytes: size, cachedBytes: total, cachedCallers: others.size()]
+        else NATIVE_FORM_CONTEXTS.put(key, cached)
     }
+    full ? _nfNotRetained(key, context, [reason: "the shared form cache is full: it ${full}; inactive workflows expire after five minutes".toString(), full: true] + info + shared) : null
+}
+
+// A kept page with the entries _nfCache leaves out put back, as _nfPrepare reads a page.
+private Map _nfKept(Map kept) {
+    if (kept == null) return null
+    Map fields = [:], controls = [:]
+    (kept.get('fields') ?: [:]).each { name, d -> fields.put(name, [name: name] + d + [supported: d.supported != false, multiple: d.multiple == true, required: d.required == true, device: d.device == true, disabled: d.disabled == true, present: d.present == true]) }
+    (kept.controls ?: [:]).each { id, c ->
+        List parts = id.toString().split('\\|', -1).collect { it ? java.net.URLDecoder.decode(it, 'UTF-8') : null }
+        controls.put(id, [name: parts[0], value: parts[1], stateAttribute: parts[2], kind: 'button'] + c + [submitOnChange: c.submitOnChange == true, disabled: c.disabled == true])
+    }
+    kept + [fields: fields, controls: controls]
+}
+
+// Drops the caller's kept page and records, for this caller only, which page was not kept (too large, or the shared
+// cache full), so a later submit can say why it has nothing to submit against. The record holds no page content.
+private Map _nfNotRetained(String key, Map context, Map why) {
+    NATIVE_FORM_CONTEXTS.remove(key)
+    NATIVE_FORM_OVERSIZED.entrySet().each { entry -> if (entry.value.expires < now()) NATIVE_FORM_OVERSIZED.remove(entry.key, entry.value) }
+    NATIVE_FORM_OVERSIZED.put(key, [appId: context.appId, page: context.page.name, expires: context.expires, full: why.full == true])
+    why
+}
+
+// Drops kept pages of an app, and their too-large records: every caller's once an operation (a form submit included)
+// may have changed the app's pages, otherwise only the calling caller's.
+void _nfForgetApp(Object id, Boolean all) {
+    String own = all ? null : _nfCallerKey()
+    for (Map kept in [NATIVE_FORM_CONTEXTS, NATIVE_FORM_OVERSIZED]) {
+        kept.entrySet().each { entry -> if (entry.value.appId?.toString() == id.toString() && (all || entry.key == own)) kept.remove(entry.key, entry.value) }
+    }
+}
+
+// Drops every caller's kept pages of every app: a renamed or deleted hub variable or mode leaves every selector of them stale.
+void _nfForgetAllApps(String name, String kind = 'hub variable', Object id = null) {
+    int dropped = NATIVE_FORM_CONTEXTS.size()
+    NATIVE_FORM_CONTEXTS.clear()
+    NATIVE_FORM_OVERSIZED.clear()
+    // Recorded past the log level, as the write audit records are, so the drop is on record at the default level.
+    // A failure to log must not turn the rename or delete that called this into an error.
+    if (dropped) { try { _mcpLogRecord(initDebugLogs(), "info", "rm-native", "Dropped ${dropped} kept form page(s) of every caller: a rename or delete of ${kind} '${name}'${id == null ? '' : " (id ${id})"} may have landed".toString(), null, null) } catch (Exception ignored) { } }
+}
+
+private String _nfOneCallAdvice() {
+    'Open it again and send the open, the submits and the Done (or Dones) that save the page in one call, using the controlIds from that page (args.controlsFor returns the controls it names whole); a call holds at most 16 steps, so a larger change goes in several such calls, each with its own open and Dones. See Native Rule Forms in hub_get_tool_guide(section=\'set_rule_reference\').'
+}
+
+// The refusal for a submit with nothing kept to submit against.
+private String _nfNoContextError(String key, Long id) {
+    Map record = NATIVE_FORM_OVERSIZED[key]
+    if (record && record.appId == id && record.expires >= now()) {
+        String why = record.full ? 'was not kept between calls because the shared form cache was full (inactive caller workflows expire after five minutes)' : 'was too large to keep between calls'
+        return "The last page returned for this app (${record.page ?: 'default page'}) ${why}, so there is nothing to submit against. ${_nfOneCallAdvice()}".toString()
+    }
+    'Open the native form first; its context has expired or is unavailable'
 }
 
 private List _nfDevices(Map field) {
@@ -489,6 +590,183 @@ private Map _nfMaskPage(Map pub, Map pageMask) {
     pub
 }
 
+// A page too large to keep is often too large to return whole (a 300-control Room Lighting page is over 50,000
+// characters), so it comes back compact; a page left out of a full shared cache comes back whole, as the fitter allows.
+// The form is not closed: the page is not kept.
+private Map _nfOversizedReply(Map pub, Map notRetained, List optionsFor, List controlsFor) {
+    if (!notRetained) return pub
+    String note = "${notRetained.full ? 'The shared form cache is full, so this page is not kept between calls and' : 'This page is too large to keep between calls, so it'} ran within this call only. To change it: ${_nfOneCallAdvice()}".toString()
+    notRetained.full ? pub + [notRetained: notRetained, oversizedNote: note] : _nfCompactPage(pub, optionsFor, controlsFor) + [notRetained: notRetained, compact: true, oversizedNote: note]
+}
+
+// Replaces the page's controls and fields with their compact forms, in place; a control named in controlsFor stays whole.
+private Map _nfCompactPage(Map pub, List optionsFor, List controlsFor) {
+    pub.controls = pub.controls.collect { Map control ->
+        if (controlsFor && control.controlId in controlsFor) return control
+        Map out = [controlId: control.controlId, title: control.title]
+        if (control.kind != 'button') out.kind = control.kind
+        if (control.kind == 'button' && !control.submitOnChange) out.submitOnChange = false
+        if (control.page) out.page = control.page
+        if (control.confirmation) out.confirmation = control.confirmation
+        if (control.disabled) out.disabled = true
+        out
+    }
+    pub.put('fields', pub.get('fields').collect { Map field ->
+        Map out = new LinkedHashMap(field)
+        out.remove('description')
+        if (field.options instanceof List && field.options.size() > 32 && !(field.name in optionsFor)) {
+            out.remove('options')
+            out.optionCount = field.options.size()
+        }
+        if (field.supported == false && field.value instanceof CharSequence) {
+            out.remove('value')
+            out.valueLength = field.value.length()
+        }
+        out
+    })
+    pub
+}
+
+// Past the response limit the server replaces the whole result, losing which steps already ran (a button pressed in
+// this call has taken effect), so a reply is shortened until it fits, measured after access-token redaction as the
+// server measures it. A failure while fitting returns a reply not yet known to be too large unchanged.
+private Map _nfFitReply(Map result, String idKey, List controlsFor = null) { _nfFit(result, idKey, null, 1, controlsFor) }
+private Map _nfFitRetained(Map result, String idKey, List optionsFor, List controlsFor = null) { _nfFit(result, idKey, optionsFor, 2, controlsFor) }
+private Map _nfFitPageless(Map result, String idKey) { _nfFit(result, idKey, null, 0, null) }
+
+// shape: 0 a reply with no page, 1 a page too large to keep, 2 a page kept for the next call or left out of a full
+// shared cache (oversizedNote says which).
+private Map _nfFit(Map result, String idKey, List optionsFor, shape, List controlsFor) {
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+    def known = shape == 1
+    try {
+        if (_redactsAccessTokens()) result = _redactAccessTokens(result)
+        def budget = _responseSizeLimitBytes() - 2048
+        Closure fits = { Map reply -> _toolResultEnvelopeBytes(reply) <= budget }
+        if (fits(result)) return result
+        known = true
+        if (shape == 0) {
+            Map base = _nfCountDefaults(result)
+            Map error = base.error == null ? [:] : [error: _cutTextMiddle(base.error, 3000, 500, 500, null)]
+            Map note = base.note == null ? [:] : [note: _cutTextMiddle(base.note, 3000, 500, 500, null)]
+            return [base, base + note, base + error, base + error + note].find(fits) ?: _nfMinimalReply(result, idKey, fits, null)
+        }
+        // A page title is cut as a message is, first, so a long one cannot crowd out the page's content.
+        def titleCut = result.page instanceof Map && result.page.title instanceof CharSequence && result.page.title.length() > 360
+        if (titleCut) result = result + [page: result.page + [title: _cutTextMiddle(result.page.title, 200, 100, 60, null)]]
+        String cutTitle = titleCut ? ', and cuts the middle of the page title' : ''
+        if (shape == 1 && titleCut) {
+            Map candidate = _nfFirstFit([[result, 'cuts the middle of the page title']], 'oversizedNote', "${result.oversizedNote} This reply would pass the response limit, so it", '.', fits)
+            if (candidate) return candidate
+        }
+        if (shape == 2) {
+            Map compact = _nfCompactPage(new LinkedHashMap(result), optionsFor, controlsFor) + [compact: true]
+            Map trimmed = new LinkedHashMap(compact), base = new LinkedHashMap(result)
+            trimmed.remove('messages')
+            base.remove('messages')
+            String summary = 'gives the page in compact form (no field descriptions, long option lists or download contents; each control keeps only what a caller needs, except those named in controlsFor)'
+            def messages = result.messages instanceof List && !result.messages.isEmpty()
+            Map candidate = _nfFirstFit([[result, titleCut ? 'cuts the middle of the page title' : null], messages ? [base, "leaves out the page's messages${cutTitle}"] : null,
+                [compact, "${summary}${cutTitle}"], messages ? [trimmed, "${summary}, without its messages${cutTitle}"] : null],
+                result.oversizedNote ? 'oversizedNote' : 'responseLimitNote', "${result.oversizedNote ? result.oversizedNote + ' This reply' : 'This page is kept for the next call, but this reply'} would pass the response limit, so it", '.', fits)
+            if (candidate) return candidate
+            result = compact
+        }
+        Map outcome = result.findAll { k, v -> k in ['success', idKey, 'completed', 'backup', 'closed', 'notRetained', 'compact', 'page', 'localVariablesError', 'defaultsPosted', 'defaultsNotPosted', 'labelRestored', 'note', 'fieldsNotLanded', 'error'] }
+        // A control named in controlsFor stays whole at every step that lists controls, and on its own after them.
+        List wanted = controlsFor ?: [], named = result.controls.findAll { it.controlId in wanted }
+        Map titled = [controls: result.controls.collect { Map control ->
+            control.title instanceof CharSequence && !(control.controlId in wanted) ? control + [title: _cutTextMiddle(control.title, 20, 40, 4, '...')] : control
+        }, unsupported: result.unsupported], ids = [controlIds: result.controls*.controlId, unsupported: result.unsupported] + (named ? [controls: named] : [:])
+        // Each field keeps its compact form, with a long text value given as its length, as a download-only file's
+        // content is (supported:false tells the two apart).
+        Map page = outcome + [fields: (result.get('fields') ?: []).collect { Map field ->
+            Map out = new LinkedHashMap(field)
+            if (field.value instanceof CharSequence && field.value.length() > 200) out.put('valueLength', out.remove('value').length())
+            out
+        }, messages: (result.messages ?: []).collect { _cutTextMiddle(it, 200, 100, 60, null) }]
+        String cut = "any field's text value over 200 characters (given as valueLength; the fields are otherwise in compact form) and the middle of each message over 360 characters"
+        String whole = named ? 'except the controls named in controlsFor, which come back whole' : wanted ? 'no controlId in controlsFor is on this page' : 'name a control in controlsFor to get it whole'
+        String shortened = "shortens each control title over 64 characters to its first 20 and last 40 (${whole})"
+        String dropped = "each control's title, kind, link page, confirmation, disabled flag and submitOnChange flag, and lists only its controlIds (${whole})"
+        _nfFirstFit([[page + titled, "${cut}, and ${shortened}${cutTitle}"], [page + ids, "${cut}, and ${dropped}${cutTitle}"],
+            [outcome + titled, "its fields and messages and ${shortened}${cutTitle}"],
+            [outcome + ids, "its fields, its messages and ${dropped}${cutTitle}"],
+            named ? [outcome + [controls: named], "its fields, its messages, its controlIds, unsupported and every control except those named in controlsFor${cutTitle}"] : null,
+            named ? [outcome + [page: [name: result.page?.name], controls: named], "its fields, its messages, its controlIds, unsupported, the page's title and every control except those named in controlsFor"] : null,
+            [outcome, "its fields, its messages, its controls, its controlIds and unsupported (${named ? 'the controls named in controlsFor too, so name fewer' : wanted ? 'no controlId in controlsFor is on this page, so name ones that are' : 'name the controls you need in controlsFor to get them'}, or change this page in the hub's own UI)${cutTitle}"]],
+            result.oversizedNote ? 'oversizedNote' : 'responseLimitNote',
+            "${result.oversizedNote ?: 'This page is kept for the next call.'} The page is too large to show within the response limit, so this reply leaves out",
+            '; the steps listed in completed ran.', fits) ?: _nfMinimalReply(result, idKey, fits, null)
+    } catch (Exception e) {
+        // The last resort reuses the helpers that may have thrown; if it throws too, the status keys, each step's kind, the
+        // backup key and the start of the error are kept without any helper, so the size guard cannot replace them. The
+        // logs carry only the class (a failed serialization's message can quote the reply) and cannot fail the reply.
+        Map reply
+        String failed = "Fitting a form reply to the response limit failed: ${e.class.name}"
+        try { reply = known ? _nfMinimalReply(result, idKey, null, 'This reply could not be fitted to the response limit, so it keeps only') : result }
+        catch (Exception again) {
+            failed += "; the last-resort reply failed too: ${again.class.name}"
+            reply = result.findAll { k, v -> k in ['success', idKey, 'partial', 'remainingSteps', 'reopenRequired', 'closed', 'createdAppId', 'navigatedAppId', 'navigatedPage', 'labelRestored', 'fieldsNotLanded'] } +
+                [completed: (result.completed ?: []).collect { Map step -> [kind: step.kind] }, backup: [backupKey: result.backup instanceof Map ? result.backup.backupKey?.toString()?.take(200) : null],
+                 error: result.error?.toString()?.take(1000), responseLimitNote: "This reply could not be fitted to the response limit, so it keeps only the status keys, each step's kind, the backup key and the start of the error. Inspect the app before acting again.${result.oversizedNote ? ' ' + result.oversizedNote : ''}".toString()]
+        }
+        try { mcpLog('warn', 'rm-native', failed) } catch (Exception unlogged) { }
+        reply
+    }
+    }.call(null)
+}
+
+// The first of steps, each [reply, the phrase that completes lead in the note under key], that fits, tried as it is and
+// then with its defaults reports as counts; a step with no phrase is tried only with counts (so not at all when it has
+// no defaults reports), and a null step is skipped.
+private Map _nfFirstFit(List steps, String key, String lead, String end, Closure fits) {
+    for (List step in steps) {
+        if (step == null) continue
+        Map reply = step[0]
+        for (count in [false, true]) {
+            if (count && !reply.containsKey('defaultsPosted') && !reply.containsKey('defaultsNotPosted')) break
+            String what = [step[1], count ? 'gives the defaults reports as counts' : null].findAll().join(', and ')
+            if (!what) continue
+            Map candidate = (count ? _nfCountDefaults(reply) : reply) + [(key): "${lead} ${what}${end}".toString()]
+            if (fits(candidate)) return candidate
+        }
+    }
+    null
+}
+
+// The reply with defaultsPosted and defaultsNotPosted replaced by defaultsPostedCount and defaultsNotPostedCount.
+private Map _nfCountDefaults(Map reply) {
+    Map out = new LinkedHashMap(reply)
+    ['defaultsPosted', 'defaultsNotPosted'].each { key -> if (out.containsKey(key)) out.put(key + 'Count', out.remove(key).size()) }
+    out
+}
+
+// The last step of every fitter. Without fits, or when even this does not fit, it is built from short values only and
+// not measured; a page name or backup key over 200 characters is left out, since a cut one would not work.
+private Map _nfMinimalReply(Map result, String idKey, Closure fits, String why) {
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+    def full = fits != null
+    Closure kept = { v -> v instanceof CharSequence && (full || v.length() <= 200) ? v.toString() : null }
+    Map reply = _nfCountDefaults(result.findAll { k, v -> k in ['success', idKey, 'partial', 'remainingSteps', 'reopenRequired', 'closed', 'notRetained', 'compact', 'createdAppId', 'navigatedAppId', 'labelRestored', 'fieldsNotLanded', 'defaultsPosted', 'defaultsNotPosted'] || (full && k in ['completed', 'backup']) })
+    if (!full) reply.completed = (result.completed ?: []).collect { Map step -> [kind: step.kind] + (step.retained == false ? [retained: false] : [:]) }
+    def navigatedPage = kept(result.navigatedPage), pageName = kept(result.page instanceof Map ? result.page.name : null)
+    def backupKey = full ? null : kept(result.backup instanceof Map ? result.backup.backupKey : null)
+    if (navigatedPage) reply.navigatedPage = navigatedPage
+    if (pageName != null) reply.page = [name: pageName]
+    if (backupKey) reply.backup = [backupKey: backupKey]
+    for (key in ['error', 'note']) {
+        def text = result.get(key)
+        if (text != null) reply.put(key, _cutTextMiddle(text, 700, 300, 0, null))
+    }
+    def counted = result.containsKey('defaultsPosted') || result.containsKey('defaultsNotPosted')
+    reply.responseLimitNote = "${full ? "Even the outcome is too long for the response limit, so this reply leaves out the page's title and content and localVariablesError, if any, ${counted ? 'gives the defaults reports as counts, ' : ''}and cuts a long error or note in the middle; the steps listed in completed ran." : "${why} the kind of each step that ran, the page name, navigated page and backup key when short, the error and note cut in the middle, the label result, the defaults counts and the short status keys."} Inspect the app before acting again.${result.oversizedNote ? ' ' + result.oversizedNote : ''}".toString()
+    full && !fits(reply) ? _nfMinimalReply(result, idKey, null, 'Even the minimal reply is too long for the response limit, so this reply keeps only') : reply
+    }.call(null)
+}
+
 // The recovery point a form workflow takes before its first render: Rule Machine rules and Button
 // Rules use their exact native export, the Rule Machine parent has no child state to restore, and
 // every other classic app uses the generic configuration snapshot of the page being worked on (page
@@ -503,7 +781,7 @@ private Map _nfBackup(Long id, def nativeApp, String page) {
 }
 
 private Map _nfDefaultsReport(List posted, List rejected) {
-    (posted ? [defaultsPosted: posted.unique()] : [:]) + (rejected ? [defaultsNotPosted: rejected] : [:])
+    (posted ? [defaultsPosted: new LinkedHashSet(posted) as List] : [:]) + (rejected ? [defaultsNotPosted: new LinkedHashSet(rejected) as List] : [:])
 }
 
 // One form operation at a time per caller and per app.
@@ -526,6 +804,8 @@ private Map _nfPage(Long id, String page = null) {
 // the page defaults the browser posts with them, the activated control, and the required inputs a
 // navigation would leave empty.
 private Map _nfPrepare(Long id, Map context, Map supplied, String activate, String toolName) {
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
     Map body = [:] + context.envelope
     supplied.each { name, value ->
         Map field = context.get('fields').get(name)
@@ -582,12 +862,14 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
         }
     }
     [body: body, control: control, reload: reloadPath, defaults: defaults, rejected: rejected, envelope: context.envelope, relabel: relabel]
+    }.call(null)
 }
 
 // Performs a prepared submit as the browser does. Returns the hub's answer as model, plus createdId
 // for a child it created (with createdMismatch when that child is not the requested type under this
 // parent), navigation for an app link, posted when the page itself was posted, and the label repair
-// of a mode write (labelRestored or labelLost).
+// of a mode write (labelRestored or labelLost). plan.posted is set once the hub took the page post, so a caller
+// knows it even when the answer reports an error or the label repair throws.
 private Map _nfExecute(Long id, Map plan) {
     Map control = plan.control
     Map body = plan.body
@@ -613,8 +895,15 @@ private Map _nfExecute(Long id, Map plan) {
         body.put(control.name, control.value ?: '')
         if (control.params != null) body["params_for${control.name}".toString()] = _nfEncode(groovy.json.JsonOutput.toJson(control.params))
     }
-    Map model = _nfPost('/installedapp/update/json', body)
+    Map model = _nfPost('/installedapp/update/json', body, plan)
     [model: model, posted: true] + (plan.relabel ? _nfRelabel(id, plan, model) : [:])
+}
+
+// _nfExecute, adding the plan's defaults reports to posted and rejected once the hub took its page post, even when
+// what follows the post throws.
+private Map _nfRun(Long id, Map plan, List posted, List rejected) {
+    try { return _nfExecute(id, plan) }
+    finally { if (plan.posted) { posted.addAll(plan.defaults); rejected.addAll(plan.rejected) } }
 }
 
 // The posted label as the hub shows it: markup removed and '<' escaped, as the browser posts it.
@@ -661,19 +950,16 @@ private Map _nfLabelReport(Map outcome) {
     outcome?.labelRestored ? [labelRestored: true, note: _nfLabelRestoredNote()] : [:]
 }
 
-// A write outside a form workflow leaves this caller's cached page of that app stale.
-private void _nfForget(Long id) {
-    String key = _nfCallerKey()
-    if (NATIVE_FORM_CONTEXTS[key]?.appId == id) NATIVE_FORM_CONTEXTS.remove(key)
-}
-
 Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
     String idKey = toolName == 'hub_set_rule' ? 'ruleId' : 'appId'
     def rawId = args.get(idKey)
-    if (args.keySet().any { !(it in [idKey, 'steps', 'optionsFor', 'confirm', 'bestPracticeKey']) } || _exactIntId(rawId) == null) throw new IllegalArgumentException("A positive ${idKey} is required".toString())
+    if (args.keySet().any { !(it in [idKey, 'steps', 'optionsFor', 'controlsFor', 'confirm', 'bestPracticeKey']) } || _exactIntId(rawId) == null) throw new IllegalArgumentException("A positive ${idKey} is required".toString())
     if (!(args.steps instanceof List) || args.steps.size() < 1 || args.steps.size() > 16) throw new IllegalArgumentException('Provide 1 through 16 open/submit steps')
-    List optionsFor = args.optionsFor ?: []
+    List optionsFor = args.optionsFor ?: [], controlsFor = args.controlsFor ?: []
     if (!(optionsFor instanceof List) || optionsFor.size() > 32 || optionsFor.any { !(it instanceof String) }) throw new IllegalArgumentException('optionsFor must contain at most 32 field names')
+    if (!(controlsFor instanceof List) || controlsFor.size() > 32 || controlsFor.any { !(it instanceof String) }) throw new IllegalArgumentException('controlsFor must contain at most 32 controlIds')
     args.steps.each { step ->
         if (!(step instanceof Map) || !(step.kind in ['open', 'submit'])) throw new IllegalArgumentException('Unknown form step')
         List keys = step.kind == 'open' ? ['kind', 'page', 'from'] : ['kind', 'expectPage', 'fields', 'activate']
@@ -699,13 +985,17 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
     List defaultsPosted = []
     List defaultsNotPosted = []
     boolean attempted = false
+    // Set once this call has discarded the caller's kept page (an open) or found none usable for a submit (none,
+    // expired, not kept, another app's), so an error before any step ran still says to open the page again.
+    boolean reopen = false
     Long createdId = null
     Map navigation = null
     Map labelOutcome = [:]
-    Map context = NATIVE_FORM_CONTEXTS[key]
+    Map context = _nfKept(NATIVE_FORM_CONTEXTS[key])
     Map backup = null
     Map pageLock = null
     Map pageSettings = null
+    Map notRetained = null
     try {
         if (context && context.expires < now()) { NATIVE_FORM_CONTEXTS.remove(key); context = null }
         if (context && context.appId != id) context = null
@@ -715,30 +1005,34 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
             if (step.kind == 'open') {
                 // An explicit open starts this caller's next workflow, even if rendering fails.
                 NATIVE_FORM_CONTEXTS.remove(key)
+                NATIVE_FORM_OVERSIZED.remove(key)
                 context = null
+                reopen = true
                 if (backup == null) backup = _nfBackup(id, nativeApp, step.page)
                 attempted = true
                 model = _nfPage(id, step.page)
             } else {
-                if (!context) throw new IllegalArgumentException('Open the native form first; its context has expired or is unavailable')
+                if (!context) {
+                    reopen = true
+                    throw new IllegalArgumentException(_nfNoContextError(key, id))
+                }
                 if (step.get('expectPage') != context.page.name) throw new IllegalArgumentException('expectPage does not match the last returned native page')
                 Map plan = _nfPrepare(id, context, step.get('fields') ?: [:], step.activate, toolName)
                 if (backup == null) backup = _nfBackup(id, nativeApp, context.page.name ?: null)
                 attempted = true
-                Map answer = _nfExecute(id, plan)
+                // A submit that writes can change what any caller's page of this app shows; this caller's page is kept
+                // again below. A link to another app writes nothing here.
+                if (plan.control?.kind != 'local_app') _nfForgetApp(id, true)
+                Map answer = _nfRun(id, plan, defaultsPosted, defaultsNotPosted)
                 model = answer.model
                 if (answer.navigation) navigation = answer.navigation
                 if (answer.createdId != null) createdId = answer.createdId
                 if (answer.createdMismatch) throw new IllegalStateException(answer.createdMismatch)
                 if (answer.labelRestored || answer.labelLost) labelOutcome = answer.findAll { k, v -> k in ['labelRestored', 'labelLost'] }
-                if (answer.posted) {
-                    defaultsPosted.addAll(plan.defaults)
-                    defaultsNotPosted.addAll(plan.rejected)
-                }
             }
             if (!navigation) navigation = _nfNavigation(id, model)
             if (model.location || navigation) {
-                NATIVE_FORM_CONTEXTS.remove(key); context = null
+                NATIVE_FORM_CONTEXTS.remove(key); NATIVE_FORM_OVERSIZED.remove(key); context = null; notRetained = null
                 completed << [kind: step.kind, navigationEnded: true]
                 if (index + 1 < args.steps.size()) throw new IllegalStateException('Native navigation ended the form; remaining steps were not executed')
             } else {
@@ -746,16 +1040,17 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 pageSettings = model.settings instanceof Map ? model.settings : [:]
                 pageLock = _ruleLockParams(pageSettings)
                 context.backup = backup
-                _nfCache(key, context)
-                completed << [kind: step.kind, page: context.page.name]
+                notRetained = _nfCache(key, context)
+                completed << [kind: step.kind, page: context.page.name] + (notRetained ? [retained: false] : [:])
             }
         }
-        [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]) + (context ? _nfMaskPage(_nfPublic(context, optionsFor), _nfPageMask(id, nativeApp, pageLock, context, pageSettings)) : [closed: true]) + _nfLabelReport(labelOutcome)
+        Map result = [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]) + (context ? _nfOversizedReply(_nfMaskPage(_nfPublic(context, optionsFor), _nfPageMask(id, nativeApp, pageLock, context, pageSettings)), notRetained, optionsFor, controlsFor) : [closed: true]) + _nfLabelReport(labelOutcome)
+        context ? (notRetained && !notRetained.full ? _nfFitReply(result, idKey, controlsFor) : _nfFitRetained(result, idKey, optionsFor, controlsFor)) : _nfFitPageless(result, idKey)
     } catch (Exception failure) {
         // The page's own error text can quote a stored value (RM's "For input string" quotes the setting it failed on),
         // so it is masked as the page would be.
         // A lost response can follow a successful write; stale controls must never be replayed automatically.
-        if (attempted) NATIVE_FORM_CONTEXTS.remove(key)
+        if (attempted) { NATIVE_FORM_CONTEXTS.remove(key); NATIVE_FORM_OVERSIZED.remove(key) }
         String error
         String unread = null
         Map mask = null
@@ -775,8 +1070,9 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
             error = "The form failed, and its error text could not be masked (${unmasked.class.name}), so it is left out.".toString()
         }
         _nfLogFailure("${toolName} form failed for app ${id}: ${error}".toString(), failure, mask)
-        [success: false, (idKey): id, partial: attempted, completed: completed, error: error,
-         reopenRequired: attempted, remainingSteps: args.steps.size() - completed.size()] + (unread ? [note: _nfUncheckedNote(unread)] : [:]) + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (backup == null ? [:] : [backup: backup]) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page, closed: true] : [:]) + (createdId == null ? [:] : [createdAppId: createdId])
+        _nfFitPageless([success: false, (idKey): id, partial: attempted, completed: completed, error: error,
+         reopenRequired: attempted || reopen, remainingSteps: args.steps.size() - completed.size()] + (unread ? [note: _nfUncheckedNote(unread)] : [:]) + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (backup == null ? [:] : [backup: backup]) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page, closed: true] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]), idKey)
     } finally { _nfRelease(id) }
+    }.call(null)
 }
 
