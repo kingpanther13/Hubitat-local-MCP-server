@@ -2119,13 +2119,15 @@ def _handleMcpRequestBody() {
 // firmware may not expose the map at all, so every failure mode returns null and the
 // caller falls back to the headerless legacy path rather than throwing.
 def _requestHeader(String name) {
+    // Only a request records readability: a background job or scheduled handler has no request to read.
+    boolean inRequest = requestStartedAt != null
     try {
         def headers = request?.headers
         if (!(headers instanceof Map)) {
-            _noteHeadersReadable(false)
+            if (inRequest) _noteHeadersReadable(false)
             return null
         }
-        _noteHeadersReadable(true)
+        if (inRequest) _noteHeadersReadable(true)
         String wanted = name?.toLowerCase()
         def hit = headers.find { k, v -> k?.toString()?.toLowerCase() == wanted }
         if (hit == null) return null
@@ -2136,7 +2138,7 @@ def _requestHeader(String name) {
         // outside supportedProtocolVersions() and 400s as an unsupported version.
         return value == null ? null : value.toString().trim()
     } catch (Exception ignored) {
-        _noteHeadersReadable(false)
+        if (inRequest) _noteHeadersReadable(false)
         return null
     }
 }

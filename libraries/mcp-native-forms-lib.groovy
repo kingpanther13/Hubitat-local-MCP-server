@@ -4,6 +4,9 @@ library(name: "McpNativeFormsLib", namespace: "mcp", author: "kingpanther13", de
 @groovy.transform.Field static final Map NATIVE_FORM_BUSY = new java.util.concurrent.ConcurrentHashMap()
 @groovy.transform.Field static final Map NATIVE_FORM_OVERSIZED = new java.util.concurrent.ConcurrentHashMap()
 
+// A function whose body is a closure called in place ({ wrapped -> ... }.call(null)) keeps that body's call sites in the
+// closure's class: the server class sits at the JVM's constant-pool limit.
+
 private String _nfEncode(Object value) { java.net.URLEncoder.encode(value == null ? '' : value.toString(), 'UTF-8') }
 private String _nfBody(Map values) { values.collect { key, value -> "${_nfEncode(key)}=${_nfEncode(value)}" }.join('&') }
 private boolean _nfTrue(Object value) { value == true || value == 'true' }
@@ -185,7 +188,6 @@ private Map _nfWire(Map field, String encoded) {
 }
 
 private void _nfWalk(Object node, Map fields, Map controls, List messages, List unsupported, Map model, int position = 0) {
-    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     Closure body = { wrapped ->
     if (node instanceof List) { node.eachWithIndex { item, index -> _nfWalk(item, fields, controls, messages, unsupported, model, index) }; return }
     if (!(node instanceof Map)) return
@@ -630,7 +632,6 @@ private Map _nfFitPageless(Map result, String idKey) { _nfFit(result, idKey, nul
 // shape: 0 a reply with no page, 1 a page too large to keep, 2 a page kept for the next call or left out of a full
 // shared cache (oversizedNote says which).
 private Map _nfFit(Map result, String idKey, List optionsFor, shape, List controlsFor) {
-    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->
     def known = shape == 1
     try {
@@ -739,7 +740,6 @@ private Map _nfCountDefaults(Map reply) {
 // The last step of every fitter. Without fits, or when even this does not fit, it is built from short values only and
 // not measured; a page name or backup key over 200 characters is left out, since a cut one would not work.
 private Map _nfMinimalReply(Map result, String idKey, Closure fits, String why) {
-    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->
     def full = fits != null
     Closure kept = { v -> v instanceof CharSequence && (full || v.length() <= 200) ? v.toString() : null }
@@ -797,7 +797,6 @@ private Map _nfPage(Long id, String page = null) {
 // the page defaults the browser posts with them, the activated control, and the required inputs a
 // navigation would leave empty.
 private Map _nfPrepare(Long id, Map context, Map supplied, String activate, String toolName) {
-    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->
     Map body = [:] + context.envelope
     supplied.each { name, value ->
@@ -944,7 +943,6 @@ private Map _nfLabelReport(Map outcome) {
 }
 
 Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
-    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->
     String idKey = toolName == 'hub_set_rule' ? 'ruleId' : 'appId'
     def rawId = args.get(idKey)
