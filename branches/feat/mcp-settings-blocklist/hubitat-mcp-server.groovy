@@ -19852,7 +19852,6 @@ private coerceSettingValue(String key, value, Map input) {
         case "text":
         case "textarea":
         case "string":
-        case "password":
         case "email":
         case "phone":
             if (value instanceof Map || value instanceof List) {
