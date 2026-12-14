@@ -2300,7 +2300,7 @@ class TestRunner:
                 mesh = self.client.call_tool("hub_get_hub_mesh")
                 snapshot["mesh"] = {"enabled": mesh.get("hubMeshEnabled"),
                                     "fullRefreshInterval": mesh.get("fullRefreshInterval")}
-                for key in ("peers", "sharedDevices", "localLinkedDevices"):
+                for key in ("hubList", "sharedDevices", "localLinkedDevices"):
                     snapshot["mesh"][key + "Count"] = len(mesh.get(key, []))
         except Exception as exc:
             snapshot["diagnosticError"] = type(exc).__name__
@@ -16087,21 +16087,26 @@ def updated() {}
             f"hub_get_hub_mesh did not return a boolean success: {sorted(res)}"
 
         if not res["success"]:
-            # Firmware that predates Hub Mesh (or an unreachable endpoint) must degrade to the
-            # structured runtime-error contract, never a bare failure.
+            # An unreadable hub must degrade to the structured runtime-error contract.
             assert res.get("error"), f"success=false without an error: {sorted(res)}"
             assert res.get("note"), f"success=false without an actionable note: {sorted(res)}"
             print("    [E2E-GAP] this hub did not serve /hub2/hubMeshJson -- only the structured "
                   f"success:false contract was exercised: {res.get('error')}")
             return
 
-        for k in ("hubMeshEnabled", "fullRefreshInterval", "modeHubId", "peers",
-                  "privateDeviceCount", "localHubVariableCount", "note"):
+        # The hub's own keys pass through under the hub's own names (hubList, not a renamed copy).
+        for k in ("hubMeshEnabled", "fullRefreshInterval", "modeHubId", "hubList",
+                  "migrationSourceHubs", "migrationDestinationHubs",
+                  "privateDeviceCount", "localHubVariableCount"):
             assert k in res, f"hub_get_hub_mesh missing '{k}': {sorted(res)}"
-        for k in ("peers", "sharedDevices", "localLinkedDevices", "availableLinkedDevices",
+        assert "peers" not in res, "hub_get_hub_mesh still returns the retired 'peers' key"
+        for k in ("hubList", "sharedDevices", "localLinkedDevices", "availableLinkedDevices",
                   "sharedHubVariables", "localLinkedHubVariables", "availableLinkedHubVariables"):
             assert isinstance(res.get(k), list), f"{k} is not a list: {res.get(k)!r}"
         assert isinstance(res["modeHubId"], str), f"modeHubId is not a string: {res['modeHubId']!r}"
+        # A note appears only when Hub Mesh is off, and then says how to turn it on.
+        if res["hubMeshEnabled"] is False:
+            assert "hub_update_hub_mesh" in (res.get("note") or ""), f"disabled mesh without a note: {res.get('note')!r}"
 
         # The unshared-device set and the local hub variables come back as COUNTS only -- the full
         # lists live in hub_list_devices / hub_list_variables and would blow the response budget.
@@ -16134,7 +16139,7 @@ def updated() {}
         # any hub call and surfaces as an isError validation result, so a caller can correct and
         # retry safely.
         print("    [E2E-GAP] hub_update_hub_mesh state changes (enable/disable, sync interval, "
-              "follow-modes, peer token) are intentionally NOT e2e-tested -- they mutate shared hub "
+              "follow-modes, peer token, refresh, reconnect, regenerate token, migrate) are intentionally NOT e2e-tested -- they mutate shared hub "
               "state and enable/disable needs a reboot; ToolHubMeshSpec covers them against a mocked hub.")
         for args, needle, label in (
             # Each needle is the value check's own wording, which an unknown-argument refusal
@@ -16144,6 +16149,14 @@ def updated() {}
             ({"fullRefreshInterval": 300.5}, "fullRefreshInterval must be one of", "fractional interval"),
             ({"peerHubId": "12"}, "must be provided TOGETHER", "peerHubId without peerToken"),
             ({"enabled": "true"}, "enabled must be a boolean", "non-boolean enabled"),
+            # The maintenance actions take only true, and the two that cut peers off need confirm.
+            # Each is refused before any hub call, so nothing here touches the shared hub.
+            ({"refreshNow": False}, "refreshNow=false does nothing", "refreshNow false"),
+            ({"regenerateToken": True}, "need confirm=true", "regenerateToken without confirm"),
+            ({"migrateLinkedDevices": {"sourceHubId": "a", "targetHubId": "b"}}, "need confirm=true",
+             "migrateLinkedDevices without confirm"),
+            ({"migrateLinkedDevices": {"sourceHub": "a", "targetHubId": "b"}, "confirm": True},
+             "unknown key(s): sourceHub", "migrateLinkedDevices unknown key"),
         ):
             try:
                 detail = self.client.call_tool("hub_update_hub_mesh", args)

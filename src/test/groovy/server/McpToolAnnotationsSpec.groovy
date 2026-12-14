@@ -321,7 +321,7 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
 
         def expectedIdempotent = [
             'hub_update_custom_rule', 'hub_delete_custom_rule',
-            'hub_set_hsm', 'hub_set_mode_manager', 'hub_update_hub_mesh',
+            'hub_set_hsm', 'hub_set_mode_manager',
             'hub_delete_variable', 'hub_create_connector', 'hub_delete_connector',
             'hub_set_log_level', 'hub_delete_logs',
             'hub_delete_captured_state',

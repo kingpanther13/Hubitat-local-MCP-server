@@ -588,7 +588,7 @@ private Map _createLinkedMeshVariable(String meshHubId, String meshName) {
                 error: "Linking the shared variable (hub ${meshHubId}, name ${meshName}) did not take: the hub accepted the request but the variable is still unlinked (availableLinkedHubVariables shows linkedLocally=false).",
                 note: "This is usually transient: Hub Mesh takes time to re-establish a peer connection after that peer " +
                       "reboots or updates, and a link briefly no-ops during that window before clearing itself. Wait a bit " +
-                      "and retry. Check the peer in hub_get_hub_mesh peers[] (offline=false, warning=null). If it persists, " +
+                      "and retry. Check the peer in hub_get_hub_mesh hubList[] (offline=false, warning=null). If it persists, " +
                       "confirm this hub holds the peer's mesh token: get it from the peer's OWN hub_get_hub_mesh(includeToken=true) " +
                       "and store it with hub_update_hub_mesh(peerHubId, peerToken)."]
     }
@@ -601,7 +601,7 @@ private Map _createLinkedMeshVariable(String meshHubId, String meshName) {
                 note: "The link MAY have applied (a read timeout can fire after the hub commits) -- verify with " +
                       "hub_get_hub_mesh before retrying. If it did not take, this is usually transient: Hub Mesh takes " +
                       "time to re-establish a peer connection after that peer reboots or updates. If it persists, confirm " +
-                      "the peer in hub_get_hub_mesh peers[] (offline=false, warning=null) and that this hub holds its mesh " +
+                      "the peer in hub_get_hub_mesh hubList[] (offline=false, warning=null) and that this hub holds its mesh " +
                       "token (store it with hub_update_hub_mesh(peerHubId, peerToken), read from the peer's OWN " +
                       "hub_get_hub_mesh(includeToken=true))."]
     }

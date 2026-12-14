@@ -696,7 +696,7 @@ def toolGetHubMesh(args = null) {
     // The hub's own keys, except the credential (opt-in) and the two lists that can run to hundreds of rows.
     def result = [success: true]
     parsed.each { k, v ->
-        if (!(k in ["hubMeshToken", "privateDevices", "localHubVariables"])) result[k] = v
+        if (!(k in ["hubMeshToken", "privateDevices", "localHubVariables"])) result.put(k, v)
     }
     result.modeHubId = parsed.modeHubId ?: "none"
     result.privateDeviceCount = (parsed.privateDevices ?: []).size()
@@ -721,15 +721,15 @@ def toolUpdateHubMesh(args) {
             "Read the current config with hub_get_hub_mesh.")
     }
     ["enabled", "confirm"].each { k ->
-        if (args.containsKey(k) && !(args[k] instanceof Boolean)) {
-            throw new IllegalArgumentException("${k} must be a boolean (true or false), got: ${args[k]}")
+        if (args.containsKey(k) && !(args.get(k) instanceof Boolean)) {
+            throw new IllegalArgumentException("${k} must be a boolean (true or false), got: ${args.get(k)}")
         }
     }
     ["refreshNow", "reconnect", "regenerateToken"].each { k ->
-        if (args.containsKey(k) && args[k] != true) {
-            throw new IllegalArgumentException(args[k] == false ?
+        if (args.containsKey(k) && args.get(k) != true) {
+            throw new IllegalArgumentException(args.get(k) == false ?
                 "${k}=false does nothing; omit it, or pass true to run it." :
-                "${k} must be true when given, got: ${args[k]}")
+                "${k} must be true when given, got: ${args.get(k)}")
         }
     }
 
@@ -788,7 +788,7 @@ def toolUpdateHubMesh(args) {
                 "migrateLinkedDevices has unknown key(s): ${unknown.join(', ')}. Accepted keys: sourceHubId, targetHubId.")
         }
         ["sourceHubId", "targetHubId"].each { k ->
-            if (!(m[k] instanceof String) || !m[k].trim()) {
+            if (!(m.get(k) instanceof String) || !m.get(k).trim()) {
                 throw new IllegalArgumentException(
                     "migrateLinkedDevices.${k} must be a non-empty string: an id from hub_get_hub_mesh " +
                     "${k == 'sourceHubId' ? 'migrationSourceHubs' : 'migrationDestinationHubs'}[].id.")
@@ -871,7 +871,7 @@ def toolUpdateHubMesh(args) {
         [key: "regenerateToken", path: "/device/generateHubMeshToken", what: "regenerate this hub's mesh token"]
     ]
     for (leg in simpleLegs) {
-        if (!args[leg.key]) continue
+        if (!args.get(leg.key)) continue
         try {
             hubInternalGet(leg.path)
             applied << leg.key
@@ -1596,7 +1596,7 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_get_hub_mesh",
-            description: """Read Hub Mesh config: enabled state, peer hubs, shared/linked devices + variables (hub-to-hub sharing, NOT the Z-Wave/Zigbee radio mesh).[[FLAT_TRIM]] Radio topology is hub_get_radio_details. Peers auto-discover on the LAN (no "add peer" op). Unshared devices and local hub variables come back as counts only (privateDeviceCount / localHubVariableCount — hub_list_devices / hub_list_variables carry the full lists); modeHubId 'none' = local modes. Full field reference: hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]""",
+            description: """Read Hub Mesh config as the hub reports it: enabled state, peer hubs (hubList), shared/linked devices + variables (hub-to-hub sharing, NOT the Z-Wave/Zigbee radio mesh).[[FLAT_TRIM]] Radio topology is hub_get_radio_details. Unshared devices and local hub variables come back as counts only (privateDeviceCount / localHubVariableCount; hub_list_devices / hub_list_variables carry the lists); modeHubId 'none' = local modes. Field reference: hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -1606,15 +1606,21 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_update_hub_mesh",
-            description: """Change Hub Mesh settings (hub-to-hub sharing, NOT the Z-Wave/Zigbee radios). All optional — pass only what changes. ⚠️ An `enabled` change needs a hub REBOOT (hub_reboot) to take effect.[[FLAT_TRIM]] The tool never reboots on its own. Applied fields are echoed in `applied`. Peers auto-discover on the LAN (no "add peer" write); per-DEVICE sharing is hub_update_device (meshEnabled; meshFullSync there is a LINKED-device sync flag, not a share). Read current config + valid peer hubIds via hub_get_hub_mesh; full write model in hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]""",
+            description: """Change Hub Mesh settings or run its maintenance actions (hub-to-hub sharing, NOT the Z-Wave/Zigbee radios). All optional; pass only what changes. ⚠️ An `enabled` change needs a hub REBOOT (hub_reboot). regenerateToken and migrateLinkedDevices need confirm=true.[[FLAT_TRIM]] The tool never reboots. Applied fields are echoed in `applied`. Peers auto-discover on the LAN; per-DEVICE sharing is hub_update_device (meshEnabled). Read ids via hub_get_hub_mesh; full write model in hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
                     enabled: [type: "boolean", description: "Hub Mesh on/off. ⚠️ Needs a hub reboot to take effect."],
                     fullRefreshInterval: [type: "integer", enum: _meshRefreshIntervals(), description: "Full-sync interval in seconds; 0 = never."],
-                    modeHubId: [type: "string", description: "Peer hubId whose modes to follow, or 'none' for local modes.[[FLAT_TRIM]] From hub_get_hub_mesh peers[].hubId.[[/FLAT_TRIM]]"],
-                    peerHubId: [type: "string", description: "Peer hubId whose mesh token is stored here; send with peerToken.[[FLAT_TRIM]] A UUID (or legacy numeric id) from hub_get_hub_mesh peers[].hubId.[[/FLAT_TRIM]]"],
-                    peerToken: [type: "string", description: "That peer's mesh token; send with peerHubId.[[FLAT_TRIM]] Read it on the peer via hub_get_hub_mesh(includeToken=true); needed when the peer has UI login security.[[/FLAT_TRIM]]"]
+                    modeHubId: [type: "string", description: "Peer hubId whose modes to follow, or 'none' for local modes.[[FLAT_TRIM]] From hub_get_hub_mesh hubList[].hubId.[[/FLAT_TRIM]]"],
+                    peerHubId: [type: "string", description: "Peer hubId whose mesh token is stored here; send with peerToken.[[FLAT_TRIM]] From hub_get_hub_mesh hubList[].hubId.[[/FLAT_TRIM]]"],
+                    peerToken: [type: "string", description: "That peer's mesh token; send with peerHubId.[[FLAT_TRIM]] Read it on the peer via hub_get_hub_mesh(includeToken=true); needed when the peer has UI login security.[[/FLAT_TRIM]]"],
+                    refreshNow: [type: "boolean", description: "true: start a full sync now."],
+                    reconnect: [type: "boolean", description: "true: reconnect the mesh links (drops them briefly)."],
+                    regenerateToken: [type: "boolean", description: "true: new mesh token for this hub; peers holding the old one lose access. Needs confirm."],
+                    migrateLinkedDevices: [type: "object", description: "Move every linked device from one source hub to another. Needs confirm.[[FLAT_TRIM]] Ids from hub_get_hub_mesh migrationSourceHubs[].id / migrationDestinationHubs[].id.[[/FLAT_TRIM]]",
+                        properties: [sourceHubId: [type: "string"], targetHubId: [type: "string"]]],
+                    confirm: [type: "boolean", description: "Must be true for regenerateToken or migrateLinkedDevices."]
                 ]
             ]
         ],
@@ -1679,13 +1685,9 @@ def _idempotentWriteToolNames_partSystem() {
     // app's getIdempotentWriteToolNames() aggregator; see the classification rules there.
     return [
         // Hub state
-        "hub_set_hsm", "hub_set_mode_manager",
-        // hub_update_hub_mesh: every leg assigns a value or flips a persistent flag
-        // (enable/disable, sync interval, mode-following hub, a peer's stored token), so an
-        // identical retry converges on the same state with no additional effect. The tool
-        // itself never reboots -- the reboot an `enabled` change needs is the caller's own
-        // separate hub_reboot -- so retrying it cannot re-trigger one.
-        "hub_update_hub_mesh"
+        "hub_set_hsm", "hub_set_mode_manager"
+        // hub_update_hub_mesh is OMITTED (non-idempotent): a retry of regenerateToken mints another
+        // token, and refreshNow / reconnect re-fire.
         // hub_set_system_settings is deliberately OMITTED here (non-idempotent): its timeZone leg
         // reboots the hub, so a retry with the same args re-triggers the reboot -- not "no additional
         // effect" -- which is the conservative, accurate idempotentHint for this tool.
@@ -1716,7 +1718,7 @@ def _toolDisplayMeta_partSystem() {
         hub_set_system_settings: [title: "Set System Settings", summary: "Set hub name, time zone, location, zip, temperature scale, dark mode, network config, or dismiss a hub alert."],
         // Hub Mesh (hub-to-hub sharing; NOT the Z-Wave/Zigbee radio mesh)
         hub_get_hub_mesh: [title: "Get Hub Mesh", summary: "Read Hub Mesh config: enabled state, peer hubs, shared and linked devices/variables, sync interval."],
-        hub_update_hub_mesh: [title: "Update Hub Mesh", summary: "Enable/disable Hub Mesh, set the sync interval, follow a peer's modes, or store a peer's mesh token."],
+        hub_update_hub_mesh: [title: "Update Hub Mesh", summary: "Change Hub Mesh settings and peer tokens, or sync, reconnect, regenerate the token or migrate linked devices."],
         // Hub utilities
         hub_update_firmware: [title: "Update Hub Firmware", summary: "Install the hub's pending platform/firmware update (downloads, installs, and reboots the hub)."],
         // Destructive hub ops

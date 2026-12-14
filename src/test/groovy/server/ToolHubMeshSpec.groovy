@@ -24,22 +24,34 @@ import groovy.json.JsonSlurper
  *          GET /device/setHubMeshFullRefreshInterval/<0|120|300|3600>
  *          GET /device/followModes/<hubId|none>
  *          POST /device/setHubMeshToken {"hubId": <number|string>, "token": "..."}
+ *          GET /device/hubMeshFullRefreshNow, /device/hubMeshReconnect, /device/generateHubMeshToken
+ *          GET /device/migrateAllLinkedDevices?sourceHub=<id>&targetHub=<id>  (text: empty = done)
+ *
+ * The read goes through the main app's _meshJson(), which returns null for any unreadable answer.
  *
  * The GETs are stubbed via hubGet.register; the POST is captured via
  * script.metaClass.hubInternalPostJson (the dispatch cheat sheet in docs/testing.md).
  */
 class ToolHubMeshSpec extends ToolSpecBase {
 
-    // A full /hub2/hubMeshJson payload -- every key the Vue populatePage() reads.
-    private static final String MESH_JSON = '''{
+    // A /hub2/hubMeshJson payload in the live shape (current firmware): UUID hub ids and every
+    // key the Vue populatePage() reads, with the row keys the hub really sends.
+    private static final String HUB_A = '6f1c2b9e-0d4a-4f3e-9a51-2c7d8e9f0a1b'
+    private static final String HUB_B = 'a3b4c5d6-e7f8-4a9b-8c0d-1e2f3a4b5c6d'
+    private static final String MESH_JSON = """{
         "hubList": [
-            {"name": "Loft Hub", "ipAddress": "192.168.1.42", "hubId": 12},
-            {"name": "Garage Hub", "ipAddress": "192.168.1.43", "hubId": 13, "warning": "Not connected"}
+            {"active": true, "bootId": 7, "deviceIds": [401], "hubId": "${HUB_A}", "hubVarNames": ["loftMode"],
+             "ipAddress": "192.168.1.42", "lastActive": 1765700000000, "name": "Loft Hub", "offline": false,
+             "syncGeneration": 3, "uiSSLOnly": false, "uiSecurityEnabled": false, "warning": null},
+            {"active": false, "bootId": 2, "deviceIds": [], "hubId": "${HUB_B}", "hubVarNames": [],
+             "ipAddress": "192.168.1.43", "lastActive": 1765600000000, "name": "Garage Hub", "offline": true,
+             "syncGeneration": 1, "uiSSLOnly": false, "uiSecurityEnabled": true, "warning": "Not connected"}
         ],
         "hubMeshToken": "tok-abc-123",
         "hubMeshEnabled": true,
         "fullRefreshInterval": 300,
-        "sharedDevices": [{"id": 101, "name": "Porch Light", "childCount": 0}],
+        "sharedDevices": [{"appsUsing": ["Evening Rule"], "childCount": 0, "hubAvailable": true, "id": 101,
+                           "name": "Porch Light", "sourceHubId": "${HUB_A}"}],
         "privateDevices": [
             {"id": 201, "name": "Private A", "childCount": 0},
             {"id": 202, "name": "Private B", "childCount": 0},
@@ -47,16 +59,17 @@ class ToolHubMeshSpec extends ToolSpecBase {
         ],
         "localLinkedDevices": [{"id": 301, "name": "Loft Lamp", "childCount": 0, "appsUsing": ["Evening Rule"]}],
         "availableLinkedDevices": [
-            {"hubId": 12, "hubName": "Loft Hub", "deviceId": 401, "deviceDisplayName": "Loft Fan"}
+            {"childCount": 0, "childDevice": false, "deviceDisplayName": "Loft Fan", "deviceId": 401,
+             "hubId": "${HUB_A}", "hubIpAddress": "192.168.1.42", "hubName": "Loft Hub", "linkedLocally": false}
         ],
         "localHubVariables": [{"name": "alpha", "type": "string"}, {"name": "beta", "type": "number"}],
         "sharedHubVariables": [{"name": "alpha", "type": "string"}],
-        "localLinkedHubVariables": [{"name": "loftTemp", "type": "number", "hubName": "Loft Hub", "hubId": 12}],
-        "availableLinkedHubVariables": [{"name": "loftMode", "type": "string", "hubName": "Loft Hub", "hubId": 12}],
-        "modeHubId": 12,
-        "migrationSourceHubs": [],
-        "migrationDestinationHubs": []
-    }'''
+        "localLinkedHubVariables": [{"name": "loftTemp", "type": "number", "hubName": "Loft Hub", "hubId": "${HUB_A}"}],
+        "availableLinkedHubVariables": [{"name": "loftMode", "type": "string", "hubName": "Loft Hub", "hubId": "${HUB_A}"}],
+        "modeHubId": "${HUB_A}",
+        "migrationSourceHubs": [{"id": "${HUB_B}", "name": "Garage Hub"}],
+        "migrationDestinationHubs": [{"id": "${HUB_A}", "name": "Loft Hub"}]
+    }"""
 
     @Shared private TestLocation sharedLocation = new TestLocation()
 
@@ -73,7 +86,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
             posted.path = path
             posted.raw = body
             posted.body = new JsonSlurper().parseText(body)
-            return [success: true]
+            return [:]   // the real endpoint answers 200 {} on success
         }
     }
 
@@ -85,35 +98,31 @@ class ToolHubMeshSpec extends ToolSpecBase {
     // hub_get_hub_mesh -- read
     // -----------------------------------------------------------------------
 
-    def "hub_get_hub_mesh parses a full hubMeshJson payload into the flat result shape"() {
+    def "hub_get_hub_mesh passes every hub key through under the hub's own names"() {
         given:
         hubGet.register('/hub2/hubMeshJson') { params -> MESH_JSON }
+        def hub = new JsonSlurper().parseText(MESH_JSON)
 
         when:
         def result = script.toolGetHubMesh([:])
 
-        then: 'scalars come through, modeHubId is stringified'
+        then: 'every key but the token and the two long lists comes back unchanged, plus success and the counts'
         result.success == true
-        result.hubMeshEnabled == true
-        result.fullRefreshInterval == 300
-        result.modeHubId == '12'
+        result.keySet() == (hub.keySet() - ['hubMeshToken', 'privateDevices', 'localHubVariables']) +
+                ['success', 'privateDeviceCount', 'localHubVariableCount'] as Set
+        (hub.keySet() - ['hubMeshToken', 'privateDevices', 'localHubVariables']).every { result[it] == hub[it] }
 
-        and: 'peers pass through with the hub\'s own keys intact (including the optional warning)'
-        result.peers.size() == 2
-        result.peers[0].name == 'Loft Hub'
-        result.peers[0].ipAddress == '192.168.1.42'
-        result.peers[0].hubId == 12
-        result.peers[1].warning == 'Not connected'
+        and: 'the peers are the hub\'s own hubList rows (no renamed copy)'
+        !result.containsKey('peers')
+        result.hubList*.hubId == [HUB_A, HUB_B]
+        result.hubList[1].warning == 'Not connected'
 
-        and: 'both device-sharing directions plus the not-yet-linked catalog'
-        result.sharedDevices*.name == ['Porch Light']
-        result.localLinkedDevices[0].appsUsing == ['Evening Rule']
-        result.availableLinkedDevices[0].deviceDisplayName == 'Loft Fan'
+        and: 'the migrate options come through for hub_update_hub_mesh(migrateLinkedDevices)'
+        result.migrationSourceHubs == [[id: HUB_B, name: 'Garage Hub']]
+        result.migrationDestinationHubs == [[id: HUB_A, name: 'Loft Hub']]
 
-        and: 'the hub-variable analogues'
-        result.sharedHubVariables*.name == ['alpha']
-        result.localLinkedHubVariables[0].hubName == 'Loft Hub'
-        result.availableLinkedHubVariables*.name == ['loftMode']
+        and: 'no note while Hub Mesh is on'
+        !result.containsKey('note')
     }
 
     def "hub_get_hub_mesh returns privateDevices and localHubVariables as COUNTS only"() {
@@ -123,17 +132,11 @@ class ToolHubMeshSpec extends ToolSpecBase {
         when:
         def result = script.toolGetHubMesh([:])
 
-        then: 'the sizes are reported'
+        then:
         result.privateDeviceCount == 3
         result.localHubVariableCount == 2
-
-        and: 'the lists themselves never reach the response (they can be hundreds of devices)'
         !result.containsKey('privateDevices')
         !result.containsKey('localHubVariables')
-
-        and: 'the note points at the dedicated tools that do carry the detail'
-        result.note.contains('hub_list_devices')
-        result.note.contains('hub_list_variables')
     }
 
     def "hub_get_hub_mesh omits hubMeshToken by default and includes it only with includeToken=true"() {
@@ -170,65 +173,26 @@ class ToolHubMeshSpec extends ToolSpecBase {
         bad << ['true', 1, 'yes']
     }
 
-    def "hub_get_hub_mesh notes when includeToken was set but the hub reports no token"() {
-        given: 'a payload with no hubMeshToken key'
-        hubGet.register('/hub2/hubMeshJson') { params -> '{"hubMeshEnabled": true, "hubList": []}' }
+    def "hub_get_hub_mesh maps a null modeHubId to 'none' (local modes), as the hub page does"() {
+        given:
+        hubGet.register('/hub2/hubMeshJson') { params ->
+            '{"hubMeshEnabled": true, "fullRefreshInterval": 3600, "hubList": [], "modeHubId": null, ' +
+            '"privateDevices": [], "localHubVariables": []}'
+        }
 
         when:
         def result = script.toolGetHubMesh([includeToken: true])
 
-        then: 'the key is present-but-null and the note explains why'
+        then:
         result.success == true
-        result.containsKey('hubMeshToken')
-        result.hubMeshToken == null
-        result.note.contains('no mesh token')
-    }
-
-    def "hub_get_hub_mesh is null-safe: a firmware that omits every optional key still returns a usable shape"() {
-        given: 'a minimal payload -- no lists, no modeHubId, no scalars'
-        hubGet.register('/hub2/hubMeshJson') { params -> '{}' }
-
-        when:
-        def result = script.toolGetHubMesh([:])
-
-        then: 'lists degrade to empty, unreported scalars to null, and modeHubId to the UI\'s "none"'
-        result.success == true
-        result.hubMeshEnabled == null
-        result.fullRefreshInterval == null
         result.modeHubId == 'none'
-        result.peers == []
-        result.sharedDevices == []
-        result.localLinkedDevices == []
-        result.availableLinkedDevices == []
-        result.sharedHubVariables == []
-        result.localLinkedHubVariables == []
-        result.availableLinkedHubVariables == []
         result.privateDeviceCount == 0
         result.localHubVariableCount == 0
 
-        and: 'the note flags the null scalars as unreadable (not confirmed) so a caller can tell them from a real value'
-        result.note.contains('unreadable')
-        result.note.contains('hubMeshEnabled')
-        result.note.contains('fullRefreshInterval')
-    }
-
-    def "hub_get_hub_mesh flags a list section that is present but the wrong shape (read as empty), not silently"() {
-        given: 'a firmware shape change turns hubList into a Map -- _meshList reads it as [] which would look like "no peers"'
-        hubGet.register('/hub2/hubMeshJson') { params ->
-            '{"hubMeshEnabled": true, "fullRefreshInterval": 300, "hubList": {"oops": "a map, not a list"}}'
-        }
-
-        when:
-        def result = script.toolGetHubMesh([:])
-
-        then: 'the section reads as empty but the note names it as an unexpected shape (result-facing name)'
-        result.success == true
-        result.peers == []
-        result.note.contains('unexpected shape')
-        result.note.contains('peers')
-
-        and: 'a legitimately ABSENT section stays silent -- absent is a valid "none shared"'
-        !result.note.contains('sharedDevices')
+        and: 'a hub with no token reports the key as null, with no note'
+        result.containsKey('hubMeshToken')
+        result.hubMeshToken == null
+        !result.containsKey('note')
     }
 
     def "hub_get_hub_mesh notes the disable state and how to turn Hub Mesh on"() {
@@ -247,42 +211,26 @@ class ToolHubMeshSpec extends ToolSpecBase {
     }
 
     @Unroll
-    def "hub_get_hub_mesh returns the runtime-error contract when the endpoint answers #label"() {
+    def "hub_get_hub_mesh returns one runtime-error contract when the read yields #label"() {
         given:
-        hubGet.register('/hub2/hubMeshJson') { params -> response }
+        hubGet.register('/hub2/hubMeshJson', response)
 
         when:
         def result = script.toolGetHubMesh([:])
 
-        then: 'structured error, NOT a throw -- the AI needs something actionable back'
+        then: 'structured error, NOT a throw, with a retry hint and the radio-mesh steer'
         result.success == false
-        result.error
-        result.note.contains('hub_get_radio_details')   // steer away from the radio-mesh confusion
-
-        and: 'the note diagnoses THIS failure mode -- an empty/parse/shape failure is not the round-trip failure, so only the round-trip branch may say "firmware predates Hub Mesh"'
-        result.note.contains(noteNeedle)
-        !result.note.contains('firmware')
+        result.error.contains('/hub2/hubMeshJson')
+        result.note.contains('Retry')
+        result.note.contains('hub_get_radio_details')
 
         where:
-        label                  | response                 | noteNeedle
-        'an empty body'        | ''                       | 'retry shortly'
-        'null'                 | null                     | 'retry shortly'
-        'a JSON array'         | '[1, 2, 3]'              | 'unrecognized shape'
-        'a non-JSON HTML page' | '<html>Not Found</html>' | 'non-JSON'
-    }
-
-    def "hub_get_hub_mesh keeps the firmware/unreachable diagnosis when the round-trip itself throws"() {
-        given:
-        hubGet.register('/hub2/hubMeshJson') { params -> throw new RuntimeException('404 Not Found') }
-
-        when:
-        def result = script.toolGetHubMesh([:])
-
-        then: 'only the round-trip branch cites firmware-may-predate / unreachable'
-        result.success == false
-        result.error.contains('404 Not Found')
-        result.note.contains('firmware')
-        result.note.contains('hub_get_radio_details')
+        label                  | response
+        'an empty body'        | { params -> '' }
+        'null'                 | { params -> null }
+        'a JSON array'         | { params -> '[1, 2, 3]' }
+        'a non-JSON HTML page' | { params -> '<html>Not Found</html>' }
+        'a failed request'     | { params -> throw new RuntimeException('404 Not Found') }
     }
 
     // -----------------------------------------------------------------------
@@ -302,8 +250,22 @@ class ToolHubMeshSpec extends ToolSpecBase {
         ex.message.contains('fullRefreshInterval')
         ex.message.contains('modeHubId')
         ex.message.contains('peerHubId')
+        ['refreshNow', 'reconnect', 'regenerateToken', 'migrateLinkedDevices'].every { ex.message.contains(it) }
         hubGet.calls.isEmpty()
         posted.isEmpty()
+    }
+
+    def "confirm alone is not a field to change"() {
+        given:
+        enableWrite()
+
+        when:
+        script.toolUpdateHubMesh([confirm: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('at least one field')
+        hubGet.calls.isEmpty()
     }
 
     def "a null args map throws rather than silently succeeding"() {
@@ -512,17 +474,17 @@ class ToolHubMeshSpec extends ToolSpecBase {
         !posted.raw.contains('"hubId":"12"')   // and it is NOT quoted as a string
     }
 
-    def "a non-numeric peerHubId is posted as a string"() {
+    def "a UUID peerHubId (the live id form) is posted as a string"() {
         given:
         enableWrite()
 
         when:
-        def result = script.toolUpdateHubMesh([peerHubId: 'hub-a1', peerToken: 'tok'])
+        def result = script.toolUpdateHubMesh([peerHubId: HUB_A, peerToken: 'tok'])
 
         then:
         result.success == true
-        posted.body.hubId == 'hub-a1'
-        posted.raw.contains('"hubId":"hub-a1"')
+        posted.body.hubId == HUB_A
+        posted.raw.contains("\"hubId\":\"${HUB_A}\"")
     }
 
     def "every leg applies in a stable order and all four land in applied"() {
@@ -604,29 +566,35 @@ class ToolHubMeshSpec extends ToolSpecBase {
         result.success == false
         result.applied == ['modeHubId']
         result.error.contains('500 Server Error')
-        result.note.contains('peers')
+        result.note.contains('hubList[].hubId')
     }
 
-    def "an _unparseable setHubMeshToken body (non-JSON) is a failure -- peerToken is NOT applied"() {
-        given: 'the POST returns the hubInternalPostJson non-JSON sentinel instead of throwing'
+    @Unroll
+    def "a setHubMeshToken answer of #label is one unconfirmed-store failure -- peerToken is NOT applied"() {
+        given:
         enableWrite()
-        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false ->
-            return [_unparseable: true, message: 'hub returned a non-JSON body from /device/setHubMeshToken: <unexpected>']
-        }
+        hubGet.register('/device/followModes/none') { params -> "" }
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> answer }
 
         when:
-        def result = script.toolUpdateHubMesh([peerHubId: '12', peerToken: 'tok'])
+        def result = script.toolUpdateHubMesh([modeHubId: 'none', peerHubId: HUB_A, peerToken: 'tok'])
 
-        then: 'treated as a runtime failure -- a 2xx serving a non-JSON body must not count as stored'
+        then: 'fail-closed: only the 200 {} answer counts as stored'
         result.success == false
-        result.applied == []
-        !result.applied.contains('peerToken')
+        result.applied == ['modeHubId']
         result.error.contains('Failed to store the peer hub')
-        result.note.contains('non-JSON')
+        result.error.contains(detail)
 
-        and: 'the store is described as UNCONFIRMED (a non-JSON body does not establish the outcome), not proven-not-stored, and steers to the read-back'
+        and: 'the note says the store is unconfirmed and where to look'
         result.note.contains('unconfirmed')
-        result.note.contains('hub_get_hub_mesh peers[]')
+        result.note.contains('hub_get_hub_mesh hubList[].warning')
+
+        where:
+        label              | answer                                              | detail
+        'an empty body'    | null                                                | 'empty'
+        'a non-JSON body'  | [_unparseable: true, message: 'non-JSON body']      | 'not JSON'
+        'a JSON list'      | ['unexpected']                                      | 'unexpected'
+        'success:false'    | [success: false]                                    | 'success:false'
     }
 
     def "an empty-map setHubMeshToken body is SUCCESS (the endpoint answers 200 {} on success)"() {
@@ -635,66 +603,11 @@ class ToolHubMeshSpec extends ToolSpecBase {
         script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> return [:] }
 
         when:
-        def result = script.toolUpdateHubMesh([peerHubId: '12', peerToken: 'tok'])
+        def result = script.toolUpdateHubMesh([peerHubId: HUB_A, peerToken: 'tok'])
 
         then:
         result.success == true
         result.applied == ['peerToken']
-    }
-
-    def "a non-Map JSON setHubMeshToken body (e.g. a parsed List) is a failure -- peerToken is NOT applied"() {
-        given: 'hubInternalPostJson returns a parsed JSON List -- not this endpoint proven success shape (a Map)'
-        enableWrite()
-        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> return ['unexpected'] }
-
-        when:
-        def result = script.toolUpdateHubMesh([peerHubId: '12', peerToken: 'tok'])
-
-        then: 'unexpected JSON shape is not proof of a store -> fail-closed, peerToken not recorded, store unconfirmed'
-        result.success == false
-        result.applied == []
-        !result.applied.contains('peerToken')
-        result.error.contains('Failed to store the peer hub')
-        result.note.contains('unconfirmed')
-        result.note.contains('hub_get_hub_mesh peers[]')
-    }
-
-    def "a null setHubMeshToken body (dropped/truncated response) is a failure -- peerToken is NOT applied"() {
-        given: 'hubInternalPostJson returns null for an EMPTY body -- a dropped write is an unknown commit'
-        enableWrite()
-        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> return null }
-
-        when:
-        def result = script.toolUpdateHubMesh([peerHubId: '12', peerToken: 'tok'])
-
-        then: 'fail-closed -- an unconfirmed write must not count as stored'
-        result.success == false
-        result.applied == []
-        !result.applied.contains('peerToken')
-        result.error.contains('Failed to store the peer hub')
-
-        and: 'the note is case-specific: a dropped/empty body is an UNKNOWN commit'
-        result.error.contains('no response body')
-        result.note.contains('unconfirmed')
-    }
-
-    def "an explicit [success:false] setHubMeshToken body is a failure -- peerToken is NOT applied"() {
-        given:
-        enableWrite()
-        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> return [success: false] }
-
-        when:
-        def result = script.toolUpdateHubMesh([peerHubId: '12', peerToken: 'tok'])
-
-        then:
-        result.success == false
-        result.applied == []
-        !result.applied.contains('peerToken')
-        result.error.contains('Failed to store the peer hub')
-
-        and: 'the note is case-specific: an explicit success:false is a hub REJECTION'
-        result.error.contains('rejected the request')
-        result.note.contains('rejected')
     }
 
     def "an oversized all-digits peerHubId passes through as a STRING and earlier legs survive"() {
@@ -714,6 +627,200 @@ class ToolHubMeshSpec extends ToolSpecBase {
     }
 
     // -----------------------------------------------------------------------
+    // hub_update_hub_mesh -- maintenance actions (refresh, reconnect, regenerate, migrate)
+    // -----------------------------------------------------------------------
+
+    @Unroll
+    def "#key=true fires GET #path"() {
+        given:
+        enableWrite()
+        hubGet.register(path) { params -> "" }
+
+        when:
+        def result = script.toolUpdateHubMesh(args)
+
+        then:
+        result.success == true
+        result.applied == [key]
+        hubGet.calls*.path == [path]
+
+        where:
+        key               | args                                   | path
+        'refreshNow'      | [refreshNow: true]                     | '/device/hubMeshFullRefreshNow'
+        'reconnect'       | [reconnect: true]                      | '/device/hubMeshReconnect'
+        'regenerateToken' | [regenerateToken: true, confirm: true] | '/device/generateHubMeshToken'
+    }
+
+    def "regenerateToken's result tells the caller every peer needs the new token"() {
+        given:
+        enableWrite()
+        hubGet.register('/device/generateHubMeshToken') { params -> "" }
+
+        when:
+        def result = script.toolUpdateHubMesh([regenerateToken: true, confirm: true])
+
+        then:
+        result.note.contains('includeToken=true')
+        result.note.contains('every peer')
+    }
+
+    @Unroll
+    def "#key=#bad is refused before any hub call (only true runs it)"() {
+        given:
+        enableWrite()
+
+        when:
+        script.toolUpdateHubMesh([(key): bad, confirm: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains(key)
+        ex.message.contains(needle)
+        hubGet.calls.isEmpty()
+
+        where:
+        key               | bad    | needle
+        'refreshNow'      | false  | 'does nothing'
+        'reconnect'       | false  | 'does nothing'
+        'regenerateToken' | false  | 'does nothing'
+        'refreshNow'      | 'true' | 'must be true'
+        'reconnect'       | 1      | 'must be true'
+        'regenerateToken' | null   | 'must be true'
+    }
+
+    @Unroll
+    def "#label without confirm=true is refused before any hub call, even after a valid earlier leg"() {
+        given:
+        enableWrite()
+        hubGet.register('/device/hubMeshFullRefreshNow') { params -> "" }
+
+        when:
+        script.toolUpdateHubMesh([refreshNow: true] + args)
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('confirm=true')
+        hubGet.calls.isEmpty()
+
+        where:
+        label                  | args
+        'regenerateToken'      | [regenerateToken: true]
+        'regenerateToken'      | [regenerateToken: true, confirm: false]
+        'migrateLinkedDevices' | [migrateLinkedDevices: [sourceHubId: HUB_B, targetHubId: HUB_A]]
+    }
+
+    def "a non-boolean confirm is refused"() {
+        given:
+        enableWrite()
+
+        when:
+        script.toolUpdateHubMesh([regenerateToken: true, confirm: 'true'])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('confirm must be a boolean')
+        hubGet.calls.isEmpty()
+    }
+
+    def "migrateLinkedDevices fires GET /device/migrateAllLinkedDevices with sourceHub and targetHub as the query"() {
+        given:
+        enableWrite()
+        hubGet.register("/device/migrateAllLinkedDevices?sourceHub=${HUB_B}&targetHub=${HUB_A}".toString()) { params -> "" }
+
+        when:
+        def result = script.toolUpdateHubMesh([migrateLinkedDevices: [sourceHubId: HUB_B, targetHubId: HUB_A], confirm: true])
+
+        then:
+        result.success == true
+        result.applied == ['migrateLinkedDevices']
+        hubGet.calls.size() == 1
+        hubGet.calls[0].path == '/device/migrateAllLinkedDevices'
+        hubGet.calls[0].params == [sourceHub: HUB_B, targetHub: HUB_A]
+    }
+
+    def "a non-empty migrate answer is the hub's own error: success=false with the earlier legs in applied"() {
+        given:
+        enableWrite()
+        hubGet.register('/device/hubMeshFullRefreshNow') { params -> "" }
+        hubGet.register('/device/migrateAllLinkedDevices') { params -> "Source hub not found\n" }
+
+        when:
+        def result = script.toolUpdateHubMesh([refreshNow: true, confirm: true,
+                                               migrateLinkedDevices: [sourceHubId: 'x', targetHubId: HUB_A]])
+
+        then:
+        result.success == false
+        result.error.contains('Source hub not found')
+        result.applied == ['refreshNow']
+        result.note.contains('Already applied: refreshNow')
+        result.note.contains('migrationSourceHubs')
+    }
+
+    @Unroll
+    def "migrateLinkedDevices=#value is refused before any hub call (#needle)"() {
+        given:
+        enableWrite()
+
+        when:
+        script.toolUpdateHubMesh([migrateLinkedDevices: value, confirm: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains(needle)
+        hubGet.calls.isEmpty()
+
+        where:
+        value                                              | needle
+        'abc'                                              | 'must be an object'
+        [sourceHub: 'a', targetHub: 'b']                   | 'unknown key(s): sourceHub, targetHub'   // unknown keys named before missing ones
+        [sourceHubId: 'a', targetHubId: 'b', force: true]  | 'unknown key(s): force'
+        [sourceHubId: 'a']                                 | 'migrateLinkedDevices.targetHubId'
+        [sourceHubId: '  ', targetHubId: 'b']              | 'migrateLinkedDevices.sourceHubId'
+        [sourceHubId: 5, targetHubId: 'b']                 | 'migrateLinkedDevices.sourceHubId'
+    }
+
+    def "every leg applies in the tool's stable order, maintenance actions last"() {
+        given:
+        enableWrite()
+        ['/hub/advanced/enableHubMesh', '/device/setHubMeshFullRefreshInterval/120', '/device/followModes/none',
+         '/device/hubMeshFullRefreshNow', '/device/hubMeshReconnect', '/device/generateHubMeshToken',
+         '/device/migrateAllLinkedDevices'].each { p -> hubGet.register(p) { params -> "" } }
+
+        when:
+        def result = script.toolUpdateHubMesh([
+            migrateLinkedDevices: [sourceHubId: HUB_B, targetHubId: HUB_A], regenerateToken: true,
+            reconnect: true, refreshNow: true, peerToken: 'tok', peerHubId: HUB_B,
+            modeHubId: 'none', fullRefreshInterval: 120, enabled: true, confirm: true
+        ])
+
+        then:
+        result.success == true
+        result.applied == ['enabled', 'fullRefreshInterval', 'modeHubId', 'peerToken',
+                           'refreshNow', 'reconnect', 'regenerateToken', 'migrateLinkedDevices']
+        hubGet.calls*.path == ['/hub/advanced/enableHubMesh', '/device/setHubMeshFullRefreshInterval/120',
+                               '/device/followModes/none', '/device/hubMeshFullRefreshNow',
+                               '/device/hubMeshReconnect', '/device/generateHubMeshToken',
+                               '/device/migrateAllLinkedDevices']
+        posted.path == '/device/setHubMeshToken'
+    }
+
+    def "a failing maintenance leg returns success=false with the earlier legs in applied"() {
+        given:
+        enableWrite()
+        hubGet.register('/device/hubMeshFullRefreshNow') { params -> "" }
+        hubGet.register('/device/hubMeshReconnect') { params -> throw new RuntimeException('connection reset') }
+
+        when:
+        def result = script.toolUpdateHubMesh([refreshNow: true, reconnect: true, regenerateToken: true, confirm: true])
+
+        then:
+        result.success == false
+        result.applied == ['refreshNow']
+        result.error.contains('connection reset')
+        hubGet.calls.every { it.path != '/device/generateHubMeshToken' }
+    }
+
+    // -----------------------------------------------------------------------
     // dispatch envelope
     // -----------------------------------------------------------------------
 
@@ -730,7 +837,8 @@ class ToolHubMeshSpec extends ToolSpecBase {
         inner.success == true
         inner.hubMeshEnabled == true
         inner.fullRefreshInterval == 300
-        inner.peers.size() == 2
+        inner.hubList.size() == 2
+        !inner.containsKey('peers')
         inner.privateDeviceCount == 3
         !inner.containsKey('hubMeshToken')
 
