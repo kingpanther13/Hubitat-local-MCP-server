@@ -2820,9 +2820,9 @@ class NativeFormsSpec extends ToolSpecBase {
         calls.empty
         where:
         label                       | tool                  | args                                                                      | expected
-        'valid id'                  | 'hub_set_native_app'  | [appId: 42, confirm: true, steps: [[kind: 'open']], page: 'x']             | 'Unknown args property: page. Valid: appId, steps, optionsFor, confirm, bestPracticeKey.'
-        'bad id too'                | 'hub_set_native_app'  | [appId: 0, confirm: true, steps: [[kind: 'open']], foo: 1, bar: 2]         | 'Unknown args property: foo, bar. Valid: appId, steps, optionsFor, confirm, bestPracticeKey.'
-        'the other tool id key'     | 'hub_set_rule'        | [appId: 42, confirm: true, steps: [[kind: 'open']]]                        | 'Unknown args property: appId. Valid: ruleId, steps, optionsFor, confirm, bestPracticeKey.'
+        'valid id'                  | 'hub_set_native_app'  | [appId: 42, confirm: true, steps: [[kind: 'open']], page: 'x']             | 'Unknown args property: page. Valid: appId, steps, optionsFor, controlsFor, confirm, bestPracticeKey.'
+        'bad id too'                | 'hub_set_native_app'  | [appId: 0, confirm: true, steps: [[kind: 'open']], foo: 1, bar: 2]         | 'Unknown args property: foo, bar. Valid: appId, steps, optionsFor, controlsFor, confirm, bestPracticeKey.'
+        'the other tool id key'     | 'hub_set_rule'        | [appId: 42, confirm: true, steps: [[kind: 'open']]]                        | 'Unknown args property: appId. Valid: ruleId, steps, optionsFor, controlsFor, confirm, bestPracticeKey.'
     }
 
     def 'sequential explicit opens reuse one caller workflow beyond eight apps'() {
