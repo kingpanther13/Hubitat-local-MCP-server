@@ -191,12 +191,19 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.note.contains("hub_set_rule(operation:'update', ruleId:91")
     }
 
-    def 'a create that made a child drops every caller\'s cached form context of the parent; one that made none drops only the caller\'s: #label'() {
+    def 'a create that sent its create request drops every caller\'s cached form context of the parent; one that sent none drops only the caller\'s: #label'() {
         given:
-        if (made) parentAt(40L, 'notifierChild', 'Notifier')
+        if (control) parentAt(40L, 'notifierChild', 'Notifier')
         else pages['/installedapp/configure/json/40'] = page(40L, [])
         childAt(90L, 40L, 'Notifier', [page(90L, notifierInputs()),
             page(90L, notifierInputs(), [label: 'N', installed: true, settings: [origLabel: 'N']])])
+        if (lost) {
+            script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 ->
+                if (path.contains('/createchild/')) throw new IllegalStateException('Read timed out')
+                raws << path
+                null
+            }
+        }
         sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()] = [appId: 40L, page: [name: 'mainPage']]
         sharedMap('NATIVE_FORM_CONTEXTS')['other:caller'] = [appId: 40L, page: [name: 'mainPage']]
 
@@ -204,13 +211,14 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         def result = create([appType: 'notifier', name: 'N'])
 
         then:
-        result.success == made
+        result.success == (control && !lost)
         sharedMap('NATIVE_FORM_CONTEXTS').keySet() == kept as Set
 
         where:
-        label                                 | made  | kept
-        'a child was made'                    | true  | []
-        'the parent offers no create control' | false | ['other:caller']
+        label                                 | control | lost  | kept
+        'a child was made'                    | true    | false | []
+        'the create request had no reply'     | true    | true  | []
+        'the parent offers no create control' | false   | false | ['other:caller']
     }
 
     def 'a parent page without a create control for the type refuses before anything is created'() {
@@ -950,6 +958,25 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         posts[3].body.name == '1 pushed'
         posts[3].body.stateAttribute == 'setBut'
         gets.count { it == '/installedapp/configure/json/60' } == 2
+    }
+
+    def 'a button rule create that fails at its last step still reports the defaults its controller page posts sent'() {
+        given:
+        controller()
+        pages['/installedapp/configure/json/60'] = [controllerPage([addButton(), input('dfl', 'number', [defaultValue: 3])]), controllerPage([setButton('1 pushed'), addButton()])]
+        replies['/installedapp/update/json'] = [
+            controllerPage([input('newBut', 'enum', [multiple: true, submitOnChange: true, options: ['1', '2']]), input('cancelBtn', 'button', [title: 'Cancel'])]),
+            controllerPage([])]
+        postFailure = { String path, Map body -> if (path == '/installedapp/btn' && body.name == '1 pushed') throw new IllegalStateException('relay dropped') }
+
+        when:
+        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+
+        then:
+        !result.success
+        result.partial == true
+        posts[1].body['settings[dfl]'] == '3'
+        result.defaultsPosted == ['dfl']
     }
 
     def 'a button the controller already defines goes straight to its create control'() {

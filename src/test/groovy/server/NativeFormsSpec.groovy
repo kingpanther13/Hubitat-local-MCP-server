@@ -2245,7 +2245,7 @@ class NativeFormsSpec extends ToolSpecBase {
         first.success
     }
 
-    def 'a form submit whose post the hub took still reports its defaults when #label'() {
+    def 'a failed form submit reports its defaults only when the hub took the post: #label'() {
         given:
         model.defaultFields = true
         model.modeMap = ['1': 'Day']
@@ -2258,11 +2258,14 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         !result.success
         result.partial == true
-        result.defaultsPosted == ['luxOff']
+        result.defaultsPosted == posted
         where:
-        label                             | answers
-        'its answer reports an error'     | [[status: 200, data: JsonOutput.toJson([status: 'success', errorMessage: 'Rule is busy'])]]
-        'the label repair after it fails' | [[status: 200, data: JsonOutput.toJson([app: [id: 42, version: 4, label: 'Old']])], [status: 500, data: '']]
+        label                                  | posted     | answers
+        'its answer reports an app error'      | ['luxOff'] | [[status: 200, data: JsonOutput.toJson([status: 'success', errorMessage: 'Rule is busy'])]]
+        'the label repair after it fails'      | ['luxOff'] | [[status: 200, data: JsonOutput.toJson([app: [id: 42, version: 4, label: 'Old']])], [status: 500, data: '']]
+        'the hub rejects the request'          | null       | [[status: 200, data: JsonOutput.toJson([status: 'failure'])]]
+        'the answer is unreadable'             | null       | [[status: 200, data: '<html>login</html>']]
+        'the post fails'                       | null       | [[status: 500, data: '']]
     }
 
     def 'a kept page is stored compactly and restored as the page it was read from'() {

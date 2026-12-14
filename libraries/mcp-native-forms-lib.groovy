@@ -28,12 +28,18 @@ private Map _nfJson(Object value) {
     parsed
 }
 
-// posted: marked once the hub took the post, before its answer is read, which can still report an error.
-private Map _nfPost(String path, Map values, Map posted = null) {
+// mark.posted is set once the hub took the post: it answered with a page, possibly one reporting an app error.
+private Map _nfPost(String path, Map values, Map mark = null) {
     def response = hubInternalPostFormRaw(path, _nfBody(values))
     if (response?.status != 200) throw new IllegalStateException("Native form request returned HTTP ${response?.status ?: 'no status'}; inspect the app before retrying".toString())
-    if (posted != null) posted.posted = true
-    _nfJson(response.data)
+    Map answer
+    try { answer = _nfJson(response.data) }
+    catch (IllegalStateException failed) {
+        if (mark != null && failed.message?.startsWith('Native form reported an error')) mark.posted = true
+        throw failed
+    }
+    if (mark != null) mark.posted = true
+    answer
 }
 
 private List _nfOptions(Object options) {
@@ -699,10 +705,8 @@ private Map _nfMinimalReply(Map result, String idKey, Closure fits, String why) 
     return { wrapped ->
     def full = fits != null
     Closure kept = { v -> v instanceof CharSequence && (full || v.length() <= 200) ? v.toString() : null }
-    Map reply = _nfCountDefaults(result.findAll { k, v -> k in ['success', idKey, 'partial', 'remainingSteps', 'reopenRequired', 'closed', 'notRetained', 'compact', 'createdAppId', 'navigatedAppId', 'labelRestored', 'fieldsNotLanded', 'defaultsPosted', 'defaultsNotPosted',
-        'committed', 'installed', 'appType', 'controllerId', 'openedAppId', 'orphanCleanup', 'fieldsUnverified'] || (full && k in ['completed', 'backup']) })
-    def steps = result.containsKey('completed')
-    if (!full && steps) reply.completed = (result.completed ?: []).collect { Map step -> [kind: step.kind] + (step.retained == false ? [retained: false] : [:]) }
+    Map reply = _nfCountDefaults(result.findAll { k, v -> k in ['success', idKey, 'partial', 'remainingSteps', 'reopenRequired', 'closed', 'notRetained', 'compact', 'createdAppId', 'navigatedAppId', 'labelRestored', 'fieldsNotLanded', 'defaultsPosted', 'defaultsNotPosted'] || (full && k in ['completed', 'backup']) })
+    if (!full) reply.completed = (result.completed ?: []).collect { Map step -> [kind: step.kind] + (step.retained == false ? [retained: false] : [:]) }
     def navigatedPage = kept(result.navigatedPage), pageName = kept(result.page instanceof Map ? result.page.name : null)
     def backupKey = full ? null : kept(result.backup instanceof Map ? result.backup.backupKey : null)
     if (navigatedPage) reply.navigatedPage = navigatedPage
@@ -713,7 +717,7 @@ private Map _nfMinimalReply(Map result, String idKey, Closure fits, String why) 
         if (text != null) reply.put(key, _cutTextMiddle(text, 700, 300, 0, null))
     }
     def counted = result.containsKey('defaultsPosted') || result.containsKey('defaultsNotPosted')
-    reply.responseLimitNote = "${full ? "Even the outcome is too long for the response limit, so this reply leaves out the page's title and content and localVariablesError, if any, ${counted ? 'gives the defaults reports as counts, ' : ''}and cuts a long error or note in the middle${steps ? '; the steps listed in completed ran' : ''}." : "${why} the kind of each step that ran, the page name, navigated page and backup key when short, the error and note cut in the middle, the label result, the defaults counts and the short status keys."} Inspect the app before acting again.${result.oversizedNote ? ' ' + result.oversizedNote : ''}".toString()
+    reply.responseLimitNote = "${full ? "Even the outcome is too long for the response limit, so this reply leaves out the page's title and content and localVariablesError, if any, ${counted ? 'gives the defaults reports as counts, ' : ''}and cuts a long error or note in the middle; the steps listed in completed ran." : "${why} the kind of each step that ran, the page name, navigated page and backup key when short, the error and note cut in the middle, the label result, the defaults counts and the short status keys."} Inspect the app before acting again.${result.oversizedNote ? ' ' + result.oversizedNote : ''}".toString()
     full && !fits(reply) ? _nfMinimalReply(result, idKey, null, 'Even the minimal reply is too long for the response limit, so this reply keeps only') : reply
     }.call(null)
 }
