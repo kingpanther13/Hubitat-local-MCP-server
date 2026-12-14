@@ -267,6 +267,22 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
         key << ['notASetting', 'resetOverridesBtn', 'hubToolNumber']
     }
 
+    def "refuses a password input, whose value would land in the result and the audit log"() {
+        given:
+        enableDeveloperModeAndAdminWrite()
+        hubGet.register('/installedapp/configure/json/1') { params ->
+            '{"app":{"id":1},"configPage":{"name":"mainPage","sections":[{"input":[{"name":"apiPassword","type":"password","multiple":false}]}]}}'
+        }
+
+        when:
+        script.toolUpdateMcpSettings([settings: [apiPassword: 'hunter2'], confirm: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains("'apiPassword' is a password input, which this tool cannot write")
+        sharedAppStub.settingsStore.isEmpty()
+    }
+
     def "says the tool list changes when the tool-name digit is switched on"() {
         given:
         enableDeveloperModeAndAdminWrite()

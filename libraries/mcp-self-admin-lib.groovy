@@ -396,7 +396,6 @@ private coerceSettingValue(String key, value, Map input) {
         case "text":
         case "textarea":
         case "string":
-        case "password":
         case "email":
         case "phone":
             if (value instanceof Map || value instanceof List) {
@@ -405,6 +404,7 @@ private coerceSettingValue(String key, value, Map input) {
             return value.toString()
 
         default:
+            // A password input is refused here too: its value would land in the result and the audit log.
             throw new IllegalArgumentException("Setting '${key}' is a ${type} input, which this tool cannot write. Change it on the MCP Rule Server app page.")
     }
 }
