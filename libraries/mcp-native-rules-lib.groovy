@@ -3308,8 +3308,8 @@ private Map _naUpdate(Long id, Map args) {
     Map fields = args.get('fields')
     String page = args.page
     String guide = " See hub_get_tool_guide(section='set_native_app_reference')."
-    def redacted = fields instanceof Map ? fields.find { k, v -> _isRedactionMarker(v) } : null
-    if (redacted) throw new IllegalArgumentException("${redacted.key} contains a redaction marker, not its real value; send the real value, or omit the field to keep the stored one")
+    def marked = fields instanceof Map ? fields.find { k, v -> _isRedactionMarker(v) } : null
+    if (marked) throw new IllegalArgumentException("${marked.key} contains a redaction marker, not its real value; send the real value, or omit the field to keep the stored one")
     _requireUnprotectedAppMutation(id, 'edit')
     def nativeApp = getAppByAppId(id)
     if (nativeApp?.id?.toString() != id.toString()) throw new IllegalArgumentException('appId must identify an installed app')
@@ -3322,15 +3322,7 @@ private Map _naUpdate(Long id, Map args) {
     List posted = []
     List notPosted = []
     try {
-        if (_rmIsEditableRuleType(nativeApp.appType?.namespace, nativeApp.appType?.name)) {
-            // The rule's Done would save it as it stands, so one already broken, or whose health cannot be read, is refused
-            // first. The health read calls the rule's own methods but renders no page.
-            Map marked = [:]
-            Map refusal = _rmHealthRefusal(id, _rmCheckRuleHealth(id.toInteger(), marked), marked, 'hub_set_native_app')
-            if (refusal) return refusal
-        }
-        // Before any render, since rendering runs app code. A call refused after this point keeps its backup: an app's File
-        // Manager baseline is reused by the next write for an hour, while a rule's export is taken fresh each time.
+        // Before any render, since rendering runs app code; a refused call leaves this baseline, which the next write reuses for an hour.
         backup = _nfBackup(id, nativeApp, page, 'pre-native-update')
         Map context
         String root = null
@@ -3468,7 +3460,7 @@ A button_rule takes args:{appType:"button_rule",controllerId,buttonNumber,event}
 
 operation:"update" with args:{fields:{input name:value},page?} opens the page (the default page, or page), sets the fields and presses that page's Done. hub_get_app_config shows a page's inputs, their values and, under page.hrefs, the pages it links to. A sub-page's Done returns to the root page, whose Done then commits the app and re-initializes it, as the browser's Done does; learning the root page's name renders the app's default page first, so a stateful wizard whose default page resets its progress is driven with operation:'form' and open.from instead. The read-back renders the page that was written. A page that names both a next and a done page has that Done pressed, which the hub answers by saving and rendering the page again (committed:false). A submitOnChange input posts the page first, as the browser does, and the Done is pressed on the page that post renders; if that page asks for a required input it revealed, the call stops before the Done, reports partial and says what was saved. Inputs not given keep their stored values; unset inputs with a page default save that default (defaultsPosted). Device inputs take device IDs (a list for a multiple input) or the {id:label} map hub_get_app_config returns; a multi-select enum takes a list; a mode input takes mode IDs as the page's options list them. A field the page does not render, a button, a disabled input, a bad value or device ID, or a required input left empty is refused before anything is written. An input that appears only after another choice needs that choice saved by an earlier update, or a form workflow. The result reports fieldsApplied and fieldsNotLanded (with success:false) from one read-back after the Done, and committed:false when the app's own Done did not run: with a note when the page renders none, and with success:false and the reason as error when the hub rendered the page again instead of accepting the Done (fieldsApplied still lists what it stored). A written input that the page no longer renders after the save, and that the app did not store, is listed under fieldsConsumed without failing the call: the app's own code used the value (a table editor adding a row, for one), so read the page to see the effect.
 
-An update of a Rule Machine rule or Button Rule first reads its health and, before any backup or write, refuses one that is already broken, or whose broken flag, compiled state or marked rows cannot be read: broken and checkErrors say why, plus brokenRows for a broken rule. Repair a broken rule with operation:"form" or in the Hubitat UI; read an unreadable one again with hub_get_rule. Each update then takes a recovery point, before it renders any page: an exact export for a Rule Machine rule, otherwise a File Manager baseline of the app, reused for one hour unless every-write backups are on, and none while pre-edit backups are off. backup.backupKey restores it with hub_restore_backup.
+Each update first takes a recovery point, before it renders any page: an exact export for a Rule Machine rule, otherwise a File Manager baseline of the app, reused for one hour unless every-write backups are on, and none while pre-edit backups are off. backup.backupKey restores it with hub_restore_backup.
 
 ### form
 

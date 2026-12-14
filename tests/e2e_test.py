@@ -8600,18 +8600,9 @@ def updated() {}
             assert [(row.get("kind"), row.get("id")) for row in refused.get("brokenRows") or []] == [("trigger", "1")], refused
             assert "operation:'form'" in str(refused.get("note")), refused
             assert self._rm_backup_keys(edit_id) == backups_before, "a refused update took a backup"
-            # hub_set_native_app's update asks the same check before its backup, so Done never saves the broken rule.
-            native = self._native_app("update", {"fields": {"comments": "not written"}}, edit_id, refused=True)
-            assert "already broken: trigger 1 (" in str(native.get("error")) and native.get("partial") is False, native
-            assert native.get("appId") == int(edit_id) and native.get("broken") is True and "backup" not in native, native
-            assert self._rm_backup_keys(edit_id) == backups_before, "a refused native update took a backup"
             after = self._native_rule_document(edit_id)
             assert after.get("actions") == edit_doc.get("actions"), (edit_doc.get("actions"), after.get("actions"))
             assert after.get("health", {}).get("broken") is True, after
-            # The repair path stays open: a form on the broken rule opens, taking its recovery point first (the
-            # run's cleanup sweeps the mcp-rm-backup file), and nothing is submitted.
-            opened = self._native_app_form(edit_id, {"kind": "open"})
-            assert str((opened.get("backup") or {}).get("backupKey", "")).startswith(f"rm-rule_{edit_id}_"), opened.get("backup")
         finally:
             self._delete_native(app_id)
             for extra_id in (edit_id, cond_id):

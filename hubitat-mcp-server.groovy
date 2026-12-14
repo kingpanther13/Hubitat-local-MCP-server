@@ -11135,7 +11135,7 @@ Map _rmCheckRuleHealth(Integer appId, Map marked = null) {
             brokenNoted = true
             checkErrors << "the rule's broken() check failed (${brokenErr.message ?: brokenErr.toString()})".toString()
         }
-        // Unread rows are unknown, not none, so an update of a rule whose rows went unread is refused.
+        // Unread rows are unknown, not none, so hub_set_rule refuses to update a rule whose rows went unread.
         String rowsUnread = compiled == null ? "the rule's compiled state went unread" : (status == null || status.appSettingsMalformed ? "the rule's settings went unread" : null)
         if (rowsUnread == null) {
             try {
@@ -11156,7 +11156,7 @@ Map _rmCheckRuleHealth(Integer appId, Map marked = null) {
     if (labelHint) issues << "label contains *BROKEN* marker, a hint that the rule has a malformed trigger or action; no broken verdict could be read to confirm it".toString()
     boolean rmBroken = result.ruleFormat == "rm" && result.broken == true
     if (rmBroken) issues << "Rule Machine marks this rule broken: a trigger, condition or action refers to something that is gone; brokenRows lists the rows its page marks."
-    else if (result.brokenRows) issues << "Rule Machine marks ${result.brokenRows.size()} row(s) on the rule's page (brokenRows) but does not call the rule broken; the rule can still be updated.".toString()
+    else if (result.brokenRows) issues << "Rule Machine marks ${result.brokenRows.size()} row(s) on the rule's page (brokenRows) but does not call the rule broken; an update that marks no new row is allowed.".toString()
     if (compiled != null) {
         result.disabledActions = _rmDisabledRowIds(compiled, "disabledActions", checkErrors)
         result.disabledTriggers = _rmDisabledRowIds(compiled, "disabledTriggers", checkErrors)
@@ -11196,34 +11196,6 @@ Map _rmCheckRuleHealth(Integer appId, Map marked = null) {
     result.unreadable = !read
     result.ok = read && issues.isEmpty() && checkErrors.isEmpty() && result.broken != true && result.validationErrors.isEmpty()
     return result
-}
-
-// Why an edit of a rule is refused before its backup and any write, or null when it may go ahead; tool is the editing
-// tool, whose guide section and form operation the notes name. A rule that is already broken is refused here, not
-// reported broken after the write; hub_get_rule reports the same health, so the read and the refusal agree. A rule
-// that broken() calls broken, or whose health went unread, is refused; a row Rule Machine's page marks without calling
-// the rule broken is not, since the Hubitat UI edits such a rule too.
-Map _rmHealthRefusal(Long id, Map beforeHealth, Map marked, String tool) {
-    if (!(tool in ['hub_set_rule', 'hub_set_native_app'])) throw new IllegalStateException("No rule health refusal is defined for ${tool}".toString())
-    boolean document = tool == 'hub_set_rule'
-    String section = document ? 'set_rule_reference' : 'set_native_app_reference'
-    if (beforeHealth.broken == true) {
-        String rows = beforeHealth.brokenRows ? ': ' + beforeHealth.brokenRows.collect { "${it.kind} ${it.id}" + (it.text ? " ('${it.text}')" : '') }.unique().join('; ') : ''
-        return [success: false, partial: false, (document ? 'ruleId' : 'appId'): id, broken: true, brokenRows: beforeHealth.brokenRows, checkErrors: beforeHealth.checkErrors,
-            error: "Rule ${id} is already broken${rows}; no change was written.".toString(),
-            note: "Repair the broken rows first: open the rule with ${tool}(operation:'form') or in the Hubitat UI and replace or remove what refers to the missing device or variable, then retry. hub_get_rule lists the broken rows; see hub_get_tool_guide(section='${section}').".toString()]
-    }
-    // An edit needs the state it lands on to be known: a rule document update verifies its writes against the
-    // compiled state and marked rows, and an app's Done saves the rule as it stands. disabledActions stays null
-    // only when the compiled state went unread or is malformed.
-    boolean unread = beforeHealth.broken == null || beforeHealth.disabledActions == null || beforeHealth.brokenRows == null || !marked.containsKey('rows')
-    if (!unread) return null
-    String why = beforeHealth.broken == null ? "broken flag could not be read before the write, so whether it is already broken is unknown" :
-        beforeHealth.disabledActions == null ? "compiled state could not be read before the write, so it is not known to be intact" :
-        "marked rows could not be read before the write, so the rule's health is not known"
-    [success: false, partial: false, (document ? 'ruleId' : 'appId'): id, broken: beforeHealth.broken, checkErrors: beforeHealth.checkErrors,
-        error: "Rule ${id}'s ${why}; no change was written.".toString(),
-        note: "checkErrors says why. Check that the hub answers with hub_get_info, then read the rule with hub_get_rule: send the update once its health reads broken:false and lists disabledActions and brokenRows. If it stays unreadable, check the rule in the Hubitat UI or with ${tool}(operation:'form') before editing it. See hub_get_tool_guide(section='${section}').".toString()]
 }
 
 /**
@@ -12875,7 +12847,7 @@ Every action on a Rule Machine rule clicks the rule's own page button (`runActio
 - `eventSubscriptionCount` and `scheduledJobCount` count the app's live subscriptions and scheduled jobs from the same read; the lists themselves come from hub_get_app_config(includeStatus=true).
 - A value the hub does not return reads null.
 
-`ok:true` means everything was read and nothing is wrong. `ok:false` with `unreadable:false` means `issues` names a problem or `checkErrors` names a read that failed, leaving part of the rule unchecked; `unreadable:true` means nothing could be read, which is not evidence of breakage. A `checkErrors` entry is not evidence about the rule either. A Rule Machine rule whose `broken` could not be read always has a `checkErrors` entry, so `broken:null` never reads `ok:true`; hub_set_rule(operation='update') and hub_set_native_app(operation='update') refuse a rule with `broken:null`, whose compiled state went unread (`disabledActions:null`), or whose marked rows went unread (`brokenRows:null`), before any backup or write. A structural issue is expected while a block is built across several calls; finish it with a hub_set_rule(operation='update') terminator change, and compare with hub_get_rule(sections=['actions']) before considering a restore. hub_set_rule(operation='update') and hub_set_native_app(operation='update') refuse a rule that is already broken, before any backup or write; one with marked rows that is not broken can be updated (see set_rule_reference).
+`ok:true` means everything was read and nothing is wrong. `ok:false` with `unreadable:false` means `issues` names a problem or `checkErrors` names a read that failed, leaving part of the rule unchecked; `unreadable:true` means nothing could be read, which is not evidence of breakage. A `checkErrors` entry is not evidence about the rule either. A Rule Machine rule whose `broken` could not be read always has a `checkErrors` entry, so `broken:null` never reads `ok:true`; hub_set_rule(operation='update') refuses a rule with `broken:null`, whose compiled state went unread (`disabledActions:null`), or whose marked rows went unread (`brokenRows:null`), before any backup or write. A structural issue is expected while a block is built across several calls; finish it with a hub_set_rule(operation='update') terminator change, and compare with hub_get_rule(sections=['actions']) before considering a restore. hub_set_rule(operation='update') refuses a rule that is already broken, before any backup or write; one with marked rows that is not broken can be updated (see set_rule_reference).
 
 ### hub_delete_native_app
 
