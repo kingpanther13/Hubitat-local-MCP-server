@@ -1570,8 +1570,8 @@ int _resultFitBytes(String responseJson) {
 // The size, as _resultFitBytes counts it, of the tools/call response a tool result becomes: the result's JSON as
 // the text content, so its quotes are escaped again.
 int _toolResultEnvelopeBytes(Map result) {
-    // Measured as given, without access-token redaction: redacting on every measure would repeat it for each
-    // candidate reply, so a result that will be redacted is redacted once before it is measured.
+    // Measured as given, without access-token redaction: the form fitters redact a reply once before measuring it;
+    // the other callers measure it unredacted.
     _resultFitBytes(groovy.json.JsonOutput.toJson(jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(result)]]])))
 }
 
@@ -1579,8 +1579,7 @@ int _toolResultEnvelopeBytes(Map result) {
 // head says what went wrong and the tail carries any advice appended to it. Text within first + last + room, or whose
 // cut would save no more than the marker adds, is left whole, and a cut never splits a surrogate pair. Access tokens
 // are hidden first, when that setting is on: the response's own redaction finds a token by its access_token= label,
-// which a cut can remove while keeping the token. Untyped numbers, and no own-method call beside a comparison: either
-// makes Groovy compile the statement twice, and the server's class is near its constant-pool budget.
+// which a cut can remove while keeping the token.
 String _cutTextMiddle(Object text, first, last, room, String marker) {
     def s = text?.toString()
     def keep = first + last + room
@@ -4980,7 +4979,7 @@ def _mrtrRecentOperations(int limit = 10) {
     }
     rows.sort { a, b -> ((b.updatedAt ?: 0L) as Long) <=> ((a.updatedAt ?: 0L) as Long) }
     List shown = rows.take(limit)
-    // Ten rows each carrying a long error would push hub_get_info past the response limit.
+    // A single long error can push hub_get_info past the response limit.
     for (Map row in shown) if (row.error instanceof CharSequence) row.error = _cutTextMiddle(row.error, 400, 100, 0, null)
     return shown
 }

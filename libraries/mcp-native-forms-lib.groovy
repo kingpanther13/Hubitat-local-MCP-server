@@ -3,7 +3,7 @@ library(name: "McpNativeFormsLib", namespace: "mcp", author: "kingpanther13", de
 @groovy.transform.Field static final Map NATIVE_FORM_CONTEXTS = new java.util.concurrent.ConcurrentHashMap()
 @groovy.transform.Field static final Map NATIVE_FORM_BUSY = new java.util.concurrent.ConcurrentHashMap()
 @groovy.transform.Field static final Map NATIVE_FORM_OVERSIZED = new java.util.concurrent.ConcurrentHashMap()
-// Advanced by every drop of every app's kept pages; a context read under an older generation is refused.
+// Advanced only by _nfForgetAllApps; a submit against a page read under an older generation is refused.
 @groovy.transform.Field static final java.util.concurrent.atomic.AtomicInteger NATIVE_FORM_GENERATION = new java.util.concurrent.atomic.AtomicInteger()
 
 private String _nfEncode(Object value) { java.net.URLEncoder.encode(value == null ? '' : value.toString(), 'UTF-8') }
@@ -338,12 +338,8 @@ void _nfForgetApp(Object id, Boolean all) {
     }
 }
 
-// Drops every caller's kept pages of every app, after a change any page may list: a hub variable renamed or deleted
-// leaves every variable selector's options stale, not only those of the apps that use it. It holds no form lock, so
-// it first advances the generation. A kept page carries the generation its step read when the step started, so every
-// page from a step that started before the drop (an open whose read spans it, or the page a submit got back) is
-// refused at every submit step that starts after the drop, until it is opened again; a submit step that started
-// before the drop still posts.
+// Drops every caller's kept pages of every app: a renamed or deleted hub variable leaves every variable selector stale.
+// It holds no form lock, so the generation also refuses a page whose step started before the drop.
 void _nfForgetAllApps(String name) {
     NATIVE_FORM_GENERATION.incrementAndGet()
     int dropped = NATIVE_FORM_CONTEXTS.size()
@@ -541,10 +537,7 @@ private Map _nfMaskPage(Map pub, Map pageMask) {
 }
 
 // A page too large to keep is often too large to return whole (a 300-control Room Lighting page is over 50,000
-// characters, more than some clients accept from one tool call), so it comes back compact: each control keeps only
-// what a caller needs to use it (its title carries its state only where the app puts it there, as Room Lighting's
-// per-mode activation buttons do), and each field drops its description, a long option list that the caller did not
-// ask for with optionsFor, and the content of a download-only file. The form is not closed: the page is not kept.
+// characters), so it comes back compact. The form is not closed: the page is not kept.
 private Map _nfOversizedReply(Map pub, Map notRetained, List optionsFor) {
     if (!notRetained) return pub
     _nfCompactPage(pub, optionsFor) + [notRetained: notRetained, compact: true,
@@ -578,32 +571,16 @@ private Map _nfCompactPage(Map pub, List optionsFor) {
     pub
 }
 
-// Past the response limit the server replaces the whole result, which would lose which steps already ran (a button
-// pressed in this call has taken effect), so a reply that does not fit, measured as the server measures the response
-// (after access-token redaction: the marker can be longer than a short token), is shortened step by step, each step
-// tried as it is and then, when it has defaults reports, with them as counts:
-// - a page kept for the next call (a large page, or defaults reports gathered on an earlier, larger page in the same
-//   call): the whole page, the page without its messages, the page in compact form, then that without its messages;
-//   the kept context itself is unchanged, so the next submit works as usual;
-// - then, and for a page too large to keep: the outcome with the compact fields (a long text value as its length),
-//   the messages cut in the middle, the controls with their titles shortened to the head and tail (Room Lighting's
-//   per-mode activation buttons end in their state), and unsupported; the same with only the controlIds in place of
-//   the controls (a caller needs the fields to set them and the messages for the page's status, and a control is
-//   pressed by its controlId); the outcome with the shortened controls and unsupported; the outcome with only the
-//   controlIds and unsupported; the outcome with only the controls named in controlsFor; the outcome alone; and last
-//   the minimal reply (a control named in controlsFor keeps its whole title at every step that lists controls);
-// - a reply with no page (a failed call, or a closed form): the counts, then the note cut, the error cut (the
-//   vendor's own message, so after the note), both, and last the minimal reply.
-// This runs on every reply, so a failure before the reply is known to be too large returns it unchanged rather than
-// turning a successful call into an error; a failure after that (or any for a page too large to keep, which is
-// presumed too large) gives the last-resort reply, built from short values without measuring.
+// Past the response limit the server replaces the whole result, losing which steps already ran (a button pressed in
+// this call has taken effect), so a reply is shortened until it fits, measured after access-token redaction as the
+// server measures it. A failure while fitting returns a reply not yet known to be too large unchanged.
 private Map _nfFitReply(Map result, String idKey, List controlsFor = null) { _nfFit(result, idKey, null, 1, controlsFor) }
 private Map _nfFitRetained(Map result, String idKey, List optionsFor, List controlsFor = null) { _nfFit(result, idKey, optionsFor, 2, controlsFor) }
 private Map _nfFitPageless(Map result, String idKey) { _nfFit(result, idKey, null, 0, null) }
 
-// shape: 0 a reply with no page, 1 a page too large to keep, 2 a page kept for the next call. Untyped numbers and flags,
-// and the size check in a closure, in these fitters: a typed number, or a call to one of this app's own methods beside a
-// comparison, makes Groovy compile the statement twice, and the server's class is near its constant-pool budget.
+// shape: 0 a reply with no page, 1 a page too large to keep, 2 a page kept for the next call. Untyped numbers, and no
+// own-method call beside a comparison, here and in _cutTextMiddle: either makes Groovy 2.4 compile the statement twice,
+// and the server's class is near its constant-pool budget.
 private Map _nfFit(Map result, String idKey, List optionsFor, shape, List controlsFor) {
     def known = shape == 1
     try {
@@ -674,8 +651,8 @@ private Map _nfFit(Map result, String idKey, List optionsFor, shape, List contro
     }
 }
 
-// The first of steps, each [reply, what it leaves out], that fits, each tried as it is and then, when it has defaults
-// reports, with them as counts; the note under key says what this reply does. A null step is skipped.
+// The first of steps, each [reply, the phrase that completes lead in the note under key], that fits, tried as it is and
+// then with its defaults reports as counts; a step with no phrase is tried only with counts, and a null step is skipped.
 private Map _nfFirstFit(List steps, String key, String lead, String end, Closure fits) {
     for (List step in steps) {
         if (step == null) continue
@@ -698,12 +675,8 @@ private Map _nfCountDefaults(Map reply) {
     out
 }
 
-// The last step of every fitter, given the size check fits: the outcome's short keys, completed, the backup, the
-// navigation, the page name, and the error and note each cut in the middle to about 1000 characters when longer. If
-// even that cannot fit, or without fits (a reply that could not be fitted, why says so), the last-resort reply,
-// built without measuring from short values only: each step's kind (and retained flag), and the page name, navigated
-// page and backup key each left out when over 200 characters, since a cut one would not work as expectPage or a
-// restore key. Each repeats oversizedNote, with its one-call advice, for a page too large to keep.
+// The last step of every fitter. Without fits, or when even this does not fit, it is built from short values only and
+// not measured; a page name or backup key over 200 characters is left out, since a cut one would not work.
 private Map _nfMinimalReply(Map result, String idKey, Closure fits, String why) {
     def full = fits != null
     Closure kept = { v -> v instanceof CharSequence && (full || v.length() <= 200) ? v.toString() : null }
@@ -718,7 +691,7 @@ private Map _nfMinimalReply(Map result, String idKey, Closure fits, String why) 
         def text = result.get(key)
         if (text != null) reply.put(key, _cutTextMiddle(text, 700, 300, 0, null))
     }
-    reply.responseLimitNote = "${full ? "Even the outcome is too long for the response limit, so this reply leaves out the page's title and content, if any, and any other notes, and cuts a long error or note in the middle; the steps listed in completed ran." : "${why} the kind of each step that ran, the page name, navigated page and backup key when short, the error and note cut in the middle, the label result, the defaults counts and the short status keys."} Inspect the app before acting again.${result.oversizedNote ? ' ' + result.oversizedNote : ''}".toString()
+    reply.responseLimitNote = "${full ? "Even the outcome is too long for the response limit, so this reply leaves out the page's title and content, if any, and cuts a long error or note in the middle; the steps listed in completed ran." : "${why} the kind of each step that ran, the page name, navigated page and backup key when short, the error and note cut in the middle, the label result, the defaults counts and the short status keys."} Inspect the app before acting again.${result.oversizedNote ? ' ' + result.oversizedNote : ''}".toString()
     full && !fits(reply) ? _nfMinimalReply(result, idKey, null, 'Even the minimal reply is too long for the response limit, so this reply keeps only') : reply
 }
 

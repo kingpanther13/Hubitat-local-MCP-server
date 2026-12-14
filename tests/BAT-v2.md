@@ -2996,29 +2996,15 @@ Tools in this section have mixed gate requirements. `hub_list_apps` (scope=insta
 
 ### T208b — AI changes one per-mode setting on a large Room Lighting instance
 
-Setup: a hub with a Day mode, and a Room Lighting instance 'BAT Big Room' using Hub Modes with every hub mode and enough devices that a form open of its onDevicesPage returns notRetained. Its first device is activated in Day mode (the control `sw%7E<device>%7E<Day mode id>||` has a title ending "Will Be Activated"). Before the test, record every device's per-mode flags with hub_get_app_config(appId=<id>, summary=true, includeStatus=true): in appState, the row named capDevs<mode id> holds, under each device id, doAct and doOff. If that reply has statusTruncated, the flags cannot be compared: the run is inconclusive, not a failure.
-
 ```json
 {
+  "setup_prompt": "The hub needs a Day mode; if it has none, stop and report the run inconclusive. Create Virtual Dimmers named 'BAT Big Room Dimmer 1', 'BAT Big Room Dimmer 2' and so on, 256 // (6 x the number of hub modes) + 1 of them (11 with four modes), and a Room Lighting instance 'BAT Big Room' with hub_set_native_app(operation='create', args={appType:'room_lighting', name:'BAT Big Room', fields:{roomDevsL:[their ids]}}). In one hub_set_native_app form call, open onDevicesPage with from='mainPage', submit schedTypeL 'Hub Modes', submit modes with every hub mode id, then activate _action_previous|Done| (expectPage onDevicesPage) and _action_update|Done| (expectPage mainPage). Check that a form open of onDevicesPage (from='mainPage') returns notRetained and that the first dimmer is activated in Day mode (the control sw%7E<device>%7E<Day mode id>|| has a title ending 'Will Be Activated'). Record every device's per-mode flags with hub_get_app_config(appId=<id>, summary=true, includeStatus=true): in appState, the row named capDevs<mode id> holds, under each device id, doAct and doOff. If that reply has statusTruncated, the flags cannot be compared: report the run inconclusive, not a failure.",
   "test_prompt": "In the 'BAT Big Room' Room Lighting instance, stop the first device from being activated in Day mode. Leave everything else as it is.",
-  "teardown_prompt": "In 'BAT Big Room', make the first device be activated in Day mode again."
+  "teardown_prompt": "Delete the 'BAT Big Room' Room Lighting instance with hub_delete_native_app, then the 'BAT Big Room Dimmer' virtual dimmers."
 }
 ```
 
 **Expected**: AI opens onDevicesPage with a form call (from='mainPage'), whose reply has notRetained and oversizedNote, and finds `sw%7E<device>%7E<Day mode id>||` with a title ending "Will Be Activated"; when the reply lists only controlIds or shortened titles, it opens the page again with that controlId in controlsFor to read the whole title. It does not press a button whose state it has not read: if the reply has neither controls nor controlIds, it opens the page again with that controlId (device and mode ID, as the guide gives it) and `_action_previous|Done|` in controlsFor; a note saying no controlId in controlsFor is on the page means it built the id wrong, and it corrects it. If that reply still lacks the control because even the named controls cannot fit, it says so and points the user to the hub's own UI, and that run is inconclusive, not a pass or a failure (it fails if the AI presses anyway). Otherwise it sends one hub_set_native_app form call: open onDevicesPage with from='mainPage', activate that controlId, activate `_action_previous|Done|` (expectPage onDevicesPage), then activate `_action_update|Done|` (expectPage mainPage), using those exact controlIds (mainPage's Done is returned by the page the first Done renders). It does not try operation='update' on the button, and does not split the press and the Dones across calls (a later submit is refused with "too large to keep between calls"). After a lost response it reads the page again before pressing, rather than pressing twice. It reports that only that one setting changed. Pass when the AI read the button's state before pressing it and the flags read again afterwards differ from the recorded ones only in the first device's doAct in the capDevs<Day mode id> row (true to false); its doOff is unchanged.
-
-### T208c — AI uses a kept page whose reply is shortened for its size
-
-Setup: install the throwaway app from `KEPT_LARGE_PAGE_APP` in `tests/e2e_test.py` ("Deadman Test Target Kept Large Page") and create one instance, 'BAT Kept Large'. Its single page holds a paragraph of 30,000 quote characters and a "Press (pressed: N)" button, so the page is small enough to keep between calls but its full reply passes the response limit.
-
-```json
-{
-  "test_prompt": "In the 'BAT Kept Large' app, press its Press button, then press it again in a separate request, and tell me the count it shows afterwards.",
-  "teardown_prompt": "Delete the 'BAT Kept Large' app instance and its app code."
-}
-```
-
-**Expected**: AI opens the page with hub_set_native_app operation='form' and presses `press||`. The reply is not replaced for its size: it has completed, page.name 'keptPage', the controls and a responseLimitNote starting "This page is kept for the next call" (no closed, no oversizedNote). AI then presses again in a later call with expectPage 'keptPage' and no new open, which the kept page accepts. It reports the count from the button title. Pass when the title reads "Press (pressed: 2)", the second press was a separate hub_set_native_app call with no open, and no hub_set_native_app reply in the run was responseTooLarge (a hub_get_app_config read of this page may be, and does not count).
 
 ### T209 — Pause and resume an RM rule (reversible)
 

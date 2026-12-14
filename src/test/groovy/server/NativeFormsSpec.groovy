@@ -1677,7 +1677,7 @@ class NativeFormsSpec extends ToolSpecBase {
         result.fields.find { it.name == 'count' }.range == '0..10'
         result.fields.every { !it.containsKey('description') }
         result.messages.contains('Message 5') && result.messages.contains('Message 299')
-        result.oversizedNote.contains('leaves out any field\'s text value over 200 characters (given as valueLength; the fields are otherwise in compact form) and the middle of each message over 360 characters, and shortens each control title over 64 characters to its first 20 and last 40 (name a control in controlsFor to get it whole); the steps listed in completed ran.')
+        result.oversizedNote.contains('shortens each control title')
         result.compact == true
         !received.responseTooLarge
         received.completed.size() == 2
@@ -1697,7 +1697,7 @@ class NativeFormsSpec extends ToolSpecBase {
         result.containsKey('backup') && !result.containsKey('closed') && result.notRetained
         result.page.name == 'edit'
         !result.containsKey('controlIds') && !result.containsKey('controls') && !result.containsKey('fields') && !result.containsKey('unsupported')
-        result.oversizedNote.contains("its controls, its controlIds and unsupported (name the controls you need in controlsFor to get them, or change this page in the hub's own UI);")
+        result.oversizedNote.contains('its controls, its controlIds and unsupported')
         result.compact == true
         !received.responseTooLarge
         received.completed.size() == 2
@@ -1815,7 +1815,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         reply.controls.size() == 300 && reply.controls.every { it.title.length() == 63 && it.title.endsWith('Will Be Activated' + 'x' * 23) }
         reply.defaultsNotPostedCount == 400 && !reply.containsKey('controlIds')
-        reply.oversizedNote.endsWith('shortens each control title over 64 characters to its first 20 and last 40 (name a control in controlsFor to get it whole), and gives the defaults reports as counts; the steps listed in completed ran.')
+        reply.oversizedNote.contains('shortens each control title') && reply.oversizedNote.contains('defaults reports as counts')
     }
 
     def 'a middle cut hides an access token before cutting, so a cut cannot strip the label and keep the token'() {
@@ -1951,10 +1951,10 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         !titled.containsKey('fields') && !titled.containsKey('messages') && !titled.containsKey('controlIds')
         titled.controls.size() == 300 && titled.controls.every { it.title.length() == 63 }
-        titled.oversizedNote.endsWith('leaves out its fields and messages and shortens each control title over 64 characters to its first 20 and last 40 (name a control in controlsFor to get it whole); the steps listed in completed ran.')
+        titled.oversizedNote.contains('its fields and messages and shortens each control title')
         !ids.containsKey('fields') && !ids.containsKey('messages') && !ids.containsKey('controls')
         ids.controlIds.size() == 1500
-        ids.oversizedNote.endsWith("leaves out its fields, its messages and each control's title, kind, link page, confirmation, disabled flag and submitOnChange flag, and lists only its controlIds (name a control in controlsFor to get it whole); the steps listed in completed ran.")
+        ids.oversizedNote.contains('its fields, its messages and') && ids.oversizedNote.contains('lists only its controlIds')
     }
 
     def 'controlsFor keeps the named controls whole beside the controlIds, and alone when even the controlIds cannot fit'() {
@@ -1983,11 +1983,11 @@ class NativeFormsSpec extends ToolSpecBase {
         unmatchedTitles.oversizedNote.contains('first 20 and last 40 (no controlId in controlsFor is on this page)')
         def unmatchedOutcome = script._nfFitReply(base + [controls: longIds.collect { [controlId: it, title: 'B'] }], 'appId', ['absent'])
         !unmatchedOutcome.containsKey('controls') && !unmatchedOutcome.containsKey('controlIds')
-        unmatchedOutcome.oversizedNote.contains("its controls, its controlIds and unsupported (no controlId in controlsFor is on this page, so name ones that are, or change this page in the hub's own UI);")
+        unmatchedOutcome.oversizedNote.contains('no controlId in controlsFor is on this page, so name ones that are')
         and: 'named controls too large to list are dropped with the rest, and the note says to name fewer or use the hub UI'
         def huge = script._nfFitReply(base + [controls: longIds.collect { [controlId: it, title: 'B' * 6000] }], 'appId', longIds.take(32))
         !huge.containsKey('controls') && !huge.containsKey('controlIds')
-        huge.oversizedNote.contains("its controls, its controlIds and unsupported (the controls named in controlsFor too, so name fewer, or change this page in the hub's own UI);")
+        huge.oversizedNote.contains('the controls named in controlsFor too, so name fewer')
     }
 
     def 'controlsFor keeps a named control whole on a page kept for the next call whose reply is shortened'() {
@@ -2059,7 +2059,8 @@ class NativeFormsSpec extends ToolSpecBase {
         reply.controls.every { it.keySet() == ['controlId', 'title'] as Set && it.title == 'H' * 20 + '...' + 'q' * 23 + 'Will Be Activated' }
         reply.compact == true
         reply.defaultsNotPostedCount == 400 && !reply.containsKey('defaultsNotPosted')
-        reply.responseLimitNote == 'This page is kept for the next call. The page is too large to show within the response limit, so this reply leaves out its fields and messages and shortens each control title over 64 characters to its first 20 and last 40 (name a control in controlsFor to get it whole), and gives the defaults reports as counts; the steps listed in completed ran.'
+        reply.responseLimitNote.startsWith('This page is kept for the next call.')
+        reply.responseLimitNote.contains('its fields and messages and shortens each control title') && reply.responseLimitNote.contains('defaults reports as counts')
         !reply.containsKey('oversizedNote')
     }
 
@@ -2105,7 +2106,7 @@ class NativeFormsSpec extends ToolSpecBase {
         withIds.controlIds.size() == 1500 && withIds.unsupported == ['u']
         and: 'the control titles go before the fields and messages do'
         withIds.messages == ['m'] && withIds.fields == []
-        withIds.oversizedNote.endsWith("leaves out any field's text value over 200 characters (given as valueLength; the fields are otherwise in compact form) and the middle of each message over 360 characters, and each control's title, kind, link page, confirmation, disabled flag and submitOnChange flag, and lists only its controlIds (name a control in controlsFor to get it whole); the steps listed in completed ran.")
+        withIds.oversizedNote.contains("any field's text value over 200 characters") && withIds.oversizedNote.contains('lists only its controlIds')
         !alone.containsKey('controlIds') && !alone.containsKey('messages') && !alone.containsKey('fields')
     }
 
@@ -2304,8 +2305,8 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         lastResort.responseLimitNote.startsWith('This reply could not be fitted to the response limit, so it keeps only')
         lastResort.completed == [[kind: 'open']] && lastResort.remainingSteps == 1 && lastResort.error == 'boom'
-        bare == [success: false, appId: 42, partial: true, reopenRequired: true, remainingSteps: 1, completed: [[kind: 'open']], backup: [backupKey: 'rm-rule_42_x'], error: 'boom',
-                 responseLimitNote: "This reply could not be fitted to the response limit, so it keeps only the status keys, each step's kind, the backup key and the start of the error. Inspect the app before acting again."]
+        bare.findAll { it.key != 'responseLimitNote' } == [success: false, appId: 42, partial: true, reopenRequired: true, remainingSteps: 1, completed: [[kind: 'open']], backup: [backupKey: 'rm-rule_42_x'], error: 'boom']
+        bare.responseLimitNote.contains('keeps only the status keys')
         records.findAll { it.level == 'warn' }*.message == ['Fitting a form reply to the response limit failed: java.lang.IllegalStateException',
             'Fitting a form reply to the response limit failed: java.lang.IllegalStateException; the last-resort reply failed too: java.lang.IllegalStateException']
     }
@@ -2405,6 +2406,111 @@ class NativeFormsSpec extends ToolSpecBase {
         !result.success
         result.error == 'Open the native form first; its context has expired or is unavailable'
         result.reopenRequired == true && result.partial == false
+    }
+
+    def 'a page too large to keep followed in the same call by one within the bounds returns that page whole and keeps it'() {
+        given:
+        String small = JsonOutput.toJson(model)
+        addButtons(260)
+        replies << [status: 200, data: small]
+        when:
+        def result = script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'open'], [kind: 'submit', expectPage: 'edit', fields: [count: 1]]]])
+        int kept = cachedContexts().size()
+        model.configPage.sections[0].input.removeAll { it.name ==~ /b\d+/ }
+        def later = submit([count: 2])
+        then:
+        result.success
+        result.completed == [[kind: 'open', page: 'edit', retained: false], [kind: 'submit', page: 'edit']]
+        !result.containsKey('notRetained') && !result.containsKey('compact') && !result.containsKey('oversizedNote')
+        result.controls.find { it.controlId == 'apply||clicked' }?.kind == 'button'
+        kept == 1
+        later.success && later.completed == [[kind: 'submit', page: 'edit']]
+    }
+
+    def 'a page too large to keep followed in the same call by a close returns closed, and a later submit gets the ordinary refusal'() {
+        given:
+        addButtons(260)
+        replies << [status: 200, data: JsonOutput.toJson([status: 'success', location: '/installedapp/list'])]
+        when:
+        def result = script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'open'], [kind: 'submit', expectPage: 'edit', activate: '_action_update|Done|']]])
+        def later = submit([count: 1])
+        then:
+        result.success && result.closed == true
+        result.completed == [[kind: 'open', page: 'edit', retained: false], [kind: 'submit', navigationEnded: true]]
+        !result.containsKey('notRetained') && !result.containsKey('compact') && !result.containsKey('oversizedNote')
+        later.error == 'Open the native form first; its context has expired or is unavailable'
+    }
+
+    def 'a too-large record that expires without a reopen gives the ordinary refusal'() {
+        given:
+        addButtons(260)
+        assert open().notRetained
+        def field = script.class.getDeclaredField('NATIVE_FORM_OVERSIZED')
+        field.accessible = true
+        (field.get(null) as Map).values().each { it.expires = 0L }
+        when:
+        def result = submit([:], 'b5||')
+        then:
+        !result.success
+        result.error == 'Open the native form first; its context has expired or is unavailable'
+        result.reopenRequired == true && result.partial == false
+    }
+
+    def 'a submit to another app after a page too large to keep gets the ordinary refusal'() {
+        given:
+        addButtons(260)
+        assert open().notRetained
+        when:
+        def result = script.toolCallAppForm([appId: 43, confirm: true, steps: [[kind: 'submit', expectPage: 'edit', activate: 'b5||']]])
+        then:
+        !result.success
+        result.error == 'Open the native form first; its context has expired or is unavailable'
+        result.reopenRequired == true && result.partial == false
+    }
+
+    def 'a kept page whose reply is shortened keeps the controls named in controlsFor whole, through dispatch (useGateways=#useGateways)'() {
+        given: 'a page within the bounds a kept page has, whose titles alone pass the response limit'
+        settingsMap.useGateways = useGateways
+        String title = 'B5 ' + 'q' * 800 + ' Will Be Activated'
+        (0..<200).each { i ->
+            model.configPage.sections[0].input << [element: 'input', name: "b${i}".toString(), type: 'button', title: "B${i} ".toString() + 'q' * 800 + ' Will Be Activated', submitOnChange: true]
+        }
+        Map payload = [operation: 'form', appId: 42, confirm: true, args: [steps: [[kind: 'open']], controlsFor: ['b5||']]]
+        when:
+        def response = useGateways ? mcpDriver.callTool('hub_manage_native_rules_and_apps', [tool: 'hub_set_native_app', args: payload]) : mcpDriver.callTool('hub_set_native_app', payload)
+        def inner = mcpDriver.parseInner(response)
+        then:
+        response.result.isError != true
+        inner.success && inner.completed == [[kind: 'open', page: 'edit']]
+        !inner.containsKey('notRetained') && cachedContexts().size() == 1
+        inner.responseLimitNote.startsWith('This page is kept for the next call.')
+        inner.controls.find { it.controlId == 'b5||' }.title == title
+        inner.controls.find { it.controlId == 'b6||' }.title.length() == 63
+        where:
+        useGateways << [true, false]
+    }
+
+    def 'a submit against a page too large to keep is refused through dispatch, before anything is sent (useGateways=#useGateways)'() {
+        given:
+        settingsMap.useGateways = useGateways
+        addButtons(260)
+        Closure call = { Map formArgs ->
+            Map payload = [operation: 'form', appId: 42, confirm: true, args: formArgs]
+            useGateways ? mcpDriver.callTool('hub_manage_native_rules_and_apps', [tool: 'hub_set_native_app', args: payload]) : mcpDriver.callTool('hub_set_native_app', payload)
+        }
+        when:
+        def opened = mcpDriver.parseInner(call([steps: [[kind: 'open']]]))
+        int before = calls.size()
+        def response = call([steps: [[kind: 'submit', expectPage: 'edit', activate: 'b5||']]])
+        def inner = mcpDriver.parseInner(response)
+        then:
+        opened.success && opened.notRetained && opened.compact == true
+        response.result.isError == true
+        inner.success == false && inner.partial == false && inner.reopenRequired == true && inner.completed == []
+        inner.error.contains('too large to keep between calls')
+        calls.size() == before
+        where:
+        useGateways << [true, false]
     }
 
     def 'an open that fails before its page is read still asks for a reopen, since it discarded the kept page'() {

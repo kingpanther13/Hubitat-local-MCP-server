@@ -6856,6 +6856,8 @@ class TestRunner:
             # An input left unset is saved with the page's default, as the UI submits it.
             assert str(off_settings.get("luxOff")) == "100", \
                 f"luxOff should hold the page default 100, not blank: {off_settings.get('luxOff')}"
+
+            self._room_lighting_oversized_page(app_id)
         finally:
             dw = self._soft_write(
                 lambda: self.client.call_tool("hub_manage_native_rules_and_apps", {
@@ -6899,95 +6901,85 @@ class TestRunner:
             ids.append(found[label])
         return ids
 
-    @test("native_apps")
-    def test_set_native_app_room_lighting_oversized_page(self) -> None:
-        # A Room Lighting app with enough devices and modes has an onDevicesPage past the form engine's
-        # per-page bounds (256 controls / 24 KiB kept). Such a page runs within the call that returned it
-        # but is not kept for a later call: the reply says notRetained and lists controls compactly, a
-        # later submit is refused before anything is sent and says why, and the open, a per-mode button
-        # and both Dones in one call change exactly that one flag, which lives in app state.
+    def _room_lighting_oversized_page(self, app_id: Any) -> None:
+        # With enough devices and modes, onDevicesPage is past the form engine's per-page bounds (256 controls /
+        # 24 KiB kept). It runs within the call that returned it but is not kept for a later call: the reply says
+        # notRetained and lists controls compactly, a later submit is refused before anything is sent and says why,
+        # and the open, a per-mode button and both Dones in one call change exactly that one flag, in app state.
         modes = [str(m["id"]) for m in (self.client.call_tool("hub_list_modes", {}).get("modes") or [])]
         assert len(modes) >= 2, f"this scenario needs at least two hub modes: {modes}"
         # In a dimmer-only room each dimmer has six buttons per mode on onDevicesPage (sw, xo, on, sx, dm,
         # cx), so this many dimmers pass 256 controls whatever the mode count, without the 24 KiB bound.
         dimmers = self._ensure_scaffold_dimmers(256 // (6 * len(modes)) + 1)
-        label = f"{PREFIX}RoomLightsOversized"
-        cw = self._soft_write(
-            lambda: self._native_app("create", {"appType": "room_lighting", "name": label, "fields": {"roomDevsL": dimmers}}),
-            lambda: self._find_app_id_by_label(label),
-            "room_lighting create (oversized)",
-        )
-        if cw["relayDropped"]:
-            assert cw["committed"], f"room_lighting create lost to relay 504 and never committed ({label})"
-            app_id = cw["evidence"]
-        else:
-            app_id = cw["response"].get("appId")
-            assert app_id, f"room_lighting create did not return an appId: {cw['response']}"
-        self.created_native_app_ids.append(str(app_id))
+        wr = self._native_app("update", {"fields": {"roomDevsL": dimmers}}, app_id)
+        assert wr.get("success") is True, f"setting the room's dimmers failed: {wr}"
 
         def app_state() -> dict:
             cfg = self.client.call_tool("hub_read_apps_code", {
                 "tool": "hub_get_app_config", "args": {"appId": app_id, "summary": True, "includeStatus": True}})
             return {row.get("name"): row.get("value") for row in cfg.get("appState") or []}
 
-        try:
-            # Choosing Hub Modes and every mode turns onDevicesPage into one table per mode; the page the
-            # modes submit returns is past the bounds, and the same call carries on to both Dones.
-            setup = self._native_app_form(app_id, {"kind": "open", "page": "onDevicesPage", "from": "mainPage"},
-                                          {"kind": "submit", "expectPage": "onDevicesPage", "fields": {"schedTypeL": "Hub Modes"}},
-                                          {"kind": "submit", "expectPage": "onDevicesPage", "fields": {"modes": modes}},
-                                          {"kind": "submit", "expectPage": "onDevicesPage", "activate": "_action_previous|Done|"},
-                                          {"kind": "submit", "expectPage": "mainPage", "activate": "_action_update|Done|"})
-            assert setup["completed"][2].get("retained") is False, f"the all-modes page should be past the bounds: {setup['completed']}"
+        # Choosing Hub Modes and every mode turns onDevicesPage into one table per mode; the page the
+        # modes submit returns is past the bounds, and the same call carries on to both Dones.
+        setup = self._native_app_form(app_id, {"kind": "open", "page": "onDevicesPage", "from": "mainPage"},
+                                      {"kind": "submit", "expectPage": "onDevicesPage", "fields": {"schedTypeL": "Hub Modes"}},
+                                      {"kind": "submit", "expectPage": "onDevicesPage", "fields": {"modes": modes}},
+                                      {"kind": "submit", "expectPage": "onDevicesPage", "activate": "_action_previous|Done|"},
+                                      {"kind": "submit", "expectPage": "mainPage", "activate": "_action_update|Done|"})
+        assert setup["completed"][2].get("retained") is False, f"the all-modes page should be past the bounds: {setup['completed']}"
 
-            device, mode = dimmers[0], modes[0]
-            button_id = f"sw%7E{device}%7E{mode}||"
-            # controlsFor names a control the reply must return whole, whatever it has to shorten to fit.
-            opened = self._native_app("form", {"steps": [{"kind": "open", "page": "onDevicesPage", "from": "mainPage"}],
-                                               "controlsFor": [button_id]}, app_id)
-            assert opened.get("success") is True, f"native app form open failed: {opened}"
-            # Nothing closed the form: a page too large to keep says notRetained, not closed.
-            assert "closed" not in opened and opened.get("compact") is True, f"oversized reply shape: {sorted(opened)}"
-            assert "in one call" in str(opened.get("oversizedNote")), f"oversizedNote missing or changed: {opened.get('oversizedNote')}"
-            # A compact page's fields drop their descriptions (schedTypeL has one) but keep their value and options.
-            sched = self._native_app_field(opened, "schedTypeL")
-            assert "description" not in sched and sched.get("value") == "Hub Modes" and sched.get("options"), sched
-            assert opened["notRetained"]["controls"] > 256, opened["notRetained"]
-            assert all(set(c) <= {"controlId", "title", "kind", "page", "confirmation", "submitOnChange", "disabled"} for c in opened["controls"]), opened["controls"][:3]
-            button = next((c for c in opened["controls"] if c["controlId"] == button_id), None)
-            assert button and "Will Be Activated" in button["title"] and "..." not in button["title"], \
-                f"sw~{device}~{mode} not found whole, or not active: {button}"
+        device, mode = dimmers[0], modes[0]
+        button_id = f"sw%7E{device}%7E{mode}||"
+        # controlsFor names a control the reply must return whole, whatever it has to shorten to fit.
+        opened = self._native_app("form", {"steps": [{"kind": "open", "page": "onDevicesPage", "from": "mainPage"}],
+                                           "controlsFor": [button_id]}, app_id)
+        assert opened.get("success") is True, f"native app form open failed: {opened}"
+        # Nothing closed the form: a page too large to keep says notRetained, not closed.
+        assert "closed" not in opened and opened.get("compact") is True, f"oversized reply shape: {sorted(opened)}"
+        assert "in one call" in str(opened.get("oversizedNote")), f"oversizedNote missing or changed: {opened.get('oversizedNote')}"
+        # A compact page's fields drop their descriptions (schedTypeL has one) but keep their value and options.
+        sched = self._native_app_field(opened, "schedTypeL")
+        assert "description" not in sched and sched.get("value") == "Hub Modes" and sched.get("options"), sched
+        assert opened["notRetained"]["controls"] > 256, opened["notRetained"]
+        assert all(set(c) <= {"controlId", "title", "kind", "page", "confirmation", "submitOnChange", "disabled"} for c in opened["controls"]), opened["controls"][:3]
+        button = next((c for c in opened["controls"] if c["controlId"] == button_id), None)
+        assert button and "Will Be Activated" in button["title"] and "..." not in button["title"], \
+            f"sw~{device}~{mode} not found whole, or not active: {button}"
 
-            # Nothing is kept, so a later submit is refused before anything is sent, and says why.
-            later = self._native_app("form", {"steps": [{"kind": "submit", "expectPage": "onDevicesPage",
-                                                         "activate": button["controlId"]}]}, app_id, refused=True)
-            assert "too large to keep" in str(later.get("error")) and later.get("partial") is False, later
-            assert later.get("reopenRequired") is True, f"a refused submit with no kept page must ask for a reopen: {later}"
-            assert app_state()[f"capDevs{mode}"][device]["doAct"] is True, "a refused submit must not press the button"
+        # Nothing is kept, so a later submit is refused before anything is sent, and says why.
+        later = self._native_app("form", {"steps": [{"kind": "submit", "expectPage": "onDevicesPage",
+                                                     "activate": button["controlId"]}]}, app_id, refused=True)
+        assert "too large to keep" in str(later.get("error")) and later.get("partial") is False, later
+        assert later.get("reopenRequired") is True, f"a refused submit with no kept page must ask for a reopen: {later}"
+        assert app_state()[f"capDevs{mode}"][device]["doAct"] is True, "a refused submit must not press the button"
 
-            self._native_app_form(app_id, {"kind": "open", "page": "onDevicesPage", "from": "mainPage"},
-                                  {"kind": "submit", "expectPage": "onDevicesPage", "activate": button["controlId"]},
-                                  {"kind": "submit", "expectPage": "onDevicesPage", "activate": "_action_previous|Done|"},
-                                  {"kind": "submit", "expectPage": "mainPage", "activate": "_action_update|Done|"})
-            state = app_state()
-            assert state[f"capDevs{mode}"][device]["doAct"] is False, f"the pressed flag did not change: {state[f'capDevs{mode}'][device]}"
-            others = [(m, d) for m in modes for d in dimmers if (m, d) != (mode, device) and state[f"capDevs{m}"][d]["doAct"] is not True]
-            assert not others, f"only the pressed flag may change: {others}"
-        finally:
-            dw = self._soft_write(
-                lambda: self.client.call_tool("hub_manage_native_rules_and_apps", {
-                    "tool": "hub_delete_native_app", "args": {"appId": app_id, "force": True, "confirm": True}}),
-                lambda: not self._app_still_present(app_id),
-                "room_lighting delete (oversized)",
-            )
-            if not dw["relayDropped"] or dw["committed"]:
-                self._untrack_native_app(app_id)
+        # The page too large to keep is followed by mainPage, which is kept, and then by the close: the reply is
+        # the closed form's, with nothing left over from the page too large to keep.
+        pressed = self._native_app_form(app_id, {"kind": "open", "page": "onDevicesPage", "from": "mainPage"},
+                                        {"kind": "submit", "expectPage": "onDevicesPage", "activate": button["controlId"]},
+                                        {"kind": "submit", "expectPage": "onDevicesPage", "activate": "_action_previous|Done|"},
+                                        {"kind": "submit", "expectPage": "mainPage", "activate": "_action_update|Done|"})
+        steps = pressed.get("completed") or []
+        assert [s.get("retained") for s in steps[:2]] == [False, False] and "retained" not in steps[2] \
+            and steps[2].get("page") == "mainPage" and steps[3].get("navigationEnded") is True, f"completed: {steps}"
+        assert pressed.get("closed") is True and not {"notRetained", "compact", "oversizedNote"} & set(pressed), \
+            f"the closed reply kept the page too large to keep: {sorted(pressed)}"
+        state = app_state()
+        assert state[f"capDevs{mode}"][device]["doAct"] is False, f"the pressed flag did not change: {state[f'capDevs{mode}'][device]}"
+        others = [(m, d) for m in modes for d in dimmers if (m, d) != (mode, device) and state[f"capDevs{m}"][d]["doAct"] is not True]
+        assert not others, f"only the pressed flag may change: {others}"
 
-    OVERSIZED_FORM_APP: ClassVar[str] = """definition(name: "Deadman Test Target Oversized Form", namespace: "mcptest",
-    author: "ci", description: "Throwaway app code whose page is too large for one tool reply", category: "Utility",
+    FORM_PAGES_APP: ClassVar[str] = """definition(name: "Deadman Test Target Form Pages", namespace: "mcptest",
+    author: "ci", description: "Throwaway app code whose pages give form replies too large to send whole", category: "Utility",
     iconUrl: "", iconX2Url: "")
 
-preferences { page(name: "bigPage") }
+preferences {
+    page(name: "bigPage")
+    page(name: "keptPage")
+    page(name: "widePage")
+    page(name: "closedPage")
+    page(name: "failPage")
+}
 
 def bigPage() {
     dynamicPage(name: "bigPage", title: "Oversized form", install: true, uninstall: true) {
@@ -7001,31 +6993,95 @@ def bigPage() {
     }
 }
 
-def appButtonHandler(String name) { state.pressed = name }
+def keptPage() {
+    dynamicPage(name: "keptPage", title: "Kept but large", install: true, uninstall: true) {
+        section {
+            paragraph "BIG " + ('"' * 30000)
+            input "press", "button", title: "Press (pressed: ${state.presses ?: 0})"
+        }
+    }
+}
+
+def widePage() {
+    dynamicPage(name: "widePage", title: "Kept with long titles", install: true, uninstall: true) {
+        section {
+            (0..<180).each { i ->
+                input "w${i}", "button", title: "\\"W${i}\\" " + ('"q" ' * 100) + (state.pressed == "w${i}" ? "Is Pressed" : "Not Pressed")
+            }
+        }
+    }
+}
+
+def closedPage() {
+    dynamicPage(name: "closedPage", title: "Many defaults", install: true, uninstall: true) {
+        section {
+            (0..<250).each { i -> input "d${i}_" + ('n' * 450), "text", title: "D${i}", defaultValue: "v", required: false }
+        }
+    }
+}
+
+def failPage() {
+    if (state.fail) throw new IllegalStateException("LONGERR " + ('"' * 30000) + " clientTokens " + ('"' * 1000) + ' {"token":"c0ffee00-1111-2222-3333-444455556666"} ')
+    dynamicPage(name: "failPage", title: "Long error", install: true, uninstall: true) {
+        section {
+            input "arm", "button", title: "Arm the failure"
+        }
+    }
+}
+
+def appButtonHandler(String name) {
+    if (name == "press") state.presses = (state.presses ?: 0) + 1
+    else if (name == "arm") state.fail = true
+    else state.pressed = name
+}
 def installed() {}
 def updated() {}
 """
 
-    @test("native_apps")
-    def test_set_native_app_form_reply_past_the_response_limit(self) -> None:
-        # A page too large to keep whose compact reply would still pass the response limit: the server would replace
-        # the whole result, losing which steps ran, so the form returns the fields, the messages and the controls with
-        # their titles shortened to the head and tail instead. The throwaway app's page has a text input, a status
-        # paragraph and 300 buttons with long, quote-heavy titles that end in the button's state, and records the
-        # button pressed.
-        code_id = instance_id = None
-        try:
-            # A unique name, so a re-run after a lost create reply doesn't collide with the leftover class.
-            source = self.OVERSIZED_FORM_APP.replace("Oversized Form", f"Oversized Form-{time.time_ns()}", 1)
-            created = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"source": source, "confirm": True}})
-            code_id = created.get("appId")
-            assert code_id, f"creating the oversized form app code failed: {created}"
-            inst = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"codeAppId": code_id, "confirm": True}})
-            instance_id = inst.get("instanceAppId")
-            assert inst.get("committed") is True and instance_id, f"creating the oversized form app instance failed: {inst}"
+    def _create_throwaway_app(self, source: str, made: dict) -> Any:
+        """Creates app code from source, under a unique name so a re-run after a lost create reply does not
+        collide, and one instance of it; records each id in made as soon as it exists, for the cleanup."""
+        unique = source.replace('", namespace: "mcptest"', f'-{time.time_ns()}", namespace: "mcptest"', 1)
+        created = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"source": unique, "confirm": True}})
+        made["code"] = created.get("appId")
+        assert made["code"], f"creating the throwaway app code failed: {created}"
+        inst = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"codeAppId": made["code"], "confirm": True}})
+        made["instance"] = inst.get("instanceAppId")
+        assert inst.get("committed") is True and made["instance"], f"creating the throwaway app instance failed: {inst}"
+        return made["instance"]
 
-            result = self._native_app("form", {"steps": [{"kind": "open"}, {"kind": "submit", "expectPage": "bigPage", "activate": "b7||"}]},
-                                      instance_id, tolerant=True)
+    def _delete_throwaway_app(self, made: dict) -> None:
+        if made.get("instance"):
+            try:
+                self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_delete_native_app", "args": {
+                    "appId": made["instance"], "force": True, "confirm": True}})
+            except (McpError, McpToolError, requests.HTTPError) as exc:
+                print(f"  [WARN] throwaway app cleanup: delete instance {made['instance']} failed: {exc}")
+        if made.get("code"):
+            try:
+                self.client.call_tool("hub_manage_code", {"tool": "hub_delete_item", "args": {
+                    "type": "app", "itemId": made["code"], "confirm": True}})
+            except (McpError, McpToolError, requests.HTTPError) as exc:
+                print(f"  [WARN] throwaway app cleanup: delete code {made['code']} failed: {exc}")
+
+    @test("native_apps")
+    def test_set_native_app_form_replies_past_the_response_limit(self) -> None:
+        # Form replies the server would replace whole for their size, losing which steps ran, on one throwaway app
+        # whose pages are opened with page:. bigPage is too large to keep and its compact reply too large to send;
+        # keptPage and widePage are kept but their replies are too large; closedPage's Done closes the form with
+        # every input's default posted; failPage, once armed, fails with an error too long for one reply.
+        made: dict = {}
+        try:
+            app_id = self._create_throwaway_app(self.FORM_PAGES_APP, made)
+
+            def app_state() -> dict:
+                status = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": app_id, "summary": True, "includeStatus": True}})
+                return {row.get("name"): row.get("value") for row in status.get("appState") or []}
+
+            # bigPage: a text input, a status paragraph and 300 buttons with long, quote-heavy titles ending in the
+            # button's state; the reply keeps the fields and messages and shortens the titles to head and tail.
+            result = self._native_app("form", {"steps": [{"kind": "open", "page": "bigPage"}, {"kind": "submit", "expectPage": "bigPage", "activate": "b7||"}]},
+                                      app_id, tolerant=True)
             assert not result.get("responseTooLarge"), f"the reply was replaced for its size: {result}"
             assert result.get("success") is True, f"native app form steps failed: {result}"
             assert (result.get("page") or {}).get("name") == "bigPage", f"the reply should name the page: {result.get('page')}"
@@ -7047,60 +7103,12 @@ def updated() {}
             note = str(result.get("oversizedNote"))
             assert "shortens each control title" in note and "the fields are otherwise in compact form" in note, \
                 f"oversizedNote should say the titles were shortened and the fields kept: {note}"
-            status = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance_id, "summary": True, "includeStatus": True}})
-            pressed = {row.get("name"): row.get("value") for row in status.get("appState") or []}.get("pressed")
-            assert pressed == "b7", f"the pressed button did not run: state.pressed={pressed!r}"
-        finally:
-            if instance_id:
-                try:
-                    self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_delete_native_app", "args": {
-                        "appId": instance_id, "force": True, "confirm": True}})
-                except (McpError, McpToolError, requests.HTTPError) as exc:
-                    print(f"  [WARN] oversized form cleanup: delete instance {instance_id} failed: {exc}")
-            if code_id:
-                try:
-                    self.client.call_tool("hub_manage_code", {"tool": "hub_delete_item", "args": {
-                        "type": "app", "itemId": code_id, "confirm": True}})
-                except (McpError, McpToolError, requests.HTTPError) as exc:
-                    print(f"  [WARN] oversized form cleanup: delete code {code_id} failed: {exc}")
+            assert app_state().get("pressed") == "b7", f"the pressed button did not run: {app_state().get('pressed')!r}"
 
-    KEPT_LARGE_PAGE_APP: ClassVar[str] = """definition(name: "Deadman Test Target Kept Large Page", namespace: "mcptest",
-    author: "ci", description: "Throwaway app code whose small, kept page has a reply too large to send whole", category: "Utility",
-    iconUrl: "", iconX2Url: "")
-
-preferences { page(name: "keptPage") }
-
-def keptPage() {
-    dynamicPage(name: "keptPage", title: "Kept but large", install: true, uninstall: true) {
-        section {
-            paragraph "BIG " + ('"' * 30000)
-            input "press", "button", title: "Press (pressed: ${state.pressed ?: 0})"
-        }
-    }
-}
-
-def appButtonHandler(String name) { if (name == "press") state.pressed = (state.pressed ?: 0) + 1 }
-def installed() {}
-def updated() {}
-"""
-
-    @test("native_apps")
-    def test_set_native_app_form_kept_page_past_the_response_limit(self) -> None:
-        # A page small enough to keep between calls whose reply is still too large (a 30,000-quote paragraph): the
-        # server would replace the whole reply, losing completed, so the form shortens it and keeps the page's context;
-        # a later call then submits against that kept page without reopening it.
-        code_id = instance_id = None
-        try:
-            source = self.KEPT_LARGE_PAGE_APP.replace("Kept Large Page", f"Kept Large Page-{time.time_ns()}", 1)
-            created = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"source": source, "confirm": True}})
-            code_id = created.get("appId")
-            assert code_id, f"creating the kept-page app code failed: {created}"
-            inst = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"codeAppId": code_id, "confirm": True}})
-            instance_id = inst.get("instanceAppId")
-            assert inst.get("committed") is True and instance_id, f"creating the kept-page app instance failed: {inst}"
-
-            first = self._native_app("form", {"steps": [{"kind": "open"}, {"kind": "submit", "expectPage": "keptPage", "activate": "press||"}]},
-                                     instance_id, tolerant=True)
+            # keptPage: small enough to keep, but a 30,000-quote paragraph makes its reply too large, so the reply
+            # leaves out the messages and the page stays kept: a later call submits against it without reopening.
+            first = self._native_app("form", {"steps": [{"kind": "open", "page": "keptPage"}, {"kind": "submit", "expectPage": "keptPage", "activate": "press||"}]},
+                                     app_id, tolerant=True)
             assert not first.get("responseTooLarge"), f"the kept-page reply was replaced for its size: {sorted(first)}"
             assert first.get("success") is True and [s.get("kind") for s in first.get("completed") or []] == ["open", "submit"], \
                 f"the kept-page reply lost its outcome: {first.get('completed')}"
@@ -7112,65 +7120,46 @@ def updated() {}
                 f"the fields should stay whole, without the messages: {sorted(first)}"
 
             second = self._native_app("form", {"steps": [{"kind": "submit", "expectPage": "keptPage", "activate": "press||"}]},
-                                      instance_id, tolerant=True)
+                                      app_id, tolerant=True)
             assert not second.get("responseTooLarge"), f"the second kept-page reply was replaced for its size: {sorted(second)}"
             assert second.get("success") is True, f"a submit against the kept page failed: {sorted(second)}"
             title = next((str(c.get("title")) for c in second.get("controls") or [] if c.get("controlId") == "press||"), "")
             assert "pressed: 2" in title, f"the second press should run against the kept page: {title!r}"
-        finally:
-            if instance_id:
-                try:
-                    self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_delete_native_app", "args": {
-                        "appId": instance_id, "force": True, "confirm": True}})
-                except (McpError, McpToolError, requests.HTTPError) as exc:
-                    print(f"  [WARN] kept-page cleanup: delete instance {instance_id} failed: {exc}")
-            if code_id:
-                try:
-                    self.client.call_tool("hub_manage_code", {"tool": "hub_delete_item", "args": {
-                        "type": "app", "itemId": code_id, "confirm": True}})
-                except (McpError, McpToolError, requests.HTTPError) as exc:
-                    print(f"  [WARN] kept-page cleanup: delete code {code_id} failed: {exc}")
 
-    LONG_ERROR_FORM_APP: ClassVar[str] = """definition(name: "Deadman Test Target Long Page Error", namespace: "mcptest",
-    author: "ci", description: "Throwaway app code whose page fails with an error too long for one tool reply", category: "Utility",
-    iconUrl: "", iconX2Url: "")
+            # widePage: kept, but its 180 long titles alone pass the limit, so they are shortened, except the one
+            # named in controlsFor, which comes back whole; a later call presses it against the kept page.
+            wide = self._native_app("form", {"steps": [{"kind": "open", "page": "widePage"}], "controlsFor": ["w5||"]}, app_id, tolerant=True)
+            assert not wide.get("responseTooLarge") and wide.get("success") is True, f"the widePage reply failed: {sorted(wide)}"
+            assert "notRetained" not in wide and [s.get("retained", True) for s in wide.get("completed") or []] == [True], \
+                f"widePage should be kept: {wide.get('completed')}"
+            assert str(wide.get("responseLimitNote")).startswith("This page is kept for the next call."), wide.get("responseLimitNote")
+            titles = {c.get("controlId"): str(c.get("title")) for c in wide.get("controls") or []}
+            assert titles.get("w5||", "").startswith('"W5" ') and titles["w5||"].endswith("Not Pressed") and len(titles["w5||"]) > 63, \
+                f"w5, named in controlsFor, should come back whole: {titles.get('w5||', '')[:80]!r}"
+            assert 0 < len(titles.get("w6||", "")) <= 63, f"w6's title should be shortened: {titles.get('w6||', '')[:80]!r}"
+            wide_again = self._native_app("form", {"steps": [{"kind": "submit", "expectPage": "widePage", "activate": "w5||"}],
+                                                   "controlsFor": ["w5||"]}, app_id, tolerant=True)
+            w5 = next((str(c.get("title")) for c in wide_again.get("controls") or [] if c.get("controlId") == "w5||"), "")
+            assert wide_again.get("success") is True and w5.endswith("Is Pressed") and len(w5) > 63, \
+                f"pressing w5 against the kept page should show its whole new title: {sorted(wide_again)} {w5[-40:]!r}"
 
-preferences { page(name: "mainPage") }
+            # closedPage: its Done closes the form and posts the default of each of its 250 long-named inputs; the
+            # closed reply gives the defaults reports as counts.
+            done = self._native_app("form", {"steps": [{"kind": "open", "page": "closedPage"},
+                                                       {"kind": "submit", "expectPage": "closedPage", "activate": "_action_update|Done|"}]},
+                                    app_id, tolerant=True)
+            assert not done.get("responseTooLarge") and done.get("success") is True, f"the closed reply failed: {sorted(done)}"
+            assert done.get("closed") is True and [s.get("kind") for s in done.get("completed") or []] == ["open", "submit"], \
+                f"the closed reply lost its outcome: {done.get('completed')}"
+            assert done.get("defaultsPostedCount") == 250 and "defaultsPosted" not in done, \
+                f"the closed reply should count the posted defaults: { {k: done.get(k) for k in ('defaultsPostedCount', 'responseLimitNote')} }"
 
-def mainPage() {
-    if (state.fail) throw new IllegalStateException("LONGERR " + ('"' * 30000))
-    dynamicPage(name: "mainPage", title: "Long error", install: true, uninstall: true) {
-        section {
-            input "arm", "button", title: "Arm the failure"
-        }
-    }
-}
-
-def appButtonHandler(String name) { if (name == "arm") state.fail = true }
-def installed() {}
-def updated() {}
-"""
-
-    @test("native_apps")
-    def test_set_native_app_form_failure_past_the_response_limit(self) -> None:
-        # A page error too long for one reply: the server would replace the whole failure reply, losing completed and
-        # remainingSteps, so the form cuts the middle of the error instead. The same long error must not reach
-        # hub_get_info through recentWrites either. The throwaway app's page fails once its arm button is pressed;
-        # 30,000 quotes stay within what the hub can render but pass the limit once escaped.
-        code_id = instance_id = None
-        try:
-            source = self.LONG_ERROR_FORM_APP.replace("Long Page Error", f"Long Page Error-{time.time_ns()}", 1)
-            created = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"source": source, "confirm": True}})
-            code_id = created.get("appId")
-            assert code_id, f"creating the long-error form app code failed: {created}"
-            inst = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"codeAppId": code_id, "confirm": True}})
-            instance_id = inst.get("instanceAppId")
-            assert inst.get("committed") is True and instance_id, f"creating the long-error form app instance failed: {inst}"
-
+            # failPage: once armed it fails with an error too long for one reply, so the error is cut in the middle,
+            # keeping the advice at its end; the same long error must not reach hub_get_info through recentWrites.
             # Arming re-renders the page, which may already fail; only the next open's reply is checked.
-            self._native_app("form", {"steps": [{"kind": "open"}, {"kind": "submit", "expectPage": "mainPage", "activate": "arm||"}]},
-                             instance_id, tolerant=True)
-            result = self._native_app("form", {"steps": [{"kind": "open"}]}, instance_id, tolerant=True)
+            self._native_app("form", {"steps": [{"kind": "open", "page": "failPage"}, {"kind": "submit", "expectPage": "failPage", "activate": "arm||"}]},
+                             app_id, tolerant=True)
+            result = self._native_app("form", {"steps": [{"kind": "open", "page": "failPage"}]}, app_id, tolerant=True)
             assert not result.get("responseTooLarge"), f"the failure reply was replaced for its size: {sorted(result)}"
             assert result.get("success") is False and result.get("completed") == [] and result.get("remainingSteps") == 1, \
                 f"the failure reply lost its outcome: { {k: result.get(k) for k in ('success', 'completed', 'remainingSteps')} }"
@@ -7181,22 +7170,46 @@ def updated() {}
 
             info = self.client.call_tool("hub_get_info", {})
             assert not info.get("responseTooLarge"), f"hub_get_info was replaced for its size: {info}"
-            rows = [r for r in info.get("recentWrites") or [] if str(r.get("appId")) == str(instance_id)]
-            assert rows, f"recentWrites has no row for app {instance_id}: {info.get('recentWrites')}"
+            rows = [r for r in info.get("recentWrites") or [] if str(r.get("appId")) == str(app_id)]
+            assert rows, f"recentWrites has no row for app {app_id}: {info.get('recentWrites')}"
             assert all(len(str(r.get("error") or "")) < 600 for r in rows), f"recentWrites kept a long error: {rows}"
         finally:
-            if instance_id:
-                try:
-                    self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_delete_native_app", "args": {
-                        "appId": instance_id, "force": True, "confirm": True}})
-                except (McpError, McpToolError, requests.HTTPError) as exc:
-                    print(f"  [WARN] long-error form cleanup: delete instance {instance_id} failed: {exc}")
-            if code_id:
-                try:
-                    self.client.call_tool("hub_manage_code", {"tool": "hub_delete_item", "args": {
-                        "type": "app", "itemId": code_id, "confirm": True}})
-                except (McpError, McpToolError, requests.HTTPError) as exc:
-                    print(f"  [WARN] long-error form cleanup: delete code {code_id} failed: {exc}")
+            self._delete_throwaway_app(made)
+
+    @test("native_apps", ephemeral_only=True)
+    def test_set_native_app_form_cut_error_hides_tokens(self) -> None:
+        """A client token always reads access tokens hidden. failPage's error is too long for one reply, so it is cut
+        in the middle, and the cut drops the clientTokens name that marks the token after it; the token is hidden
+        anyway. Ephemeral lane only: the client token is a live secret, scrubbed there."""
+        def manage(operation: dict) -> Any:
+            return self.client.call_tool("hub_manage_mcp", {"tool": "hub_update_mcp_settings",
+                                         "args": {"clientToken": operation, "confirm": True}})
+
+        label = f"{PREFIX}CutClient"
+        for stale in [c["clientId"] for c in manage({"action": "list"}).get("clients", []) if c.get("label") == label]:
+            manage({"action": "revoke", "clientId": stale})
+        made: dict = {}
+        client_id = None
+        try:
+            app_id = self._create_throwaway_app(self.FORM_PAGES_APP, made)
+            self._native_app("form", {"steps": [{"kind": "open", "page": "failPage"}, {"kind": "submit", "expectPage": "failPage", "activate": "arm||"}]},
+                             app_id, tolerant=True)
+            created = manage({"action": "create", "label": label, "access": {"tools": ["hub_set_native_app"]}})
+            assert created.get("success") is True, {k: v for k, v in created.items() if k not in ("token", "localUrl", "cloudUrl")}
+            client_id = created["clientId"]
+            _ephemeral_literals.add(created["token"])
+            client = HubitatMcpClient(self.client.hub_url, self.client.app_id, created["token"])
+            client.session.trust_env = False
+            result = client.call_tool_result("hub_manage_native_rules_and_apps", {"tool": "hub_set_native_app", "args": {
+                "operation": "form", "appId": int(app_id), "args": {"steps": [{"kind": "open", "page": "failPage"}]}, "confirm": True}})
+            error = str(result.get("error"))
+            assert result.get("success") is False and "characters cut to fit the response limit" in error and "clientTokens" not in error, \
+                f"the error should be cut past its clientTokens name: {error[:120]!r} ... {error[-200:]!r}"
+            assert "c0ffee00-1111-2222-3333-444455556666" not in json.dumps(result), f"the token survived the cut: {error[-200:]!r}"
+        finally:
+            if client_id:
+                manage({"action": "revoke", "clientId": client_id})
+            self._delete_throwaway_app(made)
 
     PASSWORD_SNAPSHOT_APP: ClassVar[str] = """definition(name: "Deadman Test Target Password Snapshot", namespace: "mcptest",
     author: "ci", description: "Throwaway app code for the pre-write snapshot password check", category: "Utility",
