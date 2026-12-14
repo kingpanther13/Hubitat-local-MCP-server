@@ -191,19 +191,21 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.note.contains("hub_set_rule(operation:'update', ruleId:91")
     }
 
-    def 'a create drops the caller cached form context of the parent page it changed'() {
+    def 'a create drops every caller cached form context of the parent page it changed, and leaves other apps'() {
         given:
         parentAt(40L, 'notifierChild', 'Notifier')
         childAt(90L, 40L, 'Notifier', [page(90L, notifierInputs()),
             page(90L, notifierInputs(), [label: 'N', installed: true, settings: [origLabel: 'N']])])
         sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()] = [appId: 40L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS').anotherCaller = [appId: 40L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS').otherApp = [appId: 41L, page: [name: 'mainPage']]
 
         when:
         def result = create([appType: 'notifier', name: 'N'])
 
         then:
         result.success
-        !sharedMap('NATIVE_FORM_CONTEXTS').containsKey(script._nfCallerKey())
+        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['otherApp'] as Set
     }
 
     def 'a parent page without a create control for the type refuses before anything is created'() {
@@ -219,6 +221,20 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.error.contains('Notifier Plus')
         raws.isEmpty()
         posts.isEmpty()
+    }
+
+    def 'a create refused before it writes leaves every caller form of the parent open'() {
+        given:
+        pages['/installedapp/configure/json/40'] = page(40L, [[element: 'app', namespace: 'hubitat', appName: 'Notifier Plus', name: 'other', appId: 40L]])
+        sharedMap('NATIVE_FORM_CONTEXTS').anotherCaller = [appId: 40L, page: [name: 'mainPage']]
+
+        when:
+        def result = create([appType: 'notifier', name: 'N'])
+
+        then:
+        !result.success
+        posts.isEmpty()
+        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['anotherCaller'] as Set
     }
 
     @Unroll
@@ -882,6 +898,9 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         pages['/installedapp/configure/json/60'] = controllerPage([setButton('1 held'), addButton()])
         replies['/installedapp/update/json'] = [openedRule(95L)]
 
+        sharedMap('NATIVE_FORM_CONTEXTS').anotherCaller = [appId: 60L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS').otherApp = [appId: 61L, page: [name: 'mainPage']]
+
         when:
         def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'held'])
 
@@ -889,6 +908,9 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.success
         result.appId == 95L
         posts*.body*.stateAttribute == ['setBut', null]
+
+        and: 'every caller form of the controller it changed ends'
+        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['otherApp'] as Set
     }
 
     def 'a button number the Add Button picker does not offer is refused after the page Cancel'() {
@@ -919,6 +941,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         controller(typeName)
         pages['/installedapp/configure/json/60'] = controllerPage(inputs)
 
+        sharedMap('NATIVE_FORM_CONTEXTS').anotherCaller = [appId: 60L, page: [name: 'mainPage']]
+
         when:
         create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
 
@@ -926,6 +950,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         def e = thrown(IllegalArgumentException)
         e.message.contains(message)
         posts.isEmpty()
+        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['anotherCaller'] as Set
 
         where:
         label                     | typeName                | inputs                              | message

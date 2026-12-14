@@ -3106,6 +3106,7 @@ private Map _naCreate(Map args) {
     try { _nfAcquire(parentId) }
     catch (IllegalStateException busy) { return _naBusy(busy, [appType: type], guide) }
     Long childId = null
+    boolean attempted = false
     try {
         Map child = null
         Map supplied = new LinkedHashMap(args.get('fields') ?: [:])
@@ -3129,6 +3130,7 @@ private Map _naCreate(Map args) {
                 return [success: false, appType: type, error: "The ${reg.parentTypeName} page offers no control that creates ${reg.appName}; it offers ${offered ?: 'none'}. Nothing was created.".toString(),
                         note: "Open the ${reg.parentTypeName} app with operation:'form' to see what it offers.${guide}".toString()]
             }
+            attempted = true
             Map made = _nfExecute(parentId, _nfPrepare(parentId, parent, [:], create.controlId, 'hub_set_native_app'))
             if (made.createdMismatch) {
                 // The id is the hub's redirect target, not necessarily an app this call made, so it is reported, never deleted.
@@ -3220,7 +3222,11 @@ private Map _naCreate(Map args) {
         }
         result.note = notes.join(' ') + guide
         return result
-    } finally { _nfForget(parentId); _nfRelease(parentId) }
+    } finally {
+        // Creating a child changes the parent's page, so every caller's form of it ends; a create refused before then leaves them.
+        if (attempted) _nfDropAppContexts(parentId)
+        _nfRelease(parentId)
+    }
 }
 
 private Map _naSetBut(Map context, String name) { context.controls.values().find { it.kind == 'button' && it.stateAttribute == 'setBut' && it.name == name } }
@@ -3299,7 +3305,10 @@ private Map _naCreateButtonRule(Map args) {
             ". Open it with hub_set_native_app(operation:'form', appId:${controllerId}, args:{steps:[{kind:'open'}]}, confirm:true) before retrying" +
             (backup?.backupKey ? "; hub_restore_backup(backupKey:'${backup.backupKey}') returns it to its state before this call." : '.') + guide).toString()
         return partial
-    } finally { _nfForget(controllerId); _nfRelease(controllerId) }
+    } finally {
+        if (attempted) _nfDropAppContexts(controllerId)
+        _nfRelease(controllerId)
+    }
 }
 
 // What the browser does on an app's page: set the fields, press the page's Done, and on a sub-page
