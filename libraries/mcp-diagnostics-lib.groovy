@@ -2765,7 +2765,8 @@ def toolCallMatter(args) {
                 _requireDeviceToolAccess(deviceId)
                 // The hub answers 200 with an empty body for any id, so the id is checked against its Matter device list first.
                 def fabric = _radioGetSafe("/hub/matterDetails/json")
-                def paired = (fabric instanceof Map && fabric.devices instanceof List) ? fabric.devices : null
+                // With Matter off the details carry no devices key at all.
+                def paired = !(fabric instanceof Map) || fabric.containsKey("error") ? null : (fabric.devices instanceof List ? fabric.devices : [])
                 if (paired == null || !paired.any { it instanceof Map && it.id?.toString() == deviceId }) {
                     return [success: false, action: action, deviceId: deviceId,
                             error: paired == null ? "The hub's Matter device list could not be read; nothing was unpaired." : "Device ${deviceId} is not a Matter device on this hub; nothing was unpaired.",
@@ -3347,7 +3348,7 @@ def _getAllToolDefinitions_partDiagnostics() {
                 type: "object",
                 properties: [
                     enabled: [type: "boolean", description: "Enable (true) or disable (false) the Z-Wave radio."],
-                    region: [type: "string", description: "Z-Wave RF region (e.g. 'US', 'EU'). Must match a region your hub hardware supports."],
+                    region: [type: "string", description: "Z-Wave RF region (e.g. 'US', 'EU').[[FLAT_TRIM]] Must match a region your hub hardware supports.[[/FLAT_TRIM]]"],
                     longRangeChannel: [type: "integer", enum: [0, 1, 255], description: "Z-Wave Long Range channel: 255=Auto, 0=Channel A, 1=Channel B (US_LR hubs)."],
                     zwaveJs: [type: "boolean", description: "true=Z-Wave JS, false=legacy stack. REBOOTS the hub.[[FLAT_TRIM]] Send alone with confirm=true.[[/FLAT_TRIM]]"],
                     confirm: [type: "boolean", description: "Required true to DISABLE the radio or switch the stack (backup <24h also enforced)."]
@@ -3365,7 +3366,7 @@ def _getAllToolDefinitions_partDiagnostics() {
                     powerLevel: [description: "Zigbee transmit power level (hub-dependent dBm scale). Set together with channel."],
                     rebuildOnReboot: [type: "boolean", description: "Radio setting: rebuild the Zigbee network on each hub reboot."],
                     pingInactive: [type: "boolean", description: "Radio setting: keep-alive ping inactive Zigbee devices."],
-                    pingDevice: [type: "object", description: "Toggle keep-alive ping for one authorized device: {deviceId: numeric Hubitat device ID, enabled}. Allowlist bypass permits unselected devices."],
+                    pingDevice: [type: "object", description: "Toggle keep-alive ping for one authorized device: {deviceId: numeric Hubitat device ID, enabled}.[[FLAT_TRIM]] Allowlist bypass permits unselected devices.[[/FLAT_TRIM]]"],
                     confirm: [type: "boolean", description: "Required true to DISABLE the radio (backup <24h also enforced)."]
                 ]
             ]

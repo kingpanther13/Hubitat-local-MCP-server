@@ -1949,6 +1949,7 @@ class RadioGatewaySpec extends ToolSpecBase {
         'node id, not id'     | JsonOutput.toJson([devices: [[id: 9, nodeId: '42']]])                | 'is not a Matter device on this hub'
         'no Matter devices'   | JsonOutput.toJson([enabled: false, devices: []])                     | 'is not a Matter device on this hub'
         'list unreadable'     | '<html>Login</html>'                                                 | 'could not be read'
+        'Matter off, no list' | JsonOutput.toJson([enabled: false, installed: false])               | 'is not a Matter device on this hub'
     }
 
     def "hub_call_matter unpair reports a thrown hub fault as success:false"() {
