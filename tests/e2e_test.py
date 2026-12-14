@@ -6941,6 +6941,7 @@ def pageMore() {
             input "note2", "text", title: "Second note", required: false
             input "usePassword", "bool", title: "Use password", required: false
             input "authToken2", "text", title: "Second token", required: false
+            input "valToken.1", "text", title: "Token", required: false
         }
     }
 }
@@ -7033,16 +7034,20 @@ def updated() {}
             for where, text in (("configPageError", boom_config.get("configPageError")), ("the form", boom_form.get("error")),
                                 ("the update", boom_update.get("error"))):
                 assert "***redacted (password)***" in str(text), f"{where} did not carry the masked page error: {text}"
-            # A toggle beside a credential holding the same word reads as stored, in the page and in the form.
-            same = self._native_app("update", {"fields": {"authToken2": "true"}, "page": "pageMore"}, instance_id)
+            # A toggle beside a credential holding the same word reads as stored, in the page and in the form. A
+            # valToken.<n> setting is exempt only in a Rule Machine rule (its Token action's position): here it is a credential.
+            val_token = "vt-e2e-7c3a"
+            same = self._native_app("update", {"fields": {"authToken2": "true", "valToken.1": val_token}, "page": "pageMore"}, instance_id)
             assert same.get("success") is True, f"storing the second token failed: {same}"
             more_config = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance_id, "pageName": "pageMore"}})
             more_form = self._native_app_form(instance_id, {"kind": "open", "page": "pageMore"})
             for where, rows in (("hub_get_app_config", [i for s in (more_config.get("page") or {}).get("sections", []) for i in s.get("inputs", [])]),
                                 ("the form", more_form.get("fields", []))):
-                values = {r.get("name"): r.get("value") for r in rows if r.get("name") in ("usePassword", "authToken2")}
-                assert str(values.get("usePassword")).lower() == "true" and values.get("authToken2") == "***redacted (password)***", \
-                    f"{where} masked the toggle or showed the token: {values}"
+                values = {r.get("name"): r.get("value") for r in rows if r.get("name") in ("usePassword", "authToken2", "valToken.1")}
+                assert str(values.get("usePassword")).lower() == "true" and values.get("authToken2") == "***redacted (password)***" \
+                    and values.get("valToken.1") == "***redacted (password)***", f"{where} masked the toggle or showed a token: {values}"
+            for where, payload in (("hub_get_app_config", more_config), ("the form", more_form)):
+                assert val_token not in json.dumps(payload), f"{where} printed another app's valToken.1: {payload}"
             # A board pin and a status code next to a credential word are not credentials.
             assert named.get("doorLedPin") == "13" and named.get("lockErrorCode") == "E42", \
                 f"includeSettings hid a board pin or status code: {named}"
@@ -7095,7 +7100,8 @@ def updated() {}
             # a leak that predates this test's paragraph and is tracked in #607.
             assert secret not in json.dumps(json.loads(content).get("configJson", {}).get("settings")), \
                 "the pre-write snapshot stores the password setting in plain text"
-            assert api_key not in content and pin not in content, "the pre-write snapshot stores a credential-named text value"
+            assert api_key not in content and pin not in content and val_token not in content, \
+                "the pre-write snapshot stores a credential-named text value"
             assert {"p", "apiKey", "disarmPin"} <= set(json.loads(content).get("redactedSettings") or []), \
                 f"the snapshot does not list the redacted settings: {sorted(json.loads(content))}"
 
@@ -7113,7 +7119,7 @@ def updated() {}
             assert cleared.get("success") is True, f"clearing the password failed: {cleared}"
             again = self._rm_restore(key, preserveRuleId=True)
             assert again.get("success") is True and again.get("passwordsToReenter") == ["p"] \
-                and sorted(again.get("passwordsKept") or []) == ["apiKey", "authToken2", "disarmPin", "p2", "p3"], \
+                and sorted(again.get("passwordsKept") or []) == ["apiKey", "authToken2", "disarmPin", "p2", "p3", "valToken.1"], \
                 f"an in-place restore over an empty password should ask for it again and keep the live text secrets: {again}"
             assert "enter" in str(again.get("note")).lower(), f"the restore note should say to enter the password again: {again}"
 

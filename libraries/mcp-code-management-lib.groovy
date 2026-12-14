@@ -699,7 +699,7 @@ def toolGetAppConfig(args) {
                     rawSettings.each { k, v ->
                         String key = k?.toString()
                         String type = passwordInputNames.contains(key) ? "password" : settingTypes.get(key)
-                        redacted.put(k, _appConfigIsSecretSetting(key, type, v) ? redactedPw : v)
+                        redacted.put(k, _appConfigIsSecretSetting(key, type, v, isRmRule) ? redactedPw : v)
                     }
                     result.settings = _ruleSecretsMasked(redacted, lock)
                     result.settingsRedactionNote = "Secret values read ${redactedPw}: every setting the hub types as a password, on any page of the app, plus free-text settings whose names look like credentials (password, passwd, pwd, psw, pass, passphrase, passcode, secret, token, API/access/private key, credential, psk, cookie, session, bearer, a PIN, or a code named for a lock, user, alarm, keypad, installer or similar), the value of a URL query parameter named like one or by a short URL name (key, auth, sig, signature, pin; an HTTP action's apikey= or token=), the password in a URL's user:password@, and every parameter of a lock-code custom action (setCode), here and in the page text. Other free-text values are not recognised, so masking is best effort; harmless page text equal to a hidden value is hidden too. OAuth accessToken settings follow the Hide access tokens setting instead. Empty values are shown as-is. Turn off Hide passwords and credentials in the MCP app's settings to read them.".toString()
@@ -724,14 +724,14 @@ def toolGetAppConfig(args) {
         // A setting this page does not type is judged by its name only when it holds free text: an off-page lock-code
         // device picker holds device ids.
         Map pageTypes = pageInputTypes + (formFields ?: [:]).findAll { k, f -> f?.type }.collectEntries { k, f -> [(k): f.type] } + passwordInputNames.collectEntries { [(it): 'password'] }
-        if (parsed.settings instanceof Map) _appConfigStoredSecrets(parsed.settings.findAll { k, v -> pageTypes.containsKey(k?.toString()) || v instanceof CharSequence }, pageTypes, hidden)
+        if (parsed.settings instanceof Map) _appConfigStoredSecrets(parsed.settings.findAll { k, v -> pageTypes.containsKey(k?.toString()) || v instanceof CharSequence }, pageTypes, hidden, isRmRule)
         // An access token is masked by the central pass, after this point, so its raw value is collected here.
         if (maskTokens && parsed.settings instanceof Map) _appConfigMaskedLeaves(parsed.settings, _redactAccessTokens(parsed.settings), hidden)
         def rawState = fetched.status instanceof Map ? fetched.status.appState : null
         Map rawRows = rawState instanceof Map ? rawState : (rawState instanceof List ? rawState.findAll { it instanceof Map }.collectEntries { [(it.name?.toString()): it.value] } : [:])
         // From the full state, not result.appState, which fitting an oversized status can drop entirely.
         if (includeStatus) rawRows.each { name, raw ->
-            def masked = _appStateMasked(name?.toString(), raw, null, null, true)
+            def masked = _appStateMasked(name?.toString(), raw, null, null, true, isRmRule)
             _appConfigMaskedLeaves(raw, maskTokens ? _redactAccessTokens([(name): masked]).get(name) : masked, hidden)
         }
         // A rule's page prints its locals whether or not includeStatus read them, so a Rule Machine rule's locals are read
@@ -792,9 +792,9 @@ private void _appConfigMaskedLeaves(Object raw, Object masked, Map out, int minL
 // Under Hide passwords and credentials, the value of each setting in stored that _appConfigIsSecretSetting calls secret
 // -> the marker, in hidden. types maps a name to its input type; a setting missing from it is judged by its name and
 // value. A value of any length is collected: _ruleSecretsMasked matches one under four characters as a whole word only.
-void _appConfigStoredSecrets(Map stored, Map types, Map hidden) {
+void _appConfigStoredSecrets(Map stored, Map types, Map hidden, boolean ruleMachine = false) {
     if (!_redactsCredentials()) return
-    stored?.each { k, v -> if (_appConfigIsSecretSetting(k?.toString(), types.get(k?.toString()), v)) _appConfigMaskedLeaves(v, _appConfigRedactedMarker(), hidden, 1) }
+    stored?.each { k, v -> if (_appConfigIsSecretSetting(k?.toString(), types.get(k?.toString()), v, ruleMachine)) _appConfigMaskedLeaves(v, _appConfigRedactedMarker(), hidden, 1) }
 }
 
 // Every stored secret App Status types, into hidden: a failed page renders no inputs to say which settings are secret,
@@ -810,8 +810,9 @@ String _appStatusSecrets(Integer appId, Map fetched, Map hidden, Map known = nul
     def rows = fetched.status instanceof Map ? fetched.status.appSettings : null
     if (!(rows instanceof List)) return 'its App Status page carried no settings'
     rows = rows.findAll { it instanceof Map && it.name != null }
+    def type = fetched.status.installedApp?.appType
     _appConfigStoredSecrets(rows.collectEntries { [(it.name.toString()): it.value != null ? it.value : known?.get(it.name.toString())] },
-        rows.collectEntries { [(it.name.toString()): it.type?.toString()] }, hidden)
+        rows.collectEntries { [(it.name.toString()): it.type?.toString()] }, hidden, _rmIsRuleAppType(type?.namespace, type?.name))
     null
 }
 

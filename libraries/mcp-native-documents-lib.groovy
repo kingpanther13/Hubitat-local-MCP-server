@@ -24,8 +24,8 @@ private Boolean _ndNativeFlag(Map health, String name) {
     _appStateFlag(health.get(name))
 }
 
-// out, when given, receives the lock-code parameters (lock) the settings name.
-private List _ndSettings(Long id, Map out = null) {
+// out, when given, receives the lock-code parameters (lock) the settings name. ruleMachine: a Rule Machine rule's settings.
+private List _ndSettings(Long id, Map out = null, boolean ruleMachine = false) {
     def response = _ndJson(hubInternalGet("/installedapp/settings/${id}"))
     if (!(response instanceof Map) || !(response.settings instanceof List)) throw new IllegalStateException('Native settings are unavailable')
     if (response.settings.any { !(it instanceof Map) || !(it.name instanceof String) }) throw new IllegalStateException('Unexpected native setting row')
@@ -34,7 +34,7 @@ private List _ndSettings(Long id, Map out = null) {
     Map lock = _ruleLockParams(response.settings.collectEntries { [(it.name): it.value] })
     if (out != null) out.lock = lock
     response.settings.collect { row ->
-        boolean secret = _redactsCredentials() && (row.type == 'password' || _appConfigIsSecretSetting(row.name, row.type, row.value) || row.name in lock.names)
+        boolean secret = _redactsCredentials() && (row.type == 'password' || _appConfigIsSecretSetting(row.name, row.type, row.value, ruleMachine) || row.name in lock.names)
         def setting = [name: row.name, type: row.type, multiple: row.multiple, value: secret ? null : _ruleSecretsMasked(row.value, lock), deviceIds: row.deviceList instanceof Map ? row.deviceList.keySet().collect { it.toString() }.sort() : null]
         // A {name, value} row: the token pass keys on map keys, so it never sees a setting named accessToken. The
         // result-wide token pass would mask an access_token= in a string value's URL only after this comparison, leaving
@@ -196,7 +196,7 @@ Map toolGetRuleDocument(Map args, Object health = null, Map lock = null) {
         Map settingsRead = [:]
         if ('settings' in sections) {
             // A requested section that did not come back is a failed read, as on the Basic Rule path; the health stays.
-            try { document.settings = _ndSettings(id, settingsRead) }
+            try { document.settings = _ndSettings(id, settingsRead, true) }
             catch (Exception settingsFailure) {
                 String why = (settingsFailure.message ?: settingsFailure.toString()).toString()
                 return [success: false, health: document.health, ruleId: id, settings: null, settingsError: why, error: "Rule ${id} could not be read: ${why}".toString(),

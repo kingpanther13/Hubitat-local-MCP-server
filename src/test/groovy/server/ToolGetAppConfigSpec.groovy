@@ -125,9 +125,9 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
 
     // /installedapp/statusJson/<id>: appSettings types every setting of the app, whichever page
     // declares it. hub_get_app_config reads it for includeSettings=true redaction.
-    private void registerStatusJson(Map<String, String> types, int appId = 35) {
+    private void registerStatusJson(Map<String, String> types, int appId = 35, Map appType = null) {
         hubGet.register("/installedapp/statusJson/${appId}".toString()) { params ->
-            JsonOutput.toJson([installedApp: [id: appId],
+            JsonOutput.toJson([installedApp: [id: appId] + (appType ? [appType: appType] : [:]),
                                appSettings: types.collect { n, t -> [name: n, type: t, value: null, multiple: false] },
                                appState: []])
         }
@@ -1277,7 +1277,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
             makeAppConfigJson([configPage: [name: 'mainPage', title: 'Rule', install: true, refreshInterval: null, sections: sections],
                                settings: ['valToken.1': '2', 'valStringOp.1': 'Token']])
         }
-        registerStatusJson(['valToken.1': 'number', 'valStringOp.1': 'enum'])
+        registerStatusJson(['valToken.1': 'number', 'valStringOp.1': 'enum'], 35, [namespace: 'hubitat', name: 'Rule-5.1'])
 
         when:
         def result = script.toolGetAppConfig([appId: 35] + flags)
@@ -1288,6 +1288,32 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
 
         where:
         flags << [[:], [includeSettings: true], [includeStatus: true]]
+    }
+
+    // Only Rule Machine's Token action is exempt: another app's valToken.1 can hold a real token.
+    @spock.lang.Unroll
+    def "another app's valToken setting stays masked (#flags)"() {
+        given:
+        settingsMap.enableRead = true
+        def sections = [[title: '', input: [[name: 'valToken.1', type: 'text', title: 'Token']], body: [[element: 'paragraph', description: 'Using vt-live-7c3a']]]]
+        hubGet.register('/installedapp/configure/json/35') { params ->
+            makeAppConfigJson([app: [id: 35, trueLabel: 'My App', label: 'My App', name: 'My App', disabled: false, installed: true, parentAppId: null,
+                                     appType: [name: 'My App', namespace: 'user', system: false]],
+                               configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: sections],
+                               settings: ['valToken.1': 'vt-live-7c3a']])
+        }
+        registerStatusJson(['valToken.1': 'text'], 35, [namespace: 'user', name: 'My App'])
+
+        when:
+        def result = script.toolGetAppConfig([appId: 35] + flags)
+
+        then:
+        result.page.sections[0].inputs.find { it.name == 'valToken.1' }.value == '***redacted (password)***'
+        result.page.sections[0].paragraphs == ['Using ***redacted (password)***']
+        !flags.includeSettings || result.settings['valToken.1'] == '***redacted (password)***'
+
+        where:
+        flags << [[:], [includeSettings: true]]
     }
 
     // Live: a page that throws on its stored password renders no inputs, so neither the page nor the setting's name said
@@ -2830,14 +2856,28 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         'usePassword'  | null                | 'false'    | false
         'hubPassword'  | null                | 'true1'    | true
         'hubPassword'  | 'password'          | 'true'     | true
-        'valToken.1'   | 'number'            | '2'        | false
-        'valToken.12'  | null                | '2'        | false
-        'valToken.1'   | 'password'          | '2'        | true
-        'valToken'     | 'text'              | 'abc'      | true
-        'myvalToken.1' | 'text'              | 'abc'      | true
         'passwordMode' | 'enum'              | 'strict'   | false
         'tokenDevice'  | 'capability.switch' | 'Porch'    | false
         'tokenDevice'  | 'device.Switch'     | 'Porch'    | false
+    }
+
+    // Only a Rule Machine rule's valToken.<n> is its Token action's position; another app's can hold a real token.
+    @spock.lang.Unroll
+    def "_appConfigIsSecretSetting(#name, #type, #value, ruleMachine: #ruleMachine) == #expected"() {
+        expect:
+        script._appConfigIsSecretSetting(name, type, value, ruleMachine) == expected
+
+        where:
+        name           | type       | value       | ruleMachine | expected
+        'valToken.1'   | 'number'   | '2'         | true        | false
+        'valToken.12'  | null       | '2'         | true        | false
+        'valToken.1'   | 'password' | '2'         | true        | true
+        'valToken'     | 'text'     | 'abc'       | true        | true
+        'myvalToken.1' | 'text'     | 'abc'       | true        | true
+        'valToken.1'   | 'number'   | '2'         | false       | true
+        'valToken.1'   | 'text'     | 'abc'       | false       | true
+        'valToken.12'  | null       | 'vt-secret' | false       | true
+        'authToken'    | 'text'     | 'abc'       | true        | true
     }
 
     // -------------------------------------------------------------------------

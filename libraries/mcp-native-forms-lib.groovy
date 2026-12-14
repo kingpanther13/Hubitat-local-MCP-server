@@ -210,7 +210,7 @@ private void _nfWalk(Object node, Map fields, Map controls, List messages, List 
                     checks.put(name, [type: type, range: field.range, pattern: node.pattern])
                     storedValue.put(name, current)
                     List problems = _uiNavigationViolations(checks, storedValue)
-                    if (problems) field.navProblem = _appConfigIsSecretSetting(name, type, current) ? 'the stored value fails the page check' : problems[0].problem.toString().take(200)
+                    if (problems) field.navProblem = _appConfigIsSecretSetting(name, type, current, _nfRuleMachine(model)) ? 'the stored value fails the page check' : problems[0].problem.toString().take(200)
                 }
                 field.options = _nfOptions(type == 'mode' ? model.modeMap : node.options)
                 if (device) {
@@ -242,6 +242,12 @@ private void _nfWalk(Object node, Map fields, Map controls, List messages, List 
     ['sections', 'input', 'body', 'children'].each { key -> if (node[key] instanceof Map || node[key] instanceof List) _nfWalk(node[key], fields, controls, messages, unsupported, model) }
 }
 
+// Whether a configure page belongs to a Rule Machine rule, matched on its type or app name as hub_get_app_config does.
+private boolean _nfRuleMachine(Map model) {
+    def type = model?.app?.appType instanceof Map ? model.app.appType : [:]
+    [type.name, model?.app?.name].any { _rmIsRuleAppType(type.namespace, it) }
+}
+
 // from: the parent page of a sub-page opened directly. A direct render carries no breadcrumb trail,
 // so the page's Done would have nowhere to return; the parent becomes the trail, as a link would make it.
 private Map _nfContext(Long id, Map model, String from = null) {
@@ -271,7 +277,7 @@ private Map _nfContext(Long id, Map model, String from = null) {
     if (model.cancelButton != null) envelope._cancellable = model.cancelButton
     if (model.paramsForPage instanceof Map) envelope.paramsForPage = _nfEncode(groovy.json.JsonOutput.toJson(model.paramsForPage))
     Map context = [appId: id, page: [name: page.name ?: '', title: _nfText(page.title)], fields: fields, controls: controls, messages: messages.unique(),
-                   unsupported: unsupported.unique(), envelope: envelope, expires: now() + 300000L]
+                   unsupported: unsupported.unique(), envelope: envelope, expires: now() + 300000L, ruleMachine: _nfRuleMachine(model)]
     context
 }
 
@@ -347,7 +353,7 @@ private Map _nfPublic(Map context, List optionsFor) {
         // The whole-result pass keys on a setting's name, and here the token sits under value.
         else if (field.name ==~ /(?i)access_?token/ && result.value instanceof CharSequence && result.value && _redactsAccessTokens()) { result.value = _accessTokenRedactedMarker(); result.redacted = true }
         // The same name rule as hub_get_app_config: a free-text apiKey or brokerPassword is a secret too.
-        else if (_appConfigMasksSetting(field.name, field.type, result.value)) { result.value = _appConfigRedactedMarker(); result.redacted = true }
+        else if (_appConfigMasksSetting(field.name, field.type, result.value, context.ruleMachine == true)) { result.value = _appConfigRedactedMarker(); result.redacted = true }
         if (field.device && field.name in optionsFor) result.options = _nfDevices(field)
         if (field.device) result.optionsAvailable = true
         result
@@ -365,7 +371,7 @@ void _nfLocalSecrets(Long id, Map hidden) {
     (locals instanceof Map ? locals : [:]).each { name, row ->
         def value = row instanceof Map ? row.value : row
         if (value?.toString()?.size() < 4) return
-        if (_appConfigMasksSetting(name?.toString(), row instanceof Map && row.type?.toString() == 'boolean' ? 'bool' : 'text', value)) hidden.put(value.toString(), _appConfigRedactedMarker())
+        if (_appConfigMasksSetting(name?.toString(), row instanceof Map && row.type?.toString() == 'boolean' ? 'bool' : 'text', value, true)) hidden.put(value.toString(), _appConfigRedactedMarker())
         else if (_redactsAccessTokens() && name?.toString() ==~ /(?i)access_?token/ && value instanceof CharSequence) hidden.put(value.toString(), _accessTokenRedactedMarker())
     }
 }
@@ -376,6 +382,7 @@ void _nfLocalSecrets(Long id, Map hidden) {
 private Map _nfPageMask(Long id, def nativeApp, Map lock, Map context, Map stored = null) {
     Map hidden = [:]
     String unread = null
+    boolean rm = _rmIsRuleAppType(nativeApp?.appType?.namespace, nativeApp?.appType?.name)
     if (_rmIsEditableRuleType(nativeApp?.appType?.namespace, nativeApp?.appType?.name)) {
         try { _nfLocalSecrets(id, hidden) }
         catch (Exception failure) {
@@ -385,10 +392,10 @@ private Map _nfPageMask(Long id, def nativeApp, Map lock, Map context, Map store
     }
     Map fields = context?.get('fields') instanceof Map ? context.get('fields') : [:]
     fields.values().each { Map field ->
-        if (_appConfigMasksSetting(field.name, field.type, field.value)) _appConfigMaskedLeaves(field.value, _appConfigRedactedMarker(), hidden, 1)
+        if (_appConfigMasksSetting(field.name, field.type, field.value, rm)) _appConfigMaskedLeaves(field.value, _appConfigRedactedMarker(), hidden, 1)
     }
     // A password field carries no value here, yet the page can print the stored one (a paragraph quoting it).
-    _appConfigStoredSecrets(stored?.findAll { k, v -> fields.containsKey(k?.toString()) }, fields.collectEntries { k, f -> [(k): f.type] }, hidden)
+    _appConfigStoredSecrets(stored?.findAll { k, v -> fields.containsKey(k?.toString()) }, fields.collectEntries { k, f -> [(k): f.type] }, hidden, rm)
     [mask: (lock ?: [names: [], codes: []]) + [texts: hidden], unread: unread]
 }
 

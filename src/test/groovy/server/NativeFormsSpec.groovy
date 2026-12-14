@@ -1046,7 +1046,7 @@ class NativeFormsSpec extends ToolSpecBase {
         given:
         rulePageWithSecrets()
         model.configPage.error = 'For input string: "http://u:PW77@h.example/?token=Q123"'
-        script.metaClass._appConfigStoredSecrets = { Map settings, Map types, Map hidden -> throw new IllegalStateException('mask broke') }
+        script.metaClass._appConfigStoredSecrets = { Map settings, Map types, Map hidden, boolean ruleMachine -> throw new IllegalStateException('mask broke') }
         List records = []
         script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
         when:

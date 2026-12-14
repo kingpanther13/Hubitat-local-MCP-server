@@ -1779,13 +1779,15 @@ Map _rmBackupRuleSnapshot(Integer ruleId, String reason, boolean requireNativeEx
 // dropped and their names returned, so a restore can leave the live value alone or ask for it to be re-entered.
 private Set _rmRedactSnapshotPasswords(Map config, Map status) {
     Set names = [] as Set
+    def type = config?.app?.appType instanceof Map ? config.app.appType : status?.installedApp?.appType
+    boolean rm = _rmIsRuleAppType(type?.namespace, type?.name)
     if (status?.appSettings instanceof List) status.appSettings.each { row ->
-        if (row instanceof Map && row.name && (row.type?.toString() == 'password' || _appConfigIsSecretSetting(row.name, row.type, row.value))) { names << row.name.toString(); row.value = null }
+        if (row instanceof Map && row.name && (row.type?.toString() == 'password' || _appConfigIsSecretSetting(row.name, row.type, row.value, rm))) { names << row.name.toString(); row.value = null }
     }
     (config?.configPage?.sections ?: []).each { section ->
         (section instanceof Map && section.input instanceof List ? section.input : []).each { input ->
             if (input instanceof Map && input.name && (input.type?.toString() == 'password' || input.name.toString() in names ||
-                    _appConfigIsSecretSetting(input.name, input.type, input.value != null ? input.value : input.defaultValue))) {
+                    _appConfigIsSecretSetting(input.name, input.type, input.value != null ? input.value : input.defaultValue, rm))) {
                 names << input.name.toString()
                 ['value', 'defaultValue'].each { key -> if (input.containsKey(key)) input.put(key, null) }
             }
@@ -1795,13 +1797,14 @@ private Set _rmRedactSnapshotPasswords(Map config, Map status) {
     names
 }
 
-// The App Cloner export with every password-typed or credential-named setting value nulled; names collects them.
+// The App Cloner export of a Rule Machine rule with every password-typed or credential-named setting value nulled;
+// names collects them.
 private String _rmRedactExportSecrets(String nativeExport, Set names) {
     def payload = new groovy.json.JsonSlurper().parseText(nativeExport)
     boolean changed = false
     ((payload instanceof Map && payload.appData instanceof Map) ? payload.appData.values() : []).each { data ->
         (data instanceof Map && data.appSettings instanceof List ? data.appSettings : []).each { row ->
-            if (row instanceof Map && row.name && (row.type?.toString() == 'password' || _appConfigIsSecretSetting(row.name.toString(), row.type?.toString(), row.value))) {
+            if (row instanceof Map && row.name && (row.type?.toString() == 'password' || _appConfigIsSecretSetting(row.name.toString(), row.type?.toString(), row.value, true))) {
                 names << row.name.toString()
                 if (row.value != null) { row.value = null; changed = true }
             }
@@ -2786,7 +2789,7 @@ def toolGetNativeRule(args) {
 // A local variable named like a credential (doorCode, alarmPin) reads with its value hidden, as settings do.
 Map _rmPublicLocalVariable(String name, Map row) {
     Map result = [name: name, type: row?.type, value: row?.value]
-    if (_appConfigMasksSetting(name, row?.type == 'boolean' ? 'bool' : 'text', row?.value)) { result.value = null; result.redacted = true }
+    if (_appConfigMasksSetting(name, row?.type == 'boolean' ? 'bool' : 'text', row?.value, true)) { result.value = null; result.redacted = true }
     // A {name, value} row: the token pass keys on map keys, so it never sees a local named accessToken.
     else if (_redactsAccessTokens() && name ==~ /(?i)access_?token/ && row?.value instanceof CharSequence) { result.value = _accessTokenRedactedMarker(); result.redacted = true }
     // A string local can hold a URL, whose secret query value or password is masked as in the rule's settings; the

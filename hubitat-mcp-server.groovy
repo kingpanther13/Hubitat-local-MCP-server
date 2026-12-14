@@ -5414,7 +5414,7 @@ private boolean _isRedactionMarker(value) {
     value instanceof CharSequence && (value.toString().contains(_appConfigRedactedMarker()) || value.toString().contains(_accessTokenRedactedMarker()))
 }
 
-private boolean _appConfigMasksSetting(name, type, value) { _redactsCredentials() && _appConfigIsSecretSetting(name, type, value) }
+private boolean _appConfigMasksSetting(name, type, value, boolean ruleMachine = false) { _redactsCredentials() && _appConfigIsSecretSetting(name, type, value, ruleMachine) }
 
 // Whether a setting/input value must be redacted. A null or empty value hides nothing. The hub's
 // own password type always redacts. Otherwise a credential-shaped name redacts, unless the value
@@ -5422,7 +5422,8 @@ private boolean _appConfigMasksSetting(name, type, value) { _redactsCredentials(
 // picker). The configure page returns a toggle as the string "true" or "false", with no type when
 // another page declares it, so either word is exempt only when untyped; a typed text input keeps it masked.
 // Number types stay in scope on purpose: a numeric PIN/passcode is still a secret.
-private boolean _appConfigIsSecretSetting(name, type, value) {
+// ruleMachine: the setting belongs to a Rule Machine rule (see _rmIsRuleAppType).
+private boolean _appConfigIsSecretSetting(name, type, value, boolean ruleMachine = false) {
     if (_appConfigEmptyValue(value)) return false
     String t = type?.toString()
     if (t == "password") return true
@@ -5430,7 +5431,8 @@ private boolean _appConfigIsSecretSetting(name, type, value) {
     if (t && (t in ["bool", "boolean", "enum", "mode", "time", "date", "button", "href", "hub", "icon", "color"] ||
               t.startsWith("capability") || t.startsWith("device"))) return false
     // Rule Machine's Set Variable "Token" action: which piece of the split text to take, not a credential.
-    if (name?.toString() ==~ /valToken\.\d+/) return false
+    // Another app's valToken.<n> can hold a real token.
+    if (ruleMachine && name?.toString() ==~ /valToken\.\d+/) return false
     return _appConfigSecretName(name)
 }
 
@@ -10498,9 +10500,10 @@ Map _appStatusRead(Integer appId, Object fetched = null) {
     boolean settingsMalformed = !(status.appSettings instanceof List)
     sections.appSettings = settingsMalformed ? null : status.appSettings
     boolean maskTokens = _redactsAccessTokens()
+    boolean rm = _rmIsRuleAppType(status.installedApp?.appType?.namespace, status.installedApp?.appType?.name)
     [appStateMissing: rawState == null, appSettingsMalformed: settingsMalformed, appState: appState.findAll { it instanceof Map }.collect { row ->
         String key = row.name?.toString()
-        def value = _appStateMasked(key, row.value, null, null, true)
+        def value = _appStateMasked(key, row.value, null, null, true, rm)
         // A state row is {name, value}, so the central token pass, which keys on the map key, never sees the
         // row's name; run it on the row as the {name: value} entry it stands for.
         if (maskTokens) value = _redactAccessTokens([(key): value]).get(key)
@@ -10513,7 +10516,7 @@ Map _appStatusRead(Integer appId, Object fetched = null) {
         def ids = row.deviceIdsForDeviceList instanceof List ? row.deviceIdsForDeviceList : []
         if (!ids && row.deviceList instanceof Map) ids = row.deviceList.keySet().toList()
         // Masked by its type too, so a password-typed setting is masked whatever its name.
-        [name: row.name?.toString(), type: row.type?.toString(), value: _appStateMasked(row.name?.toString(), row.value, row.type?.toString()), deviceIds: ids.collect { it.toString() }]
+        [name: row.name?.toString(), type: row.type?.toString(), value: _appStateMasked(row.name?.toString(), row.value, row.type?.toString(), null, false, rm), deviceIds: ids.collect { it.toString() }]
      },
      installedApp: [label: status.installedApp?.label?.toString(), disabled: status.installedApp?.disabled,
                     typeName: status.installedApp?.appType?.name?.toString(), namespace: status.installedApp?.appType?.namespace?.toString()]]
@@ -10523,13 +10526,13 @@ Map _appStatusRead(Integer appId, Object fetched = null) {
 // after its parent's name, so a bare code under lockCodes is masked; a {name, value} row is judged by its name.
 // appState: App Status returns a state toggle as a Boolean, so a state string "true" or "false" is text, judged as a
 // text setting is, not exempt as an untyped toggle setting is.
-private Object _appStateMasked(String name, Object value, String type = null, String parent = null, boolean appState = false) {
+private Object _appStateMasked(String name, Object value, String type = null, String parent = null, boolean appState = false, boolean ruleMachine = false) {
     String t = type ?: (appState ? 'text' : null)
-    boolean secret = _appConfigMasksSetting(name, t, value) || (parent != null && _appConfigMasksSetting("${parent} ${name}".toString(), t, value))
+    boolean secret = _appConfigMasksSetting(name, t, value, ruleMachine) || (parent != null && _appConfigMasksSetting("${parent} ${name}".toString(), t, value, ruleMachine))
     if (secret) return _appConfigRedactedMarker()
     String row = value instanceof Map && value.name instanceof CharSequence && value.containsKey('value') ? value.name.toString() : null
-    if (value instanceof Map) return value.collectEntries { k, v -> [(k): k == 'value' && row != null ? _appStateMasked(row, v, null, null, appState) : _appStateMasked(k?.toString(), v, null, name, appState)] }
-    if (value instanceof List) return value.collect { item -> _appStateMasked(name, item, null, parent, appState) }
+    if (value instanceof Map) return value.collectEntries { k, v -> [(k): k == 'value' && row != null ? _appStateMasked(row, v, null, null, appState, ruleMachine) : _appStateMasked(k?.toString(), v, null, name, appState, ruleMachine)] }
+    if (value instanceof List) return value.collect { item -> _appStateMasked(name, item, null, parent, appState, ruleMachine) }
     value
 }
 
@@ -12740,7 +12743,7 @@ A single tool can also be switched off under **Advanced: Per-tool Overrides**. A
   - `pageNote` appears when the hub rendered another page than `pageName`: the app reaches that page only through its link, so open it in a form workflow.
   - Each input carries the fields hub_set_native_app(operation='form') returns; a device picker adds `selected`, its devices with labels. `unsupported` lists page parts a form cannot drive, such as a community app's create button. When the page cannot be modelled, `formError` says why: inputs carry no values and there are no controls.
   - `appType.namespace` and `appType.name` name the type; `appType.system` and `appType.menu` are the fields hub_list_apps(scope='types') gives for every type at once.
-  - `includeSettings=true` adds the raw settings map: 500-1000 app-encoded keys on large apps (Room Lighting stores per-device scene levels as `dm~<deviceId>~<scene>`). Secrets read `***redacted (password)***`: every setting the hub types as a password, on any page, and free-text settings with credential-shaped names (password, pass, psw, secret, token, API key, credential, cookie, session, bearer, PIN, lock or alarm code, ...). A secret-named URL query parameter (an HTTP action's `apikey=` or `token=`), the password in a URL's `user:password@` (one holding a raw `/` cannot be told from the path and is not masked) and every parameter of a lock-code custom action (setCode, whose parameters carry the PIN) read the marker too, in the settings and in the page's inputs, links and text (matrix `;` and fragment `#` parameters too); other free-text values are not recognised. OAuth accessToken settings follow the Hide access tokens setting. Page inputs read as in the form tools: a password input carries no value and `redacted: true`; a credential-named input reads the marker. A value masked in `settings`, `appState` or a rule's local variables, and, even without `includeSettings`, the stored value of a secret input on this page or of a credential-named text setting (of every secret setting App Status types when the page errors, `configPageError` included; when App Status cannot be read, `configPageErrorNote` says only URL secrets and lock codes are masked there), is masked wherever the page's display text (link URLs included) prints it too, never in an id or control id, a name, a type, a page name, or the value of an input with options, a device picker or a mode input, which are sent back as they are. A secret setting's value of 1-3 characters masks every standalone occurrence of it in display text (a PIN "13" masks "13" in titles), but not inside a longer word; a shorter `appState` or local-variable value is not searched for. Masking is best effort: a secret under an ordinary name can be missed, and harmless text equal to a masked value is masked with it. A credential-named toggle holding `true` or `false`, and any setting named `valToken.<n>` (Rule Machine's token position, in any app), are not secrets and read as stored. A text or password setting holding exactly `true` or `false` stays masked wherever the hub reports its type; where it does not (an input another page declares), it cannot be told from a toggle and reads as stored. With Hide passwords and credentials turned off in the MCP app's settings, secrets read as stored too. When the setting types cannot be read the map is withheld and `settingsNote` says why.
+  - `includeSettings=true` adds the raw settings map: 500-1000 app-encoded keys on large apps (Room Lighting stores per-device scene levels as `dm~<deviceId>~<scene>`). Secrets read `***redacted (password)***`: every setting the hub types as a password, on any page, and free-text settings with credential-shaped names (password, pass, psw, secret, token, API key, credential, cookie, session, bearer, PIN, lock or alarm code, ...). A secret-named URL query parameter (an HTTP action's `apikey=` or `token=`), the password in a URL's `user:password@` (one holding a raw `/` cannot be told from the path and is not masked) and every parameter of a lock-code custom action (setCode, whose parameters carry the PIN) read the marker too, in the settings and in the page's inputs, links and text (matrix `;` and fragment `#` parameters too); other free-text values are not recognised. OAuth accessToken settings follow the Hide access tokens setting. Page inputs read as in the form tools: a password input carries no value and `redacted: true`; a credential-named input reads the marker. A value masked in `settings`, `appState` or a rule's local variables, and, even without `includeSettings`, the stored value of a secret input on this page or of a credential-named text setting (of every secret setting App Status types when the page errors, `configPageError` included; when App Status cannot be read, `configPageErrorNote` says only URL secrets and lock codes are masked there), is masked wherever the page's display text (link URLs included) prints it too, never in an id or control id, a name, a type, a page name, or the value of an input with options, a device picker or a mode input, which are sent back as they are. A secret setting's value of 1-3 characters masks every standalone occurrence of it in display text (a PIN "13" masks "13" in titles), but not inside a longer word; a shorter `appState` or local-variable value is not searched for. Masking is best effort: a secret under an ordinary name can be missed, and harmless text equal to a masked value is masked with it. A credential-named toggle holding `true` or `false`, and a Rule Machine rule's `valToken.<n>` setting (its Token action's position; another app's stays masked), are not secrets and read as stored. A text or password setting holding exactly `true` or `false` stays masked wherever the hub reports its type; where it does not (an input another page declares), it cannot be told from a toggle and reads as stored. With Hide passwords and credentials turned off in the MCP app's settings, secrets read as stored too. When the setting types cannot be read the map is withheld and `settingsNote` says why.
   - `includeStatus=true` adds the app's App Status lists, for any app and also with `summary=true`: `appState` (the app's stored state as `[{name, value}]`; a community app's working data, a webCoRE piston's definition, logs and trace), `eventSubscriptions` and `scheduledJobs`. With Hide passwords and credentials on, a value whose name looks like a credential (a session cookie included) reads `***redacted (password)***`, also inside nested maps and lists, where a key is judged on its own and after its parent's name (a bare `code` under `lockCodes`) and a `{name, value}` row by its name; in `eventSubscriptions` and `scheduledJobs` map data is masked by key name the same way, while string data (a hub stores `subscriptionData` as a string such as `"3"`) is shown as the hub stores it, except that a secret-named URL query value or a URL's `user:password@` password in it is masked, as in any `appState` string; every `appState` row that carries a marker (by its name, an access token or a URL secret, nested values included) has `redacted: true`, and its value must not be written back; `statusRedactionNote` says so. Access tokens (an `accessToken` entry, each per-client token in `clientTokens`) read `***redacted (access token)***` whenever Hide access tokens is on, and always for a per-client token; `statusRedactionNote` also says whether an app's stored token is shown; for a per-client token it says both are always hidden. A status page that carried no app state reads `appState: []` with `appStateMissing: true`, unlike an app whose state is empty. When the lists would push the response past the size cap (a webCoRE piston's state can), `appState` lists names only with its values omitted, `statusTruncated` is true and `statusTruncatedNote` says what was cut; if that is still too large, `eventSubscriptions` and `scheduledJobs` are cut too, with `eventSubscriptionsTotal` / `scheduledJobsTotal` giving their full counts, and as a last resort `appState` is left out with `appStateTotal` giving its count. When the status page cannot be read the three lists are omitted and `statusNote` says why. hub_get_rule counts a rule's subscriptions and jobs from the same read.
   - A type='mode' input's `value` is its stored setting. Day Lights uses ten of them for per-mode levels, gated by `useModeOverrides`; most apps use one as an "only during these modes" restriction.
   - **Mode gating in the built-in apps.** The hub has no "modes in use by" list, so read each app; resolve mode IDs with hub_list_modes.

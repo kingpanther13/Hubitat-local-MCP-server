@@ -48,13 +48,15 @@ class SnapshotPasswordRedactionSpec extends ToolSpecBase {
         hubGet.register('/installedapp/configure/json/78') { params ->
             JsonOutput.toJson([
                 app: [id: 78, name: 'Bridge', label: 'Bridge', trueLabel: 'Bridge', installed: true, appType: [name: 'Bridge', namespace: 'someDeveloper']],
-                configPage: [name: 'mainPage', sections: [[input: [[name: 'apiKey', type: 'text', value: 'ak-live-1'], [name: 'disarmPin', type: 'text', value: '4321'], [name: 'zipCode', type: 'text', value: '02134']]]]],
-                settings: [apiKey: 'ak-live-1', disarmPin: '4321', zipCode: '02134'],
+                configPage: [name: 'mainPage', sections: [[input: [[name: 'apiKey', type: 'text', value: 'ak-live-1'], [name: 'disarmPin', type: 'text', value: '4321'], [name: 'zipCode', type: 'text', value: '02134'],
+                    [name: 'valToken.1', type: 'text', value: 'vt-live-1']]]]],
+                settings: [apiKey: 'ak-live-1', disarmPin: '4321', zipCode: '02134', 'valToken.1': 'vt-live-1'],
                 childApps: []])
         }
         hubGet.register('/installedapp/statusJson/78') { params ->
             JsonOutput.toJson([installedApp: [id: 78], appState: [],
-                appSettings: [[name: 'apiKey', type: 'text', value: 'ak-live-1'], [name: 'disarmPin', type: 'text', value: '4321'], [name: 'zipCode', type: 'text', value: '02134']]])
+                appSettings: [[name: 'apiKey', type: 'text', value: 'ak-live-1'], [name: 'disarmPin', type: 'text', value: '4321'], [name: 'zipCode', type: 'text', value: '02134'],
+                    [name: 'valToken.1', type: 'text', value: 'vt-live-1']]])
         }
 
         when:
@@ -64,7 +66,9 @@ class SnapshotPasswordRedactionSpec extends ToolSpecBase {
         then:
         !uploads[0].contains('ak-live-1')
         !uploads[0].contains('4321')
-        snap.redactedSettings == ['apiKey', 'disarmPin']
+        // Only a Rule Machine rule's valToken.<n> is a token position; this app's is a credential.
+        !uploads[0].contains('vt-live-1')
+        snap.redactedSettings == ['apiKey', 'disarmPin', 'valToken.1']
         snap.configJson.settings == [zipCode: '02134']
 
         where:
