@@ -3325,7 +3325,7 @@ def _getAllToolDefinitions_partDiagnostics() {
                     nodeId: [type: "string", description: "Per-node status for this id (Z-Wave, or Matter commissioning with radio='matter').[[FLAT_TRIM]] On Z-Wave JS it adds the interview details and link-test status.[[/FLAT_TRIM]]"],
                     includeStatus: [type: "boolean", description: "Attach lifecycle status pollers under result.status.[[FLAT_TRIM]] Repair, join, exclude, antenna test, node replace, Zigbee, Z-Wave JS readiness, Z-Wave local backup, batch firmware.[[/FLAT_TRIM]]"],
                     includeLogs: [type: "boolean", description: "Matter chip-tool logs under result.matterLogs."],
-                    includeChannelScan: [type: "boolean", description: "Run a fresh Zigbee channel energy scan (about 20 seconds) into result.channelScan. Zigbee or omitted radio only. Send one at a time: an overlapping scan returns partial results.[[FLAT_TRIM]] On MCP 2026-07-28 over a time-budgeted transport the call returns a requestState to continue with; over the cloud that waits about 40 seconds, then ends in slow_read_timeout and the scan's rows are lost. Other clients wait for the whole scan in one response over the LAN; over the cloud relay their call is refused before any scan starts. A failed scan returns channelScan.error and channelScan.note.[[/FLAT_TRIM]]"],
+                    includeChannelScan: [type: "boolean", description: "Run a fresh Zigbee channel energy scan (about 20 seconds).[[FLAT_TRIM]] Rows land in result.channelScan.[[/FLAT_TRIM]] Zigbee or omitted radio only. Send one at a time: an overlapping scan returns partial results.[[FLAT_TRIM]] On MCP 2026-07-28 over a time-budgeted transport the call returns a requestState to continue with; over the cloud that waits about 40 seconds, then ends in slow_read_timeout and the scan's rows are lost. Other clients wait for the whole scan in one response over the LAN; over the cloud relay their call is refused before any scan starts. A failed scan returns channelScan.error and channelScan.note.[[/FLAT_TRIM]]"],
                     includeSmartStart: [type: "boolean", description: "Z-Wave SmartStart list under result.smartStart.[[FLAT_TRIM]][[/FLAT_TRIM]]"],
                     includeFirmware: [type: "boolean", description: "Attach firmware-eligible Z-Wave devices + files under result.firmware.[[FLAT_TRIM]] With nodeId also that node's targets, offered updates (updateId), progress, and batch candidates.[[/FLAT_TRIM]]"],
                     includeDevices: [type: "boolean", description: "[[FLAT_TRIM]]Attach Zigbee devices with their last-message time under result.zigbeeDevices.[[/FLAT_TRIM]]"],
@@ -3366,7 +3366,7 @@ def _getAllToolDefinitions_partDiagnostics() {
                     powerLevel: [description: "Zigbee transmit power level (hub-dependent dBm scale). Set together with channel."],
                     rebuildOnReboot: [type: "boolean", description: "Radio setting: rebuild the Zigbee network on each hub reboot."],
                     pingInactive: [type: "boolean", description: "Radio setting: keep-alive ping inactive Zigbee devices."],
-                    pingDevice: [type: "object", description: "Toggle keep-alive ping for one authorized device: {deviceId: numeric Hubitat device ID, enabled}.[[FLAT_TRIM]] Allowlist bypass permits unselected devices.[[/FLAT_TRIM]]"],
+                    pingDevice: [type: "object", description: "Keep-alive ping for one authorized device: {deviceId, enabled}.[[FLAT_TRIM]] deviceId is the numeric Hubitat device ID. Allowlist bypass permits unselected devices.[[/FLAT_TRIM]]"],
                     confirm: [type: "boolean", description: "Required true to DISABLE the radio (backup <24h also enforced)."]
                 ]
             ]
@@ -3430,7 +3430,7 @@ def _getAllToolDefinitions_partDiagnostics() {
                     action: [type: "string", enum: ["enable", "disable", "set_channel", "network_create", "network_join", "network_detach", "log_snapshot", "discover_border_routers", "stop_discovery"], description: "The Thread operation.[[FLAT_TRIM]] network_join imports the network of another border router; network_detach leaves the current network.[[/FLAT_TRIM]]"],
                     channel: [type: "integer", description: "Thread channel 11 to 26 (set_channel, network_create)."],
                     ipAddress: [type: "string", description: "network_join only: a border router's IP address.[[FLAT_TRIM]] Take it from action='discover_border_routers'.[[/FLAT_TRIM]]"],
-                    confirm: [type: "boolean", description: "Required true for disable and network_detach (backup <24h also enforced)."]
+                    confirm: [type: "boolean", description: "Required true for disable and network_detach, which cut Thread devices off this hub: check its state and tell the user first (backup <24h also enforced)."]
                 ],
                 required: ["action"]
             ]

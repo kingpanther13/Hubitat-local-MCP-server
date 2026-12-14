@@ -3146,7 +3146,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         then: 'it is refused on the READ cap, and the write records were untouched'
         readRefused.status == 'request_state_capacity'
         readRefused.limit == readCap
-        readRefused.note.contains('This read was started in the background') && !readRefused.note.contains('Nothing was run')
+        readRefused.note.contains('This read was started in the background') && !readRefused.note.contains('Nothing was run') && !readRefused.note.contains('channel scan')
         (atomicStateMap.mrtrRequests as Map).keySet().count { it.startsWith('mrtr-write-') } == writeCap
 
         when: 'one read record finishes and a read arrives again'

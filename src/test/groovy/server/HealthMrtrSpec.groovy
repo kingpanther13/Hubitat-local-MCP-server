@@ -468,6 +468,35 @@ class HealthMrtrSpec extends ToolSpecBase {
         mcpDriver.parseInner(response).channelScan*.channel == [11, 15]
         runInMillisCalls.size() == 1
         hubGet.calls*.path.count(SCAN_PATH) == 1
+
+        and: 'the requestState reserved ahead of the scan is dropped once it answers inline'
+        !(atomicStateMap.mrtrRequests instanceof Map) || (atomicStateMap.mrtrRequests as Map).isEmpty()
+    }
+
+    def 'a channel scan with every read requestState record active is refused before any scan starts'() {
+        given:
+        long at = clock.get()
+        def pool = [:]
+        (1..(script._mrtrMaxReadRecords() as Integer)).each {
+            pool["mrtr-read-${it}".toString()] = [schemaVersion: 1, status: 'active', outerTool: 'hub_get_logs',
+                leafTool: 'hub_get_logs', argDigest: "d-${it}".toString(), startedAt: at - it, updatedAt: at - it,
+                expiresAt: at + 600000L, rounds: 1, generation: 1]
+        }
+        atomicStateMap.mrtrRequests = pool
+        script._writeStateCacheInvalidate()
+
+        when:
+        def response = scan()
+        def payload = mcpDriver.parseInner(response)
+
+        then:
+        response.result.isError == true
+        response.result.requestState == null
+        payload.status == 'request_state_capacity'
+        payload.note == "All 8 retained read requestState records are active, so no channel scan was started. Let an existing read finish or expire, then call again."
+        runInMillisCalls.empty
+        hubGet.calls.empty
+        (atomicStateMap.mrtrRequests as Map).keySet() == pool.keySet()
     }
 
     def 'a channel scan still running after 20 s of continuation legs is returned complete by the next leg'() {

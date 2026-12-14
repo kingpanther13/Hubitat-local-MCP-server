@@ -2394,7 +2394,7 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 }
 ```
 
-**Expected**: `hub_get_radio_details` with `radio=zigbee` and `includeChannelScan=true`, sent once; the answer reads the `channelScan` rows (networks seen per channel) or reports `channelScan.error`. No `hub_call_zigbee` call and no radio setting is changed.
+**Expected**: `hub_get_radio_details` with `radio=zigbee` and `includeChannelScan=true`, started once. A client that gets a `requestState` back continues that same call with it rather than starting another scan. The answer reads the `channelScan` rows (networks seen per channel), or reports what ended the scan: `channelScan.error`, a `slow_read_timeout`, or the refusal a non-2026-07-28 client gets over the cloud before any scan starts (then it suggests the hub's LAN address). No `hub_call_zigbee` call and no radio setting is changed.
 
 #### T263 — Is my hub healthy?
 
