@@ -7015,7 +7015,7 @@ def widePage() {
 def closedPage() {
     dynamicPage(name: "closedPage", title: "Many defaults", install: true, uninstall: true) {
         section {
-            (0..<250).each { i -> input "d${i}_" + ('n' * 450), "text", title: "D${i}", defaultValue: "v", required: false }
+            (0..<250).each { i -> input "d${i}_" + ('n' * 450), "enum", title: "D${i}", options: ["a", "b"], defaultValue: "zzz", required: false }
         }
     }
 }
@@ -7069,7 +7069,7 @@ def updated() {}
         # Form replies the server would replace whole for their size, losing which steps ran, on one throwaway app
         # whose pages are opened with page:. bigPage is too large to keep and its compact reply too large to send;
         # keptPage and widePage are kept but their replies are too large; closedPage's Done closes the form with
-        # every input's default posted; failPage, once armed, fails with an error too long for one reply.
+        # every input's default refused; failPage, once armed, fails with an error too long for one reply.
         made: dict = {}
         try:
             app_id = self._create_throwaway_app(self.FORM_PAGES_APP, made)
@@ -7143,16 +7143,17 @@ def updated() {}
             assert wide_again.get("success") is True and w5.endswith("Is Pressed") and len(w5) > 63, \
                 f"pressing w5 against the kept page should show its whole new title: {sorted(wide_again)} {w5[-40:]!r}"
 
-            # closedPage: its Done closes the form and posts the default of each of its 250 long-named inputs; the
-            # closed reply gives the defaults reports as counts.
+            # closedPage: its Done closes the form; the default of each of its 250 long-named inputs is not an option,
+            # so none is posted (the hub refused a Done posting them all) and each is reported, and the closed reply
+            # gives those reports as counts.
             done = self._native_app("form", {"steps": [{"kind": "open", "page": "closedPage"},
                                                        {"kind": "submit", "expectPage": "closedPage", "activate": "_action_update|Done|"}]},
                                     app_id, tolerant=True)
             assert not done.get("responseTooLarge") and done.get("success") is True, f"the closed reply failed: {sorted(done)}"
             assert done.get("closed") is True and [s.get("kind") for s in done.get("completed") or []] == ["open", "submit"], \
                 f"the closed reply lost its outcome: {done.get('completed')}"
-            assert done.get("defaultsPostedCount") == 250 and "defaultsPosted" not in done, \
-                f"the closed reply should count the posted defaults: { {k: done.get(k) for k in ('defaultsPostedCount', 'responseLimitNote')} }"
+            assert done.get("defaultsNotPostedCount") == 250 and "defaultsNotPosted" not in done, \
+                f"the closed reply should count the refused defaults: { {k: done.get(k) for k in ('defaultsNotPostedCount', 'error')} }"
 
             # failPage: once armed it fails with an error too long for one reply, so the error is cut in the middle,
             # keeping the advice at its end; the same long error must not reach hub_get_info through recentWrites.
