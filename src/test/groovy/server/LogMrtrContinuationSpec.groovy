@@ -99,6 +99,38 @@ class LogMrtrContinuationSpec extends ToolSpecBase {
         hubGet.calls.size() == 1
     }
 
+    def "a terminal replay of a fresh read serves the finished read for the whole replay window (useGateways: #gateways)"() {
+        given:
+        settingsMap.useGateways = gateways
+        String outer = gateways ? 'hub_read_diagnostics' : 'hub_get_logs'
+        def reads = new AtomicLong(0)
+        hubGet.register('/logs/past/json') { params ->
+            JsonOutput.toJson(["2026-09-06 12:00:00.000\tINFO\tapp|42|Example|read ${reads.incrementAndGet()}".toString()])
+        }
+        def args = gateways ? [tool: 'hub_get_logs', args: [appId: '42', fresh: true]] : [appId: '42', fresh: true]
+        def first = call(outer, args)
+        String stateId = first.result.requestState
+        script.runNativeLogFetch(runInMillisCalls[0][2].data as Map)
+        long fetchedAt = script.now()
+        def done = call(outer, args, stateId)
+        assert done.result.resultType == 'complete'
+        assert mcpDriver.parseInner(done).entries[0].message.endsWith('read 1')
+
+        when: 'the client replays the finished requestState after the 5 s fresh limit, inside the 30 s replay window'
+        NOW_OVERRIDE.set({ -> fetchedAt + 29000L })
+        def replay = call(outer, args, stateId)
+
+        then: 'the same rows, with no new read'
+        replay.result.resultType == 'complete'
+        replay.result.isError != true
+        mcpDriver.parseInner(replay).entries[0].message.endsWith('read 1')
+        runInMillisCalls.size() == 1
+        hubGet.calls.size() == 1
+
+        where:
+        gateways << [true, false]
+    }
+
     def "a fresh past read uses the background read only while it is at most 5 s old"() {
         given:
         def reads = new AtomicLong(0)
