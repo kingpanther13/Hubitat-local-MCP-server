@@ -660,11 +660,6 @@ private void _nfForget(Long id) {
     if (NATIVE_FORM_CONTEXTS[key]?.appId == id) NATIVE_FORM_CONTEXTS.remove(key)
 }
 
-// A write to an app leaves every caller's cached page of it stale, so each caller's context for it ends.
-private void _nfDropAppContexts(Long id) {
-    NATIVE_FORM_CONTEXTS.entrySet().findAll { entry -> entry.value.appId?.toString() == id.toString() }.each { entry -> NATIVE_FORM_CONTEXTS.remove(entry.key, entry.value) }
-}
-
 Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
     String idKey = toolName == 'hub_set_rule' ? 'ruleId' : 'appId'
     def rawId = args.get(idKey)

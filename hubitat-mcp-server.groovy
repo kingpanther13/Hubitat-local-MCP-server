@@ -11049,6 +11049,11 @@ private String _rmLabelName(label) {
  */
 // marked, when given, receives the whole _rmMarkedRows result, so an update reuses it instead of calling the labels again,
 // and lock, the lock-code parameters the status settings name.
+// Shared by the documents, native-app and cloner libraries. A write to an app leaves every caller's cached page of it stale, so each caller's context for it ends.
+private void _nfDropAppContexts(Long id) {
+    NATIVE_FORM_CONTEXTS.entrySet().findAll { entry -> entry.value.appId?.toString() == id.toString() }.each { entry -> NATIVE_FORM_CONTEXTS.remove(entry.key, entry.value) }
+}
+
 Map _rmCheckRuleHealth(Integer appId, Map marked = null) {
     def issues = []
     def checkErrors = []
