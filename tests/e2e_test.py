@@ -14218,14 +14218,12 @@ def updated() {}
             assert "Open the native form first" in str(stale.get("error")), f"a kept form page survived the rename: {stale}"
             assert stale.get("reopenRequired") is True and stale.get("partial") is False, \
                 f"a submit with no kept page must ask for a reopen and send nothing: {stale}"
-            # Every variable selector lists every hub variable, so renaming or deleting one the rule does not use
-            # drops its kept page too.
+            # Every variable selector lists every hub variable, so creating, renaming or deleting one the rule does not
+            # use drops its kept page too: a kept page would refuse the new variable as an invalid choice.
             other_name = f"{ren_name}_Other"
             self.created_variable_names.extend([other_name, f"{other_name}_New"])
-            made_other = self.client.call_tool("hub_manage_variables", {
-                "tool": "hub_create_variable", "args": {"name": other_name, "type": "String", "value": "x", "confirm": True}})
-            assert made_other.get("success") is True, f"{other_name} create failed: {made_other}"
-            for change, change_args in (("rename", {"tool": "hub_set_variable", "args": {"name": other_name, "newName": f"{other_name}_New"}}),
+            for change, change_args in (("create", {"tool": "hub_create_variable", "args": {"name": other_name, "type": "String", "value": "x", "confirm": True}}),
+                                        ("rename", {"tool": "hub_set_variable", "args": {"name": other_name, "newName": f"{other_name}_New"}}),
                                         ("delete", {"tool": "hub_delete_variable", "args": {"name": f"{other_name}_New", "confirm": True}})):
                 reopened = self.client.call_tool("hub_set_rule", {"operation": "form", "ruleId": int(ren_rule),
                     "args": {"steps": [{"kind": "open"}]}, "confirm": True})
@@ -14237,7 +14235,7 @@ def updated() {}
                 assert "Open the native form first" in str(other_stale.get("error")) and other_stale.get("reopenRequired") is True \
                     and other_stale.get("partial") is False, \
                     f"a kept page of a rule that does not use the variable survived its {change}: {other_stale}"
-            # A mode selector on any page lists every mode, so a mode rename or delete drops kept pages the same way.
+            # A mode selector on any page lists every mode, so a mode create, rename or delete drops kept pages the same way.
             # A run stopped before its finally leaves its mode behind, and no purge sweeps modes, so this fixture's own
             # namespace is cleared first.
             for leftover in self.client.call_tool("hub_list_modes", {}).get("modes") or []:
@@ -14247,16 +14245,15 @@ def updated() {}
                     except Exception as exc:
                         print(f"[WARN] deleting leftover mode {leftover.get('name')} failed: {exc}")
             mode_left = form_mode
-            made_mode = self.client.call_tool("hub_manage_mode", {"action": "create", "name": form_mode})
-            assert made_mode.get("success") is True, f"mode fixture {form_mode} create failed: {made_mode}"
-            for change, change_args in (("rename", {"action": "rename", "mode": form_mode, "name": f"{form_mode}2"}),
+            for change, change_args in (("create", {"action": "create", "name": form_mode}),
+                                        ("rename", {"action": "rename", "mode": form_mode, "name": f"{form_mode}2"}),
                                         ("delete", {"action": "delete", "mode": f"{form_mode}2", "confirm": True})):
                 reopened = self.client.call_tool("hub_set_rule", {"operation": "form", "ruleId": int(ren_rule),
                     "args": {"steps": [{"kind": "open"}]}, "confirm": True})
                 assert reopened.get("success") is True and reopened.get("closed") is not True, f"reopen before the mode {change} failed: {sorted(reopened)}"
                 changed = self.client.call_tool("hub_manage_mode", change_args)
                 assert changed.get("success") is True, f"the mode {change} failed: {changed}"
-                mode_left = None if change == "delete" else f"{form_mode}2"
+                mode_left = None if change == "delete" else (f"{form_mode}2" if change == "rename" else form_mode)
                 mode_stale = self.client.call_tool_failure("hub_set_rule", {"operation": "form", "ruleId": int(ren_rule),
                     "args": {"steps": [{"kind": "submit", "expectPage": reopened["page"]["name"]}]}, "confirm": True})
                 assert "Open the native form first" in str(mode_stale.get("error")) and mode_stale.get("reopenRequired") is True \
@@ -14736,6 +14733,16 @@ def updated() {}
             listed_conn = self.client.call_tool("hub_read_variables", {"tool": "hub_list_variables", "args": {"type": "String"}})
             conn_row = next((v for v in listed_conn.get("hubVariables") or [] if v.get("name") == var_name), None)
             assert conn_row and conn_row.get("connectorType") == "Variable", f"the list row lacks connectorType: {conn_row}"
+            # A second create of the same type is a no-op; another type is refused and the connector keeps its type.
+            again = self.client.call_tool("hub_manage_variables", {"tool": "hub_create_connector", "args": {
+                "name": var_name, "connectorType": "Variable", "confirm": True}})
+            assert again.get("success") is True and again.get("alreadyExists") is True and again.get("connectorType") == "Variable", \
+                f"a same-type connector create must be an alreadyExists no-op: {again}"
+            self._expect_tool_refusal("hub_manage_variables", {"tool": "hub_create_connector", "args": {
+                "name": var_name, "connectorType": "Dimmer", "confirm": True}}, "already has a 'Variable' connector")
+            kept_conn = read()
+            assert kept_conn.get("connectorType") == "Variable" and kept_conn.get("deviceId") == linked.get("deviceId"), \
+                f"a refused connector create changed the connector: {kept_conn}"
 
             # The connector's attribute reads the URL with its secrets masked, waitFor.finalValue included, while the wait
             # and stateFilter compare the stored value: a wrong guess does not match.
@@ -14900,6 +14907,29 @@ def updated() {}
                     self.client.call_tool("hub_set_variable", {"name": var_name, "meshShared": False})
                 except Exception:
                     pass
+
+        # A name with '?' and '/' reaches the hub encoded as its own page sends it: a raw '?' was refused, a raw '/' a 404.
+        odd_name = f"{PREFIX}Mesh?A/B #1_{_run_artifact_suffix()}"
+        self._create_hub_variable_visible(odd_name, "String", "x")
+        odd_shared = False
+        try:
+            odd_shared = True
+            shared = self.client.call_tool("hub_set_variable", {"name": odd_name, "meshShared": True})
+            assert shared.get("success") is not False and shared.get("meshShareConfirmed") is True, \
+                f"sharing {odd_name!r} failed: {shared}"
+            assert self._poll_mesh_shared(odd_name, want=True), f"{odd_name!r} never appeared in sharedHubVariables"
+            unshared = self.client.call_tool("hub_set_variable", {"name": odd_name, "meshShared": False})
+            assert unshared.get("success") is not False and unshared.get("meshShareConfirmed") is True, \
+                f"unsharing {odd_name!r} failed: {unshared}"
+            assert self._poll_mesh_shared(odd_name, want=False), f"{odd_name!r} still in sharedHubVariables after unsharing"
+            odd_shared = False
+        finally:
+            if odd_shared:
+                try:
+                    self.client.call_tool("hub_set_variable", {"name": odd_name, "meshShared": False})
+                except Exception:
+                    pass
+            self._delete_variable_safe(odd_name)
 
     @test("devices")
     def test_hub_create_device_mesh_link_validation(self) -> None:

@@ -537,19 +537,21 @@ class ToolModeSpec extends ToolSpecBase {
         then:
         (thrown != null) == raises
         formMap('NATIVE_FORM_CONTEXTS').isEmpty() && formMap('NATIVE_FORM_OVERSIZED').isEmpty()
-        entries.any { it.entry.level == 'info' && it.entry.message == "Dropped 2 kept form page(s) of every caller: a rename or delete of mode 'Night' (id 2) may have landed" }
+        entries.any { it.entry.level == 'info' && it.entry.message == "Dropped 2 kept form page(s) of every caller: a create, rename or delete of mode ${mode} may have landed".toString() }
 
         cleanup:
         ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_OVERSIZED'].each { formMap(it).clear() }
 
         where:
-        label                        | lost  | raises | args
-        'rename that landed'         | false | false  | [action: 'rename', mode: 'Night', name: 'Evening']
-        'rename by id'               | false | false  | [action: 'rename', mode: '2', name: 'Evening']
-        'rename with no reply'       | true  | true   | [action: 'rename', mode: 'Night', name: 'Evening']
-        'delete that landed'         | false | false  | [action: 'delete', mode: 'Night', confirm: true]
-        'delete by id'               | false | false  | [action: 'delete', mode: '2', confirm: true]
-        'delete with a failed reply' | true  | false  | [action: 'delete', mode: 'Night', confirm: true]
+        label                        | lost  | raises | mode               | args
+        'create that landed'         | false | false  | "'Evening'"        | [action: 'create', name: 'Evening']
+        'create with no reply'       | true  | true   | "'Evening'"        | [action: 'create', name: 'Evening']
+        'rename that landed'         | false | false  | "'Night' (id 2)"   | [action: 'rename', mode: 'Night', name: 'Evening']
+        'rename by id'               | false | false  | "'Night' (id 2)"   | [action: 'rename', mode: '2', name: 'Evening']
+        'rename with no reply'       | true  | true   | "'Night' (id 2)"   | [action: 'rename', mode: 'Night', name: 'Evening']
+        'delete that landed'         | false | false  | "'Night' (id 2)"   | [action: 'delete', mode: 'Night', confirm: true]
+        'delete by id'               | false | false  | "'Night' (id 2)"   | [action: 'delete', mode: '2', confirm: true]
+        'delete with a failed reply' | true  | false  | "'Night' (id 2)"   | [action: 'delete', mode: 'Night', confirm: true]
     }
 
     def "hub_manage_mode keeps every kept form page for #action"() {
@@ -572,7 +574,7 @@ class ToolModeSpec extends ToolSpecBase {
 
         where:
         action                         | refused | args
-        'a create'                     | false   | [action: 'create', name: 'Evening']
+        'a create without a name'      | true    | [action: 'create']
         'an activate'                  | false   | [action: 'activate', mode: 'Night']
         'a rename of an unknown mode'  | true    | [action: 'rename', mode: 'Nope', name: 'Evening']
         'a rename without a name'      | true    | [action: 'rename', mode: 'Night']

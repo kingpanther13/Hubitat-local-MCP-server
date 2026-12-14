@@ -495,6 +495,39 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         result.note.contains('STALE local copy')
     }
 
+    @spock.lang.Unroll
+    def "hub_set_variable shares and unshares a name with reserved characters, encoded as the hub's page does (#name)"() {
+        given: 'the mesh read-back reflects the applied state'
+        script.metaClass.getGlobalVar = { String n -> [type: 'Boolean', value: true] }
+        boolean shared = false
+        hubGet.register("/hub2/addVarToMesh/${wire}".toString()) { params -> shared = true; '' }
+        hubGet.register("/hub2/removeVarFromMesh/${wire}".toString()) { params -> shared = false; '' }
+        hubGet.register('/hub2/hubMeshJson') { params ->
+            groovy.json.JsonOutput.toJson([sharedHubVariables: shared ? [[name: name]] : []])
+        }
+
+        when:
+        def sharedResult = script.toolSetVariable([name: name, meshShared: true])
+        def unsharedResult = script.toolSetVariable([name: name, meshShared: false])
+
+        then: 'both calls hit the encoded path and confirm against the read-back'
+        hubGet.calls*.path.findAll { !it.endsWith('hubMeshJson') } == ["/hub2/addVarToMesh/${wire}".toString(), "/hub2/removeVarFromMesh/${wire}".toString()]
+        sharedResult.success == true
+        sharedResult.meshShareConfirmed == true
+        unsharedResult.success == true
+        unsharedResult.meshShareConfirmed == true
+
+        where:
+        name          || wire
+        'vacationMode'|| 'vacationMode'
+        'BH_Q?'       || 'BH_Q%3F'
+        'BH_A/B'      || 'BH_A%2FB'
+        'two words'   || 'two%20words'
+        '50%'         || '50%25'
+        'No #1'       || 'No%20%231'
+        'a+b&c=d'     || 'a%2Bb%26c%3Dd'
+    }
+
     def "hub_set_variable share (meshShared=true) does NOT carry the unshare caution; unshare does"() {
         given: 'the mesh read-back reflects the applied state (so both legs confirm rather than fail)'
         script.metaClass.getGlobalVar = { String n -> [type: 'Boolean', value: true] }
@@ -1775,22 +1808,32 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         result.warnings == null
     }
 
-    def "hub_create_variable mesh link passes the name segment LITERALLY (not pre-encoded -- the platform layer encodes the path)"() {
-        given: 'a non-ASCII name, a FRESH link (offered before, mirror appears after): the path segment reaches the HTTP layer literal, since pre-encoding double-encodes'
+    @spock.lang.Unroll
+    def "hub_create_variable mesh link encodes the name segment as the hub's page does (#meshName)"() {
+        given: 'a FRESH link (offered before, mirror appears after)'
         enableWrite()
         def done = false
-        hubGet.register('/hub2/createLinkedHubVar/HUB-A/café') { params -> done = true; '' }
+        hubGet.register("/hub2/createLinkedHubVar/HUB-A/${wire}".toString()) { params -> done = true; '' }
         hubGet.register('/hub2/hubMeshJson') { params ->
-            done ? '{"localLinkedHubVariables":[{"name":"café on Peer","sourceVarName":"café","sourceHubId":"HUB-A"}],"availableLinkedHubVariables":[]}'
-                 : '{"localLinkedHubVariables":[],"availableLinkedHubVariables":[{"hubId":"HUB-A","name":"café","linkedLocally":false}]}'
+            groovy.json.JsonOutput.toJson(done
+                ? [localLinkedHubVariables: [[name: "${meshName} on Peer".toString(), sourceVarName: meshName, sourceHubId: 'HUB-A']], availableLinkedHubVariables: []]
+                : [localLinkedHubVariables: [], availableLinkedHubVariables: [[hubId: 'HUB-A', name: meshName, linkedLocally: false]]])
         }
 
         when:
-        def result = script.toolCreateVariable([meshSourceHubId: 'HUB-A', meshSourceName: 'café', confirm: true])
+        def result = script.toolCreateVariable([meshSourceHubId: 'HUB-A', meshSourceName: meshName, confirm: true])
 
         then:
-        hubGet.calls.any { it.key == '/hub2/createLinkedHubVar/HUB-A/café' }
+        hubGet.calls*.path.contains("/hub2/createLinkedHubVar/HUB-A/${wire}".toString())
         result.success == true
+        result.name == "${meshName} on Peer".toString()
+
+        where:
+        meshName    || wire
+        'porchTemp' || 'porchTemp'
+        'café'      || 'caf%C3%A9'
+        'Q?'        || 'Q%3F'
+        'A/B'       || 'A%2FB'
     }
 
     // Item: linking an already-linked source must NOT issue a fresh GET nor claim a fresh success --

@@ -289,6 +289,14 @@ private String _validateHubVarType(String type) {
     return match  // canonical casing
 }
 
+// A name as the hub's own page puts it in a path segment (encodeURIComponent): the client leaves '/' as is, and
+// _hubRequest refuses a '?', so the segment is encoded here and sent with hubInternalGetEncoded.
+private String _hubVarPathSegment(String value) { java.net.URLEncoder.encode(value, 'UTF-8').replace('+', '%20') }
+
+def hubInternalGetEncoded(String path, int timeout = 30) {
+    _hubRequest('GET', path, [timeout: timeout, returnShape: 'text', encodedPath: true])
+}
+
 private Map _hubVarsNativeModel() {
     def raw = hubInternalGet("/hub2/variables")
     if (!raw?.toString()?.trim()) throw new IllegalStateException("Hub Variables returned an empty response")
@@ -490,8 +498,7 @@ def toolCreateVariable(args) {
 // (success), a confirmed no-op (FAILURE), and an unreadable mesh list (the only warn-not-fail). A local
 // linked row's display `name` is DECORATED ("<name> on <peer>"); the bare source name is in
 // `sourceVarName`, so the confirmation signal is a localLinkedHubVariables row whose sourceVarName +
-// sourceHubId match this pair (NOT a name match). The id/name are passed literally: the platform HTTP
-// layer encodes the path, so pre-encoding here would double-encode.
+// sourceHubId match this pair (NOT a name match).
 private Map _createLinkedMeshVariable(String meshHubId, String meshName) {
     Map beforeJson = _meshJson()
     def availBefore = (beforeJson?.availableLinkedHubVariables instanceof List) ? beforeJson.availableLinkedHubVariables : null
@@ -540,7 +547,7 @@ private Map _createLinkedMeshVariable(String meshHubId, String meshName) {
     // a definite failure: capture it and let the read-back decide (like the no-op path).
     String linkThrew = null
     try {
-        hubInternalGet("/hub2/createLinkedHubVar/${meshHubId}/${meshName}", null, 30)
+        hubInternalGetEncoded("/hub2/createLinkedHubVar/${_hubVarPathSegment(meshHubId)}/${_hubVarPathSegment(meshName)}")
     } catch (Exception e) {
         mcpLogError("variables", "hub_create_variable Hub Mesh link GET errored (hub ${meshHubId}, variable ${meshName})", e)
         linkThrew = e.message ?: e.toString()
@@ -580,6 +587,9 @@ private Map _createLinkedMeshVariable(String meshHubId, String meshName) {
         }
         if (attempt < 2) pauseExecution(500)
     }
+
+    // A link that may have landed adds a local variable that kept pages' variable selectors do not list.
+    if (linked != false) _nfForgetAllApps(matchedLocalRow?.name?.toString() ?: meshName)
 
     // Outcome 2: confirmed silent no-op.
     if (linked == false) {
@@ -781,7 +791,11 @@ private Map _createOneVariable(String name, String type, value) {
     Map body = [name: name, type: expectedType, value: text]
     if (dt != null) body.putAll(_dateTimeBody(dt))
     try { _hubVarsNativePost("create", body) }
-    catch (Exception e) { throw _hubVarsWithTypeHint(e, name, expectedType) }
+    catch (Exception e) {
+        if (!_hubVarsRefused(e)) _nfForgetAllApps(name)
+        throw _hubVarsWithTypeHint(e, name, expectedType)
+    }
+    _nfForgetAllApps(name)
 
     def created = null
     try { created = getGlobalVar(name) } catch (Exception e) {
@@ -836,7 +850,7 @@ def toolCreateConnector(args) {
         throw new IllegalArgumentException("Hub variable '${name}' does not exist. Create it first with hub_create_variable.")
     }
     if (existing.deviceId != null) {
-        return [
+        Map already = [
             success: true,
             name: name,
             deviceId: existing.deviceId,
@@ -844,6 +858,18 @@ def toolCreateConnector(args) {
             alreadyExists: true,
             message: "Connector for '${name}' already exists (deviceId=${existing.deviceId})."
         ]
+        if (!requestedType) return already
+        // Only the Hub Variables model names the existing connector's type.
+        def existingType
+        try { existingType = _hubVarsNativeRow(_hubVarsNativeModel(), name).connectorType?.toString() }
+        catch (Exception e) {
+            return _hubVarsNativeFailure("hub_create_connector", "'${name}' already has a connector (deviceId=${existing.deviceId}), and its type could not be read to compare with '${requestedType}': ${e.message ?: e.class.simpleName}", true)
+        }
+        if (existingType?.equalsIgnoreCase(requestedType)) return already + [connectorType: existingType]
+        return _hubVarsFailureWithNote("hub_create_connector",
+            "'${name}' already has a ${existingType ? "'${existingType}' " : ''}connector (deviceId=${existing.deviceId}), not '${requestedType}'.",
+            "Nothing was changed. To change its type, delete the connector with hub_delete_connector, then create it again with connectorType='${requestedType}'. The new connector is a new device, so apps that used the old one must be pointed at it.") +
+            [name: name, deviceId: existing.deviceId, connectorType: existingType]
     }
 
     def nativeModel
@@ -1233,12 +1259,11 @@ def toolSetVariable(Map args) {
 
     if (hasMeshShared) {
         boolean share = (args.meshShared == true)
-        // Name passed literally: the platform HTTP layer encodes the path, so pre-encoding double-encodes.
         // A throw is an UNKNOWN outcome (a read timeout can fire after the hub applied it), not proof the
         // change did not happen -- capture it and let the sharedHubVariables read-back classify.
         String meshThrew = null
         try {
-            hubInternalGet(share ? "/hub2/addVarToMesh/${name}" : "/hub2/removeVarFromMesh/${name}", null, 30)
+            hubInternalGetEncoded("/hub2/${share ? 'addVarToMesh' : 'removeVarFromMesh'}/${_hubVarPathSegment(name)}")
         } catch (Exception e) {
             mcpLogError("variables", "hub_set_variable Hub Mesh ${share ? 'share' : 'unshare'} errored for '${name}'", e)
             meshThrew = e.message ?: e.toString()
@@ -1685,7 +1710,7 @@ def _getAllToolDefinitions_partVariables() {
         ],
         [
             name: "hub_create_variable",
-            description: "Create a new hub variable[[FLAT_TRIM]] (global variable visible to apps and Rule Machine)[[/FLAT_TRIM]], one at a time or several in one call.[[FLAT_TRIM]] Single form: name + type + value. Or LINK a variable a peer hub shares over Hub Mesh: meshSourceHubId + meshSourceName from hub_get_hub_mesh availableLinkedHubVariables[], instead of name/type/value/variables; see hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
+            description: "Create a new hub variable[[FLAT_TRIM]] (global variable visible to apps and Rule Machine)[[/FLAT_TRIM]], one at a time or several in one call.[[FLAT_TRIM]] Single form: name + type + value. Or LINK a variable a peer hub shares over Hub Mesh: meshSourceHubId + meshSourceName from hub_get_hub_mesh availableLinkedHubVariables[], instead of name/type/value/variables; see hub_get_tool_guide(section='variables'). A create or link that may have landed drops every kept hub_set_rule or hub_set_native_app form page, so reopen a form in progress once this call returns.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -1723,7 +1748,7 @@ def _getAllToolDefinitions_partVariables() {
         ],
         [
             name: "hub_create_connector",
-            description: "Create a virtual-device connector for an existing hub variable[[FLAT_TRIM]] so apps that only consume devices can read/write it. No-op if a connector already exists; see hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
+            description: "Create a virtual-device connector for an existing hub variable[[FLAT_TRIM]] so apps that only consume devices can read/write it. No-op if a connector already exists, unless connectorType names a different type: that is refused and nothing changes; see hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
