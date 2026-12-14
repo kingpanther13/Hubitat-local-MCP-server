@@ -654,12 +654,6 @@ private Map _nfLabelReport(Map outcome) {
     outcome?.labelRestored ? [labelRestored: true, note: _nfLabelRestoredNote()] : [:]
 }
 
-// A write outside a form workflow leaves this caller's cached page of that app stale.
-private void _nfForget(Long id) {
-    String key = _nfCallerKey()
-    if (NATIVE_FORM_CONTEXTS[key]?.appId == id) NATIVE_FORM_CONTEXTS.remove(key)
-}
-
 Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
     String idKey = toolName == 'hub_set_rule' ? 'ruleId' : 'appId'
     def rawId = args.get(idKey)

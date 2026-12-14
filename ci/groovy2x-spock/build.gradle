@@ -145,8 +145,8 @@ test {
     // hubitat.helper.RMUtils / .NetworkUtils — concurrent install/uninstall would race. (The
     // CURRENT_FEATURE static hand-off in the lane HarnessSpec/RuleHarnessSpec also depends on this.)
     maxParallelForks = 1
-    // Specs read the app and library sources at run time, so a change to them reruns the task.
-    inputs.files("${repoRoot}/hubitat-mcp-server.groovy", "${repoRoot}/hubitat-mcp-rule.groovy")
+    // Specs read the app, library and watchdog sources at run time, so a change to them reruns the task.
+    inputs.files("${repoRoot}/hubitat-mcp-server.groovy", "${repoRoot}/hubitat-mcp-rule.groovy", "${repoRoot}/e2e-deadman-watchdog-v3-1.groovy")
     inputs.dir("${repoRoot}/libraries")
     // Forward the same harness-debug flags the root build does, so this lane can exercise the
     // metaClass dual-wipe (HarnessSpec.checkMetaClassClean) and the gateway-toggle path under

@@ -851,7 +851,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
     private Map controllerPage(List inputs) { page(60L, inputs) }
 
-    private static Map addButton() { input('true', 'button', [title: 'Add Button', state: 'addBut', submitOnChange: true]) }
+    private static Map addButton(boolean disabled = false) { input('true', 'button', [title: 'Add Button', state: 'addBut', submitOnChange: true] + (disabled ? [disabled: true] : [:])) }
 
     private static Map setButton(String name) { input(name, 'button', [title: "Create Button Rule for ${name}".toString(), state: 'setBut', submitOnChange: true]) }
 
@@ -956,6 +956,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         label                     | typeName                | inputs                              | message
         'event already has one'   | 'Button Controller-5.1' | [setButton('1 held'), addButton()]   | 'offers no rule to create for pushed'
         'no button device yet'    | 'Button Controller-5.1' | []                                  | 'renders no Add Button control'
+        'Add Button disabled'     | 'Button Controller-5.1' | [addButton(true)]                   | 'The native control is disabled'
         'not a Button Controller' | 'Rule-5.1'              | [addButton()]                       | 'is not an installed Button Controller'
     }
 
