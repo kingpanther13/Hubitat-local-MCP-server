@@ -3423,14 +3423,14 @@ def _getAllToolDefinitions_partDiagnostics() {
         ],
         [
             name: "hub_call_thread",
-            description: "Thread radio operations (NOT idempotent); select with action.[[FLAT_TRIM]] Enable/disable Thread, change its channel, create or join a network, leave it, take a log snapshot, or discover border routers. The hub refuses with its own reason (for example when Thread is disabled). Requires Write master.[[/FLAT_TRIM]]",
+            description: "Thread radio operations (NOT idempotent); select with action. disable and network_detach cut Thread devices off this hub: check its Thread state, tell the user, then set confirm (backup <24h).[[FLAT_TRIM]] Enable/disable Thread, change its channel, create or join a network, leave it, take a log snapshot, or discover border routers. The hub refuses with its own reason (for example when Thread is disabled). Requires Write master.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
                     action: [type: "string", enum: ["enable", "disable", "set_channel", "network_create", "network_join", "network_detach", "log_snapshot", "discover_border_routers", "stop_discovery"], description: "The Thread operation.[[FLAT_TRIM]] network_join imports the network of another border router; network_detach leaves the current network.[[/FLAT_TRIM]]"],
                     channel: [type: "integer", description: "Thread channel 11 to 26 (set_channel, network_create)."],
                     ipAddress: [type: "string", description: "network_join only: a border router's IP address.[[FLAT_TRIM]] Take it from action='discover_border_routers'.[[/FLAT_TRIM]]"],
-                    confirm: [type: "boolean", description: "Required true for disable and network_detach, which cut Thread devices off this hub: check its state and tell the user first (backup <24h also enforced)."]
+                    confirm: [type: "boolean", description: "Required true for disable and network_detach."]
                 ],
                 required: ["action"]
             ]
