@@ -1579,7 +1579,7 @@ int _toolResultEnvelopeBytes(Map result) {
 // head says what went wrong and the tail carries any advice appended to it. Text within first + last + room, or whose
 // cut would save no more than the marker adds, is left whole, and a cut never splits a surrogate pair. Access tokens
 // are hidden first, when that setting is on: the response's own redaction finds a token by its access_token= label,
-// which a cut can remove while keeping the token.
+// which a cut can remove while keeping the token. Why the numbers are untyped: the comment on _nfFit.
 String _cutTextMiddle(Object text, first, last, room, String marker) {
     def s = text?.toString()
     def keep = first + last + room

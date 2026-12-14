@@ -578,9 +578,9 @@ private Map _nfFitReply(Map result, String idKey, List controlsFor = null) { _nf
 private Map _nfFitRetained(Map result, String idKey, List optionsFor, List controlsFor = null) { _nfFit(result, idKey, optionsFor, 2, controlsFor) }
 private Map _nfFitPageless(Map result, String idKey) { _nfFit(result, idKey, null, 0, null) }
 
-// shape: 0 a reply with no page, 1 a page too large to keep, 2 a page kept for the next call. Untyped numbers, and no
-// own-method call beside a comparison, here and in _cutTextMiddle: either makes Groovy 2.4 compile the statement twice,
-// and the server's class is near its constant-pool budget.
+// shape: 0 a reply with no page, 1 a page too large to keep, 2 a page kept for the next call. Untyped numbers, and an
+// own-method call beside a comparison only inside a closure (fits), here and in _cutTextMiddle: otherwise Groovy 2.4
+// compiles the statement twice, and the server's class is near its constant-pool budget.
 private Map _nfFit(Map result, String idKey, List optionsFor, shape, List controlsFor) {
     def known = shape == 1
     try {
@@ -652,7 +652,8 @@ private Map _nfFit(Map result, String idKey, List optionsFor, shape, List contro
 }
 
 // The first of steps, each [reply, the phrase that completes lead in the note under key], that fits, tried as it is and
-// then with its defaults reports as counts; a step with no phrase is tried only with counts, and a null step is skipped.
+// then with its defaults reports as counts; a step with no phrase is tried only with counts (so not at all when it has
+// no defaults reports), and a null step is skipped.
 private Map _nfFirstFit(List steps, String key, String lead, String end, Closure fits) {
     for (List step in steps) {
         if (step == null) continue
@@ -691,7 +692,7 @@ private Map _nfMinimalReply(Map result, String idKey, Closure fits, String why) 
         def text = result.get(key)
         if (text != null) reply.put(key, _cutTextMiddle(text, 700, 300, 0, null))
     }
-    reply.responseLimitNote = "${full ? "Even the outcome is too long for the response limit, so this reply leaves out the page's title and content, if any, and cuts a long error or note in the middle; the steps listed in completed ran." : "${why} the kind of each step that ran, the page name, navigated page and backup key when short, the error and note cut in the middle, the label result, the defaults counts and the short status keys."} Inspect the app before acting again.${result.oversizedNote ? ' ' + result.oversizedNote : ''}".toString()
+    reply.responseLimitNote = "${full ? "Even the outcome is too long for the response limit, so this reply leaves out the page's title and content and localVariablesError, if any, and cuts a long error or note in the middle; the steps listed in completed ran." : "${why} the kind of each step that ran, the page name, navigated page and backup key when short, the error and note cut in the middle, the label result, the defaults counts and the short status keys."} Inspect the app before acting again.${result.oversizedNote ? ' ' + result.oversizedNote : ''}".toString()
     full && !fits(reply) ? _nfMinimalReply(result, idKey, null, 'Even the minimal reply is too long for the response limit, so this reply keeps only') : reply
 }
 

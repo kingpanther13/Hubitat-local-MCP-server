@@ -7171,7 +7171,8 @@ def updated() {}
             info = self.client.call_tool("hub_get_info", {})
             assert not info.get("responseTooLarge"), f"hub_get_info was replaced for its size: {info}"
             rows = [r for r in info.get("recentWrites") or [] if str(r.get("appId")) == str(app_id)]
-            assert rows, f"recentWrites has no row for app {app_id}: {info.get('recentWrites')}"
+            failed = [r for r in rows if "LONGERR" in str(r.get("error") or "")]
+            assert failed, f"recentWrites has no failed row for app {app_id}: {rows}"
             assert all(len(str(r.get("error") or "")) < 600 for r in rows), f"recentWrites kept a long error: {rows}"
         finally:
             self._delete_throwaway_app(made)
@@ -7205,10 +7206,15 @@ def updated() {}
             error = str(result.get("error"))
             assert result.get("success") is False and "characters cut to fit the response limit" in error and "clientTokens" not in error, \
                 f"the error should be cut past its clientTokens name: {error[:120]!r} ... {error[-200:]!r}"
+            # The token's place in the kept tail holds the marker, so the cut kept it and the token was hidden.
+            assert '"token":"***redacted (access token)***"' in error, f"the kept tail should hold the hidden token: {error[-200:]!r}"
             assert "c0ffee00-1111-2222-3333-444455556666" not in json.dumps(result), f"the token survived the cut: {error[-200:]!r}"
         finally:
             if client_id:
-                manage({"action": "revoke", "clientId": client_id})
+                try:
+                    manage({"action": "revoke", "clientId": client_id})
+                except (McpError, McpToolError, requests.HTTPError) as exc:
+                    print(f"  [WARN] cut-error cleanup: revoke client {client_id} failed: {exc}")
             self._delete_throwaway_app(made)
 
     PASSWORD_SNAPSHOT_APP: ClassVar[str] = """definition(name: "Deadman Test Target Password Snapshot", namespace: "mcptest",
