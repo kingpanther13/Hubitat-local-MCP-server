@@ -8673,7 +8673,9 @@ def updated() {}
     def _delete_owner_jobs(self, args: dict) -> dict:
         """hub_delete_logs for every job of one app or device. A Logs page read still in progress sends
         nothing and asks for a prompt repeat, so the call is repeated then; a refusal is returned as
-        success:false with its text."""
+        success:false with its text. A delete that was sent but whose jobs list could not be read back
+        is never sent again: the owner's jobs list is polled read-only until it is empty, and the result
+        is marked confirmedByReadBack (it then has no deletedJobIds to compare)."""
         result: dict = {}
         for _ in range(5):
             try:
@@ -8683,6 +8685,18 @@ def updated() {}
             if "still in progress" not in str(result.get("error", "")) or "was sent" in str(result.get("error", "")):
                 break
             time.sleep(2)
+        if "was sent" in str(result.get("error", "")):
+            owner = {k: str(args[k]) for k in ("appId", "deviceId") if k in args}
+            for _ in range(10):
+                time.sleep(3)
+                try:
+                    listed = self.client.call_tool("hub_read_diagnostics", {
+                        "tool": "hub_get_logs", "args": {"mode": "scheduledJobs", **owner}})
+                except McpToolError:
+                    continue
+                if isinstance(listed.get("entries"), list) and not listed["entries"]:
+                    return {"success": True, "confirmedByReadBack": True, "sent": result}
+            raise AssertionError(f"the owner's jobs were still listed 30 s after the delete was sent: {result}")
         return result
 
     @test("native_apps")
@@ -8744,8 +8758,9 @@ def updated() {}
             # Every job of the rule at once: the result names what went, read back from the jobs list.
             listed_ids = [job["id"] for job in relisted]
             cleared = self._delete_owner_jobs({"mode": "scheduledJobs", "appId": str(app_id), "confirm": True})
-            assert cleared.get("success") is True and sorted(cleared.get("deletedJobIds") or []) == sorted(listed_ids) \
-                and cleared.get("remainingJobIds") == [], f"deleting every job of rule {app_id}: {cleared}"
+            if not cleared.get("confirmedByReadBack"):
+                assert cleared.get("success") is True and sorted(cleared.get("deletedJobIds") or []) == sorted(listed_ids) \
+                    and cleared.get("remainingJobIds") == [], f"deleting every job of rule {app_id}: {cleared}"
             assert not self._logs_jobs(app_id), "a job of the rule is still listed after deleting all of them"
             deleted = self._rm_update(app_id, [native_delete("trigger", periodic.pop())])
             assert deleted["document"]["triggers"] == before["triggers"] and deleted["document"]["actions"] == before["actions"], deleted

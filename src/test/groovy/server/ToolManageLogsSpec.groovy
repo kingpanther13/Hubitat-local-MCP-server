@@ -2853,6 +2853,28 @@ class ToolManageLogsSpec extends ToolSpecBase {
         'a device' | 'deviceId' | ' 7 ' | '/hub/advanced/deleteDeviceJobs/7'     || ['dev7Once.logsOff']
     }
 
+    def "hub_delete_logs re-reads the jobs list when the cached Logs page is over about 5 s old, so it reports only what this delete removed"() {
+        given: 'a 20 s old cached page lists app12Once.A, which has since run; the app scheduled app12Recur.B'
+        def virtualNow = new java.util.concurrent.atomic.AtomicLong(1234567890000L)
+        NOW_OVERRIDE.set({ -> virtualNow.get() })
+        def page = new java.util.concurrent.atomic.AtomicReference(['app12Once.A', 'system.sunJob'])
+        hubGet.register('/logs/json') { params -> jobsPage(page.get()) }
+        hubGet.register('/hub/advanced/deleteAppJobs/12') { params -> page.set(['system.sunJob']); 'done, please reboot hub' }
+        script.toolGetHubLogs([mode: 'scheduledJobs'])
+        page.set(['app12Recur.B', 'system.sunJob'])
+        virtualNow.addAndGet(20000L)
+        hubGet.calls.clear()
+
+        when:
+        def result = script.toolDeleteLogs([mode: 'scheduledJobs', appId: 12, confirm: true])
+
+        then:
+        result.success == true
+        result.deletedJobIds == ['app12Recur.B']
+        result.remainingJobIds == []
+        hubGet.calls*.path == ['/logs/json', '/hub/advanced/deleteAppJobs/12', '/logs/json']
+    }
+
     def "hub_delete_logs never sends the owner delete when the hub lists no jobs for that owner"() {
         given: 'the hub would answer done for an owner with no jobs, so its reply proves nothing'
         settingsMap.selectedDevices = [new TestDevice(id: 9, name: 'Lamp', label: 'Lamp')]
@@ -2922,7 +2944,7 @@ class ToolManageLogsSpec extends ToolSpecBase {
         result.error == "The hub still lists 1 of this app's jobs."
     }
 
-    def "hub_delete_logs reads the jobs before the delete from a Logs page read up to 30 s old"() {
+    def "hub_delete_logs reads the jobs before the delete from a cached Logs page only while it is under 5 s old (#ageMs ms)"() {
         given:
         def deleted = new java.util.concurrent.atomic.AtomicBoolean(false)
         hubGet.register('/logs/json') { params -> jobsPage(deleted.get() ? [] : ['app40Recur.update']) }
@@ -2930,15 +2952,21 @@ class ToolManageLogsSpec extends ToolSpecBase {
         def virtualNow = new java.util.concurrent.atomic.AtomicLong(1234567890000L)
         NOW_OVERRIDE.set({ -> virtualNow.get() })
         script.toolGetHubLogs([mode: 'scheduledJobs'])
-        virtualNow.addAndGet(29999L)
+        virtualNow.addAndGet(ageMs as Long)
+        hubGet.calls.clear()
 
         when:
         def result = script.toolDeleteLogs([mode: 'scheduledJobs', appId: 40, confirm: true])
 
-        then: 'no read before the delete; only the read back after it'
+        then:
         result.success == true
         result.deletedJobIds == ['app40Recur.update']
-        hubGet.calls*.path == ['/logs/json', '/hub/advanced/deleteAppJobs/40', '/logs/json']
+        hubGet.calls*.path == calls
+
+        where:
+        ageMs | calls
+        4999L | ['/hub/advanced/deleteAppJobs/40', '/logs/json']
+        5000L | ['/logs/json', '/hub/advanced/deleteAppJobs/40', '/logs/json']
     }
 
     def "hub_delete_logs sends nothing while the first Logs page read is still in progress, and asks for a prompt repeat"() {
