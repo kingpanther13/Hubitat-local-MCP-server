@@ -280,8 +280,49 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         when:
         def result = script.toolGetHubPerformance([includeTableRowCounts: true])
 
+        then: 'with the reason'
+        result.tableRowCounts == 'unavailable'
+        !result.containsKey('tablesEmpty')
+        result.tableRowCountsNote != null
+    }
+
+    @spock.lang.Unroll
+    def "hub_get_metrics refuses a non-boolean #flag before reading the hub"() {
+        given:
+        settingsMap.enableRead = true
+
+        when:
+        script.toolGetHubPerformance([(flag): value])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message == "${flag} must be true or false (got '${value}')."
+        hubGet.calls.empty
+
+        where:
+        flag                    | value
+        'includeTableRowCounts' | 'true'
+        'recordSnapshot'        | 1
+    }
+
+    def "a table list whose every line is unreadable reads unavailable, counting the skipped lines"() {
+        given:
+        settingsMap.enableRead = true
+        sharedLocation.hub = new TestHub(uptime: 3600G)
+        hubGet.register('/hub/advanced/freeOSMemory') { params -> '200000' }
+        hubGet.register('/hub/advanced/internalTempCelsius') { params -> '40' }
+        hubGet.register('/hub/advanced/databaseSize') { params -> '11' }
+        hubGet.register('/hub/advanced/getTableRowCounts') { params -> 'Name,Size,Rows\nFINGERPRINT,big,many\nCOMMAND\n' }
+        script.metaClass.downloadHubFile = { String fileName -> null }
+        script.metaClass.uploadHubFile = { String fileName, byte[] content -> }
+
+        when:
+        def result = script.toolGetHubPerformance([includeTableRowCounts: true])
+
         then:
         result.tableRowCounts == 'unavailable'
+        result.tableRowsSkipped == 2
+        result.tableRowCountsNote == "None of the 2 lines of the hub's table list could be read as a table with a size and a row count."
         !result.containsKey('tablesEmpty')
     }
 

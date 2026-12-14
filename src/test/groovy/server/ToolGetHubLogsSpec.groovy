@@ -1257,7 +1257,7 @@ class ToolGetHubLogsSpec extends ToolSpecBase {
         page1.entries.size() == 100
         page1.total == 300               // rows read
         page1.matched == 300             // rows that passed the (absent) filters; limit then keeps 150
-        page1.nextCursor == '100'
+        page1.nextCursor ==~ /100@\d+/   // past pages carry the newest row's time
 
         when: 'last page within the limit pool'
         def page2 = script.toolGetHubLogs([limit: 150, cursor: '100'])

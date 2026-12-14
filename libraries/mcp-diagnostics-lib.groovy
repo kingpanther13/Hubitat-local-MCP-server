@@ -449,8 +449,9 @@ private Map _hubReadSnapshot(Map query, Map args, Map deviceRead) {
             // the Troubleshooting Center scan and the LED blink.
             // Retention outlasts those HTTP deadlines; it is not a worker cancellation timer.
             long pendingTtl = value.work?.tool == "hub_get_device_health" ? 240000L : 90000L
-            // A call that passed fresh counts the slot for its own scope (deviceId/appId) only while it is
-            // about 5 s old. Not for a device read, whose continuation slot keeps its replay TTL.
+            // A call that passed fresh counts a finished slot for its own scope (deviceId/appId) only while
+            // it is about 5 s old (once no reader holds it). Not for a device read, whose continuation slot
+            // keeps its replay TTL; a pending slot keeps its pending TTL.
             long ttl = value.pending == true ? pendingTtl :
                 (deviceRead == null && args?.fresh == true && entry.key == key ? 5000L : 30000L)
             // Readers protect normal TTL expiry. A leaked counter must not reserve
@@ -1039,18 +1040,20 @@ private Map _logsPage(String mode, List rows, Map query) {
         if (query.sortBy == "name") matched.sort { (it.name ?: "").toString().toLowerCase() }
         else matched.sort { -((it[query.sortBy] ?: 0) as double) }
     }
-    // The event tabs are re-read on every page, newest first, so an event arriving between pages would
-    // shift an offset. Their cursor also carries the newest row's time; later pages skip newer rows.
+    // The event tabs and past logs are re-read between pages, newest first, so a row arriving between
+    // pages would shift an offset. Their cursor also carries the newest row's time; later pages skip newer rows.
     def cursor = query.cursor
     Long anchor = null
-    if (timed && cursor != null) {
+    if ((timed || mode == "past") && cursor != null) {
+        TimeZone pastZone = mode == "past" ? _hubTimeZone() : null
+        def rowTime = { Map row -> pastZone != null ? _pastLogTime(row, pastZone)?.time : _logsRowTime(row) }
         def keyed = cursor.toString() =~ /^(\d+)@(\d+)$/
         if (keyed.matches()) {
             cursor = keyed.group(1)
             anchor = keyed.group(2).toLong()
-            matched = matched.findAll { Map row -> Long at = _logsRowTime(row); at == null || at <= anchor }
+            matched = matched.findAll { Map row -> Long at = rowTime(row); at == null || at <= anchor }
         } else {
-            anchor = matched.collect { Map row -> _logsRowTime(row) }.findAll { it != null }.max()
+            anchor = matched.collect { Map row -> rowTime(row) }.findAll { it != null }.max()
         }
     }
     Map out = [total: rows.size(), matched: matched.size()]
@@ -1255,12 +1258,11 @@ private Map _deleteOwnerJobs(Map args, String idKey) {
     String prefix = (type == "app" ? "app" : "dev") + id
     Map out = [success: false, mode: "scheduledJobs", (idKey): id]
     String check = "hub_get_logs(mode='scheduledJobs', ${idKey}='${id}')"
-    // One observation window for both reads. The before read accepts a cached Logs page only while it
-    // is about 5 s old, so a job that ran or was added since an older read is not reported as this
-    // delete's work; a prompt repeat after an in-progress answer is still served by the read that
-    // answer started. The after read is current because the delete drops the cached page first.
-    Map window = [__reqT0: now(), fresh: true]
-    Map before = _logsJsonOwnerJobIds(prefix, window)
+    // The before read accepts a cached Logs page only while it is about 5 s old, so a job that ran or
+    // was added since an older read is not reported as this delete's work; a prompt repeat after an
+    // in-progress answer is still served by the read that answer started. The after read is current
+    // because the delete drops the cached page first, and its wait starts once the delete returns.
+    Map before = _logsJsonOwnerJobIds(prefix, [__reqT0: now(), fresh: true])
     if (before.state == "pending") {
         return out + [error: "Nothing was deleted: the Logs page read is still in progress.",
                       note: "Repeat the identical call promptly (within a few seconds): it is then served by the read this call started."]
@@ -1280,18 +1282,18 @@ private Map _deleteOwnerJobs(Map args, String idKey) {
         _logsJsonInvalidate()
     }
     String sent = out.requestError != null ? "the request failed (${out.requestError})" : "the hub replied '${out.reply ?: ''}'"
-    Map after = _logsJsonOwnerJobIds(prefix, window)
+    Map after = _logsJsonOwnerJobIds(prefix, [__reqT0: now(), fresh: true])
     if (after.state != "ready") {
         String reason = after.state == "failed" ? "the Logs page read failed: ${after.error}" : "the Logs page read is still in progress"
-        return out + [error: "The delete request was sent (${sent}), but the jobs list could not be read back: ${reason}.".toString(),
+        return out + [jobIdsBefore: before.ids, error: "The delete request was sent (${sent}), but the jobs list could not be read back: ${reason}.".toString(),
                       note: "Do not repeat the delete. Read ${check} in a few seconds; an empty list confirms it.".toString()]
     }
-    List beforeIds = before.ids as List
-    List afterIds = after.ids as List
-    out.deletedJobIds = beforeIds - afterIds
-    // Only jobs listed before the delete count as remaining: a job the owner scheduled again during
-    // this call is new, not one the delete missed.
-    out.remainingJobIds = afterIds - (afterIds - beforeIds)
+    // A job counts as remaining only when it is listed again with the same next run time: a job the
+    // owner scheduled again during this call, under the same id or a new one, is new, not one the delete missed.
+    List beforeKeys = before.keys as List
+    List afterKeys = after.keys as List
+    out.deletedJobIds = (beforeKeys - afterKeys).collect { it.substring(0, it.lastIndexOf("|")) }
+    out.remainingJobIds = afterKeys.findAll { beforeKeys.contains(it) }.collect { it.substring(0, it.lastIndexOf("|")) }
     out.success = !out.remainingJobIds
     if (!out.success) {
         String left = "The hub still lists ${out.remainingJobIds.size()} of this ${type}'s jobs."
@@ -1310,7 +1312,9 @@ private Map _logsJsonOwnerJobIds(String prefix, Map window) {
     try {
         Map snap = _logsJsonSnapshot(window)
         if (snap.state != "ready") return [state: snap.state, error: snap.error]
-        return [state: "ready", ids: (snap.snapshot.jobs ?: [])*.id*.toString().grep(~("${prefix}(Recur|Once)\\..+".toString()))]
+        List owned = (snap.snapshot.jobs ?: []).findAll { it instanceof Map && it.id?.toString() ==~ "${prefix}(Recur|Once)\\..+".toString() }
+        // A job scheduled again keeps its id, so the next run time tells it apart from the one listed before.
+        return [state: "ready", ids: owned*.id*.toString(), keys: owned.collect { "${it.id}|${it.nextRunDt ?: it.nextRun ?: ''}".toString() }]
     } catch (Exception e) {
         return [state: "failed", error: e.message ?: e.class.simpleName]
     }
@@ -1340,6 +1344,7 @@ private Map _deleteHubLogData(String mode) {
         }
     }
     if (!(past ? reply?.startsWith("done") : reply == "ok")) {
+        mcpLog("warn", "monitoring", "hub_delete_logs mode=${mode}: the hub did not accept ${path}: ${reply ?: 'empty reply'}")
         return [success: false, mode: mode, reply: reply, error: "The hub did not accept ${path}: ${reply ?: 'empty reply'}", note: unsure]
     }
     mcpLog("warn", "monitoring", "hub_delete_logs mode=${mode}: ${reply}")
@@ -1490,7 +1495,8 @@ private Map _logsJsonProvenance(Map snap) {
             budgeted: _logsJsonUsesBackgroundFetch()]
 }
 
-// withinFiveSeconds: accept the snapshot only while it is about 5 s old (a read that passed fresh).
+// The kept Logs page read, or null when there is none or it is too old: past the 30 s TTL, or, with
+// withinFiveSeconds (a read that passed fresh), past about 5 s since it was published.
 private Map _logsJsonFreshSnapshot(boolean withinFiveSeconds) {
     synchronized (LOGS_JSON_SNAPSHOT) {
         def snap = LOGS_JSON_SNAPSHOT.snapshot
@@ -1648,12 +1654,17 @@ private Map _logsJsonFailure(String tool, String detail) {
     return [
         success: false, isError: true, tool: tool,
         error: "${tool} could not read the hub's Logs page: ${reason}",
-        note: "Repeat the identical call once; a fresh fetch is already scheduled. If it fails again, read hub_get_logs(mode='mcp') for the hub-side error."
+        note: "Repeat the identical call once${_logsJsonUsesBackgroundFetch() ? '; a fresh fetch is already scheduled' : ''}. If it fails again, read hub_get_logs(mode='mcp') for the hub-side error.".toString()
     ]
 }
 
 def toolGetHubPerformance(args) {
-
+    for (String flag in ["recordSnapshot", "includeTableRowCounts"]) {
+        def value = args[flag]
+        if (value != null && !(value instanceof Boolean)) {
+            throw new IllegalArgumentException("${flag} must be true or false (got '${value.toString().take(40)}').")
+        }
+    }
     def recordSnapshot = args.recordSnapshot == true
     def trendPoints = Math.min(args.trendPoints ?: 10, 50)
 
@@ -1685,6 +1696,7 @@ def toolGetHubPerformance(args) {
         try {
             def raw = hubInternalGet("/hub/advanced/cpu${m}min")?.trim()
             if (raw) load = _hubNumber(raw)
+            else mcpLog("debug", "monitoring", "cpu${m}min answered empty")
         } catch (Exception e) { mcpLog("debug", "monitoring", "cpu${m}min unreadable: ${e.message}") }
         current.put("cpuLoad${m}min".toString(), load)
     }
@@ -1793,7 +1805,7 @@ def toolGetHubPerformance(args) {
         historyFile: csvFileName
     ]
     if (args.includeTableRowCounts == true) {
-        // CSV with a header naming the columns (Name, Size in bytes, Rows), largest first. The columns
+        // CSV with a header naming the columns (Name,Size,Rows; size in bytes), largest first. The columns
         // are found by header name; a reply without that header, or with no table at all, is unreadable.
         result.tableRowCounts = "unavailable"
         try {
@@ -1822,9 +1834,16 @@ def toolGetHubPerformance(args) {
                     result.tableRowCounts = tables
                     result.tablesEmpty = empty
                     if (skipped) result.tableRowsSkipped = skipped
+                } else if (skipped) {
+                    result.tableRowsSkipped = skipped
+                    result.tableRowCountsNote = "None of the ${skipped} lines of the hub's table list could be read as a table with a size and a row count.".toString()
+                    mcpLog("warn", "monitoring", "getTableRowCounts: none of ${skipped} table lines readable")
                 }
             }
-        } catch (Exception e) { mcpLog("debug", "monitoring", "getTableRowCounts unreadable: ${e.message}") }
+        } catch (Exception e) {
+            result.tableRowCountsNote = "The hub's table list could not be read: ${e.message ?: e.class.simpleName}".toString()
+            mcpLog("warn", "monitoring", "getTableRowCounts unreadable: ${e.message}")
+        }
     }
     return result
 }
@@ -3251,7 +3270,7 @@ def _getAllToolDefinitions_partDiagnostics() {
         ],
         [
             name: "hub_delete_logs",
-            description: """Clear the MCP app's own log (mcp), delete the hub's past logs (past), delete one scheduled job (jobId) or every job of one app or device (appId, deviceId) (scheduledJobs), or reset app or device runtime statistics (appRuntimeStats, deviceRuntimeStats). Every mode but mcp needs confirm=true and cannot be undone. After past the hub writes no new past-log rows until it reboots[[FLAT_TRIM]]; hub_reboot(confirm=true, purgeLogs=true) clears them and keeps logging. A scheduled-job delete removes only the timers; their app or device schedules them again only if its own code does. Deleting an app's or device's jobs reads the jobs list before (at most ~5 s old) and after and returns deletedJobIds and remainingJobIds (a job that runs or is scheduled between that read and the delete can be miscounted); an owner with no listed jobs is refused before any request. The app runtime-statistics reset zeroes every app's App Stats busy time -- the hub's per-app load limiter compares this app's busy time plus that of the app or device it calls (its own a second time when it calls itself) against uptime x its threshold, refusing an app's calls with "generates excessive hub load" once over -- and returns this app's row before and after. See hub_get_tool_guide(section='performance_diagnostics')[[/FLAT_TRIM]].""",
+            description: """Clear the MCP app's own log (mcp), delete the hub's past logs (past), delete one scheduled job (jobId) or every job of one app or device (appId, deviceId) (scheduledJobs), or reset app or device runtime statistics (appRuntimeStats, deviceRuntimeStats). Every mode but mcp needs confirm=true and cannot be undone. After past the hub writes no new past-log rows until it reboots[[FLAT_TRIM]]; hub_reboot(confirm=true, purgeLogs=true) clears them and keeps logging. A scheduled-job delete removes only the timers; their app or device schedules them again only if its own code does. Deleting an app's or device's jobs reads the jobs list before (at most ~5 s old) and after and returns deletedJobIds and remainingJobIds (a job that runs or is scheduled between that read and the delete can be miscounted); an owner with no listed jobs is refused before any request. The app runtime-statistics reset zeroes every app's App Stats busy time -- the hub's per-app load limiter compares this app's busy time plus that of the app or device it calls (its own a second time when it calls itself) against uptime x its threshold, refusing an app's calls with "generates excessive hub load" once over -- and returns this app's row before and after.[[/FLAT_TRIM]] See hub_get_tool_guide(section='performance_diagnostics').""",
             inputSchema: [
                 type: "object",
                 properties: [
