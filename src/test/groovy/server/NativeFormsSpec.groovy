@@ -2143,7 +2143,7 @@ class NativeFormsSpec extends ToolSpecBase {
         response.result.isError != true
         inner.success && inner.notRetained && inner.compact == true
         inner.controls.find { it.controlId == 'b5||' }.title == title
-        inner.controls.find { it.controlId == 'b5||' }.subMap(['kind', 'submitOnChange']) == [kind: 'button', submitOnChange: true]
+        inner.controls.find { it.controlId == 'b5||' }.subMap(['name', 'kind', 'submitOnChange']) == [name: 'b5', kind: 'button', submitOnChange: true]
         inner.controls.find { it.controlId == 'b6||' }.title.length() == 63
         !inner.controls.find { it.controlId == 'b6||' }.containsKey('kind')
         inner.oversizedNote.contains('(except the controls named in controlsFor, which come back whole)')
@@ -2690,7 +2690,7 @@ class NativeFormsSpec extends ToolSpecBase {
         !inner.containsKey('notRetained') && cachedContexts().size() == 1
         inner.responseLimitNote.startsWith('This page is kept for the next call.')
         inner.controls.find { it.controlId == 'b5||' }.title == title
-        inner.controls.find { it.controlId == 'b5||' }.subMap(['kind', 'submitOnChange']) == [kind: 'button', submitOnChange: true]
+        inner.controls.find { it.controlId == 'b5||' }.subMap(['name', 'kind', 'submitOnChange']) == [name: 'b5', kind: 'button', submitOnChange: true]
         inner.controls.find { it.controlId == 'b6||' }.title.length() == 63
         where:
         useGateways << [true, false]
