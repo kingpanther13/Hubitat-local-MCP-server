@@ -1355,12 +1355,15 @@ class NativeDocumentsSpec extends ToolSpecBase {
             [name: 'cpVal2.2', type: 'text', multiple: false, value: '482913'],
             [name: 'cpVal2.3', type: 'text', multiple: false, value: '482913'],
             [name: 'httper.4', type: 'text', multiple: false, value: 'http://user:USERPW888@192.0.2.1/x'],
+            [name: 'httper.5', type: 'text', multiple: false, value: 'http://h.invalid/?key=APPKEY607'],
             [name: 'accessToken', type: 'text', multiple: false, value: 'tok-1']]]) }
         when:
         Map rows = script.toolGetRuleDocument([ruleId: 42, localVariables: true, sections: ['settings']]).settings.collectEntries { [(it.name): it] }
         then:
         rows['httper.1'].value == (redact ? 'http://x.test/api?apikey=***redacted (password)***&mode=on' : 'http://x.test/api?apikey=KEY123&mode=on')
         rows['httper.4'].value == (redact ? 'http://user:***redacted (password)***@192.0.2.1/x' : 'http://user:USERPW888@192.0.2.1/x')
+        // key= is not a credential name, so it reads as stored, unmarked.
+        rows['httper.5'].value == 'http://h.invalid/?key=APPKEY607' && !rows['httper.5'].containsKey('redacted')
         ['cpVal1.2', 'cpVal2.2'].every { rows[it].value == (redact ? null : (it == 'cpVal1.2' ? 1 : '482913')) && rows[it].redacted == (redact ? true : null) }
         rows['cpVal2.3'].value == '482913'
         rows['accessToken'].value == '***redacted (access token)***'
@@ -1589,8 +1592,11 @@ class NativeDocumentsSpec extends ToolSpecBase {
         settingsMap.redactCredentials = redact
         nativeState.capabsfalse = ['4': 'cam http://192.0.2.1/?apikey=N15KEY is on']
         nativeState.capabstrue = ['5': 'cam http://192.0.2.1/?token=N15TRIG changed']
-        nativeState.actions = ['3': [method: 'getLogMsg', text: 'Lock: setCode(1, 482913, Guest)'], '1': [method: 'getHTTPGet', url: 'http://h/x?sig=N15ACT']]
-        nativeState.eval = ['0': ['4'], '7': ['http://h/?key=N15EXPR']]
+        // key= is not a credential name, so it reads as stored.
+        nativeState.actions = ['3': [method: 'getLogMsg', text: 'Lock: setCode(1, 482913, Guest)'], '1': [method: 'getHTTPGet', url: 'http://h/x?api_key=N15ACT'],
+                               '2': [method: 'getHTTPGet', url: 'http://h.invalid/?key=APPKEY607&token=N15TOK']]
+        nativeState.actionList = ['3', '1', '2']
+        nativeState.eval = ['0': ['4'], '7': ['http://h/?password=N15EXPR']]
         // The lock-code parameters come from the health's status read, which carries the settings.
         statusSettings = [[name: 'cCmd.3', type: 'enum', value: 'setCode', deviceIdsForDeviceList: [], deviceList: null],
                           [name: 'cpVal2.3', type: 'text', value: '482913', deviceIdsForDeviceList: [], deviceList: null]]
@@ -1598,7 +1604,8 @@ class NativeDocumentsSpec extends ToolSpecBase {
         def document = script.toolGetRuleDocument([ruleId: 42, sections: ['actions', 'conditions', 'triggers', 'expressions']])
         String text = JsonOutput.toJson(document)
         then:
-        ['N15KEY', 'N15TRIG', 'N15ACT', 'N15EXPR', '482913'].every { text.contains(it) == !redact }
+        ['N15KEY', 'N15TRIG', 'N15ACT', 'N15TOK', 'N15EXPR', '482913'].every { text.contains(it) == !redact }
+        document.actions.find { it.id == '2' }.value.url == 'http://h.invalid/?key=APPKEY607&token=' + (redact ? '***redacted (password)***' : 'N15TOK')
         document.conditions['4'] == (redact ? 'cam http://192.0.2.1/?apikey=***redacted (password)*** is on' : 'cam http://192.0.2.1/?apikey=N15KEY is on')
         where:
         redact << [true, false]

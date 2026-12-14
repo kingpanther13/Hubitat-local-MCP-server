@@ -7048,6 +7048,20 @@ def updated() {}
                     and values.get("valToken.1") == "***redacted (password)***", f"{where} masked the toggle or showed a token: {values}"
             for where, payload in (("hub_get_app_config", more_config), ("the form", more_form)):
                 assert val_token not in json.dumps(payload), f"{where} printed another app's valToken.1: {payload}"
+            # A URL parameter is judged by the credential-name test settings use: key= reads as stored, token= masked.
+            url_token = "E2E-URLTOK-607"
+            noted = self._native_app("update", {"fields": {"note2": f"http://h.invalid/?key=APPKEY607&token={url_token}"}, "page": "pageMore"}, instance_id)
+            assert noted.get("success") is True, f"storing the URL note failed: {noted}"
+            url_config = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {
+                "appId": instance_id, "pageName": "pageMore", "includeSettings": True}})
+            url_form = self._native_app_form(instance_id, {"kind": "open", "page": "pageMore"})
+            expected_url = "http://h.invalid/?key=APPKEY607&token=***redacted (password)***"
+            for where, value in (("includeSettings", (url_config.get("settings") or {}).get("note2")),
+                                 ("the page input", self._app_config_input_values(url_config).get("note2")),
+                                 ("the form", {f["name"]: f.get("value") for f in url_form.get("fields", [])}.get("note2"))):
+                assert value == expected_url, f"{where} read the URL note as {value!r}"
+            for where, payload in (("hub_get_app_config", url_config), ("the form", url_form)):
+                assert url_token not in json.dumps(payload), f"{where} printed the URL's token: {payload}"
             # A board pin and a status code next to a credential word are not credentials.
             assert named.get("doorLedPin") == "13" and named.get("lockErrorCode") == "E42", \
                 f"includeSettings hid a board pin or status code: {named}"
@@ -8383,18 +8397,18 @@ def updated() {}
             # A row carrying a marker is marked as not fit to write back.
             noted_locals = next((row for row in noted.get("appState") or [] if row.get("name") == "allLocalVars"), None)
             assert noted_locals is not None and noted_locals.get("redacted") is True, noted_locals
-            # An HTTP Get action keeps its URL, query string included, as a setting: a secret-named query value reads
-            # masked, by the short URL names (apikey) and by the credential names settings use (psw, clientSecret),
-            # whole even when the value holds a '?', so no tail after it (PSW&) survives.
+            # An HTTP Get action keeps its URL, query string included, as a setting: a query value whose name looks like
+            # a credential by the test settings use (apikey, psw, clientSecret) reads masked, whole even when the value
+            # holds a '?', so no tail after it (PSW&) survives; key= is not a credential name and reads as stored.
             # The URL's password holds an '@', so it runs to the authority's last '@' and is masked whole.
             http_id = self._rm_ids(self._rm_update(app_id, [self._rm_action("messageActs", "getHTTPGet", [(
-                "httper", "text", "http://user:E2EPW1@UPW2@192.0.2.1/x?apikey=E2E_SECRET&psw=E2E?PSW&clientSecret=E2E_CLIENT&room=den")])]))[0]
+                "httper", "text", "http://user:E2EPW1@UPW2@192.0.2.1/x?apikey=E2E_SECRET&psw=E2E?PSW&clientSecret=E2E_CLIENT&key=E2E_PLAINKEY&room=den")])]))[0]
             read_settings = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["settings"]})
             http_rows = [row for row in read_settings.get("settings") or [] if str(row.get("name", "")).startswith("httper.")]
             urls = [row.get("value") for row in http_rows]
             masked = "***redacted (password)***"
             # The URL's own password reads masked too, its user name kept.
-            assert urls == [f"http://user:{masked}@192.0.2.1/x?apikey={masked}&psw={masked}&clientSecret={masked}&room=den"], urls
+            assert urls == [f"http://user:{masked}@192.0.2.1/x?apikey={masked}&psw={masked}&clientSecret={masked}&key=E2E_PLAINKEY&room=den"], urls
             assert all(row.get("redacted") is True for row in http_rows), http_rows
             for secret in ("E2EPW1", "UPW2", "E2E_SECRET", "E2E?PSW", "PSW&", "E2E_CLIENT"):
                 assert secret not in json.dumps(read_settings), f"the HTTP action's {secret} came back in clear"
@@ -8431,13 +8445,13 @@ def updated() {}
             self._rm_update(app_id, [
                 native_change("variable", operation="create", name="e2eDoorPin", type="string", value="Q7ZX"),
                 native_change("variable", operation="create", name="e2ePassword", type="string", value="E2EhunterQ7ZX"),
-                native_change("variable", operation="create", name="e2eMatrix", type="string", value="http://192.0.2.1/m;key=E2E_SEMI&mode=on"),
-                native_change("variable", operation="create", name="e2eFragment", type="string", value="http://192.0.2.1/f#sig=E2E_HASH")])
+                native_change("variable", operation="create", name="e2eMatrix", type="string", value="http://192.0.2.1/m;apikey=E2E_SEMI&mode=on"),
+                native_change("variable", operation="create", name="e2eFragment", type="string", value="http://192.0.2.1/f#token=E2E_HASH")])
             locals_now = {row.get("name"): row for row in
                           self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": []}).get("localVariables") or []}
-            assert locals_now["e2eMatrix"].get("value") == f"http://192.0.2.1/m;key={masked}&mode=on" \
+            assert locals_now["e2eMatrix"].get("value") == f"http://192.0.2.1/m;apikey={masked}&mode=on" \
                 and locals_now["e2eMatrix"].get("redacted") is True, locals_now
-            assert locals_now["e2eFragment"].get("value") == f"http://192.0.2.1/f#sig={masked}" \
+            assert locals_now["e2eFragment"].get("value") == f"http://192.0.2.1/f#token={masked}" \
                 and locals_now["e2eFragment"].get("redacted") is True, locals_now
             page_dump = json.dumps(self.client.call_tool("hub_get_app_config", {"appId": str(app_id)}))
             for secret in ("E2Ehunter", "Q7ZX", "E2E_SEMI", "E2E_HASH"):

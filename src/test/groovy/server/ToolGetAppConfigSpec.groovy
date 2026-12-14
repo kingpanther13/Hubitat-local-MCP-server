@@ -1166,13 +1166,13 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
     // Live: ;key= and #key= stayed in clear while ?key= and &key= were masked (the page reader decodes &amp;).
     def "a secret URL parameter after a semicolon, a hash or an ampersand is masked in the page text"() {
         given:
-        pageWithLocals('GET http://h/x;key=SEMI1 then http://h/x#key=HASH1 then http://h/x?a=1&amp;sig=AMP1&amp;mode=on', [:])
+        pageWithLocals('GET http://h/x;apikey=SEMI1 then http://h/x#token=HASH1 then http://h/x?a=1&amp;api_key=AMP1&amp;mode=on', [:])
 
         when:
         def result = script.toolGetAppConfig([appId: 35])
 
         then:
-        result.page.sections[0].paragraphs == ['GET http://h/x;key=***redacted (password)*** then http://h/x#key=***redacted (password)*** then http://h/x?a=1&sig=***redacted (password)***&mode=on']
+        result.page.sections[0].paragraphs == ['GET http://h/x;apikey=***redacted (password)*** then http://h/x#token=***redacted (password)*** then http://h/x?a=1&api_key=***redacted (password)***&mode=on']
     }
 
     def "a value masked in settings is masked in the page text too"() {
@@ -1737,6 +1737,34 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         result.settingsRedactionNote.contains('lock-code custom action (setCode)')
     }
 
+    // A URL parameter is judged by the credential-name test settings use, as a device value is: key= reads as stored.
+    def "a text setting's URL reads #url in settings and in the page text"() {
+        given:
+        settingsMap.enableRead = true
+        def sections = [[title: '', input: [], body: [[element: 'paragraph', description: "Calls ${stored}".toString()]]]]
+        hubGet.register('/installedapp/configure/json/35') { params ->
+            makeAppConfigJson([configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: sections],
+                               settings: [endpoint: stored]])
+        }
+        registerStatusJson([endpoint: 'text'])
+
+        when:
+        def result = script.toolGetAppConfig([appId: 35, includeSettings: true])
+
+        then:
+        result.settings.endpoint == url
+        result.page.sections[0].paragraphs == ["Calls ${url}".toString()]
+
+        where:
+        stored                                           | url
+        'http://h.invalid/?key=APPKEY607'                | 'http://h.invalid/?key=APPKEY607'
+        'http://h.invalid/?key=APPKEY607&sig=S1&auth=A1' | 'http://h.invalid/?key=APPKEY607&sig=S1&auth=A1'
+        'http://h.invalid/?key=APPKEY607&apikey=AK1'     | 'http://h.invalid/?key=APPKEY607&apikey=***redacted (password)***'
+        'http://h.invalid/?key=APPKEY607&token=TK1'      | 'http://h.invalid/?key=APPKEY607&token=***redacted (password)***'
+        'http://h.invalid/?password=PW1&key=APPKEY607'   | 'http://h.invalid/?password=***redacted (password)***&key=APPKEY607'
+        'http://bob:UPW1@h.invalid/?key=APPKEY607'       | 'http://bob:***redacted (password)***@h.invalid/?key=APPKEY607'
+    }
+
     // A secret value is masked whole, '?' included; a nested URL carried in another value has its own parameters judged.
     def "a secret URL value is masked whole and a nested URL's secret is masked: #url"() {
         expect:
@@ -1799,29 +1827,42 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         'masked values'       | ('?psw=***redactedA' * 6000) | null
     }
 
-    // The secret word starts the parameter name or follows a separator, so a word that merely ends in one is kept.
+    // A parameter is judged by the credential-name test settings use (_appConfigSecretName), as device values are, so a
+    // plain key, sig or auth reads as stored, and a word that merely ends in a credential word is kept.
     def "a URL query parameter named #param is #outcome"() {
         expect:
         script._ruleSecretsMasked("http://x.test/a?${param}=V123&room=den".toString(), [names: [], codes: []]) ==
             "http://x.test/a?${param}=${masked ? '***redacted (password)***' : 'V123'}&room=den".toString()
 
         where:
-        param          | masked
-        'apikey'       | true
-        'api_key'      | true
-        'x-api-key'    | true
-        'auth_token'   | true
-        'token'        | true
-        'Password'     | true
+        param           | masked
+        'apikey'        | true
+        'api_key'       | true
+        'x-api-key'     | true
+        'auth_token'    | true
+        'token'         | true
+        'Password'      | true
         // Named as credential settings are: the setting classifier covers them.
-        'psw'          | true
-        'authToken'    | true
-        'clientSecret' | true
-        'monkey'       | false
-        'hotkey'       | false
-        'oauth'        | false
-        'access_token' | false
-        'accessToken'  | false
+        'psw'           | true
+        'authToken'     | true
+        'clientSecret'  | true
+        'client_secret' | true
+        'secret'        | true
+        'pwd'           | true
+        'passwd'        | true
+        'session'       | true
+        'cookie'        | true
+        'pin'           | true
+        'key'           | false
+        'auth'          | false
+        'sig'           | false
+        'signature'     | false
+        'code'          | false
+        'monkey'        | false
+        'hotkey'        | false
+        'oauth'         | false
+        'access_token'  | false
+        'accessToken'   | false
         outcome = masked ? 'masked' : 'kept'
     }
 
