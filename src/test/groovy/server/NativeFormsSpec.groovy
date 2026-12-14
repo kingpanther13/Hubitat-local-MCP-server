@@ -1888,8 +1888,15 @@ class NativeFormsSpec extends ToolSpecBase {
         reply.error.contains('[... 200 characters cut')
         reply.note == 'label put back' && reply.labelRestored == true
         reply.responseLimitNote.startsWith('Even the outcome is too long for the response limit')
-        !reply.containsKey('localVariablesError') && reply.responseLimitNote.contains('leaves out the page\'s title and content and localVariablesError, if any')
+        !reply.containsKey('localVariablesError') && reply.responseLimitNote.contains('leaves out the page\'s title and content and localVariablesError, if any, and cuts')
         reply.responseLimitNote.endsWith('Inspect the app before acting again. O')
+        and: 'it says it counts the defaults only when there are defaults reports, and never that a controlsFor id is missing'
+        def counted = script._nfFitReply([success: true, ruleId: 42, completed: [[kind: 'submit', page: 'edit', retained: false]], compact: true,
+            notRetained: [reason: 'r'], localVariablesError: 'X' * 150000, defaultsPosted: ['a', 'b'],
+            page: [name: 'edit'], controls: [], oversizedNote: 'O'], 'ruleId', ['absent'])
+        counted.defaultsPostedCount == 2 && !counted.containsKey('defaultsPosted')
+        counted.responseLimitNote.contains('localVariablesError, if any, gives the defaults reports as counts, and cuts')
+        !counted.responseLimitNote.contains('controlsFor')
     }
 
     def 'a failure cuts the note before the vendor error, and the last-resort reply keeps navigatedPage'() {

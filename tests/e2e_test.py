@@ -7210,10 +7210,15 @@ def updated() {}
             assert '"token":"***redacted (access token)***"' in error, f"the kept tail should hold the hidden token: {error[-200:]!r}"
             assert "c0ffee00-1111-2222-3333-444455556666" not in json.dumps(result), f"the token survived the cut: {error[-200:]!r}"
         finally:
-            # A failed revoke fails the test, so a live token is never left behind silently; the app goes either way.
+            # Best-effort, like the other cleanups, so it never hides the test's own failure: a client left behind (a
+            # failed revoke, or a create whose reply was lost) is revoked by the next run's sweep of this label above.
             try:
                 if client_id:
-                    manage({"action": "revoke", "clientId": client_id})
+                    revoked = manage({"action": "revoke", "clientId": client_id})
+                    if revoked.get("success") is not True:
+                        print(f"  [WARN] cut-error cleanup: revoking client {client_id} failed: {revoked.get('error')}")
+            except Exception as exc:
+                print(f"  [WARN] cut-error cleanup: revoking client {client_id} failed: {exc}")
             finally:
                 self._delete_throwaway_app(made)
 
