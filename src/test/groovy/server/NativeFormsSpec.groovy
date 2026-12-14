@@ -2010,8 +2010,23 @@ class NativeFormsSpec extends ToolSpecBase {
         !reply.containsKey('oversizedNote')
         reply.responseLimitNote.startsWith('This page is kept for the next call.')
         reply.responseLimitNote.contains('shortens each control title over 64 characters to its first 20 and last 40 (except the controls named in controlsFor, which come back whole)')
-        reply.controls.find { it.controlId == 'b3||' }.title == 'H3 ' + 'q' * 400 + ' Will Be Activated'
+        reply.controls.find { it.controlId == 'b3||' } == result.controls[3]
         reply.controls.find { it.controlId == 'b4||' }.title.length() == 63
+        !reply.controls.find { it.controlId == 'b4||' }.containsKey('kind')
+    }
+
+    def 'a long page title leaves out the title before the controls named in controlsFor'() {
+        given:
+        Map result = [success: true, appId: 42, completed: [[kind: 'open', page: 'edit']], page: [name: 'edit', title: 'T' * 120000], unsupported: [], messages: [],
+            fields: [], controls: [[controlId: 'b1||', title: 'One', kind: 'button', submitOnChange: true], [controlId: 'b2||', title: 'Two', kind: 'button', submitOnChange: true]]]
+        when:
+        def reply = script._nfFitRetained(result, 'appId', [], ['b1||'])
+        def unnamed = script._nfFitRetained(result, 'appId', [], [])
+        then:
+        reply.page == [name: 'edit']
+        reply.controls == [result.controls[0]]
+        reply.responseLimitNote.contains("the page's title, its fields, its messages, its controlIds, unsupported and every control except those named in controlsFor")
+        !unnamed.containsKey('controls') && unnamed.responseLimitNote.startsWith('Even the outcome is too long')
     }
 
     def 'controlsFor keeps a named control\'s whole title where the others are shortened, through dispatch (#tool, useGateways=#useGateways)'() {
@@ -2034,7 +2049,9 @@ class NativeFormsSpec extends ToolSpecBase {
         response.result.isError != true
         inner.success && inner.notRetained && inner.compact == true
         inner.controls.find { it.controlId == 'b5||' }.title == title
+        inner.controls.find { it.controlId == 'b5||' }.subMap(['kind', 'submitOnChange']) == [kind: 'button', submitOnChange: true]
         inner.controls.find { it.controlId == 'b6||' }.title.length() == 63
+        !inner.controls.find { it.controlId == 'b6||' }.containsKey('kind')
         inner.oversizedNote.contains('(except the controls named in controlsFor, which come back whole)')
         where:
         tool                 | idKey    | useGateways
@@ -2178,15 +2195,22 @@ class NativeFormsSpec extends ToolSpecBase {
         (0..<260).every { i -> result.controls.find { it.controlId == "b${i}||".toString() } }
     }
 
-    def 'a compact control keeps its confirmation, its link target and a reload without submitOnChange'() {
+    def 'a compact control keeps its confirmation, its link target and a reload without submitOnChange, and a control named in controlsFor stays whole'() {
+        given:
+        Map named = [controlId: 'keep||', name: 'keep', title: 'Keep', kind: 'button', submitOnChange: true, disabled: false]
         when:
         def reply = script._nfOversizedReply([fields: [], controls: [
             [controlId: 'wipe||', name: 'wipe', title: 'Wipe', kind: 'button', submitOnChange: false, confirmation: 'Erase everything?', disabled: false],
-            [controlId: 'go||', name: 'go', title: 'Go', kind: 'href', page: 'next', submitOnChange: true]
-        ]], [reason: 'more than 256 fields or controls'], [])
+            [controlId: 'go||', name: 'go', title: 'Go', kind: 'href', page: 'next', submitOnChange: true],
+            [controlId: 'skip||', name: 'skip', title: 'Skip', kind: 'button', submitOnChange: true, disabled: false],
+            new LinkedHashMap(named)
+        ]], [reason: 'more than 256 fields or controls'], [], ['keep||'])
         then:
         reply.controls[0] == [controlId: 'wipe||', title: 'Wipe', submitOnChange: false, confirmation: 'Erase everything?']
         reply.controls[1] == [controlId: 'go||', title: 'Go', kind: 'href', page: 'next']
+        reply.controls[2] == [controlId: 'skip||', title: 'Skip']
+        reply.controls[3] == named
+        reply.oversizedNote.startsWith('This page is too large to keep between calls, so it ran within this call only.')
     }
 
     def 'a write outside the form workflow clears every caller\'s kept page and too-large record for the app'() {
@@ -2227,6 +2251,31 @@ class NativeFormsSpec extends ToolSpecBase {
         second.success == false && second.error == 'Open the native form first; its context has expired or is unavailable'
         second.reopenRequired == true && second.partial == false && second.completed == []
         calls.findAll { it.path == '/installedapp/update/json' }*.body*.get('settings[count]') == ['1', '3']
+    }
+
+    def 'a full shared cache leaves a page unkept instead of failing a step the hub already took, and a later submit says why'() {
+        given: 'eight other callers each keep a page of another app, which a submit to this app leaves alone'
+        script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30, boolean retry = false ->
+            calls << [path: path, query: query]
+            JsonOutput.toJson(path.contains('/43') ? model + [app: [id: 43, version: 4]] : model)
+        }
+        (1..8).each { n ->
+            script.callerClient = [id: "other${n}".toString()]
+            assert script.toolCallAppForm([appId: 43, steps: [[kind: 'open']], confirm: true]).success
+        }
+        assert cachedContexts().size() == 8
+        script.callerClient = [id: 'ninth']
+        when: 'a ninth caller opens and submits in one call'
+        def result = script.toolCallAppForm([appId: 42, steps: [[kind: 'open'], [kind: 'submit', expectPage: 'edit', fields: [count: 1]]], confirm: true])
+        def later = submit([count: 2])
+        script.callerClient = null
+        then:
+        result.success && result.completed == [[kind: 'open', page: 'edit', retained: false], [kind: 'submit', page: 'edit', retained: false]]
+        result.notRetained.full == true && result.notRetained.reason.startsWith('the shared form cache is full')
+        result.oversizedNote.startsWith('The shared form cache is full, so this page is not kept between calls and ran within this call only.')
+        calls.findAll { it.path == '/installedapp/update/json' }*.body*.get('settings[count]') == ['1']
+        !later.success && later.reopenRequired == true && later.partial == false
+        later.error.startsWith('The last page returned for this app (edit) was not kept between calls because the shared form cache was full')
     }
 
     def 'a submit that only opens another app\'s form keeps every other caller\'s kept page of this app'() {
@@ -2546,6 +2595,7 @@ class NativeFormsSpec extends ToolSpecBase {
         !inner.containsKey('notRetained') && cachedContexts().size() == 1
         inner.responseLimitNote.startsWith('This page is kept for the next call.')
         inner.controls.find { it.controlId == 'b5||' }.title == title
+        inner.controls.find { it.controlId == 'b5||' }.subMap(['kind', 'submitOnChange']) == [kind: 'button', submitOnChange: true]
         inner.controls.find { it.controlId == 'b6||' }.title.length() == 63
         where:
         useGateways << [true, false]
@@ -2710,7 +2760,7 @@ class NativeFormsSpec extends ToolSpecBase {
         calls*.path == ['/installedapp/update/json', '/installedapp/update/json']
     }
 
-    def 'full caller capacity refuses a new caller without evicting existing workflows'() {
+    def 'full caller capacity leaves a new caller\'s page unkept without evicting existing workflows'() {
         given:
         (1..8).each { id ->
             script.callerClient = [id: id.toString()]
@@ -2720,13 +2770,13 @@ class NativeFormsSpec extends ToolSpecBase {
         when:
         script.callerClient = [id: '9']
         def full = open()
-        Set afterRefusal = new LinkedHashSet(cachedContexts().keySet())
+        Set afterOpen = new LinkedHashSet(cachedContexts().keySet())
         script.callerClient = [id: '1']
         def retained = submit()
         then:
-        !full.success
-        full.error.contains('capacity')
-        afterRefusal == before.keySet()
+        full.success && full.completed == [[kind: 'open', page: 'edit', retained: false]]
+        full.notRetained.full == true
+        afterOpen == before.keySet()
         retained.success
     }
 

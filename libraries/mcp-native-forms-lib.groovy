@@ -320,15 +320,17 @@ private Map _nfCache(String key, Map context) {
     int size = groovy.json.JsonOutput.toJson(cached).getBytes('UTF-8').length
     if (size > 24576) return _nfNotRetained(key, context, [reason: 'execution descriptors over 24 KiB'] + info + [bytes: size])
     cached.bytes = size
-    // This page replaces any too-large one, whether it is kept below or the shared capacity check throws.
+    // This page replaces any too-large one; a full shared cache records it again below.
     NATIVE_FORM_OVERSIZED.remove(key)
+    def full = false
     synchronized (NATIVE_FORM_CONTEXTS) {
         NATIVE_FORM_CONTEXTS.entrySet().findAll { entry -> entry.value.expires < now() && !NATIVE_FORM_BUSY.containsKey(entry.key) }.each { entry -> NATIVE_FORM_CONTEXTS.remove(entry.key) }
         int total = NATIVE_FORM_CONTEXTS.findAll { k, v -> k != key }.values().sum { it.bytes } ?: 0
-        if (total + size > 98304 || (!NATIVE_FORM_CONTEXTS.containsKey(key) && NATIVE_FORM_CONTEXTS.size() >= 8)) throw new IllegalStateException('Native form context capacity reached; inactive caller workflows expire after five minutes')
-        NATIVE_FORM_CONTEXTS.put(key, cached)
+        // A full cache must not fail the step: a submit's post has already landed, and the next step (its Done) still runs.
+        full = total + size > 98304 || (!NATIVE_FORM_CONTEXTS.containsKey(key) && NATIVE_FORM_CONTEXTS.size() >= 8)
+        if (!full) NATIVE_FORM_CONTEXTS.put(key, cached)
     }
-    null
+    full ? _nfNotRetained(key, context, [reason: 'the shared form cache is full (96 KiB or eight caller workflows); inactive ones expire after five minutes', full: true] + info) : null
 }
 
 // A kept page with the entries _nfCache leaves out put back, as _nfPrepare reads a page.
@@ -348,7 +350,7 @@ private Map _nfKept(Map kept) {
 private Map _nfNotRetained(String key, Map context, Map why) {
     NATIVE_FORM_CONTEXTS.remove(key)
     NATIVE_FORM_OVERSIZED.entrySet().each { entry -> if (entry.value.expires < now()) NATIVE_FORM_OVERSIZED.remove(entry.key, entry.value) }
-    NATIVE_FORM_OVERSIZED.put(key, [appId: context.appId, page: context.page.name, expires: context.expires])
+    NATIVE_FORM_OVERSIZED.put(key, [appId: context.appId, page: context.page.name, expires: context.expires, full: why.full == true])
     why
 }
 
@@ -379,7 +381,8 @@ private String _nfOneCallAdvice() {
 private String _nfNoContextError(String key, Long id) {
     Map record = NATIVE_FORM_OVERSIZED[key]
     if (record && record.appId == id && record.expires >= now()) {
-        return "The last page returned for this app (${record.page ?: 'default page'}) was too large to keep between calls, so there is nothing to submit against. ${_nfOneCallAdvice()}".toString()
+        String why = record.full ? 'was not kept between calls because the shared form cache was full (inactive caller workflows expire after five minutes)' : 'was too large to keep between calls'
+        return "The last page returned for this app (${record.page ?: 'default page'}) ${why}, so there is nothing to submit against. ${_nfOneCallAdvice()}".toString()
     }
     'Open the native form first; its context has expired or is unavailable'
 }
@@ -559,15 +562,17 @@ private Map _nfMaskPage(Map pub, Map pageMask) {
 
 // A page too large to keep is often too large to return whole (a 300-control Room Lighting page is over 50,000
 // characters), so it comes back compact. The form is not closed: the page is not kept.
-private Map _nfOversizedReply(Map pub, Map notRetained, List optionsFor) {
+private Map _nfOversizedReply(Map pub, Map notRetained, List optionsFor, List controlsFor) {
     if (!notRetained) return pub
-    _nfCompactPage(pub, optionsFor) + [notRetained: notRetained, compact: true,
-           oversizedNote: "This page is too large to keep between calls, so it ran within this call only. To change it: ${_nfOneCallAdvice()}".toString()]
+    String why = notRetained.full ? 'The shared form cache is full, so this page is not kept between calls and' : 'This page is too large to keep between calls, so it'
+    _nfCompactPage(pub, optionsFor, controlsFor) + [notRetained: notRetained, compact: true,
+           oversizedNote: "${why} ran within this call only. To change it: ${_nfOneCallAdvice()}".toString()]
 }
 
-// Replaces the page's controls and fields with their compact forms, in place.
-private Map _nfCompactPage(Map pub, List optionsFor) {
+// Replaces the page's controls and fields with their compact forms, in place; a control named in controlsFor stays whole.
+private Map _nfCompactPage(Map pub, List optionsFor, List controlsFor) {
     pub.controls = pub.controls.collect { Map control ->
+        if (controlsFor && control.controlId in controlsFor) return control
         Map out = [controlId: control.controlId, title: control.title]
         if (control.kind != 'button') out.kind = control.kind
         if (control.kind == 'button' && !control.submitOnChange) out.submitOnChange = false
@@ -617,7 +622,7 @@ private Map _nfFit(Map result, String idKey, List optionsFor, shape, List contro
             return [base, base + note, base + error, base + error + note].find(fits) ?: _nfMinimalReply(result, idKey, fits, null)
         }
         if (shape == 2) {
-            Map compact = _nfCompactPage(new LinkedHashMap(result), optionsFor) + [compact: true]
+            Map compact = _nfCompactPage(new LinkedHashMap(result), optionsFor, controlsFor) + [compact: true]
             Map trimmed = new LinkedHashMap(compact), base = new LinkedHashMap(result)
             trimmed.remove('messages')
             base.remove('messages')
@@ -650,6 +655,7 @@ private Map _nfFit(Map result, String idKey, List optionsFor, shape, List contro
             [outcome + titled, "its fields and messages and ${shortened}"],
             [outcome + ids, "its fields, its messages and ${dropped}"],
             named ? [outcome + [controls: named], 'its fields, its messages, its controlIds, unsupported and every control except those named in controlsFor'] : null,
+            named ? [outcome + [page: [name: result.page?.name], controls: named], "the page's title, its fields, its messages, its controlIds, unsupported and every control except those named in controlsFor"] : null,
             [outcome, "its fields, its messages, its controls, its controlIds and unsupported (${named ? 'the controls named in controlsFor too, so name fewer' : wanted ? 'no controlId in controlsFor is on this page, so name ones that are' : 'name the controls you need in controlsFor to get them'}, or change this page in the hub's own UI)"]],
             result.oversizedNote ? 'oversizedNote' : 'responseLimitNote',
             "${result.oversizedNote ?: 'This page is kept for the next call.'} The page is too large to show within the response limit, so this reply leaves out",
@@ -999,7 +1005,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 completed << [kind: step.kind, page: context.page.name] + (notRetained ? [retained: false] : [:])
             }
         }
-        Map result = [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]) + (context ? _nfOversizedReply(_nfMaskPage(_nfPublic(context, optionsFor), _nfPageMask(id, nativeApp, pageLock, context, pageSettings)), notRetained, optionsFor) : [closed: true]) + _nfLabelReport(labelOutcome)
+        Map result = [success: true, (idKey): id, completed: completed, backup: backup] + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]) + (context ? _nfOversizedReply(_nfMaskPage(_nfPublic(context, optionsFor), _nfPageMask(id, nativeApp, pageLock, context, pageSettings)), notRetained, optionsFor, controlsFor) : [closed: true]) + _nfLabelReport(labelOutcome)
         context ? (notRetained ? _nfFitReply(result, idKey, controlsFor) : _nfFitRetained(result, idKey, optionsFor, controlsFor)) : _nfFitPageless(result, idKey)
     } catch (Exception failure) {
         // The page's own error text can quote a stored value (RM's "For input string" quotes the setting it failed on),
