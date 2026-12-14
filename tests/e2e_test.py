@@ -7335,6 +7335,10 @@ def updated() {}
             failed = [r for r in rows if "LONGERR" in str(r.get("error") or "")]
             assert failed, f"recentWrites has no failed row for app {app_id}: {rows}"
             assert all(len(str(r.get("error") or "")) < 600 for r in rows), f"recentWrites kept a long error: {rows}"
+            # The form calls above fit their replies in a background job, which has no request: that must not
+            # record the request headers as unreadable.
+            assert (info.get("headerValidation") or {}).get("requestHeadersReadable") is True, \
+                f"a background form run marked readable headers unreadable: {info.get('headerValidation')}"
         finally:
             self._delete_throwaway_app(made)
 
