@@ -842,7 +842,15 @@ private Map _nfExecute(Long id, Map plan) {
         if (control.params != null) body["params_for${control.name}".toString()] = _nfEncode(groovy.json.JsonOutput.toJson(control.params))
     }
     Map model = _nfPost('/installedapp/update/json', body)
+    plan.posted = true
     [model: model, posted: true] + (plan.relabel ? _nfRelabel(id, plan, model) : [:])
+}
+
+// _nfExecute, adding the plan's defaults reports to posted and rejected once its page was posted, even when the label
+// repair after the post throws.
+private Map _nfRun(Long id, Map plan, List posted, List rejected) {
+    try { return _nfExecute(id, plan) }
+    finally { if (plan.posted) { posted.addAll(plan.defaults); rejected.addAll(plan.rejected) } }
 }
 
 // The posted label as the hub shows it: markup removed and '<' escaped, as the browser posts it.
@@ -959,18 +967,15 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 Map plan = _nfPrepare(id, context, step.get('fields') ?: [:], step.activate, toolName)
                 if (backup == null) backup = _nfBackup(id, nativeApp, context.page.name ?: null)
                 attempted = true
-                // The submit can change what any caller's page of this app shows; this caller's page is kept again below.
-                _nfForgetApp(id, true)
-                Map answer = _nfExecute(id, plan)
+                // A submit that writes can change what any caller's page of this app shows; this caller's page is kept
+                // again below. A link to another app writes nothing here.
+                if (plan.control?.kind != 'local_app') _nfForgetApp(id, true)
+                Map answer = _nfRun(id, plan, defaultsPosted, defaultsNotPosted)
                 model = answer.model
                 if (answer.navigation) navigation = answer.navigation
                 if (answer.createdId != null) createdId = answer.createdId
                 if (answer.createdMismatch) throw new IllegalStateException(answer.createdMismatch)
                 if (answer.labelRestored || answer.labelLost) labelOutcome = answer.findAll { k, v -> k in ['labelRestored', 'labelLost'] }
-                if (answer.posted) {
-                    defaultsPosted.addAll(plan.defaults)
-                    defaultsNotPosted.addAll(plan.rejected)
-                }
             }
             if (!navigation) navigation = _nfNavigation(id, model)
             if (model.location || navigation) {

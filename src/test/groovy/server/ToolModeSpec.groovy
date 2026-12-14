@@ -531,9 +531,11 @@ class ToolModeSpec extends ToolSpecBase {
         hubGet.register('/modes/jsonDelete/2') { params -> if (lost) throw new RuntimeException('relay down'); '{"success":true}' }
 
         when:
-        try { script.toolManageMode(args) } catch (RuntimeException ignored) { }
+        def thrown = null
+        try { script.toolManageMode(args) } catch (RuntimeException failure) { thrown = failure }
 
         then:
+        (thrown != null) == raises
         formMap('NATIVE_FORM_CONTEXTS').isEmpty() && formMap('NATIVE_FORM_OVERSIZED').isEmpty()
         entries.any { it.entry.level == 'info' && it.entry.message == "Dropped 2 kept form page(s) of every caller: a rename or delete of mode 'Night' may have landed" }
 
@@ -541,14 +543,14 @@ class ToolModeSpec extends ToolSpecBase {
         ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_OVERSIZED'].each { formMap(it).clear() }
 
         where:
-        label                        | lost  | args
-        'rename that landed'         | false | [action: 'rename', mode: 'Night', name: 'Evening']
-        'rename with no reply'       | true  | [action: 'rename', mode: 'Night', name: 'Evening']
-        'delete that landed'         | false | [action: 'delete', mode: 'Night', confirm: true]
-        'delete with a failed reply' | true  | [action: 'delete', mode: 'Night', confirm: true]
+        label                        | lost  | raises | args
+        'rename that landed'         | false | false  | [action: 'rename', mode: 'Night', name: 'Evening']
+        'rename with no reply'       | true  | true   | [action: 'rename', mode: 'Night', name: 'Evening']
+        'delete that landed'         | false | false  | [action: 'delete', mode: 'Night', confirm: true]
+        'delete with a failed reply' | true  | false  | [action: 'delete', mode: 'Night', confirm: true]
     }
 
-    def "hub_manage_mode create and activate keep every kept form page (#action)"() {
+    def "hub_manage_mode keeps every kept form page for #action"() {
         given:
         enableWrite()
         seedModes()
@@ -556,7 +558,7 @@ class ToolModeSpec extends ToolSpecBase {
         script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> [success: true] }
 
         when:
-        script.toolManageMode(args)
+        try { script.toolManageMode(args) } catch (Exception refused) { }
 
         then:
         formMap('NATIVE_FORM_CONTEXTS').keySet() == ['a|50'] as Set
@@ -565,9 +567,13 @@ class ToolModeSpec extends ToolSpecBase {
         formMap('NATIVE_FORM_CONTEXTS').clear()
 
         where:
-        action     | args
-        'create'   | [action: 'create', name: 'Evening']
-        'activate' | [action: 'activate', mode: 'Night']
+        action                         | args
+        'a create'                     | [action: 'create', name: 'Evening']
+        'an activate'                  | [action: 'activate', mode: 'Night']
+        'a rename of an unknown mode'  | [action: 'rename', mode: 'Nope', name: 'Evening']
+        'a rename without a name'      | [action: 'rename', mode: 'Night']
+        'a delete of an unknown mode'  | [action: 'delete', mode: 'Nope', confirm: true]
+        'a delete without confirm'     | [action: 'delete', mode: 'Night']
     }
 
     def "hub_list_modes omits modeManager when the payload lacks the manager keys"() {

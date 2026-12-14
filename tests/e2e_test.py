@@ -6978,6 +6978,7 @@ preferences {
     page(name: "keptPage")
     page(name: "widePage")
     page(name: "densePage")
+    page(name: "revealPage")
     page(name: "closedPage")
     page(name: "failPage")
 }
@@ -7017,6 +7018,16 @@ def densePage() {
     dynamicPage(name: "densePage", title: "Many short buttons", install: true, uninstall: true) {
         section {
             (0..<240).each { i -> input "dense_activation_toggle_${i}", "button", title: "D${i}" }
+        }
+    }
+}
+
+def revealPage() {
+    dynamicPage(name: "revealPage", title: "Reveals a required input", install: true, uninstall: true) {
+        section {
+            input "reveal", "enum", title: "Reveal", options: ["a", "b"], submitOnChange: true, required: false
+            input "dflt", "number", title: "Default", defaultValue: 5, required: false
+            if (reveal) input "need", "text", title: "Needed", required: true
         }
     }
 }
@@ -7077,7 +7088,7 @@ def updated() {}
     def test_set_native_app_form_replies_past_the_response_limit(self) -> None:
         # Form replies the server would replace whole for their size, losing which steps ran, on one throwaway app
         # whose pages are opened with page:. bigPage is too large to keep and its compact reply too large to send;
-        # keptPage and widePage are kept but their replies are too large; densePage is kept only in compact form; closedPage's Done closes the form with
+        # keptPage and widePage are kept but their replies are too large; densePage is kept only in compact form; revealPage's update is refused after its first post; closedPage's Done closes the form with
         # every input's default refused; failPage, once armed, fails with an error too long for one reply.
         made: dict = {}
         try:
@@ -7161,6 +7172,12 @@ def updated() {}
                                            app_id, tolerant=True)
             assert dense_again.get("success") is True and app_state().get("pressed") == "dense_activation_toggle_7", \
                 f"pressing against the kept densePage failed: {sorted(dense_again)} {app_state().get('pressed')!r}"
+
+            # revealPage: update's first post saves reveal and dflt's default, and the page that post renders asks
+            # for need, so its Done is refused; the failure reply still lists the default the first post saved.
+            revealed = self._native_app("update", {"page": "revealPage", "fields": {"reveal": "a"}}, app_id, tolerant=True)
+            assert revealed.get("success") is False and revealed.get("partial") is True and "dflt" in (revealed.get("defaultsPosted") or []), \
+                f"the refused update should report the default its first post saved: {revealed}"
 
             # closedPage: its Done closes the form; the default of each of its 250 long-named inputs is not an option,
             # so none is posted (the hub refused a Done posting them all) and each is reported, and the closed reply
@@ -14100,10 +14117,13 @@ def updated() {}
                 except Exception as exc:
                     print(f"[WARN] unsharing {ren_new} failed: {exc}")
             if mode_left:
-                try:
-                    self.client.call_tool("hub_manage_mode", {"action": "delete", "mode": mode_left, "confirm": True})
-                except Exception as exc:
-                    print(f"[WARN] deleting mode {mode_left} failed: {exc}")
+                # Either name: a rename whose reply was lost may still have landed.
+                for name in (form_mode, f"{form_mode}2"):
+                    try:
+                        if name in [m.get("name") for m in (self.client.call_tool("hub_list_modes", {}).get("modes") or [])]:
+                            self.client.call_tool("hub_manage_mode", {"action": "delete", "mode": name, "confirm": True})
+                    except Exception as exc:
+                        print(f"[WARN] deleting mode {name} failed: {exc}")
             if ren_rule is not None:
                 self._delete_native(ren_rule)
             for n in (ren_name, ren_new, ren_taken):

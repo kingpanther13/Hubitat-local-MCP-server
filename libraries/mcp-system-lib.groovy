@@ -1598,7 +1598,7 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_manage_mode",
-            description: """⚠️ Create, rename, delete, or activate a hub location mode.""",
+            description: """⚠️ Create, rename, delete, or activate a hub location mode. A rename or delete drops every kept hub_set_rule / hub_set_native_app form page, so reopen a form in progress afterwards.""",
             inputSchema: [
                 type: "object",
                 properties: [

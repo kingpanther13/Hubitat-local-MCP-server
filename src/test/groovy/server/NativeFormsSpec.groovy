@@ -2229,11 +2229,28 @@ class NativeFormsSpec extends ToolSpecBase {
         calls.findAll { it.path == '/installedapp/update/json' }*.body*.get('settings[count]') == ['1', '3']
     }
 
+    def 'a submit that only opens another app\'s form keeps every other caller\'s kept page of this app'() {
+        given:
+        model.configPage.sections[0].input << [element: 'paragraph', title: '<a href="/installedapp/configure/43/mainPage?resetScroll=true">Child</a>']
+        script.metaClass.getAppByAppId = { Long id -> [id: id, appType: [namespace: 'hubitat'], disabled: false, parentAppId: id == 43L ? 42L : null] }
+        assert open().success
+        script.callerClient = [id: 'second']
+        String link = open().controls.find { it.kind == 'local_app' }.controlId
+        when:
+        def navigated = submit([:], link)
+        script.callerClient = null
+        def first = submit([count: 1])
+        then:
+        navigated.success && navigated.navigatedAppId == 43L
+        first.success
+    }
+
     def 'a kept page is stored compactly and restored as the page it was read from'() {
         given:
         model.defaultFields = true
         model.configPage.sections[0].input.addAll([
             [element: 'input', name: 'flag', type: 'bool', defaultValue: false],
+            [element: 'input', name: 'level', type: 'number', min: 0, step: 0, range: '0..5'],
             [element: 'input', name: 'dl', type: 'download-text', filename: 'f.txt', filecontent: 'x'],
             [element: 'input', name: 'locked', type: 'button', title: 'Locked', disabled: true],
             [element: 'input', name: 'room|a b', type: 'button', title: 'Odd name', state: 'st|1']])
@@ -2250,7 +2267,8 @@ class NativeFormsSpec extends ToolSpecBase {
         kept.fields.keySet() == context.fields.keySet()
         context.fields.every { name, field ->
             Map back = kept.fields[name]
-            ['name', 'type', 'multiple', 'required', 'supported', 'device', 'disabled', 'present', 'capability', 'ignore', 'range', 'min', 'max', 'step', 'pattern', 'appField', 'sidecars', 'hubDefault', 'navProblem'].every { (back[it] ?: null) == (field[it] ?: null) } &&
+            ['multiple', 'required', 'supported', 'device', 'disabled', 'present', 'appField', 'hubDefault'].every { (back[it] == true) == (field[it] == true) } &&
+                ['name', 'type', 'capability', 'ignore', 'range', 'min', 'max', 'step', 'pattern', 'sidecars', 'navProblem'].every { back[it] == field[it] } &&
                 back.containsKey('defaultValue') == field.containsKey('defaultValue') && back.defaultValue == field.defaultValue &&
                 back.optionKeys == field.options?.collect { it.value }
         }
@@ -2258,7 +2276,7 @@ class NativeFormsSpec extends ToolSpecBase {
         kept.controls.keySet() == context.controls.keySet()
         context.controls.every { id, control ->
             Map back = kept.controls[id]
-            ['name', 'value', 'stateAttribute', 'kind', 'params', 'page'].every { (back[it] ?: null) == (control[it] ?: null) } &&
+            ['name', 'kind', 'params', 'page'].every { back[it] == control[it] } && ['value', 'stateAttribute'].every { (back[it] ?: '') == (control[it] ?: '') } &&
                 back.submitOnChange == (control.submitOnChange == true) && back.disabled == (control.disabled == true)
         }
     }
@@ -2266,10 +2284,13 @@ class NativeFormsSpec extends ToolSpecBase {
     def 'a page whose full descriptors would pass the byte bound is kept in compact form and submitted against in a later call'() {
         given: 'Room Lighting sized: 240 per-mode buttons'
         addButtons(240, 'capDevs_activation_toggle_')
+        Map context = script._nfContext(42L, model)
+        int full = JsonOutput.toJson(context.controls.collectEntries { id, c -> [(id): c.findAll { k, v -> k in ['name', 'value', 'kind', 'stateAttribute', 'submitOnChange', 'params', 'disabled', 'page'] }] }).getBytes('UTF-8').length
         when:
         def opened = open()
         def pressed = submit([:], 'capDevs_activation_toggle_17||')
         then:
+        full > 24576
         opened.success && !opened.notRetained && opened.completed == [[kind: 'open', page: 'edit']]
         cachedContexts().values().first().bytes <= 24576
         pressed.success

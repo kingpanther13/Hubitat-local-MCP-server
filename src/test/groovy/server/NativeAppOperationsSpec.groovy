@@ -191,9 +191,10 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.note.contains("hub_set_rule(operation:'update', ruleId:91")
     }
 
-    def 'a create drops the caller cached form context of the parent page it used, and leaves other callers theirs'() {
+    def 'a create that made a child drops every caller\'s cached form context of the parent; one that made none drops only the caller\'s: #label'() {
         given:
-        parentAt(40L, 'notifierChild', 'Notifier')
+        if (made) parentAt(40L, 'notifierChild', 'Notifier')
+        else pages['/installedapp/configure/json/40'] = page(40L, [])
         childAt(90L, 40L, 'Notifier', [page(90L, notifierInputs()),
             page(90L, notifierInputs(), [label: 'N', installed: true, settings: [origLabel: 'N']])])
         sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()] = [appId: 40L, page: [name: 'mainPage']]
@@ -203,8 +204,13 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         def result = create([appType: 'notifier', name: 'N'])
 
         then:
-        result.success
-        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['other:caller'] as Set
+        result.success == made
+        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == kept as Set
+
+        where:
+        label                                 | made  | kept
+        'a child was made'                    | true  | []
+        'the parent offers no create control' | false | ['other:caller']
     }
 
     def 'a parent page without a create control for the type refuses before anything is created'() {
@@ -429,6 +435,29 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         posts.size() == 2
         result.defaultsPosted == ['lux']
         result.defaultsNotPosted*.name == ['pick']
+    }
+
+    def 'a create refused after the first post reports that post\'s defaults only when the new app could not be removed: #label'() {
+        given:
+        parentAt(45L, 'Thermostat Scheduler 2.0', 'Thermostat Scheduler 2.0')
+        List first = [input('therm', 'capability.switch', [multiple: true, required: true, submitOnChange: true]), input('lux', 'number', [defaultValue: 10])]
+        childAt(93L, 45L, 'Thermostat Scheduler 2.0', [page(93L, first)])
+        replies['/installedapp/update/json'] = [page(93L, first + [input('need', 'text', [required: true])], [settings: [therm: ['7': 'Lamp'], lux: 10]])]
+        deleteFails = removalFails
+
+        when:
+        def result = create([appType: 'thermostat_scheduler', fields: [therm: ['7']]])
+
+        then:
+        !result.success
+        posts.size() == 1
+        result.appId == (removalFails ? 93L : null)
+        result.defaultsPosted == (removalFails ? ['lux'] : null)
+
+        where:
+        label                | removalFails
+        'removed'            | false
+        'left in place'      | true
     }
 
     def 'a first page with no Done is saved as the page posts it and reported uninstalled'() {
@@ -1589,6 +1618,40 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         label         | restored
         'restored'    | true
         'not landing' | false
+    }
+
+    def 'an update whose label repair fails after the post still reports the defaults that post sent'() {
+        given:
+        existing(75L, 'Group-2.1')
+        Map opts = [defaultFields: true, modeMap: ['1': 'Day', '2': 'Night'], label: 'G']
+        pages['/installedapp/configure/json/75'] = [page(75L, [input('count', 'number', [defaultValue: 5])], opts), { throw new IllegalStateException('relay 504') }]
+
+        when:
+        def result = update(75L, [fields: ['mode[mode]': ['1']]])
+
+        then:
+        !result.success
+        result.partial == true
+        posts.size() == 1
+        posts[0].body['settings[count]'] == '5'
+        result.defaultsPosted == ['count']
+    }
+
+    def 'an update reply too long for the response limit gives the defaults reports as counts and keeps its outcome'() {
+        given:
+        existing(70L)
+        List inputs = (0..<40).collect { input("d${it}_" + ('n' * 200), 'number', [defaultValue: 5]) }
+        pages['/installedapp/configure/json/70'] = [page(70L, inputs), page(70L, inputs, [settings: inputs.collectEntries { [(it.name): 5] }])]
+        script.metaClass._responseSizeLimitBytes = { -> 6000 }
+
+        when:
+        def result = update(70L, [fields: [(inputs[0].name): 5]])
+
+        then:
+        result.success
+        result.appId == 70L
+        result.defaultsPostedCount == 39
+        !result.containsKey('defaultsPosted')
     }
 
     def 'a button rule while another form operation holds the controller is refused before any read'() {
