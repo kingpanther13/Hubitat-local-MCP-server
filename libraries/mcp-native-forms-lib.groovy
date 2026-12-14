@@ -334,22 +334,21 @@ private Map _nfCache(String key, Map context) {
     Map shared = [:]
     synchronized (NATIVE_FORM_CONTEXTS) {
         NATIVE_FORM_CONTEXTS.entrySet().findAll { entry -> entry.value.expires < now() && !NATIVE_FORM_BUSY.containsKey(entry.key) }.each { entry -> NATIVE_FORM_CONTEXTS.remove(entry.key) }
-        Map others = null
+        Map others = [:]
         int total = 0
         // A full cache must not fail the step: a submit's post has already landed, and the next step (its Done) still runs.
-        Closure measure = { ->
+        for (pass in [0, 1]) {
+            if (pass == 1) {
+                if (!full) break
+                // A kept page of an app deleted since (by any tool, or in the hub UI) gives up its place.
+                others.each { k, v ->
+                    try { if (getAppByAppId(v.appId as Long) == null) NATIVE_FORM_CONTEXTS.remove(k) }
+                    catch (Exception unread) { mcpLog('warn', 'rm-native', "Could not check whether app ${v.appId} of a kept form page still exists: ${unread.class.name}") }
+                }
+            }
             others = NATIVE_FORM_CONTEXTS.findAll { k, v -> k != key }
             total = others.values().sum { it.bytes } ?: 0
             full = total + size > 98304 ? 'would pass 96 KiB with this page' : others.size() >= 8 ? 'holds eight other caller workflows' : null
-        }
-        measure()
-        if (full) {
-            // A kept page of an app deleted since (by any tool, or in the hub UI) gives up its place.
-            others.each { k, v ->
-                try { if (getAppByAppId(v.appId as Long) == null) NATIVE_FORM_CONTEXTS.remove(k) }
-                catch (Exception unread) { mcpLog('warn', 'rm-native', "Could not check whether app ${v.appId} of a kept form page still exists: ${unread.class.name}") }
-            }
-            measure()
         }
         if (full) shared = [bytes: size, cachedBytes: total, cachedCallers: others.size()]
         else NATIVE_FORM_CONTEXTS.put(key, cached)
