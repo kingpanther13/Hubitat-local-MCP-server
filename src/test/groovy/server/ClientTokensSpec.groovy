@@ -320,7 +320,20 @@ class ClientTokensSpec extends ToolSpecBase {
         ((sharedAppStub.settingsStore['clientTools_1'] as Map).value as Set) == script._grantableToolOptions().keySet() as Set
 
         when:
+        def contextsField = script.class.getDeclaredField('NATIVE_FORM_CONTEXTS')
+        contextsField.accessible = true
+        Map contexts = contextsField.get(null) as Map
+        contexts.clear()
+        contexts.put(script._nfClientKey('1'), [appId: 42L, expires: Long.MAX_VALUE, bytes: 10])
+        contexts.put(script._nfClientKey('2'), [appId: 42L, expires: Long.MAX_VALUE, bytes: 10])
+        def recordsField = script.class.getDeclaredField('NATIVE_FORM_OVERSIZED')
+        recordsField.accessible = true
+        Map records = recordsField.get(null) as Map
+        records.clear()
+        records.put(script._nfClientKey('1'), [appId: 43L, page: 'big', expires: Long.MAX_VALUE])
+        records.put(script._nfClientKey('2'), [appId: 43L, page: 'big', expires: Long.MAX_VALUE])
         def rotated = manage([action: 'rotate', clientId: '1'])
+        boolean keptAfterRotate = contexts.containsKey(script._nfClientKey('1'))
         def revoked = manage([action: 'revoke', clientId: '1'])
 
         then:
@@ -330,6 +343,14 @@ class ClientTokensSpec extends ToolSpecBase {
         revoked.success == true
         !stateMap.clientTokens
         script._isRetiredAccessToken('client-1-rotated')
+        and: 'the revoked client\'s kept form page goes with it; a rotation keeps it, and other callers keep theirs'
+        keptAfterRotate
+        new HashSet(contexts.keySet()) == [script._nfClientKey('2')] as Set
+        new HashSet(records.keySet()) == [script._nfClientKey('2')] as Set
+
+        cleanup:
+        contexts?.clear()
+        records?.clear()
     }
 
     @spock.lang.Unroll
