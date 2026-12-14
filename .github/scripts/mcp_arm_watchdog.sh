@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prepare the test hub for a run: `watchdog_v3.py prepare` (flow: AGENTS.md, e2e architecture).
+# Prepare the test hub for a run: `watchdog_v3.py prepare` (flow: docs/watchdog-v3-1.md, how an e2e run uses the watchdog).
 # The file keeps its historical name because hub-e2e.yml on main calls every open PR's scripts by name.
 #
 # Env: MCP_URL, WATCHDOG_URL (secret WATCHDOG31_MCP_URL), RUNNER_TEMP
