@@ -17053,7 +17053,8 @@ def updated() {}
         """Deleting the hub's past logs leaves no row dated before the delete. Ephemeral lane only:
         afterwards the hub writes no past-log rows until it reboots, and the disposable hub ends
         with the run, while the shared test hub would keep running without past logs."""
-        before = self._read_past_logs()
+        # Past logs come newest first, so the newest rows give the mark; the whole log can pass the result cap.
+        before = self._read_past_logs(limit=20)
         assert before, "the past log must hold a row before the delete"
         mark = max((r.get("time") or r.get("name") or "") for r in before)
         deleted = self.client.call_tool("hub_manage_logs", {"tool": "hub_delete_logs", "args": {"mode": "past", "confirm": True}})
@@ -17061,17 +17062,25 @@ def updated() {}
         stale = [r for r in self._read_past_logs() if (r.get("time") or r.get("name") or "") <= mark]
         assert not stale, f"past-log rows dated at or before {mark} survived the delete: {stale[:5]}"
 
-    def _read_past_logs(self) -> list:
-        """Every past-log row; a read still in progress is repeated, as its answer asks."""
-        args = {"mode": "past", "limit": 0}
-        result = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": args})
-        for _ in range(5):
-            if result.get("status") != "in_progress":
-                break
-            time.sleep(2)
+    def _read_past_logs(self, limit: int = 0) -> list:
+        """The newest `limit` past-log rows (0 = every row), read page by page so no answer passes the
+        result cap; a read still in progress is repeated, as its answer asks."""
+        rows: list = []
+        cursor = ""
+        for _ in range(200):
+            args = {"mode": "past", "limit": limit, "cursor": cursor, "pageSize": 50}
             result = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": args})
-        assert isinstance(result.get("entries"), list), f"past logs: {result}"
-        return result["entries"]
+            for _ in range(5):
+                if result.get("status") != "in_progress":
+                    break
+                time.sleep(2)
+                result = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": args})
+            assert isinstance(result.get("entries"), list), f"past logs: {result}"
+            rows.extend(result["entries"])
+            cursor = result.get("nextCursor")
+            if not cursor:
+                return rows
+        raise AssertionError(f"past logs still had pages after 200 reads ({len(rows)} rows)")
 
     def _listed_bundles(self) -> list:
         """hub_list_bundles' entries, asserting the listing itself succeeded so an absence
