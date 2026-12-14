@@ -7629,6 +7629,8 @@ def updated() {}
                 values = {r.get("name"): r.get("value") for r in rows if r.get("name") in ("usePassword", "authToken2", "valToken.1")}
                 assert str(values.get("usePassword")).lower() == "true" and values.get("authToken2") == "***redacted (password)***" \
                     and values.get("valToken.1") == "***redacted (password)***", f"{where} masked the toggle or showed a token: {values}"
+            toggle_row = next((f for f in more_form.get("fields", []) if f.get("name") == "usePassword"), None)
+            assert toggle_row is not None and "redacted" not in toggle_row, f"the form marked the toggle redacted: {toggle_row}"
             for where, payload in (("hub_get_app_config", more_config), ("the form", more_form)):
                 assert val_token not in json.dumps(payload), f"{where} printed another app's valToken.1: {payload}"
             # A URL parameter is judged by the credential-name test settings use: key= reads as stored, token= masked.
@@ -10399,6 +10401,16 @@ def updated() {}
             assert ran.get("success") is not False, ran
             self._rm_wait(lambda: float(self.client.call_tool("hub_get_variable", {"name": target})["value"]) == 10,
                           timeout=15, what=f"{target}=10")
+            # The native editor shows the token position as stored, not as a credential. Last: it leaves the editor open.
+            form = self._rm_open(app_id, "selectActions")
+            edit = [row for row in form["controls"] if row.get("kind") == "button"
+                    and row.get("name", "").split(".")[0] == token and row.get("controlId", "").endswith("||doAct")]
+            assert len(edit) == 1, form
+            form = self._rm_submit(app_id, form, control=edit[0])
+            form = self._rm_submit(app_id, form, control=self._rm_control(form, kind="href", page="doActPage"))
+            token_field = next((f for f in form.get("fields") or [] if f.get("name") == "valToken." + token), None)
+            assert token_field is not None and self._rm_equal(token_field.get("value"), 2) and "redacted" not in token_field, \
+                f"the form read the token position as {token_field}"
         finally:
             for rule in (app_id, runner):
                 if rule:
@@ -11089,8 +11101,14 @@ def updated() {}
     @test("native_apps")
     def test_rm_rule_restore_of_a_deleted_rule_uses_the_exact_copy(self) -> None:
         # Deleting a rule captures it; restoring that backup imports it as a new rule with its rows and settings.
+        # A Set Variable Token action's position (valToken) is no credential, so the copy brings it back.
         switch = self._ensure_perm_fixture("switch_a")
-        app_id, _ = self._rm_rule("RestoreDeleted", [self._rm_switch_trigger(switch), native_log("deleted-rule marker")])
+        names = self._ensure_perm_variables("sv_string", "sv_str_src")
+        app_id, _ = self._rm_rule("RestoreDeleted", [self._rm_switch_trigger(switch), native_log("deleted-rule marker"),
+            native_change("action", type="modeActs", subtype="getSetVariable", fields=[
+                native_field("xVarV.#", "enum", names["sv_string"]), native_field("valStringOp.#", "enum", "Token"),
+                native_field("uVar2.#", "bool", True), native_field("xVar2.#", "enum", names["sv_str_src"]),
+                native_field("valDelim.#", "text", ","), native_field("valToken.#", "number", 2)])])
         deleted = self.client.call_tool("hub_delete_native_app", {"appId": app_id, "force": True, "confirm": True})
         assert deleted.get("success") is True, deleted
         self._untrack_native_app(app_id)
@@ -11113,8 +11131,13 @@ def updated() {}
             # The copy is the only new rule: when no other rule could seed the import, its temporary seed is gone.
             assert rule_ids() - before == {str(copy_id)}, f"the restore left a rule other than its copy {copy_id}"
             doc = self._native_rule_document(copy_id)
-            assert len(doc["triggers"]) == 1 and [r["value"]["method"] for r in doc["actions"]] == ["getLogMsg"], doc
-            assert self._rm_values(copy_id)["logmsg." + str(doc["actions"][0]["id"])] == "deleted-rule marker"
+            assert len(doc["triggers"]) == 1 and len(doc["actions"]) == 2 \
+                and [r["value"]["method"] for r in doc["actions"]].count("getLogMsg") == 1, doc
+            log_id, token_id = [str(r["id"]) for r in sorted(doc["actions"], key=lambda r: r["value"]["method"] != "getLogMsg")]
+            copy_values = self._rm_values(copy_id)
+            assert copy_values["logmsg." + log_id] == "deleted-rule marker"
+            self._rm_assert_stored(copy_values, token_id, {"valStringOp": "Token", "valToken": 2})
+            assert "valToken" not in json.dumps(restored.get("passwordsToReenter") or []), restored
             assert doc["health"]["broken"] is False, doc
         finally:
             if copy_id:

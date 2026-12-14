@@ -75,6 +75,35 @@ class SnapshotPasswordRedactionSpec extends ToolSpecBase {
         toggle << [null, false]
     }
 
+    // A Set Variable "Token" action's position is no credential, so the pre-delete copy a restore uses keeps it.
+    def "a Rule Machine pre-delete snapshot keeps a token position in its settings and export"() {
+        given:
+        List uploads = []
+        script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads << new String(b, 'UTF-8') }
+        String export = JsonOutput.toJson([
+            appReplacements: ['42': [appTypeNamespace: 'hubitat', appTypeName: 'Rule-5.1', parentAppInstalledAppId: '28', appLabel: 'Hall']],
+            deviceReplacements: [:],
+            appData: ['42': [state: [actionList: []], subscriptions: [], appSettings: [[name: 'valToken.1', type: 'number', value: '2']]]]])
+        script.metaClass._rmNativeExportForBackup = { Integer id -> [json: export] }
+        hubGet.register('/installedapp/configure/json/42') { params ->
+            JsonOutput.toJson([app: [id: 42, name: 'Rule-5.1', label: 'Hall', trueLabel: 'Hall', installed: true, appType: [name: 'Rule-5.1', namespace: 'hubitat']],
+                configPage: [name: 'mainPage', sections: [[input: [[name: 'valToken.1', type: 'number', value: '2']]]]],
+                settings: ['valToken.1': '2'], childApps: []])
+        }
+        hubGet.register('/installedapp/statusJson/42') { params ->
+            JsonOutput.toJson([installedApp: [id: 42], appState: [], appSettings: [[name: 'valToken.1', type: 'number', value: '2']]])
+        }
+
+        when:
+        script._rmBackupRuleSnapshot(42, 'pre-delete')
+        def snap = new JsonSlurper().parseText(uploads[0])
+
+        then:
+        !(snap.redactedSettings ?: []).contains('valToken.1')
+        snap.configJson.settings['valToken.1'] == '2'
+        new JsonSlurper().parseText(snap.nativeExport).appData['42'].appSettings.find { it.name == 'valToken.1' }.value == '2'
+    }
+
     @spock.lang.Unroll
     def "a password the page prints is masked in the snapshot's page text and the app's state, not in what restore replays (Hide #toggle)"() {
         given:

@@ -10576,11 +10576,11 @@ private Object _appStateMasked(String name, Object value, String type = null, St
     value
 }
 
-// The App Status lists as a read returns them: map data is masked by key name like appState, and a secret URL query
+// The App Status lists as a read returns them: map data is masked by key name like appState, and a credential-named URL query
 // value or a URL's user:password@ password in string data (a hub stores subscriptionData as a string, such as "3")
 // is masked as in rule settings.
 private Map _appStatusLists(Object subscriptions, Object jobs) {
-    Map lists = _ruleSecretsMasked([eventSubscriptions: _appStateMasked('eventSubscriptions', subscriptions ?: []), scheduledJobs: _appStateMasked('scheduledJobs', jobs ?: [])], [names: [], codes: []])
+    Map lists = _ruleSecretsMasked([eventSubscriptions: _appStateMasked('eventSubscriptions', subscriptions ?: [], null, null, true), scheduledJobs: _appStateMasked('scheduledJobs', jobs ?: [], null, null, true)], [names: [], codes: []])
     _redactsAccessTokens() ? _redactAccessTokens(lists) : lists
 }
 

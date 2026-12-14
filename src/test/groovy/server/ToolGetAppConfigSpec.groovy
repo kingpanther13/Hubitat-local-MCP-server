@@ -1345,6 +1345,29 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         'a page that rendered no sections'           | null     | [brokerPw: 'R18SECRETPW']              | 'R18SECRETPW'
     }
 
+    // App Status types the Token action's position as a number; on a rule it is no credential, so the error keeps it.
+    def "a Rule Machine page error keeps a token position App Status carries"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/installedapp/configure/json/35') { params ->
+            makeAppConfigJson([app: [id: 35, trueLabel: 'My Rule', label: 'My Rule', name: 'Rule-5.1', disabled: false, installed: true, parentAppId: null,
+                                     appType: [name: 'Rule-5.1', namespace: 'hubitat', system: true]],
+                               configPage: [name: 'mainPage', title: 'Rule', install: true, refreshInterval: null, sections: [],
+                                            error: 'java.lang.NumberFormatException: For input string: "2" on line 9'],
+                               settings: [boom: true]])
+        }
+        hubGet.register('/installedapp/statusJson/35') { params ->
+            JsonOutput.toJson([installedApp: [id: 35, appType: [namespace: 'hubitat', name: 'Rule-5.1']], appState: [],
+                               appSettings: [[name: 'valToken.1', type: 'number', value: '2'], [name: 'boom', type: 'bool', value: true]]])
+        }
+
+        when:
+        def result = script.toolGetAppConfig([appId: 35])
+
+        then:
+        result.configPageError == 'java.lang.NumberFormatException: For input string: "2" on line 9'
+    }
+
     def "a page error is masked as far as it can be when App Status cannot be read, and the log says so"() {
         given:
         settingsMap.enableRead = true
@@ -1515,8 +1538,9 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         Map url = live + [subscriptionData: 'http://x.test/hook?token=SUBTOK&room=den', type: 'LOCATION', typeId: null, typeName: null]
         hubGet.register('/installedapp/statusJson/35') { params ->
             JsonOutput.toJson([installedApp: [id: 35], appSettings: [], appState: [],
-                               eventSubscriptions: [live, live + [subscriptionData: [apiKey: 'sub-api-key']], url],
-                               scheduledJobs: [[handler: 'poll', data: [token: 'job-token']]]])
+                               eventSubscriptions: [live, live + [subscriptionData: [apiKey: 'sub-api-key']], url, live + [subscriptionData: [authToken: 'false']]],
+                               // Map data is judged as appState is: a credential-named "true" is text, not a toggle.
+                               scheduledJobs: [[handler: 'poll', data: [token: 'job-token']], [handler: 'poll2', data: [apiKey: 'true']]]])
         }
 
         when:
@@ -1527,7 +1551,8 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         result.eventSubscriptions[1].subscriptionData == [apiKey: '***redacted (password)***']
         result.eventSubscriptions[2].subscriptionData == 'http://x.test/hook?token=***redacted (password)***&room=den'
         !JsonOutput.toJson(result).contains('SUBTOK')
-        result.scheduledJobs == [[handler: 'poll', data: [token: '***redacted (password)***']]]
+        result.eventSubscriptions[3].subscriptionData == [authToken: '***redacted (password)***']
+        result.scheduledJobs == [[handler: 'poll', data: [token: '***redacted (password)***']], [handler: 'poll2', data: [apiKey: '***redacted (password)***']]]
         !JsonOutput.toJson(result).contains('sub-api-key') && !JsonOutput.toJson(result).contains('job-token')
     }
 
@@ -1868,7 +1893,6 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         'auth_token'    | true
         'token'         | true
         'Password'      | true
-        // Named as credential settings are: the setting classifier covers them.
         'psw'           | true
         'authToken'     | true
         'clientSecret'  | true
@@ -1879,6 +1903,16 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         'session'       | true
         'cookie'        | true
         'pin'           | true
+        'user_pass'     | true
+        'pass'          | true
+        'user_pin'      | true
+        'door_pin'      | true
+        'auth_key'      | true
+        'private_key'   | true
+        'passcode'      | true
+        'bearer'        | true
+        'X-Amz-Credential' | true
+        // Not credential names: read as stored.
         'key'           | false
         'auth'          | false
         'sig'           | false
@@ -1889,6 +1923,10 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         'oauth'         | false
         'access_token'  | false
         'accessToken'   | false
+        'app_key'       | false
+        'user_key'      | false
+        'led_pin'       | false
+        'X-Amz-Signature' | false
         outcome = masked ? 'masked' : 'kept'
     }
 

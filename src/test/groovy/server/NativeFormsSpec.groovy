@@ -1370,6 +1370,44 @@ class NativeFormsSpec extends ToolSpecBase {
         fields.pinCode.value == '***redacted (password)***' && fields.pinCode.redacted
     }
 
+    // Live: a Set Variable "Token" action's position (2) read as a secret, and masked the 2 in unrelated page text.
+    // The page's own app type decides, as hub_get_app_config does; another app's valToken.<n> can hold a real token.
+    @Unroll
+    def "a valToken field on a #label page reads #shown"() {
+        given:
+        model.app.appType = appType
+        model.settings['valToken.1'] = '2'
+        model.configPage.sections[0].input << [element: 'input', name: 'valToken.1', type: 'number', title: 'Token']
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'step 2 of 12']
+        when:
+        def result = open()
+        def field = result.fields.find { it.name == 'valToken.1' }
+        then:
+        result.success
+        field.value == (rule ? '2' : '***redacted (password)***')
+        field.containsKey('redacted') == !rule
+        result.messages.contains(rule ? 'step 2 of 12' : 'step ***redacted (password)*** of 12')
+        where:
+        label          | appType                                  | rule
+        'Rule-5.1'     | [namespace: 'hubitat', name: 'Rule-5.1'] | true
+        'user app'     | [namespace: 'user', name: 'My App']      | false
+        shown = rule ? 'as stored' : 'masked'
+    }
+
+    // Live: a toggle beside a credential holding the same word read as the marker.
+    def "a toggle reads as stored beside a text PIN holding the same word, which stays masked"() {
+        given:
+        model.settings.usePassword = 'true'
+        model.settings.lockPin = 'true'
+        model.configPage.sections[0].input << [element: 'input', name: 'usePassword', type: 'bool', title: 'Use']
+        model.configPage.sections[0].input << [element: 'input', name: 'lockPin', type: 'text', title: 'PIN']
+        when:
+        def fields = open().fields.collectEntries { [(it.name): it] }
+        then:
+        fields.usePassword.value == 'true' && !fields.usePassword.containsKey('redacted')
+        fields.lockPin.value == '***redacted (password)***' && fields.lockPin.redacted == true
+    }
+
     def 'a rule whose local variables cannot be read still returns its form, URL secrets masked, with localVariablesError'() {
         given:
         rulePageWithSecrets()

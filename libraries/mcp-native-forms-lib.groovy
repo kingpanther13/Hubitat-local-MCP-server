@@ -477,13 +477,14 @@ void _nfLocalSecrets(Long id, Map hidden) {
     }
 }
 
-// What a form result is masked with, much as hub_get_app_config masks the same page: secret URL parameters, the lock-code
+// What a form result is masked with, much as hub_get_app_config masks the same page: credential-named URL parameters, the lock-code
 // parameters lock names, and the values masked elsewhere wherever the page prints them (a rule's hidden local variables,
 // and the value, stored or shown, of a field hidden by its type or name). unread says why a rule's locals could not be read.
 private Map _nfPageMask(Long id, def nativeApp, Map lock, Map context, Map stored = null) {
     Map hidden = [:]
     String unread = null
-    boolean rm = _rmIsRuleAppType(nativeApp?.appType?.namespace, nativeApp?.appType?.name)
+    // The page's own verdict, as its fields are masked with; a call that failed before any page opened has none.
+    boolean rm = context?.containsKey('ruleMachine') ? context.ruleMachine == true : _rmIsRuleAppType(nativeApp?.appType?.namespace, nativeApp?.appType?.name)
     if (_rmIsEditableRuleType(nativeApp?.appType?.namespace, nativeApp?.appType?.name)) {
         try { _nfLocalSecrets(id, hidden) }
         catch (Exception failure) {
