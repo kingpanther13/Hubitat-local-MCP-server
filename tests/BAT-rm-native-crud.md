@@ -47,7 +47,7 @@ Same rule as [BAT-v2.md](./BAT-v2.md): the `test_prompt` fed to the sub-agent un
 
 Every test that creates or modifies a rule must assert, before tearing down. Individual tests refer to these invariants by number:
 
-1. **[INV-1]** `hub_read_apps_code.hub_get_app_config(appId=<ruleId>)` returns `configPage.error == null` (UI renders cleanly; guards the line-1958 `.size()` render-crash class from Phase 1).
+1. **[INV-1]** `hub_read_apps_code.hub_get_app_config(appId=<ruleId>)` returns `configPage.error == null`: the hub's page error comes back as the top-level `configPageError` key, so that key is absent (UI renders cleanly; guards the line-1958 `.size()` render-crash class from Phase 1).
 2. **[INV-2]** `statusJson.eventSubscriptions.length > 0` when the rule has at least one non-HTTP trigger. Exceptions where INV-2 does NOT apply: triggerless rules, HTTP-only triggered rules (Local/Cloud End Point), time-only triggered rules where `eventSubscriptions` may be empty but `scheduledJobs` is populated instead.
 3. **[INV-3]** For every multi-device capability setting touched (trigger-side OR action-side), `statusJson.appSettings[<name>].multiple == true`. This is the flag-poisoning regression guard — applies to `tDev<N>` trigger inputs, multi-device action inputs (`Capture Devices`, `Restore Devices`, `Refresh devices`, etc.), multi-device Wait-for-Events slots, and any other `multiple=true` capability input.
 4. **[INV-4]** No stale `state.editCond` (absent or null in appState).
@@ -174,7 +174,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 
 **Why create, then form**: `hub_set_rule(operation="create")` takes the rule's name and its document changes (triggers, actions, conditions, expressions, local variables). Rule-level fields (useST, logging, dValues, isFunction, comments) are main-page inputs, so they are written through `operation="form"`. The test still verifies the round-trip property that matters — five non-trivial fields applied together and persisting through an Update Rule re-init.
 
-**Last live run**: 2026-12-14, a C-7 test hub (firmware 2.5.3.149) running commit 587e4fa6, driven by a fresh AI client given the prompt plus the rule's ID and which connector to use: pass -- one form submit wrote all five fields, both read-backs (before and after Update Rule) returned them unchanged with `logging` a 2-element array, and the 'Define Required Expression' link appeared with `useST=true` (in `page.hrefs`, not the paragraphs). Health reports the missing Required Expression as a structural issue, as expected with none defined.
+**Last live run**: 2026-12-14, a C-7 test hub (firmware 2.5.3.149) running commit 53ecbe8c, driven by a fresh AI client given the prompts and which connector to use: pass -- one form submit wrote all five fields, both read-backs (before and after Update Rule) returned them unchanged with `logging` a 2-element array and no `configPageError`, and the 'Define Required Expression' link appeared with `useST=true` (in `page.hrefs`, not the paragraphs).
 
 ### T307 — Soft delete succeeds on childless rule
 
