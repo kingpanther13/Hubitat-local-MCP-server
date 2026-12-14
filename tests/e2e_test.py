@@ -4015,6 +4015,7 @@ class TestRunner:
             try:
                 relabel = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"label": url_label}})
                 label_config = self.client.call_tool("hub_get_device", {"deviceId": dev_id, "mode": "configuration", "fields": ["label"]})
+                label_identity = self.client.call_tool("hub_get_device", {"deviceId": dev_id, "mode": "details", "sections": ["identity"], "fields": ["label"]})
             finally:
                 self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"label": label}})
             assert relabel.get("success") is True and \
@@ -4022,6 +4023,8 @@ class TestRunner:
                 f"a rename must show the label as stored: {relabel}"
             assert [f.get("value") for f in label_config.get("editableFields", []) if f.get("name") == "label"] == [url_label], \
                 f"the configuration read must show the label as stored: {label_config}"
+            assert ((label_identity.get("sections") or {}).get("identity") or {}).get("label") == url_label, \
+                f"an identity read narrowed by fields must show the label as stored: {label_identity}"
             # A URL parameter the setting-name test does not call a credential (a bare key, a hardware pin) stays, so
             # the note reads as stored and can be edited.
             esp = "ESP relay: http://esp.local/set?led_pin=13&key=brightness&sort=asc"

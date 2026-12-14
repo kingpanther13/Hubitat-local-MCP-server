@@ -1457,6 +1457,36 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
         result.changes == [[property: 'label', oldValue: 'Cam http://u:pw607@h.invalid/', newValue: 'Cam http://u:pw608@h.invalid/']]
     }
 
+    def 'an identity read narrowed by fields still shows the name and label as stored'() {
+        given:
+        def model = fixture()
+        model.device.label = 'Cam http://u:pw607@h.invalid/'
+        model.device.name = 'Cam http://u:pw607n@h.invalid/'
+        registerFixture(model, true)
+
+        when:
+        def identity = script.toolGetDevice('10', 'details', ['identity'], ['label', 'name'])
+
+        then:
+        identity.sections.identity.label == 'Cam http://u:pw607@h.invalid/'
+        identity.sections.identity.name == 'Cam http://u:pw607n@h.invalid/'
+    }
+
+    def 'a data value named label that reads back different is masked in the error'() {
+        given: 'the hub keeps the old data value, which holds a URL password'
+        def model = fixture()
+        model.device.data.label = 'http://u:OLDDV9@h.invalid/'
+        registerFixture(model, true)
+        stubPosts { path, body -> null }
+
+        when:
+        def result = script.toolUpdateDevice([deviceId: '10', fields: [dataValues: [label: 'http://u:NEWDV9@h.invalid/']]])
+
+        then:
+        result.errors*.error == ['Saved, but the data value reads back as "http://u:***redacted (password)***@h.invalid/" (secret parts masked); inspect device data before retrying.']
+        !JsonOutput.toJson(result).contains('DV9')
+    }
+
     def 'a field value holding a marker is refused with a next step'() {
         given:
         def model = fixture()
