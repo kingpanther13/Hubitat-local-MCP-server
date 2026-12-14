@@ -18,9 +18,9 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      # Short-circuit on the bot's own pushes (release commits, futureplans-sync
-      # and class-size baseline commits) so we don't recurse. The push event fires again when the bot's
-      # commit lands on main.
+      # Short-circuit on the bot's own pushes (release, futureplans-sync and
+      # class-size baseline commits) so we don't recurse. The push event fires
+      # again when the bot's commit lands on main.
       - name: Guard against bot-commit recursion
         id: precheck
         env:
@@ -338,7 +338,6 @@ jobs:
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
-          # 17 for the Gradle daemon, 11 for the Groovy 2.4 runner (as in groovy24-parse.yml).
           java-version: |
             11
             17

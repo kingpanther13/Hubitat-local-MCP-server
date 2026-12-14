@@ -131,7 +131,7 @@ try {
     System.exit(1)
 }
 CHECKED_CLASSES = [] as Set
-// Class name to count: on the base branch, and the largest here.
+// Base and largest head counts.
 BASE_COUNTS = [:]
 MAX_COUNTS = [:]
 BASE_REF = System.getenv('CLASS_CP_BASE_REF') ?: 'the base branch'
