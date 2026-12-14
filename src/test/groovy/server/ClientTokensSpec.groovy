@@ -345,8 +345,8 @@ class ClientTokensSpec extends ToolSpecBase {
         script._isRetiredAccessToken('client-1-rotated')
         and: 'the revoked client\'s kept form page goes with it; a rotation keeps it, and other callers keep theirs'
         keptAfterRotate
-        contexts.keySet() == [script._nfClientKey('2')] as Set
-        records.keySet() == [script._nfClientKey('2')] as Set
+        new HashSet(contexts.keySet()) == [script._nfClientKey('2')] as Set
+        new HashSet(records.keySet()) == [script._nfClientKey('2')] as Set
 
         cleanup:
         contexts?.clear()

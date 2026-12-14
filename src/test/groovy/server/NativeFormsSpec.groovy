@@ -2084,6 +2084,18 @@ class NativeFormsSpec extends ToolSpecBase {
         reply.oversizedNote == "The shared form cache is full, so this page is not kept. This reply would pass the response limit, so it leaves out the page's messages."
     }
 
+    def 'a call whose page is left out of a full shared cache and whose reply passes the limit drops what it must, not the page\'s controls'() {
+        given:
+        cachedContexts().putAll((1..8).collectEntries { n -> [("other${n}".toString()): [appId: 99L, expires: Long.MAX_VALUE, bytes: 10]] })
+        model.configPage.sections[0].input << [element: 'paragraph', title: 'P' * 120000]
+        when:
+        def result = open()
+        then:
+        result.success && result.notRetained.full == true && !result.containsKey('messages')
+        result.controls.find { it.controlId == 'apply||clicked' }.kind == 'button'
+        result.oversizedNote.endsWith("This reply would pass the response limit, so it leaves out the page's messages.")
+    }
+
     def 'a full shared cache gives up the kept pages of apps deleted since, and keeps one whose app cannot be checked, saying so'() {
         given: 'eight other callers: two keep pages of an app since deleted, one of an app that cannot be looked up'
         List records = []
