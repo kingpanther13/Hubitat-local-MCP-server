@@ -854,10 +854,11 @@ def toolUpdateHubMesh(args) {
                     "The peer token was not stored. Verify peerHubId against hub_get_hub_mesh hubList[].hubId.")
         }
         // The endpoint answers 200 {} on success; anything else leaves the store unconfirmed.
-        if (!(postResult instanceof Map) || postResult._unparseable == true || postResult.success == false) {
+        boolean isMap = postResult instanceof Map
+        if (!isMap || postResult._unparseable == true || postResult.success == false) {
             mcpLogError("hub-admin", "hub_update_hub_mesh setHubMeshToken returned an unexpected response", null)
             return _meshLegFailure(applied, "Failed to store the peer hub's mesh token",
-                    "the hub did not confirm the store (response: ${postResult == null ? 'empty' : postResult._unparseable ? 'not JSON' : postResult})",
+                    "the hub did not confirm the store (response: ${postResult == null ? 'empty' : isMap && postResult._unparseable ? 'not JSON' : postResult})",
                     "The store is unconfirmed. Read hub_get_hub_mesh hubList[].warning for that peer before retrying, " +
                     "and check peerHubId against hubList[].hubId and that the token came from that peer's own " +
                     "hub_get_hub_mesh(includeToken=true).")
@@ -1596,7 +1597,7 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_get_hub_mesh",
-            description: """Read Hub Mesh config as the hub reports it: enabled state, peer hubs (hubList), shared/linked devices + variables (hub-to-hub sharing, NOT the Z-Wave/Zigbee radio mesh).[[FLAT_TRIM]] Radio topology is hub_get_radio_details. Unshared devices and local hub variables come back as counts only (privateDeviceCount / localHubVariableCount; hub_list_devices / hub_list_variables carry the lists); modeHubId 'none' = local modes. Field reference: hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]""",
+            description: """Read Hub Mesh config: enabled state, peer hubs (hubList), shared/linked devices + variables (hub-to-hub sharing, NOT the Z-Wave/Zigbee radio mesh).[[FLAT_TRIM]] Radio topology is hub_get_radio_details. Keys are the hub's own. Unshared devices and local hub variables come back as counts only (privateDeviceCount / localHubVariableCount; hub_list_devices / hub_list_variables carry the lists); modeHubId 'none' = local modes. Field reference: hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -1606,7 +1607,7 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_update_hub_mesh",
-            description: """Change Hub Mesh settings or run its maintenance actions (hub-to-hub sharing, NOT the Z-Wave/Zigbee radios). All optional; pass only what changes. ⚠️ An `enabled` change needs a hub REBOOT (hub_reboot). regenerateToken and migrateLinkedDevices need confirm=true.[[FLAT_TRIM]] The tool never reboots. Applied fields are echoed in `applied`. Peers auto-discover on the LAN; per-DEVICE sharing is hub_update_device (meshEnabled). Read ids via hub_get_hub_mesh; full write model in hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]""",
+            description: """Change Hub Mesh settings or run its maintenance actions (hub-to-hub sharing, NOT the Z-Wave/Zigbee radios). All optional; pass only what changes. ⚠️ An `enabled` change needs a hub REBOOT (hub_reboot).[[FLAT_TRIM]] The tool never reboots. Applied fields are echoed in `applied`. Peers auto-discover on the LAN; per-DEVICE sharing is hub_update_device (meshEnabled). Read ids via hub_get_hub_mesh; full write model in hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -1617,10 +1618,9 @@ def _getAllToolDefinitions_partSystem() {
                     peerToken: [type: "string", description: "That peer's mesh token; send with peerHubId.[[FLAT_TRIM]] Read it on the peer via hub_get_hub_mesh(includeToken=true); needed when the peer has UI login security.[[/FLAT_TRIM]]"],
                     refreshNow: [type: "boolean", description: "true: start a full sync now."],
                     reconnect: [type: "boolean", description: "true: reconnect the mesh links (drops them briefly)."],
-                    regenerateToken: [type: "boolean", description: "true: new mesh token for this hub; peers holding the old one lose access. Needs confirm."],
-                    migrateLinkedDevices: [type: "object", description: "Move every linked device from one source hub to another. Needs confirm.[[FLAT_TRIM]] Ids from hub_get_hub_mesh migrationSourceHubs[].id / migrationDestinationHubs[].id.[[/FLAT_TRIM]]",
-                        properties: [sourceHubId: [type: "string"], targetHubId: [type: "string"]]],
-                    confirm: [type: "boolean", description: "Must be true for regenerateToken or migrateLinkedDevices."]
+                    regenerateToken: [type: "boolean", description: "true: new mesh token here; peers holding the old one lose access. Needs confirm."],
+                    migrateLinkedDevices: [type: "object", description: "{sourceHubId, targetHubId}: move every linked device from one hub to another. Needs confirm.[[FLAT_TRIM]] Ids from hub_get_hub_mesh migrationSourceHubs[].id / migrationDestinationHubs[].id.[[/FLAT_TRIM]]"],
+                    confirm: [type: "boolean", description: "true for regenerateToken or migrateLinkedDevices."]
                 ]
             ]
         ],
