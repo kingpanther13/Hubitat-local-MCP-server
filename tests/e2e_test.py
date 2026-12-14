@@ -6904,7 +6904,8 @@ class TestRunner:
     def _room_lighting_oversized_page(self, app_id: Any) -> None:
         # With enough devices and modes, onDevicesPage is past the form engine's per-page bounds (256 controls /
         # 24 KiB kept). It runs within the call that returned it but is not kept for a later call: the reply says
-        # notRetained and lists controls compactly, a later submit is refused before anything is sent and says why,
+        # notRetained and lists every control compactly except the one named in controlsFor, which comes back whole,
+        # a later submit is refused before anything is sent and says why,
         # and the open, a per-mode button and both Dones in one call change exactly that one flag, in app state.
         modes = [str(m["id"]) for m in (self.client.call_tool("hub_list_modes", {}).get("modes") or [])]
         assert len(modes) >= 2, f"this scenario needs at least two hub modes: {modes}"
@@ -6945,10 +6946,14 @@ class TestRunner:
         compact_keys = {"controlId", "title", "kind", "page", "confirmation", "submitOnChange", "disabled"}
         loose = [c for c in opened["controls"] if c["controlId"] != button_id and not set(c) <= compact_keys]
         assert not loose, f"controls not in compact form: {loose[:3]}"
+        assert len(opened["controls"]) == opened["notRetained"]["controls"] and "controlIds" not in opened, \
+            f"every control should be listed: {len(opened['controls'])} of {opened['notRetained']['controls']}"
         button = next((c for c in opened["controls"] if c["controlId"] == button_id), None)
         assert button and "Will Be Activated" in button["title"] and "..." not in button["title"], \
             f"sw~{device}~{mode} not found whole, or not active: {button}"
-        assert button.get("kind") == "button" and button.get("name"), f"the named control should come back whole: {button}"
+        assert button.get("name") == f"sw~{device}~{mode}" and button.get("kind") == "button" \
+            and {"controlId", "name", "title", "kind", "submitOnChange", "disabled"} <= set(button), \
+            f"the named control should come back whole: {button}"
 
         # Nothing is kept, so a later submit is refused before anything is sent, and says why.
         later = self._native_app("form", {"steps": [{"kind": "submit", "expectPage": "onDevicesPage",
@@ -7171,6 +7176,8 @@ def updated() {}
             assert titles.get("w5||", "").startswith('"W5" ') and titles["w5||"].endswith("Not Pressed") and len(titles["w5||"]) > 63, \
                 f"w5, named in controlsFor, should come back whole: {titles.get('w5||', '')[:80]!r}"
             assert 0 < len(titles.get("w6||", "")) <= 63, f"w6's title should be shortened: {titles.get('w6||', '')[:80]!r}"
+            w5 = next((c for c in wide.get("controls") or [] if c.get("controlId") == "w5||"), {})
+            assert w5.get("name") == "w5" and w5.get("kind") == "button", f"w5 should keep its name and kind: { {k: v for k, v in w5.items() if k != 'title'} }"
             wide_again = self._native_app("form", {"steps": [{"kind": "submit", "expectPage": "widePage", "activate": "w5||"}],
                                                    "controlsFor": ["w5||"]}, app_id, tolerant=True)
             w5 = next((str(c.get("title")) for c in wide_again.get("controls") or [] if c.get("controlId") == "w5||"), "")
