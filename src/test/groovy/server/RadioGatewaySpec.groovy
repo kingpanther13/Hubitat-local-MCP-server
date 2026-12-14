@@ -1916,23 +1916,46 @@ class RadioGatewaySpec extends ToolSpecBase {
         given:
         enableWrite()
         settingsMap.selectedDevices = [new TestDevice(id: 42)]
+        hubGet.register('/hub/matterDetails/json') { p -> JsonOutput.toJson([enabled: true, devices: [[id: 42, nodeId: '3', name: 'Plug']]]) }
         hubGet.register('/hub/matter/unpair?deviceId=42') { p -> '' }
 
         when:
         def r = script.toolCallMatter([action: 'unpair', deviceId: 42, confirm: true])
 
         then:
-        hubGet.calls*.key == ['/hub/matter/unpair?deviceId=42']
+        hubGet.calls*.key == ['/hub/matterDetails/json', '/hub/matter/unpair?deviceId=42']
         r.success == true
         r.deviceId == '42'
         r.message == 'Matter unpair requested.'
         r.note.contains('matterData.devices')
     }
 
+    def "hub_call_matter unpair refuses a device that is not in the hub's Matter list: #label"() {
+        given:
+        enableWrite()
+        settingsMap.selectedDevices = [new TestDevice(id: 42)]
+        hubGet.register('/hub/matterDetails/json') { p -> details }
+
+        when:
+        def r = script.toolCallMatter([action: 'unpair', deviceId: '42', confirm: true])
+
+        then:
+        r.success == false
+        r.error.contains(fragment)
+        !hubGet.calls*.key.any { it.startsWith('/hub/matter/unpair') }
+
+        where:
+        label                 | details                                                              | fragment
+        'node id, not id'     | JsonOutput.toJson([devices: [[id: 9, nodeId: '42']]])                | 'is not a Matter device on this hub'
+        'no Matter devices'   | JsonOutput.toJson([enabled: false, devices: []])                     | 'is not a Matter device on this hub'
+        'list unreadable'     | '<html>Login</html>'                                                 | 'could not be read'
+    }
+
     def "hub_call_matter unpair reports a thrown hub fault as success:false"() {
         given:
         enableWrite()
         settingsMap.selectedDevices = [new TestDevice(id: 42)]
+        hubGet.register('/hub/matterDetails/json') { p -> JsonOutput.toJson([enabled: true, devices: [[id: 42, nodeId: '3', name: 'Plug']]]) }
         hubGet.register('/hub/matter/unpair?deviceId=42') { p -> throw new FakeHttpException(500) }
 
         when:
@@ -1950,6 +1973,7 @@ class RadioGatewaySpec extends ToolSpecBase {
         settingsMap.useGateways = useGateways
         hubGet.register('/hub/matter/reinstall') { p -> '{"success":true}' }
         settingsMap.selectedDevices = [new TestDevice(id: 7)]
+        hubGet.register('/hub/matterDetails/json') { p -> JsonOutput.toJson([enabled: true, devices: [[id: 7, nodeId: '3']]]) }
         hubGet.register('/hub/matter/unpair?deviceId=7') { p -> '' }
         Map leafArgs = [action: action] + (action == 'unpair' ? [deviceId: '7'] : [:]) + (confirm ? [confirm: true] : [:])
 
@@ -1963,7 +1987,7 @@ class RadioGatewaySpec extends ToolSpecBase {
         response.error == null
         (response.result.isError == true) == !confirm
         confirm ? inner.success == true : inner.error.startsWith('SAFETY CHECK FAILED')
-        hubGet.calls.size() == (confirm ? 1 : 0)
+        hubGet.calls.size() == (confirm ? (action == 'unpair' ? 2 : 1) : 0)
 
         where:
         action      | label                    | confirm | useGateways

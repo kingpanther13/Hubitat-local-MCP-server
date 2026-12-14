@@ -11976,7 +11976,7 @@ The radio firmware-flash `action` values (the bullet above summarizes these as "
 - Matter requires a C-8 / C-8 Pro hub on supported firmware; the failure note repeats this.
 - `action=open_pairing_window` opens a share window for a commissioned nodeId; the response carries the setup code to add that device to another fabric.
 - `action=reinstall` (confirm=true) reinstalls the hub's Matter software. The hub then reports `installInProgress: true` for about 10 to 20 seconds; poll hub_get_radio_details(radio='matter') until it is false. A hub that cannot start the installation returns `success:false`; `installInProgress` shows whether one is already running.
-- `action=unpair` (deviceId = the Hubitat device id, not the Matter node id; confirm=true) removes one Matter device. The hub's reply carries no outcome, so check hub_get_radio_details(radio='matter') that the device has left `matterData.devices`.
+- `action=unpair` (deviceId = the Hubitat device id, not the Matter node id; confirm=true) removes one Matter device. An id that is not in `matterData.devices` is refused before anything is sent. The hub's reply carries no outcome, so check hub_get_radio_details(radio='matter') that the device has left `matterData.devices`.
 - To RESET the Matter fabric (wipes commissioning, unpairs every Matter device) use hub_call_destructive_ops(target='matter', action='reset').
 
 ### hub_call_thread (Thread radio: enable/disable, channel, network create/join/leave, log snapshot, border router discovery)

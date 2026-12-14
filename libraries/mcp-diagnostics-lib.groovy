@@ -2762,9 +2762,16 @@ def toolCallMatter(args) {
                 if (!deviceId) throw new IllegalArgumentException("unpair requires deviceId (the Hubitat device id of the Matter device, from hub_get_radio_details(radio='matter')).")
                 requireDestructiveConfirm(args.confirm)
                 _requireDeviceToolAccess(deviceId)
-                // The hub answers 200 with an empty body whether or not the device left the fabric.
-                _radioGet("/hub/matter/unpair", [deviceId: deviceId])
-                return [success: true, action: action, deviceId: deviceId, message: "Matter unpair requested.",
+                // The hub answers 200 with an empty body for any id, so the id is checked against its Matter device list first.
+                def fabric = _radioGetSafe("/hub/matterDetails/json")
+                def paired = (fabric instanceof Map && fabric.devices instanceof List) ? fabric.devices : null
+                if (paired == null || !paired.any { it instanceof Map && it.id?.toString() == deviceId }) {
+                    return [success: false, action: action, deviceId: deviceId,
+                            error: paired == null ? "The hub's Matter device list could not be read; nothing was unpaired." : "Device ${deviceId} is not a Matter device on this hub; nothing was unpaired.",
+                            note: "deviceId is the device's `id` in hub_get_radio_details(radio='matter') matterData.devices, not its nodeId."]
+                }
+                resp = _radioGet("/hub/matter/unpair", [deviceId: deviceId])
+                return [success: true, action: action, deviceId: deviceId, message: "Matter unpair requested.", response: resp,
                         note: "The hub does not report the outcome: check hub_get_radio_details(radio='matter') that the device has left matterData.devices."]
             default:
                 throw new IllegalArgumentException("Unknown action '${action}'. Valid: enable, disable, pair, cancel_pair, open_pairing_window, reinstall, unpair.")
