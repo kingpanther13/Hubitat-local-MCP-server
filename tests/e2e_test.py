@@ -3873,14 +3873,17 @@ class TestRunner:
             for i in range(12):
                 args = {"pingHosts": [f"10.255.255.{i + 1}"], "pingCount": 5}
                 res = self._first_round("hub_get_device_health", args)
+                text = self._round_text(res)
                 if res.get("resultType") == "input_required":
                     held.append((args, res["requestState"]))
-                elif "request_state_capacity" in self._round_text(res):
+                elif "request_state_capacity" in text:
                     pool_full = True
                     break
-            if not held:
-                print("    read pool leg: this transport answers reads in one response; no record to hold")
-                return
+                else:
+                    assert not res.get("isError"), f"ping read {i + 1} failed: {text[:400]}"
+                    if not held:
+                        print("    read pool leg: this transport answers reads in one response; no record to hold")
+                        return
             assert pool_full, f"read pool never filled after {len(held)} held reads"
             started = time.monotonic()
             scan = self._first_round("hub_get_radio_details", {"radio": "zigbee", "includeChannelScan": True})
@@ -3890,12 +3893,15 @@ class TestRunner:
             assert "request_state_capacity" in text and "no channel scan was started" in text, text[:400]
         finally:
             for args, state in held:
-                for _ in range(40):
-                    res = self._first_round("hub_get_device_health", args, state)
-                    if res.get("resultType") != "input_required":
-                        break
-                    state = res["requestState"]
-                    time.sleep(0.25)
+                try:
+                    for _ in range(40):
+                        res = self._first_round("hub_get_device_health", args, state)
+                        if res.get("resultType") != "input_required":
+                            break
+                        state = res["requestState"]
+                        time.sleep(0.25)
+                except Exception as exc:  # one lost record must not stop the rest or mask the test result
+                    print(f"    read pool leg: could not finish held read {args['pingHosts'][0]}: {exc}")
 
     @test("diagnostics")
     def test_call_zigbee_rebuild_network(self) -> None:
