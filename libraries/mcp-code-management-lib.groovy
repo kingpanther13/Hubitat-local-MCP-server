@@ -862,14 +862,14 @@ private void _appConfigAttachStatus(Map result, Integer appId, Object fetched = 
 // until it fits, each with its full count; still over, the names go too, leaving appState's count.
 private void _appConfigFitStatus(Map result) {
     int budget = _responseSizeLimitBytes() - 1024
-    if (_appConfigResultBytes(result) <= budget) return
+    if (_toolResultEnvelopeBytes(result) <= budget) return
     result.appState = result.appState.collect { row -> [name: row?.name] }
     result.statusTruncated = true
     List cut = []
     ['eventSubscriptions', 'scheduledJobs'].each { key ->
         List full = result.get(key)
         int keep = full.size()
-        while (keep > 0 && _appConfigResultBytes(result) > budget) {
+        while (keep > 0 && _toolResultEnvelopeBytes(result) > budget) {
             keep = keep.intdiv(2)
             result.put(key, full.take(keep))
         }
@@ -879,7 +879,7 @@ private void _appConfigFitStatus(Map result) {
         }
     }
     String stateText = "appState lists names only, its values omitted"
-    if (_appConfigResultBytes(result) > budget) {
+    if (_toolResultEnvelopeBytes(result) > budget) {
         result.appStateTotal = result.appState.size()
         result.remove('appState')
         stateText = "appState is omitted (${result.appStateTotal} entries)".toString()
@@ -887,12 +887,6 @@ private void _appConfigFitStatus(Map result) {
     result.statusTruncatedNote = ("The status lists were too large for one response, so ${stateText}" +
         (cut ? "; ${cut.join('; ')}" : "") + ". The app's App Status page in the Hubitat UI shows the values. " +
         "See hub_get_tool_guide(section='builtin_app_tools_apps').").toString()
-}
-
-// The tools/call response this result would make: JSON inside the text content, so quotes are escaped twice.
-private int _appConfigResultBytes(Map result) {
-    def envelope = jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(result)]]])
-    _resultFitBytes(groovy.json.JsonOutput.toJson(envelope))
 }
 
 // Rule Machine wraps each disabled action or trigger row, and its "Disabled Action" / "Disabled Trigger" legend,

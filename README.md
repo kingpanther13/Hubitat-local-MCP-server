@@ -1029,6 +1029,8 @@ Have an idea or a feature request? [Open an issue](https://github.com/kingpanthe
 
 ## Version History
 
+- **v5.4.4** - fix: form calls no longer mark request headers unreadable, and each branch publishes its release files in its own group. PRs: [#655](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/655)
+- **v5.4.3** - fix: mask URL secrets in device tools and printed passwords in pre-edit snapshots; fix: native forms run a page too large to keep within the call that opened it (Room Lighting per-mode settings). PRs: [#625](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/625), [#620](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/620)
 - **v5.4.2** - fix: hub_get_logs pattern combines with patterns; relative ages take seconds and '-'; hub_get_info guide notes. PRs: [#639](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/639)
 - **v5.4.1** - docs: one issue, one PR; Boy Scout fixes are bundled and only a human defers; fix: the flat tool list reaches cloud clients again. PRs: [#649](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/649), [#632](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/632)
 - **v5.4.0** - docs: REVIEW.MD makes Request changes the default review state; feat: device dependents in hub_get_device, Troubleshooting Center in device health, fractional hoursBack. PRs: [#645](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/645), [#623](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/623)
