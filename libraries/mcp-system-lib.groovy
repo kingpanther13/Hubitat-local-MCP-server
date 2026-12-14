@@ -666,21 +666,12 @@ private _validateCoordinate(String key, Map args, Number lo, Number hi) {
 // README endpoint inventory. NOT the Z-Wave/Zigbee radio mesh.
 // ---------------------------------------------------------------------------
 
-// Null-safe list passthrough: firmware variations omit whole sections of
-// /hub2/hubMeshJson, and a null would be indistinguishable from "none shared".
-private List _meshList(v) {
-    return (v instanceof List) ? v : []
-}
-
-// The allowed full-sync intervals the hub's own picker offers (seconds; 0 = Never).
+// The full-sync intervals the hub's own picker offers (seconds; 0 = Never). The hub returns no list.
 private List _meshRefreshIntervals() {
     return [0, 120, 300, 3600]
 }
 
-// Structured failure envelope shared by the four hub_update_hub_mesh legs (each an independent
-// hub call, so a mid-way failure leaves the earlier legs committed). `whatFailed` is the human
-// phrase for the error line; `recoveryNote` is appended after the already-applied prefix. `detail`
-// may be a Throwable (its message is used) or a plain string (e.g. an _unparseable body message).
+// Each hub_update_hub_mesh leg is its own hub call, so a mid-way failure leaves earlier legs committed.
 private Map _meshLegFailure(List applied, String whatFailed, detail, String recoveryNote) {
     def msg = (detail instanceof Throwable) ? detail.message : detail?.toString()
     return [success: false,
@@ -691,160 +682,62 @@ private Map _meshLegFailure(List applied, String whatFailed, detail, String reco
 
 def toolGetHubMesh(args = null) {
     args = args ?: [:]
-    // includeToken must be an actual boolean -- a string "true" must not silently return no token
-    // (mirror hub_update_hub_mesh's strict boolean handling for `enabled`).
     if (args.containsKey("includeToken") && !(args.includeToken instanceof Boolean)) {
         throw new IllegalArgumentException("includeToken must be a boolean (true or false), got: ${args.includeToken}")
     }
-    boolean includeToken = (args.includeToken == true)
-
-    // A degraded Hub Mesh read does not throw -- it returns the structured success:false
-    // contract below -- and it also logs WHY it degraded at warn: the codebase's level for a handled
-    // degradation, visible once the log level is set to warn or lower (the default error threshold
-    // drops it). The three failure modes get distinct diagnoses instead of one catch conflating them.
-
-    // (a) HTTP round-trip: a throw here is an unreachable endpoint or a firmware that lacks the
-    // /hub2/hubMeshJson surface entirely -- NOT a body that came back and failed to parse.
-    String raw
-    try {
-        raw = hubInternalGet("/hub2/hubMeshJson")
-    } catch (Exception e) {
-        mcpLog("warn", "server", "hub_get_hub_mesh /hub2/hubMeshJson request failed: ${e.message}")
+    Map parsed = _meshJson()
+    if (parsed == null) {
         return [success: false,
-                error: "Could not read Hub Mesh config (/hub2/hubMeshJson): ${e.message}",
-                note: "The hub firmware may predate Hub Mesh, or the endpoint was unreachable. " +
-                      "Verify the hub responds and that this is a Hub Mesh-capable firmware; " +
-                      "Z-Wave/Zigbee radio mesh is a different feature (hub_get_radio_details)."]
+                error: "Could not read the Hub Mesh config from the hub (/hub2/hubMeshJson).",
+                note: "Retry shortly; the hub may be busy or restarting. Hub Mesh is hub-to-hub sharing, " +
+                      "not the Z-Wave/Zigbee radio mesh (that is hub_get_radio_details)."]
     }
 
-    // (b) Empty body: the request succeeded but returned nothing -- its own branch so it is not
-    // mis-diagnosed as a firmware/parse problem.
-    if (!raw?.trim()) {
-        mcpLog("warn", "server", "hub_get_hub_mesh: /hub2/hubMeshJson returned an empty body")
-        return [success: false,
-                error: "The /hub2/hubMeshJson response was empty.",
-                note: "The endpoint returned no data -- the hub may be busy or mid-reboot; retry shortly. " +
-                      "Z-Wave/Zigbee radio mesh is a different feature (hub_get_radio_details)."]
+    // The hub's own keys, except the credential (opt-in) and the two lists that can run to hundreds of rows.
+    def result = [success: true]
+    parsed.each { k, v ->
+        if (!(k in ["hubMeshToken", "privateDevices", "localHubVariables"])) result[k] = v
     }
-
-    // (c) Non-empty body that does not parse as JSON: a changed shape, NOT "firmware predates Hub
-    // Mesh". (This is a loopback call the hub exempts from login, so it is never an auth/login page.)
-    def parsed
-    try {
-        parsed = new groovy.json.JsonSlurper().parseText(raw)
-    } catch (Exception e) {
-        mcpLog("warn", "server", "hub_get_hub_mesh: /hub2/hubMeshJson body did not parse as JSON: ${e.message}")
-        return [success: false,
-                error: "The /hub2/hubMeshJson response did not parse as JSON: ${e.message}",
-                note: "The hub returned a non-JSON body (unexpected -- a transient error or a changed " +
-                      "response shape); retry, and if it persists the response shape may have changed. " +
-                      "Z-Wave/Zigbee radio mesh is a different feature (hub_get_radio_details)."]
+    result.modeHubId = parsed.modeHubId ?: "none"
+    result.privateDeviceCount = (parsed.privateDevices ?: []).size()
+    result.localHubVariableCount = (parsed.localHubVariables ?: []).size()
+    if (args.includeToken == true) result.hubMeshToken = parsed.hubMeshToken
+    if (parsed.hubMeshEnabled == false) {
+        result.note = "Hub Mesh is DISABLED on this hub. Enable it with hub_update_hub_mesh(enabled=true), " +
+                      "then reboot the hub (hub_reboot) for the change to take effect."
     }
-    if (!(parsed instanceof Map)) {
-        mcpLog("warn", "server", "hub_get_hub_mesh: /hub2/hubMeshJson parsed to a non-object shape")
-        return [success: false,
-                error: "Unexpected /hub2/hubMeshJson response; it parsed as JSON but not as an object.",
-                note: "The endpoint returned an unrecognized shape (a JSON array or scalar). " +
-                      "Z-Wave/Zigbee radio mesh is a different feature (hub_get_radio_details)."]
-    }
-
-    def enabled = (parsed.hubMeshEnabled instanceof Boolean) ? parsed.hubMeshEnabled : null
-    def interval = (parsed.fullRefreshInterval instanceof Number) ? parsed.fullRefreshInterval : null
-    // The UI maps an absent/null modeHubId to "none" (local modes); mirror that so the value
-    // round-trips straight back into hub_update_hub_mesh(modeHubId).
-    String modeHubId = parsed.modeHubId ? parsed.modeHubId.toString() : "none"
-
-    def privateDevices = _meshList(parsed.privateDevices)
-    def localHubVariables = _meshList(parsed.localHubVariables)
-
-    // A list section that is PRESENT but not a List (e.g. a firmware shape change turning hubList
-    // into a Map) is silently read as [] by _meshList, which would report "meshed with nothing"
-    // where the truth is "unreadable". Track those so the note can flag them -- an ABSENT section
-    // stays silent, since absent is a legitimate "none shared". Result-facing names, mirroring the
-    // scalar `unreadable` signal below.
-    def listSections = [hubList: 'peers',
-                        sharedDevices: 'sharedDevices',
-                        localLinkedDevices: 'localLinkedDevices',
-                        availableLinkedDevices: 'availableLinkedDevices',
-                        sharedHubVariables: 'sharedHubVariables',
-                        localLinkedHubVariables: 'localLinkedHubVariables',
-                        availableLinkedHubVariables: 'availableLinkedHubVariables',
-                        privateDevices: 'privateDeviceCount',
-                        localHubVariables: 'localHubVariableCount']
-    def misShapedLists = listSections.findAll { k, v -> parsed.containsKey(k) && !(parsed.get(k) instanceof List) }.values()
-
-    def result = [
-        success: true,
-        hubMeshEnabled: enabled,
-        fullRefreshInterval: interval,
-        modeHubId: modeHubId,
-        peers: _meshList(parsed.hubList),
-        sharedDevices: _meshList(parsed.sharedDevices),
-        localLinkedDevices: _meshList(parsed.localLinkedDevices),
-        availableLinkedDevices: _meshList(parsed.availableLinkedDevices),
-        sharedHubVariables: _meshList(parsed.sharedHubVariables),
-        localLinkedHubVariables: _meshList(parsed.localLinkedHubVariables),
-        availableLinkedHubVariables: _meshList(parsed.availableLinkedHubVariables),
-        // Counts only -- privateDevices is every UNshared device on the hub (hundreds on a
-        // real hub) and localHubVariables duplicates hub_list_variables; returning either in
-        // full would blow the response budget for no information the dedicated tools lack.
-        privateDeviceCount: privateDevices.size(),
-        localHubVariableCount: localHubVariables.size()
-    ]
-    String note = "privateDeviceCount/localHubVariableCount are counts only: use hub_list_devices " +
-                  "for the full device inventory and hub_list_variables for hub variables."
-    if (enabled == false) {
-        note = "Hub Mesh is DISABLED on this hub. Enable it with hub_update_hub_mesh(enabled=true), " +
-               "then reboot the hub (hub_reboot) for the change to take effect. " + note
-    }
-    // Signal which scalars the hub reported as null/wrong-typed (mapped to null above) so a caller can
-    // tell "unreadable" from a confident value -- same intent as _platformUpdateFromHub2's null signal.
-    def unreadable = []
-    if (enabled == null) unreadable << "hubMeshEnabled"
-    if (interval == null) unreadable << "fullRefreshInterval"
-    if (unreadable) {
-        note += " Reported null by this firmware (unreadable, not confirmed): ${unreadable.join(', ')}."
-    }
-    if (misShapedLists) {
-        note += " Reported an unexpected shape (read as empty): ${misShapedLists.join(', ')}."
-    }
-
-    // The mesh token authenticates a peer hub against THIS hub -- a credential, so it is
-    // opt-in rather than part of the default read.
-    if (includeToken) {
-        result.hubMeshToken = parsed.hubMeshToken?.toString()
-        if (result.hubMeshToken == null) {
-            note += " includeToken was set but the hub reported no mesh token (hubMeshToken is null)."
-        }
-    }
-
-    result.note = note
     return result
 }
 
 def toolUpdateHubMesh(args) {
     args = args ?: [:]
-    def settable = ["enabled", "fullRefreshInterval", "modeHubId", "peerHubId", "peerToken"]
+    def settable = ["enabled", "fullRefreshInterval", "modeHubId", "peerHubId", "peerToken",
+                    "refreshNow", "reconnect", "regenerateToken", "migrateLinkedDevices"]
 
-    // VALIDATION FIRST -- every check below runs before ANY hub call, so a validation rejection
-    // can be corrected and retried without having half-applied something.
+    // Every check runs before any hub call, so a refused call can be corrected and retried safely.
     if (!settable.any { args.containsKey(it) }) {
         throw new IllegalArgumentException(
             "Provide at least one field to change: ${settable.join(', ')}. All are optional; pass only what changes. " +
             "Read the current config with hub_get_hub_mesh.")
     }
-    if (args.containsKey("enabled") && !(args.enabled instanceof Boolean)) {
-        throw new IllegalArgumentException("enabled must be a boolean (true or false), got: ${args.enabled}")
+    ["enabled", "confirm"].each { k ->
+        if (args.containsKey(k) && !(args[k] instanceof Boolean)) {
+            throw new IllegalArgumentException("${k} must be a boolean (true or false), got: ${args[k]}")
+        }
+    }
+    ["refreshNow", "reconnect", "regenerateToken"].each { k ->
+        if (args.containsKey(k) && args[k] != true) {
+            throw new IllegalArgumentException(args[k] == false ?
+                "${k}=false does nothing; omit it, or pass true to run it." :
+                "${k} must be true when given, got: ${args[k]}")
+        }
     }
 
     Integer interval = null
     if (args.containsKey("fullRefreshInterval")) {
         def raw = args.fullRefreshInterval
         if (raw instanceof Number) {
-            // Reject anything that is not exactly one of the allowed values. `raw != raw.intValue()`
-            // catches BOTH a fractional value (300.7, which would otherwise truncate to 300) AND an
-            // out-of-int-range value (3000000000, whole but wraps under intValue()), so the message
-            // is framed by the value set rather than "whole number" -- correct for both cases.
+            // Catches both a fractional value (300.7) and one that wraps under intValue().
             if (raw != raw.intValue()) {
                 throw new IllegalArgumentException(
                     "fullRefreshInterval must be one of ${_meshRefreshIntervals().join(', ')} seconds " +
@@ -873,19 +766,44 @@ def toolUpdateHubMesh(args) {
     String peerToken = args.peerToken?.toString()?.trim()
     if (hasPeerId && (!peerHubId || !peerToken)) {
         throw new IllegalArgumentException(
-            "peerHubId and peerToken must both be non-empty. Read peer hub ids from hub_get_hub_mesh peers[].hubId.")
+            "peerHubId and peerToken must both be non-empty. Read peer hub ids from hub_get_hub_mesh hubList[].hubId.")
     }
 
     String modeHubId = args.modeHubId?.toString()?.trim()
     if (args.containsKey("modeHubId") && !modeHubId) {
         throw new IllegalArgumentException(
-            "modeHubId must be a peer hubId from hub_get_hub_mesh peers[].hubId, or 'none' to go back to local modes.")
+            "modeHubId must be a peer hubId from hub_get_hub_mesh hubList[].hubId, or 'none' to go back to local modes.")
+    }
+
+    Map migrate = null
+    if (args.containsKey("migrateLinkedDevices")) {
+        def m = args.migrateLinkedDevices
+        if (!(m instanceof Map)) {
+            throw new IllegalArgumentException(
+                "migrateLinkedDevices must be an object {sourceHubId, targetHubId}, got: ${m}")
+        }
+        def unknown = m.keySet().collect { it.toString() } - ["sourceHubId", "targetHubId"]
+        if (unknown) {
+            throw new IllegalArgumentException(
+                "migrateLinkedDevices has unknown key(s): ${unknown.join(', ')}. Accepted keys: sourceHubId, targetHubId.")
+        }
+        ["sourceHubId", "targetHubId"].each { k ->
+            if (!(m[k] instanceof String) || !m[k].trim()) {
+                throw new IllegalArgumentException(
+                    "migrateLinkedDevices.${k} must be a non-empty string: an id from hub_get_hub_mesh " +
+                    "${k == 'sourceHubId' ? 'migrationSourceHubs' : 'migrationDestinationHubs'}[].id.")
+            }
+        }
+        migrate = [sourceHub: m.sourceHubId.trim(), targetHub: m.targetHubId.trim()]
+    }
+    if ((args.regenerateToken || migrate) && args.confirm != true) {
+        throw new IllegalArgumentException(
+            "regenerateToken and migrateLinkedDevices need confirm=true. regenerateToken cuts off every peer " +
+            "that stored this hub's old token; migrateLinkedDevices moves every linked device from one hub to another.")
     }
 
     def applied = []
 
-    // Each leg is its own independent hub call (NOT one atomic POST), so a failure part-way
-    // returns the structured error with `applied` carrying what already committed.
     if (args.containsKey("enabled")) {
         boolean on = (args.enabled == true)
         try {
@@ -911,27 +829,20 @@ def toolUpdateHubMesh(args) {
 
     if (args.containsKey("modeHubId")) {
         try {
-            // URL-encode the segment before it reaches the /device/followModes/<x> path -- the real
-            // safety fix, so an unexpected value cannot inject extra path segments (matches repo
-            // precedent for interpolated path segments).
+            // Encoded so a stray value cannot add path segments.
             hubInternalGet("/device/followModes/${java.net.URLEncoder.encode(modeHubId, 'UTF-8')}")
             applied << "modeHubId"
         } catch (Exception e) {
             mcpLogError("hub-admin", "hub_update_hub_mesh followModes failed", e)
             return _meshLegFailure(applied, "Failed to set the mode-following hub", e,
                     "Mode following was not changed. Valid values are a peer hubId from " +
-                    "hub_get_hub_mesh peers[].hubId, or 'none'.")
+                    "hub_get_hub_mesh hubList[].hubId, or 'none'.")
         }
     }
 
     if (hasPeerId) {
-        // The Vue page posts the hubId as the NUMBER it read out of hubMeshJson, so preserve that
-        // type for an all-digits id -- a quoted string is a different JSON value to the hub. isLong()
-        // (not a \d+ match) so an OVERSIZED all-digits id passes through as a string instead of
-        // throwing NumberFormatException after earlier legs have already committed. isLong() also
-        // accepts a leading sign, so peerHubId "-12" posts as the JSON number -12 (a strict \d+
-        // would have kept it a string) -- harmless, hub ids are non-negative and the hub ignores a
-        // non-matching id.
+        // The hub page posts the hubId with the JSON type it read; isLong() keeps an oversized
+        // all-digits id a string instead of throwing after earlier legs committed.
         def hubIdValue = peerHubId.isLong() ? peerHubId.toLong() : peerHubId
         def postResult
         try {
@@ -940,56 +851,65 @@ def toolUpdateHubMesh(args) {
         } catch (Exception e) {
             mcpLogError("hub-admin", "hub_update_hub_mesh setHubMeshToken failed", e)
             return _meshLegFailure(applied, "Failed to store the peer hub's mesh token", e,
-                    "The peer token was not stored. Verify peerHubId against hub_get_hub_mesh peers[].hubId.")
+                    "The peer token was not stored. Verify peerHubId against hub_get_hub_mesh hubList[].hubId.")
         }
-        // FAIL-CLOSED on anything that is not a positive commit (repo precedent: the /device/runmethod
-        // handler in mcp-devices-lib.groovy). Four non-success branches follow, and only ONE is a proven
-        // not-stored: an explicit [success:false] is a hub rejection. The other three are UNKNOWN/
-        // unconfirmed commits -- a null (empty/dropped body), an _unparseable Map (non-JSON body), and a
-        // non-null non-Map JSON. None of the four records peerToken. An empty {} / non-error Map IS this
-        // endpoint's proven success shape (it returns 200 {} on success), so success is NOT gated on
-        // success==true.
-        if (postResult == null) {
-            // Empty/dropped body: a truncated response is an UNKNOWN commit, not a proven one.
-            mcpLogError("hub-admin", "hub_update_hub_mesh setHubMeshToken returned no body (dropped/unknown commit)", null)
+        // The endpoint answers 200 {} on success; anything else leaves the store unconfirmed.
+        if (!(postResult instanceof Map) || postResult._unparseable == true || postResult.success == false) {
+            mcpLogError("hub-admin", "hub_update_hub_mesh setHubMeshToken returned an unexpected response", null)
             return _meshLegFailure(applied, "Failed to store the peer hub's mesh token",
-                    "the hub returned no response body (dropped connection); whether the token was stored is unknown",
-                    "The response was empty, so the store is unconfirmed. Read hub_get_hub_mesh peers[] to see whether the peer's warning cleared before retrying.")
-        }
-        if (postResult instanceof Map && postResult._unparseable == true) {
-            // Non-JSON body (e.g. an HTML error/login page): the endpoint did not answer as itself, so
-            // the write outcome is UNKNOWN -- fail-closed (do NOT record peerToken), same as the
-            // empty-body branch above, but the store is unconfirmed rather than proven-not-stored.
-            mcpLogError("hub-admin", "hub_update_hub_mesh setHubMeshToken returned a non-JSON body (unconfirmed commit)", null)
-            return _meshLegFailure(applied, "Failed to store the peer hub's mesh token",
-                    "the hub returned a non-JSON response; whether the token was stored is unknown",
-                    "The hub returned an unexpected (non-JSON) body, so the store is unconfirmed. Read hub_get_hub_mesh peers[] to see whether the peer's warning cleared before retrying, and verify peerHubId against peers[].hubId.")
-        }
-        if (postResult instanceof Map && postResult.success == false) {
-            // Explicit rejection: the endpoint parsed and said no (e.g. an unknown peer id).
-            mcpLogError("hub-admin", "hub_update_hub_mesh setHubMeshToken was rejected by the hub (success:false)", null)
-            return _meshLegFailure(applied, "Failed to store the peer hub's mesh token",
-                    "the hub rejected the request (success:false)",
-                    "The hub rejected the token store. Verify peerHubId against hub_get_hub_mesh peers[].hubId and that the token was read from that PEER via its own hub_get_hub_mesh(includeToken=true).")
-        }
-        if (!(postResult instanceof Map)) {
-            // Non-null, non-Map JSON (e.g. a parsed List or scalar): not this endpoint's proven success
-            // shape (a Map). Treat the write outcome as UNKNOWN and fail-closed rather than record the token.
-            mcpLogError("hub-admin", "hub_update_hub_mesh setHubMeshToken returned an unexpected JSON shape (not a Map)", null)
-            return _meshLegFailure(applied, "Failed to store the peer hub's mesh token",
-                    "the hub returned an unexpected JSON response shape; whether the token was stored is unknown",
-                    "The response was not the expected object shape, so the store is unconfirmed. Read hub_get_hub_mesh peers[] to see whether the peer's warning cleared before retrying.")
+                    "the hub did not confirm the store (response: ${postResult == null ? 'empty' : postResult._unparseable ? 'not JSON' : postResult})",
+                    "The store is unconfirmed. Read hub_get_hub_mesh hubList[].warning for that peer before retrying, " +
+                    "and check peerHubId against hubList[].hubId and that the token came from that peer's own " +
+                    "hub_get_hub_mesh(includeToken=true).")
         }
         applied << "peerToken"
     }
 
-    // `applied` lists what was SENT to the hub (a 2xx), not read back as changed -- the GET legs
-    // return no post-change value to confirm against, so steer the caller to the read-back.
+    def simpleLegs = [
+        [key: "refreshNow", path: "/device/hubMeshFullRefreshNow", what: "start a Hub Mesh full sync"],
+        [key: "reconnect", path: "/device/hubMeshReconnect", what: "reconnect the Hub Mesh links"],
+        [key: "regenerateToken", path: "/device/generateHubMeshToken", what: "regenerate this hub's mesh token"]
+    ]
+    for (leg in simpleLegs) {
+        if (!args[leg.key]) continue
+        try {
+            hubInternalGet(leg.path)
+            applied << leg.key
+        } catch (Exception e) {
+            mcpLogError("hub-admin", "hub_update_hub_mesh ${leg.key} failed", e)
+            return _meshLegFailure(applied, "Failed to ${leg.what}", e,
+                    "Read the current state with hub_get_hub_mesh before retrying.")
+        }
+    }
+
+    if (migrate) {
+        String hubText
+        try {
+            hubText = hubInternalGet("/device/migrateAllLinkedDevices", migrate)?.toString()?.trim()
+        } catch (Exception e) {
+            mcpLogError("hub-admin", "hub_update_hub_mesh migrateAllLinkedDevices failed", e)
+            return _meshLegFailure(applied, "Failed to migrate the linked devices", e,
+                    "Read hub_get_hub_mesh localLinkedDevices[] to see where they stand before retrying.")
+        }
+        // The hub answers an empty body on success and its own error text otherwise.
+        if (hubText) {
+            return _meshLegFailure(applied, "The hub refused the linked-device migration", hubText,
+                    "Pick sourceHubId from hub_get_hub_mesh migrationSourceHubs[].id and targetHubId from " +
+                    "migrationDestinationHubs[].id.")
+        }
+        applied << "migrateLinkedDevices"
+    }
+
+    // The GET legs return no post-change value, so `applied` means sent, not read back.
     String note = "Each entry in `applied` was sent to the hub (accepted with a 2xx), not confirmed as " +
                   "changed -- read back the current values with hub_get_hub_mesh."
     if (args.containsKey("enabled")) {
         note += " Enabling/disabling Hub Mesh requires a hub REBOOT to take effect " +
                 "(hub_reboot in hub_manage_destructive_ops) -- the tool itself does not reboot."
+    }
+    if (applied.contains("regenerateToken")) {
+        note += " This hub's mesh token changed: every peer that stored the old one must be given the new one " +
+                "(read it with hub_get_hub_mesh(includeToken=true), store it on each peer with hub_update_hub_mesh(peerHubId, peerToken))."
     }
     return [success: true, applied: applied, note: note]
 }
