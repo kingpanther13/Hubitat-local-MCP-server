@@ -12,6 +12,7 @@ import http.client
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -519,17 +520,55 @@ def purge_fixtures(transport, v3, *, interval=15, attempts=60):
     raise HubError("The fixture purge did not report a finished sweep in time")
 
 
+# The suite processes a cancelled run may leave behind: the runner signals only the step's shell.
+TEST_PROCESS_RE = r"tests/(e2e|sdk_conformance)_test\.py"
+
+
+def _test_pids():
+    found = subprocess.run(["pgrep", "-f", TEST_PROCESS_RE], capture_output=True, text=True, check=False)
+    return [int(pid) for pid in found.stdout.split() if int(pid) != os.getpid()]
+
+
+def stop_test_processes(*, interrupt_s=15, terminate_s=5):
+    """Stop a test run the cancel left running before the purge starts, so it creates nothing the
+    purge has already passed over. SIGINT first, so the suite's own cleanup runs; then SIGTERM, then
+    SIGKILL. Returns the seconds spent."""
+    started = time.monotonic()
+    for sig, wait_s in ((signal.SIGINT, interrupt_s), (signal.SIGTERM, terminate_s), (signal.SIGKILL, 0)):
+        pids = _test_pids()
+        if not pids:
+            break
+        log(f"Stopping {len(pids)} test process(es) still running after the cancel ({sig.name}).")
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        until = time.monotonic() + wait_s
+        while _test_pids() and time.monotonic() < until:
+            time.sleep(0.5)
+    if _test_pids():
+        log("::warning::A test process survived SIGKILL; it may still write while the purge runs.")
+    return time.monotonic() - started
+
+
 def command_teardown(args):
     """Release the run's hold and purge its fixtures. The PR's package stays installed: the next
     run installs over it, and install-main restores main on demand."""
+    stopping_s = 0
+    if args.cancelled:
+        try:
+            stopping_s = stop_test_processes()
+        except OSError as error:
+            log(f"::warning::Could not stop the test processes the cancel left running: {error}")
     transport, v3, _mcp = endpoints()
     if args.cancelled:
         # GitHub ends a cancelled job after about five minutes and the lease release still has to
         # fit, so be quick and leave anything unfinished to the next run's prepare step.
         transport.timeout = 20
-        # Calls stop at 110 s; with the sleeps below the worst case stays under the step's 3-minute
-        # timeout, so the warning always prints.
-        transport.deadline = time.monotonic() + 110
+        # Calls stop 110 s after the step began; with the sleeps below the worst case stays under the
+        # step's 3-minute timeout, so the warning always prints.
+        transport.deadline = time.monotonic() + 110 - stopping_s
         try:
             clear_hold(transport, v3, interval=5, attempts=3,
                        settle=lambda t, url: wait_until_settled(t, url, interval=5, attempts=4))

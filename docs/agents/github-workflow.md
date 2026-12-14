@@ -43,6 +43,7 @@ Read this before editing anything under `.github/workflows/` or `.github/scripts
 - Firmware is installed only by a CI job holding the lease in the `hub-e2e-serialized` group: `hub-firmware-update.yml` daily, and the e2e job before its install. The watchdog never installs it on its own.
 - Nothing reinstalls `main` after a run. The next run installs over the PR's package; the `install_main` dispatch installs `main` on demand.
 - A purge that reports leftovers fails the job. A cancelled run does a best-effort purge and never fails.
+- On cancel the runner signals only a step's own process, so a step that runs a test suite against the shared test hub starts it with `exec`. The ephemeral lanes pipe through `tee` and need not: their hub is thrown away. The cancelled-run purge also stops any test process still running before it purges.
 
 ## The ephemeral lane
 

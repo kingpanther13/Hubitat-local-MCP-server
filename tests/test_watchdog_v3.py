@@ -4,12 +4,17 @@ import hashlib
 import importlib.util
 import io
 import json
+import re
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAN = {"ref": "a" * 40, "libraries": []}
+REAL_SLEEP = time.sleep  # the module fixture turns time.sleep into a no-op
 
 
 @pytest.fixture
@@ -424,6 +429,7 @@ def cli(module, monkeypatch, tmp_path):
     seen = {"deploys": [], "order": [], "follows": []}
     monkeypatch.setattr(module, "endpoints", lambda: (hub, "watchdog", "main"))
     monkeypatch.setattr(module, "clear_hold", lambda *args, **kwargs: seen["order"].append("clear_hold"))
+    monkeypatch.setattr(module, "_test_pids", list)
 
     def deploy(transport, v3, mcp, plan, request_id, **kwargs):
         seen["deploys"].append((plan, request_id))
@@ -572,6 +578,80 @@ def test_a_cancelled_teardown_sets_a_time_budget(cli):
     purging(hub, seen, [{"success": True}])
     module.main(["teardown", "--cancelled"])
     assert hub.deadline is not None
+
+
+def test_a_cancelled_teardown_stops_a_leftover_test_process_before_it_purges(cli, monkeypatch):
+    module, hub, seen, _dist = cli
+    running = [4437]
+
+    def kill(pid, sig):
+        seen["order"].append(f"kill {pid} {sig.name}")
+        running.clear()
+
+    monkeypatch.setattr(module, "_test_pids", lambda: list(running))
+    monkeypatch.setattr(module.os, "kill", kill)
+    purging(hub, seen, [{"success": True}])
+    module.main(["teardown", "--cancelled"])
+    assert seen["order"] == ["kill 4437 SIGINT", "clear_hold", "purge"]
+
+
+def test_a_test_process_that_ignores_sigint_is_terminated_then_killed(module, monkeypatch):
+    sent = []
+    clock = iter(range(0, 1000, 1))
+    monkeypatch.setattr(module.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(module, "_test_pids", lambda: [] if "SIGKILL" in sent else [4437])
+    monkeypatch.setattr(module.os, "kill", lambda pid, sig: sent.append(sig.name))
+    module.stop_test_processes(interrupt_s=3, terminate_s=2)
+    assert sent == ["SIGINT", "SIGTERM", "SIGKILL"]
+
+
+def test_a_finished_suite_is_left_alone(module, monkeypatch):
+    monkeypatch.setattr(module, "_test_pids", list)
+    monkeypatch.setattr(module.os, "kill", lambda pid, sig: pytest.fail("nothing to stop"))
+    assert module.stop_test_processes() < 1
+
+
+def test_the_time_spent_stopping_comes_out_of_the_cancelled_budget(cli, monkeypatch):
+    module, hub, seen, _dist = cli
+    monkeypatch.setattr(module, "stop_test_processes", lambda: 20)
+    purging(hub, seen, [{"success": True}])
+    before = module.time.monotonic()
+    module.main(["teardown", "--cancelled"])
+    assert hub.deadline - before <= 90 + 1
+
+
+def test_an_uncancelled_teardown_never_stops_processes(cli, monkeypatch):
+    module, hub, seen, _dist = cli
+    monkeypatch.setattr(module, "stop_test_processes", lambda **_: pytest.fail("only a cancelled run stops processes"))
+    purging(hub, seen, [{"success": True}])
+    module.main(["teardown"])
+
+
+def test_a_real_leftover_suite_gets_sigint_and_runs_its_own_cleanup(module, monkeypatch, tmp_path):
+    script = tmp_path / "tests" / "e2e_test.py"
+    script.parent.mkdir()
+    ready, cleaned = tmp_path / "ready", tmp_path / "cleaned"
+    script.write_text(
+        "import sys, time\n"
+        f"try:\n    open({str(ready)!r}, 'w').close()\n    time.sleep(60)\n"
+        f"except KeyboardInterrupt:\n    open({str(cleaned)!r}, 'w').close(); sys.exit(130)\n")
+    # Only this test's own process matches the full path, so no other process is ever signalled.
+    monkeypatch.setattr(module, "TEST_PROCESS_RE", re.escape(str(script)))
+    monkeypatch.setattr(module.time, "sleep", REAL_SLEEP)
+    child = subprocess.Popen([sys.executable, str(script)])
+    try:
+        for _ in range(100):
+            if ready.exists():
+                break
+            REAL_SLEEP(0.1)
+        assert ready.exists(), "the stand-in suite never started"
+        assert module._test_pids() == [child.pid]
+        module.stop_test_processes(interrupt_s=10, terminate_s=2)
+        assert child.wait(5) == 130
+        assert cleaned.exists()
+        assert module._test_pids() == []
+    finally:
+        child.kill()
 
 
 def serving(module, urls, overrides=None):
