@@ -6941,10 +6941,14 @@ class TestRunner:
         sched = self._native_app_field(opened, "schedTypeL")
         assert "description" not in sched and sched.get("value") == "Hub Modes" and sched.get("options"), sched
         assert opened["notRetained"]["controls"] > 256, opened["notRetained"]
-        assert all(set(c) <= {"controlId", "title", "kind", "page", "confirmation", "submitOnChange", "disabled"} for c in opened["controls"]), opened["controls"][:3]
+        # Every control but the one named in controlsFor is compact; the named one keeps every key, kind included.
+        compact_keys = {"controlId", "title", "kind", "page", "confirmation", "submitOnChange", "disabled"}
+        loose = [c for c in opened["controls"] if c["controlId"] != button_id and not set(c) <= compact_keys]
+        assert not loose, f"controls not in compact form: {loose[:3]}"
         button = next((c for c in opened["controls"] if c["controlId"] == button_id), None)
         assert button and "Will Be Activated" in button["title"] and "..." not in button["title"], \
             f"sw~{device}~{mode} not found whole, or not active: {button}"
+        assert button.get("kind") == "button" and button.get("name"), f"the named control should come back whole: {button}"
 
         # Nothing is kept, so a later submit is refused before anything is sent, and says why.
         later = self._native_app("form", {"steps": [{"kind": "submit", "expectPage": "onDevicesPage",
