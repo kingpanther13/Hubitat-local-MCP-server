@@ -4,7 +4,7 @@
  * A native MCP (Model Context Protocol) server that runs directly on Hubitat
  * with a built-in custom rule engine for creating automations via Claude.
  *
- * Version: 5.4.3 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
+ * Version: 5.4.5 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
  *
  * Installation:
  * 1. Go to Hubitat > Apps Code > New App
@@ -1099,8 +1099,8 @@ def advancedOverridesPage() {
         section("Backup storage") {
             paragraph "Automatic code and rule backups live in File Manager. File Manager files use hub storage and count toward a full local backup's 100 MiB file limit; database backups leave them out. Backups are removed only when they exceed this budget together, oldest first across every item. Only the backup just taken and a restore in progress are never removed; an item's only backup goes when it is the oldest. When those alone exceed the budget nothing is removed, and the backups stay over it until a later backup's removal reaches them, oldest first."
             input "backupBudgetMb", "number", title: "Backup storage budget (MB)",
-                  description: "Total size of the automatic code and rule backups (default: 10; range 1 to 1000000, values outside it use the nearest end).",
-                  defaultValue: 10, required: false
+                  description: "Total size of the automatic code and rule backups (default: 10; 1 to 1000000).",
+                  defaultValue: 10, range: "1..${ITEM_BACKUP_MAX_BUDGET_MB}", required: false
         }
         section("Bug report error retention") {
             paragraph "Every MCP server error is already written to the hub's own Past Logs, which hub_report_issue reads. This option additionally keeps the ten newest errors in app state, so a bug report still includes them after they have rolled out of Past Logs. It costs an app-state write on every error, so it is off by default."
@@ -2119,13 +2119,15 @@ def _handleMcpRequestBody() {
 // firmware may not expose the map at all, so every failure mode returns null and the
 // caller falls back to the headerless legacy path rather than throwing.
 def _requestHeader(String name) {
+    // Only a request records readability: a background job or scheduled handler has no request to read.
+    boolean inRequest = requestStartedAt != null
     try {
         def headers = request?.headers
         if (!(headers instanceof Map)) {
-            _noteHeadersReadable(false)
+            if (inRequest) _noteHeadersReadable(false)
             return null
         }
-        _noteHeadersReadable(true)
+        if (inRequest) _noteHeadersReadable(true)
         String wanted = name?.toLowerCase()
         def hit = headers.find { k, v -> k?.toString()?.toLowerCase() == wanted }
         if (hit == null) return null
@@ -2136,7 +2138,7 @@ def _requestHeader(String name) {
         // outside supportedProtocolVersions() and 400s as an unsupported version.
         return value == null ? null : value.toString().trim()
     } catch (Exception ignored) {
-        _noteHeadersReadable(false)
+        if (inRequest) _noteHeadersReadable(false)
         return null
     }
 }
@@ -11645,7 +11647,7 @@ private Map _rmForceDeleteApp(Integer appId) {
 
 
 def currentVersion() {
-    return "5.4.3"
+    return "5.4.5"
 }
 
 
@@ -12264,14 +12266,17 @@ If the hub's Devices page cannot be read while validating a `replace` or `add`, 
 
 **`clientToken`** (instead of `settings`) -- manage per-client access tokens, the same operations as Advanced > Per-client access tokens on the app page. `{action: "list"}` returns every client with its `clientId`, `label`, `token` and `access`. `{action: "create", label, access?}` issues a token (firmware 2.5.2+; the label is 1-40 characters, no comma, unused) that starts with every grantable tool on, applies `access` if given, and returns the token plus its `localUrl` / `cloudUrl` (those carry the token in the query string, which proxies and client logs can record; where the client supports it, send the token as an `Authorization: Bearer` header instead, which both endpoints accept). `{action: "update", clientId, access}` changes a client's access, `{action: "rotate", clientId}` issues it a new token (the old one is refused at once) and `{action: "revoke", clientId}` removes it. `list` also reports `untrackedTokens`, tokens the hub accepts that belong to no client (left by two token changes racing); they are refused, and `{action: "revokeUntracked"}` revokes them. With `redactAccessTokens` on, every token this returns is masked. `access` takes any of `tools` (a list of tool names, or `"all"`; the main-token-only tools cannot be granted, and `hub_get_tool_guide` / `hub_search_tools` are always included), `read`, `write`, `local`, `cloud` (booleans; they can only narrow the main-page settings) and `toolNumber` (`main`, `none` or a digit). A bad `access` map is refused before anything changes. Only the main token reaches this tool, so the tokens it returns give nothing the caller lacks; treat them as secrets all the same.
 
-**Deliberately NOT allowlisted:**
+**Which settings.** Every setting on the app's main and Advanced pages can be written, with the type, range and options the page gives it, except these, which stay UI-only:
 - `enableWrite` -- would disable this tool's own write path mid-session.
 - `enableDeveloperMode` -- lockout protection; must stay UI-only to disable.
 - `disabled_tools` / `disabled_gateways` -- could self-disable this tool.
+- `protectedAppIds`, `enforceOriginValidation`, `additionalAllowedOrigins` -- protections an agent must not weaken.
 
-**Schema refresh / reconnect.** Changing an `enable*` toggle or `useGateways` reshapes `tools/list`; changing `selectedDevices` changes which devices are visible. So MCP clients may need to reconnect to refresh cached schemas / device visibility.
+A setting the page shows only while another is on (`hubToolNumber` under `enableHubToolNumber`) is accepted once that one is on.
 
-**Gating.** Requires Developer Mode, which is the "Enable Developer Mode Tools" toggle (default OFF, can only be turned off in the Hubitat UI). It also requires the Write master, `confirm=true` and a backup <24h. Each successful write is logged at WARN for audit. On "Developer Mode tools are disabled", direct the user to that toggle in the MCP app settings. The accepted keys are listed in the `settings` parameter description; any other key is rejected.
+**Schema refresh / reconnect.** Changing `enableRead`, `enableCustomRuleEngine`, `useGateways` or the tool-name digit reshapes `tools/list`; changing `selectedDevices` changes which devices are visible. So MCP clients may need to reconnect to refresh cached schemas / device visibility.
+
+**Gating.** Requires Developer Mode, which is the "Enable Developer Mode Tools" toggle (default OFF, can only be turned off in the Hubitat UI). It also requires the Write master, `confirm=true` and a backup <24h. Each successful write is logged at WARN for audit. On "Developer Mode tools are disabled", direct the user to that toggle in the MCP app settings. A key that is not a setting on those pages is refused with the list of settings.
 
 ### hub_get_hub_mesh
 
@@ -12334,7 +12339,7 @@ Deploys every declared library bundle + app from the manifest at `ref`, saving t
 
 **selectedDevices** is the MCP device-access scope. Pass {"mode":"replace"|"add"|"remove", "ids":[<device id strings>], "allowEmpty":<bool>} -- or a bare array as shorthand for replace ({"selectedDevices":["42","108"]} == {mode:"replace", ids:["42","108"]}). 'replace' sets the authorized set to exactly ids; 'add' unions ids with the current set (safest for "grant one device" -- no need to re-enumerate the whole list); 'remove' subtracts ids. For replace/add every id is validated against the full hub device list (discover ids via hub_list_devices(scope='all'), each carries an mcpAuthorized flag) -- one unknown id rejects the whole batch and nothing is written; 'remove' does not validate (removing an absent/since-deleted id is a no-op). Refuses to empty the scope unless allowEmpty:true.
 
-**Deliberately NOT allowlisted** by hub_update_mcp_settings: enableWrite (would disable this tool's own write path mid-session), enableDeveloperMode (lockout protection -- must stay UI-only to disable), disabled_tools/disabled_gateways (could self-disable this tool).
+**UI-only settings** (hub_update_mcp_settings refuses them): enableWrite (would disable this tool's own write path mid-session), enableDeveloperMode (lockout protection -- must stay UI-only to disable), disabled_tools/disabled_gateways (could self-disable this tool), protectedAppIds, enforceOriginValidation and additionalAllowedOrigins (protections an agent must not weaken).
 ''',
 
         virtual_devices: '''## Virtual Device Types

@@ -2065,7 +2065,7 @@ class NativeFormsSpec extends ToolSpecBase {
         [named, unnamed].every { reply ->
             reply.page.name == 'edit' && reply.page.title.length() < 1000 && reply.page.title.startsWith('T' * 200) && reply.page.title.contains('characters cut') &&
                 reply.fields == result.fields && reply.controls == result.controls && !reply.containsKey('compact') &&
-                reply.responseLimitNote == 'This page is kept for the next call, but this reply would pass the response limit, so it cuts the middle of the page title.'
+                reply.responseLimitNote.contains('cuts the middle of the page title') && !reply.containsKey('oversizedNote')
         }
     }
 
@@ -2119,7 +2119,7 @@ class NativeFormsSpec extends ToolSpecBase {
         def reply = script._nfFitRetained(result, 'appId', [], [])
         then:
         !reply.containsKey('messages') && reply.controls == result.controls && !reply.containsKey('responseLimitNote')
-        reply.oversizedNote == "The shared form cache is full, so this page is not kept. This reply would pass the response limit, so it leaves out the page's messages."
+        reply.oversizedNote.startsWith(result.oversizedNote) && reply.oversizedNote.contains("leaves out the page's messages")
     }
 
     def 'a call whose page is left out of a full shared cache and whose reply passes the limit drops what it must, not the page\'s controls'() {
@@ -2158,7 +2158,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         reply.page.title.length() < 1000 && reply.page.title.contains('characters cut')
         reply.controls == result.controls && reply.messages == ['m']
-        reply.oversizedNote == 'This page is too large to keep. This reply would pass the response limit, so it cuts the middle of the page title.'
+        reply.oversizedNote.startsWith(result.oversizedNote) && reply.oversizedNote.contains('cuts the middle of the page title')
     }
 
     def 'controlsFor keeps a named control\'s whole title where the others are shortened, through dispatch (#tool, useGateways=#useGateways)'() {

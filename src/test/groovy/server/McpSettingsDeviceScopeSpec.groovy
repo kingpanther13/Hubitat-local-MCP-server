@@ -43,6 +43,12 @@ class McpSettingsDeviceScopeSpec extends ToolSpecBase {
         // Validation assertions isolate settings writes from the one-time installation migration.
         atomicStateMap.protectedAppsPolicy = [ids: [sharedAppStub.id.toString()]]
         settingsMap.protectedAppIds = [sharedAppStub.id.toString()]
+        // Scalar keys in a batch are checked against the app's own settings pages.
+        ['': 'main-page.json', '/advancedOverridesPage': 'advanced-page.json'].each { suffix, file ->
+            hubGet.register("/installedapp/configure/json/1${suffix}".toString()) { params ->
+                McpSettingsDeviceScopeSpec.getResourceAsStream("/mcp-settings/${file}").getText('UTF-8')
+            }
+        }
     }
 
     def cleanup() {
