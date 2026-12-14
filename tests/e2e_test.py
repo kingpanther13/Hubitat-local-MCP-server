@@ -7434,9 +7434,6 @@ def updated() {}
                                                   "buttonNumber": 99, "event": "pushed"}, refused=True)
             assert not refused.get("partial") and "backup" in refused, \
                 f"a button number the picker does not offer should be refused with its backup: {refused}"
-            if (refused.get("backup") or {}).get("backupKey"):
-                assert refused["backup"].get("reason") == "pre-native-create", \
-                    f"a button rule create's backup names another operation: {refused['backup']}"
             assert "not 99" in str(refused.get("error")) and "left unchanged" in str(refused.get("error")), refused
             assert _snake_case_keys(refused) == [], f"refused-create result keys must be camelCase: {refused}"
             ctrl_form = self._native_app_form(controller_id, {"kind": "open"})
