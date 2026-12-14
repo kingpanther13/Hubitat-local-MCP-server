@@ -474,10 +474,16 @@ private String _bugReportProse(String text) {
     if (text == null) return null
     String normalized = text.replace("\r\n", "\n").replace("\r", "\n")
     String open = null
+    boolean inList = false
     normalized.split("\n", -1).each { String line ->
-        String run = line.find(/^ {0,3}(?:`{3,}|~{3,})/)?.trim()
-        if (run == null) return
-        String rest = line.substring(line.indexOf(run) + run.length())
+        if (line =~ /^[ \t]*+(?:>[ \t]*+)*+(?:[-*+]|\d{1,9}[.)])[ \t]/) inList = true
+        // A fence may sit inside a list item or a blockquote, after any indent. Outside a list, a
+        // line indented four or more is code, so it neither opens nor closes a fence.
+        if (!inList && line =~ /^(?: {4}| {0,3}\t)/) return
+        String head = line.find(/^(?:[ \t]*+(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))*+[ \t]*+(?:`{3,}|~{3,})/)
+        if (head == null) return
+        String run = head.find(/(?:`++|~++)$/)
+        String rest = line.substring(head.length())
         if (open == null) {
             // A backtick fence's info string cannot hold a backtick; such a line opens nothing.
             if (!(run.startsWith("`") && rest.contains("`"))) open = run
@@ -608,7 +614,7 @@ private String _bugReportSuggestedTitle(args, String issueType) {
 }
 
 // The title is one line wherever it is used (heading, suggested title, submit link). It is scrubbed
-// before and after the join for the reason _bugReportField gives.
+// before and after the join, for the flattening reason _bugReportField gives.
 private String _bugReportTitle(args) {
     String joined = _bugReportScrubSecrets(args.title?.toString())?.replaceAll(/[\r\n]+/, " ")
     return _bugReportScrubSecrets(joined?.trim())
@@ -803,9 +809,9 @@ _Add any other context, screenshots, or transcripts when filing._
 // headed for a public issue tracker -- redact in BOTH privacy modes, not just public.
 private String _bugReportScrubSecrets(String text) {
     if (text == null) return null
-    // Each pattern ends at the credential, never at the end of the line (except a Cookie header
-    // and an unclosed escaped-JSON value, below), so evidence sitting next to a secret (the following log line, a closing quote, the
-    // URL) survives.
+    // Each pattern ends at the credential, never at the end of the line (except a Cookie header and
+    // an unclosed escaped-JSON or lockCodes value, below), so evidence sitting next to a secret (the
+    // following log line, a closing quote, the URL) survives.
     // Tool arguments and results are camelCase (clientSecret, peerToken, wifiPassword), and the
     // lookbehinds below stop the plain names from matching inside such a word, so a compound
     // suffix form is listed too. It is case-sensitive -- the capital marks the word boundary, and
@@ -826,8 +832,8 @@ private String _bugReportScrubSecrets(String text) {
     // key (monkey=) is not matched. Starting at a separator, instead of matching the whole name
     // before the key, keeps a long dotted run linear, and a name of any length still works.
     String start = /(?:(?<![\w-])|(?<=[_.-]))/
-    // A flag or a null field (includeToken=true, hasStoredPassword:false, "none") holds no credential,
-    // and redacting it only hides what the call asked for. It counts as a flag only where the
+    // A flag or a null field (includeToken=true, hasStoredPassword:false, password=none) holds no
+    // credential, and redacting it only hides what the call asked for. It counts as a flag only where the
     // value ends (a comma or semicolon then a space or the end of the text counts), a structure
     // closes or the next field starts; `true,hunter2` is a credential that begins with a flag,
     // while `true, hunter2` (with a space) reads as a flag, then prose, and is kept: an accepted
@@ -840,41 +846,59 @@ private String _bugReportScrubSecrets(String text) {
     String nextField = /["']?[\w.-]+["']?[ \t]*(?::|=(?=[^=\s,;&}\])]))/
     String flagWord = "(?:true|false|null|none)"
     String notFlag = /(?!${flagWord}(?:(?![^\s"'&}\])])|[,;](?:(?!\S)|[ \t]*${nextField})))/
-    // URL userinfo (https://user:pass@host) loses only the password. The scheme may not start inside
-    // a longer run of scheme characters, so a long dotted run is scanned once.
-    String out = text.replaceAll(/(?i)((?<![a-z0-9+.-])[a-z][a-z0-9+.-]*+:\/\/[^\s\/?#@:"'<>]++:)[^\s\/?#"'<>]+(?=@)/, '$1<redacted>')
+    // URL userinfo (https://user:pass@host, redis://:pass@host) loses only the password. The scheme
+    // may not start inside a longer run of scheme characters, so a long dotted run is scanned once.
+    String out = text.replaceAll(/(?i)((?<![a-z0-9+.-])[a-z][a-z0-9+.-]*+:\/\/[^\s\/?#@:"'<>]*+:)[^\s\/?#"'<>]+(?=@)/, '$1<redacted>')
     // A lock's lockCodes value holds every user code under a bare "code" key, which no rule here
     // takes alone ("code": 404 is not a credential), so the whole value goes. A quoted value
-    // (escaped to any depth) ends at its opener's quote with no extra backslash before it; an
-    // object at its matching brace, two levels deep. Either one left open ends at the line end.
+    // (escaped to any depth) ends at its opener's quote with no extra backslash before it, or at
+    // the line end if left open. An object ends at its matching brace, two levels deep; one nested
+    // deeper or left open runs to the last closing brace in the text, or to its end. Any other
+    // value runs to whitespace.
     String lockCodesKey = /(?i)${start}(lock_?codes\\*["']?[ \t]*[:=][ \t]*)/
     out = out.replaceAll(/${lockCodesKey}((\\*)(["']))(?:(?!(?<!\\)\3\4)[^\n])*+((?<!\\)\3\4)?/, '$1$2<redacted>$5')
-    out = out.replaceAll(/${lockCodesKey}(?:\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*+\})*+\})*+\}|\{[^\n]*+)/, '$1<redacted>')
-    // An unquoted `=` value ends at whitespace or , ; # &, so the next query or inline field
-    // survives; a password holding one of them leaks its tail. Only a flag word with more value
-    // glued on (true,hunter2) crosses the comma or semicolon. A value opening with an escaped quote
-    // is left to the quoted rule, which finds its close.
-    String eqValue = /[^&\s"',;#]/
-    String eqLead = /${notFlag}(?!\\["'])(?:${flagWord}[,;](?=\S))?/
-    out = out.replaceAll(/(?i)${start}(${named}|authorization|cookie)=${eqLead}${eqValue}+/, '$1=<redacted>')
-    // A digit, a marker (+ \/ = _ ~) or an inner dot, or 16+ characters, is the credential shape.
-    out = out.replaceAll(/(?i)${start}(signature|sig|auth|key)=${eqLead}(?=${eqValue}{0,15}?(?:[0-9+\/=_~]|\.${eqValue})|${eqValue}{16})${eqValue}+/, '$1=<redacted>')
+    out = out.replaceAll(/${lockCodesKey}(?:\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*+\})*+\})*+\}|\{(?:[^}]*+\})*+(?:(?<!\})[\s\S]*+)?)/, '$1<redacted>')
+    out = out.replaceAll(/${lockCodesKey}(?![{"'\\]|<redacted>)\S++/, '$1<redacted>')
+    // A device attribute is printed as a {name, dataType, value} row, so a lock code or PIN sits in
+    // the value (or currentValue) of a row whose name says so, plain or escaped JSON, the name
+    // before or after it. The run between them stays inside the row and is bounded, so a long
+    // paste stays linear.
+    String rowName = /(?:lock_?codes?|pin(?:_?code)?|pass_?code|password|passwd|pwd)/
+    String rowValue = /(?:(\2")(?:(?!(?<!\\)\2")[^\n])*+((?<!\\)\2")?|[^\s,}\]\\"]++)/
+    out = out.replaceAll(/(?i)((?<!\\)(\\*)"name\2"[ \t]*:[ \t]*\2"${rowName}\2"(?:(?!\2"(?:current)?value\2"[ \t]*:)[^{}\n]){0,256}+\2"(?:current)?value\2"[ \t]*:[ \t]*)${rowValue}/, '$1$3<redacted>$4')
+    out = out.replaceAll(/(?i)((?<!\\)(\\*)"(?:current)?value\2"[ \t]*:[ \t]*)(?!\2"<redacted>)${rowValue}(?=(?:(?!\2"name\2")[^{}\n]){0,256}+\2"name\2"[ \t]*:[ \t]*\2"${rowName}\2")/, '$1$3<redacted>$4')
+    // A comma or semicolon inside a value is crossed, unless a space, the end of the text or the
+    // next field follows it, so the rest of an inline object survives.
+    String sep = /[,;](?=\S)(?!${nextField})/
+    // An unquoted `=` value crosses a comma or semicolon the same way, so password=hunter2;x9 goes
+    // whole while token=abc1,deviceId=5 keeps its next field; text such as token=abc1;next loses
+    // ";next". It ends at `&`, and at `#` only in a URL query (?token=abc1#frag): elsewhere `#` is
+    // part of a password. A value opening with an escaped quote is left to the quoted rule.
+    String eqLead = /${notFlag}(?!\\["'])/
+    for (List eqForm in [[/(?<=[?&])/, /[^&\s"',;#]/], [/${start}(?<![?&])/, /[^&\s"',;]/]]) {
+        String at = eqForm[0]
+        String v = eqForm[1]
+        out = out.replaceAll(/(?i)${at}(${named}|authorization|cookie)=${eqLead}${v}++(?:${sep}${v}*+)*+/, '$1=<redacted>')
+        // A digit, a marker (+ / = _ ~) or an inner dot, or 16+ characters, is the credential shape.
+        out = out.replaceAll(/(?i)${at}(signature|sig|auth|key)=${eqLead}(?=${v}{0,15}?(?:[0-9+\/=_~]|\.${v})|${v}{16})${v}++(?:${sep}${v}*+)*+/, '$1=<redacted>')
+    }
     // Escaped JSON ({\"clientSecret\":\"...\"}) gets its own pass: a quote inside such a value is
     // escaped twice (\\\"). The generic rule below pairs that doubled backslash as one escape and
     // takes the \" ending \\\" as the close, leaving the rest of the value behind. Here a doubled
     // backslash escapes the next token, so only a single \" closes the value; with no close (a
-    // truncated line) it runs to the line end, so the generic rule never sees it. The loop is
-    // possessive for the stack reason given on the quoted rule.
+    // truncated line) it runs to the line end, so the generic rule never sees it. A double-escaped
+    // flag word survives, as in the quoted rule. The loop is possessive for the stack reason given
+    // on the quoted rule.
     out = out.replaceAll(/(?i)${start}((?:\\")?(?:${narrowKeys})\\"[ \t]*:[ \t]*\\")(?!${flagWord}\\")(?:\\\\(?:\\.|[^\\\r\n])|\\[^"\\\r\n]|[^\\"\r\n])*+(\\"|(?![^\r\n]))/, '$1<redacted>$2')
     // The quoted forms take the narrow keys after `=` or a colon. sig, auth and key are also
     // ordinary words (auth: 'failed', key = "deviceId", data-key="row1"), so they count only
     // written tight against `=` and not as the tail of a longer name.
     String keyed = /(?:${start}\\?["']?(?:${narrowKeys})\\?["']?[ \t]*[:=][ \t]*|(?<![\w.-])\\?["']?(?:sig|auth|key)\\?["']?=)/
-    // A quoted value is a credential whatever it looks like, a quoted flag word ("none") aside. It runs to the MATCHING quote, steps
-    // over a backslash escape inside it, and takes an escaped quote too, so clientSecret=\"...\"
-    // and "clientSecret": "..." are covered; double-escaped JSON is the pass above. The loop is
-    // possessive: the scan is deterministic anyway, and a backtracking loop overflows the stack on
-    // a value of several thousand characters.
+    // A quoted value is a credential whatever it looks like, a quoted flag word (true, false, null,
+    // none) aside. It runs to the MATCHING quote, steps over a backslash escape inside it, and takes
+    // an escaped quote too, so clientSecret=\"...\" and "clientSecret": "..." are covered;
+    // double-escaped JSON is the pass above. The loop is possessive: the scan is deterministic
+    // anyway, and a backtracking loop overflows the stack on a value of several thousand characters.
     out = out.replaceAll(/(?i)(${keyed})(\\?["'])(?!${flagWord}\2)(?:(?!\2)(?:\\[^\r\n]|[^\\\r\n]))*+\2/, '$1$2<redacted>$2')
     // A quoted value with no closing quote (a truncated line, or a trailing backslash that escaped
     // it) is still a credential. It is redacted to the next whitespace: running to the line end
@@ -895,9 +919,6 @@ private String _bugReportScrubSecrets(String text) {
     // uses the same gate. After a scheme word (Bearer, Basic, Digest, Token) any
     // value goes: the scheme shows it is a header value. Authorization and Cookie headers have
     // their own rules below.
-    // A comma or semicolon inside the value is crossed, unless a space, the end of the text or the
-    // next field follows it, so the rest of an inline object survives.
-    String sep = /[,;](?=\S)(?!${nextField})/
     // The value ends at whitespace, a quote or a closing bracket that closes a structure. A run
     // of closing brackets followed by more value (`abc)def`, `abc]]def`, `abc),def`, a leading
     // `)abc`) is part of the credential; a dot after it counts as more value only when another
@@ -918,15 +939,15 @@ private String _bugReportScrubSecrets(String text) {
     out = out.replaceAll(/(?i)((?<=[A-Za-z0-9-])-(?:${named})|(?:(?<![\w-])|(?<=-))api-key)[ \t]*:[ \t]*((?:Bearer|Basic|Digest|Token)[ \t]+(?!<redacted>)|${notFlag}(?!<redacted>)${shaped})${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')
     // Unquoted after a colon, or after an `=` with a space beside it, only a credential-SHAPED value
     // goes (the header gate above), so prose ("secret: rotated at midnight") survives. A tight `=`
-    // was handled first. The separator and its spacing are kept.
+    // was handled first. The separator and the spacing before it are kept; one space follows it.
     String spacedSep = /([ \t]*)(:|(?<=[ \t])=|=(?=[ \t]))[ \t]*/
     out = out.replaceAll(/(?i)${start}(${narrowKeys})(\\?["']?)${spacedSep}${notFlag}(?!<redacted>)${shaped}${hv}++(?:${sep}${hv}*+)*+/, '$1$2$3$4 <redacted>')
     // A password is often short and never prose-shaped, so the password family keeps the looser
     // "six or more non-space characters" rule instead of the credential-shape gate above.
     out = out.replaceAll(/(?i)${start}(${pwKeys})${spacedSep}${notFlag}(?!<redacted>)[^\s"']{6,}/, '$1$2$3 <redacted>')
-    // A PIN, lock code or passcode is often four digits, so it goes once it holds a digit or a
-    // marker (or runs 16+ characters), after `=` or a colon, quoted or not. The cost: a pin number
-    // in prose ("pin: 5") is hidden too; "pin: high" survives.
+    // A PIN, lock code or passcode is often four digits, so it goes once it holds a digit, a
+    // marker or an inner dot (or runs 16+ characters), after `=` or a colon, quoted or not. The
+    // cost: a pin number in prose ("pin: 5") is hidden too; "pin: high" survives.
     String pinValue = /[^\s"'&#,;})\]\\]/
     out = out.replaceAll(/(?i)${start}(pin|pin_?code|lock_?code|pass_?code)(\\?["']?[ \t]*[:=][ \t]*\\?["']?)${notFlag}(?!<redacted>)(?=${pinValue}{0,15}?(?:[0-9+\/=_~]|\.${pinValue})|${pinValue}{16})${pinValue}++/, '$1$2<redacted>')
     // Keep the scheme word and whatever follows the credential (a closing quote, a URL). Two

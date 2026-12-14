@@ -15807,6 +15807,7 @@ def updated() {}
             ({"logWindowSeconds": -5}, "logWindowSeconds must be a positive whole number"),
             ({"issueType": "bogus"}, "issueType must be bug, enhancement or agent_behavior"),
             ({"includeRawLogs": "false"}, "includeRawLogs must be true or false"),
+            ({"includeUnrelatedRecentLogs": "yes"}, "includeUnrelatedRecentLogs must be true or false"),
         ):
             self._expect_tool_refusal("hub_report_issue", {**base, **bad}, needle)
         # A pasted payload that carries its own bare ``` line -- the rendered block must open on a
@@ -15865,7 +15866,10 @@ def updated() {}
             # The value after an unquoted credential ends at the next field; a generic key needs a
             # credential shape; a quoted flag word and prose survive.
             "token=fake16x,deviceId=5\n"
-            "token=fake17x#frag\n"
+            "https://h.example/x?token=fake17x#frag\n"
+            "password=P@ss#fake19x\n"
+            # A device read prints a lock's codes as the value of a {name, dataType, value} row.
+            '{"name":"lockCodes","dataType":"JSON_OBJECT","value":"{\\"1\\":{\\"code\\":\\"fake20Code\\"}}"}\n'
             "/devices?key=status&limit=5\n"
             '{"signature":"none"}\n'
             "token: expired\n"
@@ -15964,7 +15968,8 @@ def updated() {}
             assert kept in report, f"a flag and the field after it were redacted as a credential: {report!r}"
         for redacted in ("password = <redacted>", "clientSecret : <redacted>", "token: <redacted>",
                          "https://e2euser:<redacted>@h.example/x", "lockCode=<redacted>&slot=2",
-                         "pin: <redacted>", "lockCodes: <redacted> then it jammed", "token=<redacted>,deviceId=5", "token=<redacted>#frag"):
+                         "pin: <redacted>", "lockCodes: <redacted> then it jammed", "token=<redacted>,deviceId=5",
+                         '"value":"<redacted>"}', "token=<redacted>#frag"):
             assert redacted in report, f"{redacted!r} missing from the report: {report!r}"
         for kept in ("/devices?key=status&limit=5", '{"signature":"none"}', "token: expired", "pin: high"):
             assert kept in report, f"{kept!r} was redacted as a credential: {report!r}"
@@ -15982,6 +15987,8 @@ def updated() {}
         head = fenced_report.split("### Actual", 1)[0]
         assert "### Actual" in fenced_report and head.count("\n```") % 2 == 0, (
             f"'### Actual' sits inside the unclosed fence: {fenced_report[:1200]!r}")
+        assert '{"a": 1}\n```\n\n### Actual' in fenced_report, (
+            f"the unclosed fence was not closed right before '### Actual': {fenced_report[:1200]!r}")
         # Also a short quoted value after a prose key, an escaped-quote value after `=`, a header
         # value inside an inline object (the rest of the object survives), a bare Api-Key, a
         # padded password whose status code survives, and a header value whose closing bracket
@@ -15996,7 +16003,7 @@ def updated() {}
                        "fakeTrunc7", "fakeB64PadValue19", "fakePad401x", "fakeUnclosed8",
                        "fakeBrkLead9", "fakeBrkTail10", "fakeShort!", "fakeLowKey",
                        "fakeSpaced11x", "fakeSp12", "fk13Lk", "fakeUrlPw14", "fake15Pin",
-                       "fake16x", "fake17x", "fake18Code"):
+                       "fake16x", "fake17x", "fake18Code", "fake19x", "fake20Code"):
             assert leaked not in report, (
                 f"credential {leaked!r} survived into the private-mode report: {report!r}")
 

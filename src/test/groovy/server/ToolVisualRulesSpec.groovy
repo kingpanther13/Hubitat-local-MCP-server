@@ -23,6 +23,7 @@ import support.ToolSpecBase
  *   GET  /app/ruleBuilderPause/<id>/<bool>       -> {success}
  *   GET  /installedapp/forcedelete/<id>/quiet    -> delete (verified via /installedapp/json)
  *   GET  /installedapp/json/<id>                 -> {id,name,type,disabled,user} (existence + type check)
+ *   GET  /installedapp/statusJson/<id>           -> {appState:[{name,value}], eventSubscriptions, scheduledJobs}
  *
  * Mocking: hubInternalGet routes through the harness hubGet.register; hubInternalGetRaw and
  * hubInternalPostJson are purely dynamic main-file methods, stubbed per-test on script.metaClass

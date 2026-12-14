@@ -548,6 +548,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'privacyMode'                | ''        | "'private' or 'public'"
         'issueType'                  | 'bogus'   | 'bug, enhancement or agent_behavior'
         'issueType'                  | 'garbage' | 'bug, enhancement or agent_behavior'
+        'issueType'                  | ''        | 'bug, enhancement or agent_behavior'
         'includeRawLogs'             | 'false'   | 'true or false'
         'includeRawLogs'             | 'yes'     | 'true or false'
         'includeRawLogs'             | 0         | 'true or false'
@@ -557,6 +558,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'logWindowSeconds'           | -5        | 'positive whole number'
         'logWindowSeconds'           | 0         | 'positive whole number'
         'logWindowSeconds'           | 30.5      | 'positive whole number'
+        'logWindowSeconds'           | 30.0      | 'positive whole number'
     }
 
     @Unroll
@@ -579,6 +581,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'includeUnrelatedRecentLogs' | true
         'logWindowSeconds'           | 30
         'logWindowSeconds'           | 86400L
+        'logWindowSeconds'           | 1
     }
 
     def "privacyMode in any case selects the matching mode"() {
@@ -781,6 +784,8 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'Authorization: Bearer abc', 'Cookie: a=b; c=d', 'password="abc next', '{\\"clientSecret\\":\\"ab\\"}',
             'secret: \'abc\'', 'clientSecret: true,YWJjZGVmZ2hpamtsbW5vcA==', 'api_key=<redacted>x',
             'password = hunter2', 'https://u:p4ss@h/x', 'pin: 1234', '"pinCode":"1234"', 'token=abc1,deviceId=5',
+            'lockCodes: {"1":{"code":"1234"}}', '"lockCodes":"{\\"1\\":{}}"', 'https://:p4ss@h',
+            '{"name":"lockCodes","dataType":"JSON_OBJECT","value":"{\\"1\\":{\\"code\\":\\"1234\\"}}"}',
         ]
     }
 
@@ -1504,6 +1509,13 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'other char does not close'  | '```\nx\n~~~'                           | '```\nx\n~~~\n```'
         'closer with text is content'| '```\nx\n``` y'                         | '```\nx\n``` y\n```'
         'four-space indent is code'  | '    ```\nx'                           | '    ```\nx'
+        'in a list item'             | '1. step\n    ```json\n{}'              | '1. step\n    ```json\n{}\n```'
+        'in a bullet item'           | '- ```\nx'                              | '- ```\nx\n```'
+        'in a blockquote'            | '> ```\nx'                              | '> ```\nx\n```'
+        'nested quote and list'      | '> 2) ~~~~\nx'                          | '> 2) ~~~~\nx\n~~~~'
+        'indented closer is content' | '```\nx\n    ```\nafter'                | '```\nx\n    ```\nafter\n```'
+        'list item closer closes'    | '1. a\n    ```\n    x\n    ```\nend'   | '1. a\n    ```\n    x\n    ```\nend'
+        'a dash with no space'       | '-```\nx'                               | '-```\nx'
         'backtick in info string'    | '```a`b\nx'                            | '```a`b\nx'
         'inline code only'           | 'call `f()` then'                       | 'call `f()` then'
     }
@@ -2209,6 +2221,8 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'https://user@host/x',
             'http://host:8080/x',
             'token = getToken()',
+            '{"name":"switch","value":"on"}',
+            '{\\"name\\":\\"switch\\",\\"dataType\\":\\"ENUM\\",\\"value\\":\\"on\\"}',
         ]
     }
 
@@ -2315,6 +2329,14 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'passCode=fake+Pc'                         | 'fake+Pc'            | 'passCode=<redacted>'
         'pass_code: 1357'                          | '1357'               | 'pass_code: <redacted>'
         '{\\"pin\\":\\"8024\\"}'                 | '8024'               | '{\\"pin\\":\\"<redacted>\\"}'
+        // An unquoted = value crosses , and ; unless the next field follows, and # outside a URL query.
+        'password=hunter2;x9'                      | ';x9'                | 'password=<redacted>'
+        'password=P@ss#123'                        | '#123'               | 'password=<redacted>'
+        'DB_PASSWORD=Ab3#kd9!x'                    | 'kd9!x'              | 'DB_PASSWORD=<redacted>'
+        'token=abc1,secondHalf9'                   | 'secondHalf9'        | 'token=<redacted>'
+        // A URL with an empty user name still loses its password.
+        'https://:fakeEmptyU1@host/x'              | 'fakeEmptyU1'        | 'https://:<redacted>@host/x'
+        'redis://:fakeEmptyU2@h:6379'              | 'fakeEmptyU2'        | 'redis://:<redacted>@h:6379'
     }
 
     @Unroll
@@ -2333,8 +2355,11 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         where:
         payload                          | secret     | expected
         'token=abc1,deviceId=5'          | 'abc1'     | 'token=<redacted>,deviceId=5'
-        'token=abc1#frag'                | 'abc1'     | 'token=<redacted>#frag'
-        'token=abc1;next'                | 'abc1'     | 'token=<redacted>;next'
+        '/x?token=abc1#frag'             | 'abc1'     | '/x?token=<redacted>#frag'
+        '/x?a=1&token=abc1#frag'         | 'abc1'     | '&token=<redacted>#frag'
+        'token=abc1; next'               | 'abc1'     | 'token=<redacted>; next'
+        'token=abc1;next=1'              | 'abc1'     | 'token=<redacted>;next=1'
+        '/x?key=abc123#frag'             | 'abc123'   | '/x?key=<redacted>#frag'
         'token=abc1&limit=5'             | 'abc1'     | 'token=<redacted>&limit=5'
         'key=abc123,deviceId=5'          | 'abc123'   | 'key=<redacted>,deviceId=5'
         // A flag word with more value glued on still crosses the comma: it is one credential.
@@ -2362,8 +2387,34 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'quoted JSON'    | '"lockCodes":"{\\"1\\":{\\"name\\":\\"Front\\",\\"code\\":\\"3456\\"}}", "lock":"locked"'           | ['3456']                 | '"lockCodes":"<redacted>", "lock":"locked"'
         'escaped twice'  | '{\\"lockCodes\\":\\"{\\\\\\"1\\\\\\":{\\\\\\"code\\\\\\":\\\\\\"4567\\\\\\"}}\\",\\"lock\\":\\"locked\\"}' | ['4567']        | '{\\"lockCodes\\":\\"<redacted>\\",\\"lock\\":\\"locked\\"}'
         '= over lines'   | 'lockCodes={\n  "1": {"code": "5678"}\n}\nnext line'                                                     | ['5678']                 | 'lockCodes=<redacted>\nnext line'
-        'open object'    | 'lockCodes: {"1":{"code":"6789"\nnext line'                                                              | ['6789']                 | 'lockCodes: <redacted>\nnext line'
+        'open object'    | 'lockCodes: {"1":{"code":"6789"\n"2":{"code":"6790"'                                                    | ['6789', '6790']         | 'lockCodes: <redacted>'
+        'nested deeper'  | 'lockCodes: {"a":{"b":{"c":{"code":"1111"}}}}\n"2":{"code":"2222"}}\ntail'                               | ['1111', '2222']         | 'lockCodes: <redacted>\ntail'
+        'a list'         | 'lockCodes=[1234,5678] next'                                                                              | ['1234', '5678']         | 'lockCodes=<redacted> next'
+        'a bare value'   | 'lockCodes: abc123 next'                                                                                  | ['abc123']               | 'lockCodes: <redacted> next'
         'code elsewhere' | 'lockCodes: {"1":{"code":"7890"}} and the reply {"code": 404}'                                         | ['7890']                 | 'lockCodes: <redacted> and the reply {"code": 404}'
+    }
+
+    @Unroll
+    def "a lock code or PIN in a device attribute row is redacted (#label)"() {
+        given: 'a pasted device read prints each attribute as a {name, dataType, value} row'
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([verbatimToolCalls: payload]))
+
+        then:
+        result.report.contains(expected)
+        secrets.every { !result.report.contains(it) }
+
+        where:
+        label               | payload                                                                                                                  | secrets  | expected
+        'plain'             | '{"name":"lockCodes","dataType":"JSON_OBJECT","value":"{\\"1\\":{\\"name\\":\\"Front\\",\\"code\\":\\"1234\\"}}"}'      | ['1234'] | '{"name":"lockCodes","dataType":"JSON_OBJECT","value":"<redacted>"}'
+        'escaped'           | '{\\"name\\":\\"lockCodes\\",\\"dataType\\":\\"JSON_OBJECT\\",\\"value\\":\\"{\\\\\\"1\\\\\\":{\\\\\\"code\\\\\\":\\\\\\"2345\\\\\\"}}\\"}' | ['2345'] | '{\\"name\\":\\"lockCodes\\",\\"dataType\\":\\"JSON_OBJECT\\",\\"value\\":\\"<redacted>\\"}'
+        'pin'               | '{"name":"pin","value":"1357"}'                                                                                          | ['1357'] | '{"name":"pin","value":"<redacted>"}'
+        'value before name' | '{"value":"{\\"1\\":{\\"code\\":\\"4567\\"}}","dataType":"JSON_OBJECT","name":"lockCodes"}'                               | ['4567'] | '{"value":"<redacted>","dataType":"JSON_OBJECT","name":"lockCodes"}'
+        'numeric current'   | '{"name":"lockCode","currentValue":5678}'                                                                                | ['5678'] | '{"name":"lockCode","currentValue":<redacted>}'
+        'next to a switch'  | '{"name":"switch","value":"on"},{"name":"passcode","value":"2468"}'                                                     | ['2468'] | '{"name":"switch","value":"on"},{"name":"passcode","value":"<redacted>"}'
     }
 
     @Unroll
@@ -2456,7 +2507,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
     @Unroll
     def "a long run of key-like characters is scrubbed in linear time: #shape"() {
         given:
-        String text = (unit * (20000 / unit.size())) + ' then token=s3cretQ9 here'
+        String text = (unit * (20000 / unit.size())) + tail + ' then token=s3cretQ9 here'
 
         // Warm up class loading and the JIT first, so elapsed measures the scan, not start-up.
         script._bugReportScrubSecrets('warm-up token=abc')
@@ -2471,12 +2522,19 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         out.endsWith('token=<redacted> here')
 
         where:
-        shape                         | unit
-        'dotted'                      | 'a.'
-        'hyphenated'                  | 'a-'
-        'underscore (already fast)'   | 'x_'
-        'one X- header name'          | 'X-a-'
-        'many X- header names'        | ' X-a'
+        shape                         | unit                              | tail
+        'dotted'                      | 'a.'                              | ''
+        'hyphenated'                  | 'a-'                              | ''
+        'underscore (already fast)'   | 'x_'                              | ''
+        'one X- header name'          | 'X-a-'                            | ''
+        'many X- header names'        | ' X-a'                            | ''
+        'dotted scheme to a URL'      | 'a.'                              | '://u:p@h'
+        'plus scheme to a URL'        | 'a+'                              | '://u:p@h'
+        'pin= repeats'                | 'pin='                            | ''
+        'token = repeats'             | 'token = '                        | ''
+        'device rows'                 | '{"name":"switch","value":"on"},' | ''
+        'row names with no value'     | '"name":"pin",'                   | ''
+        'row values with no name'     | '"value":"1",'                    | ''
     }
 
     @Unroll
@@ -2491,6 +2549,9 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         shape          | text                                                       | expected
         'quoted'       | 'password="' + ('a' * 20000) + '" here'                    | 'password="<redacted>" here'
         'escaped JSON' | '{\\"clientSecret\\":\\"' + ('a' * 20000) + '\\"}'          | '{\\"clientSecret\\":\\"<redacted>\\"}'
+        'lockCodes'    | 'lockCodes:"' + ('a' * 20000) + '" next'                   | 'lockCodes:"<redacted>" next'
+        'lockCodes object' | 'lockCodes: {"1":{"code":"' + ('a' * 20000) + '"}}'    | 'lockCodes: <redacted>'
+        'device row'   | '{"name":"lockCodes","value":"' + ('a' * 20000) + '"}'     | '{"name":"lockCodes","value":"<redacted>"}'
     }
 
     def "a cookie header ends at the closing quote, so the command around it survives"() {
