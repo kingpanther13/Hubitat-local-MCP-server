@@ -56,7 +56,7 @@ class NativeRuleEditBackupSpec extends ToolSpecBase {
             events << 'submit'
             [status: 200, data: JsonOutput.toJson(form())]
         }
-        ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_BUSY'].each { name ->
+        ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_BUSY', 'NATIVE_FORM_OVERSIZED'].each { name ->
             def field = script.class.getDeclaredField(name)
             field.accessible = true
             field.get(null).clear()

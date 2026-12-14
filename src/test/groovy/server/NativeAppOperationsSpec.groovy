@@ -61,7 +61,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         settingsMap.backupBeforeRuleEdits = false
         stateMap.lastBackupTimestamp = 1234567890000L
         atomicStateMap.parentAppIds = [notifier: 40, rule_machine: 43, thermostat_scheduler: 45, basic_rule: 46, button_controller: 47, groups_scenes: 48]
-        ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_BUSY'].each { name -> sharedMap(name).clear() }
+        ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_BUSY', 'NATIVE_FORM_OVERSIZED'].each { name -> sharedMap(name).clear() }
         script.metaClass.getAppByAppId = { Long id -> apps[id] }
         script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30, boolean retry = false ->
             gets << path
@@ -191,21 +191,34 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.note.contains("hub_set_rule(operation:'update', ruleId:91")
     }
 
-    def 'a create drops every caller cached form context of the parent page it changed, and leaves other apps'() {
+    def 'a create that sent its create request drops every caller\'s cached form context of the parent; one that sent none drops only the caller\'s: #label'() {
         given:
-        parentAt(40L, 'notifierChild', 'Notifier')
+        if (control) parentAt(40L, 'notifierChild', 'Notifier')
+        else pages['/installedapp/configure/json/40'] = page(40L, [])
         childAt(90L, 40L, 'Notifier', [page(90L, notifierInputs()),
             page(90L, notifierInputs(), [label: 'N', installed: true, settings: [origLabel: 'N']])])
+        if (lost) {
+            script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 ->
+                if (path.contains('/createchild/')) throw new IllegalStateException('Read timed out')
+                raws << path
+                null
+            }
+        }
         sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()] = [appId: 40L, page: [name: 'mainPage']]
-        sharedMap('NATIVE_FORM_CONTEXTS').anotherCaller = [appId: 40L, page: [name: 'mainPage']]
-        sharedMap('NATIVE_FORM_CONTEXTS').otherApp = [appId: 41L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS')['other:caller'] = [appId: 40L, page: [name: 'mainPage']]
 
         when:
         def result = create([appType: 'notifier', name: 'N'])
 
         then:
-        result.success
-        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['otherApp'] as Set
+        result.success == (control && !lost)
+        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == kept as Set
+
+        where:
+        label                                 | control | lost  | kept
+        'a child was made'                    | true    | false | []
+        'the create request had no reply'     | true    | true  | []
+        'the parent offers no create control' | false   | false | ['other:caller']
     }
 
     def 'a parent page without a create control for the type refuses before anything is created'() {
@@ -223,21 +236,6 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         posts.isEmpty()
     }
 
-    def 'a create refused before it writes leaves every caller form of the parent open'() {
-        given:
-        pages['/installedapp/configure/json/40'] = page(40L, [[element: 'app', namespace: 'hubitat', appName: 'Notifier Plus', name: 'other', appId: 40L]])
-        sharedMap('NATIVE_FORM_CONTEXTS').anotherCaller = [appId: 40L, page: [name: 'mainPage']]
-
-        when:
-        def result = create([appType: 'notifier', name: 'N'])
-
-        then:
-        !result.success
-        posts.isEmpty()
-        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['anotherCaller'] as Set
-    }
-
-    @Unroll
     def 'a create its first page refuses removes the new app, posts nothing and returns success false: #label'() {
         given:
         parentAt(40L, 'notifierChild', 'Notifier')
@@ -423,6 +421,50 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         !posts[1].body.containsKey('settings[therm]')
         result.defaultsPosted == ['setOnStart']
         result.fieldsApplied == ['therm']
+    }
+
+    def 'a create whose Done fails after the first post still reports the defaults that post sent'() {
+        given:
+        parentAt(45L, 'Thermostat Scheduler 2.0', 'Thermostat Scheduler 2.0')
+        List first = [input('therm', 'capability.switch', [multiple: true, required: true, submitOnChange: true]), input('lux', 'number', [defaultValue: 10]),
+                      input('pick', 'enum', [defaultValue: 'zzz', options: ['a']])]
+        childAt(93L, 45L, 'Thermostat Scheduler 2.0', [page(93L, first)])
+        replies['/installedapp/update/json'] = [page(93L, first, [settings: [therm: ['7': 'Lamp'], lux: 10]])]
+        postFailure = { String path, Map body -> if (body._action_update == 'Done') throw new IllegalStateException('relay dropped') }
+
+        when:
+        def result = create([appType: 'thermostat_scheduler', fields: [therm: ['7']]])
+
+        then:
+        !result.success
+        result.partial == true
+        result.appId == 93L
+        posts.size() == 2
+        result.defaultsPosted == ['lux']
+        result.defaultsNotPosted*.name == ['pick']
+    }
+
+    def 'a create refused after the first post reports that post\'s defaults only when the new app could not be removed: #label'() {
+        given:
+        parentAt(45L, 'Thermostat Scheduler 2.0', 'Thermostat Scheduler 2.0')
+        List first = [input('therm', 'capability.switch', [multiple: true, required: true, submitOnChange: true]), input('lux', 'number', [defaultValue: 10])]
+        childAt(93L, 45L, 'Thermostat Scheduler 2.0', [page(93L, first)])
+        replies['/installedapp/update/json'] = [page(93L, first + [input('need', 'text', [required: true])], [settings: [therm: ['7': 'Lamp'], lux: 10]])]
+        deleteFails = removalFails
+
+        when:
+        def result = create([appType: 'thermostat_scheduler', fields: [therm: ['7']]])
+
+        then:
+        !result.success
+        posts.size() == 1
+        result.appId == (removalFails ? 93L : null)
+        result.defaultsPosted == (removalFails ? ['lux'] : null)
+
+        where:
+        label                | removalFails
+        'removed'            | false
+        'left in place'      | true
     }
 
     def 'a first page with no Done is saved as the page posts it and reported uninstalled'() {
@@ -775,6 +817,32 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         !result.containsKey('fieldsConsumed')
     }
 
+    def 'an update whose #label after the first post still reports the defaults that post sent'() {
+        given:
+        existing(76L, 'Thermostat Scheduler 2.0')
+        List picker = [input('origLabel', 'text'), input('perX', 'enum', [multiple: true, submitOnChange: true, options: ['1', '2']]),
+                       input('count', 'number', [defaultValue: 5]), input('pick', 'enum', [defaultValue: 'zzz', options: ['a']])]
+        List after = picker + [input('need', 'text', [required: true])]
+        pages['/installedapp/configure/json/76'] = [page(76L, picker)]
+        replies['/installedapp/update/json'] = [page(76L, refuses ? after : picker, [settings: [perX: ['1'], count: 5]])]
+        if (!refuses) postFailure = { String path, Map body -> if (body._action_update == 'Done') throw new IllegalStateException('relay dropped') }
+
+        when:
+        def result = update(76L, [fields: [perX: ['1']]])
+
+        then:
+        !result.success
+        result.partial == true
+        result.defaultsPosted == ['count']
+        result.defaultsNotPosted*.name == ['pick']
+        posts.size() == (refuses ? 1 : 2)
+
+        where:
+        label                               | refuses
+        'Done fails'                        | false
+        'Done is refused by the next page'  | true
+    }
+
     def 'a password the hub did not keep is reported not landed, and its value never returned'() {
         given:
         existing(72L, 'Community App')
@@ -891,15 +959,31 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         gets.count { it == '/installedapp/configure/json/60' } == 2
     }
 
+    def 'a button rule create that fails at its last step still reports the defaults its controller page posts sent'() {
+        given:
+        controller()
+        pages['/installedapp/configure/json/60'] = [controllerPage([addButton(), input('dfl', 'number', [defaultValue: 3])]), controllerPage([setButton('1 pushed'), addButton()])]
+        replies['/installedapp/update/json'] = [
+            controllerPage([input('newBut', 'enum', [multiple: true, submitOnChange: true, options: ['1', '2']]), input('cancelBtn', 'button', [title: 'Cancel'])]),
+            controllerPage([])]
+        postFailure = { String path, Map body -> if (path == '/installedapp/btn' && body.name == '1 pushed') throw new IllegalStateException('relay dropped') }
+
+        when:
+        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+
+        then:
+        !result.success
+        result.partial == true
+        posts[1].body['settings[dfl]'] == '3'
+        result.defaultsPosted == ['dfl']
+    }
+
     def 'a button the controller already defines goes straight to its create control'() {
         given:
         controller()
         apps[95L] = [id: 95L, parentAppId: 60L, appType: [namespace: 'hubitat', name: 'Button Rule-5.1'], label: 'B', disabled: false]
         pages['/installedapp/configure/json/60'] = controllerPage([setButton('1 held'), addButton()])
         replies['/installedapp/update/json'] = [openedRule(95L)]
-
-        sharedMap('NATIVE_FORM_CONTEXTS').anotherCaller = [appId: 60L, page: [name: 'mainPage']]
-        sharedMap('NATIVE_FORM_CONTEXTS').otherApp = [appId: 61L, page: [name: 'mainPage']]
 
         when:
         def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'held'])
@@ -908,9 +992,46 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.success
         result.appId == 95L
         posts*.body*.stateAttribute == ['setBut', null]
+    }
 
-        and: 'every caller form of the controller it changed ends'
-        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['otherApp'] as Set
+    def 'a button rule create that writes to the controller drops every caller form context and too-large record of it, and only it'() {
+        given:
+        controller()
+        apps[95L] = [id: 95L, parentAppId: 60L, appType: [namespace: 'hubitat', name: 'Button Rule-5.1'], label: 'B', disabled: false]
+        pages['/installedapp/configure/json/60'] = controllerPage([setButton('1 held'), addButton()])
+        replies['/installedapp/update/json'] = [openedRule(95L)]
+        sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()] = [appId: 60L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS')['other:caller'] = [appId: 60L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS')['third:caller'] = [appId: 61L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_OVERSIZED')['fourth:caller'] = [appId: 60L, page: 'mainPage', expires: Long.MAX_VALUE]
+        sharedMap('NATIVE_FORM_OVERSIZED')['fifth:caller'] = [appId: 61L, page: 'mainPage', expires: Long.MAX_VALUE]
+
+        when:
+        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'held'])
+
+        then:
+        result.success
+        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['third:caller'] as Set
+        sharedMap('NATIVE_FORM_OVERSIZED').keySet() == ['fifth:caller'] as Set
+    }
+
+    def 'a button rule create refused before it writes drops only the calling caller form context and too-large record of the controller'() {
+        given:
+        controller()
+        pages['/installedapp/configure/json/60'] = controllerPage([setButton('1 held'), addButton()])
+        sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()] = [appId: 60L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS')['other:caller'] = [appId: 60L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_OVERSIZED')[script._nfCallerKey()] = [appId: 60L, page: 'mainPage', expires: Long.MAX_VALUE]
+        sharedMap('NATIVE_FORM_OVERSIZED')['fourth:caller'] = [appId: 60L, page: 'mainPage', expires: Long.MAX_VALUE]
+
+        when:
+        create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+
+        then:
+        thrown(IllegalArgumentException)
+        posts.isEmpty()
+        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['other:caller'] as Set
+        sharedMap('NATIVE_FORM_OVERSIZED').keySet() == ['fourth:caller'] as Set
     }
 
     def 'a button number the Add Button picker does not offer is refused after the page Cancel'() {
@@ -1203,21 +1324,24 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         !gets.any { it.startsWith('/installedapp/configure/json/') }
     }
 
-    def 'an update that writes drops every caller cached form context of the app it changed, and leaves other apps'() {
+    def 'an update drops every caller cached form context and too-large record of the app it changed, and only that app'() {
         given:
         existing(70L)
         pages['/installedapp/configure/json/70'] = [page(70L, notifierInputs(), [settings: [origLabel: 'N']]),
             page(70L, notifierInputs(), [settings: [origLabel: 'N', logging: 'true']])]
         sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()] = [appId: 70L, page: [name: 'mainPage']]
-        sharedMap('NATIVE_FORM_CONTEXTS').anotherCaller = [appId: 70L, page: [name: 'mainPage']]
-        sharedMap('NATIVE_FORM_CONTEXTS').otherApp = [appId: 71L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS')['other:caller'] = [appId: 70L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS')['third:caller'] = [appId: 71L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_OVERSIZED')['fourth:caller'] = [appId: 70L, page: 'onDevicesPage', expires: Long.MAX_VALUE]
+        sharedMap('NATIVE_FORM_OVERSIZED')['fifth:caller'] = [appId: 71L, page: 'onDevicesPage', expires: Long.MAX_VALUE]
 
         when:
         def result = update(70L, [fields: [logging: true]])
 
         then:
         result.success
-        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['otherApp'] as Set
+        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['third:caller'] as Set
+        sharedMap('NATIVE_FORM_OVERSIZED').keySet() == ['fifth:caller'] as Set
 
         when: 'the form the update closed is submitted'
         int sent = posts.size()
@@ -1229,6 +1353,21 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         submitted.error.contains('Open the native form first')
         submitted.reopenRequired == true && submitted.partial == false
         posts.size() == sent
+    }
+
+    def 'an update refused before it writes drops only the calling caller cached form context'() {
+        given:
+        existing(70L)
+        pages['/installedapp/configure/json/70'] = [page(70L, notifierInputs(), [settings: [origLabel: 'N']])]
+        sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()] = [appId: 70L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS')['other:caller'] = [appId: 70L, page: [name: 'mainPage']]
+
+        when:
+        update(70L, [fields: [notAnInput: true]])
+
+        then:
+        thrown(IllegalArgumentException)
+        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['other:caller'] as Set
     }
 
     def 'an app whose default page does not render is refused before any write'() {
@@ -1448,32 +1587,6 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         posts.isEmpty()
     }
 
-    def 'an update refused before it writes leaves the caller form open, and a submit after it proceeds'() {
-        given:
-        existing(91L)
-        List inputs = [input('comments', 'text')]
-        pages['/installedapp/configure/json/91'] = page(91L, inputs)
-        replies['/installedapp/update/json'] = [page(91L, inputs, [settings: [comments: 'x']])]
-        assert script.toolSetNativeApp([operation: 'form', appId: 91L, confirm: true, args: [steps: [[kind: 'open']]]]).success
-
-        when: 'the update renders the page and refuses a field it does not render, before any post'
-        update(91L, [fields: [nope: 'x']])
-
-        then:
-        IllegalArgumentException refused = thrown()
-        refused.message.contains('nope')
-        sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()]?.appId == 91L
-        posts.isEmpty()
-
-        when:
-        def submitted = script.toolSetNativeApp([operation: 'form', appId: 91L, confirm: true,
-            args: [steps: [[kind: 'submit', expectPage: 'mainPage', fields: [comments: 'x']]]]])
-
-        then:
-        submitted.success
-        posts*.path == ['/installedapp/update/json']
-    }
-
     def 'a button rule takes its backup before the first controller render'() {
         given:
         controller()
@@ -1548,6 +1661,49 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         label         | restored
         'restored'    | true
         'not landing' | false
+    }
+
+    def 'an update whose label repair fails after the post still reports the defaults that post sent'() {
+        given:
+        existing(75L, 'Group-2.1')
+        Map opts = [defaultFields: true, modeMap: ['1': 'Day', '2': 'Night'], label: 'G']
+        pages['/installedapp/configure/json/75'] = [page(75L, [input('count', 'number', [defaultValue: 5])], opts), { throw new IllegalStateException('relay 504') }]
+
+        when:
+        def result = update(75L, [fields: ['mode[mode]': ['1']]])
+
+        then:
+        !result.success
+        result.partial == true
+        posts.size() == 1
+        posts[0].body['settings[count]'] == '5'
+        result.defaultsPosted == ['count']
+    }
+
+    def 'a #operation reply too long for the response limit gives the defaults reports as counts and keeps its outcome'() {
+        given:
+        List inputs = (0..<40).collect { input("d${it}_" + ('n' * 200), 'number', [defaultValue: 5]) }
+        Map stored = [settings: inputs.collectEntries { [(it.name): 5] }, installed: true, label: 'T']
+        if (operation == 'update') {
+            existing(70L)
+            pages['/installedapp/configure/json/70'] = [page(70L, inputs), page(70L, inputs, stored)]
+        } else {
+            parentAt(45L, 'Thermostat Scheduler 2.0', 'Thermostat Scheduler 2.0')
+            childAt(70L, 45L, 'Thermostat Scheduler 2.0', [page(70L, inputs), page(70L, inputs, stored)])
+        }
+        script.metaClass._responseSizeLimitBytes = { -> 6000 }
+
+        when:
+        def result = operation == 'update' ? update(70L, [fields: [(inputs[0].name): 5]]) : create([appType: 'thermostat_scheduler', fields: [(inputs[0].name): 5]])
+
+        then:
+        result.success
+        result.appId == 70L
+        result.defaultsPostedCount == 39
+        !result.containsKey('defaultsPosted')
+
+        where:
+        operation << ['update', 'create']
     }
 
     def 'a button rule while another form operation holds the controller is refused before any read'() {

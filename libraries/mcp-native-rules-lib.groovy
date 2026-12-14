@@ -42,7 +42,7 @@ def _getAllToolDefinitions_partNativeRM() {
         ],
         [
             name: "hub_set_native_app",
-            description: "Create, update or drive the native forms of classic Hubitat apps: Room Lighting, Button Controllers and Button Rules, Basic Rules, Notifier, Groups and Scenes, Thermostat Scheduler and Controller, and user or community apps. Omit operation for help; select a write operation without confirm for its schema. create and update run the app's own pages and Done as the browser does. Writes require confirm=true and a recent backup; partial changes can remain. Rule Machine rules use hub_set_rule (create appType rule_machine makes only an empty rule); guide: set_native_app_reference.",
+            description: "Create, update or drive the native forms of classic Hubitat apps: Room Lighting, Button Controllers and Button Rules, Basic Rules, Notifier, Groups and Scenes, Thermostat Scheduler and Controller, and user or community apps. Omit operation for help; select a write operation without confirm for its schema. create and update run the app's own pages and Done as the browser does. Writes require confirm=true and a recent backup; partial changes can remain. A reply too long for the response limit gives its defaults reports as counts. Rule Machine rules use hub_set_rule (create appType rule_machine makes only an empty rule); guide: set_native_app_reference.",
             inputSchema: [type: "object", additionalProperties: false, properties: [operation: [type: "string", enum: ["create", "update", "form"]], appId: [type: "integer", minimum: 1], args: [type: "object"], confirm: [type: "boolean"], bestPracticeKey: [type: "string"]]]
         ],
         [
@@ -1777,22 +1777,53 @@ Map _rmBackupRuleSnapshot(Integer ruleId, String reason, boolean requireNativeEx
 
 // Password-typed and credential-named settings never reach a File Manager snapshot: their values are
 // dropped and their names returned, so a restore can leave the live value alone or ask for it to be re-entered.
-private Set _rmRedactSnapshotPasswords(Map config, Map status) {
+// hidden collects each dropped value -> the marker, for the text that can print it.
+private Set _rmRedactSnapshotPasswords(Map config, Map status, Map hidden = [:]) {
     Set names = [] as Set
+    String marker = _appConfigRedactedMarker()
     if (status?.appSettings instanceof List) status.appSettings.each { row ->
-        if (row instanceof Map && row.name && (row.type?.toString() == 'password' || _appConfigIsSecretSetting(row.name, row.type, row.value))) { names << row.name.toString(); row.value = null }
+        if (row instanceof Map && row.name && (row.type?.toString() == 'password' || _appConfigIsSecretSetting(row.name, row.type, row.value))) {
+            names << row.name.toString()
+            _appConfigMaskedLeaves(row.value, marker, hidden, 1)
+            row.value = null
+        }
     }
     (config?.configPage?.sections ?: []).each { section ->
         (section instanceof Map && section.input instanceof List ? section.input : []).each { input ->
             if (input instanceof Map && input.name && (input.type?.toString() == 'password' || input.name.toString() in names ||
                     _appConfigIsSecretSetting(input.name, input.type, input.value != null ? input.value : input.defaultValue))) {
                 names << input.name.toString()
-                ['value', 'defaultValue'].each { key -> if (input.containsKey(key)) input.put(key, null) }
+                ['value', 'defaultValue'].each { key -> if (input.containsKey(key)) { _appConfigMaskedLeaves(input.get(key), marker, hidden, 1); input.put(key, null) } }
             }
         }
     }
-    if (config?.settings instanceof Map) names.each { config.settings.remove(it) }
+    if (config?.settings instanceof Map) names.each { _appConfigMaskedLeaves(config.settings.remove(it), marker, hidden, 1) }
     names
+}
+
+// A page can print a dropped value in its own text (a paragraph quoting a password input), whatever the Hide
+// setting says, so the value is masked in the page's titles, descriptions, paragraphs, text and link URLs. Restore
+// reads the inputs' schema (name, type, range, pattern, default) and choices, which stay as stored, except that a
+// secret input's value and default were nulled above. This is best effort: a copy elsewhere (a default under the
+// section body, a link's params map, an encoded copy, a number in state) stays. An app can also
+// keep the value in its state, event subscriptions or scheduled jobs. Those of a Rule Machine rule or Button Rule
+// stay as stored, because restore replays that state; another app's are masked at every key, since its state keys
+// (a stored [name: password] map) are the app's own and carry none of a page's meanings.
+private void _rmMaskSnapshotText(Map config, Map status, Map hidden, boolean ruleState) {
+    if (!hidden) return
+    Map mask = [names: [], codes: [], texts: hidden, textsOnly: true]
+    Closure walk
+    walk = { node ->
+        if (node instanceof List) return node.collect { walk.call(it) }
+        if (!(node instanceof Map)) return node
+        node.collectEntries { k, v ->
+            [(k): v instanceof CharSequence ? (k in ['title', 'description', 'paragraph', 'text', 'url'] ? _ruleSecretsMasked(v, mask) : v) : (k == 'options' ? v : walk.call(v))]
+        }
+    }
+    if (config?.configPage != null) config.configPage = walk.call(config.configPage)
+    if (!ruleState && status != null) ['appState', 'eventSubscriptions', 'scheduledJobs'].each { key ->
+        if (status.get(key) != null) status.put(key, _ruleSecretsMasked(status.get(key), mask))
+    }
 }
 
 // The App Cloner export with every password-typed or credential-named setting value nulled; names collects them.
@@ -1897,7 +1928,10 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
     if (config?.app?.appType instanceof Map) {
         ["oauthClientId", "oauthClientSecret", "encryptedPassword", "sourcePassword"].each { config.app.appType.remove(it) }
     }
-    Set redacted = _rmRedactSnapshotPasswords(config, status instanceof Map ? status : null)
+    Map hidden = [:]
+    Set redacted = _rmRedactSnapshotPasswords(config, status instanceof Map ? status : null, hidden)
+    _rmMaskSnapshotText(config, status instanceof Map ? status : null, hidden,
+        detectedAppType == "rule_machine" || _rmIsEditableRuleType(config?.app?.appType?.namespace, config?.app?.appType?.name))
 
     def snapshot = [
         schemaVersion: 1,
@@ -2931,11 +2965,18 @@ Map toolSetNativeApp(Map request) {
     if (operation == 'create') {
         _naValidateCreate(arguments)
         requireDestructiveConfirm(true)
-        return arguments.appType == 'button_rule' ? _naCreateButtonRule(arguments) : _naCreate(arguments)
+        return _naFit(arguments.appType == 'button_rule' ? _naCreateButtonRule(arguments) : _naCreate(arguments))
     }
     _naValidateUpdate(arguments)
     requireDestructiveConfirm(true)
-    return _naUpdate(request.appId.toString().toLong(), arguments)
+    return _naFit(_naUpdate(request.appId.toString().toLong(), arguments))
+}
+
+// A page's defaults reports are the one part of a create or update reply that grows with the page, so past the response
+// limit they are given as counts rather than losing the whole reply, measured after access-token redaction as sent.
+private Map _naFit(Map result) {
+    Map sent = _redactsAccessTokens() ? _redactAccessTokens(result) : result
+    _toolResultEnvelopeBytes(sent) <= _responseSizeLimitBytes() - 2048 ? sent : _nfCountDefaults(sent)
 }
 
 private void _naValidateCreate(Map args) {
@@ -2968,10 +3009,9 @@ private String _naDone(Map context) { ['_action_update|Done|', '_action_previous
 // page as soon as it changes, and the Done is pressed on the page that post renders, so the inputs it
 // reveals save their defaults too. The fields were already checked against the first page.
 // committed: the hub accepted the page's install Done, which it answers with a location; a page it
-// renders again instead means the app's update did not run.
-private Map _naSave(Long id, Map context, Map supplied, String from, boolean existing) {
-    List posted = []
-    List rejected = []
+// renders again instead means the app's update did not run. posted and rejected collect the defaults reports of each
+// post as it returns, so a caller still has them when a later step throws.
+private Map _naSave(Long id, Map context, Map supplied, String from, boolean existing, List posted, List rejected) {
     Map label = [:]
     Map page = context
     Map pending = supplied
@@ -2979,11 +3019,9 @@ private Map _naSave(Long id, Map context, Map supplied, String from, boolean exi
     List revealing = supplied.keySet().findAll { context.get('fields').get(it)?.submitOnChange }.collect { it.toString() }
     if (_naDone(context) && revealing) {
         Map change = _nfPrepare(id, page, pending, null, 'hub_set_native_app')
-        Map answer = _nfExecute(id, change)
+        Map answer = _nfRun(id, change, posted, rejected)
         label = answer.findAll { k, v -> k in ['labelRestored', 'labelLost'] }
         changed = true
-        posted.addAll(change.defaults)
-        rejected.addAll(change.rejected)
         page = _nfContext(id, answer.model, from)
         pending = [:]
     }
@@ -2995,11 +3033,10 @@ private Map _naSave(Long id, Map context, Map supplied, String from, boolean exi
         if (!existing) throw new IllegalArgumentException("The first page accepted ${revealing.join(', ')}, but the page that save rendered needs more before its Done (${refused.message})".toString())
         throw new IllegalArgumentException("${supplied.keySet().join(', ')} saved, but the page that save rendered refused its Done (${refused.message}); its Done was not pressed. Set what it now asks for in another call.".toString())
     }
-    Map answer = (pending || done) ? _nfExecute(id, plan) : null
-    if (answer?.posted) { posted.addAll(plan.defaults); rejected.addAll(plan.rejected) }
+    Map answer = (pending || done) ? _nfRun(id, plan, posted, rejected) : null
     if (answer?.labelRestored || answer?.labelLost) label = answer.findAll { k, v -> k in ['labelRestored', 'labelLost'] }
     [answer: answer, done: done, page: page.page.name?.toString(), committed: done == '_action_update|Done|' && answer?.model?.location != null,
-     wrote: changed || answer?.posted == true, posted: posted, rejected: rejected] + label
+     wrote: changed || answer?.posted == true] + label
 }
 
 // Folds the label repair of a mode write into a create or update result.
@@ -3079,13 +3116,14 @@ private String _naRemoveUnfinished(Long id) {
 
 // A create refused once its child exists: the hub was already written, so the refusal is a result
 // and the child is removed.
-private Map _naRefusedCreate(String type, Long childId, String message, String guide, String advice = null, String note = null) {
+// report: the defaults reports of the app's posts, returned only when the app could not be removed.
+private Map _naRefusedCreate(String type, Long childId, String message, String guide, String advice = null, String note = null, Map report = [:]) {
     String reason = message?.toString()?.replaceFirst(/\.?$/, '.')
     String cleanup = _naRemoveUnfinished(childId)
     if (cleanup == null) return [success: false, appType: type, error: "${reason} The new app was removed, so nothing was created${advice ? '; ' + advice : ''}.".toString(),
         note: "${note ?: 'Correct the arguments and create again.'}${guide}".toString()]
     [success: false, appType: type, appId: childId, error: "${reason} Removing the unfinished app then failed: ${cleanup}".toString(),
-     note: "Delete app ${childId} with hub_delete_native_app before creating again.${guide}".toString()]
+     note: "Delete app ${childId} with hub_delete_native_app before creating again.${guide}".toString()] + report
 }
 
 // Another form operation holds the app or this caller: nothing was read or written.
@@ -3106,7 +3144,7 @@ private Map _naCreate(Map args) {
     try { _nfAcquire(parentId) }
     catch (IllegalStateException busy) { return _naBusy(busy, [appType: type], guide) }
     Long childId = null
-    boolean attempted = false
+    boolean createSent = false
     try {
         Map child = null
         Map supplied = new LinkedHashMap(args.get('fields') ?: [:])
@@ -3130,9 +3168,9 @@ private Map _naCreate(Map args) {
                 return [success: false, appType: type, error: "The ${reg.parentTypeName} page offers no control that creates ${reg.appName}; it offers ${offered ?: 'none'}. Nothing was created.".toString(),
                         note: "Open the ${reg.parentTypeName} app with operation:'form' to see what it offers.${guide}".toString()]
             }
-            Map createPlan = _nfPrepare(parentId, parent, [:], create.controlId, 'hub_set_native_app')
-            attempted = true
-            Map made = _nfExecute(parentId, createPlan)
+            Map plan = _nfPrepare(parentId, parent, [:], create.controlId, 'hub_set_native_app')
+            createSent = true
+            Map made = _nfExecute(parentId, plan)
             if (made.createdMismatch) {
                 // The id is the hub's redirect target, not necessarily an app this call made, so it is reported, never deleted.
                 mcpLog('warn', 'rm-native', "hub_set_native_app create of ${type}: ${made.createdMismatch}; left in place")
@@ -3161,17 +3199,18 @@ private Map _naCreate(Map args) {
                     note: (cleanup == null ? 'The unfinished app was removed; nothing was created.' : "Delete app ${childId} with hub_delete_native_app before creating again.").toString() + guide + unchecked]
         }
         Map saved
-        try { saved = _naSave(childId, child, supplied, null, false) }
+        List posted = [], rejected = []
+        try { saved = _naSave(childId, child, supplied, null, false, posted, rejected) }
         catch (IllegalArgumentException refused) {
             // Only an input the first post revealed can be refused here: that post saved the page, but
             // the Done never ran, so the app is removed like any other refused create.
             List revealing = supplied.keySet().findAll { child.get('fields').get(it)?.submitOnChange }.collect { it.toString() }
             return _naRefusedCreate(type, childId, refused.message, guide,
-                "create without ${revealing.join(', ')} and finish it with update or form".toString())
+                "create without ${revealing.join(', ')} and finish it with update or form".toString(), null, _nfDefaultsReport(posted, rejected))
         } catch (Exception failure) {
             Map masked = _nfFailureLogged(childId, "hub_set_native_app create: saving the first page of new app ${childId} failed".toString(), failure)
             return [success: false, partial: true, appType: type, appId: childId, error: masked.error,
-                    note: "App ${childId} exists and its page may already be saved. Open it with hub_set_native_app(operation:'form', appId:${childId}, args:{steps:[{kind:'open'}]}, confirm:true) to see its state, then finish or delete it; do not create it again.${guide}${masked.unchecked ? ' ' + masked.unchecked : ''}".toString()]
+                    note: "App ${childId} exists and its page may already be saved. Open it with hub_set_native_app(operation:'form', appId:${childId}, args:{steps:[{kind:'open'}]}, confirm:true) to see its state, then finish or delete it; do not create it again.${guide}${masked.unchecked ? ' ' + masked.unchecked : ''}".toString()] + _nfDefaultsReport(posted, rejected)
         }
         boolean refusedDone = saved.done && !saved.committed && saved.done != '_action_done|Done|'
         if (refusedDone) {
@@ -3185,10 +3224,10 @@ private Map _naCreate(Map args) {
             }
             return _naRefusedCreate(type, childId, "The hub rendered the first page again instead of accepting its Done, so the app was not installed" +
                 (asks ? "; the page asks for ${asks.join(', ')}" : ''), guide, null,
-                "Create it through the parent's form, which shows what its first page asks for: hub_set_native_app(operation:'form', appId:${parentId}, args:{steps:[{kind:'open'}]}, confirm:true), then activate its create control.".toString())
+                "Create it through the parent's form, which shows what its first page asks for: hub_set_native_app(operation:'form', appId:${parentId}, args:{steps:[{kind:'open'}]}, confirm:true), then activate its create control.".toString(), _nfDefaultsReport(posted, rejected))
         }
         Map written = saved.wrote ? supplied : [:]
-        Map report = _nfDefaultsReport(saved.posted, saved.rejected)
+        Map report = _nfDefaultsReport(posted, rejected)
         Map back
         try { back = _naReadBack(childId, child, written) }
         catch (Exception failure) {
@@ -3223,11 +3262,7 @@ private Map _naCreate(Map args) {
         }
         result.note = notes.join(' ') + guide
         return result
-    } finally {
-        // Creating a child changes the parent's page, so every caller's form of it ends; a create refused before then leaves them.
-        if (attempted) _nfDropAppContexts(parentId)
-        _nfRelease(parentId)
-    }
+    } finally { _nfForgetApp(parentId, createSent); _nfRelease(parentId) }
 }
 
 private Map _naSetBut(Map context, String name) { context.controls.values().find { it.kind == 'button' && it.stateAttribute == 'setBut' && it.name == name } }
@@ -3251,6 +3286,7 @@ private Map _naCreateButtonRule(Map args) {
     Map backup = null
     boolean attempted = false
     Long openedId = null
+    List posted = [], rejected = []
     try {
         // Before any render, since rendering runs app code; a refused call leaves this baseline, which the next write reuses for an hour.
         backup = _nfBackup(controllerId, controller, null, 'pre-native-create')
@@ -3263,13 +3299,13 @@ private Map _naCreateButtonRule(Map args) {
             if (!add) throw new IllegalArgumentException("Button Controller ${controllerId} renders no Add Button control. Assign its button device first: hub_set_native_app(operation:'update', appId:${controllerId}, args:{fields:{buttonDev:['<device id>']}}, confirm:true).".toString())
             Map addPlan = _nfPrepare(controllerId, context, [:], add.controlId, 'hub_set_native_app')
             attempted = true
-            context = _nfContext(controllerId, _nfExecute(controllerId, addPlan).model)
+            context = _nfContext(controllerId, _nfRun(controllerId, addPlan, posted, rejected).model)
             List offered = context.get('fields').newBut?.options*.value
             if (!(number.toString() in offered)) {
                 // The page's own Cancel leaves add-button mode; a fresh render confirms the controller is as before.
                 Map cancel = context.controls.values().find { it.kind == 'button' && it.name == 'cancelBtn' }
                 if (!cancel) throw new IllegalStateException("The Add Button picker does not offer button ${number} and the page renders no Cancel".toString())
-                _nfExecute(controllerId, _nfPrepare(controllerId, context, [:], cancel.controlId, 'hub_set_native_app'))
+                _nfRun(controllerId, _nfPrepare(controllerId, context, [:], cancel.controlId, 'hub_set_native_app'), posted, rejected)
                 Map after = _nfContext(controllerId, _nfPage(controllerId))
                 String refusal = "The controller's Add Button picker offers buttons ${offered ?: 'none'}, not ${number}; a button already defined is not offered again."
                 if (after.get('fields').containsKey('newBut')) throw new IllegalStateException("${refusal} Its Cancel was pressed, but the controller still renders the Add Button picker".toString())
@@ -3277,10 +3313,10 @@ private Map _naCreateButtonRule(Map args) {
                     throw new IllegalStateException("${refusal} Its Cancel was pressed, but the controller no longer renders its Add Button".toString())
                 }
                 return [success: false, appType: 'button_rule', controllerId: controllerId, buttonNumber: number, event: event, backup: backup,
-                        error: "${refusal} The controller was left unchanged.".toString(),
-                        note: "Cancel was pressed; the controller renders as before. Choose a button number the picker offers.${guide}".toString()]
+                        error: "${refusal} The controller was left unchanged${posted ? ', apart from the page defaults in defaultsPosted' : ''}.".toString(),
+                        note: "Cancel was pressed; the controller renders as before. Choose a button number the picker offers.${guide}".toString()] + _nfDefaultsReport(posted, rejected)
             }
-            _nfExecute(controllerId, _nfPrepare(controllerId, context, [newBut: [number.toString()]], null, 'hub_set_native_app'))
+            _nfRun(controllerId, _nfPrepare(controllerId, context, [newBut: [number.toString()]], null, 'hub_set_native_app'), posted, rejected)
             // The browser reloads the page after the button is chosen; that render carries its rule controls.
             context = _nfContext(controllerId, _nfPage(controllerId))
             setBut = _naSetBut(context, wanted)
@@ -3288,7 +3324,7 @@ private Map _naCreateButtonRule(Map args) {
         }
         Map rulePlan = _nfPrepare(controllerId, context, [:], setBut.controlId, 'hub_set_native_app')
         attempted = true
-        Map answer = _nfExecute(controllerId, rulePlan)
+        Map answer = _nfRun(controllerId, rulePlan, posted, rejected)
         Map opened = answer.navigation ?: _nfNavigation(controllerId, answer.model)
         Long ruleId = opened?.appId == controllerId ? null : opened?.appId
         openedId = ruleId
@@ -3297,7 +3333,7 @@ private Map _naCreateButtonRule(Map args) {
             throw new IllegalStateException('The controller did not open a new Button Rule')
         }
         return [success: true, appId: ruleId, appType: 'button_rule', label: rule.label?.toString(), controllerId: controllerId, buttonNumber: number, event: event, backup: backup,
-         note: "Created button rule ${ruleId}; the controller seeded its trigger (button ${number} ${event}). Author its actions with hub_set_rule(operation:'update', ruleId:${ruleId}, args:{changes:[...]}, confirm:true); it shows as not installed until it has one.${guide}".toString()]
+         note: "Created button rule ${ruleId}; the controller seeded its trigger (button ${number} ${event}). Author its actions with hub_set_rule(operation:'update', ruleId:${ruleId}, args:{changes:[...]}, confirm:true); it shows as not installed until it has one.${guide}".toString()] + _nfDefaultsReport(posted, rejected)
     } catch (Exception failure) {
         if (failure instanceof IllegalArgumentException && !attempted) throw failure
         mcpLogError('rm-native', "hub_set_native_app create: button rule under controller ${controllerId} failed", failure)
@@ -3307,11 +3343,8 @@ private Map _naCreateButtonRule(Map args) {
         partial.note = ("The controller may now hold button ${number} or a new rule" + (openedId != null ? " (it opened app ${openedId})" : '') +
             ". Open it with hub_set_native_app(operation:'form', appId:${controllerId}, args:{steps:[{kind:'open'}]}, confirm:true) before retrying" +
             (backup?.backupKey ? "; hub_restore_backup(backupKey:'${backup.backupKey}') returns it to its state before this call." : '.') + guide).toString()
-        return partial
-    } finally {
-        if (attempted) _nfDropAppContexts(controllerId)
-        _nfRelease(controllerId)
-    }
+        return partial + _nfDefaultsReport(posted, rejected)
+    } finally { _nfForgetApp(controllerId, attempted); _nfRelease(controllerId) }
 }
 
 // What the browser does on an app's page: set the fields, press the page's Done, and on a sub-page
@@ -3356,9 +3389,7 @@ private Map _naUpdate(Long id, Map args) {
         if (page && context.page.name != page) throw new IllegalArgumentException("App ${id} renders no page '${page}' (the hub rendered '${context.page.name}'); hub_get_app_config lists the pages a page links to under page.hrefs. Nothing was written.".toString())
         _nfPrepare(id, context, fields, _naDone(context), 'hub_set_native_app')
         attempted = true
-        Map saved = _naSave(id, context, fields, subPage ? root : null, true)
-        posted.addAll(saved.posted)
-        notPosted.addAll(saved.rejected)
+        Map saved = _naSave(id, context, fields, subPage ? root : null, true, posted, notPosted)
         boolean committed = saved.committed
         String uncommitted = null
         // A Done the hub answered by rendering a page again is a refusal; a page with no Done refused nothing.
@@ -3368,8 +3399,7 @@ private Map _naUpdate(Long id, Map args) {
             Map parent = _nfContext(id, saved.answer.model)
             if (parent.controls.containsKey('_action_update|Done|')) {
                 Map commit = _nfPrepare(id, parent, [:], '_action_update|Done|', 'hub_set_native_app')
-                Map reply = _nfExecute(id, commit)
-                if (reply.posted) { posted.addAll(commit.defaults); notPosted.addAll(commit.rejected) }
+                Map reply = _nfRun(id, commit, posted, notPosted)
                 committed = reply.model?.location != null
                 refused = !committed
                 if (refused) uncommitted = "The hub rendered page '${parent.page.name}' again instead of accepting its Done, so the app's update did not run; open it with operation:'form' to see what it asks for."
@@ -3407,13 +3437,10 @@ private Map _naUpdate(Long id, Map args) {
         return result
     } catch (IllegalArgumentException refused) {
         if (!attempted) throw refused
-        return _naUpdateFailure(id, refused, backup, true, guide)
+        return _naUpdateFailure(id, refused, backup, true, guide) + _nfDefaultsReport(posted, notPosted)
     } catch (Exception failure) {
-        return _naUpdateFailure(id, failure, backup, attempted, guide)
-    } finally {
-        if (attempted) _nfDropAppContexts(id)
-        _nfRelease(id)
-    }
+        return _naUpdateFailure(id, failure, backup, attempted, guide) + _nfDefaultsReport(posted, notPosted)
+    } finally { _nfForgetApp(id, attempted); _nfRelease(id) }
 }
 
 private Map _naUpdateFailure(Long id, Exception failure, Map backup, boolean attempted, String guide) {
@@ -3464,17 +3491,21 @@ hub_set_native_app works on classic Hubitat apps (dynamicPage apps), user and co
 
 ### create
 
-operation:"create" with args:{appType,name?,fields?} does what Apps does: it opens the type's parent app (installing it first when the hub lacks it), presses that page's Create control, fills the new app's first page with fields and presses its Done, which installs the app. name goes to the label input the first page renders (origLabel, name, or the hub's own label field); a type whose first page renders none of them (Button Controller, Basic Rule, Thermostat Scheduler and Controller) refuses name. appType button_controller requires fields.buttonDev and is refused without it before anything is installed. fields are checked against that page before anything is saved: an input it does not render, a button, a disabled input, a bad value or device ID, or a required input left empty for the Done is refused with success:false, and the new app is removed. Inputs that a choice reveals belong to update or form. The result reports appId, label, fieldsApplied, and fieldsNotLanded (with success:false) for any field the hub did not store as written. installed:false means the first page has no Done (Basic Rule: finish it with form). A Done the hub answers by rendering the first page again returns success:false with what that page asks for, and the new app is removed. appType rule_machine makes only an empty rule.
+operation:"create" with args:{appType,name?,fields?} does what Apps does: it opens the type's parent app (installing it first when the hub lacks it), presses that page's Create control, fills the new app's first page with fields and presses its Done, which installs the app. name goes to the label input the first page renders (origLabel, name, or the hub's own label field); a type whose first page renders none of them (Button Controller, Basic Rule, Thermostat Scheduler and Controller) refuses name. appType button_controller requires fields.buttonDev and is refused without it before anything is installed. fields are checked against that page before anything is saved: an input it does not render, a button, a disabled input, a bad value or device ID, or a required input left empty for the Done is refused with success:false, and the new app is removed; if removing it fails, the reply names it in appId with the defaults reports of its posts. Inputs that a choice reveals belong to update or form. The result reports appId, label, fieldsApplied, and fieldsNotLanded (with success:false) for any field the hub did not store as written, and, as update does, defaultsPosted and defaultsNotPosted (as counts when the reply is too long). installed:false means the first page has no Done (Basic Rule: finish it with form). A Done the hub answers by rendering the first page again returns success:false with what that page asks for, and the new app is removed. appType rule_machine makes only an empty rule. Only the appType values listed are created here; another built-in type that discovery lists (Mirror, for one) is added in the hub's Apps page first, then edited with update or form when it has a classic page.
 
-A button_rule takes args:{appType:"button_rule",controllerId,buttonNumber,event} and no name or fields. It runs the Button Controller's own Add Button, the button number, then that event's Create Button Rule control. The controller needs its button device assigned first. A button number the controller does not offer returns success:false after its page's Cancel, with the controller as before and the recovery point taken before the call rendered anything. The controller seeds the trigger; add the actions with hub_set_rule(operation:"update",ruleId:<returned appId>).
+A button_rule takes args:{appType:"button_rule",controllerId,buttonNumber,event} and no name or fields. It runs the Button Controller's own Add Button, the button number, then that event's Create Button Rule control. The controller needs its button device assigned first. A button number the controller does not offer returns success:false after its page's Cancel, with the controller as before and the recovery point taken before the call rendered anything. The controller seeds the trigger; add the actions with hub_set_rule(operation:"update",ruleId:<returned appId>). defaultsPosted and defaultsNotPosted report the defaults the controller's own page posts sent, on success and failure alike.
 
 ### update
 
-operation:"update" with args:{fields:{input name:value},page?} opens the page (the default page, or page), sets the fields and presses that page's Done. hub_get_app_config shows a page's inputs, their values and, under page.hrefs, the pages it links to. A sub-page's Done returns to the root page, whose Done then commits the app and re-initializes it, as the browser's Done does; learning the root page's name renders the app's default page first, so a stateful wizard whose default page resets its progress is driven with operation:'form' and open.from instead. The read-back renders the page that was written. A page that names both a next and a done page has that Done pressed, which the hub answers by saving and rendering the page again (committed:false). A submitOnChange input posts the page first, as the browser does, and the Done is pressed on the page that post renders; if that page asks for a required input it revealed, the call stops before the Done, reports partial and says what was saved. Inputs not given keep their stored values; unset inputs with a page default save that default (defaultsPosted). Device inputs take device IDs (a list for a multiple input) or the {id:label} map hub_get_app_config returns; a multi-select enum takes a list; a mode input takes mode IDs as the page's options list them. A field the page does not render, a button, a disabled input, a bad value or device ID, or a required input left empty is refused before anything is written. An input that appears only after another choice needs that choice saved by an earlier update, or a form workflow. The result reports fieldsApplied and fieldsNotLanded (with success:false) from one read-back after the Done, and committed:false when the app's own Done did not run: with a note when the page renders none, and with success:false and the reason as error when the hub rendered the page again instead of accepting the Done (fieldsApplied still lists what it stored). A written input that the page no longer renders after the save, and that the app did not store, is listed under fieldsConsumed without failing the call: the app's own code used the value (a table editor adding a row, for one), so read the page to see the effect.
+operation:"update" with args:{fields:{input name:value},page?} opens the page (the default page, or page), sets the fields and presses that page's Done. hub_get_app_config shows a page's inputs, their values and, under page.hrefs, the pages it links to. A sub-page's Done returns to the root page, whose Done then commits the app and re-initializes it, as the browser's Done does; learning the root page's name renders the app's default page first, so a stateful wizard whose default page resets its progress is driven with operation:'form' and open.from instead. The read-back renders the page that was written. A page that names both a next and a done page has that Done pressed, which the hub answers by saving and rendering the page again (committed:false). A submitOnChange input posts the page first, as the browser does, and the Done is pressed on the page that post renders; if that page asks for a required input it revealed, the call stops before the Done, reports partial and says what was saved. Inputs not given keep their stored values; unset inputs with a page default save that default (defaultsPosted; a default the page refuses is listed in defaultsNotPosted with its reason, once per distinct field and reason). A failure reply lists the defaults of each post that returned before it failed, and a reply too long for the response limit gives the defaults reports as counts (defaultsPostedCount, defaultsNotPostedCount). Device inputs take device IDs (a list for a multiple input) or the {id:label} map hub_get_app_config returns; a multi-select enum takes a list; a mode input takes mode IDs as the page's options list them. A field the page does not render, a button, a disabled input, a bad value or device ID, or a required input left empty is refused before anything is written. An input that appears only after another choice needs that choice saved by an earlier update, or a form workflow. The result reports fieldsApplied and fieldsNotLanded (with success:false) from one read-back after the Done, and committed:false when the app's own Done did not run: with a note when the page renders none, and with success:false and the reason as error when the hub rendered the page again instead of accepting the Done (fieldsApplied still lists what it stored). A written input that the page no longer renders after the save, and that the app did not store, is listed under fieldsConsumed without failing the call: the app's own code used the value (a table editor adding a row, for one), so read the page to see the effect.
 
 Each update first takes a recovery point, before it renders any page: an exact export for a Rule Machine rule, otherwise a File Manager baseline of the app, reused for one hour unless every-write backups are on, and none while pre-edit backups are off. backup.backupKey restores it with hub_restore_backup.
 
 ### form
 
-operation:"form" with args:{steps:[...],optionsFor?} runs the native form engine on any enabled classic app. Steps, control IDs, validation, limits and result keys are those of Native Rule Forms in set_rule_reference, with appId in place of ruleId. While pre-edit backups are on (the default), a workflow takes the same recovery point as update before its first render. Protected and disabled apps are refused. A create_child control works only for built-in child app types.'''
+operation:"form" with args:{steps:[...],optionsFor?,controlsFor?} runs the native form engine on any enabled classic app. Steps, control IDs, validation, limits and result keys are those of Native Rule Forms in set_rule_reference, with appId in place of ruleId. While pre-edit backups are on (the default), a workflow takes the same recovery point as update before its first render. Protected and disabled apps are refused. A create_child control works only for built-in child app types.
+
+### Room Lighting
+
+The devices are the mainPage input roomDevsL: a list of device IDs, or the {id:label} map hub_get_app_config returns for it. Lighting periods are set on onDevicesPage: schedTypeL picks No Periods, Hub Modes or Time Periods, and Hub Modes reveals modes (required, mode IDs). What each device does in each period is not a setting but buttons on onDevicesPage, kept in the app's state, so update cannot set them. A form open of onDevicesPage returns each of them as a control: its controlId, and a title naming the device and what the button sets, with the current state where the app shows it ("... Will Be Activated" or "... Will Not Be Activated"); the controlId names the device ID and the period, which under Hub Modes is the mode ID (sw%7E<device>%7E<mode>|| is the button that switches whether a device is activated in a mode). Each press flips the setting. When the reply shortens the titles or lists only controlIds, open the page again with the buttons you need, and its Done, named in controlsFor. Run them with form: open onDevicesPage with from:"mainPage", activate the controls, then _action_previous|Done| (expectPage onDevicesPage) and _action_update|Done| (expectPage mainPage), activating those exact controlIds. When that open's step has retained:false (and the reply notRetained), the page is not kept between calls (see Native Rule Forms), so send all of those steps in one call; a call holds at most 16 steps, so more than 13 presses go in several calls, each with its own open and both Dones. After an interrupted call, read the page again before pressing: a press that already landed would be undone by pressing it again.'''
 }
