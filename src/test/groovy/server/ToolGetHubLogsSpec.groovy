@@ -16,8 +16,8 @@ import spock.lang.Shared
  * hub's time zone (UTC in this harness), and a kitchen-sink combined-filter
  * scenario.
  *
- * Filter pipeline (in order): scope (hub-side) -> level -> pattern ->
- * patterns -> time-window (since/until) -> limit -> cursor.
+ * Filter pipeline (in order): scope (hub-side) -> level -> pattern and
+ * patterns (combined by patternMode) -> time-window (since/until) -> limit -> cursor.
  *
  * Note on regex compile-count testing (Pre2): pinning that Pattern.compile
  * is called once per pattern (not per log entry) via a static metaClass
@@ -370,11 +370,9 @@ class ToolGetHubLogsSpec extends ToolSpecBase {
         result.entries[0].message == 'foo and bar both'
     }
 
-    def "pattern and patterns both apply when both are set"() {
+    def "pattern counts as one more entry of patterns, combined by patternMode"() {
         given:
         settingsMap.enableRead = true
-        // pattern requires 'ERROR', patterns[any] requires 'foo' or 'bar'
-        // Only 'ERROR: foo' satisfies both
         registerLogs([
             'App 1\tinfo\tERROR: foo\t2026-04-19 10:00:00.000\ttype',
             'App 1\tinfo\tERROR: baz\t2026-04-19 10:00:01.000\ttype',
@@ -382,11 +380,12 @@ class ToolGetHubLogsSpec extends ToolSpecBase {
         ])
 
         when:
-        def result = script.toolGetHubLogs([pattern: 'ERROR', patterns: ['foo', 'bar']])
+        def any = script.toolGetHubLogs([pattern: 'ERROR', patterns: ['foo', 'bar']])
+        def all = script.toolGetHubLogs([pattern: 'ERROR', patterns: ['foo'], patternMode: 'all'])
 
-        then: 'only the entry satisfying BOTH conditions is returned'
-        result.entries.size() == 1
-        result.entries[0].message == 'ERROR: foo'
+        then: 'any returns rows matching one of them; all returns rows matching every one'
+        any.entries*.message as Set == ['ERROR: foo', 'ERROR: baz', 'foo ok'] as Set
+        all.entries*.message == ['ERROR: foo']
     }
 
     // ==================== since / until ====================
