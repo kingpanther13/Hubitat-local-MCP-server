@@ -537,7 +537,7 @@ class ToolModeSpec extends ToolSpecBase {
         then:
         (thrown != null) == raises
         formMap('NATIVE_FORM_CONTEXTS').isEmpty() && formMap('NATIVE_FORM_OVERSIZED').isEmpty()
-        entries.any { it.entry.level == 'info' && it.entry.message == "Dropped 2 kept form page(s) of every caller: a rename or delete of mode 'Night' may have landed" }
+        entries.any { it.entry.level == 'info' && it.entry.message == "Dropped 2 kept form page(s) of every caller: a rename or delete of mode 'Night' (id 2) may have landed" }
 
         cleanup:
         ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_OVERSIZED'].each { formMap(it).clear() }
@@ -545,8 +545,10 @@ class ToolModeSpec extends ToolSpecBase {
         where:
         label                        | lost  | raises | args
         'rename that landed'         | false | false  | [action: 'rename', mode: 'Night', name: 'Evening']
+        'rename by id'               | false | false  | [action: 'rename', mode: '2', name: 'Evening']
         'rename with no reply'       | true  | true   | [action: 'rename', mode: 'Night', name: 'Evening']
         'delete that landed'         | false | false  | [action: 'delete', mode: 'Night', confirm: true]
+        'delete by id'               | false | false  | [action: 'delete', mode: '2', confirm: true]
         'delete with a failed reply' | true  | false  | [action: 'delete', mode: 'Night', confirm: true]
     }
 
