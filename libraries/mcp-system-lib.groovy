@@ -1063,12 +1063,15 @@ def toolManageMode(args) {
             if (!name) throw new IllegalArgumentException("name (the new mode name) is required to rename a mode")
             if (modeId == null) throw new IllegalArgumentException("mode not found: '${args?.mode}'. Pass a mode id or current name (from hub_list_modes).")
             def body = args?.icon ? [id: modeId, name: name, icon: args.icon.toString()] : [id: modeId, name: name]
-            return _modeWriteResult("rename", _modePost("/modes/jsonUpdate", body))
+            // A form page's mode selector lists every mode, so kept pages go once the rename may have landed.
+            try { return _modeWriteResult("rename", _modePost("/modes/jsonUpdate", body)) }
+            finally { _nfForgetAllApps(args.mode.toString(), 'mode') }
         case "delete":
             def modeId = _resolveModeId(args?.mode)
             if (modeId == null) throw new IllegalArgumentException("mode not found: '${args?.mode}'. Pass a mode id or name (from hub_list_modes).")
             requireDestructiveConfirm(args.confirm)
-            return _modeDelete(modeId)
+            try { return _modeDelete(modeId) }
+            finally { _nfForgetAllApps(args.mode.toString(), 'mode') }
         case "activate":
             return _modeActivate(args?.mode?.toString()?.trim())
         default:

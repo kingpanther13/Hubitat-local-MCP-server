@@ -6977,6 +6977,7 @@ preferences {
     page(name: "bigPage")
     page(name: "keptPage")
     page(name: "widePage")
+    page(name: "densePage")
     page(name: "closedPage")
     page(name: "failPage")
 }
@@ -7008,6 +7009,14 @@ def widePage() {
             (0..<180).each { i ->
                 input "w${i}", "button", title: "\\"W${i}\\" " + ('"q" ' * 100) + (state.pressed == "w${i}" ? "Is Pressed" : "Not Pressed")
             }
+        }
+    }
+}
+
+def densePage() {
+    dynamicPage(name: "densePage", title: "Many short buttons", install: true, uninstall: true) {
+        section {
+            (0..<240).each { i -> input "dense_activation_toggle_${i}", "button", title: "D${i}" }
         }
     }
 }
@@ -7068,7 +7077,7 @@ def updated() {}
     def test_set_native_app_form_replies_past_the_response_limit(self) -> None:
         # Form replies the server would replace whole for their size, losing which steps ran, on one throwaway app
         # whose pages are opened with page:. bigPage is too large to keep and its compact reply too large to send;
-        # keptPage and widePage are kept but their replies are too large; closedPage's Done closes the form with
+        # keptPage and widePage are kept but their replies are too large; densePage is kept only in compact form; closedPage's Done closes the form with
         # every input's default refused; failPage, once armed, fails with an error too long for one reply.
         made: dict = {}
         try:
@@ -7143,6 +7152,16 @@ def updated() {}
             assert wide_again.get("success") is True and w5.endswith("Is Pressed") and len(w5) > 63, \
                 f"pressing w5 against the kept page should show its whole new title: {sorted(wide_again)} {w5[-40:]!r}"
 
+            # densePage: 240 buttons whose descriptors, kept with every entry, would pass the 24 KiB bound; kept
+            # compactly, the page is kept, and a later call presses one of them against it.
+            dense = self._native_app("form", {"steps": [{"kind": "open", "page": "densePage"}]}, app_id, tolerant=True)
+            assert dense.get("success") is True and "notRetained" not in dense and [s.get("retained", True) for s in dense.get("completed") or []] == [True], \
+                f"densePage should be kept: {dense.get('notRetained')} {dense.get('completed')}"
+            dense_again = self._native_app("form", {"steps": [{"kind": "submit", "expectPage": "densePage", "activate": "dense_activation_toggle_7||"}]},
+                                           app_id, tolerant=True)
+            assert dense_again.get("success") is True and app_state().get("pressed") == "dense_activation_toggle_7", \
+                f"pressing against the kept densePage failed: {sorted(dense_again)} {app_state().get('pressed')!r}"
+
             # closedPage: its Done closes the form; the default of each of its 250 long-named inputs is not an option,
             # so none is posted (the hub refused a Done posting them all) and each is reported, and the closed reply
             # gives those reports as counts.
@@ -7182,7 +7201,8 @@ def updated() {}
     def test_set_native_app_form_cut_error_hides_tokens(self) -> None:
         """A client token always reads access tokens hidden. failPage's error is too long for one reply, so it is cut
         in the middle, and the cut drops the clientTokens name that marks the token after it; the token is hidden
-        anyway. Ephemeral lane only: the client token is a live secret, scrubbed there."""
+        anyway. The client token is also the second caller whose submit drops the suite's kept page. Ephemeral lane
+        only: the client token is a live secret, scrubbed there."""
         def manage(operation: dict) -> Any:
             return self.client.call_tool("hub_manage_mcp", {"tool": "hub_update_mcp_settings",
                                          "args": {"clientToken": operation, "confirm": True}})
@@ -7210,6 +7230,16 @@ def updated() {}
             # The token's place in the kept tail holds the marker, so the cut kept it and the token was hidden.
             assert '"token":"***redacted (access token)***"' in error, f"the kept tail should hold the hidden token: {error[-200:]!r}"
             assert "c0ffee00-1111-2222-3333-444455556666" not in json.dumps(result), f"the token survived the cut: {error[-200:]!r}"
+            # A submit by one caller drops every other caller's kept page of the app, so the suite's own page is refused next.
+            mine = self._native_app("form", {"steps": [{"kind": "open", "page": "keptPage"}]}, app_id, tolerant=True)
+            assert mine.get("success") is True and not mine.get("closed") and "oversizedNote" not in mine, f"keptPage should be kept: {sorted(mine)}"
+            theirs = client.call_tool_result("hub_manage_native_rules_and_apps", {"tool": "hub_set_native_app", "args": {
+                "operation": "form", "appId": int(app_id), "args": {"steps": [{"kind": "open", "page": "keptPage"},
+                    {"kind": "submit", "expectPage": "keptPage", "activate": "press||"}]}, "confirm": True}})
+            assert theirs.get("success") is True, f"the client token's press failed: {sorted(theirs)}"
+            stale = self._native_app("form", {"steps": [{"kind": "submit", "expectPage": "keptPage", "activate": "press||"}]}, app_id, tolerant=True)
+            assert stale.get("success") is False and stale.get("reopenRequired") is True and stale.get("partial") is False \
+                and "Open the native form first" in str(stale.get("error")), f"another caller's submit should drop this caller's page: {stale}"
         finally:
             # Best-effort, like the other cleanups, so it never hides the test's own failure: a client left behind (a
             # failed revoke, or a create whose reply was lost) is revoked by the next run's sweep of this label above.
@@ -13944,6 +13974,8 @@ def updated() {}
         self.created_variable_names.extend([ren_name, ren_new, ren_taken])
         ren_rule = None
         mesh_shared = False
+        form_mode = f"{PREFIX}FormMode_{time.time_ns() % 10**6}"
+        mode_left = None
         try:
             for made_name, made_value in ((ren_name, "before-rename"), (ren_taken, "taken")):
                 made_ren = self.client.call_tool("hub_manage_variables", {
@@ -13993,6 +14025,22 @@ def updated() {}
                 assert "Open the native form first" in str(other_stale.get("error")) and other_stale.get("reopenRequired") is True \
                     and other_stale.get("partial") is False, \
                     f"a kept page of a rule that does not use the variable survived its {change}: {other_stale}"
+            # A mode selector on any page lists every mode, so a mode rename or delete drops kept pages the same way.
+            mode_left = form_mode
+            made_mode = self.client.call_tool("hub_manage_mode", {"action": "create", "name": form_mode})
+            assert made_mode.get("success") is True, f"mode fixture {form_mode} create failed: {made_mode}"
+            for change, change_args in (("rename", {"action": "rename", "mode": form_mode, "name": f"{form_mode}2"}),
+                                        ("delete", {"action": "delete", "mode": f"{form_mode}2", "confirm": True})):
+                reopened = self.client.call_tool("hub_set_rule", {"operation": "form", "ruleId": int(ren_rule),
+                    "args": {"steps": [{"kind": "open"}]}, "confirm": True})
+                assert reopened.get("success") is True and reopened.get("closed") is not True, f"reopen before the mode {change} failed: {sorted(reopened)}"
+                changed = self.client.call_tool("hub_manage_mode", change_args)
+                assert changed.get("success") is True, f"the mode {change} failed: {changed}"
+                mode_left = None if change == "delete" else f"{form_mode}2"
+                mode_stale = self.client.call_tool_failure("hub_set_rule", {"operation": "form", "ruleId": int(ren_rule),
+                    "args": {"steps": [{"kind": "submit", "expectPage": reopened["page"]["name"]}]}, "confirm": True})
+                assert "Open the native form first" in str(mode_stale.get("error")) and mode_stale.get("reopenRequired") is True \
+                    and mode_stale.get("partial") is False, f"a kept page survived the mode {change}: {mode_stale}"
             moved = self.client.call_tool("hub_manage_variables", {
                 "tool": "hub_get_variable", "args": {"name": ren_new}})
             assert moved.get("source") == "hub" and moved.get("value") == "before-rename", f"the renamed variable lost its value: {moved}"
@@ -14051,6 +14099,11 @@ def updated() {}
                     self.client.call_tool("hub_set_variable", {"name": ren_new, "meshShared": False})
                 except Exception as exc:
                     print(f"[WARN] unsharing {ren_new} failed: {exc}")
+            if mode_left:
+                try:
+                    self.client.call_tool("hub_manage_mode", {"action": "delete", "mode": mode_left, "confirm": True})
+                except Exception as exc:
+                    print(f"[WARN] deleting mode {mode_left} failed: {exc}")
             if ren_rule is not None:
                 self._delete_native(ren_rule)
             for n in (ren_name, ren_new, ren_taken):

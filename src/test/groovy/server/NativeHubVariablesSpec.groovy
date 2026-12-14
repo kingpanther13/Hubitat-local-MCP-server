@@ -1511,25 +1511,6 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         'delete' | 'Counter' | '/hub2/variables/'       | { s -> s.toolDeleteHubVariable([confirm: true, name: 'Counter']) }
     }
 
-    def 'a rename drops every kept form page again after its Done presses, so a page opened during them is not kept'() {
-        given:
-        seed('old', 'Number', 7, [[id: 50, label: 'Porch']])
-        app('50', 'Porch', [subscriptions: ['variable:old']])
-        keepFormPages()
-        doneReply = { Map app ->
-            app.subscriptions = ['variable:new']
-            formMap('NATIVE_FORM_CONTEXTS')['d|50'] = [appId: 50L, page: [name: 'p'], expires: System.currentTimeMillis() + 300000L]
-            [status: 200, data: '{"status":"success"}']
-        }
-        when:
-        script.toolSetVariable([name: 'old', newName: 'new'])
-        then:
-        donePosts().size() == 1
-        formMap('NATIVE_FORM_CONTEXTS').isEmpty()
-        cleanup:
-        ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_OVERSIZED'].each { formMap(it).clear() }
-    }
-
     def 'a hub variable delete that may have landed drops every caller\'s kept form page of every app: #label'() {
         given:
         seed('Counter')

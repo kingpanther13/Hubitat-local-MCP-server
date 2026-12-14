@@ -2208,65 +2208,72 @@ class NativeFormsSpec extends ToolSpecBase {
         cachedContexts().isEmpty()
     }
 
-    def 'a page read while every caller\'s pages are dropped is refused at every submit that starts after the drop until reopened, in a later call or the same one, and asks for the reopen'() {
-        given: 'the drop lands while the open is reading its page, so the open holds a page read before it'
-        boolean dropOnRead = true
-        script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30, boolean retry = false ->
-            calls << [path: path, query: query]
-            if (dropOnRead && path.startsWith('/installedapp/configure/json/')) {
-                dropOnRead = false
-                script._nfForgetAllApps('v')
-            }
-            JsonOutput.toJson(path == '/device/listJson' ? devices : model)
-        }
+    def 'a submit drops every other caller\'s kept page of the app, a refused submit drops none, and the submitting caller keeps the page it gets back'() {
+        given:
+        assert open().success
+        script.callerClient = [id: 'second']
+        assert open().success
         when:
-        def opened = open()
-        int keptAfterOpen = cachedContexts().size()
-        def later = submit([count: 1])
-        def again = submit([count: 1])
-        int keptAfterRefusals = cachedContexts().size()
-        dropOnRead = true
-        def sameCall = script.toolCallAppForm([appId: 42, confirm: true, steps: [[kind: 'open'], [kind: 'submit', expectPage: 'edit', fields: [count: 1]]]])
+        def refused = submit([noSuchField: 1])
+        script.callerClient = null
+        def first = submit([count: 1])
+        script.callerClient = [id: 'second']
+        def second = submit([count: 2])
+        script.callerClient = null
+        def firstAgain = submit([count: 3])
         then:
-        opened.success && opened.completed == [[kind: 'open', page: 'edit']] && keptAfterOpen == 1
-        later.success == false && later.error == stale
-        later.reopenRequired == true && later.partial == false && later.completed == []
-        again.error == stale && again.reopenRequired == true && keptAfterRefusals == 1
-        sameCall.success == false && sameCall.completed == [[kind: 'open', page: 'edit']] && sameCall.error == stale
-        sameCall.reopenRequired == true
-        !calls*.path.contains('/installedapp/update/json')
-        where:
-        stale = "This page was read while a hub variable may have been renamed or deleted, so its options may be stale; open it again. See Native Rule Forms in hub_get_tool_guide(section='set_rule_reference')."
+        refused.error == 'Field is not present on the current native page: noSuchField'
+        first.success && firstAgain.success
+        second.success == false && second.error == 'Open the native form first; its context has expired or is unavailable'
+        second.reopenRequired == true && second.partial == false && second.completed == []
+        calls.findAll { it.path == '/installedapp/update/json' }*.body*.get('settings[count]') == ['1', '3']
     }
 
-    def 'a submit already under way when every caller\'s pages are dropped still posts, and the page it returns is refused at the next submit'() {
-        given: 'the drop lands while the submit is posting'
-        model.configPage.sections[0].input << [element: 'input', name: 'luxOff', type: 'number', defaultValue: 100]
-        assert open().success
-        boolean dropOnPost = true
-        script.metaClass.hubInternalPostFormRaw = { String path, String encoded, int timeout = 420, boolean retry = false ->
-            calls << [path: path, body: decodeForm(encoded)]
-            if (dropOnPost && path == '/installedapp/update/json') {
-                dropOnPost = false
-                script._nfForgetAllApps('v')
-            }
-            [status: 200, data: JsonOutput.toJson(model)]
-        }
+    def 'a kept page is stored compactly and restored as the page it was read from'() {
+        given:
+        model.defaultFields = true
+        model.configPage.sections[0].input.addAll([
+            [element: 'input', name: 'flag', type: 'bool', defaultValue: false],
+            [element: 'input', name: 'dl', type: 'download-text', filename: 'f.txt', filecontent: 'x'],
+            [element: 'input', name: 'locked', type: 'button', title: 'Locked', disabled: true],
+            [element: 'input', name: 'room|a b', type: 'button', title: 'Odd name', state: 'st|1']])
+        Map context = script._nfContext(42L, model)
         when:
-        def raced = submit([count: 1])
-        int keptAfterRace = cachedContexts().size()
-        def next = submit([count: 2])
+        script._nfCache('k', context)
+        Map cached = cachedContexts().k
+        Map kept = script._nfKept(cached)
         then:
-        raced.success && raced.completed == [[kind: 'submit', page: 'edit']]
-        raced.defaultsPosted == ['luxOff']
-        keptAfterRace == 1
-        next.success == false && next.error == stale
-        next.reopenRequired == true && next.partial == false && next.completed == []
-        calls.count { it.path == '/installedapp/update/json' } == 1
-        calls.find { it.path == '/installedapp/update/json' }.body['settings[count]'] == '1'
-        calls.find { it.path == '/installedapp/update/json' }.body['settings[luxOff]'] == '100'
-        where:
-        stale = "This page was read while a hub variable may have been renamed or deleted, so its options may be stale; open it again. See Native Rule Forms in hub_get_tool_guide(section='set_rule_reference')."
+        cached.controls['apply||clicked'] == [submitOnChange: true]
+        cached.controls.values().every { c -> !c.containsKey('name') && !c.containsValue(false) && !c.containsValue(null) }
+        cached.fields.values().every { d -> !d.containsKey('name') && d.every { k, v -> v != null && (v != false || k in ['supported', 'defaultValue']) } || d.containsKey('value') }
+        cached.fields.flag.defaultValue == false
+        kept.fields.keySet() == context.fields.keySet()
+        context.fields.every { name, field ->
+            Map back = kept.fields[name]
+            ['name', 'type', 'multiple', 'required', 'supported', 'device', 'disabled', 'present', 'capability', 'ignore', 'range', 'min', 'max', 'step', 'pattern', 'appField', 'sidecars', 'hubDefault', 'navProblem'].every { (back[it] ?: null) == (field[it] ?: null) } &&
+                back.containsKey('defaultValue') == field.containsKey('defaultValue') && back.defaultValue == field.defaultValue &&
+                back.optionKeys == field.options?.collect { it.value }
+        }
+        kept.fields.dl.supported == false && kept.fields.enabled.supported == true
+        kept.controls.keySet() == context.controls.keySet()
+        context.controls.every { id, control ->
+            Map back = kept.controls[id]
+            ['name', 'value', 'stateAttribute', 'kind', 'params', 'page'].every { (back[it] ?: null) == (control[it] ?: null) } &&
+                back.submitOnChange == (control.submitOnChange == true) && back.disabled == (control.disabled == true)
+        }
+    }
+
+    def 'a page whose full descriptors would pass the byte bound is kept in compact form and submitted against in a later call'() {
+        given: 'Room Lighting sized: 240 per-mode buttons'
+        addButtons(240, 'capDevs_activation_toggle_')
+        when:
+        def opened = open()
+        def pressed = submit([:], 'capDevs_activation_toggle_17||')
+        then:
+        opened.success && !opened.notRetained && opened.completed == [[kind: 'open', page: 'edit']]
+        cachedContexts().values().first().bytes <= 24576
+        pressed.success
+        calls.find { it.path == '/installedapp/btn' }.body == [id: '42', name: 'capDevs_activation_toggle_17', 'settings[capDevs_activation_toggle_17]': 'clicked', 'capDevs_activation_toggle_17.type': 'button']
     }
 
     def 'a field the kept page does not have is refused without asking for a reopen, and the page is still submitted against after'() {
@@ -2669,13 +2676,14 @@ class NativeFormsSpec extends ToolSpecBase {
         when:
         script.callerClient = [id: '9']
         def full = open()
+        Set afterRefusal = new LinkedHashSet(cachedContexts().keySet())
         script.callerClient = [id: '1']
         def retained = submit()
         then:
         !full.success
         full.error.contains('capacity')
+        afterRefusal == before.keySet()
         retained.success
-        cachedContexts().keySet() == before.keySet()
     }
 
     def 'one caller cannot replace a workflow while its native render is active'() {
