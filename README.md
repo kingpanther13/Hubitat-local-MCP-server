@@ -1028,6 +1028,7 @@ Have an idea or a feature request? [Open an issue](https://github.com/kingpanthe
 
 ## Version History
 
+- **v5.4.5** - chore(deps): update dependency renovate to v45 ([#654](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/654), @app/renovate); chore(deps): update gradle to v9.9.4 ([#653](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/653), @app/renovate); feat: hub_update_mcp_settings writes every app setting except the UI-only ones. PRs: [#654](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/654), [#653](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/653), [#656](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/656)
 - **v5.4.4** - fix: form calls no longer mark request headers unreadable, and each branch publishes its release files in its own group. PRs: [#655](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/655)
 - **v5.4.3** - fix: mask URL secrets in device tools and printed passwords in pre-edit snapshots; fix: native forms run a page too large to keep within the call that opened it (Room Lighting per-mode settings). PRs: [#625](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/625), [#620](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/620)
 - **v5.4.2** - fix: hub_get_logs pattern combines with patterns; relative ages take seconds and '-'; hub_get_info guide notes. PRs: [#639](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/639)
