@@ -860,11 +860,16 @@ def toolCreateConnector(args) {
         ]
         if (!requestedType) return already
         // Only the Hub Variables model names the existing connector's type.
-        def existingType
-        try { existingType = _hubVarsNativeRow(_hubVarsNativeModel(), name).connectorType?.toString() }
+        def existingRow
+        try { existingRow = _hubVarsNativeRow(_hubVarsNativeModel(), name) }
         catch (Exception e) {
             return _hubVarsNativeFailure("hub_create_connector", "'${name}' already has a connector (deviceId=${existing.deviceId}), and its type could not be read to compare with '${requestedType}': ${e.message ?: e.class.simpleName}", true)
         }
+        def offered = existingRow.connectorOptions
+        if (offered instanceof List && !offered.isEmpty() && !offered.any { it?.toString()?.equalsIgnoreCase(requestedType) }) {
+            throw new IllegalArgumentException("Unsupported connector type '${requestedType}' for '${name}'. The hub offers: ${offered.join(', ')}. See hub_get_tool_guide(section='variables').")
+        }
+        def existingType = existingRow.connectorType?.toString()
         if (existingType?.equalsIgnoreCase(requestedType)) return already + [connectorType: existingType]
         return _hubVarsFailureWithNote("hub_create_connector",
             "'${name}' already has a ${existingType ? "'${existingType}' " : ''}connector (deviceId=${existing.deviceId}), not '${requestedType}'.",

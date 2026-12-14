@@ -306,6 +306,19 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         'a different type'            | [confirm: true, name: 'Counter', connectorType: 'Dimmer']   | false     | 'Variable'
     }
 
+    def 'a connector create for a variable that already has one refuses a type the hub does not offer, before any write'() {
+        given:
+        seed('Counter')
+        seedConnector('Counter', 'Variable')
+        when:
+        script.toolCreateConnector([confirm: true, name: 'Counter', connectorType: 'Dimer'])
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message == "Unsupported connector type 'Dimer' for 'Counter'. The hub offers: Variable, Dimmer. See hub_get_tool_guide(section='variables')."
+        posts().isEmpty()
+        variables.Counter.nativeRow.connectorType == 'Variable'
+    }
+
     def 'a connector create that cannot read the existing connector\'s type changes nothing'() {
         given:
         seed('Counter')
@@ -764,9 +777,10 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         posts()*.path == ['/hub2/variables/create', '/hub2/variables/remove']
     }
 
-    def 'via dispatch: an unoffered connectorType is a validation error with no POST'() {
+    def 'via dispatch: an unoffered connectorType is a validation error with no POST: #label'() {
         given:
         seed('Counter')
+        if (hasConnector) seedConnector('Counter', 'Variable')
         when:
         def response = mcpDriver.callTool('hub_create_connector', [confirm: true, name: 'Counter', connectorType: 'Volume'])
         then:
@@ -776,6 +790,10 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         inner.success == false
         inner.error.contains('The hub offers: Variable, Dimmer')
         posts().isEmpty()
+        where:
+        label                       | hasConnector
+        'no connector yet'          | false
+        'a connector already there' | true
     }
 
     def 'via dispatch: a connector of another type is refused with no POST'() {
@@ -1565,6 +1583,7 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         meshJson = [sharedHubVariables: [], localLinkedHubVariables: [], availableLinkedHubVariables: [[hubId: 'HUB-A', name: 'porch temp', linkedLocally: false]]]
         script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30 ->
             assert path == '/hub2/hubMeshJson'
+            if (done && unreadableAfter) return 'not json'
             JsonOutput.toJson(done
                 ? [localLinkedHubVariables: [[name: 'porch temp on Peer', sourceVarName: 'porch temp', sourceHubId: 'HUB-A']], availableLinkedHubVariables: []]
                 : meshJson)
@@ -1577,10 +1596,12 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         cleanup:
         ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_OVERSIZED'].each { formMap(it).clear() }
         where:
-        label                     | takes | failure                                  | succeeded | kept
-        'it linked'               | true  | null                                     | true      | []
-        'it linked with no reply' | true  | new RuntimeException('Read timed out')   | true      | []
-        'it was a silent no-op'   | false | null                                     | false     | ['a|50', 'b|50', 'a|77']
+        label                                       | takes | unreadableAfter | failure                                | succeeded | kept
+        'it linked'                                 | true  | false           | null                                   | true      | []
+        'it linked with no reply'                   | true  | false           | new RuntimeException('Read timed out') | true      | []
+        'the mesh list is unreadable afterwards'    | true  | true            | null                                   | true      | []
+        'no reply and an unreadable mesh list'      | true  | true            | new RuntimeException('Read timed out') | false     | []
+        'it was a silent no-op'                     | false | false           | null                                   | false     | ['a|50', 'b|50', 'a|77']
     }
 
     def 'a rename\'s drop of the kept form pages is logged at the default log level'() {

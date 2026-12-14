@@ -8243,7 +8243,9 @@ private String _redactSecretsInPath(String path) {
  * client escapes a '?' in `path` into literal path content. Probed live on fw 2.5.0.159: EXACT
  * routes 404 (/app/updateOAuth, /device/updateLabel, /device/setShowOnHome) while WILDCARD routes
  * MASK it by absorbing the junk into their path-parameter. The query map also URL-encodes, so
- * pre-encoding a value double-encodes it. RETHROW CONTRACT: a degrading catch must rethrow
+ * pre-encoding a value double-encodes it. The client re-encodes `path` too ('%' included) but sends `uri`
+ * as given: opts.encodedPath sends an already-encoded path on `uri` (free-text names with '/' or '?').
+ * RETHROW CONTRACT: a degrading catch must rethrow
  * IllegalStateException before falling back (see _radioGetSafe) or the guard becomes the silent
  * 404 it exists to end.
  */
