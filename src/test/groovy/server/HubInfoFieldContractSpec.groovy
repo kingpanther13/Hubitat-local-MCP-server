@@ -6,9 +6,8 @@ import support.TestLocation
 import support.ToolSpecBase
 
 /**
- * Contract spec asserting that {@code customRuleEngineEnabled} and
- * {@code developerModeEnabled} are present in the {@code getHubInfo()} response
- * (the merged successor to the removed {@code getHubDetails()}).
+ * Contract spec for the fields hub_get_info returns: the custom-engine and Developer Mode
+ * toggles, the Hub Details settings, the model and the firmware update status.
  *
  * {@code .github/scripts/mcp_setup_env.sh} reads {@code developerModeEnabled}
  * to decide whether to bootstrap Developer Mode before enabling toggles.
@@ -247,7 +246,7 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         result.containsKey('model')
         result.model == null
         result.platformHardwareId == '000D'
-        logs.any { it.level == 'warn' && it.message.startsWith('_hubHardwareModel: /hub/details/json read/parse failed: timeout') }
+        logs.any { it.level == 'warn' && it.message.startsWith('hub_get_info: /hub/details/json read/parse failed: timeout') }
     }
 
     def "getHubInfo model is null and logged when hardwareVersion is unusable"() {
@@ -264,11 +263,89 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         result.containsKey('model')
         result.model == null
         result.platformHardwareId == '000D'
-        logs.any { it.level == 'warn' && it.message.startsWith('_hubHardwareModel: ') }
+        logs.any { it.level == 'warn' && (it.message.startsWith('_hubHardwareModel: ') || it.message.startsWith('hub_get_info: /hub/details/json')) }
 
         where:
         body << ['{"hubName":"x"}', '{"hardwareVersion":"  "}', 'not json at all', '',
                  '{"hardwareVersion":8}', '{"hardwareVersion":null}', '{"hardwareVersion":{"x":1}}', '[]']
+    }
+
+    // -------- Hub Details settings (the values hub_set_system_settings writes) --------
+
+    // Live /hub/details/json shape (trimmed): the settings plus PII (users, macAddress) never passed on.
+    private static final String DETAILS = '{"hardwareVersion":"C-7","hubName":"Home","ttsCurrent":"Matthew","timeFormat":"24","dateFormat":"DMY","mdnsName":"home-hub","macAddress":"00:11:22:33:44:55","users":[{"email":"owner@example.com","admin":true}],"ttsVoices":[{"id":"Matthew","label":"Matthew"}],"timeZones":[{"id":"UTC","label":"UTC"}]}'
+
+    def "getHubInfo reports the Hub Details settings from one details read, never users or the MAC address"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        hubGet.register('/hub/details/json') { params -> DETAILS }
+
+        when:
+        def result = script.toolGetHubInfo([:])
+
+        then:
+        hubGet.calls.count { it.path == '/hub/details/json' } == 1
+        result.model == 'C-7'
+        result.ttsVoice == 'Matthew'
+        result.timeFormat == '24'
+        result.dateFormat == 'DMY'
+        result.mdnsName == 'home-hub'
+        !result.toString().contains('owner@example.com')
+        !result.toString().contains('00:11:22:33:44:55')
+        !result.containsKey('ttsVoices')
+        !result.containsKey('timeZones')
+    }
+
+    def "getHubInfo leaves out mdnsName when the Read master is off"() {
+        given:
+        settingsMap.enableRead = false
+        sharedLocation.hub = new TestHub()
+        hubGet.register('/hub/details/json') { params -> DETAILS }
+
+        when:
+        def result = script.toolGetHubInfo([:])
+
+        then:
+        !result.containsKey('mdnsName')
+        result.readDisabledNote.contains('LAN (mDNS) name')
+        result.ttsVoice == 'Matthew'
+    }
+
+    def "getHubInfo includeUpdateStatus adds the hub's install status, and is not read by default"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        hubGet.register('/hub/cloud/checkUpdateStatus') { params -> body }
+
+        when:
+        def plain = script.toolGetHubInfo([:])
+
+        then:
+        !plain.platformUpdate.containsKey('installStatus')
+        !hubGet.calls.any { it.path == '/hub/cloud/checkUpdateStatus' }
+
+        when:
+        def result = script.toolGetHubInfo([includeUpdateStatus: true])
+
+        then:
+        result.platformUpdate.installStatus == expected
+
+        where:
+        body                                                | expected
+        '{"status":"DOWNLOAD_IN_PROGRESS","percent":40}'    | [status: 'DOWNLOAD_IN_PROGRESS', percent: 40]
+        'UPDATING'                                          | 'unavailable'
+        ''                                                  | 'unavailable'
+    }
+
+    def "getHubInfo includeUpdateStatus reports unavailable when the status read fails"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        hubGet.register('/hub/cloud/checkUpdateStatus') { params -> throw new IOException('rebooting') }
+
+        when:
+        def result = script.toolGetHubInfo([includeUpdateStatus: true])
+
+        then:
+        result.platformUpdate.installStatus == 'unavailable'
     }
 
     // -------- toolGetHubInfo identify-LED --------

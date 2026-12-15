@@ -95,7 +95,6 @@ class Hub2DataDiagnosticsSpec extends ToolSpecBase {
 
         then:
         result.platformUpdate.available == true
-        result.platformUpdate.currentVersion == '2.5.0.143'
         result.platformUpdate.availableVersion == '2.5.0.153'
     }
 
@@ -109,7 +108,6 @@ class Hub2DataDiagnosticsSpec extends ToolSpecBase {
 
         then:
         result.platformUpdate.available == false
-        result.platformUpdate.currentVersion == '2.5.0.143'
         !result.platformUpdate.containsKey('availableVersion')
         // the readable path must NOT carry the "unreadable" note
         !result.platformUpdate.containsKey('note')
@@ -142,18 +140,17 @@ class Hub2DataDiagnosticsSpec extends ToolSpecBase {
         result.platformUpdate.availableVersion == '2.5.0.153'
     }
 
-    def "hub_get_info platformUpdate.currentVersion falls back to /hub2/hubData version when the hub firmware string is null"() {
+    def "hub_get_info platformUpdate does not repeat the running version, which is firmwareVersion"() {
         given:
-        def h = new TestHub()
-        h.firmwareVersionString = null
-        sharedLocation.hub = h
-        hubGet.register('/hub2/hubData') { params -> HUB2_NO_UPDATE_SAFEMODE }   // carries version: '2.5.0.143'
+        sharedLocation.hub = hubOnFirmware('2.5.0.143')
+        hubGet.register('/hub2/hubData') { params -> HUB2_UPDATE_AND_ALERT }
 
         when:
         def result = script.toolGetHubInfo()
 
-        then: 'firmwareVersionString null -> currentVersion comes from hub2.version'
-        result.platformUpdate.currentVersion == '2.5.0.143'
+        then:
+        result.firmwareVersion == '2.5.0.143'
+        !result.platformUpdate.containsKey('currentVersion')
     }
 
     def "hub_get_info degrades gracefully when /hub2/hubData is unreadable"() {
@@ -167,7 +164,6 @@ class Hub2DataDiagnosticsSpec extends ToolSpecBase {
         then:
         noExceptionThrown()
         result.platformUpdate.available == null
-        result.platformUpdate.currentVersion == '2.5.0.143'   // still from the hub firmware string
         // note is always set on the unreadable path -- assert it plainly (no safe-nav: a null note
         // here would itself be a regression we want to fail on).
         result.platformUpdate.note.toLowerCase().contains('unreadable')
@@ -378,7 +374,6 @@ class Hub2DataDiagnosticsSpec extends ToolSpecBase {
 
         and: "no update flag is not the same as no update"
         result.platformUpdate.available == null
-        result.platformUpdate.currentVersion == '2.5.2.129'
         result.platformUpdate.note.contains('Check for Updates')
     }
 
@@ -395,7 +390,7 @@ class Hub2DataDiagnosticsSpec extends ToolSpecBase {
         pu.note.contains('no pending-update flag')
     }
 
-    def "hub_get_info reads the Zigbee channel from the hub data map when the Hub object lacks it"() {
+    def "hub_get_info leaves the Zigbee channel to hubData instead of deriving it"() {
         given:
         def hub = hubOnFirmware('2.5.2.129')
         hub.data = [zigbeeChannel: '0x19 (25)']
@@ -406,7 +401,8 @@ class Hub2DataDiagnosticsSpec extends ToolSpecBase {
         def result = script.toolGetHubInfo([:])
 
         then:
-        result.zigbeeChannel == 25
+        !result.containsKey('zigbeeChannel')
+        result.hubData.zigbeeChannel == '0x19 (25)'
         !result.containsKey('zwaveVersion')
     }
 
@@ -532,6 +528,59 @@ class Hub2DataDiagnosticsSpec extends ToolSpecBase {
         !serialized.contains('hunter2-should-never-leak')
         !serialized.contains('also-secret')
         result.network.note.toLowerCase().contains('password')
+    }
+
+    // Live shape (fw 2.5.3.149): getLimitedAccessAddressesJson; certificateJson per the hub-certificate UI.
+    private static final String ACCESS_JSON = '{"supported":true,"enabled":true,"mode":"subnets","entries":["192.168.1.0/24"],"clientAddress":"127.0.0.1"}'
+    private static final String CERT_JSON = '{"sslEnabled":true,"certificate":"-----BEGIN CERTIFICATE-----planted","privateKey":"-----BEGIN PRIVATE KEY-----planted","expiredCertificateFallback":false}'
+
+    def "hub_get_info includeNetwork adds the UI access limit and the HTTPS flag, never the certificate or key"() {
+        given:
+        sharedLocation.hub = hubOnFirmware('2.5.0.143')
+        hubGet.register('/hub2/hubData') { params -> HUB2_UPDATE_AND_ALERT }
+        hubGet.register('/hub2/networkConfiguration') { params -> NET_JSON }
+        hubGet.register('/hub/advanced/getLimitedAccessAddressesJson') { params -> ACCESS_JSON }
+        hubGet.register('/hub/advanced/certificateJson') { params -> CERT_JSON }
+
+        when:
+        def result = script.toolGetHubInfo([includeNetwork: true])
+
+        then:
+        result.network.accessLimit == [mode: 'subnets', entries: ['192.168.1.0/24'], enabled: true]
+        result.network.uiSslEnabled == true
+        def serialized = JsonOutput.toJson(result)
+        !serialized.contains('planted')
+        !serialized.contains('clientAddress')
+        !serialized.contains('supported')
+    }
+
+    def "hub_get_info includeNetwork reports each extra read that fails as unavailable"() {
+        given:
+        sharedLocation.hub = hubOnFirmware('2.5.0.143')
+        hubGet.register('/hub2/hubData') { params -> HUB2_UPDATE_AND_ALERT }
+        hubGet.register('/hub2/networkConfiguration') { params -> NET_JSON }
+        hubGet.register('/hub/advanced/getLimitedAccessAddressesJson') { params -> throw new RuntimeException('404') }
+        hubGet.register('/hub/advanced/certificateJson') { params -> '{"certificate":"x"}' }
+
+        when:
+        def result = script.toolGetHubInfo([includeNetwork: true])
+
+        then:
+        result.network.success == true
+        result.network.accessLimit == 'unavailable'
+        result.network.uiSslEnabled == 'unavailable'
+    }
+
+    def "hub_get_info without includeNetwork makes neither extra read"() {
+        given:
+        sharedLocation.hub = hubOnFirmware('2.5.0.143')
+        hubGet.register('/hub2/hubData') { params -> HUB2_UPDATE_AND_ALERT }
+
+        when:
+        script.toolGetHubInfo([:])
+
+        then:
+        !hubGet.calls.any { it.path in ['/hub/advanced/getLimitedAccessAddressesJson', '/hub/advanced/certificateJson'] }
     }
 
     def "hub_get_info includeNetwork reports ipMode=unknown when usingStaticIP is not a Boolean"() {

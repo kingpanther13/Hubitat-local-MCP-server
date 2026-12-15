@@ -1252,11 +1252,6 @@ private Map _restoreRequestFailed(String type, String location, Exception e) {
             note: "The hub may be rebooting into the restore. Do not resend: wait a few minutes, then check hub_get_info (uptime) before deciding."]
 }
 
-private _parseJsonOrNull(String raw) {
-    if (!raw) return null
-    try { return new groovy.json.JsonSlurper().parseText(raw) } catch (Exception e) { return null }
-}
-
 // A full backup on this hub: the UI can only download and re-upload it, so do exactly that. The
 // listed size ("7 MB", whole megabytes) is checked first; the cap after the download catches rounding.
 private Map _restoreLocalFullBackup(String fileName, Map opts) {

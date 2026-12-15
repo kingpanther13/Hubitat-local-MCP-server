@@ -103,7 +103,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         then:
         r.platformUpdate.available == true
         r.platformUpdate.availableVersion == '2.5.2.134'
-        r.platformUpdate.currentVersion == '2.5.2.129'
+        !r.platformUpdate.containsKey('currentVersion')
     }
 
     @Unroll
@@ -250,7 +250,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         hubGet.calls.find { it.path == '/hub/dismissAlert' }.params == [key: 'PLATFORM_UPDATE_AVAILABLE', version: '2.5.2.134']
     }
 
-    def "a failed dismissal says the network settings in the same call were not sent"() {
+    def "a failed dismissal says the network leg in the same call was not sent"() {
         given:
         enableWrite()
         hubGet.register('/hub/dismissAlert') { p -> throw new FakeHttpException(400) }
@@ -260,7 +260,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
 
         then:
         r.success == false
-        r.note.contains('network settings')
+        r.note.contains('Not sent: network')
     }
 
     def "healthAlerts mark an unreadable 2.5.2.129 alert feed"() {

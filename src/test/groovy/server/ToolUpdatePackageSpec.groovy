@@ -694,7 +694,7 @@ class ToolUpdatePackageSpec extends ToolSpecBase {
 
         then: 'refused as a runtime error (not thrown), naming the in-flight deploy'
         result.success == false
-        result.isError == true
+        !result.containsKey("isError")   // _renderToolResult adds it on the envelope
         result.error.toLowerCase().contains('already')
         result.inFlight.ref == 'feat/other'
         result.inFlight.elapsedMs == 60000L
@@ -1029,7 +1029,7 @@ class ToolUpdatePackageSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == true
+        !result.containsKey("isError")
         result.status == 'schedule_failed'
         result.error.contains('scheduler unavailable')
         result.note.contains('retry')

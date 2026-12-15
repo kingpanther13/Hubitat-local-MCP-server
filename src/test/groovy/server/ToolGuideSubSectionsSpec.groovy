@@ -151,6 +151,12 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
         (sub.content as String).length() < (parent.content as String).length() / 2
     }
 
+    def "the rule diagnostics sub-section costs under two thirds of its parent, as the hub test requires"() {
+        expect:
+        (script.toolGetToolGuide('builtin_app_tools_rules').content as String).length() <
+            (script.toolGetToolGuide('builtin_app_tools').content as String).length() * 2 / 3
+    }
+
     def "section normalization reaches a sub-key through the dotted form used in issue 392 too"() {
         // toolGetToolGuide folds case and maps every non [a-z_] char to '_', so the
         // `hub_admin_write.devices` spelling lands on the same key.

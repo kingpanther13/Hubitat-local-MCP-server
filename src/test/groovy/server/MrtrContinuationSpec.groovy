@@ -2059,10 +2059,10 @@ class MrtrContinuationSpec extends ToolSpecBase {
         response.error == null
         response.result.isError != true
         inner.identifyHubTriggered == true
-        seen == [identifyHub: true, __reqT0: 1234567890000L]
+        seen == [identifyHub: true]          // no longer budget-aware: no request clock
     }
 
-    def "mixed-mode metrics count only snapshot writes and firmware status polls stay read-shaped"() {
+    def "mixed-mode metrics count only snapshot writes and a firmware install always counts as a write"() {
         given:
         settingsMap.enableRead = true
         settingsMap.enableWrite = true
@@ -2071,20 +2071,18 @@ class MrtrContinuationSpec extends ToolSpecBase {
         def metricsArgs = []
         def firmwareArgs = []
         script.metaClass.toolGetHubPerformance = { Map a -> metricsArgs << new LinkedHashMap(a); [success: true] }
-        script.metaClass.toolUpdateFirmware = { Map a -> firmwareArgs << new LinkedHashMap(a); [success: true, statusOnly: a.statusOnly == true] }
+        script.metaClass.toolUpdateFirmware = { Map a -> firmwareArgs << new LinkedHashMap(a); [success: true] }
 
         when:
         def metricsRead = mcpDriver.callTool('hub_get_metrics', [recordSnapshot: false])
         def metricsWrite = mcpDriver.callTool('hub_get_metrics', [recordSnapshot: true])
-        def firmwareRead = mcpDriver.callTool('hub_update_firmware', [statusOnly: true])
         def firmwareWrite = mcpDriver.callTool('hub_update_firmware', [confirm: true])
 
         then:
         metricsRead.result.isError != true
         metricsArgs == [[recordSnapshot: false]]
         mcpDriver.parseInner(metricsWrite).status == 'too_many_writes_in_flight'
-        firmwareRead.result.isError != true
-        firmwareArgs == [[statusOnly: true]]
+        firmwareArgs == []
         mcpDriver.parseInner(firmwareWrite).status == 'too_many_writes_in_flight'
     }
 
@@ -3204,16 +3202,16 @@ class MrtrContinuationSpec extends ToolSpecBase {
         settingsMap.relayBudgetMs = 6000
         script.metaClass._isCloudRequest = { -> true }
         def calls = new AtomicInteger(0)
-        script.metaClass.toolGetHubInfo = { a ->
-            calls.incrementAndGet() == 1 ? [status: 'in_progress', tool: 'hub_get_info', retryable: true]
-                : [success: false, error: 'hub info unavailable']
+        script.metaClass.toolListLibraries = { a ->
+            calls.incrementAndGet() == 1 ? [status: 'in_progress', tool: 'hub_list_libraries', retryable: true]
+                : [success: false, error: 'libraries unavailable']
         }
 
         when:
-        String stateId = modernCall('hub_get_info', [:]).result.requestState
-        def terminal = modernCall('hub_get_info', [:], stateId)
+        String stateId = modernCall('hub_list_libraries', [:]).result.requestState
+        def terminal = modernCall('hub_list_libraries', [:], stateId)
         def rec = (atomicStateMap.mrtrRequests as Map)[stateId] as Map
-        def replay = modernCall('hub_get_info', [:], stateId)
+        def replay = modernCall('hub_list_libraries', [:], stateId)
 
         then: 'the failure itself is retained, not the re-run marker'
         stateId != null
@@ -3239,16 +3237,16 @@ class MrtrContinuationSpec extends ToolSpecBase {
         settingsMap.enableRead = true
         settingsMap.relayBudgetMs = 6000
         script.metaClass._isCloudRequest = { -> true }
-        script.metaClass.toolGetHubInfo = { a -> [success: false, error: 'hub info unavailable'] }
+        script.metaClass.toolListLibraries = { a -> [success: false, error: 'libraries unavailable'] }
 
         when:
-        def only = modernCall('hub_get_info', [:])
+        def only = modernCall('hub_list_libraries', [:])
 
         then:
         only.error == null
         only.result.resultType == 'complete'
         only.result.isError == true
-        mcpDriver.parseInner(only).error == 'hub info unavailable'
+        mcpDriver.parseInner(only).error == 'libraries unavailable'
         !(atomicStateMap.mrtrRequests instanceof Map) || (atomicStateMap.mrtrRequests as Map).isEmpty()
 
         where:
