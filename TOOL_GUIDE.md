@@ -544,6 +544,7 @@ PATCH-like write over Hub Mesh's hub-level settings and maintenance actions. Eve
 
 - `enabled` → `/hub/advanced/enableHubMesh|disableHubMesh`. ⚠️ Takes effect only after a hub REBOOT (`hub_reboot`); the tool never reboots on its own.
 - `fullRefreshInterval` → `/device/setHubMeshFullRefreshInterval/<s>`; only 0 (never), 120, 300, or 3600, the values the hub's own picker offers.
+- `alwaysFetchOnFullRefresh` → `/hub/advanced/enableHubMeshAlwaysFetchOnFullRefresh|disableHubMeshAlwaysFetchOnFullRefresh`: the hub's "always fetch on full refresh" switch, which is on no hub page and which Hubitat does not document. The hub confirms the change in its reply, but nothing reports the current value, so `hub_get_hub_mesh` cannot show it.
 - `modeHubId` → `/device/followModes/<hubId|none>`; a peer `hubId` from `hub_get_hub_mesh` `hubList[]` (any other id is refused), or `'none'` for local modes.
 - `peerHubId` + `peerToken` (TOGETHER) → `POST /device/setHubMeshToken`; stores that peer's mesh token here (`peerHubId` must be in `hubList[]`), needed when the peer has UI login security. Read the token on the PEER via its own `hub_get_hub_mesh(includeToken=true)`. Any answer other than the hub's plain confirmation is a failure with the store unconfirmed: check that peer's `hubList[].warning` before retrying.
 - `refreshNow: true` → `/device/hubMeshFullRefreshNow`: start a full sync now.

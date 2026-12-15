@@ -16147,7 +16147,7 @@ def updated() {}
         # The shared CI hub's mesh settings are never changed: enable/disable needs a reboot, and
         # follow-modes / peer tokens are hub-wide. Every rejection must fire before any change and
         # surface as an isError validation result, so a caller can correct and retry safely.
-        print("    [E2E-GAP] hub_update_hub_mesh changes (enable/disable, a new sync interval, follow-modes, "
+        print("    [E2E-GAP] hub_update_hub_mesh changes (enable/disable, a new sync interval, always-fetch, follow-modes, "
               "peer token, refresh, reconnect, regenerate token, migrate) are NOT e2e-tested -- they alter "
               "shared hub state; ToolHubMeshSpec covers them against a mocked hub.")
         # Writing the current interval back runs the apply path on a live hub and changes nothing.
@@ -16178,6 +16178,7 @@ def updated() {}
             ({"fullRefreshInterval": 300.5}, "fullRefreshInterval must be one of", "fractional interval"),
             ({"peerHubId": "12"}, "must be provided TOGETHER", "peerHubId without peerToken"),
             ({"enabled": "true"}, "enabled must be a boolean", "non-boolean enabled"),
+            ({"alwaysFetchOnFullRefresh": "true"}, "alwaysFetchOnFullRefresh must be a boolean", "non-boolean always-fetch"),
             # The maintenance actions take only true, and the two destructive ones need confirm.
             # Each is refused before any change; the two unknown ids read the mesh lists first.
             ({"refreshNow": False}, "refreshNow=false does nothing", "refreshNow false"),

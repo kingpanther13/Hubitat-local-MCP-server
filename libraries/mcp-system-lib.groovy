@@ -724,7 +724,7 @@ def toolGetHubMesh(args = null) {
 
 def toolUpdateHubMesh(args) {
     args = args ?: [:]
-    def settable = ["enabled", "fullRefreshInterval", "modeHubId", "peerHubId", "peerToken",
+    def settable = ["enabled", "fullRefreshInterval", "modeHubId", "peerHubId", "peerToken", "alwaysFetchOnFullRefresh",
                     "refreshNow", "reconnect", "regenerateToken", "migrateLinkedDevices"]
 
     // Every check runs before any change, so a refused call can be corrected and retried safely.
@@ -733,7 +733,7 @@ def toolUpdateHubMesh(args) {
             "Provide at least one field to change: ${settable.join(', ')}. All are optional; pass only what changes. " +
             "Read the current config with hub_get_hub_mesh.")
     }
-    ["enabled", "confirm"].each { k ->
+    ["enabled", "alwaysFetchOnFullRefresh", "confirm"].each { k ->
         if (args.containsKey(k) && !(args.get(k) instanceof Boolean)) {
             throw new IllegalArgumentException("${k} must be a boolean (true or false), got: ${args.get(k)}")
         }
@@ -843,6 +843,14 @@ def toolUpdateHubMesh(args) {
     if (interval != null) {
         steps << [key: "fullRefreshInterval", what: "set the Hub Mesh full-refresh interval",
                   path: "/device/setHubMeshFullRefreshInterval/${interval}"]
+    }
+    if (args.containsKey("alwaysFetchOnFullRefresh")) {
+        // No hub page or endpoint shows this setting, so the hub's one-word reply is the only confirmation.
+        String verb = args.alwaysFetchOnFullRefresh ? "enable" : "disable"
+        steps << [key: "alwaysFetchOnFullRefresh", what: "${verb} always fetch on full refresh", run: {
+            def res = hubInternalGet("/hub/advanced/${verb}HubMeshAlwaysFetchOnFullRefresh")
+            return res?.toString()?.trim() == "${verb}d".toString() ? null : "unexpected hub reply: ${res}".toString()
+        }]
     }
     if (modeHubId) {
         steps << [key: "modeHubId", what: "set the mode-following hub",
@@ -1602,6 +1610,7 @@ def _getAllToolDefinitions_partSystem() {
                 properties: [
                     enabled: [type: "boolean", description: "Hub Mesh on/off."],
                     fullRefreshInterval: [type: "integer", enum: _meshRefreshIntervals(), description: "Full-sync interval in seconds; 0 = never."],
+                    alwaysFetchOnFullRefresh: [type: "boolean", description: "Fetch on every full sync.[[FLAT_TRIM]] Cannot be read back.[[/FLAT_TRIM]]"],
                     modeHubId: [type: "string", description: "Peer hubId whose modes to follow, or 'none' for local modes.[[FLAT_TRIM]] From hub_get_hub_mesh hubList[].hubId.[[/FLAT_TRIM]]"],
                     peerHubId: [type: "string", description: "Peer hubId whose mesh token is stored here; send with peerToken.[[FLAT_TRIM]] From hub_get_hub_mesh hubList[].hubId.[[/FLAT_TRIM]]"],
                     peerToken: [type: "string", description: "That peer's mesh token; send with peerHubId.[[FLAT_TRIM]] Read it on the peer via hub_get_hub_mesh(includeToken=true); needed when the peer has UI login security.[[/FLAT_TRIM]]"],

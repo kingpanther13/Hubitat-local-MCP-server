@@ -22,6 +22,7 @@ import groovy.json.JsonSlurper
  *          availableLinkedHubVariables, modeHubId, migrationSourceHubs, migrationDestinationHubs}
  *   WRITE: GET /hub/advanced/{enable,disable}HubMesh          (reboot required to take effect)
  *          GET /device/setHubMeshFullRefreshInterval/<0|120|300|3600>
+ *          GET /hub/advanced/{enable,disable}HubMeshAlwaysFetchOnFullRefresh  (text: enabled / disabled)
  *          GET /device/followModes/<hubId|none>
  *          POST /device/setHubMeshToken {"hubId": <number|string>, "token": "..."}
  *          GET /device/hubMeshFullRefreshNow, /device/hubMeshReconnect, /device/generateHubMeshToken
@@ -470,6 +471,29 @@ class ToolHubMeshSpec extends ToolSpecBase {
         120    | 120
         3600   | 3600
         '300'  | 300     // a string-typed integer is coerced, not rejected
+    }
+
+    @Unroll
+    def "alwaysFetchOnFullRefresh=#value with hub reply '#reply' gives success=#ok"() {
+        given:
+        enableWrite()
+        hubGet.register("/hub/advanced/${verb}HubMeshAlwaysFetchOnFullRefresh".toString()) { params -> reply }
+
+        when:
+        def result = script.toolUpdateHubMesh([alwaysFetchOnFullRefresh: value])
+
+        then:
+        hubGet.calls*.path == ["/hub/advanced/${verb}HubMeshAlwaysFetchOnFullRefresh".toString()]
+        result.success == ok
+        result.applied == (ok ? ['alwaysFetchOnFullRefresh'] : [])
+        ok || result.error.contains('unexpected hub reply')
+
+        where:
+        value | verb      | reply      | ok
+        true  | 'enable'  | 'enabled'  | true
+        false | 'disable' | 'disabled' | true
+        true  | 'enable'  | 'disabled' | false
+        false | 'disable' | null       | false
     }
 
     def "modeHubId='none' fires GET /device/followModes/none (back to local modes)"() {
