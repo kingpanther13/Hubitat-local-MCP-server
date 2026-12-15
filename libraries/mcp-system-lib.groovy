@@ -1590,26 +1590,26 @@ def _getAllToolDefinitions_partSystem() {
                 type: "object",
                 properties: [
                     includeToken: [type: "boolean", description: "Also return this hub's mesh token (a credential; off by default).[[FLAT_TRIM]] A peer hub needs it to reach THIS hub when THIS hub has UI login security.[[/FLAT_TRIM]]"],
-                    cursor: [type: "string", description: "Pages the shared/linked lists, 50 rows of each: \"\" first, then nextCursor. Omit for all."]
+                    cursor: [type: "string", description: "\"\" first, then nextCursor[[FLAT_TRIM]]: pages the shared/linked lists, 50 rows of each. Omit for all[[/FLAT_TRIM]]."]
                 ]
             ]
         ],
         [
             name: "hub_update_hub_mesh",
-            description: """Change Hub Mesh settings or run its maintenance actions (hub-to-hub sharing, NOT the Z-Wave/Zigbee radios). All optional; pass only what changes. ⚠️ An `enabled` change needs a hub REBOOT (hub_reboot).[[FLAT_TRIM]] The tool never reboots. Applied fields are echoed in `applied`. Peers auto-discover on the LAN; per-DEVICE sharing is hub_update_device (meshEnabled). Read ids via hub_get_hub_mesh; full write model in hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]""",
+            description: """Change Hub Mesh settings or run its maintenance actions (hub-to-hub sharing, NOT the Z-Wave/Zigbee radios). ⚠️ An `enabled` change needs a hub REBOOT (hub_reboot).[[FLAT_TRIM]] The tool never reboots. All parameters are optional; pass only what changes. Applied fields are echoed in `applied`. Peers auto-discover on the LAN; per-DEVICE sharing is hub_update_device (meshEnabled). Read ids via hub_get_hub_mesh; full write model in hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
-                    enabled: [type: "boolean", description: "Hub Mesh on/off. ⚠️ Needs a hub reboot to take effect."],
+                    enabled: [type: "boolean", description: "Hub Mesh on/off."],
                     fullRefreshInterval: [type: "integer", enum: _meshRefreshIntervals(), description: "Full-sync interval in seconds; 0 = never."],
                     modeHubId: [type: "string", description: "Peer hubId whose modes to follow, or 'none' for local modes.[[FLAT_TRIM]] From hub_get_hub_mesh hubList[].hubId.[[/FLAT_TRIM]]"],
                     peerHubId: [type: "string", description: "Peer hubId whose mesh token is stored here; send with peerToken.[[FLAT_TRIM]] From hub_get_hub_mesh hubList[].hubId.[[/FLAT_TRIM]]"],
                     peerToken: [type: "string", description: "That peer's mesh token; send with peerHubId.[[FLAT_TRIM]] Read it on the peer via hub_get_hub_mesh(includeToken=true); needed when the peer has UI login security.[[/FLAT_TRIM]]"],
                     refreshNow: [type: "boolean", description: "true: start a full sync now."],
                     reconnect: [type: "boolean", description: "true: reconnect the mesh links (drops them briefly)."],
-                    regenerateToken: [type: "boolean", description: "true: new mesh token here; peers holding the old one lose access. Needs confirm + a backup <24h."],
-                    migrateLinkedDevices: [type: "object", description: "{sourceHubId, targetHubId}: ⚠️ repoint ALL devices linked from one hub to another. Only after restoring the source hub's backup onto the target. Needs confirm + a backup <24h.[[FLAT_TRIM]] Ids from hub_get_hub_mesh migrationSourceHubs[].id / migrationDestinationHubs[].id.[[/FLAT_TRIM]]"],
-                    confirm: [type: "boolean", description: "true for regenerateToken or migrateLinkedDevices."]
+                    regenerateToken: [type: "boolean", description: "true: new mesh token here; peers holding the old one lose access."],
+                    migrateLinkedDevices: [type: "object", description: "{sourceHubId, targetHubId}: ⚠️ repoint ALL linked devices from one hub to another. Only after restoring the source hub's backup onto the target.[[FLAT_TRIM]] Ids from hub_get_hub_mesh migrationSourceHubs[].id / migrationDestinationHubs[].id.[[/FLAT_TRIM]]"],
+                    confirm: [type: "boolean", description: "true, with a backup <24h, for regenerateToken or migrateLinkedDevices."]
                 ]
             ]
         ],
