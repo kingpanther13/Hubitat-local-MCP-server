@@ -16149,14 +16149,20 @@ def updated() {}
             ({"fullRefreshInterval": 300.5}, "fullRefreshInterval must be one of", "fractional interval"),
             ({"peerHubId": "12"}, "must be provided TOGETHER", "peerHubId without peerToken"),
             ({"enabled": "true"}, "enabled must be a boolean", "non-boolean enabled"),
-            # The maintenance actions take only true, and the two that cut peers off need confirm.
+            # The maintenance actions take only true, and the two destructive ones need confirm.
             # Each is refused before any hub call, so nothing here touches the shared hub.
             ({"refreshNow": False}, "refreshNow=false does nothing", "refreshNow false"),
-            ({"regenerateToken": True}, "need confirm=true", "regenerateToken without confirm"),
-            ({"migrateLinkedDevices": {"sourceHubId": "a", "targetHubId": "b"}}, "need confirm=true",
+            ({"regenerateToken": True}, "must set confirm=true", "regenerateToken without confirm"),
+            ({"migrateLinkedDevices": {"sourceHubId": "a", "targetHubId": "b"}}, "must set confirm=true",
              "migrateLinkedDevices without confirm"),
             ({"migrateLinkedDevices": {"sourceHub": "a", "targetHubId": "b"}, "confirm": True},
              "unknown key(s): sourceHub", "migrateLinkedDevices unknown key"),
+            ({"reconnect": "true"}, "reconnect must be true when given", "non-boolean reconnect"),
+            ({"regenerateToken": True, "confirm": "true"}, "confirm must be a boolean", "non-boolean confirm"),
+            ({"migrateLinkedDevices": "a", "confirm": True}, "migrateLinkedDevices must be an object",
+             "migrateLinkedDevices not an object"),
+            ({"migrateLinkedDevices": {"sourceHubId": "a"}, "confirm": True},
+             "migrateLinkedDevices.targetHubId must be a non-empty string", "migrateLinkedDevices missing id"),
         ):
             try:
                 detail = self.client.call_tool("hub_update_hub_mesh", args)

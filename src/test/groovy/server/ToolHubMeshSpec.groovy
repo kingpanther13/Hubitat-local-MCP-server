@@ -92,6 +92,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
 
     private void enableWrite() {
         settingsMap.enableWrite = true
+        stateMap.lastBackupTimestamp = 1234567890000L
     }
 
     // -----------------------------------------------------------------------
@@ -796,11 +797,11 @@ class ToolHubMeshSpec extends ToolSpecBase {
         then:
         result.success == true
         result.applied == ['enabled', 'fullRefreshInterval', 'modeHubId', 'peerToken',
-                           'refreshNow', 'reconnect', 'regenerateToken', 'migrateLinkedDevices']
+                           'refreshNow', 'reconnect', 'migrateLinkedDevices', 'regenerateToken']
         hubGet.calls*.path == ['/hub/advanced/enableHubMesh', '/device/setHubMeshFullRefreshInterval/120',
                                '/device/followModes/none', '/device/hubMeshFullRefreshNow',
-                               '/device/hubMeshReconnect', '/device/generateHubMeshToken',
-                               '/device/migrateAllLinkedDevices']
+                               '/device/hubMeshReconnect', '/device/migrateAllLinkedDevices',
+                               '/device/generateHubMeshToken']
         posted.path == '/device/setHubMeshToken'
     }
 
@@ -818,6 +819,62 @@ class ToolHubMeshSpec extends ToolSpecBase {
         result.applied == ['refreshNow']
         result.error.contains('connection reset')
         hubGet.calls.every { it.path != '/device/generateHubMeshToken' }
+    }
+
+    @Unroll
+    def "#label with confirm but no backup in the last 24 hours is refused before the change"() {
+        given:
+        enableWrite()
+        stateMap.lastBackupTimestamp = null
+        hubGet.register('/hub2/localBackups') { params -> "[]" }
+
+        when:
+        script.toolUpdateHubMesh([refreshNow: true, confirm: true] + args)
+
+        then: 'only the backup list is read'
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('BACKUP REQUIRED')
+        hubGet.calls*.path == ['/hub2/localBackups']
+
+        where:
+        label                  | args
+        'regenerateToken'      | [regenerateToken: true]
+        'migrateLinkedDevices' | [migrateLinkedDevices: [sourceHubId: HUB_B, targetHubId: HUB_A]]
+    }
+
+    def "a migrate call that throws is unconfirmed, keeps the reboot warning and stops before the token changes"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/advanced/enableHubMesh') { params -> "" }
+        hubGet.register('/device/migrateAllLinkedDevices') { params -> throw new RuntimeException('Read timed out') }
+
+        when:
+        def result = script.toolUpdateHubMesh([enabled: true, regenerateToken: true, confirm: true,
+                                               migrateLinkedDevices: [sourceHubId: HUB_B, targetHubId: HUB_A]])
+
+        then:
+        result.success == false
+        result.applied == ['enabled']
+        result.error.contains('Read timed out')
+        result.note.contains('unconfirmed')
+        result.note.contains('REBOOT')
+        hubGet.calls.every { it.path != '/device/generateHubMeshToken' }
+    }
+
+    def "a regenerateToken call that throws says the old token may already be dead"() {
+        given:
+        enableWrite()
+        hubGet.register('/device/generateHubMeshToken') { params -> throw new RuntimeException('Read timed out') }
+
+        when:
+        def result = script.toolUpdateHubMesh([regenerateToken: true, confirm: true])
+
+        then:
+        result.success == false
+        result.applied == []
+        result.note.contains('unconfirmed')
+        result.note.contains('lost access')
+        result.note.contains('includeToken=true')
     }
 
     // -----------------------------------------------------------------------

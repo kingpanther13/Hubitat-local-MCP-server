@@ -671,13 +671,18 @@ private List _meshRefreshIntervals() {
     return [0, 120, 300, 3600]
 }
 
-// Each hub_update_hub_mesh leg is its own hub call, so a mid-way failure leaves earlier legs committed.
-private Map _meshLegFailure(List applied, String whatFailed, detail, String recoveryNote) {
-    def msg = (detail instanceof Throwable) ? detail.message : detail?.toString()
-    return [success: false,
-            error: "${whatFailed}: ${msg}",
-            applied: applied,
-            note: (applied ? "Already applied: ${applied.join(', ')}. " : "") + recoveryNote]
+// What the caller still has to do after the steps in `applied`; a later step's failure must not hide it.
+private String _meshFollowUp(List applied) {
+    String note = ""
+    if ("enabled" in applied) {
+        note += " Enabling/disabling Hub Mesh requires a hub REBOOT to take effect " +
+                "(hub_reboot in hub_manage_destructive_ops) -- the tool itself does not reboot."
+    }
+    if ("regenerateToken" in applied) {
+        note += " This hub's mesh token changed: every peer that stored the old one must be given the new one " +
+                "(read it with hub_get_hub_mesh(includeToken=true), store it on each peer with hub_update_hub_mesh(peerHubId, peerToken))."
+    }
+    return note
 }
 
 def toolGetHubMesh(args = null) {
@@ -796,123 +801,79 @@ def toolUpdateHubMesh(args) {
         }
         migrate = [sourceHub: m.sourceHubId.trim(), targetHub: m.targetHubId.trim()]
     }
-    if ((args.regenerateToken || migrate) && args.confirm != true) {
-        throw new IllegalArgumentException(
-            "regenerateToken and migrateLinkedDevices need confirm=true. regenerateToken cuts off every peer " +
-            "that stored this hub's old token; migrateLinkedDevices moves every linked device from one hub to another.")
+    if (args.regenerateToken || migrate) requireDestructiveConfirm(args.confirm)
+
+    // Each step is its own hub call; `run` returns the hub's refusal text, or null when it took the call.
+    def steps = []
+    if (args.containsKey("enabled")) {
+        steps << [key: "enabled", what: "${args.enabled ? 'enable' : 'disable'} Hub Mesh",
+                  path: args.enabled ? "/hub/advanced/enableHubMesh" : "/hub/advanced/disableHubMesh"]
+    }
+    if (interval != null) {
+        steps << [key: "fullRefreshInterval", what: "set the Hub Mesh full-refresh interval",
+                  path: "/device/setHubMeshFullRefreshInterval/${interval}"]
+    }
+    if (modeHubId) {
+        // Encoded so a stray value cannot add path segments.
+        steps << [key: "modeHubId", what: "set the mode-following hub",
+                  path: "/device/followModes/${java.net.URLEncoder.encode(modeHubId, 'UTF-8')}",
+                  hint: "modeHubId is a hubId from hub_get_hub_mesh hubList[], or 'none'."]
+    }
+    if (hasPeerId) {
+        steps << [key: "peerToken", what: "store the peer hub's mesh token",
+                  hint: "The store is unconfirmed: check that peer's hub_get_hub_mesh hubList[].warning, that peerHubId matches hubList[].hubId, and that " +
+                        "the token came from that peer's own hub_get_hub_mesh(includeToken=true).",
+                  run: {
+            // The hub page posts the hubId with the JSON type it read; isLong() keeps an oversized
+            // all-digits id a string instead of throwing after earlier steps committed.
+            def res = hubInternalPostJson("/device/setHubMeshToken", groovy.json.JsonOutput.toJson(
+                [hubId: peerHubId.isLong() ? peerHubId.toLong() : peerHubId, token: peerToken]))
+            // The endpoint answers 200 {} on success; anything else leaves the store unconfirmed.
+            if (res instanceof Map && res._unparseable != true && res.success != false) return null
+            String got = res == null ? 'empty' : res instanceof Map && res._unparseable ? 'not JSON' : res.toString()
+            return "the hub did not confirm the store (response: ${got})".toString()
+        }]
+    }
+    if (args.refreshNow) steps << [key: "refreshNow", what: "start a Hub Mesh full sync", path: "/device/hubMeshFullRefreshNow"]
+    if (args.reconnect) steps << [key: "reconnect", what: "reconnect the Hub Mesh links", path: "/device/hubMeshReconnect"]
+    if (migrate) {
+        steps << [key: "migrateLinkedDevices", what: "migrate the linked devices",
+                  hint: "Pick sourceHubId from hub_get_hub_mesh migrationSourceHubs[].id and targetHubId from migrationDestinationHubs[].id.",
+                  // The hub answers an empty body on success and its own error text otherwise.
+                  run: { hubInternalGet("/device/migrateAllLinkedDevices", migrate)?.toString()?.trim() }]
+    }
+    if (args.regenerateToken) {
+        steps << [key: "regenerateToken", what: "regenerate this hub's mesh token", path: "/device/generateHubMeshToken",
+                  hint: "If the token did change, every peer holding the old one has lost access: compare with hub_get_hub_mesh(includeToken=true)."]
     }
 
     def applied = []
-
-    if (args.containsKey("enabled")) {
-        boolean on = (args.enabled == true)
+    for (step in steps) {
+        String problem = null
+        boolean threw = false
         try {
-            hubInternalGet(on ? "/hub/advanced/enableHubMesh" : "/hub/advanced/disableHubMesh")
-            applied << "enabled"
+            if (step.run) problem = step.run.call()
+            else hubInternalGet(step.path.toString())
         } catch (Exception e) {
-            mcpLogError("hub-admin", "hub_update_hub_mesh enable/disable failed", e)
-            return _meshLegFailure(applied, "Failed to ${on ? 'enable' : 'disable'} Hub Mesh", e,
-                    "Nothing else was attempted. Read the current state with hub_get_hub_mesh.")
+            threw = true
+            problem = e.message ?: e.toString()
         }
+        if (problem) {
+            String error = "Failed to ${step.what}: ${problem}"
+            mcpLogError("hub-admin", "hub_update_hub_mesh: ${error}", null)
+            return [success: false, error: error, applied: applied,
+                    note: (applied ? "Already applied: ${applied.join(', ')}. " : "") +
+                          (threw ? "This step is unconfirmed: a timeout can fire after the hub made the change. " : "") +
+                          "Later steps were not attempted. Read the current state with hub_get_hub_mesh before retrying." +
+                          (step.hint ? " ${step.hint}" : "") + _meshFollowUp(applied)]
+        }
+        applied << step.key
     }
 
-    if (interval != null) {
-        try {
-            hubInternalGet("/device/setHubMeshFullRefreshInterval/${interval}")
-            applied << "fullRefreshInterval"
-        } catch (Exception e) {
-            mcpLogError("hub-admin", "hub_update_hub_mesh full-refresh interval failed", e)
-            return _meshLegFailure(applied, "Failed to set the Hub Mesh full-refresh interval", e,
-                    "The interval was not changed. Read the current state with hub_get_hub_mesh.")
-        }
-    }
-
-    if (args.containsKey("modeHubId")) {
-        try {
-            // Encoded so a stray value cannot add path segments.
-            hubInternalGet("/device/followModes/${java.net.URLEncoder.encode(modeHubId, 'UTF-8')}")
-            applied << "modeHubId"
-        } catch (Exception e) {
-            mcpLogError("hub-admin", "hub_update_hub_mesh followModes failed", e)
-            return _meshLegFailure(applied, "Failed to set the mode-following hub", e,
-                    "Mode following was not changed. Valid values are a peer hubId from " +
-                    "hub_get_hub_mesh hubList[].hubId, or 'none'.")
-        }
-    }
-
-    if (hasPeerId) {
-        // The hub page posts the hubId with the JSON type it read; isLong() keeps an oversized
-        // all-digits id a string instead of throwing after earlier legs committed.
-        def hubIdValue = peerHubId.isLong() ? peerHubId.toLong() : peerHubId
-        def postResult
-        try {
-            postResult = hubInternalPostJson("/device/setHubMeshToken",
-                groovy.json.JsonOutput.toJson([hubId: hubIdValue, token: peerToken]))
-        } catch (Exception e) {
-            mcpLogError("hub-admin", "hub_update_hub_mesh setHubMeshToken failed", e)
-            return _meshLegFailure(applied, "Failed to store the peer hub's mesh token", e,
-                    "The peer token was not stored. Verify peerHubId against hub_get_hub_mesh hubList[].hubId.")
-        }
-        // The endpoint answers 200 {} on success; anything else leaves the store unconfirmed.
-        boolean isMap = postResult instanceof Map
-        if (!isMap || postResult._unparseable == true || postResult.success == false) {
-            mcpLogError("hub-admin", "hub_update_hub_mesh setHubMeshToken returned an unexpected response", null)
-            return _meshLegFailure(applied, "Failed to store the peer hub's mesh token",
-                    "the hub did not confirm the store (response: ${postResult == null ? 'empty' : isMap && postResult._unparseable ? 'not JSON' : postResult})",
-                    "The store is unconfirmed. Read hub_get_hub_mesh hubList[].warning for that peer before retrying, " +
-                    "and check peerHubId against hubList[].hubId and that the token came from that peer's own " +
-                    "hub_get_hub_mesh(includeToken=true).")
-        }
-        applied << "peerToken"
-    }
-
-    def simpleLegs = [
-        [key: "refreshNow", path: "/device/hubMeshFullRefreshNow", what: "start a Hub Mesh full sync"],
-        [key: "reconnect", path: "/device/hubMeshReconnect", what: "reconnect the Hub Mesh links"],
-        [key: "regenerateToken", path: "/device/generateHubMeshToken", what: "regenerate this hub's mesh token"]
-    ]
-    for (leg in simpleLegs) {
-        if (!args.get(leg.key)) continue
-        try {
-            hubInternalGet(leg.path)
-            applied << leg.key
-        } catch (Exception e) {
-            mcpLogError("hub-admin", "hub_update_hub_mesh ${leg.key} failed", e)
-            return _meshLegFailure(applied, "Failed to ${leg.what}", e,
-                    "Read the current state with hub_get_hub_mesh before retrying.")
-        }
-    }
-
-    if (migrate) {
-        String hubText
-        try {
-            hubText = hubInternalGet("/device/migrateAllLinkedDevices", migrate)?.toString()?.trim()
-        } catch (Exception e) {
-            mcpLogError("hub-admin", "hub_update_hub_mesh migrateAllLinkedDevices failed", e)
-            return _meshLegFailure(applied, "Failed to migrate the linked devices", e,
-                    "Read hub_get_hub_mesh localLinkedDevices[] to see where they stand before retrying.")
-        }
-        // The hub answers an empty body on success and its own error text otherwise.
-        if (hubText) {
-            return _meshLegFailure(applied, "The hub refused the linked-device migration", hubText,
-                    "Pick sourceHubId from hub_get_hub_mesh migrationSourceHubs[].id and targetHubId from " +
-                    "migrationDestinationHubs[].id.")
-        }
-        applied << "migrateLinkedDevices"
-    }
-
-    // The GET legs return no post-change value, so `applied` means sent, not read back.
-    String note = "Each entry in `applied` was sent to the hub (accepted with a 2xx), not confirmed as " +
-                  "changed -- read back the current values with hub_get_hub_mesh."
-    if (args.containsKey("enabled")) {
-        note += " Enabling/disabling Hub Mesh requires a hub REBOOT to take effect " +
-                "(hub_reboot in hub_manage_destructive_ops) -- the tool itself does not reboot."
-    }
-    if (applied.contains("regenerateToken")) {
-        note += " This hub's mesh token changed: every peer that stored the old one must be given the new one " +
-                "(read it with hub_get_hub_mesh(includeToken=true), store it on each peer with hub_update_hub_mesh(peerHubId, peerToken))."
-    }
-    return [success: true, applied: applied, note: note]
+    // The GET steps return no post-change value, so `applied` means sent, not read back.
+    return [success: true, applied: applied,
+            note: "Each entry in `applied` was sent to the hub (accepted with a 2xx), not confirmed as " +
+                  "changed -- read back the current values with hub_get_hub_mesh." + _meshFollowUp(applied)]
 }
 
 def toolGetModes() {
@@ -1618,8 +1579,8 @@ def _getAllToolDefinitions_partSystem() {
                     peerToken: [type: "string", description: "That peer's mesh token; send with peerHubId.[[FLAT_TRIM]] Read it on the peer via hub_get_hub_mesh(includeToken=true); needed when the peer has UI login security.[[/FLAT_TRIM]]"],
                     refreshNow: [type: "boolean", description: "true: start a full sync now."],
                     reconnect: [type: "boolean", description: "true: reconnect the mesh links (drops them briefly)."],
-                    regenerateToken: [type: "boolean", description: "true: new mesh token here; peers holding the old one lose access. Needs confirm."],
-                    migrateLinkedDevices: [type: "object", description: "{sourceHubId, targetHubId}: move every linked device from one hub to another. Needs confirm.[[FLAT_TRIM]] Ids from hub_get_hub_mesh migrationSourceHubs[].id / migrationDestinationHubs[].id.[[/FLAT_TRIM]]"],
+                    regenerateToken: [type: "boolean", description: "true: new mesh token here; peers holding the old one lose access. Needs confirm + a backup <24h."],
+                    migrateLinkedDevices: [type: "object", description: "{sourceHubId, targetHubId}: ⚠️ repoint ALL devices linked from one hub to another. Only after restoring the source hub's backup onto the target. Needs confirm + a backup <24h.[[FLAT_TRIM]] Ids from hub_get_hub_mesh migrationSourceHubs[].id / migrationDestinationHubs[].id.[[/FLAT_TRIM]]"],
                     confirm: [type: "boolean", description: "true for regenerateToken or migrateLinkedDevices."]
                 ]
             ]
