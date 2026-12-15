@@ -15806,8 +15806,12 @@ def updated() {}
             ({"logWindowSeconds": "abc"}, "logWindowSeconds must be a positive whole number"),
             ({"logWindowSeconds": -5}, "logWindowSeconds must be a positive whole number"),
             ({"issueType": "bogus"}, "issueType must be bug, enhancement or agent_behavior"),
-            ({"includeRawLogs": "false"}, "includeRawLogs must be true or false"),
-            ({"includeUnrelatedRecentLogs": "yes"}, "includeUnrelatedRecentLogs must be true or false"),
+            # The refusal reaches the hub log, so a credential pasted into a bad value is scrubbed.
+            ({"issueType": "token=fakeEcho12345"}, "(got 'token=<redacted>')"),
+            ({"includeRawLogs": "false"}, "includeRawLogs must be the JSON boolean true or false (got 'false')"),
+            ({"includeRawLogs": 0}, "includeRawLogs must be the JSON boolean true or false (got '0')"),
+            ({"includeUnrelatedRecentLogs": "yes"},
+             "includeUnrelatedRecentLogs must be the JSON boolean true or false (got 'yes')"),
         ):
             self._expect_tool_refusal("hub_report_issue", {**base, **bad}, needle)
         # A pasted payload that carries its own bare ``` line -- the rendered block must open on a
@@ -15874,6 +15878,16 @@ def updated() {}
             '{"signature":"none"}\n'
             "token: expired\n"
             "pin: high\n"
+            # A lockCodes list, a URL password holding # or @, compound PIN/code keys and setCode's code.
+            "lockCodes=[fake21a, fake21b] next21\n"
+            "rtsp://e2e:fake22#x@192.0.2.5/stream\n"
+            "rtsp://e2e:fake23@x/y@cam/x\n"
+            '{"userPin":"fake24x9"}\n'
+            "alarmCode=fake25x9\n"
+            '{"command":"setCode","parameters":[1,"fake26x9","E2E guest"]}\n'
+            "setCode(2, fake27x9, E2E guest)\n"
+            "statusCode: 404\n"
+            '{\n  "name": "lockCodes",\n  "dataType": "JSON_OBJECT",\n  "value": "fake28Code"\n}\n'
             # Truncated escaped JSON whose value holds an escaped quote, at the end of the text.
             r'{\"clientSecret\":\"ab\\\"fakeTrunc7'
         )
@@ -15969,9 +15983,13 @@ def updated() {}
         for redacted in ("password = <redacted>", "clientSecret : <redacted>", "token: <redacted>",
                          "https://e2euser:<redacted>@h.example/x", "lockCode=<redacted>&slot=2",
                          "pin: <redacted>", "lockCodes: <redacted> then it jammed", "token=<redacted>,deviceId=5",
-                         '"value":"<redacted>"}', "token=<redacted>#frag"):
+                         '"value":"<redacted>"}', "token=<redacted>#frag",
+                         "lockCodes=<redacted> next21", "rtsp://e2e:<redacted>@192.0.2.5/stream",
+                         "rtsp://e2e:<redacted>@cam/x", '{"userPin":"<redacted>"}', "alarmCode=<redacted>",
+                         '"parameters":[1,"<redacted>","E2E guest"]', "setCode(2, <redacted>, E2E guest)"):
             assert redacted in report, f"{redacted!r} missing from the report: {report!r}"
-        for kept in ("/devices?key=status&limit=5", '{"signature":"none"}', "token: expired", "pin: high"):
+        for kept in ("/devices?key=status&limit=5", '{"signature":"none"}', "token: expired", "pin: high",
+                     "statusCode: 404"):
             assert kept in report, f"{kept!r} was redacted as a credential: {report!r}"
 
         # An unclosed fence in a prose field is closed at the end of that field, so the next
@@ -15980,7 +15998,10 @@ def updated() {}
             "issueType": "bug",
             "title": "E2E unclosed-fence probe",
             "expected": "the payload\n```json\n{\"a\": 1}",
-            "actual": "the rest of the report vanished into the block",
+            # A fence opened in a blockquote ends where the quote does; the column-0 fence line after
+            # it opens a new top-level fence, which must be closed before the next heading.
+            "actual": "the rest vanished\n> ```\n> quoted output\n```\nmore",
+            "stepsToReproduce": "1. file the report",
         })
         assert fenced.get("success") is True, f"unclosed-fence hub_report_issue failed: {fenced}"
         fenced_report = fenced.get("report") or ""
@@ -15989,6 +16010,8 @@ def updated() {}
             f"'### Actual' sits inside the unclosed fence: {fenced_report[:1200]!r}")
         assert '{"a": 1}\n```\n\n### Actual' in fenced_report, (
             f"the unclosed fence was not closed right before '### Actual': {fenced_report[:1200]!r}")
+        assert "> quoted output\n```\nmore\n```\n\n### Steps to Reproduce" in fenced_report, (
+            f"a fence opened after a blockquote was not closed before the next heading: {fenced_report[:1600]!r}")
         # Also a short quoted value after a prose key, an escaped-quote value after `=`, a header
         # value inside an inline object (the rest of the object survives), a bare Api-Key, a
         # padded password whose status code survives, and a header value whose closing bracket
@@ -16003,7 +16026,8 @@ def updated() {}
                        "fakeTrunc7", "fakeB64PadValue19", "fakePad401x", "fakeUnclosed8",
                        "fakeBrkLead9", "fakeBrkTail10", "fakeShort!", "fakeLowKey",
                        "fakeSpaced11x", "fakeSp12", "fk13Lk", "fakeUrlPw14", "fake15Pin",
-                       "fake16x", "fake17x", "fake18Code", "fake19x", "fake20Code"):
+                       "fake16x", "fake17x", "fake18Code", "fake19x", "fake20Code", "fake21a", "fake21b",
+                       "fake22", "fake23", "fake24x9", "fake25x9", "fake26x9", "fake27x9", "fake28Code"):
             assert leaked not in report, (
                 f"credential {leaked!r} survived into the private-mode report: {report!r}")
 

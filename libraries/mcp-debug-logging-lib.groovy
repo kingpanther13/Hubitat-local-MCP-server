@@ -188,21 +188,23 @@ def toolGenerateBugReport(args) {
         throw new IllegalArgumentException("title, expected and actual are required")
     }
     def issueType = _bugReportNormalizeIssueType(args.issueType)
+    // A refusal is written to the hub log, so a pasted credential in a bad value is scrubbed first.
+    def echo = { value -> _bugReportScrubSecrets(value?.toString()) }
     if (issueType == null) {
-        throw new IllegalArgumentException("issueType must be bug, enhancement or agent_behavior (got '${args.issueType}'). Leave it out for a bug report.")
+        throw new IllegalArgumentException("issueType must be bug, enhancement or agent_behavior (got '${echo(args.issueType)}'). Leave it out for a bug report.")
     }
     // A misspelt mode must not fall back to private, which includes the raw logs and pasted sections.
-    def privacyMode = args.privacyMode == null ? "private" : args.privacyMode.toString().toLowerCase()
+    def privacyMode = args.privacyMode == null ? "private" : args.privacyMode.toString().trim().toLowerCase()
     if (!(privacyMode in ["private", "public"])) {
-        throw new IllegalArgumentException("privacyMode must be 'private' or 'public' (got '${args.privacyMode}'). Leave it out for a private report.")
+        throw new IllegalArgumentException("privacyMode must be 'private' or 'public' (got '${echo(args.privacyMode)}'). Leave it out for a private report.")
     }
     ["includeRawLogs", "includeUnrelatedRecentLogs"].each { String key ->
         if (args[key] != null && !(args[key] instanceof Boolean)) {
-            throw new IllegalArgumentException("${key} must be true or false as a JSON boolean, not text (got '${args[key]}').")
+            throw new IllegalArgumentException("${key} must be the JSON boolean true or false (got '${echo(args[key])}').")
         }
     }
     if (args.logWindowSeconds != null && !_isWholeNumberIn(args.logWindowSeconds, 1L, Integer.MAX_VALUE)) {
-        throw new IllegalArgumentException("logWindowSeconds must be a positive whole number of seconds (got '${args.logWindowSeconds}'). Leave it out for 120.")
+        throw new IllegalArgumentException("logWindowSeconds must be a positive whole number of seconds (got '${echo(args.logWindowSeconds)}'). Leave it out for 120.")
     }
     // Public mode is a hard withhold: a caller cannot opt raw content back in.
     def includeRawLogs = privacyMode == "private" && args.includeRawLogs != false
@@ -469,35 +471,106 @@ private String _bugReportFence(String text) {
 
 // A prose field keeps its own line breaks: GitHub renders each one, so re-wrapping would split
 // pasted code. A fence the field leaves open is closed at its end, or it would swallow the rest
-// of the report.
+// of the report. Blockquotes and list items are tracked as GitHub reads them: a fence opened in
+// one closes only inside it, and a line that leaves it ends the fence there and may open another.
 private String _bugReportProse(String text) {
     if (text == null) return null
     String normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    // Outermost first: -1 for a blockquote, else a list item's content column.
+    List containers = []
+    List fenceContainers = []
     String open = null
     String openPrefix = ""
-    boolean inList = false
+    boolean paragraph = false
     normalized.split("\n", -1).each { String line ->
-        if (line =~ /^[ \t]*+(?:>[ \t]*+)*+(?:[-*+]|\d{1,9}[.)])[ \t]/) inList = true
-        // A fence may sit inside a list item or a blockquote, after any indent. Outside a list, a
-        // line indented four or more is code, so it neither opens nor closes a fence.
-        if (!inList && line =~ /^(?: {4}| {0,3}\t)/) return
-        String head = line.find(/^(?:[ \t]*+(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))*+[ \t]*+(?:`{3,}|~{3,})/)
-        if (head == null) return
-        String run = head.find(/(?:`++|~++)$/)
-        String rest = line.substring(head.length())
-        if (open == null) {
-            // A backtick fence's info string cannot hold a backtick; such a line opens nothing.
-            if (!(run.startsWith("`") && rest.contains("`"))) {
-                open = run
-                // The closer keeps the opener's container (indent and quote marks, a list marker as
-                // spaces): at column 0 it would end the list or quote and open a new fence instead.
-                openPrefix = head.substring(0, head.length() - run.length()).replaceAll(/[-*+]|\d{1,9}[.)]/) { String m -> " " * m.length() }
+        boolean blank = !line.trim()
+        List cs = open != null ? fenceContainers : containers
+        int pos = 0
+        int col = 0
+        int matched = 0
+        for (Object c in cs) {
+            List ws = _mdSkipSpace(line, pos, col)
+            if (c == -1) {
+                if (ws[1] - col > 3 || ws[0] >= line.length() || line.charAt(ws[0]) != ('>' as char)) break
+                List after = _mdSkipSpace(line, ws[0] + 1, ws[1] + 1, ws[1] + 2)
+                pos = after[0]
+                col = after[1]
+            } else if (!blank) {
+                if (ws[1] < (c as int)) break
+                List at = _mdSkipSpace(line, pos, col, c as int)
+                pos = at[0]
+                col = at[1]
             }
-        } else if (run[0] == open[0] && run.length() >= open.length() && !rest.trim()) {
-            open = null
+            matched++
         }
+        if (open != null) {
+            if (matched == cs.size()) {
+                List ws = _mdSkipSpace(line, pos, col)
+                String run = ws[1] - col <= 3 ? line.substring(ws[0]).find(/^(?:`{3,}+|~{3,}+)[ \t]*+$/)?.trim() : null
+                if (run && run[0] == open[0] && run.length() >= open.length()) open = null
+                return
+            }
+            // Fenced code has no lazy continuation: leaving the container ends the fence.
+            open = null
+            containers = cs.take(matched)
+            paragraph = false
+        } else if (matched < cs.size()) {
+            String rest = line.substring(_mdSkipSpace(line, pos, col)[0])
+            if (paragraph && !blank && !(rest =~ /^(?:>|`{3}|~{3}|#{1,6}(?:[ \t]|$)|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$))/)) return
+            containers = cs.take(matched)
+        }
+        boolean fresh = false
+        while (true) {
+            List ws = _mdSkipSpace(line, pos, col)
+            if (ws[1] - col > 3 || ws[0] >= line.length()) break
+            String rest = line.substring(ws[0])
+            if (rest.startsWith(">")) {
+                containers << -1
+                List after = _mdSkipSpace(line, ws[0] + 1, ws[1] + 1, ws[1] + 2)
+                pos = after[0]
+                col = after[1]
+            } else {
+                String marker = rest.find(/^(?:[-*+]|\d{1,9}[.)])(?=[ \t]|$)/)
+                if (marker == null) break
+                int markerPos = ws[0] + marker.length()
+                int markerCol = ws[1] + marker.length()
+                List after = _mdSkipSpace(line, markerPos, markerCol)
+                // Five or more spaces after the marker start indented code one column in.
+                if (after[0] >= line.length() || after[1] - markerCol > 4) after = _mdSkipSpace(line, markerPos, markerCol, markerCol + 1)
+                containers << after[1]
+                pos = after[0]
+                col = after[1]
+            }
+            fresh = true
+        }
+        List ws = _mdSkipSpace(line, pos, col)
+        boolean indentedCode = ws[1] - col > 3
+        String rest = line.substring(ws[0])
+        String run = indentedCode ? null : rest.find(/^(?:`{3,}+|~{3,}+)/)
+        // A backtick fence's info string cannot hold a backtick; such a line opens nothing.
+        if (run != null && !(run.startsWith("`") && rest.substring(run.length()).contains("`"))) {
+            open = run
+            fenceContainers = new ArrayList(containers)
+            // The closer keeps the opener's container (quote marks, a list marker as spaces).
+            openPrefix = line.substring(0, ws[0]).replaceAll(/[-*+]|\d{1,9}[.)]/) { String m -> " " * m.length() }
+            paragraph = false
+            return
+        }
+        paragraph = !blank && (indentedCode ? paragraph && !fresh : !(rest =~ /^#{1,6}(?:[ \t]|$)/))
     }
     return open == null ? normalized : normalized + "\n" + openPrefix + open
+}
+
+// Skips spaces and tabs (to the next multiple of four) from pos, stopping at column limit.
+private List _mdSkipSpace(String line, int pos, int col, int limit = Integer.MAX_VALUE) {
+    while (pos < line.length() && col < limit) {
+        char ch = line.charAt(pos)
+        if (ch == (' ' as char)) col++
+        else if (ch == ('\t' as char)) col = (col.intdiv(4) + 1) * 4
+        else break
+        pos++
+    }
+    return [pos, col]
 }
 
 private List _bugReportMissingContext(args, String issueType, Map client, String identityError) {
@@ -854,25 +927,42 @@ private String _bugReportScrubSecrets(String text) {
     String notFlag = /(?!${flagWord}(?:(?![^\s"'&}\])])|[,;](?:(?!\S)|[ \t]*${nextField})))/
     // URL userinfo (https://user:pass@host, redis://:pass@host) loses only the password. The scheme
     // may not start inside a longer run of scheme characters, so a long dotted run is scanned once.
-    String out = text.replaceAll(/(?i)((?<![a-z0-9+.-])[a-z][a-z0-9+.-]*+:\/\/[^\s\/?#@:"'<>]*+:)[^\s\/?#"'<>]+(?=@)/, '$1<redacted>')
+    // A pasted password can hold a raw # / ? or @, so it runs to the last @ before whitespace or a
+    // quote. The cost: host:port/path?mail=a@b loses its path, as no @ separates a user there.
+    String out = text.replaceAll(/(?i)((?<![a-z0-9+.-])[a-z][a-z0-9+.-]*+:\/\/[^\s\/?#@:"'<>]*+:)([^\s"'<>]*+)/) { String all, String head, String rest ->
+        int at = rest.lastIndexOf("@")
+        at > 0 ? head + "<redacted>" + rest.substring(at) : all
+    }
     // A lock's lockCodes value holds every user code under a bare "code" key, which no rule here
     // takes alone ("code": 404 is not a credential), so the whole value goes. A quoted value
     // (escaped to any depth) ends at its opener's quote with no extra backslash before it, or at
-    // the line end if left open. An object ends at its matching brace, two levels deep; one nested
-    // deeper or left open runs to the last closing brace in the text, or to its end. Any other
-    // value runs to whitespace.
+    // the line end if left open. An object or a list ends at its matching bracket, two levels deep,
+    // either kind nested in the other; one nested deeper or left open runs to the last closing
+    // bracket of its opener's kind in the text, or to its end. Any other value runs to whitespace.
     String lockCodesKey = /(?i)${start}(lock_?codes\\*["']?[ \t]*[:=][ \t]*)/
     out = out.replaceAll(/${lockCodesKey}((\\*)(["']))(?:(?!(?<!\\)\3\4)[^\n])*+((?<!\\)\3\4)?/, '$1$2<redacted>$5')
-    out = out.replaceAll(/${lockCodesKey}(?:\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*+\})*+\})*+\}|\{(?:[^}]*+\})*+(?:(?<!\})[\s\S]*+)?)/, '$1<redacted>')
-    out = out.replaceAll(/${lockCodesKey}(?![{"'\\]|<redacted>)\S++/, '$1<redacted>')
+    // A quoted string inside is one unit, so a brace or bracket in a name does not end the value.
+    String flat = /(?:(?<!\\)"[^"\\]*+(?:\\[\s\S][^"\\]*+)*+"|\\"|[^\[\]{}"])/
+    String inner = /[\[{](?:${flat}|[\[{]${flat}*+[\]}])*+[\]}]/
+    out = out.replaceAll(/${lockCodesKey}(?:[\[{](?:${flat}|${inner})*+[\]}]|\{(?:[^}]*+\})*+(?:(?<!\})[\s\S]*+)?|\[(?:[^\]]*+\])*+(?:(?<!\])[\s\S]*+)?)/, '$1<redacted>')
+    out = out.replaceAll(/${lockCodesKey}(?![\[{"'\\]|<redacted>)\S++/, '$1<redacted>')
     // A device attribute is printed as a {name, dataType, value} row, so a lock code or PIN sits in
     // the value (or currentValue) of a row whose name says so, plain or escaped JSON, the name
-    // before or after it. The run between them stays inside the row and is bounded, so a long
-    // paste stays linear.
-    String rowName = /(?:lock_?codes?|pin(?:_?code)?|pass_?code|password|passwd|pwd)/
+    // before or after it, on one line or several. The run between them stays inside the row and is
+    // bounded, so a long paste stays linear.
+    // A compound PIN or code key (userPin, master_pin, alarmCode) names a credential too; a code
+    // key with any other head (statusCode, zipCode) does not.
+    String codeKeys = /(?:user|alarm|access|door|master|guest|entry|security|keypad|arm|disarm|unlock)_?code|(?-i:[a-zA-Z][a-zA-Z0-9]*Pin)/
+    String rowName = /(?:lock_?codes?|pin(?:_?code)?|pass_?code|password|passwd|pwd|${codeKeys}|[a-z0-9]++(?:_[a-z0-9]++)*?_pin)/
     String rowValue = /(?:(\2")(?:(?!(?<!\\)\2")[^\n])*+((?<!\\)\2")?|[^\s,}\]\\"]++)/
-    out = out.replaceAll(/(?i)((?<!\\)(\\*)"name\2"[ \t]*:[ \t]*\2"${rowName}\2"(?:(?!\2"(?:current)?value\2"[ \t]*:)[^{}\n]){0,256}+\2"(?:current)?value\2"[ \t]*:[ \t]*)${rowValue}/, '$1$3<redacted>$4')
-    out = out.replaceAll(/(?i)((?<!\\)(\\*)"(?:current)?value\2"[ \t]*:[ \t]*)(?!\2"<redacted>)${rowValue}(?=(?:(?!\2"name\2")[^{}\n]){0,256}+\2"name\2"[ \t]*:[ \t]*\2"${rowName}\2")/, '$1$3<redacted>$4')
+    out = out.replaceAll(/(?i)((?<!\\)(\\*)"name\2"[ \t]*:[ \t]*\2"${rowName}\2"(?:(?!\2"(?:current)?value\2"[ \t]*:)[^{}]){0,256}+\2"(?:current)?value\2"[ \t]*:[ \t]*)${rowValue}/, '$1$3<redacted>$4')
+    out = out.replaceAll(/(?i)((?<!\\)(\\*)"(?:current)?value\2"[ \t]*:[ \t]*)(?!\2"<redacted>)${rowValue}(?=(?:(?!\2"name\2")[^{}]){0,256}+\2"name\2"[ \t]*:[ \t]*\2"${rowName}\2")/, '$1$3<redacted>$4')
+    // A lock's setCode takes the code as its second argument, in a device command's parameters
+    // (either side of the command name, the run between them bounded) or in a call.
+    String codeArg = /\s*+[^,\[\]{}()\n]{0,32}+,\s*+/
+    out = out.replaceAll(/(?i)((?<!\\)(\\*)"command\2"[ \t]*:[ \t]*\2"setCode\2"(?:(?!\2"parameters\2")[^{}]){0,256}+\2"parameters\2"[ \t]*:[ \t]*\[${codeArg})(?!\2"?<redacted>)${rowValue}/, '$1$3<redacted>$4')
+    out = out.replaceAll(/(?i)((?<!\\)(\\*)"parameters\2"[ \t]*:[ \t]*\[${codeArg})(?!\2"?<redacted>)${rowValue}(?=(?:(?!\2"command\2")[^{}]){0,256}+\2"command\2"[ \t]*:[ \t]*\2"setCode\2")/, '$1$3<redacted>$4')
+    out = out.replaceAll(/(?i)((?<![\w$])setCode[ \t]*\(${codeArg}["']?)(?!<redacted>)[^\s,()"']++/, '$1<redacted>')
     // A comma or semicolon inside a value is crossed, unless a space, the end of the text or the
     // next field follows it, so the rest of an inline object survives.
     String sep = /[,;](?=\S)(?!${nextField})/
@@ -952,10 +1042,11 @@ private String _bugReportScrubSecrets(String text) {
     // "six or more non-space characters" rule instead of the credential-shape gate above.
     out = out.replaceAll(/(?i)${start}(${pwKeys})${spacedSep}${notFlag}(?!<redacted>)[^\s"']{6,}/, '$1$2$3 <redacted>')
     // A PIN, lock code or passcode is often four digits, so it goes once it holds a digit, a
-    // marker or an inner dot (or runs 16+ characters), after `=` or a colon, quoted or not. The
-    // cost: a pin number in prose ("pin: 5") is hidden too; "pin: high" survives.
+    // marker or an inner dot (or runs 16+ characters), after `=` or a colon, quoted or not, under
+    // a plain or compound key. The cost: a pin number in prose ("pin: 5") is hidden too; "pin:
+    // high" survives.
     String pinValue = /[^\s"'&#,;})\]\\]/
-    out = out.replaceAll(/(?i)${start}(pin|pin_?code|lock_?code|pass_?code)(\\?["']?[ \t]*[:=][ \t]*\\?["']?)${notFlag}(?!<redacted>)(?=${pinValue}{0,15}?(?:[0-9+\/=_~]|\.${pinValue})|${pinValue}{16})${pinValue}++/, '$1$2<redacted>')
+    out = out.replaceAll(/(?i)${start}(pin|pin_?code|lock_?code|pass_?code|${codeKeys})(\\?["']?[ \t]*[:=][ \t]*\\?["']?)${notFlag}(?!<redacted>)(?=${pinValue}{0,15}?(?:[0-9+\/=_~]|\.${pinValue})|${pinValue}{16})${pinValue}++/, '$1$2<redacted>')
     // Keep the scheme word and whatever follows the credential (a closing quote, a URL). Two
     // passes: with a scheme word, then without one, so no replacement depends on an absent group.
     out = out.replaceAll(/(?i)((?:Proxy-)?Authorization:[ \t]*(?:Bearer|Basic|Digest|Token)[ \t]+)[^\s"']+/, '$1<redacted>')

@@ -549,16 +549,48 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'issueType'                  | 'bogus'   | 'bug, enhancement or agent_behavior'
         'issueType'                  | 'garbage' | 'bug, enhancement or agent_behavior'
         'issueType'                  | ''        | 'bug, enhancement or agent_behavior'
-        'includeRawLogs'             | 'false'   | 'true or false'
-        'includeRawLogs'             | 'yes'     | 'true or false'
-        'includeRawLogs'             | 0         | 'true or false'
-        'includeUnrelatedRecentLogs' | 'true'    | 'true or false'
+        'includeRawLogs'             | 'false'   | "the JSON boolean true or false (got 'false')."
+        'includeRawLogs'             | 'yes'     | "the JSON boolean true or false (got 'yes')."
+        'includeRawLogs'             | 0         | "the JSON boolean true or false (got '0')."
+        'includeUnrelatedRecentLogs' | 'true'    | "the JSON boolean true or false (got 'true')."
         'logWindowSeconds'           | 'abc'     | 'positive whole number'
         'logWindowSeconds'           | '30'      | 'positive whole number'
         'logWindowSeconds'           | -5        | 'positive whole number'
         'logWindowSeconds'           | 0         | 'positive whole number'
         'logWindowSeconds'           | 30.5      | 'positive whole number'
         'logWindowSeconds'           | 30.0      | 'positive whole number'
+        'logWindowSeconds'           | 2147483648L | 'positive whole number'
+    }
+
+    @Unroll
+    def "a refused #arg value is scrubbed before it is echoed into the message"() {
+        given: 'the dispatcher writes a refusal to the hub log'
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        script.toolGenerateBugReport(baseArgs([(arg): 'password=hunter2']))
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains("(got 'password=<redacted>')")
+        !e.message.contains('hunter2')
+
+        where:
+        arg << ['privacyMode', 'issueType', 'includeRawLogs', 'includeUnrelatedRecentLogs', 'logWindowSeconds']
+    }
+
+    def "an ordinary refused value stays visible in the message"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        script.toolGenerateBugReport(baseArgs([privacyMode: 'publik']))
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains("(got 'publik')")
     }
 
     @Unroll
@@ -582,6 +614,9 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'logWindowSeconds'           | 30
         'logWindowSeconds'           | 86400L
         'logWindowSeconds'           | 1
+        'logWindowSeconds'           | Integer.MAX_VALUE
+        'privacyMode'                | ' public '
+        'issueType'                  | ' bug '
     }
 
     def "privacyMode in any case selects the matching mode"() {
@@ -592,6 +627,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         expect:
         script.toolGenerateBugReport(baseArgs([privacyMode: 'PUBLIC'])).privacyMode == 'public'
         script.toolGenerateBugReport(baseArgs([privacyMode: null])).privacyMode == 'private'
+        script.toolGenerateBugReport(baseArgs([privacyMode: ' public'])).privacyMode == 'public'
     }
 
     // ---------- URL encoding ----------
@@ -786,6 +822,11 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'password = hunter2', 'https://u:p4ss@h/x', 'pin: 1234', '"pinCode":"1234"', 'token=abc1,deviceId=5',
             'lockCodes: {"1":{"code":"1234"}}', '"lockCodes":"{\\"1\\":{}}"', 'https://:p4ss@h',
             '{"name":"lockCodes","dataType":"JSON_OBJECT","value":"{\\"1\\":{\\"code\\":\\"1234\\"}}"}',
+            'lockCodes=[1234, 5678] next', 'rtsp://admin:P@ss/w0rd@cam/x', 'rtsp://admin:abc#123@192.0.2.5/s',
+            '"userPin":"1234"', 'alarmCode=1234', 'master_pin: 4321', '{"name":"userCode","value":"5521"}',
+            '{"command":"setCode","parameters":[1,"4821","Guest"]}', 'setCode(1, 4821, Guest)',
+            '{"parameters":["2","4823","Bob"],"command":"setCode"}',
+            'lockCodes: {"1":{"name":"}}","code":"1234"}} tail', '{"value":"1358",\n "name":"pin"}',
         ]
     }
 
@@ -1509,10 +1550,24 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'other char does not close'  | '```\nx\n~~~'                           | '```\nx\n~~~\n```'
         'closer with text is content'| '```\nx\n``` y'                         | '```\nx\n``` y\n```'
         'four-space indent is code'  | '    ```\nx'                           | '    ```\nx'
-        'in a list item'             | '1. step\n    ```json\n{}'              | '1. step\n    ```json\n{}\n    ```'
-        'in a bullet item'           | '- ```\nx'                              | '- ```\nx\n  ```'
-        'in a blockquote'            | '> ```\nx'                              | '> ```\nx\n> ```'
-        'nested quote and list'      | '> 2) ~~~~\nx'                          | '> 2) ~~~~\nx\n>    ~~~~'
+        'in a list item'             | '1. step\n    ```json\n    {}'          | '1. step\n    ```json\n    {}\n    ```'
+        'in a bullet item'           | '- ```\n  x'                            | '- ```\n  x\n  ```'
+        'in a blockquote'            | '> ```\n> x'                            | '> ```\n> x\n> ```'
+        'nested quote and list'      | '> 2) ~~~~\n>    x'                     | '> 2) ~~~~\n>    x\n>    ~~~~'
+        // A line outside the opener's container ends the fence there (no lazy continuation in code).
+        'list item left'             | '1. step\n    ```json\n{}'              | '1. step\n    ```json\n{}'
+        'bullet item left'           | '- ```\nx'                              | '- ```\nx'
+        'blockquote left'            | '> ```\nx'                              | '> ```\nx'
+        'quote and list left'        | '> 2) ~~~~\nx'                          | '> 2) ~~~~\nx'
+        // ... and a fence line there opens a new top-level fence, which needs its own closer.
+        'quote then outer fence'     | '> ```\n> quoted output\n```\nmore'    | '> ```\n> quoted output\n```\nmore\n```'
+        'bullet then outer fence'    | '- ```\n  x\n```\nmore'                 | '- ```\n  x\n```\nmore\n```'
+        'item then outer fence'      | '1. Call it:\n   ```json\n   {"appId": 1}\n```\nafter' | '1. Call it:\n   ```json\n   {"appId": 1}\n```\nafter\n```'
+        'list ended by a blank line' | '- a\n\n```\ncode\n    ```'             | '- a\n\n```\ncode\n    ```\n```'
+        'indented code after a list' | '1. call it\n\nOutput:\n\n    ```json\n    {}' | '1. call it\n\nOutput:\n\n    ```json\n    {}'
+        'lazy line keeps the item'   | '1. Call it:\nfoo\n   ```json\n   x'    | '1. Call it:\nfoo\n   ```json\n   x\n   ```'
+        'closed inside a quote'      | '> ```\n> x\n> ```\nafter'              | '> ```\n> x\n> ```\nafter'
+        'quoted fence line is content' | '```\n> ```'                          | '```\n> ```\n```'
         'indented closer is content' | '```\nx\n    ```\nafter'                | '```\nx\n    ```\nafter\n```'
         'list item closer closes'    | '1. a\n    ```\n    x\n    ```\nend'   | '1. a\n    ```\n    x\n    ```\nend'
         'a dash with no space'       | '-```\nx'                               | '-```\nx'
@@ -2157,6 +2212,10 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'X-API-Key: Token@fakeGlCd'            | 'fakeGlCd'       | 'X-API-Key: <redacted>'
         // The cost: prose after one loses its next word.
         'X-Client-Secret: notyet setup'        | 'notyet'         | 'X-Client-Secret: <redacted> setup'
+        // A short value with a digit, and any 16+ character value, is credential-shaped.
+        'token: 401 then'                      | 'token: 401'     | 'token: <redacted> then'
+        'token: abcdefghijklmnopq'             | 'abcdefghijklmnopq' | 'token: <redacted>'
+        'pin: 5 then'                          | 'pin: 5'         | 'pin: <redacted> then'
     }
 
     @Unroll
@@ -2216,6 +2275,16 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             '{\\"signature\\":\\"none\\"}',
             // A PIN needs a digit or a marker; a URL with no password has none to hide.
             'pin: high',
+            // A code key with a head other than a lock or alarm word is no credential.
+            'statusCode: 404',
+            'errorCode=E42',
+            'zipCode: 90210',
+            '{"countryCode":"44"}',
+            '{"code": 404}',
+            '{"command":"setLevel","parameters":[1,"50"]}',
+            'lock.setLevel(1, 50)',
+            'ssh://git@host:22/repo',
+            'http://host:8080/x?id=5',
             'GPIO pin=input',
             'lockCode: unset',
             'https://user@host/x',
@@ -2337,6 +2406,26 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         // A URL with an empty user name still loses its password.
         'https://:fakeEmptyU1@host/x'              | 'fakeEmptyU1'        | 'https://:<redacted>@host/x'
         'redis://:fakeEmptyU2@h:6379'              | 'fakeEmptyU2'        | 'redis://:<redacted>@h:6379'
+        // A password holding # / ? or @ runs to the last @ before whitespace or a quote.
+        'rtsp://admin:abc#123@192.0.2.5/stream'    | 'abc#123'            | 'rtsp://admin:<redacted>@192.0.2.5/stream'
+        'rtsp://admin:P@ss/w0rd@cam/x'             | 'w0rd'               | 'rtsp://admin:<redacted>@cam/x'
+        '"https://u:fake?Pw/5@h/x" next'           | 'fake?Pw'            | '"https://u:<redacted>@h/x" next'
+        // A compound PIN or lock/alarm code key.
+        '{"userPin":"8813"}'                       | '8813'               | '{"userPin":"<redacted>"}'
+        'masterPin: 4321'                          | '4321'               | 'masterPin: <redacted>'
+        'alarmCode=7719'                           | '7719'               | 'alarmCode=<redacted>'
+        '{"userCode":"6624"}'                      | '6624'               | '{"userCode":"<redacted>"}'
+        'user_pin: 3391'                           | '3391'               | 'user_pin: <redacted>'
+        'door_code=5502'                           | '5502'               | 'door_code=<redacted>'
+        'doorPin=1234'                             | '1234'               | 'doorPin=<redacted>'
+        // setCode's second argument is the code.
+        '{"command":"setCode","parameters":[1,"4821","Guest"]}' | '4821' | '{"command":"setCode","parameters":[1,"<redacted>","Guest"]}'
+        '{"parameters":["2","4823","Bob"],"command":"setCode"}' | '4823' | '{"parameters":["2","<redacted>","Bob"],"command":"setCode"}'
+        '{\\"command\\":\\"setCode\\",\\"parameters\\":[3,\\"4824\\"]}' | '4824' | '{\\"command\\":\\"setCode\\",\\"parameters\\":[3,\\"<redacted>\\"]}'
+        '{"command": "setCode",\n  "parameters": [\n    1,\n    "4826",\n    "Guest"\n  ]}' | '4826' | '    1,\n    "<redacted>",\n    "Guest"\n  ]}'
+        '{"parameters": [\n    1,\n    "4827"\n  ],\n  "command": "setCode"}' | '4827' | '    1,\n    "<redacted>"\n  ],\n  "command": "setCode"}'
+        'setCode(1, 4822, Guest)'                  | '4822'               | 'setCode(1, <redacted>, Guest)'
+        'lock.setCode(2,"4825","Bob")'             | '4825'               | 'lock.setCode(2,"<redacted>","Bob")'
     }
 
     @Unroll
@@ -2390,6 +2479,12 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'open object'    | 'lockCodes: {"1":{"code":"6789"\n"2":{"code":"6790"'                                                    | ['6789', '6790']         | 'lockCodes: <redacted>'
         'nested deeper'  | 'lockCodes: {"a":{"b":{"c":{"code":"1111"}}}}\n"2":{"code":"2222"}}\ntail'                               | ['1111', '2222']         | 'lockCodes: <redacted>\ntail'
         'a list'         | 'lockCodes=[1234,5678] next'                                                                              | ['1234', '5678']         | 'lockCodes=<redacted> next'
+        'a spaced list'  | 'lockCodes=[1234, 5678] next'                                                                             | ['1234', '5678']         | 'lockCodes=<redacted> next'
+        'a Groovy map'   | 'lockCodes: [1:[name:Front Door, code:1234], 2:[name:Guest, code:5678]] tail'                            | ['1234', '5678', 'Door'] | 'lockCodes: <redacted> tail'
+        'list of objects'| 'lockCodes: [{"code":"1234"}, {"code":"5678"}] tail'                                                     | ['1234', '5678']         | 'lockCodes: <redacted> tail'
+        'list nested deeper' | 'lockCodes: [[[[1234]]], 5678] tail'                                                                  | ['1234', '5678']         | 'lockCodes: <redacted> tail'
+        'brace in a name'    | 'lockCodes: {"1":{"name":"}}","code":"1234"}} tail'                                                   | ['1234']                 | 'lockCodes: <redacted> tail'
+        'bracket in a name'  | 'lockCodes: [{"name":"a]b","code":"5678"}] tail'                                                      | ['5678']                 | 'lockCodes: <redacted> tail'
         'a bare value'   | 'lockCodes: abc123 next'                                                                                  | ['abc123']               | 'lockCodes: <redacted> next'
         'code elsewhere' | 'lockCodes: {"1":{"code":"7890"}} and the reply {"code": 404}'                                         | ['7890']                 | 'lockCodes: <redacted> and the reply {"code": 404}'
     }
@@ -2415,6 +2510,10 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'value before name' | '{"value":"{\\"1\\":{\\"code\\":\\"4567\\"}}","dataType":"JSON_OBJECT","name":"lockCodes"}'                               | ['4567'] | '{"value":"<redacted>","dataType":"JSON_OBJECT","name":"lockCodes"}'
         'numeric current'   | '{"name":"lockCode","currentValue":5678}'                                                                                | ['5678'] | '{"name":"lockCode","currentValue":<redacted>}'
         'next to a switch'  | '{"name":"switch","value":"on"},{"name":"passcode","value":"2468"}'                                                     | ['2468'] | '{"name":"switch","value":"on"},{"name":"passcode","value":"<redacted>"}'
+        'compound code'     | '{"name":"userCode","value":"5521"}'                                                                                     | ['5521'] | '{"name":"userCode","value":"<redacted>"}'
+        'snake pin'         | '{"name":"master_pin","value":"5522"}'                                                                                   | ['5522'] | '{"name":"master_pin","value":"<redacted>"}'
+        'name, newline, value' | '{"name":"pin",\n"value":"1357"}'                                                                                    | ['1357'] | '{"name":"pin",\n"value":"<redacted>"}'
+        'value, newline, name' | '{"value":"1358",\n "name":"pin"}'                                                                                   | ['1358'] | '{"value":"<redacted>",\n "name":"pin"}'
     }
 
     @Unroll
@@ -2535,6 +2634,13 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'device rows'                 | '{"name":"switch","value":"on"},' | ''
         'row names with no value'     | '"name":"pin",'                   | ''
         'row values with no name'     | '"value":"1",'                    | ''
+        'lockCodes lists'             | 'lockCodes:[1],'                  | ''
+        'setCode calls'               | 'setCode(1,'                      | ''
+        'setCode commands'            | '"command":"setCode",'            | ''
+        'setCode parameters'          | '"parameters":[1,'                | ''
+        'compound Pin heads'          | 'aP'                              | ''
+        'code keys'                   | 'userCode='                       | ''
+        'URL passwords'               | 'a://u:p@'                        | ''
     }
 
     @Unroll
@@ -2552,6 +2658,10 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'lockCodes'    | 'lockCodes:"' + ('a' * 20000) + '" next'                   | 'lockCodes:"<redacted>" next'
         'lockCodes object' | 'lockCodes: {"1":{"code":"' + ('a' * 20000) + '"}}'    | 'lockCodes: <redacted>'
         'device row'   | '{"name":"lockCodes","value":"' + ('a' * 20000) + '"}'     | '{"name":"lockCodes","value":"<redacted>"}'
+        'lockCodes list' | 'lockCodes: ["' + ('a' * 20000) + '"] next'             | 'lockCodes: <redacted> next'
+        'lockCodes bare list' | 'lockCodes: [' + ('a' * 20000) + '] next'           | 'lockCodes: <redacted> next'
+        'setCode code' | '{"command":"setCode","parameters":[1,"' + ('a' * 20000) + '"]}' | '{"command":"setCode","parameters":[1,"<redacted>"]}'
+        'URL password' | 'https://u:' + ('a' * 20000) + '@h/x'                      | 'https://u:<redacted>@h/x'
     }
 
     def "a cookie header ends at the closing quote, so the command around it survives"() {
