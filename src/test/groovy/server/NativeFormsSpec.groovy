@@ -326,8 +326,8 @@ class NativeFormsSpec extends ToolSpecBase {
         opened.controls.findAll { it.name == 'actionDone' }*.title == ['Cancel editing Action / Done editing Action']
         opened.controls.findAll { it.name == 'toggleIt' }*.title == ['On / Off']
         result.success
-        calls*.path == ['/installedapp/btn', '/installedapp/update/json']
-        calls[0].body == [id: '42', name: 'actionDone', stateAttribute: '', 'settings[actionDone]': 'clicked', 'actionDone.type': 'button']
+        calls*.path == ['/installedapp/btn', '/installedapp/configure/json/42/main/edit']
+        calls[0].body == [id: '42', name: 'actionDone', 'settings[actionDone]': 'clicked', 'actionDone.type': 'button']
     }
 
     def 'one button name whose copies post different requests is still refused as ambiguous'() {
