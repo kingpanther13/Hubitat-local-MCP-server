@@ -838,78 +838,81 @@ private Map _createOneVariable(String name, String type, value) {
 
 def toolCreateConnector(args) {
     args = args ?: [:]
-    requireDestructiveConfirm(args.confirm)
-    def name = args.name?.toString()?.trim()
-    if (!name) throw new IllegalArgumentException("Variable name is required")
-    def requestedType = args.connectorType?.toString()?.trim()
+    // The body runs in a closure, whose class carries its call sites (the executeTool pattern).
+    return { wrapped ->
+        requireDestructiveConfirm(args.confirm)
+        def name = args.name?.toString()?.trim()
+        if (!name) throw new IllegalArgumentException("Variable name is required")
+        def requestedType = args.connectorType?.toString()?.trim()
 
-    def existing
-    try { existing = getGlobalVar(name) }
-    catch (Exception e) { existing = null }
-    if (existing == null) {
-        throw new IllegalArgumentException("Hub variable '${name}' does not exist. Create it first with hub_create_variable.")
-    }
-    if (existing.deviceId != null) {
-        Map already = [
+        def existing
+        try { existing = getGlobalVar(name) }
+        catch (Exception e) { existing = null }
+        if (existing == null) {
+            throw new IllegalArgumentException("Hub variable '${name}' does not exist. Create it first with hub_create_variable.")
+        }
+        if (existing.deviceId != null) {
+            Map already = [
+                success: true,
+                name: name,
+                deviceId: existing.deviceId,
+                attribute: existing.attribute,
+                alreadyExists: true,
+                message: "Connector for '${name}' already exists (deviceId=${existing.deviceId})."
+            ]
+            if (!requestedType) return already
+            // Only the Hub Variables model names the existing connector's type.
+            def existingRow
+            try { existingRow = _hubVarsNativeRow(_hubVarsNativeModel(), name) }
+            catch (Exception e) {
+                return _hubVarsNativeFailure("hub_create_connector", "'${name}' already has a connector (deviceId=${existing.deviceId}), and its type could not be read to compare with '${requestedType}': ${e.message ?: e.class.simpleName}", true)
+            }
+            def offered = existingRow.connectorOptions
+            if (offered instanceof List && !offered.isEmpty() && !offered.any { it?.toString()?.equalsIgnoreCase(requestedType) }) {
+                throw new IllegalArgumentException("Unsupported connector type '${requestedType}' for '${name}'. The hub offers: ${offered.join(', ')}. See hub_get_tool_guide(section='variables').")
+            }
+            def existingType = existingRow.connectorType?.toString()
+            if (existingType?.equalsIgnoreCase(requestedType)) return already + [connectorType: existingType]
+            return _hubVarsFailureWithNote("hub_create_connector",
+                "'${name}' already has a ${existingType ? "'${existingType}' " : ''}connector (deviceId=${existing.deviceId}), not '${requestedType}'.",
+                "Nothing was changed. To change its type, delete the connector with hub_delete_connector, then create it again with connectorType='${requestedType}'. The new connector is a new device, so apps that used the old one must be pointed at it.") +
+                [name: name, deviceId: existing.deviceId, connectorType: existingType]
+        }
+
+        def nativeModel
+        try { nativeModel = _hubVarsNativeModel() }
+        catch (Exception e) { return _hubVarsNativeFailure("hub_create_connector", _hubVarsModelError(e), true) }
+        def row
+        try { row = _hubVarsNativeRow(nativeModel, name) }
+        catch (Exception e) { return _hubVarsNativeFailure("hub_create_connector", e.message ?: e.class.simpleName, true) }
+        if (!(row.connectorOptions instanceof List) || row.connectorOptions.isEmpty()) {
+            return _hubVarsNativeFailure("hub_create_connector", "Hub Variables did not offer connector types for '${name}'", true)
+        }
+        def chosenType = requestedType ?: (row.connectorOptions.contains("Variable") ? "Variable" : row.connectorOptions[0].toString())
+        if (!row.connectorOptions.contains(chosenType)) {
+            throw new IllegalArgumentException("Unsupported connector type '${chosenType}' for '${name}'. The hub offers: ${row.connectorOptions.join(', ')}. See hub_get_tool_guide(section='variables').")
+        }
+        try { _hubVarsNativePost("createConnector", [name: name, connectorType: chosenType]) }
+        catch (Exception e) { return _hubVarsPostFailure("hub_create_connector", e) }
+
+        def after = null
+        try { after = getGlobalVar(name) } catch (Exception e) {
+            mcpLog("debug", "hub-vars", "hub_create_connector: post-write getGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
+        }
+        if (after?.deviceId == null) {
+            return _hubVarsNativeFailure("hub_create_connector", "the hub accepted the '${chosenType}' connector create, but '${name}' still has no deviceId.")
+        }
+
+        mcpLog("info", "hub-vars", "Created connector for '${name}' (deviceId=${after.deviceId}, attribute=${after.attribute}, capab=${chosenType})")
+        return [
             success: true,
             name: name,
-            deviceId: existing.deviceId,
-            attribute: existing.attribute,
-            alreadyExists: true,
-            message: "Connector for '${name}' already exists (deviceId=${existing.deviceId})."
+            deviceId: after.deviceId,
+            attribute: after.attribute,
+            connectorType: chosenType,
+            message: "Connector created for '${name}' (deviceId=${after.deviceId})."
         ]
-        if (!requestedType) return already
-        // Only the Hub Variables model names the existing connector's type.
-        def existingRow
-        try { existingRow = _hubVarsNativeRow(_hubVarsNativeModel(), name) }
-        catch (Exception e) {
-            return _hubVarsNativeFailure("hub_create_connector", "'${name}' already has a connector (deviceId=${existing.deviceId}), and its type could not be read to compare with '${requestedType}': ${e.message ?: e.class.simpleName}", true)
-        }
-        def offered = existingRow.connectorOptions
-        if (offered instanceof List && !offered.isEmpty() && !offered.any { it?.toString()?.equalsIgnoreCase(requestedType) }) {
-            throw new IllegalArgumentException("Unsupported connector type '${requestedType}' for '${name}'. The hub offers: ${offered.join(', ')}. See hub_get_tool_guide(section='variables').")
-        }
-        def existingType = existingRow.connectorType?.toString()
-        if (existingType?.equalsIgnoreCase(requestedType)) return already + [connectorType: existingType]
-        return _hubVarsFailureWithNote("hub_create_connector",
-            "'${name}' already has a ${existingType ? "'${existingType}' " : ''}connector (deviceId=${existing.deviceId}), not '${requestedType}'.",
-            "Nothing was changed. To change its type, delete the connector with hub_delete_connector, then create it again with connectorType='${requestedType}'. The new connector is a new device, so apps that used the old one must be pointed at it.") +
-            [name: name, deviceId: existing.deviceId, connectorType: existingType]
-    }
-
-    def nativeModel
-    try { nativeModel = _hubVarsNativeModel() }
-    catch (Exception e) { return _hubVarsNativeFailure("hub_create_connector", _hubVarsModelError(e), true) }
-    def row
-    try { row = _hubVarsNativeRow(nativeModel, name) }
-    catch (Exception e) { return _hubVarsNativeFailure("hub_create_connector", e.message ?: e.class.simpleName, true) }
-    if (!(row.connectorOptions instanceof List) || row.connectorOptions.isEmpty()) {
-        return _hubVarsNativeFailure("hub_create_connector", "Hub Variables did not offer connector types for '${name}'", true)
-    }
-    def chosenType = requestedType ?: (row.connectorOptions.contains("Variable") ? "Variable" : row.connectorOptions[0].toString())
-    if (!row.connectorOptions.contains(chosenType)) {
-        throw new IllegalArgumentException("Unsupported connector type '${chosenType}' for '${name}'. The hub offers: ${row.connectorOptions.join(', ')}. See hub_get_tool_guide(section='variables').")
-    }
-    try { _hubVarsNativePost("createConnector", [name: name, connectorType: chosenType]) }
-    catch (Exception e) { return _hubVarsPostFailure("hub_create_connector", e) }
-
-    def after = null
-    try { after = getGlobalVar(name) } catch (Exception e) {
-        mcpLog("debug", "hub-vars", "hub_create_connector: post-write getGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
-    }
-    if (after?.deviceId == null) {
-        return _hubVarsNativeFailure("hub_create_connector", "the hub accepted the '${chosenType}' connector create, but '${name}' still has no deviceId.")
-    }
-
-    mcpLog("info", "hub-vars", "Created connector for '${name}' (deviceId=${after.deviceId}, attribute=${after.attribute}, capab=${chosenType})")
-    return [
-        success: true,
-        name: name,
-        deviceId: after.deviceId,
-        attribute: after.attribute,
-        connectorType: chosenType,
-        message: "Connector created for '${name}' (deviceId=${after.deviceId})."
-    ]
+    }.call(null)
 }
 
 def toolRemoveConnector(args) {
