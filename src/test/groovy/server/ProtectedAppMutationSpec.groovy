@@ -69,8 +69,7 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
             ['toolSetAppDisabled', [appId: 42, disabled: false]],
             ['toolDeleteNativeApp', [appId: 42]],
             ['toolDeleteNativeApp', [appId: ' 42 ', force: true]],
-            ['toolSetVisualRule', [appId: 42, paused: true]],
-            ['toolDeleteVisualRule', [appId: 42]],
+            ['toolSetVisualRule', [ruleId: 42, name: 'Renamed']],
             ['toolUpdateDashboard', [dashboardId: '42', name: 'Changed']],
             ['toolDeleteDashboard', [dashboardId: '42']],
             ['toolRunRmRule', [ruleId: 42, action: 'stop']],
@@ -470,28 +469,24 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
         'invalid app ID'       | '{"apps":[{"id":"bad","type":"Easy Dashboard Parent"}]}'
     }
 
-    def 'visual child creation bootstraps a confirmed absent parent with default self protection'() {
+    def 'visual child creation without a Visual Rules Builder parent says to install it and writes nothing'() {
         given:
         hubGet.register('/hub2/appsList') {
             '{"apps":[{"data":{"id":42,"type":"MCP Rule Server"}}]}'
         }
-        script.metaClass.hubInternalGetRaw = { String path, Map params = null, Integer timeout = 30 ->
-            writes << path
-            [status: 200, data: '<script>HubitatRuleBuilder20AppId = 73;</script>']
-        }
 
         when:
-        def result = script._vrbCreateChild('2.0')
+        script._vrbCreateChild('2.0')
 
         then:
-        result.appId == 73
-        result.route == 'createVisualRuleBuilderRule'
-        writes == ['/app/createVisualRuleBuilderRule']
+        def e = thrown(IllegalStateException)
+        e.message.contains('Visual Rules Builder parent app is not installed')
+        writes.empty
         hubGet.calls.count { it.path == '/hub2/appsList' } == 1
     }
 
     @Unroll
-    def 'visual child creation cannot bootstrap through #failure inventory when app protection is enabled'() {
+    def 'visual child creation writes nothing on a #failure inventory'() {
         given:
         hubGet.register('/hub2/appsList') {
             if (failure == 'unreadable') throw new IOException('offline')
@@ -544,7 +539,7 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
 
         then:
         result.appId == 73
-        result.route == 'createchild'
+        result.version == '2.0'
         writes == ['/installedapp/createchild/hubitat/Visual Rule Builder 2.0/parent/70']
         hubGet.calls.count { it.path == '/hub2/appsList' } == 1
     }

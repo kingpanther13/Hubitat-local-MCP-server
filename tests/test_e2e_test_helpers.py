@@ -1696,7 +1696,7 @@ def test_capture_504_context_names_the_failed_call_and_anchors_the_window(capsys
     exc._mcp_failed_op = ("hub_set_visual_rule", 10.3, False)
     failed_at = et.datetime(2026, 9, 26, 13, 5, 40, tzinfo=et.UTC)
 
-    runner._capture_504_context("test_visual_rule_editor_form_lifecycle", exc, failed_at)
+    runner._capture_504_context("test_visual_rule_graph_lifecycle", exc, failed_at)
 
     out = capsys.readouterr().out
     assert [p["arguments"]["args"]["mode"] for p in sent] == ["past", "mcp"]

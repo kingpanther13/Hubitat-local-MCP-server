@@ -535,8 +535,8 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
 
         where:
         label            | ids                         | message
-        'an empty array' | []                          | "ruleId array must not be empty: name one rule id or more. Find rule ids with hub_list_rules (Rule Machine), hub_list_apps(nameFilter:'Button Rule') (Button Rules) or hub_get_visual_rule (Visual Rules)."
-        'an overflow'    | [99999999999999999999G]     | "a number outside the hub's id range is not a valid rule id for ruleId (a positive whole number within the hub's id range). Find rule ids with hub_list_rules (Rule Machine), hub_list_apps(nameFilter:'Button Rule') (Button Rules) or hub_get_visual_rule (Visual Rules)."
+        'an empty array' | []                          | "ruleId array must not be empty: name one rule id or more. Find rule ids with hub_list_rules (Rule Machine and Visual Rules) or hub_list_apps(nameFilter:'Button Rule') (Button Rules)."
+        'an overflow'    | [99999999999999999999G]     | "a number outside the hub's id range is not a valid rule id for ruleId (a positive whole number within the hub's id range). Find rule ids with hub_list_rules (Rule Machine and Visual Rules) or hub_list_apps(nameFilter:'Button Rule') (Button Rules)."
     }
 
     @spock.lang.Unroll
@@ -1152,7 +1152,7 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
         then:
         def ex = thrown(IllegalArgumentException)
         ex.message.contains('App 20 is a Rule Machine app; hub_call_rule acts only on Rule Machine rules, Button Rules and Visual Rules')
-        ex.message.contains("hub_list_rules (Rule Machine), hub_list_apps(nameFilter:'Button Rule') (Button Rules) or hub_get_visual_rule (Visual Rules)")
+        ex.message.contains("hub_list_rules (Rule Machine and Visual Rules) or hub_list_apps(nameFilter:'Button Rule') (Button Rules)")
         ex.message.contains('Nothing was dispatched')
         rmUtils.calls.isEmpty()
         posts.isEmpty()
@@ -1174,7 +1174,7 @@ class ToolRunRmRuleSpec extends ToolSpecBase {
         def ex = thrown(IllegalArgumentException)
         ex.message.contains('No app with id 999999 is installed')
         ex.message.contains('hub_call_rule acts only on Rule Machine rules, Button Rules and Visual Rules')
-        ex.message.contains('hub_get_visual_rule (Visual Rules)')
+        ex.message.contains('hub_list_rules (Rule Machine and Visual Rules)')
         ex.message.contains('Nothing was dispatched')
         posts.isEmpty()
 

@@ -10135,7 +10135,7 @@ def updated() {}
             parent_run = refused("hub_call_rule", {"ruleId": parent_id, "action": "actions"})
             # The refusal says which apps the tool takes and where each kind of rule id is listed.
             assert f"App {parent_id} is a Rule Machine app; hub_call_rule acts only on Rule Machine rules, Button Rules and Visual Rules" \
-                in str(parent_run.get("error")) and "hub_list_rules (Rule Machine), hub_list_apps(nameFilter:'Button Rule') (Button Rules) or hub_get_visual_rule (Visual Rules)" in str(parent_run.get("error")) \
+                in str(parent_run.get("error")) and "hub_list_rules (Rule Machine and Visual Rules) or hub_list_apps(nameFilter:'Button Rule') (Button Rules)" in str(parent_run.get("error")) \
                 and "Nothing was dispatched" in str(parent_run.get("error")), parent_run
             parent_read = self.client.call_tool("hub_get_rule", {"ruleId": int(parent_id)})
             assert parent_read.get("localVariables") is None and "actions" not in parent_read \
@@ -10143,7 +10143,7 @@ def updated() {}
             # An id with no app is refused rather than read as a rule with no locals.
             missing = refused("hub_get_rule", {"ruleId": 999999999})
             assert "No app with id 999999999 is installed" in str(missing.get("error")) \
-                and "hub_list_rules (Rule Machine), hub_list_apps (Button Rules and Basic Rules) or hub_get_visual_rule (Visual Rules)" in str(missing.get("error")), missing
+                and "hub_list_rules (Rule Machine and Visual Rules) or hub_list_apps (Button Rules and Basic Rules)" in str(missing.get("error")), missing
             # hub_set_rule words both refusals as hub_get_rule does.
             set_missing = self._rm_call({"operation": "read", "ruleId": 999999999})
             assert "No app with id 999999999 is installed" in str(set_missing.get("error")), set_missing
@@ -10193,8 +10193,8 @@ def updated() {}
                 assert text in str(paged.get("error")) and "hub_get_tool_guide(section='builtin_app_tools_rules')" in str(paged.get("error")), (args, paged)
             # An empty id list is a full sentence pointing at the tools that list the ids hub_call_rule takes.
             empty = refused("hub_call_rule", {"ruleId": [], "action": "actions"})
-            assert "ruleId array must not be empty: name one rule id or more. Find rule ids with hub_list_rules (Rule Machine), " \
-                "hub_list_apps(nameFilter:'Button Rule') (Button Rules) or hub_get_visual_rule (Visual Rules)." in str(empty.get("error")), empty
+            assert "ruleId array must not be empty: name one rule id or more. Find rule ids with hub_list_rules (Rule Machine and Visual Rules) or " \
+                "hub_list_apps(nameFilter:'Button Rule') (Button Rules)." in str(empty.get("error")), empty
             # hub_set_rule_private_boolean takes no Visual Rules, so its sentence names only the other two sources.
             empty_pb = refused("hub_set_rule_private_boolean", {"ruleId": [], "value": True})
             assert "ruleId array must not be empty: name one rule id or more. Find rule ids with hub_list_rules (Rule Machine) or " \
@@ -11680,34 +11680,23 @@ def updated() {}
 
     # -----------------------------------------------------------------------
     # GROUP 4b2: visual_rules -- the Visual Rules Builder tools
-    # (hub_get_visual_rule / hub_set_visual_rule / hub_delete_visual_rule).
-    # VRB rules are Vue-JSON apps (NOT classic dynamicPage apps), saved over the
-    # /app/ruleBuilderJson endpoint family in one of two wire formats: 'classic'
-    # ({whenNodes, thenNodes, elseNodes}), which creates a Visual Rule Builder 1.0
-    # child, or 'graph' ({version, nodes, edges}), which creates a 2.0 child. The
-    # DEFINITION chooses; a hub too old for 2.0 can only host the classic one.
-    # hub_set_visual_rule also accepts the 2.0 EDITOR form
-    # ({triggers, conditions, decisionType, thenActions, elseActions, commonActions})
-    # and composes it into the graph document -- see the editor-form test below.
+    # (hub_get_visual_rule / hub_set_visual_rule; listing through hub_list_rules, delete through
+    # hub_delete_native_app, pause/resume/run through hub_call_rule).
+    # A Visual Rule is one JSON document: a 2.0 graph ({version, nodes, edges}) saved with one POST
+    # to /app/ruleBuilder20Json, or a 1.0 node list ({whenNodes, thenNodes, elseNodes}). The
+    # definition's shape picks the builder; the hub validates a 2.0 document itself.
     # -----------------------------------------------------------------------
 
-    def _vrb_definition(self, fmt: str, switch_id: int, switch_event: str) -> dict:
-        """Equivalent VRB definition in either wire format: when the test switch
-        fires `switch_event`, re-assert that same state. A classic definition creates
-        a Visual Rule Builder 1.0 child and a graph one a 2.0 child, so the lifecycle
-        test needs the same semantic rule expressible both ways -- it falls back to
-        the graph form on a hub that will not host a 1.0 rule at all.
+    def _vrb_definition(self, version: str, switch_id: int, switch_event: str) -> dict:
+        """The same rule in either builder's shape: when the test switch fires `switch_event`,
+        re-assert that same state.
 
         HARMLESS-STRAND INVARIANT: the action always MATCHES the trigger event
-        ('Turns off' -> turnOff, 'Turns on' -> turnOn). These fixtures live on the
-        shared hub until their delete commits, and a delete can silently strand
-        (admin-endpoint writes are known to commit late on this firmware). A
-        stranded copy of a matched rule
-        can only re-assert the state the switch already reached -- it can never
-        revert a test command. An OPPOSING action ('Turns on' -> turnOff) stranded
-        across runs instantly reverts every 'on' the switch-command test sends."""
+        ('Turns off' -> turnOff, 'Turns on' -> turnOn). A fixture whose delete strands can only
+        re-assert the state the switch already reached; an opposing action stranded across runs
+        would revert every command the switch tests send."""
         action = "turnOff" if switch_event == "Turns off" else "turnOn"
-        if fmt == "classic":
+        if version == "1.0":
             return {
                 "whenNodes": [{"triggerType": "switch", "switches": [switch_id], "deviceIds": [switch_id],
                                "switchEvent": switch_event, "index": 0, "type": "when"}],
@@ -11715,11 +11704,8 @@ def updated() {}
                                "index": 0, "type": "then"}],
                 "elseNodes": [],
             }
-        # Platform 2.5.1 graph schema, confirmed against the hub's own validator: every node
-        # carries `kind` (category) AND `type` (variety) at node level plus a `config` object;
-        # device ids live in config.switches. A valid rule needs exactly one merge/triggerMerge
-        # and exactly one decision node, and the decision's config.conditions must be an array
-        # (empty == unconditional). The decision exits to actions on the "true" port.
+        # The hub's 2.0 schema: every node carries kind (category) and type (variety) plus config;
+        # a valid rule has exactly one triggerMerge and one decision, which exits on "true".
         return {
             "version": 1,
             "nodes": [
@@ -11727,8 +11713,7 @@ def updated() {}
                  "config": {"switches": [switch_id], "switchEvent": switch_event}},
                 {"id": "tm", "kind": "merge", "type": "triggerMerge", "config": {}},
                 {"id": "d1", "kind": "decision", "type": "all", "config": {"conditions": []}},
-                {"id": "a1", "kind": "action", "type": action,
-                 "config": {"switches": [switch_id]}},
+                {"id": "a1", "kind": "action", "type": action, "config": {"switches": [switch_id]}},
             ],
             "edges": [
                 {"from": "t1", "to": "tm", "port": "next"},
@@ -11738,36 +11723,72 @@ def updated() {}
         }
 
     @staticmethod
-    def _assert_trigger_device(got: Any, fmt: str, switch_id: Any, where: str = "") -> None:
-        """Assert the test switch's id is on the rule's trigger node, in whichever shape it speaks.
+    def _vrb_invalid_graph(switch_id: int) -> dict:
+        """A 2.0 document the hub stores but will not activate: no triggerMerge node."""
+        return {
+            "version": 1,
+            "nodes": [
+                {"id": "t1", "kind": "trigger", "type": "switch",
+                 "config": {"switches": [switch_id], "switchEvent": "Turns on"}},
+                {"id": "d1", "kind": "decision", "type": "all", "config": {"conditions": []}},
+                {"id": "a1", "kind": "action", "type": "turnOn", "config": {"switches": [switch_id]}},
+            ],
+            "edges": [{"from": "t1", "to": "d1", "port": "next"},
+                      {"from": "d1", "to": "a1", "port": "true"}],
+        }
 
-        A blob substring match would false-pass on any field that happens to contain the digits.
-        Classic keeps device ids on the node; graph moves them into config.switches and puts the
-        node CATEGORY in `kind` (`type` there is the variety, e.g. "switch")."""
-        if fmt == "classic":
-            trigger_node = (got.get("whenNodes") or [None])[0]
+    @staticmethod
+    def _assert_trigger_device(got: Any, switch_id: Any, where: str = "") -> None:
+        """Assert the test switch's id is on the rule's trigger node, in whichever shape it speaks.
+        A blob substring match would false-pass on any field that happens to contain the digits."""
+        definition = got.get("definition") or {}
+        if got.get("version") == "1.0":
+            trigger_node = (definition.get("whenNodes") or [None])[0]
         else:
-            trigger_node = next(
-                (n for n in (got.get("definition") or {}).get("nodes", [])
-                 if n.get("kind") == "trigger"), None)
-        assert isinstance(trigger_node, dict), \
-            f"no trigger node in the {where}{fmt} read-back: {got}"
+            trigger_node = next((n for n in definition.get("nodes", []) if n.get("kind") == "trigger"), None)
+        assert isinstance(trigger_node, dict), f"no trigger node in the {where}read-back: {got}"
         trigger_devices = (trigger_node.get("deviceIds")
                            or (trigger_node.get("config") or {}).get("switches") or [])
         assert int(switch_id) in trigger_devices, \
             f"trigger device {switch_id} not on the {where}trigger node: {trigger_node}"
 
-    def _get_visual_rule(self, app_id: Any = None, *, refused: bool = False) -> Any:
-        """hub_get_visual_rule through the PURE-READ gateway (hub_read_rules cross-listing). A failed
-        read raises; refused=True requires a success:false payload and returns it."""
-        args = {} if app_id is None else {"appId": app_id}
+    def _get_visual_rule(self, rule_id: Any, *, refused: bool = False, **extra: Any) -> Any:
+        """hub_get_visual_rule through the pure-read gateway. A failed read raises; refused=True
+        requires a success:false payload and returns it."""
         call = self.client.call_tool_failure if refused else self.client.call_tool
-        return call("hub_read_rules", {"tool": "hub_get_visual_rule", "args": args})
+        return call("hub_read_rules", {"tool": "hub_get_visual_rule", "args": {"ruleId": int(rule_id), **extra}})
 
-    def _visual_rule_gone(self, app_id: Any) -> bool:
-        """True only when the read of app_id fails as not found; any other failure raises."""
+    def _set_visual_rule(self, **args: Any) -> Any:
+        return self.client.call_tool("hub_manage_rule_machine", {
+            "tool": "hub_set_visual_rule", "args": {"confirm": True, **args}})
+
+    def _set_visual_rule_refused(self, args: dict, *needles: str) -> str:
+        """A hub_set_visual_rule call that must be refused before any write (-32602). Returns the text."""
         try:
-            self._get_visual_rule(app_id)
+            res = self.client.call_tool("hub_manage_rule_machine", {"tool": "hub_set_visual_rule", "args": args})
+        except (McpError, McpToolError, requests.HTTPError) as exc:
+            detail = str(exc)
+            if "504" in detail:
+                raise SkipTest("argument refusal lost to relay 504") from exc
+            for needle in needles:
+                assert needle in detail, f"the refusal must say {needle!r}: {detail}"
+            return detail
+        if isinstance(res, dict) and res.get("ruleId") and res.get("created"):
+            self.created_native_app_ids.append(str(res["ruleId"]))
+        raise AssertionError(f"hub_set_visual_rule {sorted(args)} must be refused before any write, got: {res}")
+
+    def _visual_rule_rows(self) -> list[dict]:
+        listed = self.client.call_tool("hub_list_rules", {})
+        assert not listed.get("visualRulesNote"), f"hub_list_rules could not list Visual Rules: {listed}"
+        return [r for r in (listed.get("rules") or []) if isinstance(r, dict) and r.get("kind") == "visualRule"]
+
+    def _visual_rule_row(self, rule_id: Any) -> dict | None:
+        return next((r for r in self._visual_rule_rows() if str(r.get("id")) == str(rule_id)), None)
+
+    def _visual_rule_gone(self, rule_id: Any) -> bool:
+        """True only when the read of rule_id fails as not found; any other failure raises."""
+        try:
+            self._get_visual_rule(rule_id)
         except McpToolError as exc:
             if "no installed app" in str(_tool_error_payload(exc).get("error", "")).lower():
                 return True
@@ -11775,445 +11796,356 @@ def updated() {}
         return False
 
     def _find_visual_rule_id_by_name(self, name: str) -> str | None:
-        """Look up a VRB rule's appId by name via the list mode (create-verify on 504)."""
+        """A Visual Rule's id by name from hub_list_rules (create-verify on a relay 504)."""
         try:
-            listed = self._get_visual_rule()
-            for r in (listed.get("rules") or []):
-                if isinstance(r, dict) and r.get("name") == name:
-                    return str(r.get("appId"))
+            for r in self._visual_rule_rows():
+                if r.get("name") == name:
+                    return str(r.get("id"))
         except (McpError, McpToolError, requests.HTTPError) as exc:
-            print(f"    [WARN] visual-rule listing lookup for {name!r} failed: {exc}")
+            print(f"    [WARN] Visual Rule lookup for {name!r} failed: {exc}")
         return None
 
-    def _check_visual_literal_pause_name(self, app_id: Any, name: str) -> None:
-        names = (name, name + " &amp; <span>(Paused)</span>")
-        for expected_name in names:
+    def _create_visual_rule(self, name: str, definition: dict, describe: str) -> tuple[str, dict | None]:
+        """Create a Visual Rule and track it. Returns (ruleId, create response or None on a relay 504)."""
+        cw = self._soft_write(lambda: self._set_visual_rule(name=name, definition=definition),
+                              lambda: self._find_visual_rule_id_by_name(name), describe)
+        if cw["relayDropped"]:
+            assert cw["committed"], f"{describe} lost to relay 504 and never committed ({name})"
+            self.created_native_app_ids.append(str(cw["evidence"]))
+            print(f"    {describe}: response assertions skipped (relay 504); adopted ruleId {cw['evidence']}")
+            return str(cw["evidence"]), None
+        created = cw["response"]
+        rule_id = created.get("ruleId")
+        assert rule_id, f"{describe} did not return a ruleId: {created}"
+        self.created_native_app_ids.append(str(rule_id))
+        assert created.get("success") is True and created.get("created") is True, f"{describe} failed: {created}"
+        return str(rule_id), created
+
+    def _delete_visual_rule(self, rule_id: Any) -> dict | None:
+        """Delete through hub_delete_native_app (the only delete path), prove it gone, untrack.
+        Returns the delete response, or None when a relay 504 dropped it."""
+        dw = self._soft_write(
+            lambda: self.client.call_tool("hub_manage_native_rules_and_apps", {
+                "tool": "hub_delete_native_app", "args": {"appId": int(rule_id), "confirm": True}}),
+            lambda: self._visual_rule_gone(rule_id),
+            "hub_delete_native_app (Visual Rule)",
+        )
+        if dw["relayDropped"]:
+            assert dw["committed"], f"Visual Rule {rule_id} still readable after a relay-504 delete"
+        else:
+            assert dw["response"].get("success") is True, f"deleting Visual Rule {rule_id} failed: {dw['response']}"
+        assert self._visual_rule_gone(rule_id), f"Visual Rule {rule_id} still readable after the delete"
+        self._untrack_native_app(rule_id)
+        return None if dw["relayDropped"] else dw["response"]
+
+    def _set_visual_rule_paused(self, rule_id: Any, paused: bool) -> None:
+        toggled = self.client.call_tool("hub_call_rule", {"ruleId": int(rule_id), "action": "pause" if paused else "resume"})
+        assert toggled.get("success") is True, toggled
+        assert self._get_visual_rule(rule_id).get("paused") is paused, f"hub_call_rule did not set paused={paused}"
+
+    def _check_visual_literal_pause_name(self, rule_id: Any, name: str) -> None:
+        """A typed name that looks like the hub's paused decoration stays the typed name, and only the
+        hub's exact decoration marks the rule paused."""
+        for expected_name in (name, name + " &amp; <span>(Paused)</span>"):
             for paused in (True, False):
-                changed = self.client.call_tool("hub_manage_rule_machine", {
-                    "tool": "hub_set_visual_rule", "args": {
-                        "appId": app_id, "name": expected_name, "paused": paused, "confirm": True}})
-                assert changed.get("success") is True, f"literal-name pause write did not verify: {changed}"
-                own = self._get_visual_rule(app_id)
-                assert own.get("name") == expected_name and own.get("rulePaused") is paused, own
-                # The list names the rule as typed and reads paused from the hub's decoration only.
-                listed = next((r for r in (self._get_visual_rule().get("rules") or [])
-                               if str(r.get("appId")) == str(app_id)), None)
-                assert listed is not None and listed.get("name") == expected_name and listed.get("paused") is paused, \
-                    f"list mode must keep the typed name and the real pause state: {listed}"
-                if own.get("format") == "graph" and paused:
-                    assert changed.get("activated") is False, changed
-                    assert "PAUSED" in (changed.get("note") or ""), changed
-                    assert not changed.get("activationError"), changed
-                repeated = self.client.call_tool("hub_manage_rule_machine", {
-                    "tool": "hub_set_visual_rule", "args": {
-                        "appId": app_id, "paused": paused, "confirm": True}})
-                assert repeated.get("success") is True and repeated.get("rulePaused") is paused, repeated
+                renamed = self._set_visual_rule(ruleId=int(rule_id), name=expected_name)
+                assert renamed.get("success") is True, f"literal-name rename did not land: {renamed}"
+                self._set_visual_rule_paused(rule_id, paused)
+                own = self._get_visual_rule(rule_id)
+                assert own.get("name") == expected_name and own.get("paused") is paused, own
+                row = self._visual_rule_row(rule_id)
+                assert row is not None and row.get("name") == expected_name and row.get("paused") is paused, \
+                    f"hub_list_rules must keep the typed name and the real pause state: {row}"
+                assert row.get("status") == ("paused" if paused else "active"), row
+                if own.get("version") == "2.0" and paused:
+                    # A rename of a paused rule keeps it paused; the hub keeps its document activated.
+                    again = self._set_visual_rule(ruleId=int(rule_id), name=expected_name)
+                    assert again.get("success") is True and again.get("activated") is True, again
+                    assert "paused" in str(again.get("note") or "").lower(), again
+                    assert self._get_visual_rule(rule_id).get("paused") is True
                 health = self.client.call_tool("hub_read_rules", {
-                    "tool": "hub_get_rule", "args": {"ruleId": int(app_id)}})["health"]
+                    "tool": "hub_get_rule", "args": {"ruleId": int(rule_id)}})["health"]
                 assert health.get("paused") is paused and health.get("label") == expected_name, \
                     f"health disagrees with the Visual Rule's own state/name: {health}"
 
+    def _check_visual_rule_call_rule(self, rule_id: Any, version: str, switch_id: int) -> None:
+        """hub_call_rule on a Visual Rule: stop/start refused, pause/resume through the builder,
+        run through the 2.0 run endpoint (refused for 1.0, which has no run button)."""
+        for action in ("stop", "start"):
+            try:
+                no_stop = self.client.call_tool("hub_call_rule", {"ruleId": int(rule_id), "action": action})
+            except McpToolError as exc:
+                no_stop = _tool_error_payload(exc)
+            assert "Visual Rules have no stop or start" in str(no_stop.get("error")) \
+                and "Nothing was dispatched" in str(no_stop.get("error")), (action, no_stop)
+        assert self._get_visual_rule(rule_id).get("paused") is False
+        for action, paused in (("resume", False), ("pause", True), ("pause", True), ("resume", False)):
+            before = self._get_visual_rule(rule_id).get("paused")
+            toggled = self.client.call_tool("hub_call_rule", {"ruleId": int(rule_id), "action": action})
+            expected = "noop" if before is paused else f"ruleBuilderPause -> {str(paused).lower()}"
+            assert toggled.get("success") is True and toggled.get("rmAction") == expected, (action, toggled)
+            assert self._get_visual_rule(rule_id).get("paused") is paused, f"hub_call_rule {action} did not land"
+            row = self._visual_rule_row(rule_id)
+            assert row is not None and row.get("paused") is paused, f"hub_list_rules must show paused={paused}: {row}"
+        if version == "2.0":
+            # The rule's action turns the switch off, so the switch is turned on first: a run that
+            # did nothing would leave it on.
+            self.client.call_tool("hub_call_device_command", {"deviceId": str(switch_id), "command": "on"})
+            lit = self._wait_attribute(switch_id, "switch", "on", timeoutMs=4000)
+            assert lit.get("converged") is True, f"the test switch did not turn on before the run: {lit}"
+            ran = self.client.call_tool_result("hub_call_rule", {"ruleId": int(rule_id), "action": "actions"})
+            assert ran.get("success") is True and ran.get("rmAction") == "ruleBuilderRun", ran
+            dark = self._wait_attribute(switch_id, "switch", "off", timeoutMs=8000)
+            assert dark.get("converged") is True, f"the Visual Rule's actions did not turn the switch off: {dark}"
+        else:
+            try:
+                ran = self.client.call_tool("hub_call_rule", {"ruleId": int(rule_id), "action": "actions"})
+            except McpToolError as exc:
+                ran = _tool_error_payload(exc)
+            assert "Visual Rule Builder 1.0 rules have no run button" in str(ran.get("error")) \
+                and "Nothing was dispatched" in str(ran.get("error")), ran
+
+    def _check_visual_rule_health(self, rule_id: Any) -> None:
+        # hub_get_rule reports a Visual Rule's engine-native verdict instead of refusing it.
+        vh = self.client.call_tool("hub_read_rules", {
+            "tool": "hub_get_rule", "args": {"ruleId": int(rule_id)}})["health"]
+        assert vh.get("ruleFormat") in ("vrb-graph", "vrb-classic"), \
+            f"hub_get_rule did not recognize Visual Rule {rule_id}: {vh}"
+        if vh.get("ruleFormat") == "vrb-graph":
+            assert vh.get("broken") is False, f"a freshly created healthy 2.0 rule should report broken:false: {vh}"
+
     @test("visual_rules")
     def test_visual_rule_classic_lifecycle(self) -> None:
-        # Full VRB round-trip: create from a classic definition (a 1.0 rule, or a translated
-        # 2.0 rule on a hub that only builds 2.0 children), read back via the pure-read
-        # gateway, list, rename+pause, resume, wholesale replace, delete-with-verify.
+        # Visual Rule Builder 1.0 round trip: create from a node list, read, list, refusals that
+        # write nothing, the read fed back, hub_call_rule, rename, replace, delete.
         switch_id = int(self.get_test_switch_id())
         name = f"{PREFIX}VisualRule"
-
-        def _create() -> Any:
-            # A classic definition creates a 1.0 rule where the hub offers that builder; on a
-            # 2.0-only hub the tool translates it up (format 'graph', translatedFrom 'classic')
-            # rather than refusing, so there is no retry branch -- every outcome is a rule.
-            return self.client.call_tool("hub_manage_rule_machine", {
-                "tool": "hub_set_visual_rule",
-                "args": {"name": name, "confirm": True,
-                         "definition": self._vrb_definition("classic", switch_id, "Turns off")}})
-
-        cw = self._soft_write(
-            _create,
-            lambda: self._find_visual_rule_id_by_name(name),
-            "hub_set_visual_rule create",
-        )
-        if cw["relayDropped"]:
-            assert cw["committed"], f"hub_set_visual_rule create lost to relay 504 and never committed ({name})"
-            app_id = cw["evidence"]
-            self.created_native_app_ids.append(str(app_id))
-            # The create response (created/format) is gone; recover the format from a
-            # read-back so the rest of the lifecycle still runs deterministically.
-            rb = self._get_visual_rule(app_id)
-            fmt = rb.get("format")
-            assert fmt in ("classic", "graph"), f"read-back of dropped-create rule has unknown format {fmt!r}: {rb}"
-            print(f"    hub_set_visual_rule create: created/format assertions skipped (relay 504); "
-                  f"adopted appId {app_id}, format {fmt!r} via read-back")
-        else:
-            created = cw["response"]
-            app_id = created.get("appId")
-            assert app_id, f"hub_set_visual_rule create did not return an appId: {created}"
-            self.created_native_app_ids.append(str(app_id))
-            assert created.get("success") is True, f"hub_set_visual_rule create did not verify: {created}"
-            assert created.get("created") is True, f"create response missing created=true: {created}"
-            fmt = created.get("format")
-            assert fmt in ("classic", "graph"), f"create returned an unknown format {fmt!r}: {created}"
-
+        rule_id, created = self._create_visual_rule(
+            name, self._vrb_definition("1.0", switch_id, "Turns off"), "hub_set_visual_rule create (1.0)")
+        if created is not None:
+            assert created.get("version") == "1.0", f"a node list must create a 1.0 rule: {created}"
         try:
-            # READ back through the pure-read gateway: name/format/definition round-trip.
-            got = self._get_visual_rule(app_id)
-            assert got.get("success") is True, f"read-back of new VRB rule {app_id} failed: {got}"
-            assert got.get("name") == name, f"read-back name mismatch: {got.get('name')!r} != {name!r}"
-            assert got.get("format") == fmt, f"read-back format {got.get('format')!r} != create format {fmt!r}"
-            self._assert_trigger_device(got, fmt, switch_id)
+            got = self._get_visual_rule(rule_id)
+            assert got.get("success") is True and got.get("name") == name and got.get("version") == "1.0", got
+            assert got.get("paused") is False, got
+            assert sorted(got.get("definition") or {}) == ["elseNodes", "thenNodes", "whenNodes"], got
+            self._assert_trigger_device(got, switch_id)
+            row = self._visual_rule_row(rule_id)
+            assert row is not None, f"Visual Rule {rule_id} missing from hub_list_rules"
+            assert row.get("name") == name and row.get("version") == "1.0" and row.get("status") == "active", row
 
-            if fmt == "classic":
-                # FORMAT MISMATCH on EDIT: a 2.0 editor definition aimed at this 1.0 rule is
-                # refused per-rule (no `hubNativeFormat` -- the hub's builders were not measured).
-                mismatch = self.client.call_tool_failure("hub_manage_rule_machine", {
-                    "tool": "hub_set_visual_rule",
-                    "args": {"appId": app_id, "confirm": True, "definition": {
-                        "triggers": [{"type": "switch", "config": {"switches": [switch_id], "switchEvent": "Turns off"}}],
-                        "thenActions": [{"type": "turnOff", "config": {"switches": [switch_id]}}]}}})
-                assert mismatch.get("format") == "classic", \
-                    f"an editor definition on a 1.0 rule must be refused as a format mismatch: {mismatch}"
-                assert str(mismatch.get("error", "")).startswith(f"Rule {app_id} is a Visual Rule Builder 1.0 rule"), \
-                    f"the edit-path refusal must name the rule, not the hub: {mismatch}"
-                assert "hubNativeFormat" not in mismatch, \
-                    f"an edit did not measure the hub's builders, so it must not claim hubNativeFormat: {mismatch}"
-                unchanged = self._get_visual_rule(app_id)
-                assert unchanged.get("format") == "classic" and unchanged.get("whenNodes"), \
-                    f"the refused edit must have left the 1.0 rule untouched: {unchanged}"
-                # The refusal's own advice -- fetch the current shape and send it back -- must
-                # work verbatim: the read's envelope keys (success/appId/format/name/rawName/
-                # rulePaused) are ignored, not refused as unknown classic keys.
-                fb = self._soft_write(
-                    lambda: self.client.call_tool("hub_manage_rule_machine", {
-                        "tool": "hub_set_visual_rule",
-                        "args": {"appId": app_id, "confirm": True, "definition": unchanged}}),
-                    lambda: True,
-                    "hub_set_visual_rule edit (classic read fed back)",
-                )
-                if not fb["relayDropped"]:
-                    assert fb["response"].get("success") is True, \
-                        f"a classic read fed straight back must be accepted: {fb['response']}"
-                # A misspelled classic key is refused before any write (-32602), not read as "none".
-                typo = {"whenNodes": unchanged.get("whenNodes"), "thenNodez": unchanged.get("thenNodes"), "elseNodes": []}
-                try:
-                    refused = self.client.call_tool("hub_manage_rule_machine", {
-                        "tool": "hub_set_visual_rule",
-                        "args": {"appId": app_id, "confirm": True, "definition": typo}})
-                except (McpError, McpToolError, requests.HTTPError) as exc:
-                    detail = str(exc)
-                    if "504" in detail:
-                        raise SkipTest("classic-key refusal lost to relay 504") from exc
-                    assert "thenNodez" in detail, f"the -32602 must name the unknown classic key: {detail}"
-                else:
-                    raise AssertionError(f"a misspelled classic key must be refused with -32602, got: {refused}")
-                still_classic = self._get_visual_rule(app_id)
-                assert still_classic.get("thenNodes"), \
-                    f"the refused classic edit must have left the actions in place: {still_classic}"
+            # A 2.0 document aimed at this 1.0 rule is refused before any write.
+            self._set_visual_rule_refused(
+                {"ruleId": int(rule_id), "confirm": True,
+                 "definition": self._vrb_definition("2.0", switch_id, "Turns off")},
+                f"Rule {rule_id} is a Visual Rule Builder 1.0 rule", "nothing was written")
+            # A misspelled 1.0 key is named, not read as an empty list.
+            self._set_visual_rule_refused(
+                {"ruleId": int(rule_id), "confirm": True, "definition": {
+                    "whenNodes": got["definition"]["whenNodes"], "thenNodez": got["definition"]["thenNodes"]}},
+                "thenNodez")
+            # Neither shape: refused before any write.
+            self._set_visual_rule_refused(
+                {"ruleId": int(rule_id), "confirm": True, "definition": {"triggers": []}},
+                "definition must be")
+            # Nothing to change.
+            self._set_visual_rule_refused({"ruleId": int(rule_id), "confirm": True}, "Nothing to change")
+            unchanged = self._get_visual_rule(rule_id)
+            assert unchanged.get("definition") == got.get("definition"), \
+                f"the refused edits must have left the rule untouched: {unchanged}"
 
-            # HEALTH on a Visual Rule (issue #254): hub_get_rule must NOT reject a VRB
-            # rule -- it reports the engine-native verdict. ruleFormat identifies which engine
-            # answered (vrb-graph reports broken from validationErrors; vrb-classic has none).
-            vh = self.client.call_tool("hub_read_rules", {
-                "tool": "hub_get_rule", "args": {"ruleId": int(app_id)}})["health"]
-            assert vh.get("ruleFormat") in ("vrb-graph", "vrb-classic"), \
-                f"hub_get_rule did not recognize VRB rule {app_id} (ruleFormat={vh.get('ruleFormat')!r}): {vh}"
-            if vh.get("ruleFormat") == "vrb-graph":
-                # Freshly created + healthy, so the validationErrors-derived boolean must be False
-                # (isinstance(bool) accepted either verdict and wouldn't catch an always-true regression).
-                assert vh.get("broken") is False, \
-                    f"a freshly-created healthy graph VRB rule should report broken:false: {vh}"
+            # The read's definition sent straight back is accepted.
+            fb = self._soft_write(
+                lambda: self._set_visual_rule(ruleId=int(rule_id), definition=unchanged["definition"]),
+                lambda: True, "hub_set_visual_rule edit (1.0 read fed back)")
+            if not fb["relayDropped"]:
+                assert fb["response"].get("success") is True, fb["response"]
+                assert fb["response"].get("previousDefinition") == got.get("definition"), fb["response"]
 
-            # hub_call_rule on a Visual Rule. It has no stop, so stop and start are refused before anything
-            # runs; pause and resume go through the builder's pause endpoint after reading the paused state,
-            # so a rule already there is left alone.
-            for action in ("stop", "start"):
-                try:
-                    no_stop = self.client.call_tool("hub_call_rule", {"ruleId": int(app_id), "action": action})
-                except McpToolError as exc:
-                    no_stop = _tool_error_payload(exc)
-                assert "Visual Rules have no stop or start" in str(no_stop.get("error")) \
-                    and "Nothing was dispatched" in str(no_stop.get("error")), (action, no_stop)
-            assert self._get_visual_rule(app_id).get("rulePaused") is False
-            for action, paused in (("resume", False), ("pause", True), ("pause", True), ("resume", False)):
-                before = self._get_visual_rule(app_id).get("rulePaused")
-                toggled = self.client.call_tool("hub_call_rule", {"ruleId": int(app_id), "action": action})
-                expected = "noop" if before is paused else f"ruleBuilderPause -> {str(paused).lower()}"
-                assert toggled.get("success") is True and toggled.get("rmAction") == expected, (action, toggled)
-                assert self._get_visual_rule(app_id).get("rulePaused") is paused, f"hub_call_rule {action} did not land"
-            # A Visual Rule Builder 2.0 rule's actions run through the builder's run endpoint. Its action turns the
-            # switch off, so the switch is turned on first: a run that did nothing would leave it on.
-            if fmt == "graph":
-                self.client.call_tool("hub_call_device_command", {"deviceId": str(switch_id), "command": "on"})
-                lit = self._wait_attribute(switch_id, "switch", "on", timeoutMs=4000)
-                assert lit.get("converged") is True, f"the test switch did not turn on before the run: {lit}"
-                ran = self.client.call_tool_result("hub_call_rule", {"ruleId": int(app_id), "action": "actions"})
-                assert ran.get("success") is True and ran.get("rmAction") == "ruleBuilderRun", ran
-                dark = self._wait_attribute(switch_id, "switch", "off", timeoutMs=8000)
-                assert dark.get("converged") is True, f"the Visual Rule's actions did not turn the switch off: {dark}"
-            else:
-                # The classic builder has no run button, so the run is refused before anything is sent.
-                try:
-                    ran = self.client.call_tool("hub_call_rule", {"ruleId": int(app_id), "action": "actions"})
-                except McpToolError as exc:
-                    ran = _tool_error_payload(exc)
-                assert "Visual Rule Builder 1.0 rules have no run button" in str(ran.get("error")) \
-                    and "Nothing was dispatched" in str(ran.get("error")), ran
+            self._check_visual_rule_health(rule_id)
+            self._check_visual_rule_call_rule(rule_id, "1.0", switch_id)
 
-            # LIST: no-args mode must include the new rule.
-            listed = self._get_visual_rule()
-            assert listed.get("success") is True, f"hub_get_visual_rule list mode failed: {listed}"
-            ids = [str(r.get("appId")) for r in (listed.get("rules") or [])]
-            assert str(app_id) in ids, f"created VRB rule {app_id} not in the listing: {ids}"
-
-            # RENAME + PAUSE in one call, then prove both landed via an independent read.
-            # The read-back is the real evidence, so a relay-504-dropped response only
-            # costs the response-success assertion (skipped with a print).
+            # RENAME of a paused rule keeps it paused.
+            self._set_visual_rule_paused(rule_id, True)
             renamed = f"{PREFIX}VisualRuleRenamed"
-            rp = self._soft_write(
-                lambda: self.client.call_tool("hub_manage_rule_machine", {
-                    "tool": "hub_set_visual_rule",
-                    "args": {"appId": app_id, "name": renamed, "paused": True, "confirm": True}}),
-                lambda: True,  # verified by the read-back below
-                "hub_set_visual_rule rename+pause",
-            )
-            if rp["relayDropped"]:
-                print("    hub_set_visual_rule rename+pause: success assertion skipped (relay 504); "
-                      "verified via read-back")
-            else:
-                assert rp["response"].get("success") is True, f"rename+pause reported failure: {rp['response']}"
-            got = self._get_visual_rule(app_id)
-            # The reported name is the rule's OWN name: the hub decorates a paused rule's name with
-            # the literal " <span class='text-red'>(Paused)</span>", and that decoration is stripped
-            # at the single reader, so a paused rule must never surface it (the raw form travels as
-            # rawName). The strip below is belt-and-braces for that contract, not the contract.
-            assert "(Paused)" not in str(got.get("name") or ""), \
-                f"the hub's paused decoration leaked into the reported name: {got.get('name')!r}"
-            got_name = re.sub(r"<[^>]+>", "", str(got.get("name") or "")).strip()
-            assert got_name == renamed, f"rename did not land: {got.get('name')!r}"
-            assert got.get("rulePaused") is True, f"pause did not land: {got}"
+            rp = self._soft_write(lambda: self._set_visual_rule(ruleId=int(rule_id), name=renamed),
+                                  lambda: True, "hub_set_visual_rule rename (1.0)")
+            if not rp["relayDropped"]:
+                assert rp["response"].get("success") is True, rp["response"]
+            got = self._get_visual_rule(rule_id)
+            assert got.get("name") == renamed and got.get("paused") is True, got
+            self._set_visual_rule_paused(rule_id, False)
 
-            # LIST-MODE paused (issue #359): the no-args listing surfaces a suffix-detected
-            # `paused` flag; the just-paused rule must read paused:true there too.
-            pentry = next((r for r in (self._get_visual_rule().get("rules") or [])
-                           if str(r.get("appId")) == str(app_id)), None)
-            assert pentry is not None, f"paused VRB rule {app_id} missing from list mode: {pentry}"
-            assert pentry.get("paused") is True, f"list mode should show paused:true for a paused rule: {pentry}"
-
-            # RESUME.
-            rs = self._soft_write(
-                lambda: self.client.call_tool("hub_manage_rule_machine", {
-                    "tool": "hub_set_visual_rule",
-                    "args": {"appId": app_id, "paused": False, "confirm": True}}),
-                lambda: True,  # verified by the read-back below
-                "hub_set_visual_rule resume",
-            )
-            if rs["relayDropped"]:
-                print("    hub_set_visual_rule resume: success assertion skipped (relay 504); verified via read-back")
-            else:
-                assert rs["response"].get("success") is True, f"resume reported failure: {rs['response']}"
-            got = self._get_visual_rule(app_id)
-            assert got.get("rulePaused") is False, f"resume did not land: {got}"
-
-            # LIST-MODE paused clears after resume.
-            rentry = next((r for r in (self._get_visual_rule().get("rules") or [])
-                           if str(r.get("appId")) == str(app_id)), None)
-            assert rentry is not None and rentry.get("paused") is False, \
-                f"list mode should show paused:false after resume: {rentry}"
-
-            # REPLACE: wholesale definition edit in the SAME format the rule speaks
-            # ('Turns on' variant), verified by the tool's read-back AND our own.
+            # REPLACE with the 'Turns on' variant.
             rr = self._soft_write(
-                lambda: self.client.call_tool("hub_manage_rule_machine", {
-                    "tool": "hub_set_visual_rule",
-                    "args": {"appId": app_id, "confirm": True,
-                             "definition": self._vrb_definition(fmt, switch_id, "Turns on")}}),
-                lambda: True,  # verified by the 'Turns on' read-back below
-                "hub_set_visual_rule replace",
-            )
-            if rr["relayDropped"]:
-                print("    hub_set_visual_rule replace: success/verified assertions skipped (relay 504); "
-                      "verified via read-back")
-            else:
-                assert rr["response"].get("success") is True and rr["response"].get("verified") is True, \
-                    f"definition replacement not verified: {rr['response']}"
-            got = self._get_visual_rule(app_id)
-            replaced_blob = json.dumps(got.get("whenNodes") if fmt == "classic" else got.get("definition"))
-            assert "Turns on" in replaced_blob, \
-                f"replaced definition did not round-trip 'Turns on': {replaced_blob[:300]}"
-            self._check_visual_literal_pause_name(app_id, f"{PREFIX}VisualRuleLiteral (Paused)")
-
+                lambda: self._set_visual_rule(ruleId=int(rule_id),
+                                              definition=self._vrb_definition("1.0", switch_id, "Turns on")),
+                lambda: True, "hub_set_visual_rule replace (1.0)")
+            if not rr["relayDropped"]:
+                assert rr["response"].get("success") is True, rr["response"]
+            got = self._get_visual_rule(rule_id)
+            assert "Turns on" in json.dumps(got.get("definition")), got
+            self._check_visual_literal_pause_name(rule_id, f"{PREFIX}VisualRuleLiteral (Paused)")
         finally:
-            # DELETE inline -- the delete contract IS part of the lifecycle under
-            # test (the tracked-id sweep stays as backstop if this raises). On a relay
-            # 504 the response (verified/predeleteDefinition) is gone; verify by
-            # absence via the gone-read, skipping the response-shape assertions.
-            dw = self._soft_write(
-                lambda: self.client.call_tool("hub_manage_rule_machine", {
-                    "tool": "hub_delete_visual_rule", "args": {"appId": app_id, "confirm": True}}),
-                lambda: self._visual_rule_gone(app_id),
-                "hub_delete_visual_rule",
-            )
-            if dw["relayDropped"]:
-                assert dw["committed"], f"VRB rule {app_id} still readable after a relay-504 delete (did not commit)"
-                print("    hub_delete_visual_rule: verified/predeleteDefinition assertions skipped (relay 504); "
-                      "verified gone by read")
-            else:
-                deleted = dw["response"]
-                assert deleted.get("success") is True, f"hub_delete_visual_rule reported failure: {deleted}"
-                assert deleted.get("verified") is True, f"delete not verified gone: {deleted}"
-                assert deleted.get("predeleteDefinition"), \
-                    f"delete response missing the predeleteDefinition recovery aid: {deleted}"
-            assert self._visual_rule_gone(app_id), f"rule {app_id} still readable after the delete"
-            # Untrack only after the independent gone-read: a false-verified delete
-            # leaves the id tracked so the cleanup sweep reaps it.
-            self._untrack_native_app(app_id)
+            self._delete_visual_rule(rule_id)
+
+    @test("visual_rules")
+    def test_visual_rule_graph_lifecycle(self) -> None:
+        # Visual Rule Builder 2.0 round trip: create (one save, the hub's verdict), read, list, edit,
+        # rename, hub_call_rule, an invalid edit of a running rule rolled back, delete.
+        # HARMLESS-STRAND INVARIANT (see _vrb_definition) holds on every save.
+        switch_id = int(self.get_test_switch_id())
+        name = f"{PREFIX}VrbGraph"
+        rule_id, created = self._create_visual_rule(
+            name, self._vrb_definition("2.0", switch_id, "Turns off"), "hub_set_visual_rule create (2.0)")
+        if created is not None:
+            assert created.get("version") == "2.0" and created.get("activated") is True, created
+            assert not created.get("validationErrors"), created
+            if "storedSuccessfully" in created:
+                assert created["storedSuccessfully"] is True, created
+            if "validationIssues" in created:
+                assert created["validationIssues"] == [], created
+        try:
+            got = self._get_visual_rule(rule_id)
+            assert got.get("success") is True and got.get("name") == name and got.get("version") == "2.0", got
+            assert got.get("activated") is True and got.get("paused") is False, got
+            assert not got.get("validationErrors") and "ruleJson" not in got, got
+            self._assert_trigger_device(got, switch_id)
+            nodes = (got.get("definition") or {}).get("nodes") or []
+            assert [n.get("type") for n in nodes if n.get("kind") == "merge"] == ["triggerMerge"], nodes
+            if "ruleAppCount" in got:
+                full = self._get_visual_rule(rule_id, includeRuleApps=True)
+                assert isinstance(full.get("ruleApps"), list) and len(full["ruleApps"]) == got["ruleAppCount"], \
+                    f"includeRuleApps must list the counted runRule targets: {full}"
+            row = self._visual_rule_row(rule_id)
+            assert row is not None and row.get("version") == "2.0" and row.get("status") == "active", row
+
+            # A 1.0 node list aimed at this 2.0 rule is refused before any write.
+            self._set_visual_rule_refused(
+                {"ruleId": int(rule_id), "confirm": True,
+                 "definition": self._vrb_definition("1.0", switch_id, "Turns off")},
+                f"Rule {rule_id} is a Visual Rule Builder 2.0 rule", "nothing was written")
+
+            self._check_visual_rule_health(rule_id)
+            self._check_visual_rule_call_rule(rule_id, "2.0", switch_id)
+
+            # EDIT: the read's definition with the 'Turns on' variant.
+            ew = self._soft_write(
+                lambda: self._set_visual_rule(ruleId=int(rule_id),
+                                              definition=self._vrb_definition("2.0", switch_id, "Turns on")),
+                lambda: True, "hub_set_visual_rule edit (2.0)")
+            if not ew["relayDropped"]:
+                assert ew["response"].get("success") is True and ew["response"].get("activated") is True, ew["response"]
+                assert ew["response"].get("previousDefinition") == got.get("definition"), ew["response"]
+            edited = self._get_visual_rule(rule_id)
+            assert "Turns on" in json.dumps(edited.get("definition")) and edited.get("activated") is True, edited
+
+            # RENAME re-sends the stored document and keeps the rule running.
+            renamed = f"{PREFIX}VrbGraphRenamed"
+            rn = self._soft_write(lambda: self._set_visual_rule(ruleId=int(rule_id), name=renamed),
+                                  lambda: True, "hub_set_visual_rule rename (2.0)")
+            if not rn["relayDropped"]:
+                assert rn["response"].get("success") is True and rn["response"].get("activated") is True, rn["response"]
+            after_rename = self._get_visual_rule(rule_id)
+            assert after_rename.get("name") == renamed and after_rename.get("activated") is True, after_rename
+            assert after_rename.get("definition") == edited.get("definition"), \
+                f"a rename must keep the stored document: {after_rename}"
+
+            # AN INVALID EDIT OF A RUNNING RULE: the hub stores it as an inactive draft, so the tool
+            # saves the previous document back and reports the failure.
+            bad = None
+            try:
+                bad = self.client.call_tool_failure("hub_manage_rule_machine", {
+                    "tool": "hub_set_visual_rule",
+                    "args": {"ruleId": int(rule_id), "confirm": True,
+                             "definition": self._vrb_invalid_graph(switch_id)}})
+            except requests.HTTPError as exc:
+                if "504" not in str(exc):
+                    raise
+                print("    invalid edit of a running rule: response lost to relay 504; checking the rule")
+            if bad is not None:
+                assert bad.get("restored") is True and bad.get("activated") is True, \
+                    f"the previous document must be saved back and the result say the rule is active: {bad}"
+                assert bad.get("validationErrors"), f"the hub's verdict must be forwarded: {bad}"
+                assert bad.get("previousDefinition") == after_rename.get("definition"), bad
+            back = self._get_visual_rule(rule_id)
+            assert back.get("activated") is True and back.get("name") == renamed, \
+                f"the rolled-back rule must be running again under its name: {back}"
+            assert back.get("definition") == after_rename.get("definition"), \
+                f"the rolled-back rule must hold its previous document: {back}"
+            # A paused working rule keeps its document the same way, and stays paused.
+            self._set_visual_rule_paused(rule_id, True)
+            paused_bad = self.client.call_tool_failure("hub_manage_rule_machine", {
+                "tool": "hub_set_visual_rule",
+                "args": {"ruleId": int(rule_id), "confirm": True, "definition": self._vrb_invalid_graph(switch_id)}})
+            assert paused_bad.get("restored") is True and paused_bad.get("validationErrors"), paused_bad
+            kept = self._get_visual_rule(rule_id)
+            assert kept.get("paused") is True and kept.get("activated") is True, kept
+            assert kept.get("definition") == after_rename.get("definition"), kept
+            self._set_visual_rule_paused(rule_id, False)
+            self._check_visual_literal_pause_name(rule_id, f"{PREFIX}VisualGraphLiteral (Paused)")
+        finally:
+            self._delete_visual_rule(rule_id)
 
     @test("visual_rules")
     def test_visual_rule_backup_restore(self) -> None:
-        # VRB-aware backup/restore round-trip: hub_delete_native_app's pre-delete
-        # snapshot must capture the rule's VRB definition (Vue children may not
-        # serve configure/json), and hub_restore_backup must RECREATE the deleted
-        # rule from it under a NEW appId -- proven by reading the recreated rule
-        # back, not by trusting the restore response flags alone.
+        # hub_delete_native_app on a Visual Rule takes a snapshot of its document and deletes it
+        # (force is not needed: the builder answers a plain delete with nothing); hub_restore_backup
+        # recreates it under a new id, proven by reading the recreated rule back.
         switch_id = int(self.get_test_switch_id())
         name = f"{PREFIX}VrbRestore"
-
-        def _create() -> Any:
-            # Same contract as the lifecycle test: classic -> 1.0 rule, or translated to 2.0 on a
-            # hub that can only build 2.0 children. No retry branch exists.
-            return self.client.call_tool("hub_manage_rule_machine", {
-                "tool": "hub_set_visual_rule",
-                "args": {"name": name, "confirm": True,
-                         "definition": self._vrb_definition("classic", switch_id, "Turns off")}})
-
-        cw = self._soft_write(
-            _create,
-            lambda: self._find_visual_rule_id_by_name(name),
-            "hub_set_visual_rule create (backup-restore fixture)",
-        )
-        if cw["relayDropped"]:
-            assert cw["committed"], f"VRB create lost to relay 504 and never committed ({name})"
-            app_id = cw["evidence"]
-            self.created_native_app_ids.append(str(app_id))
-            rb = self._get_visual_rule(app_id)
-            fmt = rb.get("format")
-            assert fmt in ("classic", "graph"), f"read-back of dropped-create rule has unknown format {fmt!r}: {rb}"
-            print(f"    VRB create: success/format assertions skipped (relay 504); adopted appId {app_id}, format {fmt!r}")
-        else:
-            created = cw["response"]
-            app_id = created.get("appId")
-            assert app_id, f"hub_set_visual_rule create did not return an appId: {created}"
-            self.created_native_app_ids.append(str(app_id))
-            assert created.get("success") is True, f"hub_set_visual_rule create did not verify: {created}"
-            fmt = created.get("format")
-            assert fmt in ("classic", "graph"), f"create returned an unknown format {fmt!r}: {created}"
-
-        # DELETE through hub_delete_native_app -- THIS path takes the VRB-aware
-        # snapshot (the feature's entry point); hub_delete_visual_rule does not.
-        # If any of its asserts fire, the original id stays tracked for the sweep.
-        # The whole test is ABOUT this snapshot response (backup.backupKey) and the
-        # restore response -- a relay 504 that drops EITHER response leaves nothing to
-        # validate this run, so a 504 on the snapshot-delete skips-with-print (never a
-        # soft-pass of the response contract). We still verify the delete itself
-        # committed (gone-read) so we don't leak the rule.
+        rule_id, _ = self._create_visual_rule(
+            name, self._vrb_definition("2.0", switch_id, "Turns off"), "hub_set_visual_rule create (restore fixture)")
+        original = self._get_visual_rule(rule_id)
         try:
             deleted = self.client.call_tool("hub_manage_native_rules_and_apps", {
-                "tool": "hub_delete_native_app",
-                "args": {"appId": app_id, "force": True, "confirm": True},
-            })
+                "tool": "hub_delete_native_app", "args": {"appId": int(rule_id), "confirm": True}})
         except (McpError, McpToolError, requests.HTTPError) as exc:
             if "504" not in str(exc):
                 raise
             time.sleep(3.0)
-            if self._visual_rule_gone(app_id):
-                self._untrack_native_app(app_id)
-            raise SkipTest("VRB snapshot-delete response (backup.backupKey) lost to relay 504 -- "
-                           "no backup key to drive the restore contract this run") from exc
-        assert deleted.get("success") is True, f"hub_delete_native_app reported failure: {deleted}"
+            if self._visual_rule_gone(rule_id):
+                self._untrack_native_app(rule_id)
+            raise SkipTest("Visual Rule snapshot-delete response lost to relay 504 -- "
+                           "no backup key to drive the restore this run") from exc
+        assert deleted.get("success") is True, f"hub_delete_native_app on a Visual Rule failed: {deleted}"
+        assert deleted.get("mode") == "delete", f"a Visual Rule deletes like any other app: {deleted}"
         backup_key = (deleted.get("backup") or {}).get("backupKey")
-        assert backup_key, f"delete response carries no backup.backupKey to restore from: {deleted}"
-        assert self._visual_rule_gone(app_id), f"rule {app_id} still readable after the delete"
-        # Untrack only after the independent gone-read (lifecycle-test discipline).
-        self._untrack_native_app(app_id)
+        assert backup_key, f"the delete carries no backup.backupKey: {deleted}"
+        assert self._visual_rule_gone(rule_id), f"Visual Rule {rule_id} still readable after the delete"
+        self._untrack_native_app(rule_id)
 
-        # RESTORE from the snapshot. Nested try: the finally below also runs when a
-        # restore assert fires mid-flight, reaping a recreated-but-unverified rule
-        # (when the restore failed before minting one, only the original tracked id
-        # mattered -- it is already deleted; the sweep handles strays).
         new_id = None
         try:
             try:
                 restored = self.client.call_tool("hub_manage_backup", {
-                    "tool": "hub_restore_backup",
-                    "args": {"backupKey": backup_key, "confirm": True},
-                })
+                    "tool": "hub_restore_backup", "args": {"backupKey": backup_key, "confirm": True}})
             except (McpError, McpToolError, requests.HTTPError) as exc:
                 if "504" not in str(exc):
                     raise
-                # The restore response (ruleId/recreated/verified) is the contract under
-                # test and is gone. A restore MAY have minted a rule; adopt it by name so
-                # cleanup reaps it, then skip (never soft-pass the restore contract).
                 time.sleep(3.0)
-                adopted = self._find_visual_rule_id_by_name(name)
-                if adopted:
-                    new_id = adopted
-                    self.created_native_app_ids.append(str(adopted))
-                raise SkipTest("hub_restore_backup response lost to relay 504 -- "
-                               "the recreate/verify contract can't be validated this run") from exc
-            # Track the recreated id IMMEDIATELY -- even a failed-verification
-            # restore leaves a live recreated app behind to clean up.
+                new_id = self._find_visual_rule_id_by_name(name)
+                if new_id:
+                    self.created_native_app_ids.append(str(new_id))
+                raise SkipTest("hub_restore_backup response lost to relay 504") from exc
             new_id = restored.get("ruleId")
             if new_id:
                 self.created_native_app_ids.append(str(new_id))
-            assert restored.get("success") is True, f"hub_restore_backup reported failure: {restored}"
-            assert restored.get("type") == "visual-rule", \
-                f"restore should route through the visual-rule arm: {restored}"
-            assert restored.get("recreated") is True, \
-                f"restoring a DELETED rule must recreate, not patch in place: {restored}"
-            assert restored.get("verified") is True, f"restore read-back did not verify: {restored}"
-            assert restored.get("format") == fmt, \
-                f"restored format {restored.get('format')!r} != created format {fmt!r}: {restored}"
-            assert new_id and str(new_id) != str(app_id), \
-                f"recreate must mint a NEW appId (original {app_id} is gone): {restored}"
-
-            # Round-trip read-back: the restored rule speaks the original name,
-            # format, and trigger device (same node extraction as the lifecycle
-            # test -- a blob substring match would false-pass).
+            assert restored.get("success") is True and restored.get("type") == "visual-rule", restored
+            assert restored.get("recreated") is True and restored.get("version") == "2.0", restored
+            assert new_id and str(new_id) != str(rule_id), f"recreate must mint a new id: {restored}"
             got = self._get_visual_rule(new_id)
-            assert got.get("success") is True, f"read-back of restored rule {new_id} failed: {got}"
-            assert got.get("name") == name, \
-                f"restored name mismatch: {got.get('name')!r} != {name!r}"
-            assert got.get("format") == fmt, \
-                f"restored rule format {got.get('format')!r} != {fmt!r}"
-            self._assert_trigger_device(got, fmt, switch_id, "restored ")
+            assert got.get("name") == name and got.get("version") == "2.0" and got.get("activated") is True, got
+            assert got.get("definition") == original.get("definition"), \
+                f"the restored document must match the deleted one: {got}"
         finally:
-            # Cleanup the RESTORED rule (the original is already gone). Same delete
-            # contract + untrack-after-gone-assert discipline as the lifecycle test.
-            # A relay 504 here is verified by absence so it doesn't mask a real failure
-            # from the try (or strand the rule).
             if new_id:
-                dw = self._soft_write(
-                    lambda: self.client.call_tool("hub_manage_rule_machine", {
-                        "tool": "hub_delete_visual_rule", "args": {"appId": new_id, "confirm": True}}),
-                    lambda: self._visual_rule_gone(new_id),
-                    "hub_delete_visual_rule (restored-rule cleanup)",
-                )
-                if dw["relayDropped"]:
-                    assert dw["committed"], \
-                        f"restored rule {new_id} still readable after a relay-504 cleanup delete"
-                else:
-                    assert dw["response"].get("success") is True, \
-                        f"cleanup delete of restored rule {new_id} failed: {dw['response']}"
-                assert self._visual_rule_gone(new_id), f"rule {new_id} still readable after the cleanup delete"
-                self._untrack_native_app(new_id)
+                self._delete_visual_rule(new_id)
 
     @test("visual_rules")
     def test_visual_rule_error_contracts(self) -> None:
-        # (a) Nonexistent appId -> structured runtime error, NOT a validation throw, enriched via
-        # /installedapp/json so the model can re-route. Read off the raw wire: a top-level
-        # success:false result sets isError on the tools/call envelope, payload unchanged.
-        args = {"tool": "hub_get_visual_rule", "args": {"appId": 99999999}}
+        # (a) A missing rule is a runtime failure (isError over success:false), read off the raw wire.
+        args = {"tool": "hub_get_visual_rule", "args": {"ruleId": 99999999}}
         raw = self.client._send("tools/call", {"name": "hub_read_rules", "arguments": args})
         assert raw.get("resultType") == "complete" and raw.get("isError") is True, \
             f"a success:false result must carry isError:true on the envelope: {raw}"
@@ -12222,51 +12154,54 @@ def updated() {}
             raise AssertionError(f"an isError envelope decoded without raising: {raw}")
         except McpToolError as exc:
             res = _plain_failure_payload(exc)
-        assert res is not None and res.get("success") is False, \
-            f"the isError content must be the tool's own success:false payload: {raw}"
-        assert "no installed app" in str(res.get("error", "")).lower(), \
-            f"not-found error should name the missing app: {res}"
+        assert res is not None and res.get("success") is False, raw
+        assert "no installed app" in str(res.get("error", "")).lower(), res
+        assert "hub_list_rules" in str(res.get("note", "")), res
 
-        # (b) confirm safety gate on the write: same refusal contract as the rooms
-        # gates -- a missing REQUIRED confirm surfaces as an isError result
-        # (raised by call_tool as McpToolError) or a raised McpError/-32602.
+        # (b) Argument refusals before any side effect: no ruleId on the read, the removed paused
+        # argument, no confirm.
+        try:
+            self.client.call_tool("hub_read_rules", {"tool": "hub_get_visual_rule", "args": {}})
+            raise AssertionError("hub_get_visual_rule without ruleId must be refused")
+        except McpError as exc:
+            assert "ruleId" in str(exc) and "hub_get_visual_rule" in str(exc), str(exc)
         switch_id = int(self.get_test_switch_id())
         no_confirm_name = f"{PREFIX}VisualNoConfirm"
-        refused = False
-        detail = None
-        try:
-            detail = self.client.call_tool("hub_manage_rule_machine", {
-                "tool": "hub_set_visual_rule",
-                "args": {"name": no_confirm_name,
-                         "definition": self._vrb_definition("classic", switch_id, "Turns off")},
-            })
-            if isinstance(detail, dict) and detail.get("appId"):
-                # The gate regressed and actually created a rule -- track it so the
-                # cleanup backstop reaps it; the refusal assert below still fails.
-                self.created_native_app_ids.append(str(detail["appId"]))
-            blob = (detail if isinstance(detail, str) else json.dumps(detail)).lower()
-            refused = (isinstance(detail, dict) and bool(detail.get("isError"))) \
-                or "confirm" in blob or "required parameter" in blob
-        except requests.HTTPError as e:
-            # A relay 504 can't distinguish "gate refused" from "response dropped" --
-            # skip rather than soft-pass an expected-refusal assertion.
-            if "504" not in str(e):
-                raise
-            raise SkipTest("no-confirm refusal contract lost to relay 504 -- "
-                           "can't distinguish refusal from a dropped response") from e
-        except McpError as e:  # also catches McpToolError (subclass): a raised envelope / -32602
-            detail = str(e)
-            refused = any(s in detail.lower() for s in ("confirm", "safety check", "required parameter"))
-        assert refused, \
-            f"hub_set_visual_rule without confirm should have been refused by the safety gate, got: {detail}"
-        listed = self._get_visual_rule()
-        assert not any(
-            r.get("name") == no_confirm_name for r in (listed.get("rules") or [])
-        ), "hub_set_visual_rule without confirm must NOT create the rule"
+        self._set_visual_rule_refused({"ruleId": 99999999, "paused": True, "confirm": True}, "paused")
+        self._set_visual_rule_refused(
+            {"name": no_confirm_name, "definition": self._vrb_definition("2.0", switch_id, "Turns off")}, "confirm")
+        assert self._find_visual_rule_id_by_name(no_confirm_name) is None, \
+            "hub_set_visual_rule without confirm must not create the rule"
+        refused_name = f"{PREFIX}VrbRefused"
+        self._set_visual_rule_refused(
+            {"definition": self._vrb_definition("2.0", switch_id, "Turns off"), "confirm": True}, "name is required")
+        self._set_visual_rule_refused({"name": refused_name, "confirm": True}, "definition is required")
+        self._set_visual_rule_refused(
+            {"name": refused_name, "definition": {"nodes": {"a": 1}, "edges": []}, "confirm": True},
+            "definition.nodes must be a list")
+        assert self._find_visual_rule_id_by_name(refused_name) is None, \
+            "a refused hub_set_visual_rule create must not create the rule"
 
-        # (c) hub_set_native_app refuses appType=visual_rule (VRB children are
-        # Vue-JSON apps the classic wizard cannot configure) and redirects to the
-        # dedicated tool. IAE -> -32602; mirrors the kelvin fail-fast pattern.
+        # (c) A new rule whose document fails the hub's validation is not left behind: the create
+        # fails with the hub's own errors and the shell is deleted.
+        invalid_name = f"{PREFIX}VrbInvalid"
+        try:
+            failed = self.client.call_tool_failure("hub_manage_rule_machine", {
+                "tool": "hub_set_visual_rule",
+                "args": {"name": invalid_name, "confirm": True, "definition": self._vrb_invalid_graph(switch_id)}})
+        except requests.HTTPError as exc:
+            if "504" not in str(exc):
+                raise
+            failed = None
+        if failed is not None:
+            assert failed.get("validationErrors"), f"the hub's verdict must be forwarded: {failed}"
+            assert "nothing was left behind" in str(failed.get("note") or ""), f"the note must say the shell was removed: {failed}"
+        leftover = self._find_visual_rule_id_by_name(invalid_name)
+        if leftover:
+            self.created_native_app_ids.append(leftover)
+        assert leftover is None, f"a failed create left Visual Rule {leftover} behind"
+
+        # (d) hub_set_native_app refuses appType=visual_rule and points at hub_set_visual_rule.
         try:
             res = self.client.call_tool("hub_manage_native_rules_and_apps", {
                 "tool": "hub_set_native_app",
@@ -12274,372 +12209,33 @@ def updated() {}
                          "confirm": True},
             })
             blob = res if isinstance(res, str) else json.dumps(res)
-            assert "hub_set_visual_rule" in blob, \
-                f"appType=visual_rule should redirect to hub_set_visual_rule, got: {res}"
+            assert "hub_set_visual_rule" in blob, f"appType=visual_rule should redirect to hub_set_visual_rule: {res}"
         except requests.HTTPError as exc:
             if "504" not in str(exc):
                 raise
             raise SkipTest("appType=visual_rule redirect contract lost to relay 504") from exc
         except McpError as exc:
-            assert "hub_set_visual_rule" in str(exc), \
-                f"appType=visual_rule error should point at hub_set_visual_rule: {exc}"
+            assert "hub_set_visual_rule" in str(exc), f"appType=visual_rule should point at hub_set_visual_rule: {exc}"
 
     @test("visual_rules")
     def test_visual_rule_type_gate(self) -> None:
-        # The VRB tools are type-gated: an RM rule's appId must be refused by the
-        # read AND by the delete (forcedelete removes ANY installed app, so the
-        # gate is all that stands between a wrong id and a destroyed RM rule).
+        # The Visual Rule tools refuse a Rule Machine rule's id: the read names its real type, and
+        # the write refuses before anything is sent, so the RM rule survives.
         rm_id = self._create_native_rule("VrbTypeGate")
         try:
             got = self._get_visual_rule(rm_id, refused=True)
-            assert str(got.get("appType", "")).startswith("Rule"), \
-                f"type-gate error should carry the real appType (Rule-5.1): {got}"
-            assert "hub_set_rule" in str(got.get("note", "")), \
-                f"type-gate note should route to the RM tools: {got}"
-
-            try:
-                deleted = self.client.call_tool_failure("hub_manage_rule_machine", {
-                    "tool": "hub_delete_visual_rule", "args": {"appId": rm_id, "confirm": True},
-                })
-            except requests.HTTPError as exc:
-                # Expected-refusal call: a 504 can't confirm the gate refused -- skip
-                # rather than soft-pass. (The rule-survival check below would still
-                # catch a regression that actually destroyed the RM rule, but the
-                # refusal CONTRACT itself is what's under test here.)
-                if "504" not in str(exc):
-                    raise
-                raise SkipTest("type-gated delete-refusal contract lost to relay 504") from exc
-            assert "not a visual rules builder rule" in str(deleted.get("error", "")).lower(), \
-                f"refused delete should explain the type gate: {deleted}"
-
-            # The RM rule must have survived the refused delete: health still reads
-            # it (a deleted rule fetch fails -> ok:false, label:null).
-            health = self.client.call_tool("hub_manage_rule_machine", {
-                "tool": "hub_get_rule", "args": {"ruleId": int(rm_id)},
-            })["health"]
+            assert str(got.get("appType", "")).startswith("Rule"), f"the refusal should carry the real appType: {got}"
+            assert "not a Visual Rule" in str(got.get("error")), got
+            assert "hub_set_rule" in str(got.get("note", "")), f"the note should route to the RM tools: {got}"
+            refused = self.client.call_tool_failure("hub_manage_rule_machine", {
+                "tool": "hub_set_visual_rule", "args": {"ruleId": int(rm_id), "name": f"{PREFIX}VrbGateRename", "confirm": True}})
+            assert "not a Visual Rule" in str(refused.get("error")), refused
+            health = self.client.call_tool("hub_read_rules", {
+                "tool": "hub_get_rule", "args": {"ruleId": int(rm_id)}})["health"]
             assert f"{PREFIX}VrbTypeGate" in str(health.get("label") or ""), \
-                f"RM rule {rm_id} did not survive the type-gated delete: {health}"
-            assert health.get("ok") is not False, \
-                f"RM rule {rm_id} unhealthy after the refused delete: {health}"
+                f"RM rule {rm_id} must keep its name after the refused write: {health}"
         finally:
             self._delete_native(rm_id)
-
-    @test("visual_rules")
-    def test_visual_rule_editor_form_lifecycle(self) -> None:
-        # VRB 2.0 EDITOR form -- the recommended input. The caller sends
-        # {triggers, conditions, decisionType, thenActions, elseActions, commonActions} and the
-        # tool COMPOSES the graph document: triggers -> triggerMerge -> decision -> then/else ->
-        # branchMerge -> common tail. Three legs: the STRUCTURAL pre-flight (a graph with no
-        # triggerMerge is refused BEFORE any child app exists, so a malformed definition can
-        # never strand an empty shell), the editor create + decomposed read-back, and the
-        # documented edit flow (read `editor`, change it, send it back).
-        #
-        # HARMLESS-STRAND INVARIANT (see _vrb_definition): every trigger is 'Turns on' and every
-        # action a turnOn on the same switch, with the condition matching ('Turned on'), so a
-        # stranded copy can only re-assert the state the switch already reached -- it can never
-        # revert another test's command.
-        switch_id = int(self.get_test_switch_id())
-        name = f"{PREFIX}VrbEditor"
-        preflight_name = f"{PREFIX}VrbPreflight"
-
-        # (a) PRE-FLIGHT REFUSAL: no triggerMerge node -> a -32602 argument error BEFORE any create
-        # (nothing exists yet, so there is no envelope to return; the message lists the problems).
-        refused = None
-        try:
-            refused = self.client.call_tool("hub_manage_rule_machine", {
-                "tool": "hub_set_visual_rule",
-                "args": {"name": preflight_name, "confirm": True, "definition": {
-                    "version": 1,
-                    "nodes": [
-                        {"id": "t1", "kind": "trigger", "type": "switch",
-                         "config": {"switches": [switch_id], "switchEvent": "Turns on"}},
-                        {"id": "d1", "kind": "decision", "type": "all", "config": {"conditions": []}},
-                        {"id": "a1", "kind": "action", "type": "turnOn",
-                         "config": {"switches": [switch_id]}},
-                    ],
-                    "edges": [{"from": "t1", "to": "d1", "port": "next"},
-                              {"from": "d1", "to": "a1", "port": "true"}],
-                }}})
-        except (McpError, McpToolError, requests.HTTPError) as exc:
-            detail = str(exc)
-            if "504" in detail:
-                # A relay 504 can't distinguish "refused" from "response dropped", so skip rather
-                # than soft-pass the contract.
-                raise SkipTest("pre-flight refusal contract lost to relay 504 -- cannot tell a "
-                               "refusal from a dropped response") from exc
-            assert "pre-flight validation" in detail and "triggerMerge" in detail, \
-                f"the -32602 must name the pre-flight failure and the missing triggerMerge node: {detail}"
-        else:
-            if isinstance(refused, dict) and refused.get("appId"):
-                # The pre-flight regressed and a rule exists -- track it for the cleanup sweep.
-                self.created_native_app_ids.append(str(refused["appId"]))
-            raise AssertionError(
-                f"a graph with no triggerMerge node must be refused with -32602 before any create, got: {refused}")
-        assert not any(r.get("name") == preflight_name
-                       for r in (self._get_visual_rule().get("rules") or [])), \
-            f"the refused create left an orphan shell named {preflight_name!r} behind"
-
-        # (b) CREATE from the editor form.
-        editor = {
-            "triggers": [{"type": "switch",
-                          "config": {"switches": [switch_id], "switchEvent": "Turns on"}}],
-            "conditions": [{"type": "switchCondition",
-                            "config": {"switches": [switch_id], "switchState": "Turned on"}}],
-            "decisionType": "any",
-            "thenActions": [{"type": "turnOn", "config": {"switches": [switch_id]}}],
-            "elseActions": [],
-            "commonActions": [{"type": "turnOn", "config": {"switches": [switch_id]}}],
-        }
-        cw = self._soft_write(
-            # call_tool_result: the classic-only hub's format-mismatch refusal is read below.
-            lambda: self.client.call_tool_result("hub_manage_rule_machine", {
-                "tool": "hub_set_visual_rule",
-                "args": {"name": name, "confirm": True, "definition": editor}}),
-            lambda: self._find_visual_rule_id_by_name(name),
-            "hub_set_visual_rule create (editor form)",
-        )
-        if cw["relayDropped"]:
-            assert cw["committed"], \
-                f"editor-form create lost to relay 504 and never committed ({name})"
-            app_id = cw["evidence"]
-            self.created_native_app_ids.append(str(app_id))
-            print("    hub_set_visual_rule create (editor form): success/format/activated "
-                  f"assertions skipped (relay 504); adopted appId {app_id}")
-        else:
-            created = cw["response"]
-            if created.get("hubNativeFormat") == "classic":
-                # A hub too old for Visual Rules Builder 2.0 cannot host a composed graph at
-                # all (it answers with the format-mismatch envelope, its shell already
-                # force-deleted). A hub-vintage fact, not a regression.
-                raise SkipTest("this hub's Visual Rules Builder cannot create 2.0 (graph) "
-                               "rules -- the editor form does not apply")
-            app_id = created.get("appId")
-            assert app_id, f"editor-form create did not return an appId: {created}"
-            self.created_native_app_ids.append(str(app_id))
-            assert created.get("success") is True, f"editor-form create did not verify: {created}"
-            assert created.get("format") == "graph", \
-                f"an editor definition must compose to a graph document: {created}"
-            assert created.get("activated") is True, \
-                f"a valid editor definition must ACTIVATE, not land as an inactive draft: {created}"
-            assert not created.get("validationErrors"), \
-                f"a valid editor definition must come back with no validationErrors: {created}"
-            # The versioned child-create route is what a supported hub (platform 2.5.1+) answers;
-            # the legacy builder page is only reached when the parent REFUSES that route.
-            assert created.get("createRoute") == "createchild", \
-                f"a supported hub creates the child through the versioned route: {created}"
-            # The hub's own storage verdict rides the response when the firmware sends it, and a
-            # clean create must not carry a false one.
-            if "storedSuccessfully" in created:
-                assert created["storedSuccessfully"] is True, \
-                    f"a clean editor-form create must report storedSuccessfully true: {created}"
-            if "activatedSuccessfully" in created:
-                assert created["activatedSuccessfully"] is True, \
-                    f"a clean editor-form create must report activation success: {created}"
-            if "createRouteNote" in created:
-                assert isinstance(created["createRouteNote"], str) and created["createRouteNote"], \
-                    f"create route guidance must be nonempty text: {created}"
-            # validationIssues is optional on the wire (a pre-2.0 firmware answers without it, and
-            # both emitters gate on presence); when it IS answered, a clean save's list is empty
-            # and must survive as one.
-            if "validationIssues" in created:
-                assert created["validationIssues"] == [], \
-                    f"a clean save answers an EMPTY validationIssues list, and it must survive as one: {created}"
-            assert "preflightWarnings" not in created, \
-                f"every type in this definition is in the catalog, so no advisory may be raised: {created}"
-
-        try:
-            # READ BACK: the composed graph AND its decomposition.
-            got = self._get_visual_rule(app_id)
-            assert got.get("success") is True, \
-                f"read-back of editor-form rule {app_id} failed: {got}"
-            assert got.get("format") == "graph", \
-                f"editor-form rule did not store as a graph: {got}"
-            # The parsed definition stands alone (no raw ruleJson copy), and runRule targets are a count
-            # unless asked for.
-            assert "ruleJson" not in got and "ruleApps" not in got, \
-                f"a graph read must not repeat the definition or list every rule: {sorted(got)}"
-            if "ruleAppCount" in got:
-                full = self.client.call_tool("hub_read_rules", {"tool": "hub_get_visual_rule",
-                                                                "args": {"appId": int(app_id), "includeRuleApps": True}})
-                assert isinstance(full.get("ruleApps"), list) and len(full["ruleApps"]) == got["ruleAppCount"], \
-                    f"includeRuleApps must list the counted runRule targets: {got.get('ruleAppCount')} vs {full.get('ruleApps')}"
-            nodes = (got.get("definition") or {}).get("nodes") or []
-            merge_types = [n.get("type") for n in nodes if n.get("kind") == "merge"]
-            assert merge_types.count("triggerMerge") == 1, \
-                f"composed graph must carry exactly one triggerMerge node: {nodes}"
-            assert merge_types.count("branchMerge") == 1, \
-                f"commonActions must compose a branchMerge tail: {nodes}"
-            decisions = [n for n in nodes if n.get("kind") == "decision"]
-            assert len(decisions) == 1, \
-                f"composed graph must carry exactly one decision node: {nodes}"
-            assert decisions[0].get("type") == "any", \
-                f"decisionType 'any' (OR) must reach the decision node: {decisions[0]}"
-
-            ed = got.get("editor")
-            assert isinstance(ed, dict), \
-                f"a graph read must decompose into an `editor` block for round-trip edits: {got}"
-            assert ed.get("decisionType") == "any", f"decomposed decisionType mismatch: {ed}"
-            assert len(ed.get("commonActions") or []) == 1, \
-                f"decomposed editor lost the common tail action: {ed}"
-            assert len(ed.get("thenActions") or []) == 1, \
-                f"decomposed editor lost the THEN action: {ed}"
-            assert ed.get("elseActions") == [], \
-                f"an empty ELSE branch must decompose back to []: {ed}"
-
-            # LIST mode reports the builder VERSION parsed from the child's app type.
-            entry = next((r for r in (self._get_visual_rule().get("rules") or [])
-                          if str(r.get("appId")) == str(app_id)), None)
-            assert entry is not None, f"editor-form rule {app_id} missing from the listing"
-            # The version comes from the child's app TYPE suffix, which the versioned route
-            # asserted above guarantees.
-            assert entry.get("version") == "2.0", \
-                f"a rule created from the editor form must list as version 2.0: {entry}"
-
-            # (c) EDIT via the documented flow: send the read-back editor back with changes --
-            # OR decision -> AND, plus an ELSE action (same switch, same 'on' state, so the
-            # harmless-strand invariant holds on both branches).
-            edited = dict(ed)
-            edited["decisionType"] = "all"
-            edited["elseActions"] = [{"type": "turnOn", "config": {"switches": [switch_id]}}]
-            ew = self._soft_write(
-                lambda: self.client.call_tool("hub_manage_rule_machine", {
-                    "tool": "hub_set_visual_rule",
-                    "args": {"appId": app_id, "confirm": True, "definition": edited}}),
-                lambda: True,  # verified by the read-back below
-                "hub_set_visual_rule edit (editor form)",
-            )
-            if ew["relayDropped"]:
-                print("    hub_set_visual_rule edit (editor form): success assertion skipped "
-                      "(relay 504); verified via read-back")
-            else:
-                assert ew["response"].get("success") is True, \
-                    f"editor-form edit reported failure: {ew['response']}"
-            after = self._get_visual_rule(app_id)
-            after_editor = after.get("editor") or {}
-            assert after_editor.get("decisionType") == "all", \
-                f"the decisionType edit did not land: {after_editor}"
-            assert len(after_editor.get("elseActions") or []) == 1, \
-                f"the added ELSE action did not land: {after_editor}"
-            after_decisions = [n for n in ((after.get("definition") or {}).get("nodes") or [])
-                               if n.get("kind") == "decision"]
-            assert len(after_decisions) == 1 and after_decisions[0].get("type") == "all", \
-                f"the edited decision node did not recompose as 'all': {after_decisions}"
-
-            # (d) EMPTY-TAIL ROUND TRIP: send the read-back editor straight back with the common tail
-            # emptied but structureIds kept. The branchMerge must survive (the hub accepts one with
-            # nothing after it) and the rule must stay active -- identity, not a re-wiring.
-            emptied = dict(after_editor)
-            emptied["commonActions"] = []
-            rw = self._soft_write(
-                lambda: self.client.call_tool("hub_manage_rule_machine", {
-                    "tool": "hub_set_visual_rule",
-                    "args": {"appId": app_id, "confirm": True, "definition": emptied}}),
-                lambda: True,
-                "hub_set_visual_rule edit (empty common tail)",
-            )
-            if not rw["relayDropped"]:
-                assert rw["response"].get("success") is True and rw["response"].get("activated") is True, \
-                    f"emptying the common tail must keep the rule active: {rw['response']}"
-            kept = self._get_visual_rule(app_id)
-            kept_nodes = (kept.get("definition") or {}).get("nodes") or []
-            assert any(n.get("type") == "branchMerge" for n in kept_nodes), \
-                f"an explicit structureIds.branchMerge must survive an emptied common tail: {kept_nodes}"
-            assert (kept.get("editor") or {}).get("commonActions") == [], \
-                f"the tail must read back empty: {kept.get('editor')}"
-
-            # (e) UNKNOWN TYPE ON EDIT is refused before any write: a typo must not stop a running
-            # rule by storing it as an inactive draft.
-            typo = dict(kept.get("editor") or {})
-            typo["thenActions"] = [{"type": "turnOF", "config": {"switches": [switch_id]}}]
-            try:
-                refused_edit = self.client.call_tool("hub_manage_rule_machine", {
-                    "tool": "hub_set_visual_rule",
-                    "args": {"appId": app_id, "confirm": True, "definition": typo}})
-            except (McpError, McpToolError, requests.HTTPError) as exc:
-                detail = str(exc)
-                if "504" in detail:
-                    raise SkipTest("unknown-type edit refusal lost to relay 504") from exc
-                assert "turnOF" in detail and "does not use it today" in detail, \
-                    f"the -32602 must name the unknown type and explain the refusal: {detail}"
-            else:
-                raise AssertionError(
-                    f"an unknown action type on EDIT must be refused with -32602, got: {refused_edit}")
-            still = self._get_visual_rule(app_id)
-            assert still.get("activated") is True, \
-                f"the refused edit must have left the rule running: {still}"
-            # (f) UNKNOWN TYPE ON CREATE is advisory: the rule is created, preflightWarnings names
-            # the type, and the hub's verdict (an inactive draft) is reported as activated False.
-            warn_name = f"{PREFIX}VrbWarn"
-            ww = self._soft_write(
-                lambda: self.client.call_tool("hub_manage_rule_machine", {
-                    "tool": "hub_set_visual_rule",
-                    "args": {"name": warn_name, "confirm": True, "definition": {
-                        "triggers": [{"type": "switch",
-                                      "config": {"switches": [switch_id], "switchEvent": "Turns on"}}],
-                        "thenActions": [{"type": "turnOn", "config": {"switches": [switch_id]}},
-                                        {"type": "brandNewAction", "config": {"switches": [switch_id]}}]}}}),
-                lambda: self._find_visual_rule_id_by_name(warn_name),
-                "hub_set_visual_rule create (unknown type -> advisory)",
-            )
-            warn_id = ww["evidence"] if ww["relayDropped"] else (ww["response"] or {}).get("appId")
-            if warn_id:
-                self.created_native_app_ids.append(str(warn_id))
-            if not ww["relayDropped"]:
-                wr = ww["response"]
-                assert wr.get("success") is True and wr.get("activated") is False, \
-                    f"an unknown type on CREATE must be stored as an inactive draft, not refused: {wr}"
-                assert any("brandNewAction" in w for w in (wr.get("preflightWarnings") or [])), \
-                    f"preflightWarnings must name the unknown type: {wr}"
-                assert any("brandNewAction" in e for e in (wr.get("validationErrors") or [])), \
-                    f"the hub's own verdict must be forwarded: {wr}"
-            if warn_id:
-                # (g) A RENAME re-saves the stored graph, so a graph the hub drafts comes back as the
-                # draft it is -- activated False with the hub's verdict -- never as a clean success
-                # that hides a stopped automation.
-                rn = self._soft_write(
-                    lambda: self.client.call_tool("hub_manage_rule_machine", {
-                        "tool": "hub_set_visual_rule",
-                        "args": {"appId": warn_id, "name": f"{warn_name}2", "confirm": True}}),
-                    lambda: True,
-                    "hub_set_visual_rule rename (drafted graph)",
-                )
-                if not rn["relayDropped"]:
-                    rr = rn["response"]
-                    assert rr.get("success") is True and rr.get("activated") is False, \
-                        f"renaming a drafted rule must report activated False: {rr}"
-                    assert any("brandNewAction" in e for e in (rr.get("validationErrors") or [])), \
-                        f"the rename must forward the hub's verdict on the re-saved graph: {rr}"
-                    assert "INACTIVE DRAFT" in str(rr.get("note") or ""), \
-                        f"the rename must say the rule is a draft: {rr}"
-            if warn_id:
-                self._soft_write(
-                    lambda: self.client.call_tool("hub_manage_rule_machine", {
-                        "tool": "hub_delete_visual_rule", "args": {"appId": warn_id, "confirm": True}}),
-                    lambda: self._visual_rule_gone(warn_id),
-                    "hub_delete_visual_rule (advisory fixture)",
-                )
-                if self._visual_rule_gone(warn_id):
-                    self._untrack_native_app(warn_id)
-            self._check_visual_literal_pause_name(app_id, f"{PREFIX}VisualGraphLiteral (Paused)")
-
-        finally:
-            # DELETE, same contract the lifecycle test asserts: on a relay 504 the response is
-            # gone so absence is the evidence, and the id stays tracked until an independent
-            # gone-read passes (a false-verified delete is then reaped by the cleanup sweep).
-            dw = self._soft_write(
-                lambda: self.client.call_tool("hub_manage_rule_machine", {
-                    "tool": "hub_delete_visual_rule", "args": {"appId": app_id, "confirm": True}}),
-                lambda: self._visual_rule_gone(app_id),
-                "hub_delete_visual_rule (editor form)",
-            )
-            if dw["relayDropped"]:
-                assert dw["committed"], \
-                    f"VRB rule {app_id} still readable after a relay-504 delete"
-            else:
-                assert dw["response"].get("success") is True, \
-                    f"hub_delete_visual_rule reported failure: {dw['response']}"
-            assert self._visual_rule_gone(app_id), f"rule {app_id} still readable after the delete"
-            self._untrack_native_app(app_id)
 
     # -----------------------------------------------------------------------
     # GROUP 4d: app_code_update -- app lifecycle and app source updates.
@@ -19717,15 +19313,14 @@ def updated() {}
 
     @test("best_practice_gating")
     def test_reactive_bps_gateway_visual_rule_links_to_visual_rule_reference(self) -> None:
-        """Sub-tool error routed THROUGH a gateway (hub_manage_rule_machine -> hub_delete_visual_rule) ->
-        the reactive hint maps to the SUB-TOOL's section (visual_rule_reference). A bogus appId is passed
-        so the call clears the gateway required-param pre-check (["appId","confirm"]) and the sub-tool
-        actually runs: it RETURNS [success:false] (bpWarning field, isError envelope) or, with no recent
-        backup, THROWS 'BACKUP REQUIRED' -- both clean, both mapped to visual_rule_reference."""
+        """Sub-tool error routed THROUGH a gateway (hub_manage_rule_machine -> hub_set_visual_rule) ->
+        the reactive hint maps to the SUB-TOOL's section (visual_rule_reference). A bogus ruleId is passed
+        so the call clears the gateway required-param pre-check and the sub-tool actually runs: it
+        RETURNS [success:false] for the missing app (isError envelope), mapped to visual_rule_reference."""
         self._set_bps(enableMandatoryBPS=False)
         try:
             res = self.client.call_tool("hub_manage_rule_machine", {
-                "tool": "hub_delete_visual_rule", "args": {"appId": "999999999", "confirm": True}})
+                "tool": "hub_set_visual_rule", "args": {"ruleId": 999999999, "name": "x", "confirm": True}})
         except McpError as e:
             blob = str(e)
         else:
@@ -21047,9 +20642,8 @@ def updated() {}
                     # force: tracked artifacts can carry children (a Button
                     # Controller's grandchild button rules); the soft delete
                     # refuses those and would strand the whole subtree.
-                    # Tracked ids may also be Visual Rules Builder children --
-                    # force-delete works on those too; the VRB prefix sweep
-                    # below backstops the untracked ones.
+                    # Tracked ids may also be Visual Rules; hub_list_rules lists
+                    # those too, so the prefix sweep below backstops both.
                     self.client.call_tool("hub_manage_rule_machine", {
                         "tool": "hub_delete_native_app", "args": {"appId": app_id, "force": True, "confirm": True},
                     })
@@ -21073,26 +20667,6 @@ def updated() {}
                                 print(f"  [WARN] Native rule sweep delete failed for '{rname}': {exc}")
             except Exception as exc:
                 print(f"  [WARN] Native rule sweep failed: {exc}")
-            # VRB backstop: hub_list_rules above lists RM rules only, so untracked
-            # Visual Rules Builder leftovers need their own prefix sweep (one VRB
-            # list call; the generic force-delete works on VRB children).
-            try:
-                vlisted = self._get_visual_rule()
-                for r in (vlisted.get("rules", []) if isinstance(vlisted, dict) else []):
-                    vname = str(r.get("name") or "")
-                    if vname.startswith(PREFIX):
-                        vid = str(r.get("appId") or "")
-                        if vid:
-                            try:
-                                print(f"  Sweep: deleting Visual Rule '{vname}' (id={vid})")
-                                self.client.call_tool("hub_manage_rule_machine", {
-                                    "tool": "hub_delete_native_app",
-                                    "args": {"appId": vid, "force": True, "confirm": True},
-                                })
-                            except Exception as exc:
-                                print(f"  [WARN] Visual Rule sweep delete failed for '{vname}': {exc}")
-            except Exception as exc:
-                print(f"  [WARN] Visual Rule sweep failed: {exc}")
             # Button Controller backstop: the button tests create Button Controller-5.1 children
             # with a BAT_E2E_ name, but the app relabels itself after the device it binds
             # ("Button Controller-5.1: E2E_PERM_Button"), so neither the RM list nor a bare
@@ -21334,17 +20908,19 @@ def updated() {}
         print("--- Cleanup complete ---\n")
 
     def verify_native_rules_clean(self) -> list[str] | None:
-        """Re-list native RM rules AND Visual Rules and return the BAT_E2E_ ones still present
-        (empty list = clean). hub_list_rules sees RM rules only, so without the VRB list a
-        stranded Visual Rule -- still subscribed to the persistent test switch -- passes this
-        gate invisibly and sabotages the next run's device-command tests. Returns None if
-        either listing could not be fetched after retries -- the caller treats that as
-        'cannot prove cleanup' and fails closed. Retries ride out a transient transport blip."""
+        """Re-list native RM rules and Visual Rules (hub_list_rules returns both) and return the
+        BAT_E2E_ ones still present (empty list = clean). A stranded Visual Rule stays subscribed
+        to the persistent test switch, so a listing that could not read Visual Rules
+        (visualRulesNote) does not count. Returns None if the listing could not be fetched after
+        retries -- the caller treats that as 'cannot prove cleanup' and fails closed. Retries
+        ride out a transient transport blip."""
         leftovers: list[str] | None = None
         for attempt in range(1, 4):
             try:
                 nrules = self.client.call_tool("hub_manage_rule_machine", {"tool": "hub_list_rules", "args": {}})
                 rlist = nrules if isinstance(nrules, list) else nrules.get("rules")
+                if isinstance(nrules, dict) and nrules.get("visualRulesNote"):
+                    raise ValueError(f"rule listing could not read Visual Rules: {nrules.get('visualRulesNote')}")
                 if not isinstance(rlist, list):
                     raise ValueError(f"RM rule listing carried no rules list: {str(nrules)[:200]}")
                 leftovers = [
@@ -21356,25 +20932,7 @@ def updated() {}
             except Exception as exc:
                 print(f"  [WARN] verify_native_rules_clean: list attempt {attempt}/3 failed: {exc}")
                 time.sleep(2)
-        if leftovers is None:
-            return None
-        for attempt in range(1, 4):
-            try:
-                # A failed read raises; a listing without a rules list is never an empty inventory.
-                vlisted = self._get_visual_rule()
-                vrows = vlisted.get("rules") if isinstance(vlisted, dict) else None
-                if not isinstance(vrows, list):
-                    raise ValueError(f"Visual Rules listing carried no rules list: {str(vlisted)[:200]}")
-                leftovers += [
-                    f"{r.get('name')} (visual, id={r.get('appId')})"
-                    for r in vrows
-                    if str(r.get("name") or "").startswith(PREFIX)
-                ]
-                return leftovers
-            except Exception as exc:
-                print(f"  [WARN] verify_native_rules_clean: VRB list attempt {attempt}/3 failed: {exc}")
-                time.sleep(2)
-        return None
+        return leftovers
 
     # -----------------------------------------------------------------------
     # Run
