@@ -574,13 +574,13 @@ class ToolManageLogsSpec extends ToolSpecBase {
         then: '50 rows per tab by default'
         result.modes.scheduledJobs.count == 50
         result.modes.scheduledJobs.matched == 150
-        result.modes.scheduledJobs.nextCursor == '50'
+        result.modes.scheduledJobs.nextCursor ==~ /50@\d+/
         result.modes.hubEvents.count == 0
         !result.modes.hubEvents.containsKey('nextCursor')
 
         and: 'pageSize sets it'
         sized.modes.scheduledJobs.count == 70
-        sized.modes.scheduledJobs.nextCursor == '70'
+        sized.modes.scheduledJobs.nextCursor ==~ /70@\d+/
     }
 
     def "hub_get_logs pageSize pages a single tab, alone or with a cursor"() {
@@ -594,9 +594,10 @@ class ToolManageLogsSpec extends ToolSpecBase {
 
         then:
         first.entries*.id == (1..40).collect { "app${it}Recur.run".toString() }
-        first.nextCursor == '40'
+        first.nextCursor == "40@${first.snapshot.fetchedAt}".toString()
         next.entries*.id == (41..80).collect { "app${it}Recur.run".toString() }
-        next.nextCursor == '80'
+        next.nextCursor == "80@${first.snapshot.fetchedAt}".toString()
+        !next.containsKey('snapshotChanged')
         whole.count == 150
         !whole.containsKey('nextCursor')
     }
@@ -837,13 +838,119 @@ class ToolManageLogsSpec extends ToolSpecBase {
 
         then: 'the second page holds the two lines after the first page'
         first.entries*.message == ['app|1|A|line 4', 'app|1|A|line 3']
-        first.nextCursor ==~ /2@\d+/
+        first.nextCursor ==~ /2@\d+\.1/
         second.entries*.message == ['app|1|A|line 2', 'app|1|A|line 1']
         second.total == 5
         !second.containsKey('nextCursor')
 
         and: 'a new first page starts from the newest line'
         fresh.entries*.message == ['app|1|A|line 9', 'app|1|A|line 4']
+    }
+
+    def "hub_get_logs event cursor skips a later event that has the first page's newest time"() {
+        given:
+        def row = { String value, int sec -> [name: 'mode', value: value, descriptionText: value, date: "2009-02-13T22:00:0${sec}.000+0000".toString()] }
+        List rows = [row('D', 4), row('C', 4), row('B', 2)]
+        def reads = 0
+        hubGet.register('/logs/eventsJson') { params -> JsonOutput.toJson(reads++ == 0 ? rows : [row('E', 4)] + rows) }
+
+        when:
+        def first = script.toolGetHubLogs([mode: 'locationEvents', pageSize: 1])
+        def second = script.toolGetHubLogs([mode: 'locationEvents', pageSize: 2, cursor: first.nextCursor])
+
+        then:
+        first.entries*.value == ['D']
+        first.nextCursor ==~ /1@\d+\.2/
+        second.entries*.value == ['C', 'B']
+    }
+
+    def "hub_get_logs past cursor skips a later line that has the first page's newest time"() {
+        given: 'lines 3 and 4 share the newest time, and two more lines with that time arrive between pages'
+        def line = { int n, int sec -> "2026-09-06 12:00:0${sec}.000\tinfo\tapp|1|A|line ${n}".toString() }
+        List lines = [line(1, 1), line(2, 2), line(3, 4), line(4, 4)]
+        def reads = 0
+        hubGet.register('/logs/past/json') { params -> JsonOutput.toJson(reads++ == 0 ? lines : lines + [line(5, 4), line(6, 4)]) }
+
+        when:
+        def first = script.toolGetHubLogs([mode: 'past', pageSize: 1])
+        def second = script.toolGetHubLogs([mode: 'past', pageSize: 1, cursor: first.nextCursor])
+        def third = script.toolGetHubLogs([mode: 'past', pageSize: 2, cursor: second.nextCursor])
+
+        then: 'the older line with the shared time is kept, the late ones are left out'
+        first.entries*.message == ['app|1|A|line 4']
+        first.nextCursor ==~ /1@\d+\.2/
+        second.entries*.message == ['app|1|A|line 3']
+        second.nextCursor == '2' + first.nextCursor.substring(1)
+        third.entries*.message == ['app|1|A|line 2', 'app|1|A|line 1']
+        !third.containsKey('nextCursor')
+    }
+
+    @Unroll
+    def "hub_get_logs #mode says so when a later page comes from another read of the Logs page"() {
+        given:
+        def virtualNow = new java.util.concurrent.atomic.AtomicLong(1234567890000L)
+        NOW_OVERRIDE.set({ -> virtualNow.get() })
+        List rows = (1..5).collect { [id: it, name: "row ${it}".toString(), total: 100 - it, link: ''] }
+        hubGet.register('/logs/json') { params ->
+            JsonOutput.toJson([uptime: '1d', jobs: rows, runningJobs: rows, hubCommands: rows, deviceStats: rows, appStats: rows])
+        }
+        def first = script.toolGetHubLogs([mode: mode, pageSize: 2])
+
+        when: 'the next page reuses the first page\'s read, and the one after it reads again'
+        def same = script.toolGetHubLogs([mode: mode, pageSize: 2, cursor: first.nextCursor])
+        virtualNow.addAndGet(31000L)
+        def other = script.toolGetHubLogs([mode: mode, pageSize: 2, cursor: same.nextCursor])
+
+        then:
+        !first.containsKey('snapshotChanged')
+        same.count == 2
+        !same.containsKey('snapshotChanged')
+        !same.containsKey('note')
+        other.count == 1
+        other.snapshotChanged == true
+        other.note.contains("start again with cursor ''")
+
+        where:
+        mode << ['devices', 'apps', 'scheduledJobs', 'runningJobs', 'hubActions']
+    }
+
+    @Unroll
+    def "hub_get_logs answers a page past the end of a list that shrank with no rows and the restart note (#left left)"() {
+        given:
+        def virtualNow = new java.util.concurrent.atomic.AtomicLong(1234567890000L)
+        NOW_OVERRIDE.set({ -> virtualNow.get() })
+        def count = new java.util.concurrent.atomic.AtomicInteger(5)
+        hubGet.register('/logs/json') { params -> logsJsonWithJobs(count.get()) }
+        def first = script.toolGetHubLogs([mode: 'scheduledJobs', pageSize: 2])
+
+        when:
+        count.set(left)
+        virtualNow.addAndGet(31000L)
+        def second = script.toolGetHubLogs([mode: 'scheduledJobs', pageSize: 2, cursor: first.nextCursor])
+
+        then:
+        second.entries == []
+        second.count == 0
+        second.matched == left
+        second.snapshotChanged == true
+        second.note.contains("start again with cursor ''")
+        !second.containsKey('nextCursor')
+
+        where:
+        left << [1, 2]
+    }
+
+    def "hub_get_logs still refuses an offset past the end of the read it came from"() {
+        given:
+        hubGet.register('/logs/json') { params -> logsJsonWithJobs(5) }
+        def first = script.toolGetHubLogs([mode: 'scheduledJobs', pageSize: 2])
+
+        when:
+        script.toolGetHubLogs([mode: 'scheduledJobs', pageSize: 2, cursor: "9@${first.snapshot.fetchedAt}".toString()])
+
+        then:
+        def failure = thrown(IllegalArgumentException)
+        failure.message.contains('out of range (size=5)')
     }
 
     @Unroll
@@ -2201,7 +2308,7 @@ class ToolManageLogsSpec extends ToolSpecBase {
         !full.containsKey('nextCursor')
         first.count == 100
         first.entries*.name == (1..100).collect { "Job${it}".toString() }
-        first.nextCursor == '100'
+        first.nextCursor ==~ /100@\d+/
         second.count == 50
         second.entries*.name == (101..150).collect { "Job${it}".toString() }
         !second.containsKey('nextCursor')
@@ -2887,6 +2994,7 @@ class ToolManageLogsSpec extends ToolSpecBase {
                 : [job('dev7Once.off', '2026-12-13T08:00:10+0000'), job('dev7Recur.poll', '2026-12-13T09:00:00+0000')]])
         }
         hubGet.register('/hub/advanced/deleteDeviceJobs/7') { params -> deleted.set(true); 'done, please reboot hub' }
+        NOW_OVERRIDE.set({ -> Date.parse("yyyy-MM-dd'T'HH:mm:ssZ", '2026-12-13T08:00:00+0000').time })
 
         when:
         def result = script.toolDeleteLogs([mode: 'scheduledJobs', deviceId: '7', confirm: true])
@@ -2895,6 +3003,69 @@ class ToolManageLogsSpec extends ToolSpecBase {
         result.deletedJobIds == ['dev7Once.off']
         result.remainingJobIds == ['dev7Recur.poll']
         result.success == false
+    }
+
+    @Unroll
+    def "hub_delete_logs counts a job whose old run time passed and is listed with a later one as remaining (#sent)"() {
+        given: 'the job was due 2 s after the first read; it is listed again for its next run'
+        def virtualNow = new java.util.concurrent.atomic.AtomicLong(Date.parse("yyyy-MM-dd'T'HH:mm:ssZ", '2026-12-13T08:00:00+0000').time)
+        NOW_OVERRIDE.set({ -> virtualNow.get() })
+        def requested = new java.util.concurrent.atomic.AtomicBoolean(false)
+        hubGet.register('/logs/json') { params ->
+            JsonOutput.toJson([uptime: '1d', runningJobs: [], hubCommands: [], jobs: [
+                [id: 'app40Recur.update', name: 'x', link: '/installedapp/configure/40', recurring: true, methodName: 'update',
+                 nextRunDt: requested.get() ? '2026-12-13T08:05:02+0000' : '2026-12-13T08:00:02+0000']]])
+        }
+        hubGet.register('/hub/advanced/deleteAppJobs/40') { params ->
+            requested.set(true)
+            virtualNow.addAndGet(3000L)
+            if (fails) throw new RuntimeException('timeout')
+            'done, please reboot hub'
+        }
+
+        when:
+        def result = script.toolDeleteLogs([mode: 'scheduledJobs', appId: 40, confirm: true])
+
+        then:
+        result.success == false
+        result.deletedJobIds == []
+        result.remainingJobIds == ['app40Recur.update']
+        result.error.endsWith("The hub still lists 1 of this app's jobs.")
+
+        where:
+        sent                  | fails
+        'the request failed'  | true
+        'the hub said done'   | false
+    }
+
+    @Unroll
+    def "hub_delete_logs after a failed owner request: #label"() {
+        given:
+        NOW_OVERRIDE.set({ -> Date.parse("yyyy-MM-dd'T'HH:mm:ssZ", '2026-12-13T08:00:00+0000').time })
+        def requested = new java.util.concurrent.atomic.AtomicBoolean(false)
+        def job = { Map run -> [id: 'app40Once.off', name: 'x', link: '/installedapp/configure/40', recurring: false, methodName: 'off'] + run }
+        hubGet.register('/logs/json') { params ->
+            Map run = requested.get() ? later : first
+            JsonOutput.toJson([uptime: '1d', runningJobs: [], hubCommands: [], jobs: run == null ? [] : [job(run)]])
+        }
+        hubGet.register('/hub/advanced/deleteAppJobs/40') { params -> requested.set(true); throw new RuntimeException('timeout') }
+
+        when:
+        def result = script.toolDeleteLogs([mode: 'scheduledJobs', appId: 40, confirm: true])
+
+        then:
+        result.requestError == 'timeout'
+        result.success == success
+        result.deletedJobIds == (success ? ['app40Once.off'] : [])
+        result.remainingJobIds == (success ? [] : ['app40Once.off'])
+        result.containsKey('error') == !success
+        result.note.contains(note)
+
+        where:
+        label                                          | first                                   | later                                   || success | note
+        'the job is gone'                              | [nextRunDt: '2026-12-13T08:00:10+0000'] | null                                    || true    | 'jobs list no longer shows the deleted jobs'
+        'the owner scheduled it again before it ran'   | [nextRunDt: '2026-12-13T08:00:10+0000'] | [nextRunDt: '2026-12-13T08:00:40+0000'] || true    | 'shows only these again, because the app scheduled them again: app40Once.off'
+        'a job with no readable time counts as left'   | [nextRun: 'soon']                       | [nextRun: 'later']                      || false   | 'to see what is left'
     }
 
     def "hub_delete_logs re-reads the jobs list when the cached Logs page is over about 5 s old, so it reports only what this delete removed"() {

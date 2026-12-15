@@ -9281,7 +9281,7 @@ def updated() {}
             try:
                 result = self.client.call_tool("hub_manage_logs", {"tool": "hub_delete_logs", "args": args})
             except McpToolError as exc:
-                result = {"success": False, "error": str(exc)}
+                result = {"success": False, "error": str(exc), **_tool_error_payload(exc)}
             if "still in progress" not in str(result.get("error", "")) or "was sent" in str(result.get("error", "")):
                 break
             time.sleep(2)
@@ -16678,9 +16678,16 @@ def updated() {}
                 "args": {"mode": "scheduledJobs", "cursor": cursor, "pageSize": page_size},
             })
             assert page["count"] == len(page["entries"]) and page["count"] <= page_size, f"page {pages}: {page}"
-            same_snapshot = same_snapshot and (page.get("snapshot") or {}).get("fetchedAt") == fetched_at
+            page_at = (page.get("snapshot") or {}).get("fetchedAt")
+            assert (page.get("snapshotChanged") is True) == (page_at != fetched_at), f"page {pages} at {page_at}, first at {fetched_at}: {page}"
+            same_snapshot = same_snapshot and page_at == fetched_at
             seen.extend(page["entries"])
             cursor = page.get("nextCursor")
+        # A page that does not come from the first page's read says so; a cursor from a read long gone proves it.
+        assert "snapshotChanged" not in first, first
+        stale = self.client.call_tool("hub_manage_logs", {
+            "tool": "hub_get_logs", "args": {"mode": "scheduledJobs", "cursor": "0@1", "pageSize": page_size}})
+        assert stale.get("snapshotChanged") is True and "start again with cursor ''" in (stale.get("note") or ""), stale
         if same_snapshot:
             assert len(seen) == first["matched"], f"pages summed to {len(seen)} jobs but matched is {first['matched']}"
         stats = self.client.call_tool("hub_manage_logs", {
@@ -16847,6 +16854,15 @@ def updated() {}
         last_time = first_past["entries"][-1].get("time") or ""
         assert all((r.get("time") or "") <= last_time for r in second_past["entries"]), \
             f"the second page must continue after the first page: {first_past['entries']} then {second_past['entries']}"
+        # A row that arrived later with the first page's newest time is left out too: the cursor says how many
+        # rows had that time, so one naming none of them starts at the next older row.
+        offset, _, newest_row = first_past["nextCursor"].partition("@")
+        anchor, _, anchor_rows = newest_row.partition(".")
+        assert offset == "3" and int(anchor_rows) >= 1, f"the past cursor must carry its newest rows: {first_past['nextCursor']}"
+        older = past_page(cursor=f"0@{anchor}.0")
+        newest_time = first_past["entries"][0].get("time") or first_past["entries"][0].get("name")
+        assert older["entries"] and all((r.get("time") or r.get("name")) < newest_time for r in older["entries"]), \
+            f"a cursor with no rows at {newest_time} returned one: {older['entries']}"
         # A count past 30 days in seconds hits the cap, and a '+' sign is refused with the formats hint.
         self._expect_tool_refusal("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {"mode": "past", "since": "2592001s"}},
                                   "exceeds the 30d cap")
@@ -20212,10 +20228,8 @@ def updated() {}
         self._set_bps(enableMandatoryBPS=True)
         try:
             key = self._section_key_after_refusals("hub_manage_logs", "hub_delete_logs", "performance_diagnostics", args)
-            res = self.client.call_tool_failure("hub_manage_logs", {
-                "tool": "hub_delete_logs", "args": {**args, "bestPracticeKey": key}})
-            assert "mode='past' needs confirm=true" in str(res.get("error")), \
-                f"the performance_diagnostics key did not reach hub_delete_logs: {res}"
+            self._expect_tool_refusal("hub_manage_logs", {
+                "tool": "hub_delete_logs", "args": {**args, "bestPracticeKey": key}}, "mode='past' needs confirm=true")
         finally:
             self._bps_fixture_cleanup(None)
 

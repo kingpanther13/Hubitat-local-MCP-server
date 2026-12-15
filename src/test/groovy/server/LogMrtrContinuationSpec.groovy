@@ -131,6 +131,58 @@ class LogMrtrContinuationSpec extends ToolSpecBase {
         gateways << [true, false]
     }
 
+    def "a terminal replay serves the read it finished with after another fresh read of the same scope (landed: #landed)"() {
+        given:
+        def reads = new AtomicLong(0)
+        hubGet.register('/logs/past/json') { params ->
+            JsonOutput.toJson(["2026-09-06 12:00:00.000\tINFO\tapp|42|Example|read ${reads.incrementAndGet()}".toString()])
+        }
+        def args = [tool: 'hub_get_logs', args: [appId: '42', fresh: true]]
+        String stateId = call('hub_read_diagnostics', args).result.requestState
+        script.runNativeLogFetch(runInMillisCalls[0][2].data as Map)
+        long fetchedAt = script.now()
+        assert mcpDriver.parseInner(call('hub_read_diagnostics', args, stateId)).entries[0].message.endsWith('read 1')
+
+        when: 'another caller reads fresh 10 s later, then the first client replays its finished requestState'
+        NOW_OVERRIDE.set({ -> fetchedAt + 10000L })
+        def other = call('hub_read_diagnostics', args)
+        if (landed) script.runNativeLogFetch(runInMillisCalls[1][2].data as Map)
+        NOW_OVERRIDE.set({ -> fetchedAt + 29000L })
+        def replay = call('hub_read_diagnostics', args, stateId)
+
+        then:
+        other.result.resultType == 'input_required'
+        replay.result.resultType == 'complete'
+        mcpDriver.parseInner(replay).entries[0].message.endsWith('read 1')
+        runInMillisCalls.size() == 2
+
+        where:
+        landed << [false, true]
+    }
+
+    def "a kept read that another fresh read replaced gives up its slot when all are in use"() {
+        given: 'one kept read beside its replacement, and six reads still running'
+        long at = script.now()
+        Map snapshots = scriptStaticField('NATIVE_LOG_SNAPSHOTS') as Map
+        hubGet.register('/logs/past/json') { params -> '[]' }
+        def args = [tool: 'hub_get_logs', args: [appId: '42', fresh: true]]
+        call('hub_read_diagnostics', args)
+        script.runNativeLogFetch(runInMillisCalls[0][2].data as Map)
+        NOW_OVERRIDE.set({ -> at + 10000L })
+        call('hub_read_diagnostics', args)
+        List kept = snapshots.keySet().findAll { it.contains('@') } as List
+        (0..<6).each { snapshots.put("pending-${it}".toString(), [at: at + 10000L, pending: true]) }
+
+        when:
+        def other = script._nativeLogSnapshot([type: 'app', id: '99'], [__reqT0: at + 10000L])
+
+        then:
+        kept.size() == 1
+        other.state == 'pending'
+        snapshots.size() == 8
+        !snapshots.containsKey(kept[0])
+    }
+
     def "a fresh past read uses the background read only while it is at most 5 s old"() {
         given:
         def reads = new AtomicLong(0)
