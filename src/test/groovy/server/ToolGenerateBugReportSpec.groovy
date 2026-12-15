@@ -1131,7 +1131,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         !result.report.contains('**Last Triggered:** Never')
     }
 
-    def "ruleId with no matching child app omits the related-rule section entirely"() {
+    def "ruleId with no matching child app is named in a lookup-failed section"() {
         given:
         sharedLocation.hub = new TestHub()
         seedLogs([])
@@ -1141,7 +1141,9 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
 
         then:
         !result.report.contains('## Related Custom MCP Rule')
-        !result.report.contains('## Related Rule (lookup failed)')
+        result.report.contains('## Related Rule (lookup failed)')
+        result.report.contains('**Rule ID:** 999')
+        result.report.contains('no custom MCP rule has this id')
         result.success == true
     }
 
@@ -1573,6 +1575,32 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'a dash with no space'       | '-```\nx'                               | '-```\nx'
         'backtick in info string'    | '```a`b\nx'                            | '```a`b\nx'
         'inline code only'           | 'call `f()` then'                       | 'call `f()` then'
+        // Mid-paragraph, only a non-empty bullet or a list starting at 1 opens a list.
+        'mid-paragraph 2.'           | 'Then:\n2. Call it:\n   ```json\n{}'    | 'Then:\n2. Call it:\n   ```json\n{}\n   ```'
+        'mid-paragraph 1.'           | 'Then:\n1. Call it:\n   ```json\n{}'    | 'Then:\n1. Call it:\n   ```json\n{}'
+        '2. after 1.'                | '1. a\n2. Call it:\n   ```json\n{}'     | '1. a\n2. Call it:\n   ```json\n{}'
+        '2. after a blank line'      | 'Then:\n\n2. Call it:\n   ```json\n{}'  | 'Then:\n\n2. Call it:\n   ```json\n{}'
+        'fence text after mid-paragraph 2.' | 'First:\n2. ```json\n   {}'      | 'First:\n2. ```json\n   {}'
+        'mid-paragraph empty bullet' | 'Then:\n-\n  ```\nx'                    | 'Then:\n-\n  ```\nx\n  ```'
+        'empty bullet, then text'    | '-\nfoo\n  ```\nx'                      | '-\nfoo\n  ```\nx\n  ```'
+        'a spaced horizontal rule'   | '- - -\ntext\n  ```json\n{}'            | '- - -\ntext\n  ```json\n{}\n  ```'
+        'nested bullets'             | '- - x\n    ```\n    y'                 | '- - x\n    ```\n    y\n    ```'
+    }
+
+    @Unroll
+    def "a long prose field is read in linear time: #unit"() {
+        given:
+        script._bugReportProse('warm-up')
+
+        when:
+        long started = System.currentTimeMillis()
+        script._bugReportProse((unit * (50000 / unit.size())) + 'x')
+
+        then:
+        System.currentTimeMillis() - started < 5000
+
+        where:
+        unit << ['- ', '> ', '- - ', '-\n', '2. ', '```\n']
     }
 
     def "an unclosed fence in a prose field leaves the rest of the report outside any code block"() {
@@ -2290,6 +2318,12 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'https://user@host/x',
             'http://host:8080/x',
             'token = getToken()',
+            // A comparison is not an assignment; a null lockCodes holds no code.
+            'if (token == null)',
+            'password == hunter2',
+            '{"lockCodes":null,"battery":90}',
+            '{\\"lockCodes\\":null,\\"battery\\":90}',
+            'setCode to update, 4821',
             '{"name":"switch","value":"on"}',
             '{\\"name\\":\\"switch\\",\\"dataType\\":\\"ENUM\\",\\"value\\":\\"on\\"}',
         ]
@@ -2408,6 +2442,8 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'redis://:fakeEmptyU2@h:6379'              | 'fakeEmptyU2'        | 'redis://:<redacted>@h:6379'
         // A password holding # / ? or @ runs to the last @ before whitespace or a quote.
         'rtsp://admin:abc#123@192.0.2.5/stream'    | 'abc#123'            | 'rtsp://admin:<redacted>@192.0.2.5/stream'
+        // The cost: a URL with a port and an @ further on loses both, as nothing marks a user there.
+        'http://host:8080/x?mail=a@b'              | '8080/x'             | 'http://host:<redacted>@b'
         'rtsp://admin:P@ss/w0rd@cam/x'             | 'w0rd'               | 'rtsp://admin:<redacted>@cam/x'
         '"https://u:fake?Pw/5@h/x" next'           | 'fake?Pw'            | '"https://u:<redacted>@h/x" next'
         // A compound PIN or lock/alarm code key.
@@ -2418,12 +2454,33 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'user_pin: 3391'                           | '3391'               | 'user_pin: <redacted>'
         'door_code=5502'                           | '5502'               | 'door_code=<redacted>'
         'doorPin=1234'                             | '1234'               | 'doorPin=<redacted>'
+        '{"userPIN":"8814"}'                       | '8814'               | '{"userPIN":"<redacted>"}'
+        'HSMPIN=8815'                              | '8815'               | 'HSMPIN=<redacted>'
+        'userpin: 8816'                            | '8816'               | 'userpin: <redacted>'
+        'userPins: 8817'                           | '8817'               | 'userPins: <redacted>'
+        'userPinCode: 8818'                        | '8818'               | 'userPinCode: <redacted>'
+        '{"lockUserCode":"8819"}'                  | '8819'               | '{"lockUserCode":"<redacted>"}'
+        // Punctuation inside a PIN or passcode, and a space inside a quoted one.
+        'passcode=ab#1234'                         | '#1234'              | 'passcode=<redacted>'
+        'passcode: 12#34ab'                        | '34ab'               | 'passcode: <redacted>'
+        '"passcode":"hunter#22"'                   | '#22'                | '"passcode":"<redacted>"'
+        '"passcode":"Ab1,9&xyz"'                   | '9&xyz'              | '"passcode":"<redacted>"'
+        '"passcode":"12 3456"'                     | '3456'               | '"passcode":"<redacted>"'
+        // A # in a form body is part of the password; a password crosses what looks like a next field.
+        "curl -d 'user=bob&password=P@ss#124'"     | '#124'               | "curl -d 'user=bob&password=<redacted>'"
+        'password=;abc9'                           | 'abc9'               | 'password=<redacted>'
+        'password=foo,bar=baz7'                    | 'baz7'               | 'password=<redacted>'
+        'password=foo;bar:baz8'                    | 'baz8'               | 'password=<redacted>'
         // setCode's second argument is the code.
         '{"command":"setCode","parameters":[1,"4821","Guest"]}' | '4821' | '{"command":"setCode","parameters":[1,"<redacted>","Guest"]}'
         '{"parameters":["2","4823","Bob"],"command":"setCode"}' | '4823' | '{"parameters":["2","<redacted>","Bob"],"command":"setCode"}'
         '{\\"command\\":\\"setCode\\",\\"parameters\\":[3,\\"4824\\"]}' | '4824' | '{\\"command\\":\\"setCode\\",\\"parameters\\":[3,\\"<redacted>\\"]}'
         '{"command": "setCode",\n  "parameters": [\n    1,\n    "4826",\n    "Guest"\n  ]}' | '4826' | '    1,\n    "<redacted>",\n    "Guest"\n  ]}'
         '{"parameters": [\n    1,\n    "4827"\n  ],\n  "command": "setCode"}' | '4827' | '    1,\n    "<redacted>"\n  ],\n  "command": "setCode"}'
+        '{"command":"setCode","parameters":"[1,\\"4831\\",\\"Guest\\"]"}' | '4831' | '{"command":"setCode","parameters":"[1,\\"<redacted>\\",\\"Guest\\"]"}'
+        '{"parameters":"[1,\\"4832\\"]","command":"setCode"}' | '4832'    | '{"parameters":"[1,\\"<redacted>\\"]","command":"setCode"}'
+        '{"command":"setCode","parameters":\n [1,"4833"]}' | '4833'       | ' [1,"<redacted>"]}'
+        'setCode [1, 4834, Guest]'                 | '4834'               | 'setCode [1, <redacted>, Guest]'
         'setCode(1, 4822, Guest)'                  | '4822'               | 'setCode(1, <redacted>, Guest)'
         'lock.setCode(2,"4825","Bob")'             | '4825'               | 'lock.setCode(2,"<redacted>","Bob")'
     }
@@ -2445,6 +2502,8 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         payload                          | secret     | expected
         'token=abc1,deviceId=5'          | 'abc1'     | 'token=<redacted>,deviceId=5'
         '/x?token=abc1#frag'             | 'abc1'     | '/x?token=<redacted>#frag'
+        '/x?my_token=abc1#frag'          | 'abc1'     | '/x?my_token=<redacted>#frag'
+        'token=abc1,\\"deviceId\\":5'    | 'abc1'     | 'token=<redacted>,\\"deviceId\\":5'
         '/x?a=1&token=abc1#frag'         | 'abc1'     | '&token=<redacted>#frag'
         'token=abc1; next'               | 'abc1'     | 'token=<redacted>; next'
         'token=abc1;next=1'              | 'abc1'     | 'token=<redacted>;next=1'
@@ -2485,6 +2544,9 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'list nested deeper' | 'lockCodes: [[[[1234]]], 5678] tail'                                                                  | ['1234', '5678']         | 'lockCodes: <redacted> tail'
         'brace in a name'    | 'lockCodes: {"1":{"name":"}}","code":"1234"}} tail'                                                   | ['1234']                 | 'lockCodes: <redacted> tail'
         'bracket in a name'  | 'lockCodes: [{"name":"a]b","code":"5678"}] tail'                                                      | ['5678']                 | 'lockCodes: <redacted> tail'
+        'escaped brace in a name' | '{\\"lockCodes\\":{\\"1\\":{\\"name\\":\\"}}\\",\\"code\\":\\"1234\\"}}} tail'                 | ['1234']                 | '{\\"lockCodes\\":<redacted>} tail'
+        'single-quoted brace' | "lockCodes: {'1':{'name':'}}','code':'1234'}} tail"                                               | ['1234']                 | 'lockCodes: <redacted> tail'
+        'apostrophes in names' | "lockCodes: {1={name=O'Brien, code=1234}, 2={name=D'Arcy, code=5678}} tail"                      | ['1234', '5678']         | 'lockCodes: <redacted> tail'
         'a bare value'   | 'lockCodes: abc123 next'                                                                                  | ['abc123']               | 'lockCodes: <redacted> next'
         'code elsewhere' | 'lockCodes: {"1":{"code":"7890"}} and the reply {"code": 404}'                                         | ['7890']                 | 'lockCodes: <redacted> and the reply {"code": 404}'
     }
@@ -2640,6 +2702,11 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'setCode parameters'          | '"parameters":[1,'                | ''
         'compound Pin heads'          | 'aP'                              | ''
         'code keys'                   | 'userCode='                       | ''
+        'passcode fragments'          | 'passcode=#'                      | ''
+        'form passwords'              | 'user=b&password='                | ''
+        'setCode lists'               | 'setCode [1,'                     | ''
+        'queries'                     | '?a=1&token='                     | ''
+        'code words'                  | 'userpin'                         | ''
         'URL passwords'               | 'a://u:p@'                        | ''
     }
 
@@ -2661,6 +2728,8 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'lockCodes list' | 'lockCodes: ["' + ('a' * 20000) + '"] next'             | 'lockCodes: <redacted> next'
         'lockCodes bare list' | 'lockCodes: [' + ('a' * 20000) + '] next'           | 'lockCodes: <redacted> next'
         'setCode code' | '{"command":"setCode","parameters":[1,"' + ('a' * 20000) + '"]}' | '{"command":"setCode","parameters":[1,"<redacted>"]}'
+        'row name'     | '{"name":"' + ('a_' * 10000) + 'b","value":"on"}'          | '{"name":"' + ('a_' * 10000) + 'b","value":"on"}'
+        'PIN'          | 'pin="1' + ('a' * 20000) + '" here'                        | 'pin="<redacted>" here'
         'URL password' | 'https://u:' + ('a' * 20000) + '@h/x'                      | 'https://u:<redacted>@h/x'
     }
 

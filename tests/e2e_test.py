@@ -15900,6 +15900,10 @@ def updated() {}
             "alarmCode=fake25x9\n"
             '{"command":"setCode","parameters":[1,"fake26x9","E2E guest"]}\n'
             "setCode(2, fake27x9, E2E guest)\n"
+            '{"command":"setCode","parameters":"[3,\\"fake29x9\\",\\"E2E guest\\"]"}\n'
+            "curl -d 'user=e2e&password=fa#fake30x9'\n"
+            '{"userPIN":"fake31x9"} "passcode":"fa1#fake32x9"\n'
+            "if (token == null) next33\n"
             "statusCode: 404\n"
             '{\n  "name": "lockCodes",\n  "dataType": "JSON_OBJECT",\n  "value": "fake28Code"\n}\n'
             # Truncated escaped JSON whose value holds an escaped quote, at the end of the text.
@@ -16000,33 +16004,15 @@ def updated() {}
                          '"value":"<redacted>"}', "token=<redacted>#frag",
                          "lockCodes=<redacted> next21", "rtsp://e2e:<redacted>@192.0.2.5/stream",
                          "rtsp://e2e:<redacted>@cam/x", '{"userPin":"<redacted>"}', "alarmCode=<redacted>",
-                         '"parameters":[1,"<redacted>","E2E guest"]', "setCode(2, <redacted>, E2E guest)"):
+                         '"parameters":[1,"<redacted>","E2E guest"]', "setCode(2, <redacted>, E2E guest)",
+                         r'"parameters":"[3,\"<redacted>\",\"E2E guest\"]"', "user=e2e&password=<redacted>'",
+                         '{"userPIN":"<redacted>"} "passcode":"<redacted>"'):
             assert redacted in report, f"{redacted!r} missing from the report: {report!r}"
         for kept in ("/devices?key=status&limit=5", '{"signature":"none"}', "token: expired", "pin: high",
-                     "statusCode: 404"):
+                     "statusCode: 404", "if (token == null) next33"):
             assert kept in report, f"{kept!r} was redacted as a credential: {report!r}"
 
-        # An unclosed fence in a prose field is closed at the end of that field, so the next
-        # heading stays outside any code block.
-        fenced = _report({
-            "issueType": "bug",
-            "title": "E2E unclosed-fence probe",
-            "expected": "the payload\n```json\n{\"a\": 1}",
-            # A fence opened in a blockquote ends where the quote does; the column-0 fence line after
-            # it opens a new top-level fence, which must be closed before the next heading.
-            "actual": "the rest vanished\n> ```\n> quoted output\n```\nmore",
-            "stepsToReproduce": "1. file the report",
-        })
-        assert fenced.get("success") is True, f"unclosed-fence hub_report_issue failed: {fenced}"
-        fenced_report = fenced.get("report") or ""
-        head = fenced_report.split("### Actual", 1)[0]
-        assert "### Actual" in fenced_report and head.count("\n```") % 2 == 0, (
-            f"'### Actual' sits inside the unclosed fence: {fenced_report[:1200]!r}")
-        assert '{"a": 1}\n```\n\n### Actual' in fenced_report, (
-            f"the unclosed fence was not closed right before '### Actual': {fenced_report[:1200]!r}")
-        assert "> quoted output\n```\nmore\n```\n\n### Steps to Reproduce" in fenced_report, (
-            f"a fence opened after a blockquote was not closed before the next heading: {fenced_report[:1600]!r}")
-        # Also a short quoted value after a prose key, an escaped-quote value after `=`, a header
+        # A short quoted value after a prose key, an escaped-quote value after `=`, a header
         # value inside an inline object (the rest of the object survives), a bare Api-Key, a
         # padded password whose status code survives, and a header value whose closing bracket
         # ends a sentence.
@@ -16041,10 +16027,34 @@ def updated() {}
                        "fakeBrkLead9", "fakeBrkTail10", "fakeShort!", "fakeLowKey",
                        "fakeSpaced11x", "fakeSp12", "fk13Lk", "fakeUrlPw14", "fake15Pin",
                        "fake16x", "fake17x", "fake18Code", "fake19x", "fake20Code", "fake21a", "fake21b",
-                       "fake22", "fake23", "fake24x9", "fake25x9", "fake26x9", "fake27x9", "fake28Code"):
+                       "fake22", "fake23", "fake24x9", "fake25x9", "fake26x9", "fake27x9", "fake28Code",
+                       "fake29x9", "fake30x9", "fake31x9", "fake32x9"):
             assert leaked not in report, (
                 f"credential {leaked!r} survived into the private-mode report: {report!r}")
 
+        # An unclosed fence in a prose field is closed at the end of that field, so the next
+        # heading stays outside any code block.
+        fenced = _report({
+            "issueType": "bug",
+            "title": "E2E unclosed-fence probe",
+            "expected": "the payload\n```json\n{\"a\": 1}",
+            # A fence opened in a blockquote ends where the quote does; the column-0 fence line after
+            # it opens a new top-level fence, which must be closed before the next heading.
+            "actual": "the rest vanished\n> ```\n> quoted output\n```\nmore",
+            # Mid-paragraph, "2." is text, so the fence after it is top-level.
+            "stepsToReproduce": "Then:\n2. file the report\n   ```\nlast",
+        })
+        assert fenced.get("success") is True, f"unclosed-fence hub_report_issue failed: {fenced}"
+        fenced_report = fenced.get("report") or ""
+        head = fenced_report.split("### Actual", 1)[0]
+        assert "### Actual" in fenced_report and head.count("\n```") % 2 == 0, (
+            f"'### Actual' sits inside the unclosed fence: {fenced_report[:1200]!r}")
+        assert '{"a": 1}\n```\n\n### Actual' in fenced_report, (
+            f"the unclosed fence was not closed right before '### Actual': {fenced_report[:1200]!r}")
+        assert "> quoted output\n```\nmore\n```\n\n### Steps to Reproduce" in fenced_report, (
+            f"a fence opened after a blockquote was not closed before the next heading: {fenced_report[:1600]!r}")
+        assert "2. file the report\n   ```\nlast\n   ```\n" in fenced_report, (
+            f"a fence after a mid-paragraph '2.' was not closed: {fenced_report[:2000]!r}")
         # A long paste once overflowed the hub's stack inside the scrubber, so the call failed;
         # a long dotted run was rescanned from every dot. Each is about 10-20 KB here. A long
         # hyphenated run and a long escaped-JSON value overflowed the stack the same way.
