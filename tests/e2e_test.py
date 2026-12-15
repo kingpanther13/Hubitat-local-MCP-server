@@ -17917,14 +17917,14 @@ def updated() {}
                     f"RM form must refuse the non-RM MCP app before accessing its editor: {message}"
             assert read_settings() == before, "refused generic edit changed persisted settings"
 
-        # The allowlist must stay closed even with Developer Mode on and self protected.
+        # The UI-only settings stay refused even with Developer Mode on and self protected.
         try:
             self.client.call_tool("hub_manage_mcp", {
                 "tool": "hub_update_mcp_settings",
                 "args": {"settings": {"protectedAppIds": before["protectedAppIds"]}, "confirm": True}})
             raise AssertionError("self-admin accepted the UI-only protection setting")
         except (McpError, McpToolError) as exc:
-            assert "protectedAppIds" in str(exc) and "not allowed" in str(exc), str(exc)
+            assert "'protectedAppIds' can only be changed on the MCP Rule Server app page" in str(exc), str(exc)
         assert read_settings() == before, "rejected protection-list update changed settings"
 
         try:
@@ -18128,22 +18128,21 @@ def updated() {}
             assert "Updated 1 setting" in (result.get("message") or ""), f"message missing 'Updated 1 setting': {result}"
 
     @test("developer_mode")
-    def test_t221_update_mcp_settings_allowlist_rejection(self) -> None:
-        """T221: rejects setting outside the allowlist (enableWrite is excluded -- footgun)."""
-        try:
-            self.client.call_tool("hub_manage_mcp", {
-                "tool": "hub_update_mcp_settings",
-                "args": {"settings": {"enableWrite": False}, "confirm": True},
-            })
-            assert False, "Expected -32602 rejection for enableWrite (footgun)"
-        except McpError as e:
-            msg = str(e)
-            assert "enableWrite" in msg, f"error didn't mention the rejected key: {msg}"
-            assert "not allowed" in msg, f"error didn't say 'not allowed': {msg}"
-            # Should list allowed keys for caller to correct
-            assert "Allowed:" in msg or "mcpLogLevel" in msg, f"error didn't list allowed keys: {msg}"
+    def test_t221_update_mcp_settings_ui_only_rejection(self) -> None:
+        """T221: refuses the UI-only settings, and writes any other setting the app's pages show."""
+        for key, value in (("enableWrite", False), ("enforceOriginValidation", False)):
+            try:
+                self.client.call_tool("hub_manage_mcp", {
+                    "tool": "hub_update_mcp_settings",
+                    "args": {"settings": {key: value}, "confirm": True},
+                })
+                raise AssertionError(f"{key} should be refused as UI-only")
+            except McpError as e:
+                msg = str(e)
+                assert f"'{key}' can only be changed on the MCP Rule Server app page" in msg, f"wrong refusal for {key}: {msg}"
+                assert "protectedAppIds" in msg, f"the refusal did not list the UI-only settings: {msg}"
 
-        # A malformed value for an allowlisted key names the expected type (the old message read
+        # A malformed value for a writable key names the expected type (the old message read
         # value.class.simpleName, which a Map value resolves as a missing key) and changes nothing.
         app_id = str(self.client.app_id)
 
@@ -18165,8 +18164,15 @@ def updated() {}
             msg = str(e)
             assert "Setting 'maxCapturedStates' expects a number" in msg and "(object)" in msg \
                 and "simpleName" not in msg, f"malformed-value refusal has the wrong message: {msg}"
-        # backupBudgetMb is allowlisted; the tool refuses values outside 1..1000000 MB (the
-        # Advanced page field takes any number and the server clamps it instead).
+        # Ranges come from the page: backupBudgetMb's input takes 1..1000000 MB, lanBudgetMs's 0..300000 ms.
+        try:
+            self.client.call_tool("hub_manage_mcp", {
+                "tool": "hub_update_mcp_settings",
+                "args": {"settings": {"lanBudgetMs": 300001}, "confirm": True},
+            })
+            raise AssertionError("lanBudgetMs=300001 should be refused (maximum 300000)")
+        except McpError as e:
+            assert "'lanBudgetMs' must be from 0 to 300000" in str(e), f"wrong refusal for lanBudgetMs=300001: {e}"
         try:
             self.client.call_tool("hub_manage_mcp", {
                 "tool": "hub_update_mcp_settings",
@@ -18176,6 +18182,22 @@ def updated() {}
         except McpError as e:
             assert "backupBudgetMb" in str(e) and "from 1 to" in str(e), f"wrong refusal for backupBudgetMb=0: {e}"
         assert read_settings() == before, "a refused malformed setting changed the MCP app's settings"
+
+        # A setting only the Advanced page showed before can be written, and reads back.
+        original = str(before.get("retainReportErrors")).lower() == "true"
+        try:
+            result = self.client.call_tool("hub_manage_mcp", {
+                "tool": "hub_update_mcp_settings",
+                "args": {"settings": {"retainReportErrors": not original}, "confirm": True},
+            })
+            assert result.get("updated") == {"retainReportErrors": not original}, f"retainReportErrors was not written: {result}"
+            assert str(read_settings().get("retainReportErrors")).lower() == str(not original).lower(), \
+                "retainReportErrors did not read back as written"
+        finally:
+            self.client.call_tool("hub_manage_mcp", {
+                "tool": "hub_update_mcp_settings",
+                "args": {"settings": {"retainReportErrors": original}, "confirm": True},
+            })
 
     @test("developer_mode")
     def test_t222_atomic_batch_one_bad_key_blocks_all(self) -> None:

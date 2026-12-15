@@ -1,0 +1,207 @@
+{
+ "app": {
+  "id": 1,
+  "name": "MCP Rule Server",
+  "label": "MCP Rule Server"
+ },
+ "configPage": {
+  "name": "advancedOverridesPage",
+  "sections": [
+   {
+    "input": [
+     {
+      "name": "protectedAppIds",
+      "type": "enum",
+      "multiple": true,
+      "range": null,
+      "defaultValue": null,
+      "options": [
+       {
+        "1841": "Basic Rule-1.0 (ID 1841)"
+       },
+       {
+        "1952": "Basic Rule-1.0 (ID 1952)"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "input": [
+     {
+      "name": "disabled_gateways",
+      "type": "enum",
+      "multiple": true,
+      "range": null,
+      "defaultValue": null,
+      "options": [
+       {
+        "hub_manage_backup": "hub_manage_backup — Manage Backups [write] — List, restore, and delete hub-database backups, and restore code backups (create + schedule is the core hub_create_backup)."
+       },
+       {
+        "hub_manage_code": "hub_manage_code — Manage Code [write] — Install, update, and delete apps, drivers, libraries, and code bundles."
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "input": [
+     {
+      "name": "disabled_tools",
+      "type": "enum",
+      "multiple": true,
+      "range": null,
+      "defaultValue": null,
+      "options": [
+       {
+        "hub_call_destructive_ops": "hub_call_destructive_ops — Destructive Hub Ops [write] — Reset a radio, flash firmware, disconnect WiFi/Ethernet, or disable the cloud controller (irreversible)."
+       },
+       {
+        "hub_call_device_command": "hub_call_device_command — Send Device Command [write] — Send a command like on, off, or setLevel to one device, or up to 20 in one call."
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "input": [
+     {
+      "name": "enforceOriginValidation",
+      "type": "bool",
+      "multiple": false,
+      "range": null,
+      "defaultValue": false
+     },
+     {
+      "name": "additionalAllowedOrigins",
+      "type": "text",
+      "multiple": false,
+      "range": null,
+      "defaultValue": null
+     }
+    ]
+   },
+   {
+    "input": [
+     {
+      "name": "maxConcurrentWrites",
+      "type": "number",
+      "multiple": false,
+      "range": "0..100",
+      "defaultValue": 2
+     },
+     {
+      "name": "relayBudgetMs",
+      "type": "number",
+      "multiple": false,
+      "range": "0..30000",
+      "defaultValue": 6000
+     },
+     {
+      "name": "lanBudgetMs",
+      "type": "number",
+      "multiple": false,
+      "range": "0..300000",
+      "defaultValue": 0
+     }
+    ]
+   },
+   {
+    "input": [
+     {
+      "name": "autoResetAppRuntimeStats",
+      "type": "bool",
+      "multiple": false,
+      "range": null,
+      "defaultValue": true
+     }
+    ]
+   },
+   {
+    "input": [
+     {
+      "name": "redactAccessTokens",
+      "type": "bool",
+      "multiple": false,
+      "range": null,
+      "defaultValue": false
+     }
+    ]
+   },
+   {
+    "input": [
+     {
+      "name": "redactCredentials",
+      "type": "bool",
+      "multiple": false,
+      "range": null,
+      "defaultValue": true
+     }
+    ]
+   },
+   {
+    "input": [
+     {
+      "name": "backupBeforeRuleEdits",
+      "type": "bool",
+      "multiple": false,
+      "range": null,
+      "defaultValue": true
+     },
+     {
+      "name": "backupEveryRuleWrite",
+      "type": "bool",
+      "multiple": false,
+      "range": null,
+      "defaultValue": false
+     }
+    ]
+   },
+   {
+    "input": [
+     {
+      "name": "backupBudgetMb",
+      "type": "number",
+      "multiple": false,
+      "range": "1..1000000",
+      "defaultValue": 10
+     }
+    ]
+   },
+   {
+    "input": [
+     {
+      "name": "retainReportErrors",
+      "type": "bool",
+      "multiple": false,
+      "range": null,
+      "defaultValue": false
+     }
+    ]
+   },
+   {
+    "input": [
+     {
+      "name": "enableHubToolNumber",
+      "type": "bool",
+      "multiple": false,
+      "range": null,
+      "defaultValue": false
+     }
+    ]
+   },
+   {
+    "input": [
+     {
+      "name": "resetOverridesBtn",
+      "type": "button",
+      "multiple": false,
+      "range": null,
+      "defaultValue": null
+     }
+    ]
+   }
+  ]
+ }
+}
