@@ -957,8 +957,9 @@ private String _bugReportScrubSecrets(String text) {
         String lockCodesKey = /(?i)${start}(lock_?codes\\*["']?[ \t]*[:=][ \t]*)/
         out = out.replaceAll(/${lockCodesKey}((\\*)(["']))(?:(?!(?<!\\)\3\4)[^\n])*+((?<!\\)\3\4)?/, '$1$2<redacted>$5')
         // A quoted string inside is one unit, so a brace or bracket in a name does not end the value.
-        // It may be in escaped JSON or, where it fills a key or a value, in single quotes.
-        String flat = /(?:(?<!\\)"[^"\\]*+(?:\\[\s\S][^"\\]*+)*+"|\\"(?:(?!\\")[^\n])*+\\"|\\"|(?<=[\[{:, ])'[^'\n]*+'(?=[ \t]*[,:\]}])|[^\[\]{}"])/
+        // It may be in single quotes where it fills a key or a value, or in JSON escaped once or twice,
+        // where a quote or backslash inside it carries more backslashes than its closing quote.
+        String flat = /(?:(?<!\\)"[^"\\]*+(?:\\[\s\S][^"\\]*+)*+"|(?<!\\)\\"(?:\\{4}|\\{3}"|(?!\\")[^\n])*+\\"|\\{3}"(?:\\{8}|\\{7}"|(?!\\{3}")[^\n])*+\\{3}"|\\"(?:(?!\\")[^\n])*+\\"|\\"|(?<=[\[{:, ])'[^'\n]*+'(?=[ \t]*[,:\]}])|[^\[\]{}"])/
         String inner = /[\[{](?:${flat}|[\[{]${flat}*+[\]}])*+[\]}]/
         out = out.replaceAll(/${lockCodesKey}(?:[\[{](?:${flat}|${inner})*+[\]}]|\{(?:[^}]*+\})*+(?:(?<!\})[\s\S]*+)?|\[(?:[^\]]*+\])*+(?:(?<!\])[\s\S]*+)?)/, '$1<redacted>')
         out = out.replaceAll(/${lockCodesKey}${notFlag}(?![\[{"'\\]|<redacted>)\S++/, '$1<redacted>')

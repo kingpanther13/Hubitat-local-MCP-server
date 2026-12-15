@@ -15894,6 +15894,7 @@ def updated() {}
             "pin: high\n"
             # A lockCodes list, a URL password holding # or @, compound PIN/code keys and setCode's code.
             "lockCodes=[fake21a, fake21b] next21\n"
+            'lockCodes: {\\"1\\":{\\"name\\":\\"x\\\\\\"}}y\\",\\"code\\":\\"fake33x9\\"}} next34\n'
             "rtsp://e2e:fake22#x@192.0.2.5/stream\n"
             "rtsp://e2e:fake23@x/y@cam/x\n"
             '{"userPin":"fake24x9"}\n'
@@ -16002,7 +16003,7 @@ def updated() {}
                          "https://e2euser:<redacted>@h.example/x", "lockCode=<redacted>&slot=2",
                          "pin: <redacted>", "lockCodes: <redacted> then it jammed", "token=<redacted>,deviceId=5",
                          '"value":"<redacted>"}', "token=<redacted>#frag",
-                         "lockCodes=<redacted> next21", "rtsp://e2e:<redacted>@192.0.2.5/stream",
+                         "lockCodes=<redacted> next21", "lockCodes: <redacted> next34", "rtsp://e2e:<redacted>@192.0.2.5/stream",
                          "rtsp://e2e:<redacted>@cam/x", '{"userPin":"<redacted>"}', "alarmCode=<redacted>",
                          '"parameters":[1,"<redacted>","E2E guest"]', "setCode(2, <redacted>, E2E guest)",
                          r'"parameters":"[3,\"<redacted>\",\"E2E guest\"]"', "user=e2e&password=<redacted>'",
@@ -16028,7 +16029,7 @@ def updated() {}
                        "fakeSpaced11x", "fakeSp12", "fk13Lk", "fakeUrlPw14", "fake15Pin",
                        "fake16x", "fake17x", "fake18Code", "fake19x", "fake20Code", "fake21a", "fake21b",
                        "fake22", "fake23", "fake24x9", "fake25x9", "fake26x9", "fake27x9", "fake28Code",
-                       "fake29x9", "fake30x9", "fake31x9", "fake32x9"):
+                       "fake29x9", "fake30x9", "fake31x9", "fake32x9", "fake33x9"):
             assert leaked not in report, (
                 f"credential {leaked!r} survived into the private-mode report: {report!r}")
 
