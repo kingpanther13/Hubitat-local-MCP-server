@@ -1,0 +1,1 @@
+The MCP Rule Server's own `/installedapp/configure/json/<id>` (main page) and `/<id>/advancedOverridesPage` responses, captured from a C-7 on firmware 2.5.3.149 and cut down to each section's inputs. The long option lists of `protectedAppIds`, `disabled_tools` and `disabled_gateways` keep their first two entries.

@@ -60,9 +60,19 @@ tasks.register('buildReleaseApp', Exec) {
 tasks.register('parse24', JavaExec) {
     dependsOn 'parse24Fixtures', 'buildReleaseApp'
     group = 'verification'
-    description = 'Check deployed Groovy for 2.4 syntax, null closure parameters, and sandbox-blocked classes.'
+    description = 'Check deployed Groovy for 2.4 syntax, null closure parameters, sandbox-blocked classes, and class size.'
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(11) }
     classpath = configurations.groovy24
     mainClass = 'groovy.ui.GroovyMain'
-    args = [new File(projectDir, 'parse_check.groovy').absolutePath] + productionFiles*.absolutePath
+    args = [new File(projectDir, 'parse_check.groovy').absolutePath, '--all'] + productionFiles*.absolutePath
+}
+
+// Post-merge (release.yml): lower each class-size baseline entry to main's measured size.
+tasks.register('lowerClassSizeBaseline', JavaExec) {
+    dependsOn 'buildReleaseApp'
+    description = 'Lower class-size-baseline.json entries to the measured sizes; never raises one.'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(11) }
+    classpath = configurations.groovy24
+    mainClass = 'groovy.ui.GroovyMain'
+    args = [new File(projectDir, 'parse_check.groovy').absolutePath, '--all', '--lower-baseline'] + productionFiles*.absolutePath
 }
