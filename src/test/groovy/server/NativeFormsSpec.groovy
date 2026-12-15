@@ -1136,9 +1136,10 @@ class NativeFormsSpec extends ToolSpecBase {
     // masks for the same page.
     private void rulePageWithSecrets() {
         script.metaClass.getAppByAppId = { Long id -> [id: id, appType: [namespace: 'hubitat', name: 'Rule-5.1'], disabled: false] }
-        script.metaClass._nrHandle = { Long id -> [getAllLocalVars: { -> [apiKey: [type: 'string', value: 'SECRETVAL77'], accessToken: [type: 'string', value: 'TOKVAL1234'], note: [type: 'string', value: 'plain-note']] }] as Expando }
+        script.metaClass._nrHandle = { Long id -> [getAllLocalVars: { -> [apiKey: [type: 'string', value: 'SECRETVAL77'], 'valToken.1': [type: 'string', value: 'VTLOCAL55'], accessToken: [type: 'string', value: 'TOKVAL1234'], note: [type: 'string', value: 'plain-note']] }] as Expando }
         model.configPage.sections[0].input << [element: 'input', name: 'editAct', type: 'button', title: 'Send GET to: http://bob:SECRETPASS@example.invalid/api?apikey=SECRETKEY&x=1']
         model.configPage.sections[0].input << [element: 'paragraph', description: 'Edit value of apiKey: SECRETVAL77']
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'Edit value of valToken.1: VTLOCAL55']
         model.configPage.sections[0].input << [element: 'paragraph', description: 'Edit value of hookUrl: http://x/h?token=SECRET9&x=1']
         model.configPage.sections[0].input << [element: 'paragraph', description: 'Edit value of accessToken: TOKVAL1234']
         model.configPage.sections[0].input << [element: 'input', name: 'varV', type: 'textarea', title: 'Value of apiKey', defaultValue: 'SECRETVAL77']
@@ -1157,6 +1158,7 @@ class NativeFormsSpec extends ToolSpecBase {
         ['SECRETPASS', 'SECRETKEY', 'SECRETVAL77', 'SECRET9', 'TOKVAL1234'].every { !text.contains(it) }
         result.controls.find { it.name == 'editAct' }.title == 'Send GET to: http://bob:***redacted (password)***@example.invalid/api?apikey=***redacted (password)***&x=1'
         result.messages.contains('Edit value of apiKey: ***redacted (password)***')
+        result.messages.contains('Edit value of valToken.1: ***redacted (password)***')
         result.messages.contains('Edit value of hookUrl: http://x/h?token=***redacted (password)***&x=1')
         result.messages.contains('Edit value of accessToken: ***redacted (access token)***')
         result.fields.find { it.name == 'varV' }.value == '***redacted (password)***'
@@ -1471,6 +1473,8 @@ class NativeFormsSpec extends ToolSpecBase {
         model.configPage.sections[0].input << [element: 'input', name: 'apiKey', type: 'text']
         model.configPage.sections[0].input << [element: 'paragraph', description: 'Current key: FIELDKEY99']
         model.configPage.sections[0].input << [element: 'input', name: 'pickUrl', type: 'enum', options: [['u1': 'http://h/?token=OPTKEY1']]]
+        model.settings.pickKey = 'http://h/?token=KEPT1'
+        model.configPage.sections[0].input << [element: 'input', name: 'pickKey', type: 'enum', options: [['http://h/?token=KEPT1': 'Front']]]
         model.configPage.sections[0].input << [element: 'href', name: 'ext', url: 'http://h/', title: 'Open http://h/?apikey=NAVKEY1']
         when:
         def result = script.toolCallAppForm([appId: 42, steps: [[kind: 'open']], optionsFor: ['devices'], confirm: true])
@@ -1480,6 +1484,8 @@ class NativeFormsSpec extends ToolSpecBase {
         ['DEVKEY1', 'FIELDKEY99', 'OPTKEY1', 'NAVKEY1'].every { !text.contains(it) }
         result.fields.find { it.name == 'devices' }.options.find { it.value == '7' }.label == 'cam http://192.0.2.1/?apikey=***redacted (password)***'
         result.fields.find { it.name == 'pickUrl' }.options == [[value: 'u1', label: 'http://h/?token=***redacted (password)***']]
+        and: "a choice's option key is sent back as it is, so it stays"
+        result.fields.find { it.name == 'pickKey' }.value == 'http://h/?token=KEPT1'
         result.messages.contains('Current key: ***redacted (password)***')
         result.unsupported.contains('Navigation requires a browser: Open http://h/?apikey=***redacted (password)***')
     }

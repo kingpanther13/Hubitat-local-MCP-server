@@ -484,7 +484,7 @@ void _nfLocalSecrets(Long id, Map hidden) {
     (locals instanceof Map ? locals : [:]).each { name, row ->
         def value = row instanceof Map ? row.value : row
         if (value?.toString()?.size() < 4) return
-        if (_appConfigMasksSetting(name?.toString(), row instanceof Map && row.type?.toString() == 'boolean' ? 'bool' : 'text', value, true)) hidden.put(value.toString(), _appConfigRedactedMarker())
+        if (_appConfigMasksSetting(name?.toString(), row instanceof Map && row.type?.toString() == 'boolean' ? 'bool' : 'text', value)) hidden.put(value.toString(), _appConfigRedactedMarker())
         else if (_redactsAccessTokens() && name?.toString() ==~ /(?i)access_?token/ && value instanceof CharSequence) hidden.put(value.toString(), _accessTokenRedactedMarker())
     }
 }

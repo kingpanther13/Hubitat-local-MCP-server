@@ -2823,7 +2823,7 @@ def toolGetNativeRule(args) {
 // A local variable named like a credential (doorCode, alarmPin) reads with its value hidden, as settings do.
 Map _rmPublicLocalVariable(String name, Map row) {
     Map result = [name: name, type: row?.type, value: row?.value]
-    if (_appConfigMasksSetting(name, row?.type == 'boolean' ? 'bool' : 'text', row?.value, true)) { result.value = null; result.redacted = true }
+    if (_appConfigMasksSetting(name, row?.type == 'boolean' ? 'bool' : 'text', row?.value)) { result.value = null; result.redacted = true }
     // A {name, value} row: the token pass keys on map keys, so it never sees a local named accessToken.
     else if (_redactsAccessTokens() && name ==~ /(?i)access_?token/ && row?.value instanceof CharSequence) { result.value = _accessTokenRedactedMarker(); result.redacted = true }
     // A string local can hold a URL, whose secret query value or password is masked as in the rule's settings; the

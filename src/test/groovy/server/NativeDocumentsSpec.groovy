@@ -287,6 +287,8 @@ class NativeDocumentsSpec extends ToolSpecBase {
         settingsMap.enableRead = true
         settingsMap.useGateways = useGateways
         nativeState.allLocalVars.doorCode = [type: 'string', value: '4321']
+        // Named like a Token action's position, but a local variable's name is the user's own.
+        nativeState.allLocalVars['valToken.1'] = [type: 'string', value: 'vt-local-1']
         when:
         def response = mcpDriver.callTool('hub_get_rule', [ruleId: 42])
         def inner = mcpDriver.parseInner(response)
@@ -296,7 +298,8 @@ class NativeDocumentsSpec extends ToolSpecBase {
         inner.ruleId == 42
         inner.health.ok == true
         inner.health.privateBoolean == null
-        inner.localVariables == [[name: 'counter', type: 'integer', value: 0], [name: 'doorCode', type: 'string', value: null, redacted: true]]
+        inner.localVariables == [[name: 'counter', type: 'integer', value: 0], [name: 'doorCode', type: 'string', value: null, redacted: true],
+                                 [name: 'valToken.1', type: 'string', value: null, redacted: true]]
         !inner.containsKey('variables')
         inner.actions*.id == read.actions*.id
         inner.conditions == read.conditions
