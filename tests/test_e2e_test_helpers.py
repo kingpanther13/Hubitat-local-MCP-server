@@ -37,12 +37,17 @@ def test_jobs_cursor_checks_multiple_pages_without_pinning_expired_snapshot(refe
         "entries": [{"name": "last"}], "count": 1, "matched": 7 if refetched else 6,
         "snapshot": {"fetchedAt": 32000 if refetched else 1000},
     }
+    changed = {"snapshotChanged": True, "note": "The list was read again; start again with cursor ''."}
+    if refetched:
+        second.update(changed)
     calls = []
 
     def call_tool(gateway, args):
         calls.append(args)
         if args["args"]["mode"] == "devices":
             return {"uptime": "1d"}
+        if args["args"]["cursor"] == "0@1":
+            return {**first, **changed}
         return first if args["args"]["cursor"] == "" else second
 
     runner = object.__new__(et.TestRunner)
@@ -54,6 +59,10 @@ def test_jobs_cursor_checks_multiple_pages_without_pinning_expired_snapshot(refe
         second["entries"] = []
         second["count"] = 0
         with pytest.raises(AssertionError, match="pages summed"):
+            runner.test_get_logs_scheduled_jobs_cursor()
+    else:
+        del second["snapshotChanged"]
+        with pytest.raises(AssertionError, match="page 2 at 32000"):
             runner.test_get_logs_scheduled_jobs_cursor()
 
 
