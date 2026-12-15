@@ -2885,12 +2885,15 @@ private boolean _rmReusableBackupFileMatches(Map entry, Integer ruleId) {
 // reply echoes keep the rm-rule key and type that listing, restore, retention and reuse go by. A reused baseline keeps
 // the reason it was first taken under.
 Map _rmBackupBeforeEdit(Integer appId, String reason, String activePage = null) {
-    def reused = _withBackupLock("app ${appId} baseline (${reason})") { _rmBackupBeforeEditLocked(appId, reason) }
-    Map backup = reused ?: _rmBackupRuleSnapshot(appId, reason, false, null, activePage)
-    String at = formatTimestamp(backup.timestamp as Long)
-    backup.remove('ruleId')
-    backup + [appId: appId, rollbackScope: reused ? "Restoring this baseline reverts every edit to app ${appId} since ${at}.".toString() :
-        "Restoring this baseline returns app ${appId} to its state at ${at}.".toString()]
+    // A local closure, so its calls are counted in their own class and not in the size-limited server class.
+    Closure named = { Map reused ->
+        Map backup = reused ?: _rmBackupRuleSnapshot(appId, reason, false, null, activePage)
+        String at = formatTimestamp(backup.timestamp as Long)
+        backup.remove('ruleId')
+        backup + [appId: appId, rollbackScope: reused ? "Restoring this baseline reverts every edit to app ${appId} since ${at}.".toString() :
+            "Restoring this baseline returns app ${appId} to its state at ${at}.".toString()]
+    }
+    named(_withBackupLock("app ${appId} baseline (${reason})") { _rmBackupBeforeEditLocked(appId, reason) })
 }
 
 

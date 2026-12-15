@@ -765,7 +765,7 @@ private Map _nfMinimalReply(Map result, String idKey, Closure fits, String why) 
 // every other classic app uses the generic configuration snapshot of the page being worked on (page
 // is null for the default page), since rendering another page can reset a stateful wizard. Skipped
 // when pre-edit backups are off. reason names the operation the backup is taken for.
-private Map _nfBackup(Long id, def nativeApp, String page, String reason = 'pre-native-form') {
+private Map _nfBackup(Long id, def nativeApp, String page, String reason) {
     boolean builtIn = nativeApp?.appType?.namespace == 'hubitat'
     if (builtIn && nativeApp.appType.name == 'Rule Machine') return [skipped: true, reason: 'Parent creation/navigation has no existing child state to restore; opening a child starts its own protected workflow']
     if (_rmIsEditableRuleType(nativeApp?.appType?.namespace, nativeApp?.appType?.name)) return _ndEditBackup(id, reason)
@@ -999,7 +999,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 NATIVE_FORM_OVERSIZED.remove(key)
                 context = null
                 reopen = true
-                if (backup == null) backup = _nfBackup(id, nativeApp, step.page)
+                if (backup == null) backup = _nfBackup(id, nativeApp, step.page, 'pre-native-form')
                 attempted = true
                 model = _nfPage(id, step.page)
             } else {
@@ -1009,7 +1009,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 }
                 if (step.get('expectPage') != context.page.name) throw new IllegalArgumentException('expectPage does not match the last returned native page')
                 Map plan = _nfPrepare(id, context, step.get('fields') ?: [:], step.activate, toolName)
-                if (backup == null) backup = _nfBackup(id, nativeApp, context.page.name ?: null)
+                if (backup == null) backup = _nfBackup(id, nativeApp, context.page.name ?: null, 'pre-native-form')
                 attempted = true
                 // A submit that writes can change what any caller's page of this app shows; this caller's page is kept
                 // again below. A link to another app writes nothing here.
