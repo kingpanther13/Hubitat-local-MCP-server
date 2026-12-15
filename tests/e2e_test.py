@@ -14733,16 +14733,31 @@ def updated() {}
             listed_conn = self.client.call_tool("hub_read_variables", {"tool": "hub_list_variables", "args": {"type": "String"}})
             conn_row = next((v for v in listed_conn.get("hubVariables") or [] if v.get("name") == var_name), None)
             assert conn_row and conn_row.get("connectorType") == "Variable", f"the list row lacks connectorType: {conn_row}"
-            # A second create of the same type is a no-op; another type is refused and the connector keeps its type.
+            # A second create of the same type is a no-op; a type the hub does not offer for a String is refused.
             again = self.client.call_tool("hub_manage_variables", {"tool": "hub_create_connector", "args": {
                 "name": var_name, "connectorType": "Variable", "confirm": True}})
             assert again.get("success") is True and again.get("alreadyExists") is True and again.get("connectorType") == "Variable", \
                 f"a same-type connector create must be an alreadyExists no-op: {again}"
             self._expect_tool_refusal("hub_manage_variables", {"tool": "hub_create_connector", "args": {
-                "name": var_name, "connectorType": "Dimmer", "confirm": True}}, "already has a 'Variable' connector")
+                "name": var_name, "connectorType": "Dimmer", "confirm": True}}, "Unsupported connector type 'Dimmer'")
             kept_conn = read()
             assert kept_conn.get("connectorType") == "Variable" and kept_conn.get("deviceId") == linked.get("deviceId"), \
                 f"a refused connector create changed the connector: {kept_conn}"
+            # A Boolean offers several types: an offered type other than the existing connector's is refused, and it stays.
+            bool_name = f"{PREFIX}ConnBool_{_run_artifact_suffix()}"
+            self._create_hub_variable_visible(bool_name, "Boolean", False)
+            try:
+                made_conn = self.client.call_tool("hub_manage_variables", {"tool": "hub_create_connector", "args": {
+                    "name": bool_name, "connectorType": "Variable", "confirm": True}})
+                assert made_conn.get("success") is True, f"Boolean connector create failed: {made_conn}"
+                self._expect_tool_refusal("hub_manage_variables", {"tool": "hub_create_connector", "args": {
+                    "name": bool_name, "connectorType": "Switch", "confirm": True}}, "already has a 'Variable' connector")
+                bool_row = self.client.call_tool("hub_read_variables", {
+                    "tool": "hub_get_variable", "args": {"name": bool_name, "includeDependents": True}})
+                assert bool_row.get("connectorType") == "Variable" and bool_row.get("deviceId") == made_conn.get("deviceId"), \
+                    f"a refused type change altered the connector: {bool_row}"
+            finally:
+                self._delete_variable_safe(bool_name)
 
             # The connector's attribute reads the URL with its secrets masked, waitFor.finalValue included, while the wait
             # and stateFilter compare the stored value: a wrong guess does not match.
