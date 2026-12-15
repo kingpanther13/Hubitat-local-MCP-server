@@ -390,6 +390,7 @@ class RetainedStateCloseoutSpec extends ToolSpecBase {
         def restored = peer.toolRestoreItemBackup([backupKey: 'app_99', confirm: true])
 
         then:
+        fetched.success == false
         fetched.error.contains('pending deletion')
         fetched.error.contains('file is readable') && fetched.error.contains('manifest unavailable')
         restored.error.contains('file is readable') && restored.error.contains('manifest unavailable')
@@ -555,6 +556,7 @@ class RetainedStateCloseoutSpec extends ToolSpecBase {
         def restored = script.toolRestoreItemBackup([backupKey: 'app_99', confirm: true])
 
         then:
+        fetched.success == false
         fetched.error.contains('pending deletion')
         fetched.error.contains('could not be recovered')
         fetched.hint.contains('retry')

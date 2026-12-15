@@ -3616,7 +3616,8 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         then:
         result.success == false
         result.error.contains('app_missing')
-        result.availableBackups.contains('app_existing')
+        !result.containsKey('availableBackups')
+        result.note.contains('hub_list_backups')
     }
 
     @spock.lang.Unroll
@@ -3638,7 +3639,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         def inner = mcpDriver.parseInner(response)
         inner.success == false
         inner.error.contains('app_missing')
-        inner.availableBackups.contains('app_existing')
+        !inner.containsKey('availableBackups')
 
         where:
         useGateways << [true, false]
@@ -3685,6 +3686,9 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
 
         then: 'pre-restore backup file was created with the current-source contents'
         uploads == ['mcp-prerestore-app-99.groovy']
+
+        and: 'the undo capture read supplies the save version (one source read, no second version fetch)'
+        hubGet.calls.count { it.path == '/app/ajax/code' } == 1
 
         and: 'restore hits /app/saveOrUpdateJson with the backup source and the fresh version'
         captured.path == '/app/saveOrUpdateJson'
@@ -4154,22 +4158,106 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         !atomicStateMap.lastSelfDeploy.containsKey('assumed')
     }
 
-    def "hub_restore_backup returns clear error for library type and directs user to hub_update_library"() {
+    def "hub_restore_backup restores a library: verified undo, then a save over the version it read"() {
         given:
         enableWrite()
         backupIndex = [
             'library_42': [type: 'library', id: '42', fileName: 'mcp-backup-library-42.groovy',
                            version: 3, timestamp: 1L, sourceLength: 200]
         ]
+        def files = ['mcp-backup-library-42.groovy': 'library source v3'.getBytes('UTF-8')]
+        script.metaClass.downloadHubFile = { String fileName -> files.get(fileName) }
+        script.metaClass.uploadHubFile = { String name, byte[] content -> files.put(name, content) }
+        hubGet.register('/library/list/single/data/42') { params ->
+            '[{"id":42,"name":"L","namespace":"n","version":7,"source":"library source v7"}]'
+        }
+        def captured = [:]
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 ->
+            captured.path = path
+            captured.body = new groovy.json.JsonSlurper().parseText(body)
+            [success: true, id: 42, version: 8]
+        }
+
+        when:
+        def result = script.toolRestoreItemBackup([backupKey: 'library_42', confirm: true])
+
+        then:
+        result.success == true
+        result.type == 'library'
+        result.undoAvailable == true
+        result.preRestoreBackup == 'prerestore_library_42'
+        captured.path == '/library/saveOrUpdateJson'
+        captured.body == [id: 42, source: 'library source v3', version: 7]
+        hubGet.calls.count { it.path == '/library/list/single/data/42' } == 1
+        new String(files['mcp-prerestore-library-42.groovy'] as byte[], 'UTF-8') == 'library source v7'
+        backupIndex.prerestore_library_42.version == 7
+    }
+
+    @spock.lang.Unroll
+    def "hub_restore_backup over a #type that changed while restoring posts once and restores nothing"() {
+        given: 'the hub is at version 8 by the time version 7 is saved over'
+        enableWrite()
+        String backupFile = "mcp-backup-${type}-42.groovy"
+        backupIndex = [("${type}_42".toString()): [type: type, id: '42', fileName: backupFile, version: 3, timestamp: 1L, sourceLength: 200]]
+        def files = [(backupFile): 'source v3'.getBytes('UTF-8')]
+        script.metaClass.downloadHubFile = { String fileName -> files.get(fileName) }
+        script.metaClass.uploadHubFile = { String name, byte[] content -> files.put(name, content) }
+        hubGet.register(readPath) { params -> liveBody }
+        def hubVersions = ['42': 8]
+        def posts = []
+        script.metaClass.hubInternalPostJson = versionCheckingSave(hubVersions, posts)
+
+        when:
+        def result = script.toolRestoreItemBackup([backupKey: "${type}_42".toString(), confirm: true])
+
+        then: 'one save, carrying the version that was read; the hub kept its own source'
+        posts*.version == [7]
+        hubVersions == ['42': 8]
+        result.success == false
+        result.error.contains("the ${type} changed while restoring (version 7 was read; the hub now has 8)")
+        result.error.contains('Nothing was restored')
+
+        where:
+        type      | readPath                        | liveBody
+        'app'     | '/app/ajax/code'                | '{"status":"ok","version":7,"source":"source v7"}'
+        'driver'  | '/driver/ajax/code'             | '{"status":"ok","version":7,"source":"source v7"}'
+        'library' | '/library/list/single/data/42'  | '[{"id":42,"version":7,"source":"source v7"}]'
+    }
+
+    def "hub_restore_backup returns the hub's compile error without its HTML"() {
+        given:
+        enableWrite()
+        backupIndex = ['app_99': [type: 'app', id: '99', fileName: 'mcp-backup-app-99.groovy', version: 4, timestamp: 1_234_000_000_000L, sourceLength: 50]]
+        stubSourceFiles(['mcp-backup-app-99.groovy': 'old source v4'.getBytes('UTF-8')])
+        hubGet.register('/app/ajax/code') { params -> '{"status": "ok", "version": 9, "source": "current source on hub"}' }
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 ->
+            [success: false, message: "boom on line <span id='errorLine'>1</span>"]
+        }
+
+        expect:
+        script.toolRestoreItemBackup([backupKey: 'app_99', confirm: true]).error == 'Restore failed: boom on line 1'
+    }
+
+    def "hub_restore_backup refuses a library restore before saving when the library cannot be read"() {
+        given:
+        enableWrite()
+        backupIndex = [
+            'library_42': [type: 'library', id: '42', fileName: 'mcp-backup-library-42.groovy',
+                           version: 3, timestamp: 1L, sourceLength: 200]
+        ]
+        script.metaClass.downloadHubFile = { String fileName -> 'library source v3'.getBytes('UTF-8') }
+        hubGet.register('/library/list/single/data/42') { params -> '[]' }
+        def posts = []
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> posts << path; [success: true] }
 
         when:
         def result = script.toolRestoreItemBackup([backupKey: 'library_42', confirm: true])
 
         then:
         result.success == false
-        result.error.contains('use hub_create_library or hub_update_library')
-        result.backupFile == 'mcp-backup-library-42.groovy'
-        result.type == 'library'
+        result.undoAvailable == false
+        result.error.contains('Nothing was restored')
+        posts.isEmpty()
     }
 
     // -------- hub_update_app / hub_update_driver: expectedVersion, checked by the hub on save --------
@@ -5259,7 +5347,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "hub_restore_backup via dispatch returns success=false envelope for library type (useGateways=#useGateways)"() {
+    def "hub_restore_backup via dispatch restores a library backup (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         enableWrite()
@@ -5267,18 +5355,22 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
             'library_42': [type: 'library', id: '42', fileName: 'mcp-backup-library-42.groovy',
                            version: 3, timestamp: 1L, sourceLength: 200]
         ]
+        def files = ['mcp-backup-library-42.groovy': 'library source v3'.getBytes('UTF-8')]
+        script.metaClass.downloadHubFile = { String fileName -> files.get(fileName) }
+        script.metaClass.uploadHubFile = { String name, byte[] content -> files.put(name, content) }
+        hubGet.register('/library/list/single/data/42') { params -> '[{"id":42,"version":7,"source":"library source v7"}]' }
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> [success: true, id: 42, version: 8] }
 
         when:
         def response = mcpDriver.callTool('hub_restore_backup', [backupKey: 'library_42', confirm: true])
 
         then:
         response.error == null
-        response.result.isError == true
+        !response.result.isError
         def inner = mcpDriver.parseInner(response)
-        inner.success == false
-        inner.error.contains('use hub_create_library or hub_update_library')
-        inner.backupFile == 'mcp-backup-library-42.groovy'
+        inner.success == true
         inner.type == 'library'
+        inner.preRestoreBackup == 'prerestore_library_42'
 
         where:
         useGateways << [true, false]

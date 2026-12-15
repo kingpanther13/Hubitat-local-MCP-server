@@ -86,6 +86,10 @@ class AppCodeClient:
                 app.update(source=args["source"], version=app["version"] + 1)
         elif tool == "hub_restore_backup":
             key = args["backupKey"]
+            if key not in self.backups:
+                # A refused call restores nothing, so it is not one of the counted restore legs.
+                self.counts[tool] -= 1
+                return {"success": False, "error": f"No backup found for key '{key}'. Nothing was restored."}
             app_id = key.split("_")[-1]
             app = self.apps[app_id]
             undo = f"prerestore_app_{app_id}"

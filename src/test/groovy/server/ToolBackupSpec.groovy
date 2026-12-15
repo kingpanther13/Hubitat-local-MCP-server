@@ -5,9 +5,9 @@ import groovy.json.JsonSlurper
 
 /**
  * Spec for the hub-DB (whole-hub database) backup surface added in issue #259 item #1
- * (McpItemBackupsLib): hub_create_backup (+ folded schedule), the hub-DB scopes of
- * hub_list_backups / hub_restore_backup, and hub_delete_backup. The source-code backup
- * behavior of list/get/restore is unchanged and covered by the existing item-backup specs.
+ * (McpItemBackupsLib): hub_create_backup (+ folded schedule and cloud=true), the hub-DB scopes of
+ * hub_list_backups / hub_restore_backup, and hub_delete_backup. Source-code backup list, get and
+ * restore are covered by ToolAppsDriversSpec and ToolAppDriverCodeSpec.
  *
  * GET endpoints are stubbed via hubGet.register (the mock keys on path; the query Map is
  * recorded, not matched). The schedule POST is captured via a hubInternalPostJson override.
@@ -283,16 +283,396 @@ class ToolBackupSpec extends ToolSpecBase {
         posted.isEmpty()   // the /hub2/updateBackupSchedule POST never happened
     }
 
-    def "a schedule with an out-of-range hour fails as a structured error (no throw, no backup)"() {
+    @spock.lang.Unroll
+    def "a bad schedule is refused before any hub call: #label"() {
         given:
         enableWrite()
 
         when:
-        def r = script.toolCreateHubBackup([confirm: true, schedule: [hour: 99, minute: 0]])
+        script.toolCreateHubBackup([confirm: true, schedule: schedule])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains(expected)
+        hubGet.calls.isEmpty()
+        posted.isEmpty()
+
+        where:
+        label                          | schedule                                      | expected
+        'an out-of-range hour'         | [hour: 99, minute: 0]                         | 'schedule.hour must be a whole number 0-23'
+        'a non-numeric hour'           | [hour: 'abc', minute: 0]                      | 'schedule.hour must be a whole number 0-23'
+        'a fractional minute'          | [minute: 1.5]                                 | 'schedule.minute'
+        'a frequency outside the enum' | [localBackupFrequency: 4]                     | 'schedule.localBackupFrequency must be one of 0, 1, 2, 3, 5, 7, 14, 21, 28'
+        'a typo named before the rest' | [hourr: 3, minute: 99]                        | 'Unknown schedule field(s): hourr'
+        'a non-object schedule'        | 'daily'                                       | 'schedule must be an object'
+        'an empty schedule'            | [:]                                           | 'schedule must be an object with at least one of hour'
+        'a negative hour'              | [hour: -1]                                    | 'schedule.hour must be a whole number 0-23'
+        'a null minute'                | [minute: null]                                | 'schedule.minute must be a whole number 0-59'
+        'a null frequency'             | [localBackupFrequency: null]                  | 'schedule.localBackupFrequency must be one of'
+        'a non-string password'        | [cloudBackupPassword: 5]                      | 'cloudBackupPassword must be a string'
+    }
+
+    @spock.lang.Unroll
+    def "schedule values given as #label are accepted and posted as whole numbers"() {
+        when:
+        def r = script.toolCreateHubBackup([schedule: schedule, scheduleOnly: true])
+
+        then:
+        r.success == true
+        posted.body.subMap(expected.keySet()) == expected
+
+        where:
+        label            | schedule                                          | expected
+        'digit strings'  | [hour: '3', minute: '07', localBackupFrequency: '7'] | [hour: 3, minute: 7, localBackupFrequency: 7]
+        'whole decimals' | [hour: 3.0, minute: 5.0G]                         | [hour: 3, minute: 5]
+        'the lower ends' | [hour: 0, minute: 0, localBackupFrequency: 0]     | [hour: 0, minute: 0, localBackupFrequency: 0]
+        'the upper ends' | [hour: 23, minute: 59, localBackupFrequency: 28]  | [hour: 23, minute: 59, localBackupFrequency: 28]
+    }
+
+    @spock.lang.Unroll
+    def "a schedule change is not posted when the hub's current schedule is #label"() {
+        given:
+        hubGet.register('/hub2/backup/json') { params -> body }
+
+        when:
+        def r = script.toolCreateHubBackup([schedule: schedule, scheduleOnly: true])
 
         then:
         r.success == false
-        r.error.toLowerCase().contains('schedule')
+        r.error.contains('/hub2/backup/json')
+        r.note.contains('Nothing was changed')
+        posted.isEmpty()
+
+        where:
+        label              | schedule                  | body
+        'an HTML page'     | [hour: 3, minute: 0]      | '<html>login</html>'
+        'a JSON list'      | [hour: 3, minute: 0]      | '[]'
+        'empty'            | [hour: 3, minute: 0]      | ''
+        'missing its hour' | [localBackupFrequency: 2] | '{"localBackupFrequency":1,"cloudBackupFrequency":0,"databaseCleanupTimeHour":null,"databaseCleanupJobMinute":0}'
+    }
+
+    @spock.lang.Unroll
+    def "a failed schedule save says what is known: #label"() {
+        given:
+        enableWrite()
+        def triggers = []
+        script.metaClass.asynchttpGet = { String handler, Map params -> triggers << params; null }
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> reply.call() }
+
+        when:
+        def r = script.toolCreateHubBackup([schedule: [hour: 3], confirm: true])
+
+        then:
+        r.success == false
+        r.outcome == outcome
+        r.error.contains(error)
+        r.note.contains(note)
+        r.note.contains('Nothing was changed') == (outcome == null)
+        triggers.isEmpty()
+
+        where:
+        label              | reply                                                                                    | outcome   | error                | note
+        'no answer'        | { throw new SocketTimeoutException('Read timed out') }                                   | 'unknown' | 'Read timed out'     | "hub_list_backups(scope='hub_local')"
+        'an HTTP refusal'  | { throw new support.HubHttpException(400, 'Bad Request', [message: 'bad frequency']) }   | null      | 'bad frequency'      | 'Nothing was changed'
+        'an HTTP 500'      | { throw new support.HubHttpException(500, 'Server Error', [message: 'save broke']) }    | 'unknown' | 'save broke'         | "hub_list_backups(scope='hub_local')"
+        'an HTML answer'   | { [_unparseable: true, message: 'hub returned a non-JSON body'] }                        | 'unknown' | 'not readable'       | "hub_list_backups(scope='hub_local')"
+        'an empty answer'  | { null }                                                                                 | 'unknown' | 'not readable'       | "hub_list_backups(scope='hub_local')"
+        'a reported failure' | { [success: false, message: 'no such hour'] }                                          | null      | 'no such hour'       | 'Nothing was changed'
+    }
+
+    def "a schedule typo through dispatch is named, not reported as a cloud-password refusal"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub2/backup/json') { params -> '{"localBackupFrequency":1,"cloudBackupFrequency":7,"databaseCleanupTimeHour":3,"databaseCleanupJobMinute":0}' }
+
+        when:
+        def resp = mcpDriver.callTool('hub_create_backup', [schedule: [hourr: 3], scheduleOnly: true])
+
+        then:
+        resp.result.isError == true
+        resp.result.content[0].text.contains('Unknown schedule field(s): hourr')
+        !resp.result.content[0].text.contains('cloudBackupPassword was not provided')
+        posted.isEmpty()
+    }
+
+    def "an unknown cloudDownload field is refused before any hub call"() {
+        when:
+        script.toolCreateHubBackup([cloudDownload: [path: 'cloud/abc.lzf', cloudBackupPassword: 'pw', parts: 'files'], confirm: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('Unknown cloudDownload field(s): parts')
+        hubGet.calls.isEmpty()
+    }
+
+    @spock.lang.Unroll
+    def "cloudDownload is refused before any hub call: #label"() {
+        when:
+        script.toolCreateHubBackup([confirm: true, cloudDownload: spec] + extra)
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains(expected)
+        hubGet.calls.isEmpty()
+
+        where:
+        label               | spec                                                  | extra                                      | expected
+        'a missing path'    | [cloudBackupPassword: 'pw']                           | [:]                                        | 'cloudDownload needs {path, cloudBackupPassword'
+        'a missing password' | [path: 'cloud/abc.lzf']                              | [:]                                        | 'cloudDownload needs {path, cloudBackupPassword'
+        'a bad part'        | [path: 'p', cloudBackupPassword: 'pw', part: 'zwave'] | [:]                                        | "cloudDownload.part must be 'database' or 'files'"
+        'a non-object'      | 'cloud/abc.lzf'                                       | [:]                                        | 'cloudDownload must be an object'
+        'with mock'         | [path: 'p', cloudBackupPassword: 'pw']                | [mock: true]                               | 'cloudDownload runs on its own; send mock'
+        'with scheduleOnly' | [path: 'p', cloudBackupPassword: 'pw']                | [scheduleOnly: true, schedule: [hour: 3]]  | 'cloudDownload runs on its own; send scheduleOnly, schedule'
+    }
+
+    @spock.lang.Unroll
+    def "hub_create_backup refuses #label before any hub call"() {
+        given:
+        enableWrite()
+        settingsMap.enableDeveloperMode = true
+
+        when:
+        script.toolCreateHubBackup([confirm: true, schedule: [hour: 3]] + args)
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message == expected
+        hubGet.calls.isEmpty()
+        posted.isEmpty()
+
+        where:
+        label                          | args                                  | expected
+        'a non-boolean full'           | [full: 'yes']                         | 'full must be true or false.'
+        'a non-boolean mock'           | [mock: 1]                             | 'mock must be true or false.'
+        'a non-boolean scheduleOnly'   | [scheduleOnly: 'true']                | 'scheduleOnly must be true or false.'
+        'two non-booleans'             | [full: 'x', testNetworkBackup: 'x']   | 'full, testNetworkBackup must be true or false.'
+        'mockEpoch without mock'       | [mockEpoch: 1234000000000L]           | 'mockEpoch applies only with mock=true.'
+        'a fractional mockEpoch'       | [mock: true, mockEpoch: 1.5]         | 'mockEpoch must be a whole number of epoch milliseconds.'
+        'a mockEpoch that is no number' | [mock: true, mockEpoch: 'yesterday'] | 'mockEpoch must be a whole number of epoch milliseconds.'
+    }
+
+    // ---------- hub_create_backup cloud=true ----------
+
+    // Built from the hub's own page code (the fields it reads), not captured from a live run.
+    static final String CLOUD_OK = '{"status":true,"zigbee":true,"database":true,"zwave":true,"fileManager":true,"upload":true,"degraded":false,"message":"Backup completed successfully."}'
+    // The live answer of a hub without a cloud backup subscription.
+    static final String CLOUD_FAIL = '{"status":false,"zigbee":false,"database":false,"zwave":false,"fileManager":false,"upload":false,"degraded":false,"message":"We couldn\'t create your backup. Please try again. If it fails again, contact Hubitat Support."}'
+
+    def "cloud=true runs the cloud backup and reports its parts without stamping the local-backup gate"() {
+        given:
+        settingsMap.enableWrite = true
+        stateMap.remove('lastBackupTimestamp')
+        hubGet.register('/hub/cloud/triggerBackupWithStatus') { params -> CLOUD_OK }
+
+        when:
+        def r = script.toolCreateHubBackup([cloud: true, confirm: true])
+
+        then:
+        r.success == true
+        r.cloud == true
+        r.message == 'Backup completed successfully.'
+        r.parts == [database: true, zigbee: true, zwave: true, fileManager: true, upload: true]
+        !r.containsKey('degraded')
+        hubGet.calls.find { it.path == '/hub/cloud/triggerBackupWithStatus' }.params == [migration: false]
+        stateMap.lastBackupTimestamp == null
+        !hubGet.calls.any { it.path == '/hub/backup/statusJson' }
+    }
+
+    def "a degraded cloud backup succeeds with the hub's message as a warning"() {
+        given:
+        hubGet.register('/hub/cloud/triggerBackupWithStatus') { params -> '{"status":true,"degraded":true,"database":true,"zigbee":false,"message":"Zigbee data was skipped."}' }
+
+        when:
+        def r = script.toolCreateHubBackup([cloud: true, confirm: true])
+
+        then:
+        r.success == true
+        r.degraded == true
+        r.warning == 'Zigbee data was skipped.'
+        r.parts == [database: true, zigbee: false]
+    }
+
+    def "a failed cloud backup returns the hub's message and says nothing was backed up"() {
+        given:
+        hubGet.register('/hub/cloud/triggerBackupWithStatus') { params -> CLOUD_FAIL }
+
+        when:
+        def r = script.toolCreateHubBackup([cloud: true, confirm: true])
+
+        then:
+        r.success == false
+        r.error.startsWith("We couldn't create your backup")
+        r.note.contains('Nothing was backed up to the cloud')
+        r.parts == [database: false, zigbee: false, zwave: false, fileManager: false, upload: false]
+    }
+
+    def "a failed cloud backup whose upload the hub reports done does not claim nothing was uploaded"() {
+        given:
+        hubGet.register('/hub/cloud/triggerBackupWithStatus') { params -> '{"status":false,"database":true,"zwave":false,"upload":true,"message":"Z-Wave failed."}' }
+
+        when:
+        def r = script.toolCreateHubBackup([cloud: true, confirm: true])
+
+        then:
+        r.success == false
+        r.error == 'Z-Wave failed.'
+        r.parts == [database: true, zwave: false, upload: true]
+        !r.note.contains('Nothing was backed up')
+        r.note.contains("hub_list_backups(scope='hub_cloud')")
+    }
+
+    @spock.lang.Unroll
+    def "an unreadable cloud backup answer (#label) is an unknown outcome"() {
+        given:
+        hubGet.register('/hub/cloud/triggerBackupWithStatus') { params -> body }
+        def warnings = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> if (level == 'warn') warnings << message }
+
+        when:
+        def r = script.toolCreateHubBackup([cloud: true, confirm: true])
+
+        then:
+        r.success == false
+        r.outcome == 'unknown'
+        r.error.contains('not readable')
+        r.note.contains("hub_list_backups(scope='hub_cloud')")
+        warnings.any { it.startsWith('cloud backup') }
+
+        where:
+        label       | body
+        'empty'     | ''
+        'HTML page' | '<html>login</html>'
+    }
+
+    def "a failed cloud backup without a message names the incomplete parts"() {
+        given:
+        hubGet.register('/hub/cloud/triggerBackupWithStatus') { params -> '{"status":false,"database":true,"zigbee":false,"upload":false}' }
+        def warnings = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> if (level == 'warn') warnings << message }
+
+        when:
+        def r = script.toolCreateHubBackup([cloud: true, confirm: true])
+
+        then:
+        r.success == false
+        r.error == 'Backup failed, incomplete tasks: Zigbee backup, backup upload.'
+        warnings.any { it.startsWith('cloud backup failed: Backup failed, incomplete tasks') }
+    }
+
+    def "cloud=true on a hub without the cloud backup subscription is refused before anything is sent"() {
+        given:
+        hubGet.register('/hub2/backup/json') { params -> '{"hasCloudBackupEntitlements":false}' }
+
+        when:
+        def r = script.toolCreateHubBackup([cloud: true, confirm: true])
+
+        then:
+        r.success == false
+        r.error.contains('hasCloudBackupEntitlements')
+        r.note.contains('Nothing was sent')
+        !hubGet.calls.any { it.path == '/hub/cloud/triggerBackupWithStatus' }
+    }
+
+    def "cloud=true still sends the backup when the subscription read fails"() {
+        given:
+        hubGet.register('/hub2/backup/json') { params -> throw new RuntimeException('HTTP 500') }
+        hubGet.register('/hub/cloud/triggerBackupWithStatus') { params -> CLOUD_OK }
+
+        when:
+        def r = script.toolCreateHubBackup([cloud: true, confirm: true])
+
+        then:
+        r.success == true
+    }
+
+    def "a cloud backup request with no answer is reported as unknown, not as a failure to retry"() {
+        given:
+        hubGet.register('/hub/cloud/triggerBackupWithStatus') { params -> throw new SocketTimeoutException('Read timed out') }
+
+        when:
+        def r = script.toolCreateHubBackup([cloud: true, confirm: true])
+
+        then:
+        r.success == false
+        r.outcome == 'unknown'
+        r.note.contains("hub_list_backups(scope='hub_cloud')")
+        r.note.contains('Do not resend')
+    }
+
+    def "a cloud backup the hub fails on with HTTP 500 is an unknown outcome"() {
+        given:
+        hubGet.register('/hub/cloud/triggerBackupWithStatus') { params -> throw new support.HubHttpException(500, 'Server Error', [message: 'upload broke']) }
+
+        when:
+        def r = script.toolCreateHubBackup([cloud: true, confirm: true])
+
+        then:
+        r.success == false
+        r.outcome == 'unknown'
+        r.error.contains('HTTP 500') && r.error.contains('upload broke')
+        r.note.contains("hub_list_backups(scope='hub_cloud')")
+        !r.note.contains('Nothing was backed up')
+    }
+
+    def "a cloud backup the hub refuses with an HTTP 4xx is a plain failure with the hub's reason"() {
+        given:
+        hubGet.register('/hub/cloud/triggerBackupWithStatus') { params -> throw new support.HubHttpException(403, 'Forbidden', [message: 'not allowed here']) }
+
+        when:
+        def r = script.toolCreateHubBackup([cloud: true, confirm: true])
+
+        then:
+        r.success == false
+        !r.containsKey('outcome')
+        r.error == 'The hub refused the cloud backup: not allowed here'
+        r.note == 'Nothing was backed up to the cloud.'
+    }
+
+    @spock.lang.Unroll
+    def "cloud=true is refused before any hub call: #label"() {
+        when:
+        script.toolCreateHubBackup(args)
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains(expected)
+        hubGet.calls.isEmpty()
+
+        where:
+        label                 | args                                                                            | expected
+        'without confirm'     | [cloud: true]                                                                   | 'pass confirm=true'
+        'with full'           | [cloud: true, full: true, confirm: true]                                        | 'cloud runs on its own; send full'
+        'with cloudDownload'  | [cloud: true, cloudDownload: [path: 'p', cloudBackupPassword: 'x'], confirm: true] | 'send cloudDownload'
+        'with mock'           | [cloud: true, mock: true, confirm: true]                                        | 'send mock'
+        'with scheduleOnly'   | [cloud: true, scheduleOnly: true, schedule: [hour: 3]]                          | 'send scheduleOnly, schedule'
+        'with networkBackup'  | [cloud: true, networkBackup: [enabled: false], confirm: true]                   | 'send networkBackup'
+        'with mockEpoch'      | [cloud: true, mockEpoch: 5, confirm: true]                                      | 'mockEpoch applies only with mock=true'
+        'a non-boolean cloud' | [cloud: 'yes', confirm: true]                                                   | 'cloud must be true or false'
+    }
+
+    def "cloud=true accepts its other options as an explicit false"() {
+        given:
+        hubGet.register('/hub/cloud/triggerBackupWithStatus') { params -> CLOUD_OK }
+
+        expect:
+        script.toolCreateHubBackup([cloud: true, full: false, mock: false, scheduleOnly: false, testNetworkBackup: false, confirm: true]).success == true
+    }
+
+    def "cloud=true reaches the hub through dispatch and a refused combination sends nothing"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/cloud/triggerBackupWithStatus') { params -> CLOUD_OK }
+
+        when:
+        def ok = mcpDriver.callTool('hub_create_backup', [cloud: true, confirm: true])
+        def refused = mcpDriver.callTool('hub_create_backup', [cloud: true, full: true, confirm: true])
+
+        then:
+        mcpDriver.parseInner(ok).success == true
+        mcpDriver.parseInner(ok).parts.upload == true
+        refused.result.isError == true
+        refused.result.content[0].text.contains('cloud runs on its own')
+        hubGet.calls.count { it.path == '/hub/cloud/triggerBackupWithStatus' } == 1
     }
 
     // ---------- hub_restore_backup hub-DB scopes ----------
@@ -579,11 +959,12 @@ class ToolBackupSpec extends ToolSpecBase {
         enableWrite()
 
         when:
-        def r = script.toolDeleteHubBackup([location: 'local', fileName: 'local-1.lzf', confirm: true])
+        def r = script.toolDeleteHubBackup([scope: 'hub_local', fileName: 'local-1.lzf', confirm: true])
 
         then:
         r.success == true
-        r.location == 'local'
+        r.scope == 'hub_local'
+        hubGet.calls.find { it.path == '/hub2/deleteLocalBackup' }.params == [fileName: 'local-1.lzf']
     }
 
     def "delete cloud removes by path"() {
@@ -591,33 +972,131 @@ class ToolBackupSpec extends ToolSpecBase {
         enableWrite()
 
         when:
-        def r = script.toolDeleteHubBackup([location: 'cloud', path: 'cloud/abc.lzf', confirm: true])
+        def r = script.toolDeleteHubBackup([scope: 'hub_cloud', path: 'cloud/abc.lzf', confirm: true])
 
         then:
         r.success == true
-        r.location == 'cloud'
+        r.scope == 'hub_cloud'
+        hubGet.calls.find { it.path == '/hub2/deleteCloudBackup' }.params == [path: 'cloud/abc.lzf']
     }
 
-    def "delete without confirm throws"() {
-        given:
-        settingsMap.enableWrite = true   // no recent backup
-
-        when:
-        script.toolDeleteHubBackup([location: 'local', fileName: 'x'])
-
-        then:
-        thrown(IllegalArgumentException)
-    }
-
-    def "delete with an invalid location throws"() {
+    def "delete without confirm is refused for the missing confirm, not for the backup gate"() {
         given:
         enableWrite()
 
         when:
-        script.toolDeleteHubBackup([location: 'bogus', confirm: true])
+        script.toolDeleteHubBackup([scope: 'hub_local', fileName: 'x'])
 
         then:
-        thrown(IllegalArgumentException)
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('You must set confirm=true to use this tool')
+        hubGet.calls.isEmpty()
+    }
+
+    @spock.lang.Unroll
+    def "a cloud delete with #label is an unknown outcome"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub2/deleteCloudBackup') { params -> reply.call() }
+
+        when:
+        def r = script.toolDeleteHubBackup([scope: 'hub_cloud', path: 'cloud/abc.lzf', confirm: true])
+
+        then:
+        r.success == false
+        r.outcome == 'unknown'
+        r.note.contains("hub_list_backups(scope='hub_cloud')")
+        !r.note.contains('Nothing was deleted')
+
+        where:
+        label         | reply
+        'no answer'   | { throw new SocketTimeoutException('Read timed out') }
+        'an HTTP 500' | { throw new support.HubHttpException(500, 'Server Error') }
+        'empty body'  | { '' }
+        'an HTML page' | { '<html>login</html>' }
+    }
+
+    def "a cloud delete the hub refuses with an HTTP error says nothing was deleted"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub2/deleteCloudBackup') { params -> throw new support.HubHttpException(403, 'Forbidden') }
+
+        when:
+        def r = script.toolDeleteHubBackup([scope: 'hub_cloud', path: 'cloud/abc.lzf', confirm: true])
+
+        then:
+        r.success == false
+        !r.containsKey('outcome')
+        r.note == 'Nothing was deleted.'
+    }
+
+    def "a bare delete refusal stays a generic failure when the backup list is unreadable"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub2/deleteLocalBackup') { params -> '{"success":false}' }
+        hubGet.register('/hub2/localBackups') { params -> throw new RuntimeException('list unreadable') }
+
+        when:
+        def r = script.toolDeleteHubBackup([scope: 'hub_local', fileName: 'gone.lzf', confirm: true])
+
+        then: 'it does not claim the name is missing from a list it could not read'
+        r.success == false
+        r.error == 'hub reported failure'
+        r.note.contains('Nothing was deleted')
+    }
+
+    @spock.lang.Unroll
+    def "delete is refused before any hub call: #label"() {
+        given:
+        enableWrite()
+
+        when:
+        script.toolDeleteHubBackup(args)
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains(expected)
+        hubGet.calls.isEmpty()
+
+        where:
+        label                              | args                                              | expected
+        'a bad scope before a missing name' | [scope: 'bogus', confirm: true]                  | "scope must be 'hub_local' or 'hub_cloud'"
+        'the old location values'          | [scope: 'local', fileName: 'x', confirm: true]    | "scope must be 'hub_local' or 'hub_cloud'"
+        'hub_local without fileName'       | [scope: 'hub_local', confirm: true]               | 'scope=hub_local requires fileName'
+        'hub_cloud without path'           | [scope: 'hub_cloud', fileName: 'x', confirm: true] | 'scope=hub_cloud requires path'
+    }
+
+    @spock.lang.Unroll
+    def "deleting a #scope backup the hub does not list says it is not in the list"() {
+        given:
+        enableWrite()
+        hubGet.register(endpoint) { params -> '{"success":false}' }
+
+        when:
+        def r = script.toolDeleteHubBackup([scope: scope, fileName: 'gone.lzf', path: 'cloud/gone', confirm: true])
+
+        then:
+        r.success == false
+        r.error == expected
+        r.note.contains('Nothing was deleted')
+
+        where:
+        scope       | endpoint                    | expected
+        'hub_local' | '/hub2/deleteLocalBackup'   | "No backup 'gone.lzf' is in the hub's local backup list."
+        'hub_cloud' | '/hub2/deleteCloudBackup'   | "No backup 'cloud/gone' is in the hub's cloud backup list."
+    }
+
+    def "a bare delete refusal for a listed backup stays a generic hub failure"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub2/deleteLocalBackup') { params -> '{"success":false}' }
+
+        when:
+        def r = script.toolDeleteHubBackup([scope: 'hub_local', fileName: 'local-1.lzf', confirm: true])
+
+        then:
+        r.success == false
+        r.error == 'hub reported failure'
     }
 
     // ---------- failure envelopes (structured, no throw) ----------
@@ -642,7 +1121,7 @@ class ToolBackupSpec extends ToolSpecBase {
         hubGet.register('/hub2/deleteLocalBackup') { params -> '{"success":false,"message":"not found"}' }
 
         when:
-        def r = script.toolDeleteHubBackup([location: 'local', fileName: 'x.lzf', confirm: true])
+        def r = script.toolDeleteHubBackup([scope: 'hub_local', fileName: 'x.lzf', confirm: true])
 
         then:
         r.success == false
@@ -689,29 +1168,40 @@ class ToolBackupSpec extends ToolSpecBase {
         posted.body.cloudBackupFrequency == 0  // merged from current (cloud disabled)
     }
 
-    def "a schedule with cloud backup enabled but no cloudBackupPassword is refused (won't blank the password)"() {
+    def "cloudBackupFrequency=0 turns cloud backup off without its password"() {
+        given:
+        hubGet.register('/hub2/backup/json') { params -> '{"localBackupFrequency":1,"cloudBackupFrequency":7,"databaseCleanupTimeHour":3,"databaseCleanupJobMinute":0,"backupPassword":null}' }
+
+        when:
+        def r = script.toolCreateHubBackup([schedule: [cloudBackupFrequency: 0], scheduleOnly: true])
+
+        then:
+        r.success == true
+        posted.body == [localBackupFrequency: 1, cloudBackupFrequency: 0, hour: 3, minute: 0, cloudBackupPassword: '']
+    }
+
+    @spock.lang.Unroll
+    def "a schedule with cloud backup enabled and cloudBackupPassword #label is refused (won't blank the password)"() {
         given:
         enableWrite()
         hubGet.register('/hub2/backup/json') { params -> '{"localBackupFrequency":1,"cloudBackupFrequency":7,"databaseCleanupTimeHour":3,"databaseCleanupJobMinute":0,"backupPassword":null}' }
 
         when:
-        def r = script.toolCreateHubBackup([confirm: true, schedule: [hour: 4, minute: 0]])
+        def r = script.toolCreateHubBackup([confirm: true, schedule: [hour: 4, minute: 0] + password])
 
         then:
         r.success == false
-        r.error.toLowerCase().contains('cloud')
-    }
+        r.error.contains('cloudBackupPassword was not provided')
+        r.note.contains('Nothing was changed')
+        r.note.contains('cloudBackupFrequency=0')
+        posted.isEmpty()
 
-    def "a schedule with a non-numeric hour fails as a structured error (no NumberFormatException leak)"() {
-        given:
-        enableWrite()
-
-        when:
-        def r = script.toolCreateHubBackup([confirm: true, schedule: [hour: 'abc', minute: 0]])
-
-        then:
-        r.success == false
-        r.error.toLowerCase().contains('integer') || r.error.toLowerCase().contains('schedule')
+        where:
+        label     | password
+        'missing' | [:]
+        'null'    | [cloudBackupPassword: null]
+        'empty'   | [cloudBackupPassword: '']
+        'blank'   | [cloudBackupPassword: '  ']
     }
 
     def "a create that never confirms returns success:false and does NOT stamp the destructive-confirm gate"() {
@@ -866,7 +1356,7 @@ class ToolBackupSpec extends ToolSpecBase {
         enableWrite()
 
         when:
-        def resp = mcpDriver.callTool('hub_delete_backup', [location: 'local', fileName: 'local-1.lzf', confirm: true])
+        def resp = mcpDriver.callTool('hub_delete_backup', [scope: 'hub_local', fileName: 'local-1.lzf', confirm: true])
 
         then:
         mcpDriver.parseInner(resp).success == true
@@ -883,16 +1373,18 @@ class ToolBackupSpec extends ToolSpecBase {
         mcpDriver.parseInner(resp).success == true
     }
 
-    def "hub_delete_backup via dispatch surfaces a validation-error envelope for a bad location"() {
+    def "hub_delete_backup via dispatch refuses the removed location argument by name"() {
         given:
         enableWrite()
 
         when:
-        def resp = mcpDriver.callTool('hub_delete_backup', [location: 'bogus', confirm: true])
+        def resp = mcpDriver.callTool('hub_delete_backup', [location: 'local', fileName: 'local-1.lzf', confirm: true])
 
-        then: 'an IllegalArgumentException maps to a isError validation result (or isError) envelope, not a success'
+        then:
         resp.error == null
         resp.result?.isError == true
+        resp.result.content[0].text.contains('location')
+        !hubGet.calls.any { it.path == '/hub2/deleteLocalBackup' }
     }
 
     def "scheduleOnly without a schedule object falls through to a normal create (scheduleOnly is a no-op)"() {
@@ -931,12 +1423,17 @@ class ToolBackupSpec extends ToolSpecBase {
         r.location == 'hub_local'
     }
 
+    def "hub_delete_backup takes its best-practice key from the backup guide section"() {
+        expect:
+        script._guideSectionForTool('hub_delete_backup') == 'backup'
+    }
+
     def "hub_delete_backup routes THROUGH the hub_manage_backup gateway"() {
         given:
         enableWrite()
 
         when:
-        def r = script.handleGateway('hub_manage_backup', 'hub_delete_backup', [location: 'local', fileName: 'local-1.lzf', confirm: true])
+        def r = script.handleGateway('hub_manage_backup', 'hub_delete_backup', [scope: 'hub_local', fileName: 'local-1.lzf', confirm: true])
 
         then:
         r.success == true

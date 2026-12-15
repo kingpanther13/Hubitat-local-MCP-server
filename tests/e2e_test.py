@@ -2835,6 +2835,26 @@ class TestRunner:
                 f"a missing confirm must be a validation refusal: {exc}"
         else:
             raise AssertionError(f"hub_create_backup without confirm must be refused, got: {str(refused)[:300]}")
+        # Argument refusals fire before any hub call: a schedule or cloudDownload typo is named, and
+        # cloud=true runs alone and needs confirm. None of these sends anything or starts a cloud backup.
+        self._expect_tool_refusal("hub_create_backup", {"schedule": {"hourr": 3}, "scheduleOnly": True},
+                                  "Unknown schedule field(s): hourr")
+        self._expect_tool_refusal("hub_create_backup", {"schedule": {"hour": 24}, "scheduleOnly": True},
+                                  "schedule.hour must be a whole number 0-23")
+        self._expect_tool_refusal("hub_create_backup", {"cloudDownload": {
+            "path": "p", "cloudBackupPassword": "x", "parts": "zwave"}, "confirm": True},
+                                  "Unknown cloudDownload field(s): parts")
+        self._expect_tool_refusal("hub_create_backup", {"cloud": True, "full": True},
+                                  "cloud runs on its own")
+        self._expect_tool_refusal("hub_create_backup", {"cloud": "yes"}, "cloud must be true or false")
+        self._expect_tool_refusal("hub_create_backup", {"schedule": {}, "scheduleOnly": True},
+                                  "schedule must be an object with at least one of")
+        self._expect_tool_refusal("hub_create_backup", {"schedule": {"localBackupFrequency": 4}, "scheduleOnly": True},
+                                  "schedule.localBackupFrequency must be one of")
+        self._expect_tool_refusal("hub_create_backup", {"cloudDownload": {"path": "p"}},
+                                  "cloudDownload needs {path, cloudBackupPassword")
+        self._expect_tool_refusal("hub_create_backup", {"mockEpoch": 1}, "mockEpoch applies only with mock=true")
+        self._expect_tool_refusal("hub_create_backup", {"cloud": True}, "cloud=true uploads a new backup")
 
     def _get_rooms_catalog(self) -> dict:
         """The hub_read_rooms({}) gateway-catalog disclosure -- a deterministic static enumeration.
@@ -12939,6 +12959,10 @@ def updated() {}
 
             final_src = after["source"]
 
+            unknown = self.client.call_tool_failure("hub_manage_backup", {
+                "tool": "hub_restore_backup", "args": {"backupKey": f"{PREFIX}no_such_backup", "confirm": True}})
+            assert "Nothing was restored" in str(unknown.get("error")) and "availableBackups" not in unknown, \
+                f"restore of an unknown backupKey: {unknown}"
             print("    [PHASE] APP_CODE_RESTORE restore V1")
             # Restore the pre-update V1 backup and retain the current V2 source as undo.
             restored = self.client.call_tool("hub_manage_backup", {
@@ -15116,12 +15140,13 @@ def updated() {}
     @test("system_tools")
     def test_hub_backup_reads(self) -> None:
         # NON-DESTRUCTIVE coverage only for the hub-DB backup surface (issue #259 item #1).
-        # Per owner direction the destructive ops (restore/delete/upload/schedule) are NEVER
-        # exercised live -- a hub-DB restore wipes + reboots the e2e hub. Those paths are proven
-        # by Spock (ToolBackupSpec) against the mocked hub. Here we only prove the read scopes of
-        # hub_list_backups reach the hub and return the expected sections (empty lists are fine).
-        print("    [E2E-GAP] hub-DB restore/delete/upload/schedule are intentionally NOT e2e-tested "
-              "(destructive to the hub); ToolBackupSpec covers them against a mocked hub.")
+        # Per owner direction no hub-DB backup is ever restored, deleted or uploaded and no schedule
+        # is saved here -- a hub-DB restore wipes + reboots the e2e hub. ToolBackupSpec proves those
+        # paths against the mocked hub. Here: the read scopes of hub_list_backups (empty lists are
+        # fine) and the refusals, which change nothing.
+        print("    [E2E-GAP] a hub-DB restore, upload, schedule save or delete of a real backup is "
+              "intentionally NOT e2e-tested; only the refusals are. ToolBackupSpec covers the rest "
+              "against a mocked hub.")
         loc = self.client.call_tool("hub_manage_backup", {"tool": "hub_list_backups", "args": {"scope": "hub_local"}})
         assert isinstance(loc, dict), f"hub_list_backups(scope=hub_local) returned {type(loc).__name__}"
         assert "hubLocalBackups" in loc or "hubBackupErrors" in loc, \
@@ -15157,6 +15182,33 @@ def updated() {}
             and "stay over it" in policy, f"source-backup listing must describe the budget-only retention policy: {src}"
         for entry in src["backups"]:
             assert "retention" not in entry, f"a backup entry must carry no retention kind: {entry}"
+
+        # An unknown backupKey is a plain failure pointing at the listing, not a dump of every key.
+        missing = self.client.call_tool_failure("hub_read_apps_code", {
+            "tool": "hub_get_backup", "args": {"backupKey": f"{PREFIX}no_such_backup"}})
+        assert "No backup found" in str(missing.get("error")) and "availableBackups" not in missing \
+            and "hub_list_backups" in str(missing.get("note")), f"unknown backupKey: {missing}"
+        # hub_delete_backup refusals that fire before anything is sent: bad scope, the removed
+        # location argument, and a missing fileName (scope is checked first).
+        self._expect_tool_refusal("hub_manage_backup", {"tool": "hub_delete_backup", "args": {
+            "scope": "local", "fileName": "x.lzf", "confirm": True}}, "hub_local")
+        self._expect_tool_refusal("hub_manage_backup", {"tool": "hub_delete_backup", "args": {
+            "location": "local", "fileName": "x.lzf", "confirm": True}}, "location")
+        self._expect_tool_refusal("hub_manage_backup", {"tool": "hub_delete_backup", "args": {
+            "scope": "hub_local", "confirm": True}}, "fileName")
+        self._expect_tool_refusal("hub_manage_backup", {"tool": "hub_delete_backup", "args": {
+            "scope": "hub_cloud", "confirm": True}}, "requires path")
+        # A name the hub does not have deletes nothing and is named as missing from its list.
+        unlisted = self.client.call_tool_failure("hub_manage_backup", {"tool": "hub_delete_backup", "args": {
+            "scope": "hub_local", "fileName": f"{PREFIX}no_such_backup.lzf", "confirm": True}})
+        assert "is in the hub's local backup list" in str(unlisted.get("error")), f"unlisted backup: {unlisted}"
+        # Only a hub that reports no cloud entitlement may be asked: any other would start an upload.
+        if (loc.get("schedule") or {}).get("hasCloudBackupEntitlements") is False:
+            refused = self.client.call_tool_failure("hub_create_backup", {"cloud": True, "confirm": True})
+            assert "hasCloudBackupEntitlements" in json.dumps(refused), f"cloud backup without entitlement: {refused}"
+        else:
+            print("    [E2E-GAP] this hub does not report hasCloudBackupEntitlements=false; "
+                  "the cloud backup refusal was not exercised.")
 
     @test("system_tools")
     def test_get_backup_schedule_read(self) -> None:

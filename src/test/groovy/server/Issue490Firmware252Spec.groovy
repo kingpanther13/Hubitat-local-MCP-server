@@ -1110,20 +1110,6 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         asyncPaths.isEmpty()
     }
 
-    def "full=true on firmware before 2.5.2 is refused up front"() {
-        given:
-        backupStubs()
-        sharedLocation.hub = hubOnFirmware('2.5.1.181')
-
-        when:
-        def r = script.toolCreateHubBackup([full: true, confirm: true])
-
-        then:
-        r.success == false
-        r.error.contains('2.5.2')
-        asyncPaths.isEmpty()
-    }
-
     def "full=true is refused when the hub does not offer full local backups"() {
         given:
         backupStubs()

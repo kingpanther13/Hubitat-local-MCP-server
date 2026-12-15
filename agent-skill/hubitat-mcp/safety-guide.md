@@ -99,7 +99,7 @@ ALL destructive write tools (`confirm`+backup tier) require these steps in order
 - For apps (`type="app"`): Remind user to remove app instances via Hubitat UI first
 - For drivers (`type="driver"`): Remind user to switch devices to a different driver first
 - For libraries (`type="library"`): Check that no apps or drivers reference the library via `#include namespace.LibraryName` before deleting -- deletion breaks any code that still includes it
-- Deletion is permanent; restore the source via `hub_update_app` / `hub_update_driver` / `hub_update_library` with the backup source
+- Deletion is permanent; to bring the code back, create it again with `hub_create_app` / `hub_create_driver` / `hub_create_library` and the backup source (it gets a new ID)
 
 #### hub_install_bundle / hub_delete_bundle
 - `hub_install_bundle` unpacks the .zip into Apps/Drivers/Libraries Code the way HPM does and returns the new bundle's `bundleId`; confirm the URL with the user first

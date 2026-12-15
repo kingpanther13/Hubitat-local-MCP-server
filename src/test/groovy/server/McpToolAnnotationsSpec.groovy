@@ -369,13 +369,14 @@ class McpToolAnnotationsSpec extends ToolSpecBase {
 
     def "the open-world set is exactly the internet-reaching tools"() {
         // The hub, its devices, and its radios are the closed-world system; only
-        // GitHub fetches, bundle-URL downloads, and importUrl source modes leave it.
+        // GitHub fetches, bundle-URL downloads, importUrl source modes and Hubitat cloud
+        // backups leave it.
         expect:
         script.getOpenWorldToolNames() == [
             'hub_get_info', 'hub_update_firmware', 'hub_update_package', 'hub_install_bundle',
             'hub_create_app', 'hub_create_driver', 'hub_create_library',
             'hub_update_app', 'hub_update_driver', 'hub_update_library',
-            'hub_get_device_health', 'hub_restore_backup', 'hub_call_zwave'
+            'hub_get_device_health', 'hub_create_backup', 'hub_delete_backup', 'hub_restore_backup', 'hub_call_zwave'
         ] as Set
     }
 

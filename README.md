@@ -290,7 +290,7 @@ The server has 109 tools total. To keep the MCP `tools/list` manageable, **13 co
 
 | Tool | Description |
 |------|-------------|
-| `hub_create_backup` | Create full hub backup (required before admin writes) |
+| `hub_create_backup` | Create a hub database, full local or cloud backup (admin writes require a recent local one) |
 | `hub_update_firmware` | Install the hub's pending platform/firmware update (version/update reads fold into `hub_get_info`) |
 | `hub_report_issue` | Generate comprehensive diagnostic report |
 
@@ -516,10 +516,10 @@ Source code is automatically backed up before any modify/delete operation.
 
 | Tool | Description |
 |------|-------------|
-| `hub_list_backups` | List backups. Default `scope=source` lists auto-created code backups; `scope=hub_local`/`hub_cloud`/`hub`/`all` lists whole-hub database backups and the automatic-backup schedule (cloud password never returned) (also in `hub_read_apps_code`) |
+| `hub_list_backups` | List backups. Default `scope=source` lists auto-created code and rule backups; `scope=hub_local`/`hub_cloud`/`hub`/`all` lists whole-hub database backups and the automatic-backup schedule (cloud password never returned) (also in `hub_read_apps_code`) |
 | `hub_get_backup` | Retrieve source from a code backup (also in `hub_read_apps_code`) |
-| `hub_restore_backup` | Restore app/driver to backed-up version (libraries: see `hub_update_library`). Rule snapshots (incl. Visual Rules) recreate a deleted rule. |
-| `hub_delete_backup` | Delete a whole-hub database backup (`location`: local or cloud) |
+| `hub_restore_backup` | Restore an app, driver or library to its backed-up version. Rule snapshots (incl. Visual Rules) recreate a deleted rule. |
+| `hub_delete_backup` | Delete a whole-hub database backup (`scope`: hub_local or hub_cloud) |
 
 Whole-hub backup *creation* is the flat core tool `hub_create_backup`.
 
@@ -873,7 +873,7 @@ When you use `hub_update_app`, `hub_update_driver`, `hub_update_library`, or `hu
 **Restore manually (without MCP):**
 1. Go to Hubitat web UI > **Settings** > **File Manager**
 2. Download the exact file reported by `hub_list_backups` for `app_123`. Without MCP, identify `mcp-backup-app-123.groovy` or its `mcp-backup-app-123-<uuid>.groovy` replacement and inspect its source before restoring; an unindexed leftover file may be newer.
-3. Go to **Apps Code** (or **Drivers Code**) > select the app > paste source > **Save**
+3. Go to **Apps Code** (or **Drivers Code**, or **Libraries Code**) > select the item > paste source > **Save**
 
 </details>
 

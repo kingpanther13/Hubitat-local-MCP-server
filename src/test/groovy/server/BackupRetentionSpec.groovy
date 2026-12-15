@@ -114,6 +114,7 @@ class BackupRetentionSpec extends ToolSpecBase {
             [name: "mcp-backup-app-12-${uuid}.groovy".toString(), type: 'file', size: '60', date: '2000'],
             [name: 'mcp-backup-library-3.groovy', type: 'file', size: '70', date: '1500'],
             [name: 'mcp-prerestore-driver-7.groovy', type: 'file', size: '80', date: '1700'],
+            [name: 'mcp-prerestore-library-3.groovy', type: 'file', size: '85', date: '1750'],
             [name: 'mcp-rm-backup-5-20260101-120000-123.json', type: 'file', size: '90', date: '1800'],
             [name: "mcp-rm-backup-5-20260101-130000-000-${uuid}.json".toString(), type: 'file', size: '95', date: '1900'],
             [name: 'mcp-backup-index.json', type: 'file', size: '10', date: '1'],
@@ -126,13 +127,15 @@ class BackupRetentionSpec extends ToolSpecBase {
         def view = script._itemBackupManifest()
 
         then: 'the newest copy of an item keeps the restore key, older copies stay indexed'
-        view.keySet() == ['app_12', 'app_12_1', 'library_3', 'prerestore_driver_7',
+        view.keySet() == ['app_12', 'app_12_1', 'library_3', 'prerestore_driver_7', 'prerestore_library_3',
                           'rm-rule_5_20260101-120000-123', "rm-rule_5_20260101-130000-000-${uuid}".toString()] as Set
         view.app_12.fileName == "mcp-backup-app-12-${uuid}.groovy".toString()
         view.app_12.timestamp == 2000L
         view.app_12_1.fileName == 'mcp-backup-app-12.groovy'
         view.prerestore_driver_7.type == 'driver'
         view.prerestore_driver_7.id == '7'
+        view.prerestore_library_3.type == 'library'
+        view.prerestore_library_3.fileName == 'mcp-prerestore-library-3.groovy'
         view.library_3.sizeBytes == 70L
 
         and: 'rule snapshots take their timestamp from the file name'

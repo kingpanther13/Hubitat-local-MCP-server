@@ -226,7 +226,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         'backup freshness' | true     | false        | null           | true    | null            || 'BACKUP REQUIRED'
     }
 
-    def "hub_create_backup without confirm is refused before a write slot is reserved: #label"() {
+    def "hub_create_backup without confirm, or with options that do not combine, is refused before a write slot is reserved: #label"() {
         given:
         settingsMap.enableWrite = true
         settingsMap.enableMandatoryBPS = false
@@ -242,9 +242,11 @@ class MrtrContinuationSpec extends ToolSpecBase {
         runInMillisCalls.isEmpty()
 
         where:
-        label           | leafArgs                       || expected
-        'a backup'      | [:]                            || 'You must set confirm=true to create a backup'
-        'cloudDownload' | [cloudDownload: [path: 'x']]   || 'cloudDownload writes the backup to File Manager'
+        label           | leafArgs                                               || expected
+        'a backup'      | [:]                                                    || 'You must set confirm=true to create a backup'
+        'cloudDownload' | [cloudDownload: [path: 'x', cloudBackupPassword: 'p']] || 'cloudDownload writes the backup to File Manager'
+        'cloud'         | [cloud: true]                                          || 'cloud=true uploads a new backup'
+        'cloud + full'  | [cloud: true, full: true, confirm: true]               || 'cloud runs on its own'
     }
 
     def "#leaf returns schema without confirmation or a detached worker"() {

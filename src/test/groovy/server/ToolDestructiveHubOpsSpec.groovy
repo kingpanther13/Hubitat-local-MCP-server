@@ -314,11 +314,12 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         settingsMap.enableDeveloperMode = false
 
         when:
-        script.toolCreateHubBackup([confirm: true, mock: true])
+        script.toolCreateHubBackup([confirm: true, mock: true, schedule: [hour: 3]])
 
-        then:
+        then: 'refused before the schedule is read or saved'
         def ex = thrown(IllegalArgumentException)
         ex.message.contains('Developer Mode')
+        hubGet.calls.isEmpty()
     }
 
     def "hub_create_backup still requires confirm"() {
