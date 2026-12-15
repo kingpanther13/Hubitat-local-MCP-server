@@ -1054,12 +1054,18 @@ def toolManageMode(args) {
             if (!name) throw new IllegalArgumentException("name (the new mode name) is required to rename a mode")
             if (modeId == null) throw new IllegalArgumentException("mode not found: '${args?.mode}'. Pass a mode id or current name (from hub_list_modes).")
             def body = args?.icon ? [id: modeId, name: name, icon: args.icon.toString()] : [id: modeId, name: name]
-            return _modeWriteResult("rename", _modePost("/modes/jsonUpdate", body))
+            // A form page's mode selector lists every mode, so kept pages go once the rename may have landed. The log
+            // names the mode as it was before the rename.
+            def before = location.modes?.find { it?.id == modeId }?.name ?: modeId
+            try { return _modeWriteResult("rename", _modePost("/modes/jsonUpdate", body)) }
+            finally { _nfForgetAllApps(before.toString(), 'mode', modeId) }
         case "delete":
             def modeId = _resolveModeId(args?.mode)
             if (modeId == null) throw new IllegalArgumentException("mode not found: '${args?.mode}'. Pass a mode id or name (from hub_list_modes).")
             requireDestructiveConfirm(args.confirm)
-            return _modeDelete(modeId)
+            def before = location.modes?.find { it?.id == modeId }?.name ?: modeId
+            try { return _modeDelete(modeId) }
+            finally { _nfForgetAllApps(before.toString(), 'mode', modeId) }
         case "activate":
             return _modeActivate(args?.mode?.toString()?.trim())
         default:
@@ -1586,7 +1592,7 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_manage_mode",
-            description: """⚠️ Create, rename, delete, or activate a hub location mode.""",
+            description: """⚠️ Create, rename, delete, or activate a hub location mode. A rename or delete sent to the hub (even one whose reply is lost) drops every kept hub_set_rule / hub_set_native_app form page, so reopen a form in progress afterwards.""",
             inputSchema: [
                 type: "object",
                 properties: [

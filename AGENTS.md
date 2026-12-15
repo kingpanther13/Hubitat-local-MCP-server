@@ -35,7 +35,7 @@ Run the ones your change touches before pushing, or rely on the matching CI lane
 - Use `atomicState` for state that concurrent executions share and `state` for UI values and counters. Compare device IDs as strings.
 - Comment only where the reason is not obvious from the code, and keep the comment shorter than the code it explains.
 - Issue and PR numbers may appear in code comments, tests and repo docs. They never appear in text the server sends to a client, because the reader cannot follow them.
-- The parse lane fails a compiled class over 64,000 constant-pool entries or a method over 60,000 bytes. The parent app is close to the class limit, so new code goes into a library method.
+- Libraries compile into the parent app's class, which the parse lane holds at its baseline size: a change that adds code to either frees as many entries as it adds ([docs/testing.md](docs/testing.md#additive-hub-closer-lanes)).
 - A tool that reads or changes a device calls `_requireDeviceToolAccess`. Sandbox lint fails without it.
 - Before working out a hub endpoint, payload or app data model by hand, read `resources/hub2-source/README.md`: it catalogues the hub's own UI code and an endpoint inventory found nowhere else. Add what you learn to it.
 
