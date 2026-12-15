@@ -7939,7 +7939,7 @@ def updated() {}
         # The "Button Controllers" built-in parent app is auto-installed by
         # _discoverParentAppId (via the Add Built-In App / sysApp endpoint) when absent,
         # so this runs on a clean hub (e.g. the CI test hub) that doesn't have it yet.
-        controller_id = None
+        controller_id = copy_id = None
         known_controllers: set = set()
         try:
             # This test is a tightly-coupled CHAIN: each step's RESPONSE feeds the next
@@ -8035,6 +8035,23 @@ def updated() {}
             assert str(rule_id) in {str(r.get("id")) for r in by_type.get("apps") or []}, by_type
             listed_rules = self.client.call_tool("hub_list_rules", {})
             assert str(rule_id) not in {str(r.get("id")) for r in listed_rules.get("rules") or []}, listed_rules
+            # Hubitat's App Cloner offers a Button Rule neither a copy nor an export.
+            for tool, args in (("hub_clone_native_app", {"confirm": True}), ("hub_export_native_app", {})):
+                refused = self.client.call_tool_failure(tool, {"appId": rule_id, **args})
+                assert "through its Button Controller" in str(refused.get("error")), refused
+            # The controller itself copies with its Button Rule, and staging disables both.
+            copied = self._write_once("hub_manage_native_rules_and_apps", "hub_clone_native_app",
+                {"appId": int(controller_id), "stageDisabled": True, "confirm": True}, "button controller clone")
+            copy_id = copied.get("newAppId")
+            if copy_id:
+                self.created_native_app_ids.append(str(copy_id))
+            assert copied.get("success") is True and copy_id, copied
+            copied_rules = {str(r.get("id")) for r in self._installed_app_rows()
+                            if str(r.get("parentId")) == str(copy_id)}
+            assert copied_rules and {str(copy_id), *copied_rules} <= set(map(str, copied.get("stagedDisabled", []))), copied
+            # A controller's restore replays settings only, so clearing its state must not promise the state back.
+            cleared = self.client.call_tool("hub_delete_native_app", {"appId": copy_id, "stateOnly": True, "confirm": True})
+            assert cleared.get("success") is True and "settings only" in cleared.get("note", ""), cleared
         except (McpError, McpToolError, requests.HTTPError) as exc:
             if "504" not in str(exc):
                 raise
@@ -8055,14 +8072,14 @@ def updated() {}
             # the controller stays tracked for the global-cleanup backstop. A 504 on
             # the delete is swallowed too (the cascade likely committed; the tracked id
             # + prefix sweep backstop a strand).
-            if controller_id:
+            for doomed in filter(None, (copy_id, controller_id)):
                 try:
                     self.client.call_tool("hub_manage_native_rules_and_apps", {
-                        "tool": "hub_delete_native_app", "args": {"appId": controller_id, "force": True, "confirm": True},
+                        "tool": "hub_delete_native_app", "args": {"appId": doomed, "force": True, "confirm": True},
                     })
-                    self._untrack_native_app(controller_id)
+                    self._untrack_native_app(doomed)
                 except (McpToolError, McpError, requests.HTTPError) as exc:
-                    print(f"  [WARN] button-rule e2e cleanup: delete controller {controller_id} failed: {exc}")
+                    print(f"  [WARN] button-rule e2e cleanup: delete controller {doomed} failed: {exc}")
 
     # ---- native rule document helpers (hub_set_rule read/create/update/form) ----
     #
@@ -8765,9 +8782,10 @@ def updated() {}
 
     @test("native_apps")
     def test_clone_stage_disabled(self) -> None:
-        # Clone and import can stage the copy disabled; the source stays enabled. An unnamed clone of a paused
-        # rule keeps the source's name, with one (Paused) tag.
-        source, _ = self._rm_rule("StageSrc", [native_log("stage source")])
+        # Clone and import can stage the copy disabled; the source stays enabled. Text with quotes and backslashes
+        # survives the export and import. An unnamed clone of a paused rule keeps the source's name, with one (Paused) tag.
+        message = 'say "hi"\tC:\\dir\\'
+        source, _ = self._rm_rule("StageSrc", [native_log(message)])
         copies = []
 
         def label(app: Any) -> str:
@@ -8786,17 +8804,44 @@ def updated() {}
             exported = self.client.call_tool("hub_export_native_app", {"appId": source})
             assert exported.get("success") is True and exported.get("jsonContent"), exported
             imported = self.client.call_tool("hub_import_native_app", {
-                "parentHintAppId": source, "jsonContent": exported["jsonContent"],
+                "jsonContent": exported["jsonContent"],
                 "newName": f"{PREFIX}StagedImport_{_run_artifact_suffix()}", "stageDisabled": True, "confirm": True})
             if imported.get("newAppId"):
                 copies.append(str(imported["newAppId"]))
                 self.created_native_app_ids.append(copies[-1])
             assert imported.get("success") is True and copies[-1] in map(str, imported.get("stagedDisabled", [])), imported
+            assert self._rm_settings(copies[-1])["logmsg.1"]["value"] == message, "the imported rule's text changed"
             def states() -> dict:
                 rows = self.client.call_tool("hub_list_rules", {}).get("rules", [])
                 return {str(row.get("id")): row.get("disabled") for row in rows}
             self._rm_wait(lambda: all(states().get(c) is True for c in copies), what="staged copies disabled")
             assert states().get(str(source)) is False, "staging a copy disabled its source"
+            # Each refusal names its cause and creates nothing, a temporary cloner included.
+            before = {str(row.get("id")) for row in self._installed_app_rows()}
+            missing = max(int(row) for row in before) + 100000
+            for tool, args, expected in (
+                    ("hub_clone_native_app", {"sourceAppId": source, "confirm": True}, "sourceAppId"),
+                    ("hub_clone_native_app", {"appId": missing, "confirm": True}, f"App {missing} not found"),
+                    ("hub_clone_native_app", {"appId": source, "stageDisabled": "true", "confirm": True},
+                     "stageDisabled must be true or false"),
+                    ("hub_export_native_app", {"appId": missing}, f"App {missing} not found"),
+                    ("hub_export_native_app", {"sourceAppId": source}, "sourceAppId"),
+                    ("hub_export_native_app", {"appId": source, "saveAs": "sub/e2e.json"}, "subfolder"),
+                    ("hub_import_native_app", {"parentHintAppId": source, "jsonContent": exported["jsonContent"],
+                                               "confirm": True}, "parentHintAppId"),
+                    ("hub_import_native_app", {"jsonContent": "not json", "confirm": True}, "not valid JSON"),
+                    ("hub_import_native_app", {"jsonContent": '{"a": 1}', "confirm": True}, "appReplacements"),
+                    ("hub_import_native_app", {"jsonContent": '{"appReplacements": {"5": {"appLabel": '
+                                               '"***redacted (access token)***"}}}', "confirm": True}, "redaction marker"),
+                    ("hub_import_native_app", {"jsonContent": '{"appReplacements": {"5": {}}}', "confirm": True},
+                     "did not start")):
+                try:
+                    refused = self.client.call_tool(tool, args)
+                except McpToolError as exc:
+                    assert expected in str(exc), f"{tool} {args}: {exc}"
+                else:
+                    raise AssertionError(f"{tool} {args} was not refused: {refused}")
+            assert {str(row.get("id")) for row in self._installed_app_rows()} == before, "a refused call left an app behind"
         finally:
             for app in [source, *copies]:
                 self._delete_native(app)
@@ -9219,7 +9264,7 @@ def updated() {}
                 assert edited.get("partial") is False and "backup" not in edited, edited
                 assert self._rm_snapshot(app_id) == before, "a refused END-IF edit changed the rule"
                 assert self._rm_backup_keys(app_id) == backups, "a refused END-IF edit took a backup"
-            exported = self.client.call_tool("hub_export_native_app", {"sourceAppId": app_id})
+            exported = self.client.call_tool("hub_export_native_app", {"appId": app_id})
             assert exported.get("success") is True, exported
             document = json.loads(exported["jsonContent"])
             app_data = document["appData"][str(app_id)]
@@ -9228,7 +9273,7 @@ def updated() {}
             app_data["appSettings"].append({"name": "actSubType.99", "type": "enum", "multiple": False,
                                             "deviceList": {}, "value": "getIfThen"})
             imported = self.client.call_tool("hub_import_native_app", {
-                "parentHintAppId": app_id, "jsonContent": json.dumps(document),
+                "jsonContent": json.dumps(document),
                 "newName": f"{PREFIX}UIShapeImport_{_run_artifact_suffix()}", "confirm": True})
             copy_id = imported.get("newAppId")
             if copy_id:
@@ -11682,6 +11727,43 @@ def updated() {}
 
     # ---- tests that keep their OWN rule (create/delete/lifecycle contracts) ----
 
+
+    @test("native_apps")
+    def test_delete_native_app_state_only(self) -> None:
+        # stateOnly empties an app's stored state and keeps the app and its settings; its backup puts the state back.
+        app_id, _ = self._rm_rule("StateOnly", [native_log("state only")])
+
+        def state_rows() -> int:
+            return len(self.client.call_tool("hub_get_app_config", {
+                "appId": app_id, "includeStatus": True}).get("appState") or [])
+        try:
+            settings = self._rm_settings(app_id)
+            before = state_rows()
+            for args, expected in (
+                    ({"stateOnly": True, "force": True, "confirm": True}, "cannot be combined with force"),
+                    ({"stateOnly": "true", "confirm": True}, "stateOnly must be true or false"),
+                    ({"stateOnly": True}, "confirm")):
+                try:
+                    refused = self.client.call_tool("hub_delete_native_app", {"appId": app_id, **args})
+                except McpToolError as exc:
+                    assert expected in str(exc), exc
+                else:
+                    raise AssertionError(f"{args} was not refused: {refused}")
+            assert state_rows() == before, "a refused call cleared the state"
+            cleared = self.client.call_tool("hub_delete_native_app", {"appId": app_id, "stateOnly": True, "confirm": True})
+            assert cleared.get("success") is True and cleared.get("mode") == "clearState", cleared
+            # Reading the rule opens its page, which writes a few starting values again.
+            assert state_rows() < before and self._rm_settings(app_id) == settings, "stateOnly did not clear just the state"
+            assert not self._native_rule_document(app_id)["actions"], "the cleared rule still has its action"
+            restored = self.client.call_tool("hub_restore_backup", {
+                "scope": "source", "backupKey": cleared["backup"]["backupKey"], "confirm": True})
+            if str(restored.get("ruleId") or app_id) != str(app_id):
+                self.created_native_app_ids.append(str(restored["ruleId"]))
+                app_id = restored["ruleId"]
+            assert restored.get("success") is True and state_rows() >= before, restored
+            self._assert_rule_healthy(app_id)
+        finally:
+            self._delete_native(app_id)
 
     @test("native_apps")
     def test_delete_native_app_from_native_gateway(self) -> None:

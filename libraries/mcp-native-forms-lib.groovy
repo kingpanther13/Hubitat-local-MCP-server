@@ -881,7 +881,7 @@ private Map _nfExecute(Long id, Map plan) {
         button["${control.name}.type".toString()] = 'button'
         if (control.stateAttribute) button.stateAttribute = control.stateAttribute
         _nfPost('/installedapp/btn', button)
-        if (!control.submitOnChange) return [model: _nfJson(hubInternalGet(plan.reload))]
+        if (!control.submitOnChange) return [model: _nfJson(plan.timeout ? hubInternalGet(plan.reload, null, plan.timeout) : hubInternalGet(plan.reload))]
     } else if (control) {
         body = [:] + body
         body.put(control.name, control.value ?: '')

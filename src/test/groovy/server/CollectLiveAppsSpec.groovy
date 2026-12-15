@@ -30,6 +30,10 @@ class CollectLiveAppsSpec extends ToolSpecBase {
         apps != null
         apps.keySet() == ([21, 150] as Set)
         apps.get(150).name == 'Leaf rule'
+
+        and: 'each row names its parent, and a top-level app has none'
+        apps.get(150).parentId == 21
+        apps.get(21).parentId == null
     }
 
     def "a present non-List children field still marks the inventory incomplete"() {

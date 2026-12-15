@@ -681,9 +681,25 @@ pause/resume naming collision.
   `filecontent`. Submitting `settings[fileName]` on page `main` returns the export. Rule Machine's
   status tags hold an apostrophe in their markup (`<span class='text-hubitat-danger'>(Paused)</span>`),
   so paused, stopped and Required Expression false rules all get this prompt.
+- App Cloner files: the export doubles every backslash of its JSON and the import halves them again, so a tab is
+  written `\\t` and a quote inside a value `\\"`, which makes the file itself invalid JSON. Dropping one backslash from
+  each escaped quote (a run of 4n+2 before it; a run of 4n ends the value) makes it parse and still import exactly.
 - App Cloner copies: without `settings[newName<id>]` a copy keeps the source's label, status tag included, and
   Rule Machine then adds its own tag again. `state.paused` survives the copy. `state.stopped` does not: the
   copy runs.
+- App Cloner opens at `/installedapp/sysAppApi/appCloner/app/<sourceId>`, which answers 302 with a `Location` of
+  `/apps/api/<clonerId>/app/<sourceId>?access_token=<token>`. Only a GET of that address tells the cloner its source;
+  without it the page has no source app. Source id `0` opens the import page, which needs no source. The cloner is an
+  installed app of its own, so remove it with `/installedapp/forcedelete/<clonerId>/quiet`.
+- App Cloner pages (`/installedapp/configure/json/<clonerId>`): `main` offers `exportRuleButton`, `ruleUpload` (the
+  export JSON as text) and `cloneRuleButton`. After a clone click or an upload it shows a link to page `importRule`
+  that exists only as HTML in a paragraph, named `_action_href_name|importRule|<n>`, where `<n>` varies. `importRule`
+  shows `newName<sourceId>` first and its `importNow` button from the second post on.
+- `importNow` does its work in the page GET that follows the click, not in the click. One click creates one copy.
+- The cloner places a copy under the installed top-level app of its parent's type and creates that parent when no
+  top-level app of that type is installed. It offers a Button Rule neither export nor clone; its Button Controller copies with its rules.
+- `GET /installedapp/deleteState/<id>` empties an app's stored state, keeps its settings and answers
+  `state deleted`. An unknown id also answers HTTP 200, with another text.
 - `/app/ajax/code` and `/driver/ajax/code` answer `status:"success"` with an empty `source` for built-in code.
   An app ID that does not exist answers the same with `id:null`; a driver ID that does not exist answers HTTP 500.
 - Rule Machine registers no subscription or scheduled job for a Local or Cloud End Point trigger, or for a

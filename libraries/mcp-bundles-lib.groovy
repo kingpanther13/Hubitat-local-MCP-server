@@ -262,15 +262,7 @@ def toolInstallBundle(args) {
     if (!(lower.startsWith("http://") || lower.startsWith("https://"))) {
         throw new IllegalArgumentException("importUrl scheme must be http or https (got '${url.take(40)}')")
     }
-    return _installBundle(url, _bundleFlagArg("installer", args.installer))
-}
-
-// An optional boolean argument: false when omitted, refused when it is not a boolean.
-private boolean _bundleFlagArg(String name, value) {
-    if (value != null && !(value instanceof Boolean)) {
-        throw new IllegalArgumentException("${name} must be true or false (got '${value.toString().take(40)}').")
-    }
-    return value == true
+    return _installBundle(url, _booleanArg("installer", args.installer))
 }
 
 // hub_install_bundle. The install reply carries no bundle id, so the id is the one that appears
@@ -383,7 +375,7 @@ String _bundleIdArg(args) {
 def toolDeleteBundle(args) {
     requireDestructiveConfirm(args.confirm)
     String id = _bundleIdArg(args)
-    return _deleteBundleItem(id, _bundleFlagArg("deleteCode", args.deleteCode))
+    return _deleteBundleItem(id, _booleanArg("deleteCode", args.deleteCode))
 }
 
 // hub_delete_bundle. /bundle/deleteJson/<id> answers success for any id, so the bundle's record is

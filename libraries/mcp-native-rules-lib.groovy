@@ -71,6 +71,7 @@ Requires Write master + confirm=true + recent hub backup.""",
                 properties: [
                     appId: [type: "integer", description: "Installed-app ID."],
                     force: [type: "boolean", description: "true = bypass child/device safety checks and force-delete. Default false."],
+                    stateOnly: [type: "boolean", description: "true = keep the app and its settings and clear only its stored state. A Rule Machine rule loses its triggers and actions until its backup is restored; for any app but a Rule Machine 5.1 rule or Button Rule the cleared state CANNOT be restored."],
                     confirm: [type: "boolean", description: "Must be true."]
                 ],
                 required: ["appId", "confirm"]
@@ -903,7 +904,7 @@ private Map _collectLiveApps() {
     def apps = [:]
     boolean complete = true
     def walk
-    walk = { node ->
+    walk = { node, Integer parentId ->
         // A leaf may carry "children": null; only a present non-List value is malformed.
         if (!(node instanceof Map) || (node.data != null && !(node.data instanceof Map))
                 || (node.children != null && !(node.children instanceof List))) {
@@ -917,16 +918,17 @@ private Map _collectLiveApps() {
                 // coercing to == true here would erase the "field missing" signal that
                 // _rmAnnotateRuleStatus needs to classify the rule as per-entry unknown.
                 if (!(idVal.toString() ==~ /[1-9][0-9]*/)) throw new IllegalArgumentException("Invalid app ID")
-                apps.put(idVal as Integer, [name: node.data?.name, disabled: node.data?.disabled, type: node.data?.type])
+                apps.put(idVal as Integer, [name: node.data?.name, disabled: node.data?.disabled, type: node.data?.type, parentId: parentId])
+                parentId = idVal as Integer
             } catch (Exception ignored) { complete = false }
         } else if (node.data) {
             // An idless structural container is safe only when all its children can be read;
             // absent children are an empty container, not a malformed one.
             complete = false
         }
-        (node?.children ?: []).each { walk(it) }
+        (node?.children ?: []).each { walk(it, parentId) }
     }
-    parsed.apps.each { walk(it) }
+    parsed.apps.each { walk(it, null) }
     if (!complete) mcpLog("warn", "rm-interop", "_collectLiveApps: /hub2/appsList contains malformed app nodes; absence cannot be established")
     return complete ? apps : null
 }
@@ -2700,22 +2702,42 @@ def toolDeleteNativeApp(args) {
     requireDestructiveConfirm(args?.confirm as Boolean)
     if (args?.appId == null) throw new IllegalArgumentException("appId is required")
     def appId = normalizeRuleId(args.appId)
-    _requireUnprotectedAppDeletion(appId)
-    def force = args?.force == true
+    boolean force = _booleanArg("force", args?.force)
+    boolean stateOnly = _booleanArg("stateOnly", args?.stateOnly)
+    if (stateOnly && force) throw new IllegalArgumentException("stateOnly keeps the app, so it cannot be combined with force")
+    if (stateOnly) _requireUnprotectedAppMutation(appId, "clear the state of")
+    else _requireUnprotectedAppDeletion(appId)
 
     def backup
-    try { backup = _rmBackupRuleSnapshot(appId, force ? "pre-forcedelete" : "pre-delete") }
+    try { backup = _rmBackupRuleSnapshot(appId, stateOnly ? "pre-clear-state" : (force ? "pre-forcedelete" : "pre-delete")) }
     catch (Exception backupErr) {
         Map unavailable = _itemBackupIndexUnavailableResult(backupErr)
         if (unavailable != null) return unavailable + [appId: appId]
         // A snapshot that could not be taken or verified (its settings unreadable, so a password could
-        // not be told apart) is a runtime refusal: nothing was deleted, and the caller gets the reason.
+        // not be told apart) is a runtime refusal: nothing was changed, and the caller gets the reason.
         if (backupErr instanceof IllegalStateException) return [success: false, appId: appId, error: backupErr.message?.toString(),
-            note: "Nothing was deleted: the pre-delete snapshot could not be taken. Check that hub_get_app_config(appId=${appId}) and hub_list_backups answer, then retry.".toString()]
+            note: "Nothing was changed: the backup snapshot could not be taken. Check that hub_get_app_config(appId=${appId}) and hub_list_backups answer, then retry.".toString()]
         throw backupErr
     }
 
     try {
+        if (stateOnly) {
+            def appType = getAppByAppId(appId as Long)?.appType
+            // The hub answers HTTP 200 with plain text either way.
+            String answer = null
+            Exception lost = null
+            try { answer = hubInternalGet("/installedapp/deleteState/${appId}")?.toString()?.trim() } catch (Exception failed) { lost = failed }
+            if (answer != 'state deleted') {
+                mcpLogError("rm-native", "hub_delete_native_app: clearing the state of app ${appId} was not confirmed (answer: ${answer?.take(200)})", lost)
+                return [success: false, appId: appId, mode: "clearState", hubMessage: answer, backup: backup,
+                    error: "The hub did not confirm that it cleared the state of app ${appId}${lost ? ": ${lost.message ?: lost}" : ''}".toString(),
+                    note: "The state may or may not be cleared. Read appState with hub_get_app_config(appId=${appId}, includeStatus=true) before you retry.".toString()]
+            }
+            return [success: true, appId: appId, mode: "clearState", backup: backup,
+                note: "The app's stored state was cleared; the app and its settings were kept. " + (_rmIsEditableRuleType(appType?.namespace, appType?.name) ?
+                    "hub_restore_backup with backup.backupKey brings the state back." :
+                    "A restore of this app puts back its settings only, not the cleared state; the backup file keeps a copy of that state to read.")]
+        }
         if (force) {
             _rmForceDeleteApp(appId)
             _rmForgetDeletedParent(appId)

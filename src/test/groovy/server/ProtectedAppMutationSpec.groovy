@@ -1,6 +1,7 @@
 package server
 
 import groovy.json.JsonOutput
+import support.FakeAppCloner
 import support.HubHttpException
 import support.ToolSpecBase
 import support.RMUtilsMock
@@ -186,13 +187,12 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
         given:
         def tool = "hub_${operation}_native_app".toString()
         def rec = [outerTool: tool, leafTool: tool, checkpoint: [
-            phase: "${operation}_commit".toString(), parentAppId: 42, clonerAppId: 900,
-            sourceAppId: 100, originalSourceId: 100, preIds: ['100']
+            phase: 'commit', op: operation, parentAppId: 42, clonerAppId: 900,
+            sourceAppId: 100, sourceLabel: 'Source', sourceType: 'Rule-5.1'
         ]]
 
         when:
-        if (operation == 'clone') script._mrtrCloneNativeAppSlice(rec, [:])
-        else script._mrtrImportNativeAppSlice(rec, [:])
+        script._mrtrAppClonerSlice(operation, rec, [:])
 
         then:
         def e = thrown(IllegalArgumentException)
@@ -552,18 +552,17 @@ class ProtectedAppMutationSpec extends ToolSpecBase {
     @Unroll
     def 'initial #operation refuses protected destination parent (resumable #resumable)'() {
         given:
-        hubGet.register('/installedapp/configure/json/100') {
-            '{"app":{"id":100,"parentAppId":42,"label":"Source"},"settings":{},"configPage":{"sections":[]}}'
+        hubGet.register('/hub2/appsList') {
+            '{"apps":[{"data":{"id":42,"type":"Rule Machine"},"children":[{"data":{"id":100,"name":"Source","type":"Rule-5.1"}}]}]}'
         }
-        def args = operation == 'clone' ? [sourceAppId: 100, confirm: true] :
-            [parentHintAppId: 100, jsonContent: '{"appReplacements":{"100":{"appLabel":"Source"}}}', confirm: true]
+        def args = operation == 'clone' ? [appId: 100, confirm: true] :
+            [jsonContent: FakeAppCloner.exportOf(7, 'Source'), confirm: true]
         def tool = "hub_${operation}_native_app".toString()
         def rec = [outerTool: tool, leafTool: tool]
 
         when:
         if (resumable) {
-            if (operation == 'clone') script._mrtrCloneNativeAppSlice(rec, args)
-            else script._mrtrImportNativeAppSlice(rec, args)
+            script._mrtrAppClonerSlice(operation, rec, args)
         } else {
             if (operation == 'clone') script.toolCloneNativeApp(args)
             else script.toolImportNativeApp(args)

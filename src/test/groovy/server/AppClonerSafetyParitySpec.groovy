@@ -1,102 +1,81 @@
 package server
 
+import support.FakeAppCloner
 import support.ToolSpecBase
 import spock.lang.Unroll
 
 class AppClonerSafetyParitySpec extends ToolSpecBase {
 
+    private Map slice(String operation, Map rec) { script._mrtrAppClonerSlice(operation, rec, rec.args ?: [:]) }
+
+    private Map record(String operation) {
+        settingsMap.enableWrite = true
+        stateMap.lastBackupTimestamp = 1234567890000L
+        String tool = "hub_${operation}_native_app".toString()
+        [outerTool: tool, leafTool: tool, args: [confirm: true, stageDisabled: true] +
+            (operation == 'clone' ? [appId: 100] : [jsonContent: FakeAppCloner.exportOf(100, 'Source Rule')])]
+    }
+
     @Unroll
     def "modern #operation reports that requested staging could not run on a discovery miss"() {
         given:
-        def cleaned = []
-        hubGet.register('/installedapp/configure/json/900/main') { '_action_href_name|importRule|0' }
-        hubGet.register('/installedapp/configure/json/21') { '{"app":{"id":21},"childApps":[{"id":100}]}' }
-        script.metaClass.hubInternalPostForm = { String path, Map body, Integer timeout = 420 -> [status: 200] }
-        script.metaClass.hubInternalPostFormRaw = { String path, String body, Integer timeout = 420 -> [status: 200] }
-        script.metaClass.hubInternalGetRaw = { String path, Map params = null, Integer timeout = 30 ->
-            cleaned << path
-            [status: 302]
-        }
-        def tool = "hub_${operation}_native_app".toString()
-        def rec = [outerTool: tool, leafTool: tool, checkpoint: [
-            phase: "${operation}_commit".toString(), clonerAppId: 900,
-            sourceAppId: 100, originalSourceId: 100, parentAppId: 21,
-            sourceLabel: 'Source', originalLabel: 'Source', preIds: ['100'], stageDisabled: true
-        ]]
+        def cloner = new FakeAppCloner(script, hubGet)
+        cloner.creates = [:]
+        def rec = record(operation)
+        rec.checkpoint = slice(operation, rec).__mrtrContinue.checkpoint
 
         when:
-        def result = operation == 'clone' ? script._mrtrCloneNativeAppSlice(rec, [:]) :
-            script._mrtrImportNativeAppSlice(rec, [:])
+        def result = slice(operation, rec)
 
         then:
         result.success == false
-        result.isError == true
         result.stagedDisabled == []
         result.error.contains('stageDisabled was requested but could NOT run')
         result.error.contains('ENABLED and live')
         result.error.contains('hub_set_app_disabled')
-        cleaned == ['/installedapp/forcedelete/900/quiet']
+        cloner.deleted == [FakeAppCloner.CLONER]
 
         where:
         operation << ['clone', 'import']
     }
 
     @Unroll
-    def "modern #operation carries discovered descendants and enumeration failures into staging (fallback=#fallback)"() {
+    def "modern #operation carries the new app and its descendants into staging"() {
         given:
-        def cleaned = []
-        def disabled = []
-        hubGet.register('/installedapp/configure/json/900/main') { '_action_href_name|importRule|0' }
-        hubGet.register('/installedapp/configure/json/21') {
-            '{"app":{"id":21},"childApps":[{"id":100},{"id":200,"label":"Source clone"}]}'
-        }
-        hubGet.register('/hub2/appsList') {
-            if (fallback) throw new IOException('tree unavailable')
-            '{"apps":[{"data":{"id":200},"children":[{"data":{"id":201}}]}]}'
-        }
-        hubGet.register('/installedapp/configure/json/200') { '{"app":{"id":200},"childApps":[{"id":201}]}' }
-        hubGet.register('/installedapp/configure/json/201') { throw new IOException('child unreadable') }
-        script.metaClass.hubInternalPostForm = { String path, Map body, Integer timeout = 420 -> [status: 200] }
-        script.metaClass.hubInternalPostFormRaw = { String path, String body, Integer timeout = 420 -> [status: 200] }
-        script.metaClass.hubInternalGetRaw = { String path, Map params = null, Integer timeout = 30 ->
-            cleaned << path
-            [status: 302]
-        }
-        script.metaClass.toolSetAppDisabled = { Map args -> disabled << args.appId; [success: true] }
-        def tool = "hub_${operation}_native_app".toString()
-        def rec = [outerTool: tool, leafTool: tool, checkpoint: [
-            phase: "${operation}_commit".toString(), clonerAppId: 900,
-            sourceAppId: 100, originalSourceId: 100, parentAppId: 21,
-            sourceLabel: 'Source', originalLabel: 'Source', preIds: ['100'], stageDisabled: true
-        ]]
+        def cloner = new FakeAppCloner(script, hubGet)
+        cloner.creates = [4250: [name: 'Source Rule', type: 'Rule-5.1', parentId: 21], 4251: [name: 'Child', type: 'Child', parentId: 4250]]
+        def rec = record(operation)
 
         when:
-        def waiting = operation == 'clone' ? script._mrtrCloneNativeAppSlice(rec, [:]) :
-            script._mrtrImportNativeAppSlice(rec, [:])
+        rec.checkpoint = slice(operation, rec).__mrtrContinue.checkpoint
 
-        then: 'commit discovers the subtree without disabling or cleaning up early'
+        then: 'the first slice only opens the cloner'
+        rec.checkpoint.phase == 'commit'
+        cloner.clicks('importNow').isEmpty()
+        cloner.deleted.isEmpty()
+
+        when:
+        def waiting = slice(operation, rec)
+
+        then: 'the commit finds the subtree without disabling or cleaning up early'
         waiting.__mrtrContinue.checkpoint.phase == 'stage_disable'
-        waiting.__mrtrContinue.checkpoint.newAppId == 200
-        disabled == []
-        cleaned == []
+        waiting.__mrtrContinue.checkpoint.newAppId == 4250
+        cloner.disabled.isEmpty()
+        cloner.deleted.isEmpty()
 
         when:
         rec.checkpoint = waiting.__mrtrContinue.checkpoint
-        def result = operation == 'clone' ? script._mrtrCloneNativeAppSlice(rec, [:]) :
-            script._mrtrImportNativeAppSlice(rec, [:])
+        def result = slice(operation, rec)
 
-        then: 'both slices use the real plan and preserve its incomplete-enumeration verdict'
-        disabled == [200, 201]
-        result.newAppId == 200
-        result.stagedDisabled == [200, 201]
-        result.success == !fallback
-        (result.isError == true) == fallback
-        (result.stageFailures ?: [])*.appId == (fallback ? [201] : [])
-        !fallback || result.error.contains('do NOT re-issue')
-        cleaned == ['/installedapp/forcedelete/900/quiet']
+        then:
+        result.success == true
+        result.newAppId == 4250
+        result.stagedDisabled == [4250, 4251]
+        cloner.disabled == [4250, 4251]
+        cloner.deleted == [FakeAppCloner.CLONER]
 
         where:
-        [operation, fallback] << [['clone', 'import'], [false, true]].combinations()
+        operation << ['clone', 'import']
     }
 
     def "modern staging failure identifies an enabled new app and a nonduplicating remedy"() {
@@ -115,7 +94,6 @@ class AppClonerSafetyParitySpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == true
         result.partial == true
         result.stageFailures*.appId == [200]
         result.error.contains('NEW APP ITSELF (200)')

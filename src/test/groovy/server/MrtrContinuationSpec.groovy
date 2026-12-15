@@ -7,6 +7,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 import spock.lang.Shared
+import support.FakeAppCloner
 import support.TestChildApp
 import support.ToolSpecBase
 
@@ -121,46 +122,6 @@ class MrtrContinuationSpec extends ToolSpecBase {
         !canonical.is(input)
         !canonical.nested.is(input.nested)
         input.keySet().toList() == ['z', 'fields', 'nested']
-    }
-
-    private String nativeRuleConfig(int appId, String label, int parentAppId) {
-        return groovy.json.JsonOutput.toJson([
-            app: [id: appId, name: 'Rule-5.1', label: label, trueLabel: label,
-                  installed: true, parentAppId: parentAppId,
-                  appType: [name: 'Rule-5.1', namespace: 'hubitat']],
-            configPage: [name: 'mainPage', title: 'Edit Rule', install: true,
-                         error: null, sections: [[title: '', input: []]]],
-            settings: [:], childApps: []
-        ])
-    }
-
-    private String nativeParentConfig(int parentAppId, List<Map> children) {
-        return groovy.json.JsonOutput.toJson([
-            app: [id: parentAppId, label: 'Rule Machine'],
-            configPage: [name: 'mainPage', title: 'RM', install: true,
-                         error: null, sections: []],
-            settings: [:], childApps: children
-        ])
-    }
-
-    private String clonerPageState(String action, int index) {
-        return groovy.json.JsonOutput.toJson([configPage: [name: 'main', sections: [
-            [input: [], body: [[description:
-                "<button name='_action_href_name|${action}|${index}'>Go</button>".toString()]]]
-        ]]])
-    }
-
-    private Map decodeForm(String encoded) {
-        if (!encoded) return [:]
-        Map decoded = [:]
-        encoded.split('&').each { pair ->
-            int equalsAt = pair.indexOf('=')
-            String key = equalsAt < 0 ? pair : pair.substring(0, equalsAt)
-            String value = equalsAt < 0 ? '' : pair.substring(equalsAt + 1)
-            decoded[java.net.URLDecoder.decode(key, 'UTF-8')] =
-                java.net.URLDecoder.decode(value, 'UTF-8')
-        }
-        return decoded
     }
 
     def "round zero dispatches #caseName to the canonical worker"() {
@@ -1684,170 +1645,52 @@ class MrtrContinuationSpec extends ToolSpecBase {
         'generation'        | 999
     }
 
-    def "clone continuation checkpoints clicks then commits exactly once"() {
+    @spock.lang.Unroll
+    def "#operation continuation opens the cloner once, then commits exactly once"() {
         given:
         settingsMap.enableWrite = true
         stateMap.lastBackupTimestamp = 1234567890000L
-        hubGet.register('/installedapp/configure/json/100') { params ->
-            nativeRuleConfig(100, "Source Rule <span class='text-hubitat-danger'>(Paused)</span>", 21)
-        }
-        hubGet.register('/apps/api/4242/app/100') { params -> '<html>source-context</html>' }
-        hubGet.register('/installedapp/configure/json/4242/main') { params ->
-            clonerPageState('importRule', 0)
-        }
-        int parentReads = 0
-        hubGet.register('/installedapp/configure/json/21') { params ->
-            parentReads++
-            parentReads == 1
-                ? nativeParentConfig(21, [[id: 100, label: 'Source Rule']])
-                : nativeParentConfig(21, [[id: 100, label: 'Source Rule'],
-                                          [id: 250, label: 'Source Rule clone']])
-        }
-        script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 ->
-            [status: 302, location: '/apps/api/4242/app/100', data: '']
-        }
-        def posts = []
-        script.metaClass.hubInternalPostForm = { String path, Map body, Integer timeout = 420 ->
-            posts << [path: path, body: new LinkedHashMap(body)]
-            [status: 200, location: null, data: '{"status":"success"}']
-        }
-        script.metaClass.hubInternalPostFormRaw = { String path, String body, Integer timeout = 420 ->
-            posts << [path: path, body: decodeForm(body)]
-            [status: 200, location: null, data: '{"status":"success"}']
-        }
-        def args = [sourceAppId: 100, confirm: true]
+        def cloner = new FakeAppCloner(script, hubGet)
+        String label = 'Source Rule' + FakeAppCloner.PAUSED
+        cloner.apps[100].name = label
+        String tool = "hub_${operation}_native_app".toString()
+        Map args = [confirm: true] + (operation == 'clone' ? [appId: 100] : [jsonContent: FakeAppCloner.exportOf(100, label)])
 
-        when: 'the first request initializes and checkpoints the click phase'
-        def initialized = modernCall('hub_clone_native_app', args)
-        String requestState = initialized.result.requestState
+        when: 'the first request opens the cloner and hands it the source'
+        def started = modernCall(tool, args)
+        String requestState = started.result.requestState
 
         then:
-        initialized.result.resultType == 'input_required'
+        started.result.resultType == 'input_required'
         requestState instanceof String
         autoContinueJobs().size() == 1
-        atomicStateMap.mrtrRequests[requestState].checkpoint.phase == 'clone_clicks'
-        atomicStateMap.mrtrRequests[requestState].checkpoint.clonerAppId == 4242
-        posts.isEmpty()
+        !atomicStateMap.mrtrRequests[requestState].nextArguments.toString().contains('appReplacements')
+        atomicStateMap.mrtrRequests[requestState].checkpoint.phase == 'commit'
+        atomicStateMap.mrtrRequests[requestState].checkpoint.clonerAppId == FakeAppCloner.CLONER
+        cloner.clicks('importNow').isEmpty()
 
-        when: 'the next resume performs the click phase and checkpoints the commit'
-        def clicked = modernCall('hub_clone_native_app', args, requestState)
-        def cloneClicks = posts.findAll {
-            it.path == '/installedapp/btn' && it.body.name == 'cloneRuleButton'
-        }
-
-        then:
-        clicked.result.resultType == 'input_required'
-        clicked.result.requestState == requestState
-        atomicStateMap.mrtrRequests[requestState].checkpoint.phase == 'clone_commit'
-        cloneClicks.size() == 2
-        !posts.any { it.path == '/installedapp/btn' && it.body.name == 'importNow' }
-
-        when: 'the final resume commits and a replay observes the retained terminal result'
-        def completed = modernCall('hub_clone_native_app', args, requestState)
-        def completedInner = mcpDriver.parseInner(completed)
-        int postsAfterCommit = posts.size()
-        def replay = modernCall('hub_clone_native_app', args, requestState)
-        def importNowClicks = posts.findAll {
-            it.path == '/installedapp/btn' && it.body.name == 'importNow'
-        }
-        def commitNavigations = posts.findAll {
-            it.path == '/installedapp/update/json' &&
-                it.body.containsKey('_action_href_name|importRule|0')
-        }
+        when: 'the next resume commits, and a replay reads the retained result'
+        def completed = modernCall(tool, args, requestState)
+        def inner = mcpDriver.parseInner(completed)
+        int postsAfterCommit = cloner.posts.size()
+        def replay = modernCall(tool, args, requestState)
 
         then:
         completed.result.resultType == 'complete'
         completed.result.isError != true
-        completedInner.success == true
-        completedInner.newAppId == 250
-        posts.any { it.body['settings[newName100]'] == 'Source Rule' }
-        completedInner.mrtr.rounds == 3
-        commitNavigations.size() == 1
-        importNowClicks.size() == 2
+        inner.success == true
+        inner.newAppId == FakeAppCloner.COPY
+        inner.mrtr.rounds == 2
+        cloner.submits('settings[newName100]') == ['Source Rule']
+        cloner.clicks('cloneRuleButton').size() == (operation == 'clone' ? 1 : 0)
+        cloner.submits('settings[ruleUpload]').size() == (operation == 'import' ? 1 : 0)
+        cloner.clicks('importNow').size() == 1
         replay.result.resultType == 'complete'
-        mcpDriver.parseInner(replay).newAppId == 250
-        posts.size() == postsAfterCommit
-    }
+        mcpDriver.parseInner(replay).newAppId == FakeAppCloner.COPY
+        cloner.posts.size() == postsAfterCommit
 
-    def "import continuation uploads once then commits exactly once"() {
-        given:
-        settingsMap.enableWrite = true
-        stateMap.lastBackupTimestamp = 1234567890000L
-        String importJson = groovy.json.JsonOutput.toJson([deviceReplacements: [:], appReplacements: ["42": [appLabel: "Source Rule <span class='text-hubitat-danger'>(Paused)</span>", appTypeName: "Rule-5.1"]]])
-        hubGet.register('/installedapp/configure/json/100') { params ->
-            nativeRuleConfig(100, 'Existing Rule', 21)
-        }
-        hubGet.register('/apps/api/4242/app/100') { params -> '<html>source-context</html>' }
-        hubGet.register('/installedapp/configure/json/4242/main') { params ->
-            clonerPageState('importRule', 55)
-        }
-        int parentReads = 0
-        hubGet.register('/installedapp/configure/json/21') { params ->
-            parentReads++
-            parentReads == 1
-                ? nativeParentConfig(21, [[id: 100, label: 'Existing Rule']])
-                : nativeParentConfig(21, [[id: 100, label: 'Existing Rule'],
-                                          [id: 700, label: 'Source Rule import']])
-        }
-        script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 ->
-            [status: 302, location: '/apps/api/4242/app/100', data: '']
-        }
-        def posts = []
-        script.metaClass.hubInternalPostForm = { String path, Map body, Integer timeout = 420 ->
-            posts << [path: path, body: new LinkedHashMap(body)]
-            [status: 200, location: null, data: '{"status":"success"}']
-        }
-        script.metaClass.hubInternalPostFormRaw = { String path, String body, Integer timeout = 420 ->
-            posts << [path: path, body: decodeForm(body)]
-            [status: 200, location: null, data: '{"status":"success"}']
-        }
-        def args = [jsonContent: importJson, parentHintAppId: 100, confirm: true]
-
-        when: 'the first request uploads once and checkpoints import_commit'
-        def uploaded = modernCall('hub_import_native_app', args)
-        String requestState = uploaded.result.requestState
-        def uploads = posts.findAll {
-            it.path == '/installedapp/update/json' &&
-                it.body['settings[ruleUpload]'] == importJson
-        }
-
-        then:
-        uploaded.result.resultType == 'input_required'
-        requestState instanceof String
-        autoContinueJobs().size() == 1
-        !(atomicStateMap.mrtrRequests[requestState].nextArguments.toString().contains('appData'))
-        atomicStateMap.mrtrRequests[requestState].checkpoint.phase == 'import_commit'
-        atomicStateMap.mrtrRequests[requestState].checkpoint.clonerAppId == 4242
-        uploads.size() == 1
-        !posts.any { it.path == '/installedapp/btn' && it.body.name == 'importNow' }
-
-        when: 'the next resume commits and a replay cannot upload or commit again'
-        def completed = modernCall('hub_import_native_app', args, requestState)
-        def completedInner = mcpDriver.parseInner(completed)
-        int postsAfterCommit = posts.size()
-        def replay = modernCall('hub_import_native_app', args, requestState)
-        def importNowClicks = posts.findAll {
-            it.path == '/installedapp/btn' && it.body.name == 'importNow'
-        }
-        def commitNavigations = posts.findAll {
-            it.path == '/installedapp/update/json' &&
-                it.body.containsKey('_action_href_name|importRule|55')
-        }
-
-        then:
-        completed.result.resultType == 'complete'
-        completed.result.isError != true
-        completedInner.success == true
-        completedInner.newAppId == 700
-        posts.any { it.body['settings[newName42]'] == 'Source Rule' }
-        completedInner.originalSourceId == 42
-        completedInner.mrtr.rounds == 2
-        uploads.size() == 1
-        commitNavigations.size() == 1
-        importNowClicks.size() == 2
-        replay.result.resultType == 'complete'
-        mcpDriver.parseInner(replay).newAppId == 700
-        posts.size() == postsAfterCommit
+        where:
+        operation << ['clone', 'import']
     }
 
     def "detached worker schedule failure becomes a retained terminal error without running the leaf"() {
@@ -2522,53 +2365,21 @@ class MrtrContinuationSpec extends ToolSpecBase {
         settingsMap.enableWrite = true
         stateMap.lastBackupTimestamp = 1234567890000L
         String tool = "hub_${operation}_native_app".toString()
-        String importJson = '{"appReplacements":{"42":{"appLabel":"Source Rule"}}}'
         Map args = [confirm: true, stageDisabled: true] + (operation == 'clone'
-            ? [sourceAppId: 100]
-            : [parentHintAppId: 100, jsonContent: importJson])
+            ? [appId: 100] : [jsonContent: FakeAppCloner.exportOf(42, 'Source Rule')])
         int cap = script._mrtrMaxContinuationSlices() as Integer
-        int setupSlices = operation == 'clone' ? 3 : 2
-        List targets = (250..(250 + cap)).toList()
+        int setupSlices = 2
+        List targets = (4250..(4250 + cap)).toList()
         List expectedAttempted = targets.take(cap - setupSlices)
-        List expectedStaged = expectedAttempted.findAll { it != 251 }
+        List expectedStaged = expectedAttempted.findAll { it != 4251 }
         List expectedRemaining = targets.drop(expectedAttempted.size())
         def disabled = []
-        def posts = []
-        def cleaned = []
-        hubGet.register('/installedapp/configure/json/100') { params ->
-            nativeRuleConfig(100, 'Source Rule', 21)
-        }
-        hubGet.register('/apps/api/4242/app/100') { params -> '<html>source-context</html>' }
-        hubGet.register('/installedapp/configure/json/4242/main') { params ->
-            clonerPageState('importRule', 0)
-        }
-        int parentReads = 0
-        hubGet.register('/installedapp/configure/json/21') { params ->
-            parentReads++
-            nativeParentConfig(21, parentReads == 1
-                ? [[id: 100, label: 'Source Rule']]
-                : [[id: 100, label: 'Source Rule'], [id: 250, label: 'Source Rule clone']])
-        }
-        hubGet.register('/hub2/appsList') { params ->
-            groovy.json.JsonOutput.toJson([apps: [[data: [id: 250],
-                children: targets.drop(1).collect { [data: [id: it]] }]]])
-        }
-        script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 ->
-            if (path.startsWith('/installedapp/forcedelete/')) cleaned << path
-            [status: 302, location: '/apps/api/4242/app/100', data: '']
-        }
-        script.metaClass.hubInternalPostForm = { String path, Map body, Integer timeout = 420 ->
-            posts << [path: path, body: new LinkedHashMap(body)]
-            [status: 200, data: '{"status":"success"}']
-        }
-        script.metaClass.hubInternalPostFormRaw = { String path, String body, Integer timeout = 420 ->
-            posts << [path: path, body: decodeForm(body)]
-            [status: 200, data: '{"status":"success"}']
-        }
+        def cloner = new FakeAppCloner(script, hubGet)
+        cloner.creates = targets.collectEntries { [it, it == 4250 ? [name: 'Source Rule', type: 'Rule-5.1', parentId: 21] : [name: "c${it}", type: 'Child', parentId: 4250]] }
         script.metaClass._timeBudgetExceeded = { Long start -> true }
         script.metaClass.toolSetAppDisabled = { Map disableArgs ->
             disabled << disableArgs.appId
-            disableArgs.appId == 251 ? [success: false, error: 'denied'] : [success: true]
+            disableArgs.appId == 4251 ? [success: false, error: 'denied'] : [success: true]
         }
 
         when: 'the first request runs the initialize slice'
@@ -2586,15 +2397,15 @@ class MrtrContinuationSpec extends ToolSpecBase {
         }
 
         then: 'the pre-cap checkpoint contains the earlier failure and has not attempted the final slice yet'
-        atomicStateMap.mrtrRequests[requestState].checkpoint.newAppId == 250
-        atomicStateMap.mrtrRequests[requestState].checkpoint.stageFailures*.appId == [251]
+        atomicStateMap.mrtrRequests[requestState].checkpoint.newAppId == 4250
+        atomicStateMap.mrtrRequests[requestState].checkpoint.stageFailures*.appId == [4251]
         disabled == expectedAttempted.take(expectedAttempted.size() - 1)
-        cleaned.isEmpty()
+        cloner.deleted.isEmpty()
 
         when: 'the actual MRTR cap finalizes the last staging continuation'
         def completed = modernCall(tool, args, requestState)
         def terminal = mcpDriver.parseInner(completed)
-        int postsAfterCap = posts.size()
+        int postsAfterCap = cloner.posts.size()
 
         then:
         completed.result.resultType == 'complete'
@@ -2602,18 +2413,18 @@ class MrtrContinuationSpec extends ToolSpecBase {
         terminal.status == 'continuation_limit'
         terminal.success == false
         terminal.partial == true
-        terminal.newAppId == 250
+        terminal.newAppId == 4250
         terminal.stagedDisabled == expectedStaged
-        terminal.stageFailures == [[appId: 251, kind: 'disable', error: 'denied']]
+        terminal.stageFailures == [[appId: 4251, kind: 'disable', error: 'denied']]
         terminal.stageRemaining == expectedRemaining
         terminal.error.contains('do NOT re-issue')
         terminal.error.contains('hub_set_app_disabled')
-        terminal.error.contains('newAppId=250')
+        terminal.error.contains('newAppId=4250')
         terminal.mrtr.rounds == cap
         disabled == expectedAttempted
-        cleaned == ['/installedapp/forcedelete/4242/quiet']
-        parentReads == 2
-        posts.count { it.path == '/installedapp/btn' && it.body.name == 'importNow' } == 2
+        cloner.deleted == [4242]
+        cloner.treeReads == 2
+        cloner.clicks('importNow').size() == 1
         !atomicStateMap.mrtrRequests[requestState].containsKey('checkpoint')
 
         when: 'a dropped cap response is replayed using the same requestState'
@@ -2623,9 +2434,9 @@ class MrtrContinuationSpec extends ToolSpecBase {
         replay.result.resultType == 'complete'
         replay.result.isError == true
         mcpDriver.parseInner(replay) == terminal
-        posts.size() == postsAfterCap
+        cloner.posts.size() == postsAfterCap
         disabled == expectedAttempted
-        cleaned == ['/installedapp/forcedelete/4242/quiet']
+        cloner.deleted == [4242]
 
         where:
         operation << ['clone', 'import']
@@ -3937,38 +3748,14 @@ class MrtrContinuationSpec extends ToolSpecBase {
         given:
         settingsMap.enableWrite = true
         stateMap.lastBackupTimestamp = 1234567890000L
-        hubGet.register('/installedapp/configure/json/100') { params ->
-            nativeRuleConfig(100, 'Source Rule', 21)
-        }
-        hubGet.register('/apps/api/4242/app/100') { params -> '<html>source-context</html>' }
-        hubGet.register('/installedapp/configure/json/4242/main') { params ->
-            clonerPageState('importRule', 0)
-        }
-        int parentReads = 0
-        hubGet.register('/installedapp/configure/json/21') { params ->
-            parentReads++
-            parentReads == 1
-                ? nativeParentConfig(21, [[id: 100, label: 'Source Rule']])
-                : nativeParentConfig(21, [[id: 100, label: 'Source Rule'],
-                                          [id: 250, label: 'Source Rule clone']])
-        }
-        script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 ->
-            // The cloner is being initialized, i.e. the first slice is mid-flight: sweep the
-            // durable record so the checkpoint has nowhere to go.
+        def cloner = new FakeAppCloner(script, hubGet)
+        // The first slice is mid-flight: sweep the durable record so the checkpoint has nowhere to go.
+        cloner.tree = {
             atomicStateMap.mrtrRequests = [:]
             script._writeStateCacheInvalidate()
-            [status: 302, location: '/apps/api/4242/app/100', data: '']
+            cloner.treeJson()
         }
-        def posts = []
-        script.metaClass.hubInternalPostForm = { String path, Map body, Integer timeout = 420 ->
-            posts << [path: path, body: new LinkedHashMap(body)]
-            [status: 200, location: null, data: '{"status":"success"}']
-        }
-        script.metaClass.hubInternalPostFormRaw = { String path, String body, Integer timeout = 420 ->
-            posts << [path: path, body: decodeForm(body)]
-            [status: 200, location: null, data: '{"status":"success"}']
-        }
-        def args = [sourceAppId: 100, confirm: true]
+        def args = [appId: 100, confirm: true]
 
         when:
         def response = modernCall('hub_clone_native_app', args)
@@ -3988,7 +3775,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         !inner.containsKey('__mrtrContinue')
         !wire.contains('__mrtrContinue')
         !wire.contains('clonerAppId')
-        !wire.contains('preIds')
+        !wire.contains('sourceType')
     }
 
     def "a state-only reply and an unresumed expiry are visible in the MCP log without debug logging"() {
@@ -4028,34 +3815,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
         given:
         settingsMap.enableWrite = true
         stateMap.lastBackupTimestamp = 1234567890000L
-        hubGet.register('/installedapp/configure/json/100') { params ->
-            nativeRuleConfig(100, 'Source Rule', 21)
-        }
-        hubGet.register('/apps/api/4242/app/100') { params -> '<html>source-context</html>' }
-        hubGet.register('/installedapp/configure/json/4242/main') { params ->
-            clonerPageState('importRule', 0)
-        }
-        int parentReads = 0
-        hubGet.register('/installedapp/configure/json/21') { params ->
-            parentReads++
-            parentReads == 1
-                ? nativeParentConfig(21, [[id: 100, label: 'Source Rule']])
-                : nativeParentConfig(21, [[id: 100, label: 'Source Rule'],
-                                          [id: 250, label: 'Source Rule clone']])
-        }
-        script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 ->
-            [status: 302, location: '/apps/api/4242/app/100', data: '']
-        }
-        def posts = []
-        script.metaClass.hubInternalPostForm = { String path, Map body, Integer timeout = 420 ->
-            posts << [path: path, body: new LinkedHashMap(body)]
-            [status: 200, location: null, data: '{"status":"success"}']
-        }
-        script.metaClass.hubInternalPostFormRaw = { String path, String body, Integer timeout = 420 ->
-            posts << [path: path, body: decodeForm(body)]
-            [status: 200, location: null, data: '{"status":"success"}']
-        }
-        def args = [sourceAppId: 100, confirm: true]
+        def cloner = new FakeAppCloner(script, hubGet)
+        def args = [appId: 100, confirm: true]
 
         when: 'the first request checkpoints; each server-side job runs the next phase'
         def initialized = modernCall('hub_clone_native_app', args)
@@ -4065,19 +3826,18 @@ class MrtrContinuationSpec extends ToolSpecBase {
             script.runMrtrAutoContinue(new LinkedHashMap(autoContinueJobs()[fired][2].data as Map))
             fired++
         }
-        def cloneClicks = posts.findAll { it.path == '/installedapp/btn' && it.body.name == 'cloneRuleButton' }
         def replay = modernCall('hub_clone_native_app', args, requestState)
         def inner = mcpDriver.parseInner(replay)
 
         then: 'the clone landed without a single state-bearing client request'
         initialized.result.resultType == 'input_required'
-        fired >= 2
-        cloneClicks.size() == 2
-        posts.any { it.path == '/installedapp/btn' && it.body.name == 'importNow' }
+        fired >= 1
+        cloner.clicks('cloneRuleButton').size() == 1
+        cloner.clicks('importNow').size() == 1
         atomicStateMap.mrtrRequests[requestState].status == 'terminal'
         replay.result.resultType == 'complete'
         inner.success == true
-        inner.newAppId == 250
+        inner.newAppId == FakeAppCloner.COPY
     }
 
     def "hub_get_info recentWrites reports a paused, then finished, continuation write"() {
