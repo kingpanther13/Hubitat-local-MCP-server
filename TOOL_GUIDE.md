@@ -1281,7 +1281,7 @@ Example (1.0): `{"whenNodes": [{"triggerType": "switch", "switches": [59], "devi
   - an edit that would break a working rule, paused or not, is undone: the previous document and name are saved back, and the result is `success: false` with the hub's errors and `restored: true|false`;
   - an edit of a rule that was not activated keeps the draft and returns `activated: false` with a note.
 - A 1.0 save is one POST and one read-back of the name and of each node's trigger or action type and device ids, because the 1.0 save answers nothing usable (an answer of `success: false` is still reported as a failure). A 1.0 rule created in the hub and never saved reads an empty definition; edit it with a definition.
-- Write master, `confirm=true` and a hub backup from the last 24 hours are required. Send writes one at a time.
+- Write master, `confirm=true` and a hub backup from the last 24 hours are required. Make tool calls one at a time.
 
 ## Hub Variables
 
