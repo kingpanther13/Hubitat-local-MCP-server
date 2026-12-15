@@ -186,16 +186,12 @@ private void _attachHubVarHistory(Map found, String name) {
 // fields: long String values would otherwise replace the whole result, current value included, with a size error.
 private int _hubVarHistoryBudgetBytes() { _responseSizeLimitBytes() - 4000 }
 
-// Drops the oldest events (the list is newest first) until the result fits its budget. Each candidate is measured the
-// way the guard measures it: JSON text inside the result envelope, then escaped once more for the relay, so text full
-// of backslashes or quotes is counted at its real size. Returns true when it dropped any.
+// Drops the oldest events (the list is newest first) until the result fits its budget, each candidate measured as
+// the guard measures it (_toolResultEnvelopeBytes). Returns true when it dropped any.
 private boolean _hubVarHistoryFit(Map found, Map history, String note) {
     List events = (history.events instanceof List) ? history.events : []
-    Closure bytes = { Map candidate ->
-        _resultFitBytes(groovy.json.JsonOutput.toJson(jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(candidate)]]])))
-    }
-    if (bytes(found + [history: history]) <= _hubVarHistoryBudgetBytes()) return false
-    Closure fits = { n -> bytes(found + [history: history + [events: events.take(n), count: n, truncated: true], historyNote: note]) <= _hubVarHistoryBudgetBytes() }
+    if (_toolResultEnvelopeBytes(found + [history: history]) <= _hubVarHistoryBudgetBytes()) return false
+    Closure fits = { n -> _toolResultEnvelopeBytes(found + [history: history + [events: events.take(n), count: n, truncated: true], historyNote: note]) <= _hubVarHistoryBudgetBytes() }
     int lo = 0, hi = events.size() - 1
     while (lo < hi) {
         int mid = (int) ((lo + hi + 1) / 2)
@@ -365,7 +361,7 @@ private String _hubVarsModelError(Exception e) {
 private void _hubVarsNativePost(String action, Map body) {
     def response
     try { response = hubInternalPostJson("/hub2/variables/${action}", groovy.json.JsonOutput.toJson(body)) }
-    catch (Exception e) { throw new IllegalStateException("Hub Variables ${action} failed: ${_hubVarsHubMessage(e)}", e) }
+    catch (Exception e) { throw new IllegalStateException("Hub Variables ${action} failed: ${_hubErrorMessage(e)}", e) }
     // A 2xx body that is not JSON (a login page, a proxy's page) does not come from the Hub Variables
     // handler, so it says nothing about whether the write ran.
     if (response instanceof Map && response._unparseable == true) {
@@ -387,23 +383,6 @@ private Exception _hubVarsWithTypeHint(Exception e, String name, String type) {
         default: return e
     }
     return new IllegalStateException("${e.message} ${hint}".toString(), e.cause)
-}
-
-// A refused write answers 400 with {"message": ...}; that reason is what the caller can act on.
-private String _hubVarsHubMessage(Exception e) {
-    def message = null
-    try {
-        def resp = e.response
-        def data = resp?.data
-        if (data instanceof Map) message = data.message
-        else if (data != null) {
-            String text = _readRespText(resp)
-            def parsed = null
-            try { parsed = text ? new groovy.json.JsonSlurper().parseText(text) : null } catch (Exception ignored) { }
-            message = (parsed instanceof Map) ? parsed.message : text
-        }
-    } catch (Exception ignored) { }
-    return (message ?: e.message ?: e.class.simpleName).toString().take(200)
 }
 
 // A 4xx answer means the hub refused the write, so nothing changed.
@@ -1065,6 +1044,7 @@ private Map _renameHubVariable(String name, newName, boolean force) {
     try { _hubVarsNativePost("rename", [name: name, newName: target]) }
     catch (Exception e) {
         if (_hubVarsRefused(e)) return _hubVarsPostFailure("hub_set_variable", e)
+        _nfForgetAllApps(name)
         List pending = users.rules.findAll { !it.stopped }.collect { [id: it.id, label: it.label] }
         String doneText = pending ? " Then open each rule in rulesPendingDone and press Done so it listens on '${target}'." : ""
         Map failure = _hubVarsFailureWithNote("hub_set_variable", e.message ?: e.class.simpleName,
@@ -1074,6 +1054,7 @@ private Map _renameHubVariable(String name, newName, boolean force) {
         return failure
     }
     mcpLog("info", "hub-vars", "Renamed hub variable '${name}' to '${target}'")
+    _nfForgetAllApps(name)
     List updated = [], notUpdated = []
     users.rules.findAll { !it.stopped }.each { rule ->
         String reason = _hubVarsRenameDone(rule, name, target)
@@ -1172,7 +1153,7 @@ private String _hubVarsRenameDone(Map rule, String oldName, String newName) {
             try { new groovy.json.JsonSlurper().parseText(body.toString()) }
             catch (Exception e) { return "its Done answered with a page that is not the rule's response, so whether it ran is unknown" }
         }
-    } catch (Exception e) { return "its Done failed (${_hubVarsHubMessage(e)})".toString() }
+    } catch (Exception e) { return "its Done failed (${_hubErrorMessage(e)})".toString() }
     Map raw, status
     try {
         raw = _rmFetchStatusJson(id)
@@ -1573,11 +1554,18 @@ def toolDeleteHubVariable(args) {
         // A mesh mirror acknowledges use because the hub counts the mesh link itself as one;
         // inUseByApps gated it above.
         try { _hubVarsNativePost("remove", [name: varName, acknowledgeUse: force || linkedMirrorRow != null]) }
-        catch (Exception e) { return _hubVarsPostFailure("hub_delete_variable", e) }
+        catch (Exception e) {
+            if (!_hubVarsRefused(e)) _nfForgetAllApps(varName)
+            return _hubVarsPostFailure("hub_delete_variable", e)
+        }
         def stillThere
         try { stillThere = getGlobalVar(varName) }
-        catch (Exception e) { return _hubVarsNativeFailure("hub_delete_variable", "could not verify whether '${varName}' was deleted: ${e.message}") }
+        catch (Exception e) {
+            _nfForgetAllApps(varName)
+            return _hubVarsNativeFailure("hub_delete_variable", "could not verify whether '${varName}' was deleted: ${e.message}")
+        }
         if (stillThere != null) return _hubVarsNativeFailure("hub_delete_variable", "the hub accepted the delete, but '${varName}' still exists in getGlobalVar.")
+        _nfForgetAllApps(varName)
         // A rule-engine variable of the same name would otherwise outlive the hub variable: hub_get_variable
         // would return its old value and hub_set_variable would write to it.
         boolean ruleEngineCopyDeleted = false
@@ -1688,7 +1676,7 @@ def _getAllToolDefinitions_partVariables() {
                     name: [type: "string", description: "Variable name"],
                     value: [description: "New value: text, a number, or true/false; not a JSON object or array.[[FLAT_TRIM]] A DateTime takes text such as 2026-02-04T14:00 or a {date, time} map. Optional when meshShared is given.[[/FLAT_TRIM]]"],
                     increment: [type: "number", description: "[[FLAT_TRIM]]Add this amount to a Number/Decimal hub variable (instead of value; send alone). A Number takes a whole amount only.[[/FLAT_TRIM]]"],
-                    newName: [type: "string", description: "Rename this hub variable.[[FLAT_TRIM]] Send alone (force may go with it). The hub keeps the value and connector and repoints Rule Machine rules to the new name; the tool then presses Done on each running or paused rule that uses it so it listens on the new name. Refused when another kind of app uses it, unless force=true; always refused when it is the current name or an app using it is protected. Change events from before the rename stay under the old name.[[/FLAT_TRIM]]"],
+                    newName: [type: "string", description: "Rename this hub variable.[[FLAT_TRIM]] Send alone (force may go with it). The hub keeps the value and connector and repoints Rule Machine rules to the new name; the tool then presses Done on each running or paused rule that uses it so it listens on the new name. Refused when another kind of app uses it, unless force=true; always refused when it is the current name or an app using it is protected. Change events from before the rename stay under the old name. A rename that may have landed drops every kept hub_set_rule or hub_set_native_app form page, so reopen a form in progress once this call returns (see Native Rule Forms in hub_get_tool_guide section='set_rule_reference').[[/FLAT_TRIM]]"],
                     force: [type: "boolean", description: "With newName only: rename even when apps other than Rule Machine rules use the variable.[[FLAT_TRIM]] Their handling of a rename is not verified; they come back in appsNotUpdated. Does not override Protected apps.[[/FLAT_TRIM]]"],
                     meshShared: [type: "boolean", description: "Hub Mesh: share/unshare this hub variable.[[FLAT_TRIM]] true shares into the mesh, false unshares; hub variables only; may accompany value or stand alone.[[/FLAT_TRIM]]"]
                 ],
@@ -1722,7 +1710,7 @@ def _getAllToolDefinitions_partVariables() {
         ],
         [
             name: "hub_delete_variable",
-            description: "Permanently delete a variable (DESTRUCTIVE — no undo). Auto-detects whether the target is a hub variable (also deletes its connector device when one exists, and a rule_engine variable of the same name) or a rule_engine variable. Gated on the Write master + confirm=true + a recent backup.[[FLAT_TRIM]]\n\n**Reference safety:** for a hub variable the tool first reads the hub's own in-use registry (what Settings > Hub Variables shows in orange, covering Rule Machine and other registering apps) and refuses when it is in use or when the registry cannot be read. It also scans this server's child rules for the name, quoted or as a %name% substitution. Apps that never register use, such as webCoRE pistons, are not covered (see `coverageNote`). To proceed anyway, pass `force=true` after acknowledging the breakage; `brokenConsumers` then lists the affected child rules.\n\nIf the transport drops, verify whether the variable still exists before retrying.[[/FLAT_TRIM]]",
+            description: "Permanently delete a variable (DESTRUCTIVE — no undo). Auto-detects whether the target is a hub variable (also deletes its connector device when one exists, and a rule_engine variable of the same name) or a rule_engine variable. Gated on the Write master + confirm=true + a recent backup.[[FLAT_TRIM]]\n\n**Reference safety:** for a hub variable the tool first reads the hub's own in-use registry (what Settings > Hub Variables shows in orange, covering Rule Machine and other registering apps) and refuses when it is in use or when the registry cannot be read. It also scans this server's child rules for the name, quoted or as a %name% substitution. Apps that never register use, such as webCoRE pistons, are not covered (see `coverageNote`). To proceed anyway, pass `force=true` after acknowledging the breakage; `brokenConsumers` then lists the affected child rules.\n\nA hub variable delete that may have landed drops every kept hub_set_rule or hub_set_native_app form page, so reopen a form in progress once this call returns (see Native Rule Forms in hub_get_tool_guide section='set_rule_reference').\n\nIf the transport drops, verify whether the variable still exists before retrying.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [

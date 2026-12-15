@@ -24,8 +24,11 @@ on:
 permissions:
   contents: write
 
+# One group per ref keeps each branch's publishes in order. A group holds only one pending run, and a newer
+# one cancels it even without cancel-in-progress, so a repo-wide group let another branch's push drop a
+# release commit's publish. Branches write different paths; the push retry below covers their races.
 concurrency:
-  group: bundle-artifacts
+  group: bundle-artifacts-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -74,7 +77,7 @@ jobs:
           git commit -m "release artifact: ${REF_NAME} @ ${HEAD_SHA}"
           # Default-token pushes don't retrigger workflows; the retry covers a concurrent
           # publish from another branch's push landing between our fetch and push.
-          for attempt in 1 2 3; do
+          for attempt in 1 2 3 4 5; do
             if git push origin HEAD:bundle-artifacts; then
               echo "Published release artifact for ${REF_NAME} @ ${HEAD_SHA} (attempt $attempt)."
               exit 0
@@ -86,5 +89,5 @@ jobs:
               git rebase --abort 2>/dev/null || true
             fi
           done
-          echo "::error::Could not push the release artifact after 3 attempts."
+          echo "::error::Could not push the release artifact after 5 attempts."
           exit 1
