@@ -580,6 +580,7 @@ private void _ndPreflight(Long id, List changes, Map marked = null) {
         List ids = projectedOrder.collect { projectedActions.get(it) }.findAll { it instanceof Map && it.rule != null && !it.containsKey('tokens') }*.rule*.toString()
         if (_nmEntry(stored, '0') && _nrHandle(id).getSetting('useST') == true) ids << '0'
         // Live: Rule Machine draws no label for an action added before a half-built Required Expression is rewritten.
+        // An action's expression keeps to the same order.
         List rewritten = changes.takeWhile { !(it.part in ['action', 'terminator']) }.findAll { it.part in ['required', 'expression'] }.collect { it.part == 'required' ? '0' : it.value.id.toString() }
         (ids.unique() - rewritten).each { evalId ->
             try { _nmTokens(_nmEntry(stored, evalId) as List, before.capabsfalse instanceof Map ? before.capabsfalse : [:]) }
