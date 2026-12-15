@@ -995,41 +995,55 @@ def toolUpdateHubMesh(args) {
 }
 
 def toolGetModes() {
-    def currentMode = location.mode
-    def modes = location.modes?.collect { [id: it.id.toString(), name: it.name] }
-    def modeManager = null
-    // Enrich with per-mode icon + Mode Manager state from the HTTP surface (the SDK exposes
-    // neither). Best-effort: fall back to the SDK list if /modes/json can't be read.
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        def parsed = _modesJson()
+        if (!(parsed instanceof Map)) {
+            return [success: false, error: parsed, note: "The hub may be busy or restarting; retry hub_list_modes in a few seconds."]
+        }
+        def currentModeId = parsed.currentModeId?.toString()
+        def modes = parsed.modes.collect { m ->
+            def entry = [id: m?.id?.toString(), name: m?.name, icon: m?.icon]
+            if (m instanceof Map && m.containsKey("conditions")) entry.conditions = m.conditions
+            entry
+        }
+        def result = [currentMode: modes.find { it.id == currentModeId }?.name, currentModeId: currentModeId, modes: modes]
+        // A payload without the manager keys must not read as "manager unset".
+        if (parsed.containsKey("selectedModeManager") || parsed.containsKey("modeManagerAppId")) {
+            def modeManager = [selected: parsed.selectedModeManager, appId: parsed.modeManagerAppId?.toString(),
+                               legacyAppId: parsed.legacyModeManagerAppId?.toString(),
+                               easyModeManagerAppId: parsed.easyModeManagerAppId?.toString()]
+            // The Integrated Mode Manager's per-mode conditions, whichever manager is selected ({} when none).
+            try {
+                def craw = hubInternalGet("/modes/easyModeManager/json")
+                def conditions = craw ? new groovy.json.JsonSlurper().parseText(craw) : null
+                if (conditions instanceof Map) modeManager.easyConditions = conditions
+                else {
+                    mcpLog("warn", "modes", "Integrated Mode Manager conditions did not come back as an object")
+                    modeManager.easyConditionsUnavailable = true
+                }
+            } catch (Exception ce) {
+                mcpLog("warn", "modes", "Integrated Mode Manager conditions unreadable: ${ce.message}")
+                modeManager.easyConditionsUnavailable = true
+            }
+            result.modeManager = modeManager
+        }
+        return result
+    }.call(null)
+}
+
+// GET /modes/json, the Modes page's own read: the parsed Map, or a String saying why it is unusable.
+private _modesJson() {
     try {
         def raw = hubInternalGet("/modes/json")
         def parsed = raw ? new groovy.json.JsonSlurper().parseText(raw) : null
-        if (parsed instanceof Map) {
-            if (parsed.modes instanceof List) {
-                modes = parsed.modes.collect { [id: it?.id?.toString(), name: it?.name, icon: it?.icon] }
-            }
-            // Only surface modeManager when the payload actually carries it -- a Map that lacks the
-            // manager keys (an error envelope, or a firmware shape change) must NOT yield an all-null
-            // block that masks the read as "manager unset".
-            if (parsed.containsKey("selectedModeManager") || parsed.containsKey("modeManagerAppId")) {
-                modeManager = [selected: parsed.selectedModeManager, appId: parsed.modeManagerAppId?.toString(),
-                               easyModeManagerAppId: parsed.easyModeManagerAppId?.toString()]
-                // The Integrated/built-in Mode Manager's per-mode conditions live at a separate endpoint
-                // that's independent of which manager is selected (returns {} when none are set). Read it
-                // best-effort so callers see the current automation conditions.
-                try {
-                    def craw = hubInternalGet("/modes/easyModeManager/json")
-                    if (craw) modeManager.easyConditions = new groovy.json.JsonSlurper().parseText(craw)
-                } catch (Exception ce) {
-                    mcpLog("debug", "modes", "Integrated Mode Manager conditions unreadable (omitted from modeManager): ${ce.message}")
-                }
-            }
-        }
+        if (parsed instanceof Map && parsed.modes instanceof List) return parsed
+        mcpLog("warn", "modes", "/modes/json did not come back as an object with a modes list")
+        return "The hub's mode list (/modes/json) did not come back as an object with a modes list."
     } catch (Exception e) {
-        mcpLog("warn", "modes", "Could not read /modes/json (using SDK mode list): ${e.message}")
+        mcpLog("warn", "modes", "Could not read /modes/json: ${e.message}")
+        return "Could not read the hub's mode list (/modes/json): ${e.message}".toString()
     }
-    def result = [currentMode: currentMode, modes: modes]
-    if (modeManager != null) result.modeManager = modeManager
-    return result
 }
 
 // Resolve a mode id or name to its numeric SDK id; null if no match.
@@ -1076,7 +1090,7 @@ def toolManageMode(args) {
             try { return _modeDelete(modeId) }
             finally { _nfForgetAllApps(before.toString(), 'mode', modeId) }
         case "activate":
-            return _modeActivate(args?.mode?.toString()?.trim())
+            return _modeActivate(args?.mode)
         default:
             throw new IllegalArgumentException("Unknown action '${action}'. Valid: create, rename, delete, activate.")
     }
@@ -1117,84 +1131,170 @@ private _modeDelete(modeId) {
     }
 }
 
-private _modeActivate(String modeName) {
-    if (!modeName) throw new IllegalArgumentException("mode (the mode name to activate) is required")
-    def mode = location.modes?.find { it.name.equalsIgnoreCase(modeName) }
-    if (!mode) {
-        def available = location.modes?.collect { it.name }
-        throw new IllegalArgumentException("Mode '${modeName}' not found. Available: ${available}")
-    }
-    def previousMode = location.mode
-    location.setMode(mode.name)
-    return [success: true, action: "activate", previousMode: previousMode, newMode: mode.name,
-            note: "Verify the active mode with hub_list_modes (setMode is a fire-and-return SDK call)."]
+// Activates the way the Modes page does (POST /location/mode/update {modeId}), then reads the active mode back.
+private _modeActivate(target) {
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        def s = target?.toString()?.trim()
+        if (!s) throw new IllegalArgumentException("mode (the id or name of the mode to activate) is required")
+        def modeId = _resolveModeId(s)
+        if (modeId == null) {
+            throw new IllegalArgumentException("Mode '${s}' not found. Available: ${location.modes?.collect { it.name }}")
+        }
+        def name = location.modes?.find { it?.id == modeId }?.name
+        def previousMode = location.mode
+        def result = [success: true, action: "activate", previousMode: previousMode, newMode: name, modeId: modeId.toString()]
+        def failed = [success: false, action: "activate", previousMode: previousMode, requestedMode: name, modeId: modeId.toString()]
+        if (previousMode == name) {
+            result.note = "'${name}' was already the active mode; nothing was sent.".toString()
+            return result
+        }
+        String sendError = null
+        boolean unanswered = false
+        try {
+            def reply = _modePost("/location/mode/update", [modeId: (modeId instanceof Number) ? modeId : (modeId.toString() as Long)])
+            if (reply instanceof Map && (reply.success == false || reply._unparseable)) {
+                sendError = reply.message ?: reply.error
+                unanswered = reply._unparseable == true
+                mcpLog("warn", "modes", "activate mode ${modeId}: /location/mode/update reported: ${sendError}")
+            }
+        } catch (Exception e) {
+            sendError = e.message
+            unanswered = true
+            mcpLog("warn", "modes", "activate mode ${modeId}: /location/mode/update failed: ${e.message}")
+        }
+        def after = _modesJson()
+        String sent = sendError ? " (the request reported: ${sendError})" : ""
+        if (!(after instanceof Map)) {
+            return failed + [outcomeUnknown: true, error: "The change to '${name}' was attempted${sent} but the active mode could not be read back: ${after}".toString(),
+                             note: "Check the active mode with hub_list_modes; activating the same mode again is safe."]
+        }
+        def nowId = after.currentModeId?.toString()
+        if (nowId == modeId.toString()) return result
+        def nowName = after.modes.find { it?.id?.toString() == nowId }?.name
+        return failed + (unanswered ? [outcomeUnknown: true] : [:]) + [activeMode: nowName, activeModeId: nowId,
+                         error: "The hub did not switch to '${name}'${sent}; '${nowName}' is active.".toString(),
+                         note: (sendError ? "" : "A Mode Manager or rule may have changed the mode straight back. ") + "Check with hub_list_modes before retrying."]
+    }.call(null)
 }
 
 def toolSetModeManager(args) {
-    def manager = args?.manager?.toString()?.trim()?.toLowerCase()
-    def conditions = args?.conditions
-    if (!manager && conditions == null) {
-        throw new IllegalArgumentException("Pass 'manager' (builtIn|legacy|app) and/or 'conditions' (Integrated Mode Manager per-mode conditions, from hub_list_modes.modeManager.easyConditions).")
-    }
-    def result = [success: true]
-    if (manager) {
-        def wireByKey = [builtin: "builtIn", legacy: "legacy", app: "app"]
-        def wire = wireByKey.get(manager)
-        if (!wire) throw new IllegalArgumentException("manager must be one of builtIn, legacy, app")
-        try {
-            def raw = hubInternalGet("/modes/setModeManager/${wire}")
-            def parsed = null
-            try { parsed = raw ? new groovy.json.JsonSlurper().parseText(raw) : null } catch (Exception ignore) { }
-            result.manager = wire
-            if (!(parsed instanceof Map && parsed.success == true)) {
-                result.success = false
-                result.error = (parsed instanceof Map ? (parsed.message ?: parsed.error) : null) ?: "/modes/setModeManager did not report success"
-            }
-        } catch (Exception e) {
-            mcpLogError("modes", "setModeManager ${wire} failed", e)
-            return [success: false, error: "Set mode manager failed: ${e.message}", note: "Verify Hub Security credentials."]
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        def manager = args?.manager?.toString()?.trim()?.toLowerCase()
+        def conditions = args?.conditions
+        if (!manager && conditions == null) {
+            throw new IllegalArgumentException("Pass 'manager' (builtIn|legacy|app) and/or 'conditions' (Integrated Mode Manager per-mode conditions, from hub_list_modes.modeManager.easyConditions).")
         }
-    }
-    // If a manager switch was requested and failed, don't apply conditions into whatever manager is
-    // still active -- that would be a confusing partial apply.
-    if (manager && result.success != true) {
-        result.note = "Manager selection failed; conditions were not applied. Read state with hub_list_modes."
+        if (conditions != null && !(conditions instanceof Map)) {
+            throw new IllegalArgumentException("conditions must be a JSON object, the shape of hub_list_modes.modeManager.easyConditions. Nothing was changed.")
+        }
+        def wire = [builtin: "builtIn", legacy: "legacy", app: "app"].get(manager)
+        if (manager && !wire) throw new IllegalArgumentException("manager must be one of builtIn, legacy, app")
+        // The hub answers success for a manager that is not installed, and then runs none. It also stores any condition key.
+        def current = _modesJson()
+        if (!(current instanceof Map)) {
+            return [success: false, error: "${current} Nothing was changed.".toString(), note: "Retry after a few seconds."]
+        }
+        def appIdKey = [legacy: "legacyModeManagerAppId", app: "modeManagerAppId"].get(wire)
+        if (appIdKey && !(current.get(appIdKey) as Long)) {
+            throw new IllegalArgumentException("No Mode Manager app of type '${wire}' is installed, so selecting it would leave the hub with no Mode Manager. Nothing was changed.")
+        }
+        // Switching managers enables the chosen Mode Manager app and disables the other.
+        if (wire && wire != current.selectedModeManager) {
+            [current.modeManagerAppId, current.legacyModeManagerAppId].each { _requireUnprotectedAppMutation(it, "switch Mode Managers, because that enables or disables this app") }
+        }
+        if (conditions != null) {
+            def known = current.modes.collectMany { [it.id.toString(), "alt-${it.id}".toString()] } + ["exitAway"]
+            def unknown = conditions.keySet().collect { it.toString() } - known
+            // The hub keeps a deleted mode's conditions, so a block read from it and sent back whole can carry them.
+            if (unknown) {
+                try {
+                    def stored = new groovy.json.JsonSlurper().parseText(hubInternalGet("/modes/easyModeManager/json") ?: "null")
+                    if (stored instanceof Map) unknown -= stored.keySet()
+                } catch (Exception e) {
+                    mcpLog("warn", "modes", "Integrated Mode Manager conditions unreadable: ${e.message}")
+                }
+            }
+            if (unknown) {
+                throw new IllegalArgumentException("Unknown conditions key(s): ${unknown.join(', ')}. Use a mode id, alt-<modeId> or exitAway; the mode ids are ${current.modes.collect { "${it.id} (${it.name})" }.join(', ')}. Nothing was changed.")
+            }
+        }
+        def result = [success: true]
+        if (manager) {
+            try {
+                def raw = hubInternalGet("/modes/setModeManager/${wire}")
+                def parsed = null
+                try { parsed = raw ? new groovy.json.JsonSlurper().parseText(raw) : null }
+                catch (Exception pe) { mcpLog("warn", "modes", "setModeManager ${wire} answered with something other than JSON: ${pe.message}") }
+                result.manager = wire
+                if (!(parsed instanceof Map && parsed.success == true)) {
+                    result.success = false
+                    if (!(parsed instanceof Map)) { result.outcomeUnknown = true; result.response = raw?.take(300) }
+                    result.error = (parsed instanceof Map ? (parsed.message ?: parsed.error) : null) ?: "/modes/setModeManager did not report success"
+                }
+            } catch (Exception e) {
+                mcpLogError("modes", "setModeManager ${wire} failed", e)
+                return [success: false, outcomeUnknown: true, error: "Set mode manager failed: ${e.message}",
+                        note: "The switch may or may not have landed${conditions != null ? '; the conditions were not applied' : ''}. Check hub_list_modes before retrying."]
+            }
+        }
+        // If a manager switch was requested and failed, don't apply conditions into whatever manager is
+        // still active -- that would be a confusing partial apply.
+        if (manager && result.success != true) {
+            result.note = "The hub did not confirm the manager selection${conditions != null ? '; the conditions were not applied' : ''}. Read the state with hub_list_modes before retrying."
+            return result
+        }
+        if (conditions != null) {
+            try {
+                def cres = hubInternalPostJson("/modes/easyModeManager/json", groovy.json.JsonOutput.toJson(conditions))
+                if (cres instanceof Map && cres.success == true) {
+                    result.conditionsUpdated = true
+                } else {
+                    result.success = false
+                    if (!(cres instanceof Map) || cres._unparseable) result.outcomeUnknown = true
+                    result.conditionsError = (cres instanceof Map ? (cres.message ?: cres.error) : null) ?: "Integrated Mode Manager conditions update did not report success"
+                }
+            } catch (Exception e) {
+                mcpLogError("modes", "easyModeManager update failed", e)
+                result.success = false
+                result.outcomeUnknown = true
+                result.conditionsError = "Integrated Mode Manager conditions update failed: ${e.message}"
+            }
+        }
+        if (result.success == false) {
+            result.error = result.conditionsError
+            if (manager) result.partial = true
+            result.note = (manager ? "The Mode Manager was set to ${result.manager}, but its conditions update was not confirmed. " : "") + "Read the state with hub_list_modes, then retry with conditions only."
+            return result
+        }
+        result.note = "Read current manager state + conditions with hub_list_modes (modeManager block)."
         return result
-    }
-    if (conditions != null) {
-        try {
-            def cres = hubInternalPostJson("/modes/easyModeManager/json", groovy.json.JsonOutput.toJson(conditions))
-            if (cres instanceof Map && cres.success == true) {
-                result.conditionsUpdated = true
-            } else {
-                result.success = false
-                result.conditionsError = (cres instanceof Map ? (cres.message ?: cres.error) : null) ?: "Integrated Mode Manager conditions update did not report success"
-            }
-        } catch (Exception e) {
-            mcpLogError("modes", "easyModeManager update failed", e)
-            result.success = false
-            result.conditionsError = "Integrated Mode Manager conditions update failed: ${e.message}"
-        }
-    }
-    result.note = "Read current manager state + conditions with hub_list_modes (modeManager block)."
-    return result
+    }.call(null)
 }
 
 def toolGetHsmStatus() {
-    def hsmStatus = location.hsmStatus
-    def hsmAlerts = location.hsmAlert
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        def status = location.hsmStatus
+        if (status == null) return [status: null, note: _hsmMissingNote()]
+        def result = [status: status]
+        // HSM sends an alert only as a location event, and location.hsmAlert stays null, so read the hub's event list (newest first).
+        try {
+            def events = new groovy.json.JsonSlurper().parseText(hubInternalGet("/logs/eventsJson"))
+            def alert = events.find { it.name == "hsmAlert" }
+            result.lastAlert = !alert ? null : [value: alert.value, date: alert.date,
+                                                description: _devicePublicAttributeValue("hsmAlert", stripAppConfigHtml(alert.descriptionText?.toString()))]
+        } catch (Exception e) {
+            mcpLog("warn", "modes", "Could not read HSM alerts from /logs/eventsJson: ${e.message}")
+            result.lastAlertError = "The last alert could not be read, so there may have been one: ${e.message}. Retry, or check hub_get_logs(mode='locationEvents').".toString()
+        }
+        return result
+    }.call(null)
+}
 
-    return [
-        status: hsmStatus,
-        // Interpret a null/empty status so callers don't see a bare null (HSM may
-        // be disabled, or hasn't reported a status yet). Known values: disarmed,
-        // armedAway, armedHome, armedNight.
-        statusText: hsmStatus ?: "unknown — HSM may be disabled or has not reported a status yet",
-        alert: hsmAlerts,
-        // Renamed from the overloaded `modes`: these are the HSM ARM commands for
-        // hub_set_hsm, NOT hub Day/Night/Away location modes (a separate concept).
-        armCommands: ["disarm", "armAway", "armHome", "armNight"]
-    ]
+private String _hsmMissingNote() {
+    return "HSM is not installed or not set up. In the hub UI add it (Apps > Add Built-In App > Hubitat Safety Monitor), choose what it monitors and click Done."
 }
 
 // READ the hub's current network configuration -- the `network` block hub_get_info(includeNetwork=true)
@@ -1295,21 +1395,56 @@ private Map _readHubNetworkSettings() {
     ]
 }
 
-def toolSetHsm(armCommand) {
-    def validCommands = ["armAway", "armHome", "armNight", "disarm"]
-    if (!validCommands.contains(armCommand)) {
-        throw new IllegalArgumentException("Invalid HSM arm command: ${armCommand}. Valid commands: ${validCommands}")
-    }
-
-    // Capture current status BEFORE sending the change event
-    def previousStatus = location.hsmStatus ?: "unknown"
-    sendLocationEvent(name: "hsmSetArm", value: armCommand)
-
-    return [
-        success: true,
-        previousStatus: previousStatus,
-        newMode: armCommand
-    ]
+def toolSetHsm(args) {
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        def cmd = args?.armCommand?.toString()?.trim()
+        def valid = _getAllToolDefinitions_partSystem().find { it.name == "hub_set_hsm" }.inputSchema.properties.armCommand.enum
+        if (!valid.contains(cmd)) {
+            throw new IllegalArgumentException("Invalid HSM arm command: ${cmd}. Valid commands: ${valid.join(', ')}")
+        }
+        def previous = location.hsmStatus
+        if (previous == null) {
+            return [success: false, armCommand: cmd, error: "Hubitat Safety Monitor has no status, so nothing was sent.",
+                    note: _hsmMissingNote()]
+        }
+        def targets = _hsmArmTargets()[cmd]
+        boolean already = targets != null && targets.contains(previous)
+        // allDisarmed stays the status after armAll or armRules, so disarmAll is sent even then.
+        if (already && cmd != "disarmAll") {
+            return [success: true, armCommand: cmd, previousStatus: previous, status: previous,
+                    note: "HSM was already ${previous}; nothing was sent.".toString()]
+        }
+        def protectedIds = _protectedAppIds() - app?.id?.toString()
+        if (protectedIds) {
+            def apps = _collectLiveApps()
+            if (apps == null) {
+                return [success: false, armCommand: cmd, error: "The app list could not be read to check Protected apps. Nothing was sent.", note: "Retry after a few seconds."]
+            }
+            // disarm is not listed: from an armed state, HSM arms its rules on disarm.
+            boolean rulesToo = !(cmd in ["armAway", "armHome", "armNight"])
+            apps.each { id, info ->
+                if (info.type?.toString()?.contains("Safety Monitor") || (rulesToo && info.type == "HSM Rule")) _requireUnprotectedAppMutation(id, "send ${cmd} to HSM", protectedIds)
+            }
+        }
+        sendLocationEvent(name: "hsmSetArm", value: cmd)
+        def status = location.hsmStatus
+        // HSM applies the command asynchronously: poll up to about 2 s for the status it should reach.
+        for (int i = 0; targets != null && i < 8 && !targets.contains(status); i++) {
+            pauseExecution(250)
+            status = location.hsmStatus
+        }
+        def result = [success: true, armCommand: cmd, previousStatus: previous, status: status]
+        if (targets == null || already) result.note = "${cmd} was sent. The HSM status does not show its effect, so it is not confirmed; check the HSM app in the hub UI, or the hsmRules and hsmAlert events in hub_get_logs(mode='locationEvents').".toString()
+        else if (status.toString().startsWith("arming")) result.note = "HSM is in its exit delay and not armed yet; confirm with hub_get_hsm_status."
+        if (targets != null && !targets.contains(status)) {
+            result.success = false
+            result.outcomeUnknown = true
+            result.error = "HSM reports '${status}' after ${cmd}, not ${targets.join(' or ')}.".toString()
+            result.note = "HSM may have refused the command or still be working on it. Check hub_get_hsm_status, and the HSM app in the hub UI, before retrying."
+        }
+        return result
+    }.call(null)
 }
 
 // hub_create_backup (toolCreateHubBackup) + backupResponseSink moved to McpItemBackupsLib
@@ -1575,6 +1710,14 @@ private Map _parseFirmwareCheck(rawText) {
     }
 }
 
+// The location.hsmStatus values that show each hub_set_hsm armCommand has landed. armed*, arming* (an exit delay)
+// and disarmed cover intrusion only; allDisarmed means smoke, water and HSM rules are disarmed too. A command not
+// listed here has no status that shows its effect.
+private Map _hsmArmTargets() {
+    return [armAway: ["armedAway", "armingAway"], armHome: ["armedHome", "armingHome"], armNight: ["armedNight", "armingNight"],
+            disarm: ["disarmed", "allDisarmed"], disarmAll: ["allDisarmed"]]
+}
+
 def _getAllToolDefinitions_partSystem() {
     // The list builds in a closure so its strings live in the closure's own class: the app class is
     // near the JVM 65,535 constant-pool limit.
@@ -1596,12 +1739,12 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_list_modes",
-            description: "List the hub's location modes (with the active one) + Mode Manager state.[[FLAT_TRIM]] Use it to get valid mode names + ids (hub-specific, e.g. Day/Night/Away) before activating/renaming/deleting a mode.[[/FLAT_TRIM]]",
+            description: "List the hub's location modes (id, name, icon), the active mode, and Mode Manager state.[[FLAT_TRIM]] Mode names and ids are hub-specific (e.g. Day/Night/Away): read them here before activating, renaming or deleting a mode.[[/FLAT_TRIM]]",
             inputSchema: [type: "object", properties: [:]]
         ],
         [
             name: "hub_manage_mode",
-            description: """⚠️ Create, rename, delete, or activate a hub location mode. A rename or delete sent to the hub (even one whose reply is lost) drops every kept hub_set_rule / hub_set_native_app form page, so reopen a form in progress afterwards.""",
+            description: """⚠️ Create, rename, delete, or activate a hub location mode. Activating a mode runs every app and rule that triggers on it; the result reports the mode the hub shows afterwards. Delete needs confirm. A rename or delete sent to the hub (even one whose reply is lost) drops every kept hub_set_rule / hub_set_native_app form page, so reopen a form in progress afterwards.[[FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -1609,7 +1752,7 @@ def _getAllToolDefinitions_partSystem() {
                     name: [type: "string", description: "New mode name (create), or the new name (rename)."],
                     mode: [type: "string", description: "Target for rename/delete/activate: id or name (from hub_list_modes)."],
                     icon: [type: "string", description: "OPTIONAL icon for create/rename, e.g. fa-moon."],
-                    confirm: [type: "boolean", description: "REQUIRED for action=delete: true + a backup <24h (hub_create_backup). Confirms a backup <24h + that breaking mode references is intended."],
+                    confirm: [type: "boolean", description: "REQUIRED (true) for delete, with a backup <24h (hub_create_backup): it breaks every app and rule that uses the mode."],
                     args: [type: "object"]
                 ],
                 required: ["action"]
@@ -1617,28 +1760,28 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_set_mode_manager",
-            description: """Configure the hub's Mode Manager — select which manager runs and/or set its per-mode conditions.""",
+            description: """⚠️ Select the Mode Manager (the automation that changes the location mode) and/or replace the Integrated Mode Manager's per-mode conditions.[[FLAT_TRIM]] Read the current state with hub_list_modes first. See hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
-                    manager: [type: "string", enum: ["builtIn", "legacy", "app"], description: "Which Mode Manager to activate."],
-                    conditions: [type: "object", description: "OPTIONAL per-mode conditions keyed by mode id; REPLACES the whole set, so read-modify-write from hub_list_modes. See hub_get_tool_guide(section='hub_admin_write_system')."],
+                    manager: [type: "string", enum: ["builtIn", "legacy", "app"], description: "The manager to run; legacy and app only when installed."],
+                    conditions: [type: "object", description: "REPLACES every condition (keys: mode id, alt-<modeId>, exitAway): edit hub_list_modes.modeManager.easyConditions and send it whole."],
                     args: [type: "object"]
                 ]
             ]
         ],
         [
             name: "hub_get_hsm_status",
-            description: "Get the current HSM (Hubitat Safety Monitor) armed status, any active alert, and the valid HSM arm commands.[[FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]",
+            description: "Get the current HSM (Hubitat Safety Monitor) arm status and its last alert.[[FLAT_TRIM]] status is null when HSM is not set up. See hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]",
             inputSchema: [type: "object", properties: [:]]
         ],
         [
             name: "hub_set_hsm",
-            description: "Set Hubitat Safety Monitor (HSM) arm state. Always verify HSM changed after.",
+            description: "⚠️ Arm or disarm Hubitat Safety Monitor (HSM), or send it another command. This runs the hub's security automations, so confirm with the user first. armAway, armHome, armNight, disarm and disarmAll fail when HSM does not reach that status; the others are sent unconfirmed.[[FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
-                    armCommand: [type: "string", enum: ["armAway", "armHome", "armNight", "disarm"], description: "HSM arm command."],
+                    armCommand: [type: "string", enum: ["armAway", "armHome", "armNight", "disarm", "armAll", "disarmAll", "armRules", "disarmRules", "cancelAlerts"], description: "HSM command."],
                     args: [type: "object"]
                 ],
                 required: ["armCommand"]
@@ -1788,11 +1931,11 @@ def _toolDisplayMeta_partSystem() {
     return [
         // Hub state + modes
         hub_get_info: [title: "Get Hub Info", summary: "Comprehensive hub info: hardware, health, firmware/platform-update status, network, and MCP stats."],
-        hub_list_modes: [title: "List Modes", summary: "List the hub's location modes, the active one, and Mode Manager state."],
-        hub_manage_mode: [title: "Manage Modes", summary: "Create, rename, delete, or activate a hub location mode."],
+        hub_list_modes: [title: "List Modes", summary: "List the hub's location modes with ids and icons, the active one, and Mode Manager state."],
+        hub_manage_mode: [title: "Manage Modes", summary: "Create, rename, delete, or activate a hub location mode, confirming the active mode after an activate."],
         hub_set_mode_manager: [title: "Set Mode Manager", summary: "Pick the Mode Manager and update its per-mode conditions."],
-        hub_get_hsm_status: [title: "Get HSM Status", summary: "Get the current Hubitat Safety Monitor arm status."],
-        hub_set_hsm: [title: "Set HSM Arm Mode", summary: "Arm or disarm Hubitat Safety Monitor."],
+        hub_get_hsm_status: [title: "Get HSM Status", summary: "Get the current Hubitat Safety Monitor arm status and last alert."],
+        hub_set_hsm: [title: "Set HSM Arm Mode", summary: "Arm or disarm Hubitat Safety Monitor, confirming the status it reaches, or send it another command."],
         hub_set_system_settings: [title: "Set System Settings", summary: "Set hub name, time zone, location, zip, temperature scale, dark mode, network config, or dismiss a hub alert."],
         // Hub Mesh (hub-to-hub sharing; NOT the Z-Wave/Zigbee radio mesh)
         hub_get_hub_mesh: [title: "Get Hub Mesh", summary: "Read Hub Mesh config: enabled state, peer hubs, shared and linked devices/variables, sync interval."],

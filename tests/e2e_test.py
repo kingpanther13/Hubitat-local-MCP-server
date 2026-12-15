@@ -15072,12 +15072,54 @@ def updated() {}
     @test("system_tools")
     def test_get_modes(self) -> None:
         result = self.client.call_tool("hub_list_modes")
-        # Should have modes list and currentMode
-        assert result is not None, "hub_list_modes returned None"
-        # Accept various response shapes
-        has_modes = ("modes" in result if isinstance(result, dict) else isinstance(result, list))
-        assert has_modes or "currentMode" in result, \
-            f"hub_list_modes response missing modes/currentMode: {list(result.keys()) if isinstance(result, dict) else type(result)}"
+        assert isinstance(result, dict), f"hub_list_modes returned {type(result).__name__}"
+        modes = result.get("modes")
+        assert isinstance(modes, list) and modes, f"hub_list_modes returned no modes: {sorted(result.keys())}"
+        for m in modes:
+            assert {"id", "name", "icon"} <= set(m.keys()), f"mode entry missing id/name/icon: {m}"
+        current_id = result.get("currentModeId")
+        assert current_id is not None, f"hub_list_modes missing currentModeId: {sorted(result.keys())}"
+        current = next((m for m in modes if str(m.get("id")) == str(current_id)), None)
+        assert current is not None and current.get("name") == result.get("currentMode"), \
+            f"currentMode {result.get('currentMode')!r} does not match currentModeId {current_id!r}: {modes}"
+        mm = result.get("modeManager")
+        if isinstance(mm, dict):
+            assert {"selected", "appId", "legacyAppId", "easyModeManagerAppId"} <= set(mm.keys()), \
+                f"modeManager block missing keys: {mm}"
+            assert "easyConditions" in mm or mm.get("easyConditionsUnavailable") is True, \
+                f"modeManager has neither easyConditions nor easyConditionsUnavailable: {mm}"
+
+        # HSM leg: read the status; never arm a real hub from e2e. When HSM is installed, send the
+        # command for the state it is already in (no change); when it is not, set_hsm must refuse.
+        hsm = self.client.call_tool("hub_get_hsm_status", {})
+        assert isinstance(hsm, dict) and "status" in hsm, f"hub_get_hsm_status shape: {hsm}"
+        assert not {"statusText", "armCommands", "alert"} & set(hsm), f"hub_get_hsm_status still carries dropped keys: {hsm}"
+        # A bad command is refused before the installed check, so this sends nothing on any hub.
+        try:
+            self.client.call_tool("hub_set_hsm", {"armCommand": "bogus"})
+        except McpError as exc:
+            assert "armAway" in str(exc) and "disarmAll" in str(exc), f"bogus HSM command: unexpected error: {exc}"
+        else:
+            raise AssertionError("hub_set_hsm accepted an unknown command")
+        if hsm.get("status") is None:
+            assert "not set up" in (hsm.get("note") or ""), f"no HSM status and no setup note: {hsm}"
+            try:
+                self.client.call_tool("hub_set_hsm", {"armCommand": "disarm"})
+            except McpToolError as exc:
+                assert "nothing was sent" in str(exc), f"set_hsm without HSM: unexpected error: {exc}"
+            else:
+                raise AssertionError("hub_set_hsm succeeded on a hub without HSM")
+        else:
+            assert "lastAlertError" not in hsm and "lastAlert" in hsm, f"HSM alert history not read: {hsm}"
+            same = {"disarmed": "disarm", "allDisarmed": "disarm", "armedAway": "armAway", "armingAway": "armAway",
+                    "armedHome": "armHome", "armingHome": "armHome",
+                    "armedNight": "armNight", "armingNight": "armNight"}.get(hsm.get("status"))
+            if same is None:
+                print(f"    [SKIP] HSM status {hsm.get('status')!r} has no no-change command; set_hsm round-trip skipped")
+            else:
+                rt = self.client.call_tool("hub_set_hsm", {"armCommand": same})
+                assert rt.get("success") is True and rt.get("status") == hsm.get("status"), f"no-change set_hsm: {rt}"
+                assert "nothing was sent" in (rt.get("note") or ""), f"no-change set_hsm should send nothing: {rt}"
 
     @test("system_tools")
     def test_get_network_settings(self) -> None:
@@ -15557,24 +15599,27 @@ def updated() {}
         # FULL live coverage of the mode surface on the sacrificial e2e hub -- proves every
         # capability of hub_manage_mode / hub_list_modes / hub_set_mode_manager by e2e alone
         # (no BAT needed). Organised into numbered PORTIONS so a per-app load-limiter trip can
-        # be pinpointed to a portion in the run log: actions within a portion are spaced ~0.3s
+        # be pinpointed to a portion in the run log: actions within a portion are spaced by STEP
         # and each portion is preceded by a longer pause + a "[MODE PORTION N]" marker.
         # Coverage by portion:
         #   1 create WITH icon -> list read-back asserts name+icon round-trip + modeManager block shape
         #   2 rename (by name) WITH a new icon -> read-back asserts new name landed, old gone, icon changed
         #   3 resolve target by NUMERIC id (rename) + case-insensitive name (activate)
-        #   4 currentMode read-back reflects the activate; restore original active mode
+        #   4 currentMode/currentModeId read-back reflects the activate; restore the original mode by numeric
+        #     id (confirmed result), then activate it again (already active: nothing sent)
         #   5 set_mode_manager applies manager + conditions in ONE call (both asserted)
         #   6 rejection gates (cheap, fail before any hub write): delete-without-confirm, missing/unknown
-        #     action, activate missing/unknown, rename unknown target, invalid manager, no-arg manager
-        #   7 delete WITH confirm -> asserts success + deletedModeId + the mode is gone
+        #     action, activate missing/unknown, rename unknown target, invalid manager, no-arg manager,
+        #     conditions that are not an object or name an unknown mode, and (when the hub reports no such
+        #     app) selecting the app and legacy managers
+        #   7 delete WITH confirm -> asserts success + deletedModeId + the mode is gone; the conditions it leaves can be sent back
         # Every server-app write goes through _mode_call: on an "excessive hub load" block it resets
         # the runtime statistics via the watchdog and retries once (the limiter contract the dispatch
         # tests use) -- coverage is unchanged, only a limited call is retried. The hub is sacrificial +
         # watchdog-recoverable; the runner's startup backup satisfies the delete confirm gate.
-        # NOTE: the SDK fallback in hub_list_modes and the structured create/delete write-FAILURE
-        # contracts need fault injection / firmware-dependent states (a duplicate-name or
-        # delete-current refusal), so they are proven in ToolModeSpec unit tests, not here.
+        # NOTE: the unreadable-/modes/json failure of hub_list_modes, the activate read-back mismatch and
+        # the structured create/delete write-FAILURE contracts need fault injection / firmware-dependent
+        # states (a duplicate-name or delete-current refusal), so they are proven in ToolModeSpec, not here.
         import time as _time
         STEP = 0.2      # spacing between actions inside a portion
         PORTION = 1.0   # pause between portions (keeps a limiter trip localisable to a portion)
@@ -15607,9 +15652,11 @@ def updated() {}
 
         before = _mode_call("hub_list_modes", {}, "list modes (before)")
         original_mode = before.get("currentMode") if isinstance(before, dict) else None
+        original_mode_id = str(before.get("currentModeId")) if isinstance(before, dict) and before.get("currentModeId") is not None else None
         original_mgr = (before.get("modeManager") or {}).get("selected") if isinstance(before, dict) else None
         created_id = None
         mode_deleted = False
+        conds = None
         try:
             # PORTION 1 -- create WITH icon, then read it back (name + icon round-trip via /modes/json)
             print("    [MODE PORTION 1] create + icon round-trip read-back")
@@ -15626,12 +15673,12 @@ def updated() {}
             mm = listed.get("modeManager")
             assert isinstance(mm, dict), f"hub_list_modes missing the modeManager block: {sorted(listed.keys())}"
             assert mm.get("selected") in settable_managers, f"modeManager.selected not a valid manager: {mm}"
-            # easyConditions is a best-effort sub-read (libraries/mcp-system-lib.groovy omits the key
-            # if the separate /modes/easyModeManager/json GET throws), so only assert its SHAPE when
-            # present -- don't fail the whole lifecycle on a transient sub-read miss. The exact
-            # key-presence contract is pinned by ToolModeSpec, not this live test.
+            # easyConditions is a best-effort sub-read: a miss of the separate /modes/easyModeManager/json
+            # GET sets easyConditionsUnavailable instead, so don't fail the lifecycle on a transient miss.
             if "easyConditions" in mm:
                 assert isinstance(mm["easyConditions"], dict), f"easyConditions not an object: {mm}"
+            else:
+                assert mm.get("easyConditionsUnavailable") is True, f"easyConditions missing without the flag: {mm}"
 
             # PORTION 2 -- rename (by name) WITH a new icon, read back the new name + icon
             _time.sleep(PORTION)
@@ -15659,20 +15706,31 @@ def updated() {}
             # PORTION 4 -- currentMode read-back reflects the activate; restore the original active mode
             _time.sleep(PORTION)
             print("    [MODE PORTION 4] currentMode read-back + restore")
-            cur = _mode_call("hub_list_modes", {}, "list modes (current)").get("currentMode")
+            cur_list = _mode_call("hub_list_modes", {}, "list modes (current)")
+            cur = cur_list.get("currentMode")
             assert cur == renamed2, f"currentMode did not reflect the activate (got {cur!r}, expected {renamed2!r})"
-            if original_mode:
+            assert str(cur_list.get("currentModeId")) == created_id, f"currentModeId did not reflect the activate: {cur_list.get('currentModeId')!r}"
+            if original_mode_id:
+                # restore by numeric id: the result is confirmed against the hub's active mode
                 _time.sleep(STEP)
-                _mode_call("hub_manage_mode", {"action": "activate", "mode": original_mode}, "restore active mode")
+                back = _mode_call("hub_manage_mode", {"action": "activate", "mode": original_mode_id}, "restore active mode by id")
+                assert back.get("success") is True and back.get("newMode") == original_mode \
+                    and str(back.get("modeId")) == original_mode_id and back.get("previousMode") == renamed2, \
+                    f"activate by id did not restore the original mode: {back}"
+                _time.sleep(STEP)
+                again = _mode_call("hub_manage_mode", {"action": "activate", "mode": original_mode_id}, "activate the active mode")
+                assert again.get("success") is True and "already" in (again.get("note") or ""), \
+                    f"activating the active mode should send nothing: {again}"
 
             # PORTION 5 -- set_mode_manager: select manager AND set conditions in a SINGLE call
             _time.sleep(PORTION)
             print("    [MODE PORTION 5] set_mode_manager select + conditions (one call)")
             target_mgr = original_mgr if original_mgr in settable_managers else "builtIn"
             conds = (_mode_call("hub_list_modes", {}, "read conditions").get("modeManager") or {}).get("easyConditions")
+            assert isinstance(conds, dict), f"the stored conditions could not be read, so they could not be restored: {conds!r}"
             _time.sleep(STEP)
             both = _mode_call("hub_set_mode_manager",
-                              {"manager": target_mgr, "conditions": conds if conds is not None else {}},
+                              {"manager": target_mgr, "conditions": {**conds, created_id: []}},
                               "set manager + conditions")
             assert both.get("success") is True, f"combined set_mode_manager failed: {both}"
             assert both.get("manager") == target_mgr, f"manager echo wrong: {both}"
@@ -15695,6 +15753,17 @@ def updated() {}
                              "builtIn", "invalid manager value")
             _expect_rejected(lambda: self.client.call_tool("hub_set_mode_manager", {}),
                              "manager", "set_mode_manager with no args")
+            _expect_rejected(lambda: self.client.call_tool("hub_set_mode_manager", {"conditions": [{"type": "time"}]}),
+                             "JSON object", "set_mode_manager conditions not an object")
+            _expect_rejected(lambda: self.client.call_tool("hub_set_mode_manager", {"conditions": {"999999": []}}),
+                             "Unknown conditions key", "set_mode_manager conditions for a mode that does not exist")
+            mgr_block = _mode_call("hub_list_modes", {}, "read installed managers").get("modeManager") or {}
+            for mgr, id_key in (("app", "appId"), ("legacy", "legacyAppId")):
+                if str(mgr_block.get(id_key)) == "0":
+                    _expect_rejected(lambda mgr=mgr: self.client.call_tool("hub_set_mode_manager", {"manager": mgr}),
+                                     "is installed", f"select the {mgr} manager with none installed")
+                else:
+                    print(f"    [SKIP] select an uninstalled {mgr} manager: the hub reports app id {mgr_block.get(id_key)}")
 
             # PORTION 7 -- delete WITH confirm: assert the result (not swallowed) + the mode is gone
             _time.sleep(PORTION)
@@ -15704,12 +15773,22 @@ def updated() {}
             assert str(dl.get("deletedModeId")) == created_id, f"deletedModeId mismatch: {dl} (expected {created_id})"
             _time.sleep(STEP)
             assert renamed2 not in _mode_names(), "mode still present after a confirmed delete"
-            created_id = None
             mode_deleted = True  # the finally sweep has nothing to do
+            # The hub keeps a deleted mode's conditions; the block it returns must still be writable whole.
+            _time.sleep(STEP)
+            kept = (_mode_call("hub_list_modes", {}, "read conditions after delete").get("modeManager") or {}).get("easyConditions")
+            assert isinstance(kept, dict) and created_id in kept, f"the hub no longer keeps a deleted mode's conditions: {kept}"
+            resent = _mode_call("hub_set_mode_manager", {"conditions": kept}, "send the stored conditions back whole")
+            assert resent.get("conditionsUpdated") is True, f"the hub's own conditions block was refused: {resent}"
 
             print(f"    MODE_LIFECYCLE ok -- full surface proven by e2e: icons, id+name(+case) resolution, "
                   f"confirm gate both ways, manager+conditions in one call (manager was: {original_mgr})")
         finally:
+            if conds is not None:
+                try:
+                    _mode_call("hub_set_mode_manager", {"conditions": conds}, "restore conditions")
+                except Exception as exc:
+                    print(f"  [WARN] mode cleanup: restore conditions failed: {exc}")
             # restore the Mode Manager only when the original was a settable option
             if original_mgr in settable_managers:
                 try:

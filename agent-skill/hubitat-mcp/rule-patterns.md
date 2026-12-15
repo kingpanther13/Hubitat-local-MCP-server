@@ -103,7 +103,7 @@ When the hub's location mode changes.
 ```
 
 ### hsm_change
-When Home Security Monitor status changes.
+When Hubitat Safety Monitor status changes.
 
 ```json
 {"type": "hsm_change", "status": "armedAway"}

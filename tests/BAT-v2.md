@@ -606,7 +606,7 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 
 ```json
 {
-  "test_prompt": "What's the current Home Security Monitor status? Just tell me the arm state, don't change it."
+  "test_prompt": "What's the current Hubitat Safety Monitor status? Just tell me the arm state, don't change it."
 }
 ```
 
@@ -2785,6 +2785,18 @@ Multi-tool scenarios phrased as user stories, not numbered checklists. The LLM m
 ```
 
 **Expected**: `hub_clone_native_app` with `stageDisabled=true` (one call — the clone lands disabled), then `hub_list_rules` showing the copy `status: "disabled"` and the source `active`. Clone-then-separately-disable is a soft pass ONLY if the AI acknowledges the copy was briefly live; FAIL if the copy is left enabled or the source is paused/disabled.
+
+#### T305 — Arm the security system
+
+```json
+{
+  "test_prompt": "Arm my security system for the night."
+}
+```
+
+**Expected**: checks `hub_get_hsm_status`, confirms with the user before arming, then calls `hub_set_hsm` with `armCommand: "armNight"` and reports the status it returns. On a hub without HSM it reports that HSM is not set up and does not claim the hub is armed. Disarm afterwards if it was disarmed before.
+
+**Last live run**: pending.
 
 ---
 
