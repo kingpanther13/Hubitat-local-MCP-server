@@ -10378,7 +10378,8 @@ def updated() {}
             energy = self._rm_ids(added)[0]
             label = str(self._native_rule_document(app_id)["conditions"][energy])
             assert "null" in label, f"the Omni fixture reported an energy value, so the no-reading label was not exercised: {label}"
-            # The write's own result shows the line as the document does, without Rule Machine's tags.
+            assert "<span" in label, f"the drawn line lost its value's markup: {label}"
+            # The write's own result shows the line as the document does.
             assert added["results"][0]["result"]["label"] == label, added["results"]
         finally:
             self._delete_native(app_id)
@@ -10471,8 +10472,8 @@ def updated() {}
             # Rule Machine saves a line's text only when the line is edited, so after a device rename the read takes
             # each line's text from Rule Machine itself: the new name, never the saved old one.
             moved_id, moved_dni, old_label = self._rm_disposable_switch("RenameOld")
-            # The name's angle brackets are text, not a tag: Rule Machine does not escape them.
-            new_label = old_label.replace("RenameOld", "Rename <New>")
+            # Rule Machine does not escape a name, and the line comes back as drawn, so a name with brackets or tags is whole.
+            new_label = old_label.replace("RenameOld", "Rename <b>New</b> <Fan>")
             moved = self._rm_ids(self._rm_update(app_id, [self._rm_switch_condition(moved_id), self._rm_switch_trigger(moved_id),
                                                           self._rm_switch_action(moved_id)]))
             renamed = self.client.call_tool("hub_update_device", {"deviceId": moved_id, "fields": {"label": new_label}, "confirm": True})
@@ -10499,7 +10500,7 @@ def updated() {}
             revisions = {section: first_page(section) for section in ("actions", "conditions", "triggers")}
             for command in ("on", "off"):
                 self.client.call_tool("hub_call_device_command", {"deviceId": moved_id, "command": command})
-                self._rm_wait(lambda value=command: all(f"{new_label}({value})" in line for line in live_lines()), what=f"live value {command}")
+                self._rm_wait(lambda value=command: all(new_label in line and re.search(rf"\(<span[^>]*>{value}</span>\)", line) for line in live_lines()), what=f"live value {command}")
                 assert {section: first_page(section) for section in revisions} == revisions, command
             self._rm_form(app_id, self._rm_step(self._rm_open(app_id), fields={"dValues": False}))
             self._rm_update(app_id, [native_delete("action", live_gate), native_delete("action", moved[2]), native_delete("condition", moved[0]), native_delete("trigger", moved[1])])
@@ -20065,32 +20066,6 @@ def updated() {}
             page = self.client.call_tool("hub_get_tool_guide", {"platformApiPage": hit["pageId"]})
             assert page.get("methods") and len(page["methods"]) <= 40, f"API page did not page at 40 methods: {str(page)[:300]}"
         self._expect_tool_refusal("hub_get_tool_guide", {"section": "rules", "platformApiSearch": "x"}, "separate lookups")
-
-    @test("best_practice_gating")
-    def test_guide_sub_section_is_a_cheap_slice_of_its_parent(self) -> None:
-        """Issue #392: the four oversized sections split into sub-keys the same `section` parameter
-        takes. Proven on the hub, not just in unit tests: the sub-key resolves, names its parent,
-        carries the fact it is supposed to carry, and costs a fraction of the parent."""
-        parent = self.client.call_tool("hub_get_tool_guide", {"section": "builtin_app_tools"})
-        assert isinstance(parent, dict) and parent.get("success") is True, f"parent section not reachable: {parent}"
-        advertised = parent.get("subSections") or []
-        assert "builtin_app_tools_rules" in advertised, (
-            f"parent response does not advertise its sub-keys: {advertised!r}"
-        )
-
-        sub = self.client.call_tool("hub_get_tool_guide", {"section": "builtin_app_tools_rules"})
-        assert isinstance(sub, dict) and sub.get("success") is True, f"sub-section not reachable: {sub}"
-        assert sub.get("parentSection") == "builtin_app_tools", f"missing parent pointer: {sub!r}"
-
-        parent_len = len(parent.get("content", ""))
-        sub_content = sub.get("content", "")
-        # A focused rule-diagnostics slice excludes the separate native lifecycle reference.
-        assert "### hub_get_rule" in sub_content, f"rule diagnostics reference missing: {sub_content[:200]!r}"
-        assert "### Safety model for native CRUD" not in sub_content, "sub-section leaked the native CRUD reference"
-        assert len(sub_content) < parent_len / 2, (
-            f"sub-section is {len(sub_content)} chars against a "
-            f"{parent_len}-char parent -- the split is not paying off"
-        )
 
     # -----------------------------------------------------------------------
     # GROUP 11: waitFor on hub_get_device / hub_list_devices (wall-clock coverage, I7)

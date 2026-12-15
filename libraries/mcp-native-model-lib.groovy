@@ -261,19 +261,17 @@ private void _nmRefreshHealth(Long ruleId, Map baseline) {
     if (validated != (baseline.broken == true) || health.broken != validated) throw new IllegalStateException('Native row health was not restored after cancellation')
 }
 
-// Rule Machine's current text for one trigger, condition or action line, as the rule's editor draws it, its tags removed
-// and an action's nesting tabs kept. Rule Machine stores a line's text only when the line is edited, so the stored text
-// goes stale when a device is renamed. A trigger or condition drawn as nothing has lost its device or variable and reads
-// as the editor's marker. Null when Rule Machine gives no text, as for a disabled rule.
+// Rule Machine's current text for one trigger, condition or action line, returned unchanged, markup included: names are
+// not escaped, so no pattern can tell a tag from a name. Rule Machine stores a line's text only when the line is edited,
+// so the stored text goes stale when a device is renamed. A trigger or condition drawn as nothing has lost its device or
+// variable and reads as the editor's marker. Null when Rule Machine gives no text, as for a disabled rule.
 def _nmLineText(handle, kind, line) {
     return { wrapped ->
         def drawn = null
         try { drawn = kind == 'action' ? handle.thisActionLabel(line) : handle.conditionLabelN(line, kind == 'trigger') }
         catch (Exception unread) { return null }
         if (!(drawn instanceof CharSequence)) return null
-        // Only a tag Rule Machine draws goes. It does not escape a name, so a device named "Fan <Office>" keeps its text.
-        String text = drawn.toString().replaceAll(/(?i)<\/?(?:span|div|font|strong|small|br|[abipu])(?:\s+[\w-]+=[^>]*)?\s*\/?>/, '').replaceAll(/\s+$/, '')
-        text ?: (kind == 'action' ? null : "**Broken ${kind.capitalize()}**".toString())
+        drawn.toString().trim() ? drawn.toString() : (kind == 'action' ? null : "**Broken ${kind.capitalize()}**".toString())
     }.call(null)
 }
 

@@ -160,7 +160,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         count('/installedapp/configure/json/100') == 0
     }
 
-    def "brokenRows name each row Rule Machine's labels mark by native id, found from its emptied picker; the OR between triggers takes no row"() {
+    def "brokenRows name each row Rule Machine's labels mark by native id, found from its emptied picker, its text as drawn; the OR between triggers takes no row"() {
         given: "the live rule: a condition (id 1), two Switch triggers (ids 2 and 3, the page joins them with OR), a conditional switch action and a log action, all devices deleted"
         ruleBroken = true
         labels.putAll(trigger: marker('Trigger') + ' OR ' + marker('Trigger'), condition: marker('Condition'), action: 'IF (' + marker('Condition') + ') ' + marker('Action'))
@@ -180,7 +180,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         rows == [[kind: 'trigger', id: '2', setting: 'tDev2', text: '**Broken Trigger**'],
                  [kind: 'trigger', id: '3', setting: 'tDev3', text: '**Broken Trigger**'],
                  [kind: 'condition', id: '1', setting: 'rDev_1', text: '**Broken Condition**'],
-                 [kind: 'action', id: '1', setting: 'onOffSwitch.1', text: 'IF (**Broken Condition**) **Broken Action**']]
+                 [kind: 'action', id: '1', setting: 'onOffSwitch.1', text: labels.action + '\n']]
     }
 
     def "a device setting that still names a device, or names a row the rule does not hold, is not a marked row"() {
@@ -207,8 +207,8 @@ class ToolRuleHealthSpec extends ToolSpecBase {
 
         expect:
         script._rmCheckRuleHealth(100).brokenRows == [[kind: 'condition', id: '2', setting: 'relDevice_2', text: '**Broken Condition**'],
-                                                      [kind: 'action', id: '3', setting: 'foo2.3', text: '**Broken Action**'],
-                                                      [kind: 'action', id: '4', setting: 'a_b.4', text: '**Broken Action**']]
+                                                      [kind: 'action', id: '3', setting: 'foo2.3', text: marker('Action') + '\n'],
+                                                      [kind: 'action', id: '4', setting: 'a_b.4', text: marker('Action') + '\n']]
     }
 
     def "an emptied picker in a kind Rule Machine's labels do not mark is not listed: a row being built, or a spare condition"() {
@@ -231,7 +231,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         seed(100, [actionList: ['1'], actions: ['1': [method: 'getLogMsg', cond: '1']]], [:], [setting('logmsg.1', 'textarea', null, 'gated')])
 
         expect:
-        script._rmCheckRuleHealth(100).brokenRows == [[kind: 'action', id: null, text: 'IF (**Broken Condition**) Log: gated']]
+        script._rmCheckRuleHealth(100).brokenRows == [[kind: 'action', id: null, text: labels.action]]
     }
 
     def "each marked line with no emptied picker is its own row, so two of one kind are told apart"() {
@@ -240,8 +240,8 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         seed(100, [actionList: ['1', '2', '3'], actions: ['1': [method: 'getLogMsg', cond: '1'], '2': [method: 'getLogMsg'], '3': [method: 'getLogMsg', cond: '2']]])
 
         expect:
-        script._rmCheckRuleHealth(100).brokenRows == [[kind: 'action', id: null, text: 'IF (**Broken Condition**) Log: first'],
-                                                      [kind: 'action', id: null, text: 'IF (**Broken Condition**) Log: second']]
+        script._rmCheckRuleHealth(100).brokenRows == [[kind: 'action', id: null, text: 'IF (' + marker('Condition') + ') Log: first'],
+                                                      [kind: 'action', id: null, text: 'IF (' + marker('Condition') + ') Log: second']]
     }
 
     @spock.lang.Unroll
@@ -261,8 +261,8 @@ class ToolRuleHealthSpec extends ToolSpecBase {
 
         where:
         state | redact | expected
-        'on'  | null   | ['IF (**Broken Condition**) GET http://x.test/api?apikey=***redacted (password)***&mode=on', 'IF (**Broken Condition**) Lock: setCode(1, ***redacted (password)***, Guest)']
-        'off' | false  | ['IF (**Broken Condition**) GET http://x.test/api?apikey=SECRETKEY&mode=on', 'IF (**Broken Condition**) Lock: setCode(1, 482913, Guest)']
+        'on'  | null   | ['IF (' + marker('Condition') + ') GET http://x.test/api?apikey=***redacted (password)***&mode=on', 'IF (' + marker('Condition') + ') Lock: setCode(1, ***redacted (password)***, Guest)']
+        'off' | false  | ['IF (' + marker('Condition') + ') GET http://x.test/api?apikey=SECRETKEY&mode=on', 'IF (' + marker('Condition') + ') Lock: setCode(1, 482913, Guest)']
     }
 
     @spock.lang.Unroll
@@ -272,7 +272,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         seed(100, [actionList: ['1'], actions: ['1': [method: 'getHttp', cond: '1']]])
 
         expect:
-        script._rmCheckRuleHealth(100).brokenRows*.text == ['IF (**Broken Condition**) GET ' + masked]
+        script._rmCheckRuleHealth(100).brokenRows*.text == ['IF (' + marker('Condition') + ') GET ' + masked]
 
         where:
         separator              | url                                  | masked
@@ -377,7 +377,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         then:
         h.broken == false
         h.ok == false
-        h.brokenRows == [[kind: 'condition', id: '1', setting: 'rDev_1', text: '**Broken Condition**'], [kind: 'action', id: null, text: "IF (**Broken Condition**) Log: 'gated'"]]
+        h.brokenRows == [[kind: 'condition', id: '1', setting: 'rDev_1', text: '**Broken Condition**'], [kind: 'action', id: null, text: labels.action]]
         h.issues == ["Rule Machine marks 2 row(s) on the rule's page (brokenRows) but does not call the rule broken; an update that marks no new row is allowed."]
         h.checkErrors == []
     }
@@ -390,12 +390,12 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         seed(100, [capabstrue: ['1': 'Old lamp turns on', '2': 'Old variable']], [:], [setting('tDev1', 'capability.switch', [])])
 
         expect:
-        script._rmCheckRuleHealth(100).brokenRows == [[kind: 'trigger', id: null, text: 'Variable gone **Broken Trigger**'],
+        script._rmCheckRuleHealth(100).brokenRows == [[kind: 'trigger', id: null, text: 'Variable gone ' + marker('Trigger')],
                                                       [kind: 'trigger', id: '1', setting: 'tDev1'] + shown]
 
         where:
         given                                                                              | shown
-        "New lamp turns on <span class='text-hubitat-danger'>**Broken Trigger**</span>"    | [text: 'New lamp turns on **Broken Trigger**']
+        "New lamp turns on <span class='text-hubitat-danger'>**Broken Trigger**</span>"    | [text: "New lamp turns on <span class='text-hubitat-danger'>**Broken Trigger**</span>"]
         null                                                                               | [:]
     }
 
@@ -407,8 +407,8 @@ class ToolRuleHealthSpec extends ToolSpecBase {
                    '3': [method: 'getLogMsg', indent: '\t']]], [:], [setting('onOffSwitch.1', 'capability.switch', [])])
 
         expect:
-        script._rmCheckRuleHealth(100).brokenRows == [[kind: 'action', id: null, text: 'IF (**Broken Condition** [FALSE]) THEN'],
-                                                      [kind: 'action', id: '1', setting: 'onOffSwitch.1', text: '**Broken Action**']]
+        script._rmCheckRuleHealth(100).brokenRows == [[kind: 'action', id: null, text: "IF (${marker('Condition')}<span class='text-hubitat-warning'> [FALSE]</span>) THEN".toString()],
+                                                      [kind: 'action', id: '1', setting: 'onOffSwitch.1', text: lineTexts['action:1'].toString()]]
 
         where:
         disabled << [['1'], []]
@@ -429,14 +429,14 @@ class ToolRuleHealthSpec extends ToolSpecBase {
     }
 
     def "a row with two dead pickers does not hide another marked line of its kind"() {
-        given: "trigger 1 compares two deleted devices; trigger 2 uses a deleted variable, so it has no picker"
+        given: "trigger 1 compares two deleted devices; trigger 2 uses a deleted variable, so it has no picker, and its line, drawn first, holds trigger 1's whole marker"
         ruleBroken = true
-        labels.trigger = marker('Trigger') + '\nVariable gone ' + marker('Trigger') + '\n'
+        labels.trigger = 'Variable gone ' + marker('Trigger') + '\n' + marker('Trigger') + '\n'
         seed(100, [capabstrue: ['1': 'Temp above Other', '2': 'Old variable']], [:],
              [setting('tDev1', 'capability.temperatureMeasurement', []), setting('reltDevice1', 'capability.temperatureMeasurement', [])])
 
         expect:
-        script._rmCheckRuleHealth(100).brokenRows == [[kind: 'trigger', id: null, text: 'Variable gone **Broken Trigger**'],
+        script._rmCheckRuleHealth(100).brokenRows == [[kind: 'trigger', id: null, text: 'Variable gone ' + marker('Trigger')],
                                                       [kind: 'trigger', id: '1', setting: 'reltDevice1', text: '**Broken Trigger**'],
                                                       [kind: 'trigger', id: '1', setting: 'tDev1', text: '**Broken Trigger**']]
     }
@@ -449,7 +449,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         seed(100, [actionList: ['1'], actions: ['1': [method: 'getHttp']]], [:], [setting('onOffSwitch.1', 'capability.switch', [])])
 
         expect:
-        script._rmCheckRuleHealth(100).brokenRows*.text == ["**Broken Action** GET http://x.test/api?apikey=${shown}&mode=on".toString()]
+        script._rmCheckRuleHealth(100).brokenRows*.text == [marker('Action') + " GET http://x.test/api?apikey=${shown}&mode=on\n"]
 
         where:
         state | redact | shown

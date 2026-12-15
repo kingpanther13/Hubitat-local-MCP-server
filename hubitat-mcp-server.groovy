@@ -11022,12 +11022,13 @@ Map _rmMarkedRows(handle, Map compiled, List settings) {
     if (labels.containsValue(null)) throw new IllegalStateException('they gave no text, as for a disabled rule')
     Map marks = labels.collectEntries { kind, text -> [(kind): text.toString().findAll(marker).size()] }
     Map lock = _ruleLockParams(settings.collectEntries { [(it.name?.toString()): it.value] })
-    // Each marked line of a label, its markup removed, with the key it is compared by across a write: the same line without
-    // the live values Rule Machine draws in spans of their own ("(off)", " FALSE"), which change with no edit.
+    // Each marked line of a label as drawn (a disabled line's closing tags follow its line break and stay with it), with the
+    // key it is compared by across a write: the same line without the live values Rule Machine draws in spans of their own
+    // ("(off)", " FALSE"), which change with no edit.
     Map lines = labels.collectEntries { kind, text ->
-        [(kind): text.toString().split(/(?i)<br\s*\/?>|\n/).findAll { it =~ marker }.collect { line ->
+        [(kind): text.toString().split(/(?i)<br\s*\/?>/)*.findAll(/[^\n]+(?:\n(?:<\/\w+>)+)?/).flatten().findAll { it =~ marker }.collect { line ->
             [text: line, key: line.replaceAll(/\(<span\b[^>]*>(?!\s*\*\*Broken)[^<]*<\/span>\)|<span\b[^>]*>(?!\s*\*\*Broken)[^<]*<\/span>/, '')].collectEntries { name, drawn ->
-                [(name): _ruleSecretsMasked(drawn.replaceAll(/(?i)<\/?(?:span|div|font|strong|small|br|[abipu])(?:\s+[\w-]+=[^>]*)?\s*\/?>/, '').trim(), lock)] }
+                [(name): _ruleSecretsMasked(drawn, lock)] }
         }]
     }
     def state = handle.getState()
@@ -11063,7 +11064,7 @@ Map _rmMarkedRows(handle, Map compiled, List settings) {
         def held = kind == 'condition' ? inUse : (kind == 'action' ? compiled.actionList : (stored instanceof Map ? stored.keySet() : null))
         if (!(id in (held ?: [])*.toString())) return
         Map row = [kind: kind, id: id, setting: setting.name]
-        String text = _nmLineText(handle, kind, id)?.trim()
+        String text = _nmLineText(handle, kind, id)
         if (text != null) row.text = _ruleSecretsMasked(text, lock)
         rows << row
     }
@@ -11071,13 +11072,12 @@ Map _rmMarkedRows(handle, Map compiled, List settings) {
     List loose = []
     lines.each { kind, found ->
         List free = new ArrayList(found)
-        // Each row found by id, however many of its pickers are empty, takes one line: the one that reads the same, else
-        // one that holds its text or, for text of several lines, is part of it.
+        // Each row found by id, however many of its pickers are empty, takes one line: of those that hold its text or, for
+        // text of several lines, are part of it, the closest in length (a blank row's bare marker is in every marked line).
         List byId = rows.findAll { it.kind == kind }.unique(false) { it.id }
         byId.findAll { it.text }.each { row ->
-            int taken = free.findIndexOf { it.text == row.text }
-            if (taken < 0) taken = free.findIndexOf { it.text.contains(row.text) || row.text.contains(it.text) }
-            if (taken >= 0) free.remove(taken)
+            def taken = free.findAll { it.text.contains(row.text) || row.text.contains(it.text) }.min { Math.abs(it.text.length() - row.text.length()) }
+            if (taken) free.remove(taken)
         }
         int extra = found.size() - byId.size()
         // A marked kind whose lines went unsplit still lists one row.
@@ -12928,7 +12928,7 @@ Every action on a Rule Machine rule clicks the rule's own page button (`runActio
 `health` has the same shape here, in hub_set_rule's read and in the update pre-check:
 
 - `ruleFormat` says what was inspected: `rm` (any Rule Machine rule or Button Rule) / `vrb-graph` / `vrb-classic` / `basic-rule` / `button-controller` / `classic-app`.
-- **Rule Machine**: `broken` comes from the rule's own broken() check alone (a Rule Machine 5.1 rule or Button Rule; an older rule type reports its stored flag): the check behind the `*BROKEN*` name the Automations list shows once the rule's page is opened, so a rule whose trigger device was deleted reads broken before then. `brokenRows` (`[{kind: trigger|action|condition, id, setting, text?}]`, Rule Machine 5.1 rules and Button Rules; `[]` for other types) lists the rows Rule Machine's own label methods mark (`**Broken Condition**` and the like). Rule Machine marks a condition whose device was deleted without calling the rule broken, so such a rule reads `broken:false`, `ok:false` and an issue naming the marked rows. The marker gives the row's kind; `id` is its native id, the one hub_set_rule changes and operation:'form' use (trigger 2 is `tDev2`), found from the device setting that lost its device (`setting`); `text` is its current text, left out when Rule Machine gives none. A marked condition with an emptied device setting is listed by its id while the rule uses it, and with `id: null` once nothing does (for example after an action moved off it). A marked row with no emptied device setting (a deleted variable, or an action gated on a marked condition) is listed as `{kind, id: null, text}`, one per marked line; a secret-named URL query parameter and a lock code (setCode) parameter in any `text` read as the redaction marker while Hide passwords and credentials is on. `brokenRows` is null when it was not listed because the rule's compiled state, settings or label methods went unread (as on a disabled rule); checkErrors says which. `disabledActions` and `disabledTriggers` (native ids of rows switched off; `[]` when none), `structuralIssues` (the IF/Repeat block and expression check hub_set_rule runs) and `privateBoolean`.
+- **Rule Machine**: `broken` comes from the rule's own broken() check alone (a Rule Machine 5.1 rule or Button Rule; an older rule type reports its stored flag): the check behind the `*BROKEN*` name the Automations list shows once the rule's page is opened, so a rule whose trigger device was deleted reads broken before then. `brokenRows` (`[{kind: trigger|action|condition, id, setting, text?}]`, Rule Machine 5.1 rules and Button Rules; `[]` for other types) lists the rows Rule Machine's own label methods mark (`**Broken Condition**` and the like). Rule Machine marks a condition whose device was deleted without calling the rule broken, so such a rule reads `broken:false`, `ok:false` and an issue naming the marked rows. The marker gives the row's kind; `id` is its native id, the one hub_set_rule changes and operation:'form' use (trigger 2 is `tDev2`), found from the device setting that lost its device (`setting`); `text` is its current text as Rule Machine draws it, markup included, left out when Rule Machine gives none. A marked condition with an emptied device setting is listed by its id while the rule uses it, and with `id: null` once nothing does (for example after an action moved off it). A marked row with no emptied device setting (a deleted variable, or an action gated on a marked condition) is listed as `{kind, id: null, text}`, one per marked line; a secret-named URL query parameter and a lock code (setCode) parameter in any `text` read as the redaction marker while Hide passwords and credentials is on. `brokenRows` is null when it was not listed because the rule's compiled state, settings or label methods went unread (as on a disabled rule); checkErrors says which. `disabledActions` and `disabledTriggers` (native ids of rows switched off; `[]` when none), `structuralIssues` (the IF/Repeat block and expression check hub_set_rule runs) and `privateBoolean`.
 - **Visual Rules Builder**: the engine's own verdict, a graph rule's `validationErrors` (broken when non-empty), and its pause state from its builder, with the rule's own name as `label`.
 - **Other apps** (Basic Rule, Button Controller, Room Lighting, user and community apps): label, red-X flag and the state flags below; `broken` is null.
 - `paused`, `stopped` and `privateBoolean` come from the app's state on its App Status page. A Rule Machine rule with no `paused` or `stopped` entry reads `false`, and so does a Basic Rule with no `paused` entry; for an app whose state has no flag, or when the status page cannot be read, the name's "(Paused)" or "(Stopped)" decoration is used. `privateBoolean` has no such fallback. An entry stored as neither true nor false reads null with a `checkErrors` entry. `label` has the decoration removed. `disabled` is the red-X flag.

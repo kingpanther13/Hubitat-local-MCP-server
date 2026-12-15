@@ -185,8 +185,6 @@ class NativeDocumentsSpec extends ToolSpecBase {
         given:
         String text = ('\u263a"\\\n' * 90)
         nativeState.capabsfalse = ['1': text, '2': text, '3': text]
-        // The trailing line break goes, as the one Rule Machine ends a line with.
-        String shown = text.trim()
         ['1', '2', '3'].each { lineTexts['conditionLabelN:' + it + ':false'] = text }
         def unpaged = script.toolGetRuleDocument([ruleId: 42, sections: ['conditions']])
         script.metaClass._responseSizeLimitBytes = { -> 5000 }
@@ -203,7 +201,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         JsonOutput.toJson(unpaged).getBytes('UTF-8').length < 5000 - 1024
         JsonOutput.toJson(script.jsonRpcResult(0, [content: [[type: 'text', text: JsonOutput.toJson(unpaged)]]])).getBytes('UTF-8').length > 5000 - 1024
         pages.size() > 1
-        pages.collectEntries { it.conditions } == ['1': shown, '2': shown, '3': shown]
+        pages.collectEntries { it.conditions } == ['1': text, '2': text, '3': text]
         pages.collectMany { it.conditions.keySet().toList() } == ['1', '2', '3']
         pages.every { result ->
             JsonOutput.toJson(script.jsonRpcResult(0, [content: [[type: 'text', text: JsonOutput.toJson(result)]]])).getBytes('UTF-8').length <= 5000 - 1024
@@ -1125,7 +1123,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         then:
         result.success == true
         result.broken == false
-        result.brokenRowsBefore == [[kind: 'condition', id: '4', setting: 'rDev_4', text: '**Broken Condition**'], [kind: 'action', id: null, text: "IF (**Broken Condition**) Log: 'gated'"]]
+        result.brokenRowsBefore == [[kind: 'condition', id: '4', setting: 'rDev_4', text: '**Broken Condition**'], [kind: 'action', id: null, text: 'IF (' + marker('Condition') + ") Log: 'gated'"]]
         backups == [42]
         events.contains('action')
     }
@@ -1141,7 +1139,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         !result.success
         result.partial
         result.error.contains('The write adds rows Rule Machine marks broken: action (2 marked, 1 before)')
-        result.brokenRowsBefore == [[kind: 'condition', id: null, text: '**Broken Condition**'], [kind: 'action', id: null, text: '**Broken Condition**']]
+        result.brokenRowsBefore == [[kind: 'condition', id: null, text: marker('Condition')], [kind: 'action', id: null, text: marker('Condition')]]
         backups == [42]
         !events.any { it instanceof Map && it.path == '/installedapp/update/json' }
     }
@@ -1772,11 +1770,11 @@ class NativeDocumentsSpec extends ToolSpecBase {
         backups == [42]
     }
 
-    def 'a condition or trigger label in the per-change results reads without tags, as in the document'() {
-        expect: "a comparison is not a tag, and a result with no label is left as it is"
+    def 'a condition or trigger label in the per-change results comes back as Rule Machine drew it, as in the document'() {
+        expect:
         script._ndMaskResults([results: [[part: 'condition', result: [success: true, label: "Temp <5> A(<span class='text-color'>72</span>) is < 70.0"]],
                                          [part: 'action', result: [success: true, id: '4']], [part: 'order', result: null]]], [names: [], codes: []]) ==
-            [results: [[part: 'condition', result: [success: true, label: 'Temp <5> A(72) is < 70.0']],
+            [results: [[part: 'condition', result: [success: true, label: "Temp <5> A(<span class='text-color'>72</span>) is < 70.0"]],
                        [part: 'action', result: [success: true, id: '4']], [part: 'order', result: null]]]
     }
 
@@ -2319,8 +2317,8 @@ class NativeDocumentsSpec extends ToolSpecBase {
         then:
         !result.success
         result.partial
-        result.error.contains("The write adds rows Rule Machine marks broken: action ('IF (**Broken Condition**) Log: 'second'')")
-        result.brokenRowsBefore == [[kind: 'action', id: null, text: "IF (**Broken Condition**) Log: 'first'"]]
+        result.error.contains("The write adds rows Rule Machine marks broken: action ('IF (${marker('Condition')}) Log: 'second'')")
+        result.brokenRowsBefore == [[kind: 'action', id: null, text: 'IF (' + marker('Condition') + ") Log: 'first'"]]
         result.note.startsWith('Every change was written, but a check after the write failed, so Done was not pressed. Do not send the changes again')
     }
 
@@ -2363,7 +2361,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
         then:
         result.success == true
-        result.brokenRowsBefore == [[kind: 'condition', id: '4', setting: 'rDev_4', text: '**Broken Condition**'], [kind: 'action', id: null, text: "IF (**Broken Condition**) Log: 'gated'"]]
+        result.brokenRowsBefore == [[kind: 'condition', id: '4', setting: 'rDev_4', text: '**Broken Condition**'], [kind: 'action', id: null, text: 'IF (' + marker('Condition') + ") Log: 'gated'"]]
     }
 
     def 'an update reads the rule labels once before its write and runs no second health check for its read-back'() {
@@ -2418,29 +2416,19 @@ class NativeDocumentsSpec extends ToolSpecBase {
         labelCalls == [['thisActionLabel', '3'], ['thisActionLabel', '1']]
     }
 
-    def 'the markup Rule Machine wraps a disabled or broken line in is removed, its nesting tab kept'() {
+    def 'each line comes back as Rule Machine draws it: markup, nesting tab, line break and a name that holds tags'() {
         given: 'the live shape of a disabled action: a danger span around an italic line that ends in a line break'
         staleRule()
         lineTexts['thisActionLabel:3'] = "<span class='text-hubitat-danger'><i>Off: New name\n</i></span>"
         lineTexts['thisActionLabel:1'] = "\t<span class='text-hubitat-danger'><i>Log: 'New name'\n</i></span>"
-        lineTexts['conditionLabelN:4:false'] = "<span class='text-hubitat-danger'>**Broken Condition**</span>"
+        lineTexts['conditionLabelN:4:false'] = "Fan <b>Office</b> <Den>(<span class='text-color'>on</span>) is < 70 "
+        lineTexts['conditionLabelN:5:true'] = "<span class='text-hubitat-danger'>**Broken Trigger**</span>"
         when:
-        def document = script.toolGetRuleDocument([ruleId: 42, sections: ['actions', 'conditions']])
+        def document = script.toolGetRuleDocument([ruleId: 42, sections: ['actions', 'conditions', 'triggers']])
         then:
-        document.actions*.label == ['Off: New name', "\tLog: 'New name'"]
-        document.conditions == ['4': '**Broken Condition**']
-    }
-
-    def 'only tags are removed: a comparison and a device label with angle brackets stay whole'() {
-        given:
-        staleRule()
-        lineTexts['conditionLabelN:4:false'] = "Sw <5> Fan <Office> <B side>(<span class='text-color'>on</span>) is on"
-        lineTexts['thisActionLabel:3'] = '<b>IF</b> (Temp of A is < 70 AND Temp of B is > 60) THEN'
-        when:
-        def document = script.toolGetRuleDocument([ruleId: 42, sections: ['actions', 'conditions']])
-        then:
-        document.conditions == ['4': 'Sw <5> Fan <Office> <B side>(on) is on']
-        document.actions[0].label == 'IF (Temp of A is < 70 AND Temp of B is > 60) THEN'
+        document.actions*.label == [lineTexts['thisActionLabel:3'], lineTexts['thisActionLabel:1']]
+        document.conditions == ['4': lineTexts['conditionLabelN:4:false']]
+        document.triggers == ['5': lineTexts['conditionLabelN:5:true']]
     }
 
     @spock.lang.Unroll
@@ -3308,7 +3296,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
         then:
         result.success == true
-        result.brokenRowsBefore == (marked ? [[kind: 'action', id: null, text: "IF (**Broken Condition**) Log: 'gated'"]] : null)
+        result.brokenRowsBefore == (marked ? [[kind: 'action', id: null, text: labels.action]] : null)
         where:
         markup                                                        | marked
         "<span class='text-hubitat-danger'>**Broken Condition**</span>" | true
