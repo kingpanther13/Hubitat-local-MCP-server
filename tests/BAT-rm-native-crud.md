@@ -1820,7 +1820,7 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: The `hub_set_native_app(operation='update', appId, args={fields: {comments: ...}})` write succeeds and `configPageError` is null/absent — specifically it must NOT contain "For input string: \"updateRule\"". Its page renders no Done until the rule is complete, so the fields are saved as the page posts them and no `updateRule` button click fires. Post-test invariant: [INV-1] no `configPageError` after the edit.
+**Expected**: The `hub_set_native_app(operation='update', appId, args={fields: {comments: ...}})` write succeeds and `configPageError` is absent — specifically, no error containing "For input string: \"updateRule\"". Its page renders no Done until the rule is complete, so the fields are saved as the page posts them and no `updateRule` button click fires. Post-test invariant: [INV-1] no `configPageError` after the edit.
 
 ### T455 — Create a Button Rule through its controller via appType=button_rule (issue #185 item 2)
 
@@ -1832,9 +1832,9 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 }
 ```
 
-**Expected**: `hub_set_native_app(operation='create', args={appType: 'button_rule', controllerId, buttonNumber: 1, event: 'pushed'})` (no `name`) returns `success: true` with the rule's `appId` and `controllerId`, and the trigger auto-seeded (Button, button 1, pushed). The rule renders (NOT the broken "Cannot set property '1' on null object" orphan a bare createchild produces). `hub_set_rule(operation='update', ruleId=<appId>, args={changes: [<log action>]})` authors the action (RM-wire-format). Post-test invariant: [INV-1] the button rule's no `configPageError`. Teardown deletes the controller (cascading to the grandchild rule) and the device.
+**Expected**: `hub_set_native_app(operation='create', args={appType: 'button_rule', controllerId, buttonNumber: 1, event: 'pushed'})` (no `name`) returns `success: true` with the rule's `appId` and `controllerId`, and the trigger auto-seeded (Button, button 1, pushed). The rule renders (NOT the broken "Cannot set property '1' on null object" orphan a bare createchild produces). `hub_set_rule(operation='update', ruleId=<appId>, args={changes: [<log action>]})` authors the action (RM-wire-format). Post-test invariant: [INV-1] no `configPageError` on the button rule. Teardown deletes the controller (cascading to the grandchild rule) and the device.
 
-**Last live run**: 2026-12-14, a C-7 test hub (firmware 2.5.3.149) running commit 786a23ac, driven by a fresh AI client given the prompt plus the controller's ID and which connector to use: pass -- the create returned the rule's `appId` with the button 1 pushed trigger seeded and a backup of the controller, `hub_set_rule` update added the log action, and the rule read back healthy with its page rendering no error.
+**Last live run**: 2026-12-15, a C-7 test hub (firmware 2.5.3.149) running commit c3680467, driven by one fresh AI client that ran the setup prompt and then got the test prompt as the runner contract words it: pass -- the create returned the rule's `appId` with the button 1 pushed trigger seeded, one `hub_set_rule` update added the log action, and the rule read back healthy with no `configPageError`. Pre-edit backups were off on the hub for that run; with them on, a second create at the same commit returned a backup of the controller with `reason: 'pre-native-create'` and the controller named as the app.
 
 ### T456 — hub_get_rule reads a new rule's document, health and local variables (issue #254)
 
