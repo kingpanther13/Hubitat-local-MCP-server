@@ -1584,6 +1584,13 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'mid-paragraph empty bullet' | 'Then:\n-\n  ```\nx'                    | 'Then:\n-\n  ```\nx\n  ```'
         'empty bullet, then text'    | '-\nfoo\n  ```\nx'                      | '-\nfoo\n  ```\nx\n  ```'
         'a spaced horizontal rule'   | '- - -\ntext\n  ```json\n{}'            | '- - -\ntext\n  ```json\n{}\n  ```'
+        // A rule also ends a quote or an item, so the text after it is an ordinary paragraph.
+        'rule ends a quote'          | '> foo\n---\ntext\n2. x\n   ```\ny'     | '> foo\n---\ntext\n2. x\n   ```\ny\n   ```'
+        'rule ends an item'          | '- foo\n***\ntext\n2. x\n   ```\ny'     | '- foo\n***\ntext\n2. x\n   ```\ny\n   ```'
+        // An underlined heading ends its paragraph, so any number may start the next list.
+        'item after a === heading'   | 'Intro\n===\n2. item\n   ```\nout'      | 'Intro\n===\n2. item\n   ```\nout'
+        'item after a -- heading'    | 'Intro\n--\n2. item\n   ```\nout'       | 'Intro\n--\n2. item\n   ```\nout'
+        '=== with no paragraph'      | '===\n2. item\n   ```\nout'             | '===\n2. item\n   ```\nout\n   ```'
         'nested bullets'             | '- - x\n    ```\n    y'                 | '- - x\n    ```\n    y\n    ```'
     }
 
@@ -2295,6 +2302,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             '/devices?key=status&limit=5',
             'sort by key=label, then',
             'auth=bob',
+            '/x?auth=none&key=status',
             'signature=none',
             // A quoted flag word holds no credential.
             '"signature":"none"',
@@ -2307,6 +2315,10 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'statusCode: 404',
             'errorCode=E42',
             'zipCode: 90210',
+            'status code: 404',
+            'lock code: unset',
+            'lock codes: missing after a reboot',
+            'lockCodes:\nnothing was returned',
             '{"countryCode":"44"}',
             '{"code": 404}',
             '{"command":"setLevel","parameters":[1,"50"]}',
@@ -2483,6 +2495,17 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'setCode [1, 4834, Guest]'                 | '4834'               | 'setCode [1, <redacted>, Guest]'
         'setCode(1, 4822, Guest)'                  | '4822'               | 'setCode(1, <redacted>, Guest)'
         'lock.setCode(2,"4825","Bob")'             | '4825'               | 'lock.setCode(2,"<redacted>","Bob")'
+        'setCode(1, \\"4835\\")'                   | '4835'               | 'setCode(1, \\"<redacted>\\")'
+        'setCode(1, \\\\\\"4836\\\\\\", Bob)'      | '4836'               | 'setCode(1, \\\\\\"<redacted>\\\\\\", Bob)'
+        'setCode [\\"1\\", \\"4837\\"]'            | '4837'               | 'setCode [\\"1\\", \\"<redacted>\\"]'
+        // A code key written as words.
+        'lock code: 4838 now'                      | '4838'               | 'lock code: <redacted> now'
+        'The front door code = 4839'               | '4839'               | 'The front door code = <redacted>'
+        'pin code: 4840'                           | '4840'               | 'pin code: <redacted>'
+        'alarm-code: 4841'                         | '4841'               | 'alarm-code: <redacted>'
+        'pass code: 4842'                          | '4842'               | 'pass code: <redacted>'
+        // A digit far into a quoted PIN.
+        'pin="' + 'a' * 65 + ' 4843"'              | '4843'               | 'pin="<redacted>"'
     }
 
     @Unroll
@@ -2552,6 +2575,10 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'single-quoted brace' | "lockCodes: {'1':{'name':'}}','code':'1234'}} tail"                                               | ['1234']                 | 'lockCodes: <redacted> tail'
         'apostrophes in names' | "lockCodes: {1={name=O'Brien, code=1234}, 2={name=D'Arcy, code=5678}} tail"                      | ['1234', '5678']         | 'lockCodes: <redacted> tail'
         'a bare value'   | 'lockCodes: abc123 next'                                                                                  | ['abc123']               | 'lockCodes: <redacted> next'
+        'object on the next line' | 'lockCodes:\n{"1":{"name":"Front","code":"1234"}} tail'                                  | ['1234', 'Front']        | 'lockCodes:\n<redacted> tail'
+        'string on the next line' | '"lockCodes":\r\n  "{\\"1\\":{\\"code\\":\\"1234\\"}}", "lock":"locked"'                | ['1234']                 | '  "<redacted>", "lock":"locked"'
+        'value on the next line' | 'lockCodes:\n  1234,5678 tail'                                                           | ['1234', '5678']         | 'lockCodes:\n  <redacted> tail'
+        'key as words'   | 'lock codes: {"1":{"name":"Front","code":"1234"}} tail'                                           | ['1234', 'Front']        | 'lock codes: <redacted> tail'
         'code elsewhere' | 'lockCodes: {"1":{"code":"7890"}} and the reply {"code": 404}'                                         | ['7890']                 | 'lockCodes: <redacted> and the reply {"code": 404}'
     }
 
@@ -2603,6 +2630,9 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'signature=fake_Sig'             | 'fake_Sig'      | 'signature=<redacted>'
         'key=abcdefghijklmnopq'          | 'abcdefghijklmnopq' | 'key=<redacted>'
         '/x?key=fakeK1&mode=on'          | 'fakeK1'        | '/x?key=<redacted>&mode=on'
+        // In a URL query, auth and the signature names take any value; key still needs the shape.
+        '/x?auth=secretword&mode=on'     | 'secretword'    | '/x?auth=<redacted>&mode=on'
+        '/x?mode=on&sig=secretword'      | 'secretword'    | '/x?mode=on&sig=<redacted>'
     }
 
     @Unroll
@@ -2712,6 +2742,11 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'queries'                     | '?a=1&token='                     | ''
         'code words'                  | 'userpin'                         | ''
         'URL passwords'               | 'a://u:p@'                        | ''
+        'setCode backslashes'         | '\\'                            | 'setCode(1,' + ('\\' * 10000) + 'x)'
+        'lockCodes over lines'        | 'lockCodes:\n'                   | ''
+        'spaced lock codes'           | 'lock codes:'                     | ''
+        'open quoted PINs'            | 'pin="a'                          | ''
+        'query signatures'            | '?sig=a&auth='                    | ''
     }
 
     @Unroll
@@ -2736,6 +2771,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'setCode code' | '{"command":"setCode","parameters":[1,"' + ('a' * 20000) + '"]}' | '{"command":"setCode","parameters":[1,"<redacted>"]}'
         'row name'     | '{"name":"' + ('a_' * 10000) + 'b","value":"on"}'          | '{"name":"' + ('a_' * 10000) + 'b","value":"on"}'
         'PIN'          | 'pin="1' + ('a' * 20000) + '" here'                        | 'pin="<redacted>" here'
+        'PIN digit last' | 'pin="' + ('a ' * 10000) + '1" here'                    | 'pin="<redacted>" here'
         'URL password' | 'https://u:' + ('a' * 20000) + '@h/x'                      | 'https://u:<redacted>@h/x'
     }
 
@@ -2817,6 +2853,28 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         then: 'an agent-supplied field lands in a markdown bullet, so it cannot open a section'
         result.report.contains('- **LLM / client:** Claude Code ## Environment')
         result.report.readLines().count { it == '## Environment' } == 1
+    }
+
+    @Unroll
+    def "a ruleId whose lookup fails is flattened and scrubbed (#label)"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+        String ruleId = '42\n## Forged token=fakeRule1'
+        if (thrown) childAppsList << new Expando(id: ruleId, getRuleData: { -> throw new IllegalStateException("no rule: ${ruleId}") })
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([ruleId: ruleId, privacyMode: 'public']))
+
+        then:
+        result.report.contains('- **Rule ID:** 42 ## Forged token=<redacted>\n')
+        !result.report.contains('\n## Forged')
+        !result.report.contains('fakeRule1')
+
+        where:
+        label       | thrown
+        'not found' | false
+        'throws'    | true
     }
 
     def "a settings snapshot that throws renders one unavailable line instead of failing the report"() {

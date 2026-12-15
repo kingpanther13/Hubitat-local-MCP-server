@@ -484,6 +484,8 @@ private String _bugReportProse(String text) {
         String open = null
         String openPrefix = ""
         boolean paragraph = false
+        // A horizontal rule (- - -, * * *) is not a list.
+        String rule = /(?:(?:\*[ \t]*+){3,}+|(?:-[ \t]*+){3,}+|(?:_[ \t]*+){3,}+)$/
         normalized.split("\n", -1).each { String line ->
             boolean blank = !line.trim()
             List cs = open != null ? fenceContainers : containers
@@ -518,7 +520,7 @@ private String _bugReportProse(String text) {
                 paragraph = false
             } else if (matched < cs.size()) {
                 String rest = line.substring(_mdSkipSpace(line, pos, col)[0])
-                if (paragraph && !blank && !(rest =~ /^(?:>|`{3}|~{3}|#{1,6}(?:[ \t]|$)|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$))/)) return
+                if (paragraph && !blank && !(rest =~ /^(?:>|`{3}|~{3}|#{1,6}(?:[ \t]|$)|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)|${rule})/)) return
                 containers = cs.take(matched)
             }
             boolean fresh = false
@@ -529,18 +531,17 @@ private String _bugReportProse(String text) {
             while (true) {
                 List ws = _mdSkipSpace(line, pos, col)
                 if (ws[1] - col > 3 || ws[0] >= line.length()) break
-                String rest = line.substring(ws[0])
-                // A horizontal rule (- - -, * * *) is not a list.
-                if (ws[0] >= ruleFrom && rest =~ /^(?:(?:\*[ \t]*+){3,}+|(?:-[ \t]*+){3,}+|(?:_[ \t]*+){3,}+)$/) {
-                    paragraph = false
-                    return
-                }
-                if (rest.startsWith(">")) {
+                if (line.charAt(ws[0]) == ('>' as char)) {
                     containers << -1
                     List after = _mdSkipSpace(line, ws[0] + 1, ws[1] + 1, ws[1] + 2)
                     pos = after[0]
                     col = after[1]
                 } else {
+                    String rest = line.substring(ws[0])
+                    if (ws[0] >= ruleFrom && rest =~ /^${rule}/) {
+                        paragraph = false
+                        return
+                    }
                     String marker = rest.find(/^(?:[-*+]|\d{1,9}[.)])(?=[ \t]|$)/)
                     if (marker == null) break
                     if (interrupts && !fresh && (!rest.substring(marker.length()).trim() || marker.length() > 1 && !(marker ==~ /0*1[.)]/))) break
@@ -568,7 +569,9 @@ private String _bugReportProse(String text) {
                 paragraph = false
                 return
             }
-            paragraph = rest && (indentedCode ? paragraph && !fresh : !(rest =~ /^#{1,6}(?:[ \t]|$)/))
+            // A heading, whether # or underlined with = or -, ends the paragraph.
+            paragraph = rest && (indentedCode ? paragraph && !fresh :
+                !(rest =~ /^#{1,6}(?:[ \t]|$)/) && !(paragraph && !fresh && rest =~ /^(?:=++|-++)[ \t]*+$/))
         }
         return open == null ? normalized : normalized + "\n" + openPrefix + open
     }.call(null)
@@ -678,7 +681,7 @@ private Map _bugReportRuleInfo(args) {
     if (!args.ruleId) return null
     try {
         def childApp = getChildAppById(args.ruleId)
-        if (!childApp) return [id: args.ruleId, lookupError: "no custom MCP rule has this id"]
+        if (!childApp) return [id: _bugReportField(args.ruleId), lookupError: "no custom MCP rule has this id"]
         def ruleData = childApp.getRuleData()
         return [
             id: args.ruleId,
@@ -691,8 +694,8 @@ private Map _bugReportRuleInfo(args) {
             executionCount: ruleData.executionCount ?: 0
         ]
     } catch (Throwable e) {
-        mcpLog("warn", "bug-report", "_bugReportRuleInfo: getRuleData(${args.ruleId}) failed (${e.message}) — id may not refer to a custom MCP rule")
-        return [id: args.ruleId, lookupError: e.message ?: e.toString()]
+        mcpLog("warn", "bug-report", "_bugReportRuleInfo: getRuleData(${_bugReportField(args.ruleId)}) failed (${_bugReportField(e.message)}) — id may not refer to a custom MCP rule")
+        return [id: _bugReportField(args.ruleId), lookupError: _bugReportField(e.message ?: e.toString())]
     }
 }
 
@@ -953,8 +956,9 @@ private String _bugReportScrubSecrets(String text) {
         // (escaped to any depth) ends at its opener's quote with no extra backslash before it, or at
         // the line end if left open. An object or a list ends at its matching bracket, two levels deep,
         // either kind nested in the other; one nested deeper or left open runs to the last closing
-        // bracket of its opener's kind in the text, or to its end. Any other value runs to whitespace.
-        String lockCodesKey = /(?i)${start}(lock_?codes\\*["']?[ \t]*[:=][ \t]*)/
+        // bracket of its opener's kind in the text, or to its end. Any other value runs to whitespace;
+        // prose may follow the key too, so on the next line such a value needs a digit.
+        String lockCodesKey = /(?i)${start}(lock[ _-]?codes\\*["']?[ \t]*[:=]\s*+)/
         out = out.replaceAll(/${lockCodesKey}((\\*)(["']))(?:(?!(?<!\\)\3\4)[^\n])*+((?<!\\)\3\4)?/, '$1$2<redacted>$5')
         // A quoted string inside is one unit, so a brace or bracket in a name does not end the value.
         // It may be in single quotes where it fills a key or a value, or in JSON escaped once or twice,
@@ -962,17 +966,17 @@ private String _bugReportScrubSecrets(String text) {
         String flat = /(?:(?<!\\)"[^"\\]*+(?:\\[\s\S][^"\\]*+)*+"|(?<!\\)\\"(?:\\{4}|\\{3}"|(?!\\")[^\n])*+\\"|\\{3}"(?:\\{8}|\\{7}"|(?!\\{3}")[^\n])*+\\{3}"|\\"(?:(?!\\")[^\n])*+\\"|\\"|(?<=[\[{:, ])'[^'\n]*+'(?=[ \t]*[,:\]}])|[^\[\]{}"])/
         String inner = /[\[{](?:${flat}|[\[{]${flat}*+[\]}])*+[\]}]/
         out = out.replaceAll(/${lockCodesKey}(?:[\[{](?:${flat}|${inner})*+[\]}]|\{(?:[^}]*+\})*+(?:(?<!\})[\s\S]*+)?|\[(?:[^\]]*+\])*+(?:(?<!\])[\s\S]*+)?)/, '$1<redacted>')
-        out = out.replaceAll(/${lockCodesKey}${notFlag}(?![\[{"'\\]|<redacted>)\S++/, '$1<redacted>')
+        out = out.replaceAll(/(?i)${start}(lock_?codes\\*["']?[ \t]*[:=](?:[ \t]*|\s*+(?=\S{0,64}?\d)))${notFlag}(?![\[{"'\\]|<redacted>)\S++/, '$1<redacted>')
         // A device attribute is printed as a {name, dataType, value} row, so a lock code or PIN sits in
         // the value (or currentValue) of a row whose name says so, plain or escaped JSON, the name
         // before or after it, on one line or several. The run between them stays inside the row and is
         // bounded, so a long paste stays linear.
         // A compound PIN or code key (userPin, HSMPIN, master_pin, lockUserCode) names a credential too;
-        // a code key with any other head (statusCode, zipCode) does not. The cost: a board pin
-        // (ledPin: 13) is hidden.
+        // a code key with any other head (statusCode, zipCode) does not. The words may be apart (lock
+        // code, pin-code). The cost: a board pin (ledPin: 13) is hidden.
         String codeWords = "(?:lock|user|alarm|access|door|master|admin|guest|entry|security|keypad|arm|disarm|unlock|hsm)"
-        String codeKeys = /[a-z0-9]*?${codeWords}_?(?:codes?|pins?(?:_?codes?)?)|(?-i:[a-zA-Z][a-zA-Z0-9]*(?:Pin|(?<=[a-z0-9])PIN))(?:_?codes?|s)?/
-        String rowName = /(?:pins?(?:_?codes?)?|pass_?code|password|passwd|pwd|${codeKeys}|[a-z0-9][a-z0-9_]*_pins?)/
+        String codeKeys = /[a-z0-9]*?${codeWords}[ _-]?(?:codes?|pins?(?:_?codes?)?)|(?-i:[a-zA-Z][a-zA-Z0-9]*(?:Pin|(?<=[a-z0-9])PIN))(?:_?codes?|s)?/
+        String rowName = /(?:pins?(?:[ _-]?codes?)?|pass[ _-]?code|password|passwd|pwd|${codeKeys}|[a-z0-9][a-z0-9_]*_pins?)/
         String rowValue = /(?:(\2")(?:(?!(?<!\\)\2")[^\n])*+((?<!\\)\2")?|[^\s,}\]\\"]++)/
         out = out.replaceAll(/(?i)((?<!\\)(\\*)"name\2"[ \t]*:[ \t]*\2"${rowName}\2"(?:(?!\2"(?:current)?value\2"[ \t]*:)[^{}]){0,256}+\2"(?:current)?value\2"[ \t]*:[ \t]*)${rowValue}/, '$1$3<redacted>$4')
         out = out.replaceAll(/(?i)((?<!\\)(\\*)"(?:current)?value\2"[ \t]*:[ \t]*)(?!\2"<redacted>)${rowValue}(?=(?:(?!\2"name\2")[^{}]){0,256}+\2"name\2"[ \t]*:[ \t]*\2"${rowName}\2")/, '$1$3<redacted>$4')
@@ -984,7 +988,7 @@ private String _bugReportScrubSecrets(String text) {
         String paramsLead = /"parameters\2"[ \t]*:\s*+(?:\\*+"[ \t]*+)?${codeArg}/
         out = out.replaceAll(/(?i)((?<!\\)(\\*)"command\2"[ \t]*:[ \t]*\2"setCode\2"(?:(?!\2"parameters\2")[^{}]){0,256}+\2${paramsLead})${codeValue}/, '$1$3<redacted>')
         out = out.replaceAll(/(?i)((?<!\\)(\\*)${paramsLead})${codeValue}(?=(?:(?!\2"command\2")[^{}]){0,256}+\2"command\2"[ \t]*:[ \t]*\2"setCode\2")/, '$1$3<redacted>')
-        out = out.replaceAll(/(?i)((?<![\w$])setCode[ \t]*:?[ \t]*(?:\(|(?=\[))(?:${codeArg}|[^,\[\]{}()\n]{0,32}+,\s*+)["']?)(?!<redacted>)[^\s,()\[\]"']++/, '$1<redacted>')
+        out = out.replaceAll(/(?i)((?<![\w$])setCode[ \t]*:?[ \t]*(?:\(|(?=\[))(?:${codeArg}|[^,\[\]{}()\n]{0,32}+,\s*+)\\*+["']?)(?!<redacted>)(?:[^\s,()\[\]"'\\]|\\++(?!["']))++/, '$1<redacted>')
         // A comma or semicolon inside a value is crossed, unless a space, the end of the text or the
         // next field follows it, so the rest of an inline object survives.
         String sep = /[,;](?=\S)(?!${nextField})/
@@ -995,16 +999,19 @@ private String _bugReportScrubSecrets(String text) {
         // body (user=bob&password=P@ss#1) included, `#` is part of a password. So a query is scrubbed
         // first, up to its `#`. A value opening with an escaped quote is left to the quoted rule.
         // A digit, a marker (+ / = _ ~) or an inner dot, or 16+ characters, is the credential shape a
-        // generic key needs.
+        // generic key needs. In a URL query auth and the signature names take any value but a flag
+        // (?auth=secretword); key still needs the shape, as ?key=status is an ordinary parameter.
+        String v = /[^&\s"',;]/
+        String lead = /${notFlag}(?!\\["']|<redacted>)/
+        String value = /(?:${v}|${sep})++/
         def scrubEquals = { String part ->
-            String v = /[^&\s"',;]/
-            String lead = /${notFlag}(?!\\["']|<redacted>)/
-            String value = /(?:${v}|${sep})++/
             part.replaceAll(/(?i)${start}(${pwKeys})=${lead}(?:${v}|[,;](?=\S))++/, '$1=<redacted>')
                 .replaceAll(/(?i)${start}(${named}|authorization|cookie)=${lead}${value}/, '$1=<redacted>')
                 .replaceAll(/(?i)${start}(signature|sig|auth|key)=${lead}(?=${v}{0,15}?(?:[0-9+\/=_~]|\.${v})|${v}{16})${value}/, '$1=<redacted>')
         }
-        out = scrubEquals(out.replaceAll(/\?[^\s"'#]++/) { String query -> scrubEquals(query) })
+        out = scrubEquals(out.replaceAll(/\?[^\s"'#]++/) { String query ->
+            scrubEquals(query).replaceAll(/(?i)${start}(signature|sig|auth)=${lead}${value}/, '$1=<redacted>')
+        })
         // Escaped JSON ({\"clientSecret\":\"...\"}) gets its own pass: a quote inside such a value is
         // escaped twice (\\\"). The generic rule below pairs that doubled backslash as one escape and
         // takes the \" ending \\\" as the close, leaving the rest of the value behind. Here a doubled
@@ -1073,9 +1080,9 @@ private String _bugReportScrubSecrets(String text) {
         // compound key. A quoted one goes to its closing quote; an unquoted one crosses `#`, and a
         // comma or semicolon as above. The cost: a pin number in prose ("pin: 5") is hidden too;
         // "pin: high" survives.
-        String pinKey = /${start}(pins?|pin_?codes?|pass_?code|${codeKeys})(\\?["']?[ \t]*[:=][ \t]*)/
+        String pinKey = /${start}(pins?|pin[ _-]?codes?|pass[ _-]?code|${codeKeys})(\\?["']?[ \t]*[:=][ \t]*)/
         String quotedPin = /(?:(?!\3)(?:\\[^\r\n]|[^\\\r\n]))/
-        out = out.replaceAll(/(?i)${pinKey}(\\?["'])(?!${flagWord}\3|<redacted>)(?=${quotedPin}{0,64}?[0-9+\/=_~])${quotedPin}*+\3/, '$1$2$3<redacted>$3')
+        out = out.replaceAll(/(?i)${pinKey}(\\?["'])(?!${flagWord}\3|<redacted>)(?=(?:(?!\3)(?:\\[^\r\n]|[^\\\r\n0-9+\/=_~]))*+[0-9+\/=_~])${quotedPin}*+\3/, '$1$2$3<redacted>$3')
         String pinValue = /[^\s"'&,;})\]\\]/
         out = out.replaceAll(/(?i)${pinKey}(\\?["']?)${notFlag}(?!<redacted>)(?=${pinValue}{0,15}?(?:[0-9+\/=_~]|\.${pinValue})|${pinValue}{16})(?:${pinValue}|${sep})++/, '$1$2$3<redacted>')
         // Keep the scheme word and whatever follows the credential (a closing quote, a URL). Two

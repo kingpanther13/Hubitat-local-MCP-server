@@ -15905,6 +15905,13 @@ def updated() {}
             "curl -d 'user=e2e&password=fa#fake30x9'\n"
             '{"userPIN":"fake31x9"} "passcode":"fa1#fake32x9"\n'
             "if (token == null) next33\n"
+            # A lockCodes value on the next line, escaped setCode quotes, a key written as words, a
+            # digit far into a quoted PIN, and a letters-only auth value in a URL query.
+            'lockCodes:\n{"1":{"name":"E2E","code":"fake34x9"}} next35\n'
+            'setCode(4, \\"fake35x9\\")\n'
+            "lock code: fake36x9 next36\n"
+            f'pin="{"a" * 65} fake37x9"\n'
+            "https://h.example/y?auth=fakeLetters&mode=on\n"
             "statusCode: 404\n"
             '{\n  "name": "lockCodes",\n  "dataType": "JSON_OBJECT",\n  "value": "fake28Code"\n}\n'
             # Truncated escaped JSON whose value holds an escaped quote, at the end of the text.
@@ -16003,7 +16010,9 @@ def updated() {}
                          "https://e2euser:<redacted>@h.example/x", "lockCode=<redacted>&slot=2",
                          "pin: <redacted>", "lockCodes: <redacted> then it jammed", "token=<redacted>,deviceId=5",
                          '"value":"<redacted>"}', "token=<redacted>#frag",
-                         "lockCodes=<redacted> next21", "lockCodes: <redacted> next34", "rtsp://e2e:<redacted>@192.0.2.5/stream",
+                         "lockCodes=<redacted> next21", "lockCodes: <redacted> next34",
+                         "lockCodes:\n<redacted> next35", r'setCode(4, \"<redacted>\")',
+                         "lock code: <redacted> next36", 'pin="<redacted>"', "y?auth=<redacted>&mode=on", "rtsp://e2e:<redacted>@192.0.2.5/stream",
                          "rtsp://e2e:<redacted>@cam/x", '{"userPin":"<redacted>"}', "alarmCode=<redacted>",
                          '"parameters":[1,"<redacted>","E2E guest"]', "setCode(2, <redacted>, E2E guest)",
                          r'"parameters":"[3,\"<redacted>\",\"E2E guest\"]"', "user=e2e&password=<redacted>'",
@@ -16029,7 +16038,8 @@ def updated() {}
                        "fakeSpaced11x", "fakeSp12", "fk13Lk", "fakeUrlPw14", "fake15Pin",
                        "fake16x", "fake17x", "fake18Code", "fake19x", "fake20Code", "fake21a", "fake21b",
                        "fake22", "fake23", "fake24x9", "fake25x9", "fake26x9", "fake27x9", "fake28Code",
-                       "fake29x9", "fake30x9", "fake31x9", "fake32x9", "fake33x9"):
+                       "fake29x9", "fake30x9", "fake31x9", "fake32x9", "fake33x9",
+                       "fake34x9", "fake35x9", "fake36x9", "fake37x9", "fakeLetters"):
             assert leaked not in report, (
                 f"credential {leaked!r} survived into the private-mode report: {report!r}")
 
@@ -16067,7 +16077,8 @@ def updated() {}
             "issueType": "bug",
             "title": "E2E long-paste probe",
             "expected": "a long paste is scrubbed",
-            "actual": "the call failed",
+            # An underlined heading ends its paragraph, so "2." opens a list and its fence ends with it.
+            "actual": "The call\n===\n2. failed\n   ```\nlast",
             # Agent-supplied fields reach the report, title, submit URL and result, so a
             # credential in one is scrubbed there too, before a backtick is flattened to a space.
             "llmClient": "hubitat-e2e-suite password=fakeField1",
@@ -16075,6 +16086,8 @@ def updated() {}
             "failingTool": "hub_set_rule token=`fakeField3`",
             # A value on the line after its key is joined to it by flattening, so it is caught after.
             "nativeAppId": "12 password:\nfakeField4x",
+            # An id that names no custom rule is printed with the failed lookup.
+            "ruleId": "0\n## Forged password=fakeField5",
             "verbatimToolCalls": "hub_get_logs({}) -> long output",
             "clientLogs": long_paste,
         })
@@ -16086,8 +16099,12 @@ def updated() {}
             f"a credential after a long dotted run survived: {long_report[-600:]!r}")
         from urllib.parse import unquote_plus
         field_blob = json.dumps(long_result) + unquote_plus(long_result.get("submitUrl") or "")
-        leaked_fields = [f"fakeField{i}" for i in range(1, 5) if f"fakeField{i}" in field_blob]
+        leaked_fields = [f"fakeField{i}" for i in range(1, 6) if f"fakeField{i}" in field_blob]
         assert not leaked_fields, f"agent-supplied fields leaked {leaked_fields}: {field_blob[:800]!r}"
+        assert "- **Rule ID:** 0 ## Forged password=<redacted>\n" in long_report, (
+            f"an unknown ruleId was not flattened and scrubbed: {long_report[-1500:]!r}")
+        assert "2. failed\n   ```\nlast\n\n" in long_report, (
+            f"a fence its list item already closed got a second closer: {long_report[:1500]!r}")
         assert long_result.get("failingTool") == "hub_set_rule token=<redacted>", (
             f"failingTool was not scrubbed: {long_result.get('failingTool')!r}")
 
