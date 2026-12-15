@@ -538,7 +538,8 @@ private Map _hubReadSnapshot(Map query, Map args, Map deviceRead) {
             // Retention outlasts those HTTP deadlines; it is not a worker cancellation timer: a worker
             // that publishes after a sweep finds no slot with its fetchId and drops the result.
             long pendingTtl = value.work?.tool in ["hub_get_device_health", "hub_get_radio_details"] ? 240000L : 90000L
-            long ttl = value.pending == true ? pendingTtl : 30000L
+            // held: a finished channel scan nobody has read yet lasts as long as the requestState that fetches it.
+            long ttl = value.pending == true ? pendingTtl : value.held == true ? _mrtrActiveTtlMs() : 30000L
             // Readers protect normal TTL expiry. A leaked counter must not reserve
             // one of the eight slots forever: recover after ten minutes in this
             // phase. Worker completion resets at, preserving the full replay TTL;
@@ -616,6 +617,8 @@ private Map _observeHubReadSnapshot(String key, String fetchId, Map job, Map arg
                     if (snapshot.invalid == true) throw new IllegalArgumentException(snapshot.error.toString())
                     throw new IllegalStateException(snapshot.error.toString())
                 }
+                // The first reader of a held scan starts the ordinary replay window.
+                if (snapshot.held == true) snapshot.putAll([held: false, at: now()])
                 return [state: "ready", text: snapshot.text, fetchedAt: snapshot.at, keys: snapshot.keys]
             }
             remaining = Math.min(remainingBudget, Math.max(0L, deadline - now()))
@@ -683,6 +686,7 @@ def _runNativeLogFetchBody(Map job = [:]) {
         if (NATIVE_LOG_SNAPSHOTS[job.key]?.fetchId == job.fetchId) {
             NATIVE_LOG_SNAPSHOTS.put(job.key, result + [at: now(), fetchId: job.fetchId, pending: false,
                 replayProtected: NATIVE_LOG_SNAPSHOTS[job.key].replayProtected == true,
+                held: work?.tool == "hub_get_radio_details" && NATIVE_LOG_SNAPSHOTS[job.key].replayProtected == true,
                 readers: NATIVE_LOG_SNAPSHOTS[job.key].readers ?: 0])
             kept = true
         }

@@ -626,6 +626,56 @@ class HealthMrtrSpec extends ToolSpecBase {
         mcpDriver.parseInner(complete).channelScan*.channel == [11, 15]
     }
 
+    def 'a finished channel scan is kept for a client that first continues #lateMs ms later, then replays for 30 s'() {
+        given:
+        String token = scan().result.requestState
+        assert token != null
+        long reservedAt = clock.get()
+        finish(runInMillisCalls[0])
+
+        when:
+        clock.set(reservedAt + lateMs)
+        def complete = scan(token)
+        clock.addAndGet(29000L)
+        def replay = scan(token)
+
+        then:
+        [complete, replay].every { it.result.resultType == 'complete' && it.result.isError != true }
+        mcpDriver.parseInner(complete).channelScan*.channel == [11, 15]
+        mcpDriver.parseInner(replay).channelScan*.channel == [11, 15]
+
+        when:
+        clock.addAndGet(1001L)
+        def expired = scan(token)
+
+        then:
+        expired.error.message == 'Invalid params: Invalid or expired requestState'
+        hubGet.calls*.path.count(SCAN_PATH) == 1
+        runInMillisCalls.size() == 1
+
+        where:
+        lateMs << [35000L, 170000L]
+    }
+
+    def 'a finished channel scan nobody collects frees its slot once its requestState has expired'() {
+        given:
+        Map snapshots = scriptStaticField('NATIVE_LOG_SNAPSHOTS') as Map
+        String token = scan().result.requestState
+        List queued = runInMillisCalls[0]
+        String key = queued[2].data.key
+        finish(queued)
+
+        when:
+        clock.addAndGet(script._mrtrActiveTtlMs() + 1L)
+        def late = scan(token)
+        scan()
+
+        then:
+        late.error.message == 'Invalid params: Invalid or expired requestState'
+        !snapshots.containsKey(key)
+        snapshots.size() == 1
+    }
+
     def 'replaying a finished channel scan returns the same rows without a new scan, and is refused once its snapshot expires'() {
         given:
         String token = scan().result.requestState
