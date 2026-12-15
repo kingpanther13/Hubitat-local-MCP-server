@@ -11022,7 +11022,7 @@ Map _rmMarkedRows(handle, Map compiled, List settings) {
     // break falls inside the previous row's buttons, so table, row and cell boundaries and block (div, p, li)
     // boundaries end a line too.
     Map lines = labels.collectEntries { kind, text ->
-        [(kind): text == null ? [] : text.toString().split(/(?i)<br\s*\/?>|\n|<\/?(?:table|thead|tbody|tr|th|td|div|p|li)\b[^>]*>/).findAll { it =~ marker }.collect { _ruleSecretsMasked(_nmUntagged(it).trim(), lock) }]
+        [(kind): text == null ? [] : text.toString().split(/(?i)<br\s*\/?>|\n|<\/?(?:table|thead|tbody|tr|th|td|div|p|li)\b[^>]*>/).findAll { it =~ marker }.collect { _ruleSecretsMasked(it.replaceAll(/<\/?[a-zA-Z][^>]*>/, '').trim(), lock) }]
     }
     def state = handle.getState()
     List inUse = state instanceof Map && state.inUseConds != null ? state.inUseConds.toString().findAll(/\d+/) : []

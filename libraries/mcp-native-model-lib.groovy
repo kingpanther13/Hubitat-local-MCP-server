@@ -265,19 +265,17 @@ private void _nmRefreshHealth(Long ruleId, Map baseline) {
 // and an action's nesting tabs kept. Rule Machine stores a line's text only when the line is edited, so the stored text
 // goes stale when a device is renamed. A trigger or condition drawn as nothing has lost its device or variable and reads
 // as the editor's marker. Null when Rule Machine gives no text, as for a disabled rule.
-String _nmLineText(handle, String kind, String line) {
+def _nmLineText(handle, kind, line) {
     return { wrapped ->
         def drawn = null
         try { drawn = kind == 'action' ? handle.thisActionLabel(line) : handle.conditionLabelN(line, kind == 'trigger') }
         catch (Exception unread) { return null }
         if (!(drawn instanceof CharSequence)) return null
-        String text = _nmUntagged(drawn.toString()).replaceAll(/\s+$/, '')
+        // Only a tag goes: a comparison ("is < 70") or a device named "Sw <5>" keeps its text.
+        String text = drawn.toString().replaceAll(/<\/?[a-zA-Z][^>]*>/, '').replaceAll(/\s+$/, '')
         text ?: (kind == 'action' ? null : "**Broken ${kind.capitalize()}**".toString())
     }.call(null)
 }
-
-// Only a tag goes: a comparison ("is < 70") or a device named "Sw <5>" keeps its text.
-String _nmUntagged(String text) { text.replaceAll(/<\/?[a-zA-Z][^>]*>/, '') }
 
 // Rule Machine sets state.broken when an action's label method, or a condition in its IF or wait expression, renders
 // nothing. A simple conditional action whose condition renders nothing only draws a **Broken Condition** status span,

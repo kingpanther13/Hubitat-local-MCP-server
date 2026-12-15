@@ -156,7 +156,7 @@ Map toolGetRuleDocument(Map args, Object health = null, Map lock = null) {
     List sections = read.sections
     def cursor = read.cursor
     def limit = read.limit
-    def handle = _nrHandle(id)
+    _nrHandle(id)
     try {
         // The health check's status read carries the settings, so it also yields the lock-code parameters (marked.lock).
         Map marked = [:]
@@ -181,8 +181,21 @@ Map toolGetRuleDocument(Map args, Object health = null, Map lock = null) {
                     note: "Nothing was read past this point; retry with the same cursor. See hub_get_tool_guide(section='builtin_app_tools_rules')."]
             }
         }
-        if (nativeState != null) _ndLiveRows(handle, nativeState, document, sections)
-        if ('expressions' in sections) document.expressions = nativeState.eval instanceof Map ? nativeState.eval : [:]
+        // Each line carries Rule Machine's current text, not the stored one; an action's stored label is left out of its
+        // value, so stale text is never returned. In a closure for the constant-pool limit.
+        Closure body = { wrapped ->
+            def handle = _nrHandle(id)
+            if ('actions' in sections) document.actions = (nativeState.actionList instanceof List ? nativeState.actionList : []).collect { actionId ->
+                def entry = nativeState.actions instanceof Map ? _nmEntry(nativeState.actions, actionId.toString()) : null
+                String label = _nmLineText(handle, 'action', actionId.toString())
+                [id: actionId.toString()] + (label == null ? [:] : [label: label]) + [value: entry instanceof Map ? entry.findAll { name, value -> name != 'label' } : entry]
+            }
+            [conditions: ['condition', nativeState?.capabsfalse], triggers: ['trigger', nativeState?.capabstrue]].each { section, source ->
+                if (section in sections) document.put(section, (source[1] instanceof Map ? source[1] : [:]).collectEntries { line, text -> [(line): _nmLineText(handle, source[0], line.toString())] })
+            }
+            if ('expressions' in sections) document.expressions = nativeState.eval instanceof Map ? nativeState.eval : [:]
+        }
+        body.call(null)
         Map settingsRead = [:]
         if ('settings' in sections) {
             // A requested section that did not come back is a failed read, as on the Basic Rule path; the health stays.
@@ -824,22 +837,6 @@ Map toolUpdateRuleDocument(Map args) {
         if (attempted) _nfForgetApp(id, true)
         NATIVE_FORM_BUSY.remove(appKey)
     }
-}
-
-// The actions, conditions and triggers sections, each line with Rule Machine's current text rather than the stored one.
-// An action's stored label is left out of its value, so stale text is never returned.
-private void _ndLiveRows(handle, Map nativeState, Map document, List sections) {
-    Closure body = { wrapped ->
-        if ('actions' in sections) document.actions = (nativeState.actionList instanceof List ? nativeState.actionList : []).collect { actionId ->
-            def entry = nativeState.actions instanceof Map ? _nmEntry(nativeState.actions, actionId.toString()) : null
-            String label = _nmLineText(handle, 'action', actionId.toString())
-            [id: actionId.toString()] + (label == null ? [:] : [label: label]) + [value: entry instanceof Map ? entry.findAll { key, value -> key != 'label' } : entry]
-        }
-        [conditions: ['condition', nativeState.capabsfalse], triggers: ['trigger', nativeState.capabstrue]].each { section, source ->
-            if (section in sections) document.put(section, (source[1] instanceof Map ? source[1] : [:]).collectEntries { key, value -> [(key): _nmLineText(handle, source[0], key.toString())] })
-        }
-    }
-    body.call(null)
 }
 
 // The rule's rows print device labels and action parameters (an HTTP URL, a lock code), so the document sections are
