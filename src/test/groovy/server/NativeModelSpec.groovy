@@ -770,6 +770,7 @@ class NativeModelSpec extends ToolSpecBase {
         settings.put('logmsg.1', [type: 'text', value: 'gated'])
         settings.put('rDev_2', [type: 'capability.switch', value: ['789'], deviceList: ['789': 'Lamp']])
         nativeRule.removeSetting = { String name -> settings.remove(name) }
+        nativeRule.getSetting = { String name -> settings[name]?.value }
         // Marked only while the committed action is still gated on condition 2, so an edit that dropped the gate would pass.
         nativeRule.thisActionLabel = { Object actionId -> nativeState.actions?.get(actionId?.toString())?.cond?.toString() == '2' ?
             "IF (<span class='text-hubitat-danger'>**Broken Condition**</span>) Log: 'gated'" : "Log: 'edited'" }

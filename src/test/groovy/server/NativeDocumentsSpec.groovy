@@ -580,7 +580,25 @@ class NativeDocumentsSpec extends ToolSpecBase {
         events.any { it instanceof Map && it.path == '/installedapp/update/json' }
     }
 
-    def 'enabled native required expression detects missing and invalid operands despite stale flags'() {
+    def 'an empty Required Expression (#expression) is no structural issue and does not fail an update'() {
+        given: 'Rule Machine runs such a rule as if it had no Required Expression'
+        typedSettings.useST = true
+        nativeState.hasPredicate = false
+        nativeState.eval = expression
+        when:
+        def document = script.toolGetRuleDocument([ruleId: 42, sections: ['expressions']])
+        then:
+        document.health.structuralIssues.isEmpty()
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [[part: 'variable', value: [operation: 'set', name: 'counter', value: 0]]], confirm: true])
+        then:
+        result.success
+        events.any { it instanceof Map && it.path == '/installedapp/update/json' }
+        where:
+        expression << [[:], ['0': []]]
+    }
+
+    def 'an unfinished Required Expression (#expression) refuses an update before anything is written'() {
         given:
         typedSettings.useST = true
         nativeState.hasPredicate = false
@@ -594,12 +612,15 @@ class NativeDocumentsSpec extends ToolSpecBase {
         def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [[part: 'variable', value: [operation: 'set', name: 'counter', value: 0]]], confirm: true])
         then:
         !result.success
+        result.partial == false
         result.error.contains(expected)
-        !events.any { it instanceof Map }
+        result.error.contains("{part:'required'")
+        !result.containsKey('backup')
+        events.isEmpty()
         where:
-        expression           | expected
-        [:]                  | 'Missing native expression'
-        ['0': ['999999']]    | 'unknown condition'
+        expression               | expected
+        ['0': ['999999']]        | 'unknown condition'
+        ['0': ['4', 'AND']]      | 'incomplete'
     }
 
     def 'projection suppresses unrequested native sections'() {

@@ -10283,6 +10283,50 @@ def updated() {}
             changed = self._rm_ids(self._rm_update(app_id, [self._rm_variable_condition(text, "*changed*")]))[0]
             final = self._rm_update(app_id, [native_change("required", tokens=[changed])])
             assert final["document"]["expressions"]["0"] == [changed], final["document"]["expressions"]
+            # Left at "condition AND" in the editor, the expression keeps the rule from running: an update is refused
+            # before anything is written, and a required change in the batch repairs it.
+            form = self._rm_open(app_id, "STPage")
+            form = self._rm_submit(app_id, form, control=self._rm_control(form, name="editST"))
+            self._rm_submit(app_id, form, {"oper": "AND"})
+            half = self._rm_snapshot(app_id)
+            assert half["document"]["expressions"]["0"] == [changed, "AND"], half["document"]["expressions"]
+            half_health = self._rm_health(app_id)
+            assert half_health["ok"] is False and "part:'required'" in str(half_health["issues"]), half_health
+            half_error = self._rm_refuse(app_id, [native_log("BAT_E2E half-built expression")])
+            assert "Required Expression is unfinished" in half_error and "part:'required'" in half_error, half_error
+            assert self._rm_snapshot(app_id) == half, "a refused update changed the rule"
+            self._rm_update(app_id, [native_log("BAT_E2E repaired"), native_change("required", tokens=[changed])])
+        finally:
+            self._delete_native(app_id)
+
+    @test("native_apps")
+    def test_set_rule_empty_required_expression(self) -> None:
+        # Required Expression switched on and left empty (no entry at first, [] once its page was opened): Rule Machine
+        # runs the rule as if it had none, so its health is ok, updates land and their backups restore.
+        marker = f"BAT_E2E_661_{int(time.time())}"
+        switch = self._ensure_perm_fixture("switch_a")
+        app_id, _ = self._rm_rule("EmptyRE", [self._rm_switch_trigger(switch), native_log(marker)])
+        try:
+            self._rm_submit(app_id, self._rm_open(app_id), {"useST": True})
+            for index, stored in enumerate((None, [])):
+                if stored is not None:
+                    self._rm_open(app_id, "STPage")
+                document = self._native_rule_document(app_id)
+                assert document["expressions"].get("0") == stored, document["expressions"]
+                health = self._rm_health(app_id)
+                assert health["ok"] is True and health["structuralIssues"] == [], health
+                name = f"emptyRe{index}"
+                written = self._rm_update(app_id, [native_change("variable", operation="create", name=name, type="integer", value=1)])
+                assert name in self._native_rule_document(app_id)["variables"], written
+                restored = self._rm_restore(written["backup"]["backupKey"])
+                assert restored.get("success") is True and restored.get("broken") is False, restored
+                after = self._native_rule_document(app_id)
+                assert name not in after["variables"] and after["expressions"].get("0") == stored, after
+            # A real trigger, since running the actions directly skips the Required Expression.
+            for command in ("off", "on"):
+                self.client.call_tool("hub_call_device_command", {"deviceId": str(switch), "command": command})
+            self._rm_wait(lambda: marker in str(self.client.call_tool("hub_get_logs", {"pattern": marker, "limit": 5}).get("entries")),
+                          timeout=20, what="the triggered rule's log entry")
         finally:
             self._delete_native(app_id)
 

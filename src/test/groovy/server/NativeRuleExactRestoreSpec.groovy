@@ -101,6 +101,31 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
         child.backing.actionList == ['2', '1']
     }
 
+    def 'a rule whose Required Expression is on and stored as #expression restores: #restores'() {
+        given:
+        Map payload = new JsonSlurper().parseText(snapshot.nativeExport) as Map
+        payload.appData['42'].appSettings << [name: 'useST', type: 'bool', value: 'true']
+        payload.appData['42'].state.eval = expression + ['8': ['4']]
+        snapshot.nativeExport = JsonOutput.toJson(payload)
+
+        when:
+        Map result = null
+        String refusal = null
+        try { result = restore() } catch (IllegalArgumentException failure) { refusal = failure.message }
+
+        then:
+        (result?.success == true) == restores
+        (refusal?.contains('unfinished native rule model') == true) == !restores
+        !restores || child.backing.eval == expression + ['8': ['4']]
+        restores || events.isEmpty()
+
+        where: 'an empty expression is none to Rule Machine'
+        expression          | restores
+        [:]                 | true
+        ['0': []]           | true
+        ['0': ['4', 'AND']] | false
+    }
+
     def 'a blank time setting is restored through the settings page, which the hub accepts empty'() {
         given:
         Map payload = new JsonSlurper().parseText(snapshot.nativeExport) as Map
