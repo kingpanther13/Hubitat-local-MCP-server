@@ -310,6 +310,35 @@ class NativeFormsSpec extends ToolSpecBase {
         calls[1].body['settings[count]'] == '3'
     }
 
+    def 'one button shown under two titles is one control, and pressing it posts the one request both send'() {
+        given: 'Rule Machine shows actionDone as both Cancel and Done editing an action, listed in input and again in body'
+        List done = [[element: 'input', name: 'actionDone', type: 'button', title: 'Cancel editing Action'],
+                     [element: 'input', name: 'actionDone', type: 'button', title: 'Done editing Action']]
+        model.configPage.sections[0].input += done
+        model.configPage.sections[0].body = done.collect { it.clone() }
+        when:
+        def opened = open()
+        calls.clear()
+        def result = submit([:], 'actionDone||')
+        then:
+        opened.success
+        opened.controls.findAll { it.name == 'actionDone' }*.title == ['Cancel editing Action / Done editing Action']
+        result.success
+        calls*.path == ['/installedapp/btn', '/installedapp/update/json']
+        calls[0].body == [id: '42', name: 'actionDone', stateAttribute: '', 'settings[actionDone]': 'clicked', 'actionDone.type': 'button']
+    }
+
+    def 'one button name whose copies post different requests is still refused as ambiguous'() {
+        given:
+        model.configPage.sections[0].input += [[element: 'input', name: 'actionDone', type: 'button', title: 'Cancel'],
+                                               [element: 'input', name: 'actionDone', type: 'button', title: 'Done', submitOnChange: true]]
+        when:
+        def opened = open()
+        then:
+        !opened.success
+        opened.toString().contains('ambiguous controls')
+    }
+
     def 'native paragraph buttonLink is discoverable and preserves hidden native name and state attribute'() {
         given:
         model.configPage.sections[0].input << [element: 'paragraph', title: """<div class='form-group'><input type='hidden' name='choose42.type' value='button'></div><div><a href='#' class='submitOnChange' onclick='buttonClick(this); return false;' data-stateAttribute='choice' aria-label='Choose &amp; continue'>Choose</a><input type='hidden' name='settings[choose42]' value=''></div>"""]
