@@ -1608,9 +1608,10 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         hubGet.register('/installedapp/configure/json/35') { params ->
             makeAppConfigJson([configPage: [name: 'mainPage', title: 'Rule', install: true, refreshInterval: null, sections: sections],
                                settings: ['httper.1': url, 'cCmd.2': 'setCode', 'cpVal1.2': '1', 'cpVal2.2': '482913', 'cpVal3.2': 'Guest', 'cpVal2.3': '482913',
-                                          'myCapab.4': 'Lock', 'cCmd.4': 'deleteCode', 'cpVal1.4': '3', 'cpVal2.4': '735102']])
+                                          'myCapab.4': 'Lock', 'cCmd.4': 'deleteCode', 'cpVal1.4': '3', 'cpVal2.4': '735102',
+                                          'myCapab.5': 'SecurityKeypad', 'cCmd.5': 'deleteCode', 'cpVal1.5': '3', 'cpVal2.5': '648205']])
         }
-        registerStatusJson(['myCapab.4': 'enum', 'cCmd.4': 'enum', 'cpVal1.4': 'text', 'cpVal2.4': 'text', 'httper.1': 'text', 'cCmd.2': 'enum', 'cpVal1.2': 'text', 'cpVal2.2': 'text', 'cpVal3.2': 'text', 'cpVal2.3': 'text'])
+        registerStatusJson(['myCapab.5': 'enum', 'cCmd.5': 'enum', 'cpVal1.5': 'text', 'cpVal2.5': 'text', 'myCapab.4': 'enum', 'cCmd.4': 'enum', 'cpVal1.4': 'text', 'cpVal2.4': 'text', 'httper.1': 'text', 'cCmd.2': 'enum', 'cpVal1.2': 'text', 'cpVal2.2': 'text', 'cpVal3.2': 'text', 'cpVal2.3': 'text'])
 
         when:
         def result = script.toolGetAppConfig([appId: 35, includeSettings: true])
@@ -1620,13 +1621,13 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         result.settings['httper.1'] == 'http://x.test/api?apikey=***redacted (password)***&mode=on&token=***redacted (password)***&access_token=AT789'
         ['cpVal1.2', 'cpVal2.2', 'cpVal3.2'].every { result.settings[it] == '***redacted (password)***' }
         result.settings['cpVal2.3'] == '482913'
-        // A lock action whose command was changed still holds the code.
-        result.settings['cpVal1.4'] == '3' && result.settings['cpVal2.4'] == '***redacted (password)***'
+        // A lock or keypad action whose command was changed still holds the code.
+        ['4', '5'].every { result.settings["cpVal1.${it}".toString()] == '3' && result.settings["cpVal2.${it}".toString()] == '***redacted (password)***' }
         result.page.hrefs[0].description == 'GET http://x.test/api?apikey=***redacted (password)***&mode=on&token=***redacted (password)***&access_token=AT789Lock: setCode(1, ***redacted (password)***, ***redacted (password)***)'
         !text.contains('KEY123') && !text.contains('TOK456')
         // Guest is a setCode parameter masked in settings, so the page masks it too.
         result.page.sections[0].paragraphs[0].contains('setCode(1, ***redacted (password)***, ***redacted (password)***)')
-        result.settingsRedactionNote.contains('lock-code custom action (setCode)')
+        result.settingsRedactionNote.contains('lock-code custom action (setCode) and any of four or more digits on another lock or keypad action')
         result.page.sections[0].inputs.find { it.name == 'editParam' }.options*.label == ['1', '***redacted (password)***']
     }
 

@@ -604,6 +604,26 @@ class NativeModelSpec extends ToolSpecBase {
         'new command'   | [[name: 'cCmd.#', type: 'enum', value: 'on']]                       | ['10', '1', null] | ['actionDone']
     }
 
+    def 'the first parameter added to a saved custom action is number 1, whatever the rule did before (paramsDone=#done, paramNdx=#counter)'() {
+        given:
+        savedCustomAction()
+        settings.keySet().removeAll { it.startsWith('cp') }
+        nativeState.paramsDone = done
+        if (counter) nativeState['paramNdx.2'] = counter
+        else nativeState.remove('paramNdx.2')
+        customActionEditor('2')
+        when:
+        def result = script._nmUpsertAction(42L, [id: '2', type: 'modeActs', subtype: 'getDefinedAction', fields: customParameter(1, '50')])
+        then:
+        result.success
+        settings['cpVal1.2'].value == '50' && !settings.containsKey('cpType2.2')
+        where:
+        done | counter
+        true | null
+        null | null
+        true | 2
+    }
+
     def 'a hub variable and a value mix in one custom action, and an edit turns the variable back into a value'() {
         given:
         nativeState.paramsDone = true

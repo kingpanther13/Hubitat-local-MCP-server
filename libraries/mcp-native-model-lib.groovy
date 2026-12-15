@@ -539,9 +539,11 @@ Map _nmUpsertAction(Long ruleId, Map row) {
         Closure render = { unused -> _nrHandle(ruleId).doActPage() }
         Closure reject = { Map failure -> _nmRejectAction(ruleId, id, baseline, savedSettings, settings, render, failure) }
         try {
-            // paramsDone is kept for the whole rule: once any action has set it, a new action hides its first parameter.
+            // paramsDone is kept for the whole rule: once any action has set it, an action without parameters hides its first.
+            // paramNdx outlives deleted parameters, so the first one added would not be number 1.
             // hasDevice is left by a saved action's editor that was not closed, and hides a new action's fields.
-            _nrStatePatch(ruleId, [doActN: editToken] + (!editing && row.subtype == 'getDefinedAction' ? [paramsDone: false] : [:]), editing ? [] : ['hasDevice'])
+            boolean first = row.subtype == 'getDefinedAction' && !(editing && savedSettings.keySet().any { it ==~ /cpType\d+\.${id}/ })
+            _nrStatePatch(ruleId, [doActN: editToken] + (first ? [paramsDone: false] : [:]), (editing ? [] : ['hasDevice']) + (first ? ["paramNdx.${id}".toString()] : []))
             if (row.containsKey('condition') && !editing) {
                 List conditional = [
                     [name: "actType.${id}".toString(), type: 'enum', value: 'condActs'],

@@ -4188,9 +4188,15 @@ class TestRunner:
                     assert "deleteCode(1" in json.dumps(page), page
                     text = json.dumps([changed, page, form, self.client.call_tool("hub_get_rule", {"ruleId": rule_id})])
                     assert "739182" not in text and "826419" not in text, "a lock code was shown after its command changed"
+                    # The code stays hidden when the action is moved to a keypad.
+                    form = self._rm_submit(rule_id, form, fields={"myCapab." + action: "SecurityKeypad"})
+                    page = self.client.call_tool("hub_get_app_config", {"appId": str(rule_id), "pageName": "selectActions", "includeSettings": True})
+                    stored = page["settings"]
+                    assert stored["myCapab." + action] == "SecurityKeypad" and stored["cpVal2." + action] == "***redacted (password)***", stored
+                    text = json.dumps([form, page, self.client.call_tool("hub_get_rule", {"ruleId": rule_id})])
+                    assert "739182" not in text and "826419" not in text, "a lock code was shown on a keypad action"
                     # The editor lists the parameters once more after one is deleted, the deleted code included.
-                    self._rm_update(rule_id, [native_change("action", id=action, type="modeActs", subtype="getDefinedAction",
-                                                            fields=[native_field("cCmd.#", "enum", "setCode")])])
+                    self._rm_update(rule_id, [self._rm_custom_action(lock_id, "setCode", {}, ("Lock", "capability.lock"), id=action)])
                     form = self._rm_submit(rule_id, self._rm_action_editor(rule_id, action), fields={"delParam": "2"})
                     assert "826419" not in json.dumps(form) and "739182" not in json.dumps(form), "a deleted lock code was shown"
                 finally:
@@ -9727,6 +9733,12 @@ def updated() {}
             self._rm_submit(app_id, form, control=self._rm_control(form, name="actionDone"))
             page = self._rm_page(app_id, "selectActions")
             assert "on(12, 9)" in page, page
+            # An action saved without parameters takes its first one as number 1, though earlier actions had theirs.
+            bare = self._rm_ids(self._rm_update(app_id, [self._rm_custom_action(dimmer, "on", {})]))
+            self._rm_update(app_id, [self._rm_custom_action(dimmer, "setLevel", {1: ("number", 33)}, id=bare[0])])
+            page = self._rm_page(app_id, "selectActions")
+            assert "setLevel(33)" in page, page
+            customs += bare
             # An editor left open, here on a parameter being added, does not block a new action or an edit.
             form = self._rm_action_editor(app_id, customs[1])
             self._rm_submit(app_id, form, control=self._rm_control(form, name="moreParams"))
