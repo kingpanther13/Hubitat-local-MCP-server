@@ -639,66 +639,73 @@ private Map _createLinkedMeshVariable(String meshHubId, String meshName) {
 // Per-item try/catch so one failure never aborts the rest -- a malformed item or a bad name/type/value
 // fails only itself and carries its own `error`.
 private Map _createVariablesBulk(variables) {
-    if (!(variables instanceof List) || variables.isEmpty()) {
-        throw new IllegalArgumentException("variables must be a non-empty array of {name, type, value} objects.")
-    }
-
-    def results = []
-    int createdCount = 0
-    int failedCount = 0
-
-    variables.eachWithIndex { item, idx ->
-        def itemName = (item instanceof Map) ? item.name?.toString()?.trim() : null
-        try {
-            if (!(item instanceof Map)) {
-                throw new IllegalArgumentException("variables[${idx}] must be an object with name, type, and value.")
-            }
-            // Unknown keys first, so a misspelt key is named rather than reported as a missing field.
-            def unknown = item.keySet().findAll { !(it in ["name", "type", "value"]) }
-            if (unknown) {
-                throw new IllegalArgumentException("variables[${idx}] has unknown key(s): ${unknown.join(', ')}. Each item takes name, type and value.")
-            }
-            _validateHubVarName(itemName)
-            def itemType = _validateHubVarType(item.type?.toString())
-            _validateInitialValue(itemName, itemType, item.value)
-
-            // Pre-flight existence check (matches the single-create refusal).
-            def existing = null
-            try { existing = getGlobalVar(itemName) } catch (Exception e) {
-                mcpLog("debug", "hub-vars", "hub_create_variable bulk: getGlobalVar('${itemName}') threw ${e.class.simpleName}: ${e.message}")
-            }
-            if (existing != null) {
-                throw new IllegalArgumentException(
-                    "Hub variable '${itemName}' already exists (type=${existing.type}). Use hub_set_variable to change the value, or pick a different name.")
-            }
-
-            def created = _createOneVariable(itemName, itemType, item.value)
-            results << [name: itemName, success: true, type: created.type, value: created.value]
-            createdCount++
-        } catch (Exception e) {
-            // Fall back to the array index when the item carried no usable name, so
-            // every failed entry is traceable to its request position. Guard the
-            // .name read behind the Map check -- a non-Map item has no name property.
-            def rawName = (item instanceof Map) ? item.name : null
-            Map failed = [name: (itemName ?: rawName ?: "variables[${idx}]"), success: false, error: e.message ?: e.toString()]
-            mcpLog("warn", "hub-vars", "hub_create_variable bulk: '${failed.name}' failed: ${failed.error}")
-            // A validation refusal is fixed from its error alone; a hub failure needs to say what may have landed.
-            if (!(e instanceof IllegalArgumentException)) {
-                failed.note = _hubVarsRefused(e) ? _hubVarsRefusedNote() : _hubVarsUnknownOutcomeNote()
-            }
-            results << failed
-            failedCount++
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        if (!(variables instanceof List) || variables.isEmpty()) {
+            throw new IllegalArgumentException("variables must be a non-empty array of {name, type, value} objects.")
         }
-    }
 
-    Map result = [
-        success: failedCount == 0,
-        results: results,
-        createdCount: createdCount,
-        failedCount: failedCount
-    ]
-    if (failedCount) result.isError = true
-    return result
+        def results = []
+        int createdCount = 0
+        int failedCount = 0
+
+        variables.eachWithIndex { item, idx ->
+            def itemName = (item instanceof Map) ? item.name?.toString()?.trim() : null
+            try {
+                if (!(item instanceof Map)) {
+                    throw new IllegalArgumentException("variables[${idx}] must be an object with name, type, and value.")
+                }
+                // Unknown keys first, so a misspelt key is named rather than reported as a missing field.
+                def unknown = item.keySet().findAll { !(it in ["name", "type", "value"]) }
+                if (unknown) {
+                    throw new IllegalArgumentException("variables[${idx}] has unknown key(s): ${unknown.join(', ')}. Each item takes name, type and value.")
+                }
+                _validateHubVarName(itemName)
+                def itemType = _validateHubVarType(item.type?.toString())
+                _validateInitialValue(itemName, itemType, item.value)
+
+                // Pre-flight existence check (matches the single-create refusal).
+                def existing = null
+                try { existing = getGlobalVar(itemName) } catch (Exception e) {
+                    mcpLog("debug", "hub-vars", "hub_create_variable bulk: getGlobalVar('${itemName}') threw ${e.class.simpleName}: ${e.message}")
+                }
+                if (existing != null) {
+                    throw new IllegalArgumentException(
+                        "Hub variable '${itemName}' already exists (type=${existing.type}). Use hub_set_variable to change the value, or pick a different name.")
+                }
+
+                def created = _createOneVariable(itemName, itemType, item.value)
+                results << [name: itemName, success: true, type: created.type, value: created.value]
+                createdCount++
+            } catch (Exception e) {
+                // Fall back to the array index when the item carried no usable name, so
+                // every failed entry is traceable to its request position. Guard the
+                // .name read behind the Map check -- a non-Map item has no name property.
+                def rawName = (item instanceof Map) ? item.name : null
+                Map failed = [name: (itemName ?: rawName ?: "variables[${idx}]"), success: false, error: e.message ?: e.toString()]
+                mcpLog("warn", "hub-vars", "hub_create_variable bulk: '${failed.name}' failed: ${failed.error}")
+                // A validation refusal is fixed from its error alone; a hub failure needs to say what may have landed.
+                if (!(e instanceof IllegalArgumentException)) {
+                    failed.note = _hubVarsRefused(e) ? _hubVarsRefusedNote() : _hubVarsUnknownOutcomeNote()
+                }
+                results << failed
+                failedCount++
+            }
+        }
+
+        Map result = [
+            success: failedCount == 0,
+            results: results,
+            createdCount: createdCount,
+            failedCount: failedCount
+        ]
+        if (failedCount) {
+            result.isError = true
+            if (createdCount) result.partial = true
+            result.error = "${failedCount} of ${results.size()} variables failed: ${results.findAll { !it.success }*.name.join(', ')}. Check each with hub_get_variable before retrying it${createdCount ? '; do not resend the ones that were created' : ''}.".toString()
+        }
+        return result
+    }.call(null)
 }
 
 // A null value cannot be stored; an empty String can.
