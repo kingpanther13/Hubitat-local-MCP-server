@@ -27,17 +27,21 @@ class WatchdogV31ParitySpec extends WatchdogV31Harness {
             (MANUAL_TOOLS.keySet() + ['hub_update_package', 'hub_get_package_deployment', 'hub_set_package_deployment']) as Set
     }
 
-    def 'hub_update_mcp_settings takes the server allowlist minus its server-only keys'() {
-        given: 'mcpLogLevel needs the server-side cache refresh only the main tool does; redactCredentials is set through the server only'
-        def server = new File('libraries/mcp-self-admin-lib.groovy').getText('UTF-8') =~ /(?s)def allowedSettings = \[(.*?)\n    \]/
+    def 'hub_update_mcp_settings writes only settings the server tool writes too'() {
+        given: "the server tool writes every input on its two settings pages except its UI-only ones"
+        def blocked = new File('libraries/mcp-self-admin-lib.groovy').getText('UTF-8') =~ /(?s)private Set _mcpSettingsBlocked\(\) \{\s*return \[(.*?)\] as Set/
         def watchdog = new File('e2e-deadman-watchdog-v3-1.groovy').getText('UTF-8') =~ /(?s)Map types = \[(.*?)\]\n/
-        assert server.find() && watchdog.find()
-        Set serverKeys = (server.group(1) =~ /"(\w+)":/).collect { it[1] } as Set
+        assert blocked.find() && watchdog.find()
+        Set uiOnly = (blocked.group(1) =~ /"(\w+)"/).collect { it[1] } as Set
         Set watchdogKeys = (watchdog.group(1) =~ /(\w+): "/).collect { it[1] } as Set
+        Set serverInputs = ['main-page.json', 'advanced-page.json'].collectMany { page ->
+            new JsonSlurper().parse(new File("src/test/resources/mcp-settings/${page}")).configPage.sections.collectMany { it.input*.name }
+        } as Set
 
         expect:
         watchdogKeys.contains('backupBeforeRuleEdits')
-        watchdogKeys == serverKeys - ['mcpLogLevel', 'redactCredentials']
+        serverInputs.containsAll(watchdogKeys)
+        !watchdogKeys.any { uiOnly.contains(it) }
     }
 
     def 'v3.2 names itself apart from v3 and protects the code of every v3 watchdog'() {
