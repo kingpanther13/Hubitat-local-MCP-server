@@ -8577,6 +8577,11 @@ def updated() {}
                 # The hub accepts a click on a disabled rule but runs none of its handlers, so every hub_call_rule
                 # action is refused before anything is dispatched, a batch naming it included, and the rule is unchanged.
                 disabled_before = self._rm_health(app_id)
+                # Rule Machine gives no line text for a disabled rule, so the read returns none, never the stored text.
+                silent = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["conditions", "triggers", "actions"]})
+                assert silent["health"]["disabled"] is True and (silent.get("triggers") and silent.get("actions")), silent
+                assert all(text is None for section in ("conditions", "triggers") for text in silent[section].values()), silent
+                assert not any("label" in row or "label" in (row.get("value") or {}) for row in silent["actions"]), silent["actions"]
                 for action, rule_ids in (("actions", app_id), ("pause", app_id), ("stop", app_id), ("resume", [app_id]), ("start", [app_id])):
                     try:
                         refused_call = self.client.call_tool("hub_call_rule", {"ruleId": rule_ids, "action": action})
@@ -10474,6 +10479,14 @@ def updated() {}
                      str(action_rows.get(moved[2], {}).get("label"))]
             assert all(new_label in line and old_label not in line for line in lines), lines
             assert all("label" not in (row.get("value") or {}) for row in action_rows.values()), action_rows
+            # A device event changes the live values in the text, not the paged revision, so paging does not restart.
+            def first_page(section: str) -> str:
+                return self.client.call_tool("hub_get_rule", {
+                    "ruleId": int(app_id), "sections": [section], "cursor": "", "limit": 1})["page"]["revision"]
+            revisions = {section: first_page(section) for section in ("actions", "conditions", "triggers")}
+            for command in ("on", "off"):
+                self.client.call_tool("hub_call_device_command", {"deviceId": moved_id, "command": command})
+                assert {section: first_page(section) for section in revisions} == revisions, command
             self._rm_update(app_id, [native_delete("action", moved[2]), native_delete("condition", moved[0]), native_delete("trigger", moved[1])])
             self._rm_delete_device(moved_dni)
             # Once a conditional action's device is deleted its condition renders "**Broken Condition**", which
@@ -10493,6 +10506,9 @@ def updated() {}
             assert "Broken Condition" in self._rm_page(app_id), "deleting the device did not break its condition"
             gone_text = (self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["conditions"]}).get("conditions") or {}).get(str(gone))
             assert gone_text == "**Broken Condition**", gone_text
+            # The health names the row with the same current text, never the stored line with the deleted device's name.
+            row_text = next(row.get("text") for row in health["brokenRows"] if str(row.get("id")) == str(gone))
+            assert row_text == gone_text, row_text
             # An unrelated edit is written, and reports the rows already marked before it.
             unrelated = self._rm_update(app_id, [native_log("unrelated")])
             assert any(str(row.get("id")) == str(gone) for row in unrelated.get("brokenRowsBefore") or []), unrelated
