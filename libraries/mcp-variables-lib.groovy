@@ -554,7 +554,7 @@ private Map _createLinkedMeshVariable(String meshHubId, String meshName) {
     }
 
     // Read-back with a short backoff. Tri-state `linked`: true (proven linked), false (proven still
-    // unlinked = silent no-op), null (could not decide -- mesh list unreadable). The link took if a
+    // unlinked), null (could not decide -- mesh list unreadable). The link took if a
     // localLinkedHubVariables row now mirrors this source OR the source's availableLinkedHubVariables
     // row is gone / flagged linkedLocally; it did NOT take if that row is still present-and-unlinked.
     Boolean linked = null
@@ -591,9 +591,9 @@ private Map _createLinkedMeshVariable(String meshHubId, String meshName) {
     // A link that may have landed adds a local variable that kept pages' variable selectors do not list.
     if (linked != false || linkThrew != null) _nfForgetAllApps(matchedLocalRow?.name?.toString() ?: meshName)
 
-    // Outcome 2: confirmed silent no-op.
+    // Outcome 2: confirmed no link.
     if (linked == false) {
-        mcpLogError("variables", "hub_create_variable Hub Mesh link was a silent no-op (hub ${meshHubId}, variable ${meshName}): source still in availableLinkedHubVariables with linkedLocally=false", null)
+        mcpLogError("variables", "hub_create_variable Hub Mesh link did not take (hub ${meshHubId}, variable ${meshName}): source still in availableLinkedHubVariables with linkedLocally=false", null)
         return [success: false, isError: true,
                 error: "Linking the shared variable (hub ${meshHubId}, name ${meshName}) did not take: ${linkThrew != null ? "the hub call errored (${linkThrew}) and" : 'the hub accepted the request but'} the variable is still unlinked (availableLinkedHubVariables shows linkedLocally=false).",
                 note: "This is usually transient: Hub Mesh takes time to re-establish a peer connection after that peer " +

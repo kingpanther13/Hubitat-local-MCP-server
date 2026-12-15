@@ -3651,7 +3651,7 @@ private Map _createLinkedMeshDevice(String meshHubId, String meshDeviceId) {
     }
 
     // Read-back with a short backoff for propagation lag. `linked` is a tri-state -- true (proven
-    // linked), false (proven still unlinked = silent no-op), null (mesh list unreadable / inconclusive).
+    // linked), false (proven still unlinked), null (mesh list unreadable / inconclusive).
     Boolean linked = null
     String newId = null
     String newName = null
@@ -3686,7 +3686,7 @@ private Map _createLinkedMeshDevice(String meshHubId, String meshDeviceId) {
 
     // Outcome 2: confirmed no link.
     if (linked == false) {
-        mcpLogError("device", "hub_create_device Hub Mesh link was a silent no-op (hub ${meshHubId}, device ${meshDeviceId}): source still in availableLinkedDevices with linkedLocally=false", null)
+        mcpLogError("device", "hub_create_device Hub Mesh link did not take (hub ${meshHubId}, device ${meshDeviceId}): source still in availableLinkedDevices with linkedLocally=false", null)
         return [success: false, isError: true,
                 error: "Linking the shared device (hub ${meshHubId}, device ${meshDeviceId}) did not take: ${linkThrew != null ? "the hub call errored (${linkThrew}) and" : 'the hub accepted the request but'} the device is still unlinked (availableLinkedDevices shows linkedLocally=false).",
                 note: "This is usually transient: Hub Mesh takes time to re-establish a peer connection after that peer " +
