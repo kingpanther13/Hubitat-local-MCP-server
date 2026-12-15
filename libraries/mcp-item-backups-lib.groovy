@@ -1526,7 +1526,7 @@ def _getAllToolDefinitions_partItemBackups() {
         // ==================== Hub-DB (whole-hub) backup tools — issue #259 item #1 ====================
         [
             name: "hub_create_backup",
-            description: """Create a hub-database backup. Destructive tools require one within 24h.[[FLAT_TRIM]] full=true makes a full local backup (database, File Manager files, radio data); cloud=true uploads a new cloud backup; cloudDownload copies a cloud backup into File Manager. schedule / networkBackup change the backup settings (scheduleOnly=true: settings only, no backup). The only write tool needing no prior backup. See hub_get_tool_guide(section='backup').[[/FLAT_TRIM]]
+            description: """Create a hub-database backup. Destructive tools require one within 24h.[[FLAT_TRIM]] full=true makes a full local backup (database, File Manager files, radio data); cloud=true uploads a new cloud backup; cloudDownload copies a cloud backup into File Manager. schedule / networkBackup change the backup settings (scheduleOnly=true: settings only, no backup). Needs no prior backup itself. See hub_get_tool_guide(section='backup').[[/FLAT_TRIM]]
 [[FLAT_TRIM]]
 A transport drop can lose the response while the hub still commits this write; verify current hub state before retrying. See hub_get_tool_guide(section='slow_ops').
 [[/FLAT_TRIM]]
