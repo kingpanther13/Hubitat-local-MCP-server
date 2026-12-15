@@ -24,6 +24,8 @@ class ToolRuleHealthSpec extends ToolSpecBase {
     // The text Rule Machine's label methods return per kind, markers included, and the rule's live state.
     Map labels
     Map liveState
+    // Rule Machine's current text by '<id>:<trigger>'; a line it has none for draws nothing, as one whose device is gone.
+    Map lineTexts
 
     def setup() {
         settingsMap.enableRead = true
@@ -32,10 +34,12 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         handles = []
         labels = [:]
         liveState = [:]
+        lineTexts = [:]
         script.metaClass._nrHandle = { Long id ->
             handles << id
             new Expando(broken: { -> ruleBroken instanceof Closure ? ruleBroken() : ruleBroken },
                         triggerLabel: { -> label('trigger') }, conditionLabel: { -> label('condition') }, actionLabel: { -> label('action') },
+                        conditionLabelN: { Object line, Object trigger -> def text = lineTexts.getOrDefault(line + ':' + trigger, ''); text instanceof Closure ? text() : text },
                         getState: { -> liveState })
         }
     }
