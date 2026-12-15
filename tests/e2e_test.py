@@ -9166,7 +9166,8 @@ def updated() {}
             rows = health.get("brokenRows") or []
             assert [(row.get("kind"), row.get("id"), row.get("setting")) for row in rows] == \
                 [("trigger", "1", "tDev1"), ("trigger", "2", "tDev2")], health
-            assert all(str(row.get("text") or "").endswith("turns on") for row in rows), health
+            # A trigger whose device is gone has no text of its own, so it reads the marker its page shows.
+            assert [row.get("text") for row in rows] == ["**Broken Trigger**"] * 2, health
             # The read wrote nothing: the rule's actions are as created.
             read = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["actions", "triggers"]})
             assert sorted(read.get("triggers") or {}) == ["1", "2"], read

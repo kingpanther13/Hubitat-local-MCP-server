@@ -119,7 +119,6 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
     def "native authoring guides describe the public document and form surfaces"() {
         expect:
         (script.toolGetToolGuide('set_rule_reference').content as String).contains('hub_set_rule')
-        (script.toolGetToolGuide('set_rule_reference').content as String).contains('hub_set_rule')
     }
 
     def "toolGetToolGuide serves a sub-section with its parent named, and the parent still serves the whole section"() {
@@ -149,6 +148,12 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
         and: 'every block of the sub-section body is verbatim parent text (the served key header is not body), and the sub-section costs under half of it'
         script.guideSectionBlocks(script.guideSubSectionLookup('hub_admin_write_devices').content).every { (parent.content as String).contains(it as String) }
         (sub.content as String).length() < (parent.content as String).length() / 2
+    }
+
+    def "the rule diagnostics sub-section costs under half of its parent, as the hub test requires"() {
+        expect:
+        (script.toolGetToolGuide('builtin_app_tools_rules').content as String).length() <
+            (script.toolGetToolGuide('builtin_app_tools').content as String).length() / 2
     }
 
     def "section normalization reaches a sub-key through the dotted form used in issue 392 too"() {
