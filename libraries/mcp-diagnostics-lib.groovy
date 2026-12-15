@@ -417,11 +417,9 @@ private def _deviceReadSnapshot(String tool, Map args, Map context) {
     // settings and locals) still apply there.
     Map work = [id: context.id, fresh: context.fresh, tool: tool,
                 outerTool: context.outerTool ?: tool,
-                args: workArgs, client: callerClient]
-    // A read that does not depend on the device selection carries no scope, so a selection change leaves it current.
-    work.scope = _mrtrSnapshotReadTools().get(tool) == false ? "" : _deviceReadAccessScope()
+                args: workArgs, scope: _deviceReadAccessScope(), client: callerClient]
     Map snapshot = _hubReadSnapshot(null, args, work)
-    if (work.scope && work.scope != _deviceReadAccessScope()) {
+    if (work.scope != _deviceReadAccessScope()) {
         throw new IllegalArgumentException("Device access changed during this read; start a fresh call.")
     }
     if (snapshot.state == "pending") return [status: "in_progress", tool: tool]
@@ -558,7 +556,7 @@ def _runNativeLogFetchBody(Map job = [:]) {
     Map caller = callerClient
     try {
         if (work != null) {
-            if (work.scope && work.scope != _deviceReadAccessScope()) {
+            if (work.scope != _deviceReadAccessScope()) {
                 throw new IllegalArgumentException("Device access changed during this read; start a fresh call.")
             }
             // Re-enter the original route so a gateway disabled while this job was queued

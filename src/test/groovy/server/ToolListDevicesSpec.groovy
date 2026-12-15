@@ -402,6 +402,136 @@ class ToolListDevicesSpec extends ToolSpecBase {
         script.toolListDevices([stateFilter: [lockCodes: '{"1":{"code":"1234"}}']]).devices*.id == ['1']
     }
 
+    @Unroll
+    def "a stateFilter compares an attribute holding a URL secret as stored (Hide #hide)"() {
+        given:
+        settingsMap.redactCredentials = hide
+        String stored = 'http://u:I607GPW@h.invalid/snap?token=I607GTOK&size=1'
+        settingsMap.selectedDevices = [makeDevice(id: 1, attrValues: [image: stored, variable: 'http://esp.local/set?pin=13'])]
+
+        expect:
+        script.toolListDevices([stateFilter: [image: stored]]).devices*.id == ['1']
+        script.toolListDevices([stateFilter: [image: 'http://u:WRONG@h.invalid/snap?token=NOPE&size=1']]).devices*.id == []
+        script.toolListDevices([stateFilter: [image: 'http://u:I607GPW@h.invalid/snap?token=I607GTOK&size=2']]).devices*.id == []
+        script.toolListDevices([stateFilter: [image: 'http://u:***redacted (password)***@h.invalid/snap?token=***redacted (password)***&size=1']]).devices*.id == []
+        script.toolListDevices([stateFilter: [variable: 'http://esp.local/set?pin=99']]).devices*.id == []
+        script.toolListDevices([stateFilter: [variable: 'http://esp.local/set?pin=13']]).devices*.id == ['1']
+
+        where:
+        hide << [true, false]
+    }
+
+    @Unroll
+    def "notes and a multi-device waitFor read a URL secret masked and compare it as stored (Hide #hide)"() {
+        given:
+        settingsMap.redactCredentials = hide
+        settingsMap.bypassDeviceAllowlist = true
+        String url = 'http://u:I607NPW@h.invalid/?apikey=I607NKEY'
+        String wrongUrl = 'http://u:WRONG@h.invalid/?apikey=NOPE'
+        hubGet.register('/hub2/devicesList') { JsonOutput.toJson([devices: [
+            [data: [id: 1, name: 'Cam', disabled: false, roomName: 'Den', notes: "feed ${url}".toString(), currentStates: [[key: 'image', value: url]]]]
+        ]]) }
+        String shown = hide ? 'http://u:***redacted (password)***@h.invalid/?apikey=***redacted (password)***' : url
+
+        when:
+        def notes = script.toolListDevices([fields: ['notes']])
+        def right = script.toolListDevices([deviceIds: ['1'], attributeNames: ['image'], waitFor: [attribute: 'image', expectedValue: url, timeoutMs: 100, pollIntervalMs: 50]])
+        def wrong = script.toolListDevices([deviceIds: ['1'], waitFor: [attribute: 'image', expectedValue: wrongUrl, timeoutMs: 100, pollIntervalMs: 50]])
+        def wrongNe = script.toolListDevices([deviceIds: ['1'], waitFor: [attribute: 'image', comparator: 'ne', expectedValue: wrongUrl, timeoutMs: 100, pollIntervalMs: 50]])
+
+        then:
+        notes.devices[0].notes == "feed ${shown}".toString()
+        right.waitFor.devices[0].finalValue == shown
+        right.waitFor.converged == true
+        wrong.waitFor.devices[0].finalValue == shown
+        wrong.waitFor.converged == false
+        wrongNe.waitFor.converged == true
+        right.devices[0].currentStates.image == shown
+        JsonOutput.toJson([notes.devices, right.devices, right.waitFor.devices, wrong.waitFor.devices]).contains('I607N') == !hide
+
+        where:
+        hide << [true, false]
+    }
+
+    def "a device value keeps a URL parameter the setting-name test does not call a credential"() {
+        given: 'Hide on; key and led_pin are not credentials, psw and the URL password are'
+        settingsMap.bypassDeviceAllowlist = true
+        String notes = 'ESP relay: http://esp.local/set?led_pin=13&key=brightness&sort=asc'
+        hubGet.register('/hub2/devicesList') { JsonOutput.toJson([devices: [
+            [data: [id: 1, name: 'Relay', disabled: false, roomName: 'Den', notes: notes,
+                    currentStates: [[key: 'variable', value: 'http://u:I607PW@esp.local/x?psw=I607PSW&pin=13']]]]
+        ]]) }
+
+        when:
+        def result = script.toolListDevices([fields: ['notes', 'currentStates'], attributeNames: ['variable']])
+
+        then:
+        result.devices[0].notes == notes
+        result.devices[0].currentStates.variable == 'http://u:***redacted (password)***@esp.local/x?psw=***redacted (password)***&pin=***redacted (password)***'
+    }
+
+    @Unroll
+    def "a URL access token is compared as stored by stateFilter and waitFor while access tokens are hidden (#hiddenBy)"() {
+        given:
+        settingsMap.redactCredentials = false
+        settingsMap.redactAccessTokens = hiddenBy == 'Hide access tokens'
+        if (hiddenBy == 'a client token') script.callerClient = [id: 'c1']
+        settingsMap.bypassDeviceAllowlist = true
+        String url = 'http://h.invalid/x?access_token=I607TOKA&size=1'
+        String wrongUrl = 'http://h.invalid/x?access_token=WRONG&size=1'
+        hubGet.register('/hub2/devicesList') { JsonOutput.toJson([devices: [
+            [data: [id: 1, name: 'Cam', disabled: false, roomName: 'Den', currentStates: [[key: 'image', value: url], [key: 'accessToken', value: 'I607TOKB']]]]
+        ]]) }
+
+        when:
+        def right = script.toolListDevices([stateFilter: [image: url]])
+        def wrong = script.toolListDevices([stateFilter: [image: wrongUrl]])
+        def waitRight = script.toolListDevices([deviceIds: ['1'], waitFor: [attribute: 'image', expectedValue: url, timeoutMs: 100, pollIntervalMs: 50]])
+        def waitWrong = script.toolListDevices([deviceIds: ['1'], waitFor: [attribute: 'image', expectedValue: wrongUrl, timeoutMs: 100, pollIntervalMs: 50]])
+
+        then:
+        right.devices*.id == ['1']
+        wrong.devices*.id == []
+        waitRight.waitFor.converged == true
+        waitWrong.waitFor.converged == false
+
+        when: 'an attribute named accessToken reads whole as the marker, so a filter or wait on it is refused'
+        script.toolListDevices([stateFilter: [accessToken: 'I607TOKB']])
+
+        then: 'the reason names what hides it'
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('accessToken') && ex.message.contains(reason)
+
+        when:
+        script.toolListDevices([deviceIds: ['1'], waitFor: [attribute: 'accessToken', expectedValue: 'I607TOKB', timeoutMs: 100, pollIntervalMs: 50]])
+
+        then:
+        def waitEx = thrown(IllegalArgumentException)
+        waitEx.message.contains(reason)
+
+        cleanup:
+        script.callerClient = null
+
+        where:
+        hiddenBy             | reason
+        'Hide access tokens' | "while 'Hide access tokens' is on"
+        'a client token'     | 'always hidden from a per-client access token'
+    }
+
+    def "a URL access token is compared as stored while access tokens are shown"() {
+        given:
+        settingsMap.redactAccessTokens = false
+        settingsMap.bypassDeviceAllowlist = true
+        String url = 'http://h.invalid/x?access_token=I607TOKA&size=1'
+        hubGet.register('/hub2/devicesList') { JsonOutput.toJson([devices: [
+            [data: [id: 1, name: 'Cam', disabled: false, roomName: 'Den', currentStates: [[key: 'image', value: url]]]]
+        ]]) }
+
+        expect:
+        script.toolListDevices([stateFilter: [image: url]]).devices*.id == ['1']
+        script.toolListDevices([stateFilter: [image: 'http://h.invalid/x?access_token=WRONG&size=1']]).devices*.id == []
+    }
+
     def "a page entry with an unparseable activity is excluded from the activity filters and named"() {
         given: 'the bypass authorizes a hand-built page: one entry never active, one with garbage activity'
         settingsMap.bypassDeviceAllowlist = true

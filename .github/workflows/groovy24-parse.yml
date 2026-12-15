@@ -11,6 +11,10 @@ name: Groovy 2.4 Parse Check
 #      class outside the hub sandbox allowlist (ci/groovy24-parse/allowed-classes.txt), which the
 #      hub rejects at parse time ("ClassExpression not allowed"). This is the class of bug that
 #      previously only a real-hub deploy caught (e.g. `instanceof InputStream`).
+#   3. CLASS SIZE -- compiles to bytecode and fails a class over the constant-pool budget, a method
+#      over the bytecode budget, or a class grown past its entry in class-size-baseline.json. On a PR
+#      it also fails a class grown past the base branch's measured size, and a raised or removed
+#      entry. After a merge, release.yml lowers each entry to main's size.
 # Dynamic hub globals (log, state, ...) are never resolved as classes, so they are not false
 # positives; if a file references a hub-only TYPE by name the sandbox gate is skipped for it (notice)
 # while the syntax and closure-parameter gates still run.
@@ -53,5 +57,18 @@ jobs:
             11
             17
       - uses: gradle/actions/setup-gradle@v6.4.1
+      # On a PR the ratchet also measures the base branch's copy of each file, so a PR cannot grow a
+      # class into room a shrink left under its entry, and compares the base branch's baseline, so no
+      # entry is raised or removed. The checker fails a PR run without CLASS_CP_BASE_ROOT.
+      - name: Check out the base branch for the class-size ratchet
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          git fetch --quiet --no-tags --depth=1 origin "refs/heads/$BASE_REF"
+          git worktree add --quiet --detach "$RUNNER_TEMP/base" FETCH_HEAD
+          echo "CLASS_CP_BASE_ROOT=$RUNNER_TEMP/base" >> "$GITHUB_ENV"
+          echo "CLASS_CP_BASE_REF=$BASE_REF" >> "$GITHUB_ENV"
       - name: Parse + sandbox-class-check production files under Groovy 2.4.21
         run: ./gradlew -p ci/groovy24-parse parse24 --console=plain

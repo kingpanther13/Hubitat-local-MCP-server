@@ -106,6 +106,14 @@ class ToolGuidePaginationSpec extends ToolSpecBase {
         second.payload.totalChars == first.payload.totalChars
     }
 
+    def "a newline just past the page size does not make the page one character too long"() {
+        when:
+        def page = script.paginateGuideContent('a' * 4 + '\n' + 'b' * 4 + '\n' + 'c' * 4, null, 9)
+        then:
+        page.content == 'a' * 4 + '\n'
+        page.nextCursor == '5'
+    }
+
     def "a section that fits one page is unchanged -- no cursor, no pagination bookkeeping"() {
         when: 'a named section that fits one page'
         def result = dispatch([section: 'hub_admin_write'])
