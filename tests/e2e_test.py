@@ -10507,7 +10507,8 @@ def updated() {}
             # Rule Machine does not call broken: the rule stays editable, until an edit of the gated action itself.
             gone_id, gone_dni, _ = self._rm_disposable_switch("CondGone")
             gone = self._rm_ids(self._rm_update(app_id, [self._rm_switch_condition(gone_id)]))[0]
-            gated = self._rm_ids(self._rm_update(app_id, [native_log("gated by a deleted device", condition=gone)]))[0]
+            self._rm_update(app_id, [native_change("variable", operation="create", name="shown", type="integer", value=1)])
+            gated = self._rm_ids(self._rm_update(app_id, [native_log("gated by a deleted device %shown%", condition=gone)]))[0]
             self._rm_delete_device(gone_dni)
             # Read before anything renders the page: broken() stays false, and the label methods mark the condition.
             health = self._rm_health(app_id)
@@ -10537,6 +10538,11 @@ def updated() {}
             toggle = self._rm_submit(app_id, toggle, control=self._rm_control(toggle, name=f"disable{gated}"))
             assert self._rm_health(app_id).get("disabledActions") == [] and marked_actions() == marked, self._rm_health(app_id)
             self._rm_submit(app_id, toggle, control=self._rm_control(toggle, name="disableL"))
+            # With current values displayed, a write that changes one shown in the marked line adds no marked row.
+            self._rm_form(app_id, self._rm_step(self._rm_open(app_id), fields={"dValues": True}))
+            self._rm_update(app_id, [native_change("variable", operation="set", name="shown", value=2)])
+            assert any("device 2)" in str(row.get("text")) for row in self._rm_health(app_id).get("brokenRows") or []), self._rm_health(app_id)
+            self._rm_form(app_id, self._rm_step(self._rm_open(app_id), fields={"dValues": False}))
             # An unrelated edit is written, and reports the rows already marked before it.
             unrelated = self._rm_update(app_id, [native_log("unrelated")])
             assert any(str(row.get("id")) == str(gone) for row in unrelated.get("brokenRowsBefore") or []), unrelated
