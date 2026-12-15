@@ -10295,7 +10295,36 @@ def updated() {}
             half_error = self._rm_refuse(app_id, [native_log("BAT_E2E half-built expression")])
             assert "Required Expression is unfinished" in half_error and "part:'required'" in half_error, half_error
             assert self._rm_snapshot(app_id) == half, "a refused update changed the rule"
-            self._rm_update(app_id, [native_log("BAT_E2E repaired"), native_change("required", tokens=[changed])])
+            # Rule Machine draws no label for an action added while the expression is half built, so the repair comes first.
+            repair = [native_change("required", tokens=[changed]), native_log("BAT_E2E repaired")]
+            assert "ahead of any action change" in self._rm_refuse(app_id, repair[::-1])
+            repaired = self._rm_update(app_id, repair)
+            assert repaired["document"]["expressions"]["0"] == [changed], repaired["document"]["expressions"]
+            assert self._rm_health(app_id)["ok"] is True, self._rm_health(app_id)
+            # That update's backup holds the half-built rule, so it is refused whole.
+            restore_error = str(self._rm_restore(repaired["backup"]["backupKey"], refused=True).get("error"))
+            assert "unfinished native rule model" in restore_error and "nothing was restored" in restore_error, restore_error
+            # An IF's own expression left half built is refused and repaired the same way.
+            built = self._rm_update(app_id, [native_change("action", type="condActs", subtype="getIfThen", fields=[], expression=[changed]),
+                                             native_change("terminator", subtype="endIf")])
+            if_row = next(row for row in built["document"]["actions"] if row["value"]["method"] == "getIfThen")
+            form = self._rm_open(app_id, "selectActions")
+            edit = [row for row in form["controls"] if str(row.get("controlId")).split(".")[0] == str(if_row["id"])
+                    and row["controlId"].endswith("||doAct")]
+            assert len(edit) == 1, form
+            form = self._rm_submit(app_id, form, control=edit[0])
+            form = self._rm_submit(app_id, form, control=self._rm_control(form, kind="href", page="doActPage"))
+            self._rm_submit(app_id, form, {"oper": "AND"})
+            half_if = self._rm_refuse(app_id, [native_log("BAT_E2E half-built IF")])
+            assert "which an action uses, is unfinished" in half_if and "part:'expression'" in half_if, half_if
+            expression_id = str(if_row["value"]["rule"])
+            # Its editor is still open, so the update that rewrites it can add no action; the next one can.
+            rewrite = native_change("expression", id=expression_id, tokens=[changed])
+            assert "changes no action" in self._rm_refuse(app_id, [rewrite, native_log("BAT_E2E too early")])
+            self._rm_update(app_id, [rewrite])
+            fixed = self._rm_update(app_id, [native_log("BAT_E2E IF repaired")])
+            assert fixed["document"]["expressions"][expression_id] == [changed], fixed["document"]["expressions"]
+            assert self._rm_health(app_id)["ok"] is True, self._rm_health(app_id)
         finally:
             self._delete_native(app_id)
 
@@ -10315,6 +10344,7 @@ def updated() {}
                 assert document["expressions"].get("0") == stored, document["expressions"]
                 health = self._rm_health(app_id)
                 assert health["ok"] is True and health["structuralIssues"] == [], health
+                assert "on but empty" in str(health.get("requiredExpressionNote")), health
                 name = f"emptyRe{index}"
                 written = self._rm_update(app_id, [native_change("variable", operation="create", name=name, type="integer", value=1)])
                 assert name in self._native_rule_document(app_id)["variables"], written
