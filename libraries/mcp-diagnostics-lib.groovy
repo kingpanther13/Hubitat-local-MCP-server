@@ -1349,12 +1349,11 @@ private Map _deleteOwnerJobs(Map args, String idKey) {
         long readBackAt = after.at as long
         Map split = (before.keys as List).groupBy { String k ->
             if (afterKeys.contains(k)) return "left"
+            // A failed request proves nothing: the job may have run, or its owner removed or rescheduled it.
+            if (out.requestError != null) return (after.ids as List).contains(k.substring(0, k.lastIndexOf("|"))) ? "left" : "unsure"
             int bar = k.lastIndexOf("|")
             Long due = _parseSinceArg(k.substring(bar + 1))?.time
-            boolean mayHaveRun = due == null || due <= readBackAt
-            if ((after.ids as List).contains(k.substring(0, bar))) return mayHaveRun ? "left" : "gone"
-            // Only a one-time job leaves the list by running, so after a failed request that is no proof of a delete.
-            return out.requestError != null && mayHaveRun && k.startsWith("${prefix}Once.") ? "unsure" : "gone"
+            return (after.ids as List).contains(k.substring(0, bar)) && (due == null || due <= readBackAt) ? "left" : "gone"
         }
         out.deletedJobIds = (split.gone ?: []).collect { it.substring(0, it.lastIndexOf("|")) }
         out.remainingJobIds = (split.left ?: []).collect { it.substring(0, it.lastIndexOf("|")) }
@@ -1364,7 +1363,7 @@ private Map _deleteOwnerJobs(Map args, String idKey) {
                 out.unconfirmedJobIds = split.unsure.collect { it.substring(0, it.lastIndexOf("|")) }
             }
             String left = out.remainingJobIds ? "The hub still lists ${out.remainingJobIds.size()} of this ${type}'s jobs." :
-                "The jobs list no longer shows the one-time jobs in unconfirmedJobIds, which may have run on their own."
+                "The jobs list no longer shows the jobs in unconfirmedJobIds, but that does not prove this call deleted them."
             out.error = out.requestError != null ? "The delete request failed: ${out.requestError}. ${left}".toString() : left
             out.note = "Read ${check} to see what is left. The ${type} schedules jobs again only if its own code does, for example when its settings are saved."
             return out

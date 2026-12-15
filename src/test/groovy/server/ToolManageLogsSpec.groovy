@@ -3055,21 +3055,22 @@ class ToolManageLogsSpec extends ToolSpecBase {
 
         then:
         result.requestError == 'timeout'
-        result.success == success
-        result.deletedJobIds == (success ? ['app40Once.off'] : [])
-        result.remainingJobIds == (success ? [] : ['app40Once.off'])
-        result.containsKey('error') == !success
-        result.note.contains(note)
+        result.success == false
+        result.deletedJobIds == []
+        result.remainingJobIds == (later ? ['app40Once.off'] : [])
+        result.unconfirmedJobIds == (later ? null : ['app40Once.off'])
+        result.error.startsWith('The delete request failed: timeout.')
+        result.note.contains('to see what is left')
 
         where:
-        label                                          | first                                   | later                                   || success | note
-        'the job is gone'                              | [nextRunDt: '2026-12-13T08:00:10+0000'] | null                                    || true    | 'jobs list no longer shows the deleted jobs'
-        'the owner scheduled it again before it ran'   | [nextRunDt: '2026-12-13T08:00:10+0000'] | [nextRunDt: '2026-12-13T08:00:40+0000'] || true    | 'shows only these again, because the app scheduled them again: app40Once.off'
-        'a job with no readable time counts as left'   | [nextRun: 'soon']                       | [nextRun: 'later']                      || false   | 'to see what is left'
+        label                                          | first                                   | later
+        'the job is gone'                              | [nextRunDt: '2026-12-13T08:00:10+0000'] | null
+        'the owner scheduled it again before it ran'   | [nextRunDt: '2026-12-13T08:00:10+0000'] | [nextRunDt: '2026-12-13T08:00:40+0000']
+        'a job with no readable time counts as left'   | [nextRun: 'soon']                       | [nextRun: 'later']
     }
 
     @Unroll
-    def "hub_delete_logs after a failed owner request does not claim a one-time job that may have run: #label"() {
+    def "hub_delete_logs after a failed owner request does not claim a job that is gone: #label"() {
         given:
         NOW_OVERRIDE.set({ -> Date.parse("yyyy-MM-dd'T'HH:mm:ssZ", '2026-12-13T08:00:00+0000').time })
         def requested = new java.util.concurrent.atomic.AtomicBoolean(false)
@@ -3091,13 +3092,14 @@ class ToolManageLogsSpec extends ToolSpecBase {
         result.deletedJobIds == (unsure ? [] : [jobId])
         result.remainingJobIds == []
         result.unconfirmedJobIds == (unsure ? [jobId] : null)
-        !unsure || result.error == 'The delete request failed: timeout. The jobs list no longer shows the one-time jobs in unconfirmedJobIds, which may have run on their own.'
+        !unsure || result.error == 'The delete request failed: timeout. The jobs list no longer shows the jobs in unconfirmedJobIds, but that does not prove this call deleted them.'
 
         where:
         label                                       | jobId              | run                                     | fails || unsure
         'its time had come'                         | 'app40Once.off'    | [nextRunDt: '2026-12-13T08:00:00+0000'] | true  || true
         'its time cannot be read'                   | 'app40Once.off'    | [nextRun: 'soon']                       | true  || true
-        'a recurring job does not leave by running' | 'app40Recur.poll'  | [nextRunDt: '2026-12-13T08:00:00+0000'] | true  || false
+        'its time was still ahead'                  | 'app40Once.off'    | [nextRunDt: '2026-12-13T08:00:10+0000'] | true  || true
+        'a recurring job its owner may have removed' | 'app40Recur.poll' | [nextRunDt: '2026-12-13T08:00:00+0000'] | true  || true
         'the hub accepted the delete'               | 'app40Once.off'    | [nextRunDt: '2026-12-13T08:00:00+0000'] | false || false
     }
 
