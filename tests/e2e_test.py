@@ -14747,14 +14747,29 @@ def updated() {}
             bool_name = f"{PREFIX}ConnBool_{_run_artifact_suffix()}"
             self._create_hub_variable_visible(bool_name, "Boolean", False)
             try:
-                made_conn = self.client.call_tool("hub_manage_variables", {"tool": "hub_create_connector", "args": {
-                    "name": bool_name, "connectorType": "Variable", "confirm": True}})
-                assert made_conn.get("success") is True, f"Boolean connector create failed: {made_conn}"
+                def bool_id():
+                    return self.client.call_tool("hub_read_variables", {
+                        "tool": "hub_get_variable", "args": {"name": bool_name}}).get("deviceId")
+
+                # A type in another case creates the hub's own type.
+                made_conn = self._soft_write(
+                    lambda: self.client.call_tool("hub_manage_variables", {"tool": "hub_create_connector", "args": {
+                        "name": bool_name, "connectorType": "variable", "confirm": True}}),
+                    bool_id, f"hub_create_connector({bool_name})")
+                assert made_conn["relayDropped"] or made_conn["response"].get("connectorType") == "Variable", \
+                    f"Boolean connector create failed: {made_conn}"
+                conn_id = bool_id()
+                assert conn_id is not None, f"no connector linked to {bool_name}"
+                untyped = self.client.call_tool("hub_manage_variables", {"tool": "hub_create_connector", "args": {
+                    "name": bool_name, "confirm": True}})
+                assert untyped.get("alreadyExists") is True, f"a create with no type must be a no-op: {untyped}"
+                # The refusal names the hub's spelling, which the advised delete and create needs.
                 self._expect_tool_refusal("hub_manage_variables", {"tool": "hub_create_connector", "args": {
-                    "name": bool_name, "connectorType": "Switch", "confirm": True}}, "already has a 'Variable' connector")
+                    "name": bool_name, "connectorType": "switch", "confirm": True}},
+                    f"already has a 'Variable' connector (deviceId={conn_id}), not 'Switch'")
                 bool_row = self.client.call_tool("hub_read_variables", {
                     "tool": "hub_get_variable", "args": {"name": bool_name, "includeDependents": True}})
-                assert bool_row.get("connectorType") == "Variable" and bool_row.get("deviceId") == made_conn.get("deviceId"), \
+                assert bool_row.get("connectorType") == "Variable" and bool_row.get("deviceId") == conn_id, \
                     f"a refused type change altered the connector: {bool_row}"
             finally:
                 self._delete_variable_safe(bool_name)
@@ -14877,7 +14892,8 @@ def updated() {}
         # skip counts as a failure in _print_summary and would fail the whole run). Share a permanent
         # hub variable, confirm it lands in hub_get_hub_mesh sharedHubVariables, unshare it,
         # confirm it drops off AND the result note carries the stale-copy / unlink-first teardown
-        # caution. A bailed cycle is unshared in finally so no standing mesh state is left on the hub.
+        # caution. A bailed cycle is unshared in finally so no standing mesh state is left on the hub. Then the same
+        # cycle on a temporary variable whose name needs URL encoding.
         mesh = self.client.call_tool("hub_get_hub_mesh")
         assert isinstance(mesh, dict) and mesh.get("success") is True, \
             f"hub_get_hub_mesh did not succeed: {mesh}"
@@ -14926,9 +14942,8 @@ def updated() {}
         # A name with '?' and '/' reaches the hub encoded as its own page sends it: a raw '?' was refused, a raw '/' a 404.
         odd_name = f"{PREFIX}Mesh?A/B #1_{_run_artifact_suffix()}"
         self._create_hub_variable_visible(odd_name, "String", "x")
-        odd_shared = False
+        odd_shared = True
         try:
-            odd_shared = True
             shared = self.client.call_tool("hub_set_variable", {"name": odd_name, "meshShared": True})
             assert shared.get("success") is not False and shared.get("meshShareConfirmed") is True, \
                 f"sharing {odd_name!r} failed: {shared}"

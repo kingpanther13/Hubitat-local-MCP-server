@@ -8244,7 +8244,8 @@ private String _redactSecretsInPath(String path) {
  * routes 404 (/app/updateOAuth, /device/updateLabel, /device/setShowOnHome) while WILDCARD routes
  * MASK it by absorbing the junk into their path-parameter. The query map also URL-encodes, so
  * pre-encoding a value double-encodes it. The client re-encodes `path` too ('%' included) but sends `uri`
- * as given: opts.encodedPath sends an already-encoded path on `uri` (free-text names with '/' or '?').
+ * as given: opts.encodedPath sends an already-encoded path on `uri` (hubInternalGetEncoded in the variables
+ * library, for free-text names with '/' or '?').
  * RETHROW CONTRACT: a degrading catch must rethrow
  * IllegalStateException before falling back (see _radioGetSafe) or the guard becomes the silent
  * 404 it exists to end.
@@ -8265,7 +8266,6 @@ private _hubRequest(String method, String path, Map opts = [:]) {
         ignoreSSLIssues: true,
         timeout: (opts.timeout != null ? opts.timeout : hubReadTimeoutSec())
     ]
-    // The client re-encodes path, '%' included, but takes uri as given: an already-encoded path rides uri.
     if (opts.encodedPath) { params.uri += path; params.remove('path') }
     if (opts.query) params.query = opts.query
     if (opts.requestContentType) params.requestContentType = opts.requestContentType
@@ -12189,7 +12189,7 @@ Create, rename, delete, or activate a hub location mode — the full mode-manage
 - **delete** is irreversible and breaks any app/rule referencing that mode, so it requires `confirm=true` + a recent backup. The `confirm` flag (must be `true` for `action=delete`) confirms a backup <24h AND that breaking those mode references is intended.
 - **create / rename / activate** do NOT require confirm.
 - **icon** (OPTIONAL, for create/rename) — a Font Awesome name, e.g. `fa-moon`, `fa-sun`.
-- A create, rename or delete drops every caller's kept `hub_set_rule` or `hub_set_native_app` form page of every app (a mode selector on any page lists the modes): reopen a form in progress once the call returns.
+- A create, rename or delete the hub does not refuse drops every caller's kept `hub_set_rule` or `hub_set_native_app` form page of every app (a mode selector on any page lists the modes): reopen a form in progress once the call returns.
 
 ### hub_set_mode_manager
 

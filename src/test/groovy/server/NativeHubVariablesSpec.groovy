@@ -304,6 +304,18 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         'the same type'               | [confirm: true, name: 'Counter', connectorType: 'Variable'] | true      | 'Variable'
         'the same type in other case' | [confirm: true, name: 'Counter', connectorType: 'variable'] | true      | 'Variable'
         'a different type'            | [confirm: true, name: 'Counter', connectorType: 'Dimmer']   | false     | 'Variable'
+        'a different type in other case' | [confirm: true, name: 'Counter', connectorType: 'dimmer'] | false    | 'Variable'
+    }
+
+    def 'a connector create sends the hub\'s own spelling of a type asked for in other case'() {
+        given:
+        seed('Counter')
+        when:
+        def result = script.toolCreateConnector([confirm: true, name: 'Counter', connectorType: 'dimmer'])
+        then:
+        result.success
+        result.connectorType == 'Dimmer'
+        posts()*.body == [[name: 'Counter', connectorType: 'Dimmer']]
     }
 
     def 'a connector create for a variable that already has one refuses a type the hub does not offer, before any write'() {
@@ -1602,6 +1614,7 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         'the mesh list is unreadable afterwards'    | true  | true            | null                                   | true      | []
         'no reply and an unreadable mesh list'      | true  | true            | new RuntimeException('Read timed out') | false     | []
         'it was a silent no-op'                     | false | false           | null                                   | false     | ['a|50', 'b|50', 'a|77']
+        'no reply, and not linked yet'              | false | false           | new RuntimeException('Read timed out') | false     | []
     }
 
     def 'a rename\'s drop of the kept form pages is logged at the default log level'() {

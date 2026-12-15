@@ -777,7 +777,7 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         then:
         result.success == false
         result.isError == true
-        result.error.contains('did not take')
+        result.error.contains('did not take: the hub call errored (Hub API 500) and the device is still unlinked')
     }
 
     def "toolCreateDevice rejects mixing deviceTypeId with the meshSource pair"() {

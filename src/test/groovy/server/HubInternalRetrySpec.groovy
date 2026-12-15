@@ -600,7 +600,8 @@ class HubInternalRetrySpec extends ToolSpecBase {
         httpGetHandler = { Map params, Closure cb -> seen = params; cb.call([status: 200, data: '']) }
 
         when:
-        script._hubRequest('GET', '/hub2/addVarToMesh/BH_A%2FB%3F', [returnShape: 'text', encodedPath: true])
+        // The harness shadows the wrapper on the metaClass, so this reaches the compiled method.
+        script.class.getDeclaredMethod('hubInternalGetEncoded', String, int).invoke(script, '/hub2/addVarToMesh/BH_A%2FB%3F', 30)
 
         then:
         seen.uri == 'http://127.0.0.1:8080/hub2/addVarToMesh/BH_A%2FB%3F'

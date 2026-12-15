@@ -289,8 +289,8 @@ private String _validateHubVarType(String type) {
     return match  // canonical casing
 }
 
-// A name as the hub's own page puts it in a path segment (encodeURIComponent): the client leaves '/' as is, and
-// _hubRequest refuses a '?', so the segment is encoded here and sent with hubInternalGetEncoded.
+// One path segment, percent-encoded as the hub's own page does: the client leaves '/' as is, and _hubRequest
+// refuses a '?', so the segment is encoded here and sent with hubInternalGetEncoded.
 private String _hubVarPathSegment(String value) { java.net.URLEncoder.encode(value, 'UTF-8').replace('+', '%20') }
 
 def hubInternalGetEncoded(String path, int timeout = 30) {
@@ -589,13 +589,13 @@ private Map _createLinkedMeshVariable(String meshHubId, String meshName) {
     }
 
     // A link that may have landed adds a local variable that kept pages' variable selectors do not list.
-    if (linked != false) _nfForgetAllApps(matchedLocalRow?.name?.toString() ?: meshName)
+    if (linked != false || linkThrew != null) _nfForgetAllApps(matchedLocalRow?.name?.toString() ?: meshName)
 
     // Outcome 2: confirmed silent no-op.
     if (linked == false) {
         mcpLogError("variables", "hub_create_variable Hub Mesh link was a silent no-op (hub ${meshHubId}, variable ${meshName}): source still in availableLinkedHubVariables with linkedLocally=false", null)
         return [success: false, isError: true,
-                error: "Linking the shared variable (hub ${meshHubId}, name ${meshName}) did not take: the hub accepted the request but the variable is still unlinked (availableLinkedHubVariables shows linkedLocally=false).",
+                error: "Linking the shared variable (hub ${meshHubId}, name ${meshName}) did not take: ${linkThrew != null ? "the hub call errored (${linkThrew}) and" : 'the hub accepted the request but'} the variable is still unlinked (availableLinkedHubVariables shows linkedLocally=false).",
                 note: "This is usually transient: Hub Mesh takes time to re-establish a peer connection after that peer " +
                       "reboots or updates, and a link briefly no-ops during that window before clearing itself. Wait a bit " +
                       "and retry. Check the peer in hub_get_hub_mesh peers[] (offline=false, warning=null). If it persists, " +
@@ -838,7 +838,7 @@ private Map _createOneVariable(String name, String type, value) {
 
 def toolCreateConnector(args) {
     args = args ?: [:]
-    // The body runs in a closure, whose class carries its call sites (the executeTool pattern).
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->
         requireDestructiveConfirm(args.confirm)
         def name = args.name?.toString()?.trim()
@@ -868,14 +868,15 @@ def toolCreateConnector(args) {
                 return _hubVarsNativeFailure("hub_create_connector", "'${name}' already has a connector (deviceId=${existing.deviceId}), and its type could not be read to compare with '${requestedType}': ${e.message ?: e.class.simpleName}", true)
             }
             def offered = existingRow.connectorOptions
-            if (offered instanceof List && !offered.isEmpty() && !offered.any { it?.toString()?.equalsIgnoreCase(requestedType) }) {
+            def offeredType = offered?.find { it?.toString()?.equalsIgnoreCase(requestedType) }
+            if (offered && !offeredType) {
                 throw new IllegalArgumentException("Unsupported connector type '${requestedType}' for '${name}'. The hub offers: ${offered.join(', ')}. See hub_get_tool_guide(section='variables').")
             }
             def existingType = existingRow.connectorType?.toString()
             if (existingType?.equalsIgnoreCase(requestedType)) return already + [connectorType: existingType]
             return _hubVarsFailureWithNote("hub_create_connector",
-                "'${name}' already has a ${existingType ? "'${existingType}' " : ''}connector (deviceId=${existing.deviceId}), not '${requestedType}'.",
-                "Nothing was changed. To change its type, delete the connector with hub_delete_connector, then create it again with connectorType='${requestedType}'. The new connector is a new device, so apps that used the old one must be pointed at it.") +
+                "'${name}' already has a '${existingType}' connector (deviceId=${existing.deviceId}), not '${offeredType ?: requestedType}'.",
+                "Nothing was changed. To change its type, delete the connector with hub_delete_connector, then create it again with connectorType='${offeredType ?: requestedType}'. The new connector is a new device, so apps that used the old one must be pointed at it.") +
                 [name: name, deviceId: existing.deviceId, connectorType: existingType]
         }
 
@@ -888,7 +889,8 @@ def toolCreateConnector(args) {
         if (!(row.connectorOptions instanceof List) || row.connectorOptions.isEmpty()) {
             return _hubVarsNativeFailure("hub_create_connector", "Hub Variables did not offer connector types for '${name}'", true)
         }
-        def chosenType = requestedType ?: (row.connectorOptions.contains("Variable") ? "Variable" : row.connectorOptions[0].toString())
+        def chosenType = requestedType ? (row.connectorOptions.find { it?.toString()?.equalsIgnoreCase(requestedType) } ?: requestedType)
+            : (row.connectorOptions.contains("Variable") ? "Variable" : row.connectorOptions[0].toString())
         if (!row.connectorOptions.contains(chosenType)) {
             throw new IllegalArgumentException("Unsupported connector type '${chosenType}' for '${name}'. The hub offers: ${row.connectorOptions.join(', ')}. See hub_get_tool_guide(section='variables').")
         }

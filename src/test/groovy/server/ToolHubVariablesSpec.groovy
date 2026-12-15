@@ -2036,7 +2036,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         then:
         result.success == false
         result.isError == true
-        result.error.contains('did not take')
+        result.error.contains('did not take: the hub call errored (Hub API 500) and the variable is still unlinked')
     }
 
     def "hub_create_variable mesh link rejects mixing with a create field"() {

@@ -1048,10 +1048,7 @@ def toolManageMode(args) {
             def name = args?.name?.toString()?.trim()
             if (!name) throw new IllegalArgumentException("name is required to create a mode")
             def body = args?.icon ? [name: name, icon: args.icon.toString()] : [name: name]
-            // A form page's mode selector lists every mode, so kept pages go once the create may have landed.
-            def created
-            try { created = _modeWriteResult("create", _modePost("/modes/jsonCreate", body)) }
-            finally { _nfForgetAllApps(name, 'mode') }
+            def created = _modeWrite("create", body, name)
             // The hub's answer carries no id; the location's own mode list does, with no extra request.
             if (created.success == true) {
                 // By name only: a numeric name could also match another mode's id.
@@ -1066,18 +1063,15 @@ def toolManageMode(args) {
             if (!name) throw new IllegalArgumentException("name (the new mode name) is required to rename a mode")
             if (modeId == null) throw new IllegalArgumentException("mode not found: '${args?.mode}'. Pass a mode id or current name (from hub_list_modes).")
             def body = args?.icon ? [id: modeId, name: name, icon: args.icon.toString()] : [id: modeId, name: name]
-            // A form page's mode selector lists every mode, so kept pages go once the rename may have landed. The log
-            // names the mode as it was before the rename.
+            // The log names the mode as it was before the rename.
             def before = location.modes?.find { it?.id == modeId }?.name ?: modeId
-            try { return _modeWriteResult("rename", _modePost("/modes/jsonUpdate", body)) }
-            finally { _nfForgetAllApps(before.toString(), 'mode', modeId) }
+            return _modeWrite("rename", body, before.toString(), modeId)
         case "delete":
             def modeId = _resolveModeId(args?.mode)
             if (modeId == null) throw new IllegalArgumentException("mode not found: '${args?.mode}'. Pass a mode id or name (from hub_list_modes).")
             requireDestructiveConfirm(args.confirm)
             def before = location.modes?.find { it?.id == modeId }?.name ?: modeId
-            try { return _modeDelete(modeId) }
-            finally { _nfForgetAllApps(before.toString(), 'mode', modeId) }
+            return _modeDelete(modeId, before.toString())
         case "activate":
             return _modeActivate(args?.mode?.toString()?.trim())
         default:
@@ -1089,6 +1083,20 @@ private _modePost(String path, Map body) {
     return hubInternalPostJson(path, groovy.json.JsonOutput.toJson(body))
 }
 
+// A form page's mode selector lists every mode, so kept pages go unless the hub refused the write.
+private _modeWrite(String op, Map body, String name, Object id = null) {
+    def parsed = null
+    try { parsed = op == "create" ? _modePost("/modes/jsonCreate", body) : _modePost("/modes/jsonUpdate", body) }
+    catch (Exception e) {
+        mcpLogError("modes", "${op} mode '${name}' failed", e)
+        parsed = [message: "Mode ${op} failed: ${e.message}"]
+    }
+    if (!_modeRefused(parsed)) _nfForgetAllApps(name, 'mode', id)
+    return _modeWriteResult(op, parsed)
+}
+
+private boolean _modeRefused(parsed) { parsed instanceof Map && parsed.success == false }
+
 private _modeWriteResult(String op, parsed) {
     if (parsed instanceof Map && parsed.success == true) {
         // Don't re-read the full mode list here -- that's an extra /modes/json round-trip per write,
@@ -1098,13 +1106,14 @@ private _modeWriteResult(String op, parsed) {
     }
     def err = (parsed instanceof Map) ? (parsed.message ?: parsed.error) : null
     return [success: false, action: op, error: err ?: "/modes/${op == 'create' ? 'jsonCreate' : 'jsonUpdate'} did not report success",
-            note: "Verify the mode name/id and Hub Security credentials; read current modes with hub_list_modes. Nothing was changed."]
+            note: _modeRefused(parsed) ? "Verify the mode name/id and Hub Security credentials; read current modes with hub_list_modes. Nothing was changed."
+                : "The ${op} may or may not have landed: read the modes with hub_list_modes before trying again."]
 }
 
-private _modeDelete(modeId) {
+private _modeDelete(modeId, String name) {
+    def parsed = null
     try {
         def raw = hubInternalGet("/modes/jsonDelete/${java.net.URLEncoder.encode(modeId.toString(), 'UTF-8')}")
-        def parsed = null
         try { parsed = raw ? new groovy.json.JsonSlurper().parseText(raw) : null } catch (Exception ignore) { }
         if (parsed instanceof Map && parsed.success == true) {
             return [success: true, action: "delete", deletedModeId: modeId.toString(),
@@ -1112,11 +1121,14 @@ private _modeDelete(modeId) {
         }
         def err = (parsed instanceof Map) ? (parsed.message ?: parsed.error) : null
         return [success: false, action: "delete", error: err ?: "/modes/jsonDelete did not report success", response: raw?.take(300),
-                note: "A mode that is current or referenced by Mode Manager/rules may be undeletable. Nothing was deleted."]
+                note: _modeRefused(parsed) ? "A mode that is current or referenced by Mode Manager/rules may be undeletable. Nothing was deleted."
+                    : "The delete may or may not have landed: read the modes with hub_list_modes before trying again."]
     } catch (Exception e) {
         mcpLogError("modes", "delete mode ${modeId} failed", e)
         return [success: false, action: "delete", error: "Mode delete failed: ${e.message}",
-                note: "Verify the mode id and Hub Security credentials."]
+                note: "The delete may or may not have landed: read the modes with hub_list_modes before trying again."]
+    } finally {
+        if (!_modeRefused(parsed)) _nfForgetAllApps(name, 'mode', modeId)
     }
 }
 
@@ -1604,7 +1616,7 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_manage_mode",
-            description: """⚠️ Create, rename, delete, or activate a hub location mode. A create, rename or delete sent to the hub (even one whose reply is lost) drops every kept hub_set_rule / hub_set_native_app form page, so reopen a form in progress afterwards.""",
+            description: """⚠️ Create, rename, delete, or activate a hub location mode. A create, rename or delete sent to the hub (even one whose reply is lost, but not one the hub refuses) drops every kept hub_set_rule / hub_set_native_app form page, so reopen a form in progress afterwards.""",
             inputSchema: [
                 type: "object",
                 properties: [
