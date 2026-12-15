@@ -4134,6 +4134,13 @@ class TestRunner:
                 f"a long data value must not push the write result past the cap: {str(cut)[:500]}"
             assert cut.get("changes") == [{"property": "dataValue.bigValue", "newValueLength": 105000}], \
                 f"a long value must be reported by its length: {str(cut)[:500]}"
+            # A long value holding a URL password reports the masked text's length, and the note says it was masked.
+            masked_length = len("http://u:***redacted (password)***@h.invalid/") + 2000
+            long_secret = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"dataValues": {
+                "longEndpoint": "http://u:E2ELONGPW@h.invalid/" + "x" * 2000}}})
+            assert long_secret.get("success") is True and long_secret.get("changes") == [
+                {"property": "dataValue.longEndpoint", "newValueLength": masked_length, "note": "secret parts masked"}], \
+                f"a long masked value must give its masked length and the note: {str(long_secret)[:500]}"
             # A failing write beside a long value keeps its reason: the hub trims the label's trailing spaces, so the
             # label's read-back check fails while the data value lands.
             try:
