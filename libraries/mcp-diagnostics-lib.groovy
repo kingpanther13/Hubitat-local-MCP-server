@@ -123,7 +123,7 @@ private void _attachRadioIncludes(result, args, String radio) {
         try { scan = _radioGet(path, null, 90) }
         catch (IllegalStateException guardErr) { throw guardErr }
         catch (Exception e) {
-            auth = _httpStatusOf(e) in [401, 403]
+            auth = _radioAuthFailed(e)
             scan = [error: "Failed to fetch ${path}: ${e.message}"]
         }
         if (!(scan instanceof List)) {
@@ -133,12 +133,13 @@ private void _attachRadioIncludes(result, args, String radio) {
                 String body = scan instanceof Map ? groovy.json.JsonOutput.toJson(scan) : scan ?: ""
                 text = body.take(200)
                 // The hub's own words help; a login or error page (any markup) does not.
-                error = text && !(body =~ /<[^>]+>/) ? text : "${path} returned an unexpected shape"
+                auth = auth || (body =~ /<[^>]+>/)
+                error = text && !auth ? text : "${path} returned an unexpected shape"
                 text = " (${scan instanceof Map ? "Map" : scan ? "String" : "empty body"}: ${text})"
             }
             String tool = "hub_get_radio_details"
             mcpLog("warn", "hub-admin", "${tool} failed: ${error}${text}")
-            scan = [error: error, note: auth ? "The hub refused the scan: check Hub Security credentials." :
+            scan = [error: error, note: auth ? "The hub refused the scan or answered with a web page: check Hub Security credentials, then retry." :
                 "A scan may still be running: wait a minute before another scan, and check that the Zigbee radio is enabled."]
         }
         result.channelScan = scan
@@ -289,6 +290,11 @@ def toolGetMatterDetails(args) {
 }
 
 // The hub's Thread page, separate from Matter. A hub without a Thread radio still answers (enabled:false).
+// A refused hub request, or the login step that getHubSecurityCookie runs first: its exception carries no HTTP status.
+private boolean _radioAuthFailed(Exception e) {
+    return _httpStatusOf(e) in [401, 403] || e.message?.startsWith("Hub Security authentication failed")
+}
+
 // The details already carry borderRouters and borderRouterDiscovery, so this read does not call
 // /hub/thread/borderRouters/json, whose GET starts a discovery (hub_call_thread discover_border_routers does).
 def toolGetThreadDetails() {
@@ -308,7 +314,7 @@ def toolGetThreadDetails() {
         }
     } catch (Exception e) {
         fault = e.message ?: e.toString()
-        auth = _httpStatusOf(e) in [401, 403]
+        auth = _radioAuthFailed(e)
     }
     mcpLog("warn", "hub-admin", "Thread endpoint ${endpoint} failed: ${fault}${detail}")
     return [success: false, endpoint: endpoint, error: "Thread query failed: ${fault}",
@@ -3388,7 +3394,7 @@ def _getAllToolDefinitions_partDiagnostics() {
                     nodeId: [type: "string", description: "Per-node status for this id (Z-Wave, or Matter commissioning with radio='matter').[[FLAT_TRIM]] On Z-Wave JS it adds the interview details and link-test status.[[/FLAT_TRIM]]"],
                     includeStatus: [type: "boolean", description: "Attach lifecycle status pollers under result.status.[[FLAT_TRIM]] Repair, join, exclude, antenna test, node replace, Zigbee, Z-Wave JS readiness, Z-Wave local backup, batch firmware.[[/FLAT_TRIM]]"],
                     includeLogs: [type: "boolean", description: "Matter chip-tool logs under result.matterLogs."],
-                    includeChannelScan: [type: "boolean", description: "Run a fresh Zigbee channel energy scan (about 20 seconds); rows land in result.channelScan. Zigbee or omitted radio only. Send one at a time: an overlapping scan returns partial results.[[FLAT_TRIM]] On MCP 2026-07-28 over a time-budgeted transport a scan that ends within the first wait comes back inline; one still pending returns a requestState to continue with. Over the cloud that waits about 40 seconds, then ends in slow_read_timeout and the scan's rows are lost. Other clients wait for the whole scan in one response over the LAN; over the cloud relay their call is refused before any scan starts. A failed scan returns channelScan.error and channelScan.note.[[/FLAT_TRIM]]"],
+                    includeChannelScan: [type: "boolean", description: "Run a fresh Zigbee channel energy scan (about 20 seconds); rows land in result.channelScan. Zigbee or omitted radio only. Send one at a time: an overlapping scan returns partial results. A failed scan returns channelScan.error, not rows. A one-response call over the cloud relay is refused.[[FLAT_TRIM]] On MCP 2026-07-28 over a time-budgeted transport a scan that ends within the first wait comes back inline; one still pending returns a requestState to continue with. Over the cloud that waits about 40 seconds, then ends in slow_read_timeout and the scan's rows are lost. Other clients wait for the whole scan in one response over the LAN; over the cloud relay their call is refused before any scan starts.[[/FLAT_TRIM]]"],
                     includeSmartStart: [type: "boolean", description: "Z-Wave SmartStart list under result.smartStart.[[FLAT_TRIM]][[/FLAT_TRIM]]"],
                     includeFirmware: [type: "boolean", description: "Attach firmware-eligible Z-Wave devices + files under result.firmware.[[FLAT_TRIM]] With nodeId also that node's targets, offered updates (updateId), progress, and batch candidates.[[/FLAT_TRIM]]"],
                     includeDevices: [type: "boolean", description: "[[FLAT_TRIM]]Attach Zigbee devices with their last-message time under result.zigbeeDevices.[[/FLAT_TRIM]]"],
@@ -3406,7 +3412,7 @@ def _getAllToolDefinitions_partDiagnostics() {
         ],
         [
             name: "hub_set_zwave",
-            description: "Configure the Z-Wave radio[[FLAT_TRIM]]: enable/disable it, set region and long-range channel, or switch between the legacy and Z-Wave JS stacks (reboots the hub)[[/FLAT_TRIM]].[[FLAT_TRIM]] Read current values with hub_get_radio_details(radio='zwave'). Requires Write master.[[/FLAT_TRIM]]",
+            description: "Configure the Z-Wave radio[[FLAT_TRIM]]: enable/disable it, set region and long-range channel, or switch between the legacy and Z-Wave JS stacks (reboots the hub)[[/FLAT_TRIM]]. One operation per call: enabled, region + longRangeChannel, or zwaveJs.[[FLAT_TRIM]] Read current values with hub_get_radio_details(radio='zwave'). Requires Write master.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -3462,7 +3468,7 @@ def _getAllToolDefinitions_partDiagnostics() {
                 type: "object",
                 properties: [
                     action: [type: "string", enum: ["radio_reboot", "rebuild_network", "clear_trust_center_keys"], description: "The Zigbee operation.[[FLAT_TRIM]] radio_reboot (restart the Zigbee chip), rebuild_network (rebuild the mesh), or clear_trust_center_keys (changes radio security).[[/FLAT_TRIM]]"],
-                    confirm: [type: "boolean", description: "Required true for clear_trust_center_keys.[[FLAT_TRIM]] A hub backup <24h is also enforced.[[/FLAT_TRIM]]"]
+                    confirm: [type: "boolean", description: "Required true for clear_trust_center_keys, which changes the radio's security state (backup <24h also enforced)."]
                 ],
                 required: ["action"]
             ]
@@ -3478,8 +3484,8 @@ def _getAllToolDefinitions_partDiagnostics() {
                     wifiSsid: [type: "string", description: "[[FLAT_TRIM]]pair: Wi-Fi SSID (default: the hub's selected network). Thread devices ignore it; the stored network is in hub_get_radio_details(radio='matter') wifiCredentials.[[/FLAT_TRIM]]"],
                     wifiPassword: [type: "string", description: "[[FLAT_TRIM]]pair: Wi-Fi password; omit only for the network the hub stores a password for.[[/FLAT_TRIM]]"],
                     nodeId: [type: "string", description: "Node id (open_pairing_window, cancel_pair)."],
-                    deviceId: [type: "string", description: "unpair only: the Hubitat device id (not the Matter node id)."],
-                    confirm: [type: "boolean", description: "Required true for disable, reinstall and unpair (backup <24h also enforced)."]
+                    deviceId: [type: "string", description: "unpair only: the Hubitat device id (not the Matter node id). First check it is in hub_get_radio_details(radio='matter') matterData.devices."],
+                    confirm: [type: "boolean", description: "Required true for disable, reinstall (replaces the hub's Matter software) and unpair (removes the device from the hub's Matter network); backup <24h also enforced."]
                 ],
                 required: ["action"]
             ]

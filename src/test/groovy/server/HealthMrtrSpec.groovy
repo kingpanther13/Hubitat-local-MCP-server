@@ -692,7 +692,7 @@ class HealthMrtrSpec extends ToolSpecBase {
         def payload = mcpDriver.parseInner(complete)
         payload.zigbeeData.channel == 20
         payload.channelScan.error == '/hub/zigbeeChannelScanJson returned an unexpected shape'
-        payload.channelScan.note == 'A scan may still be running: wait a minute before another scan, and check that the Zigbee radio is enabled.'
+        payload.channelScan.note == 'The hub refused the scan or answered with a web page: check Hub Security credentials, then retry.'
     }
 
     // Each first call starts its own scan, which is why the description says to send one scan at a

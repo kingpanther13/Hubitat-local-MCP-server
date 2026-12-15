@@ -1094,6 +1094,7 @@ class RadioGatewaySpec extends ToolSpecBase {
     }
 
     static final String SCAN_FAILED_NOTE = 'A scan may still be running: wait a minute before another scan, and check that the Zigbee radio is enabled.'
+    static final String SCAN_AUTH_NOTE = 'The hub refused the scan or answered with a web page: check Hub Security credentials, then retry.'
     static final String SCAN_GENERIC_ERROR = '/hub/zigbeeChannelScanJson returned an unexpected shape'
 
     @spock.lang.Unroll
@@ -1114,7 +1115,7 @@ class RadioGatewaySpec extends ToolSpecBase {
         r.channelScan instanceof Map
         r.channelScan.keySet() == ['error', 'note'] as Set
         r.channelScan.error == error
-        r.channelScan.note == SCAN_FAILED_NOTE
+        r.channelScan.note == (label in ['HTML body', 'DOCTYPE body', 'late markup'] ? SCAN_AUTH_NOTE : SCAN_FAILED_NOTE)
         !r.channelScan.error.toString().toLowerCase().contains('<html')
         !r.channelScan.error.toString().toLowerCase().contains('<!doctype')
         warnings == ["hub_get_radio_details failed: ${error}${detail}".toString()]
@@ -1133,6 +1134,24 @@ class RadioGatewaySpec extends ToolSpecBase {
         'JSON with error'   | { p -> JsonOutput.toJson([error: 'Radio offline']) }              | 'Radio offline'                                                | ''
     }
 
+    def "a failed Hub Security login points the scan and the Thread read at the credentials"() {
+        given:
+        String login = 'Hub Security authentication failed. Check your username and password in MCP Rule Server settings.'
+        hubGet.register('/hub/zigbeeDetails/json') { p -> JsonOutput.toJson([enabled: true, channel: 20]) }
+        hubGet.register('/hub/zigbeeChannelScanJson') { p -> throw new RuntimeException(login) }
+        hubGet.register(THREAD_PATH) { p -> throw new RuntimeException(login) }
+
+        when:
+        def scan = script.toolGetRadioDetails([radio: 'zigbee', includeChannelScan: true]).channelScan
+        def thread = script.toolGetRadioDetails([radio: 'thread'])
+
+        then:
+        scan.error == "Failed to fetch /hub/zigbeeChannelScanJson: ${login}".toString()
+        scan.note == SCAN_AUTH_NOTE
+        thread.error == "Thread query failed: ${login}".toString()
+        thread.note.contains('check Hub Security credentials')
+    }
+
     def "a channel scan the hub refuses for credentials points at Hub Security, not a running scan: HTTP #status"() {
         given:
         hubGet.register('/hub/zigbeeDetails/json') { p -> JsonOutput.toJson([enabled: true, channel: 20]) }
@@ -1144,7 +1163,7 @@ class RadioGatewaySpec extends ToolSpecBase {
         then:
         r.zigbeeData.channel == 20
         r.channelScan.error == "Failed to fetch /hub/zigbeeChannelScanJson: HTTP ${status}".toString()
-        r.channelScan.note == (credentials ? 'The hub refused the scan: check Hub Security credentials.' : SCAN_FAILED_NOTE)
+        r.channelScan.note == (credentials ? SCAN_AUTH_NOTE : SCAN_FAILED_NOTE)
 
         where:
         status | credentials
@@ -1303,34 +1322,43 @@ class RadioGatewaySpec extends ToolSpecBase {
         given:
         settingsMap.enableRead = true
         hubGet.register('/hub/matterDetails/json') { p -> JsonOutput.toJson([enabled: true]) }
-        hubGet.register('/hub/matterPairDeviceStatus?nodeId=3001') { p -> JsonOutput.toJson([initMap: [:], deviceMap: [:]]) }
+        hubGet.register('/hub/matterPairDeviceStatus?nodeId=3001') { p -> JsonOutput.toJson([initMap: [stage: 'node 3001'], deviceMap: [:]]) }
 
         when:
         def r = script.toolGetRadioDetails([radio: 'matter', nodeId: '3001'])
 
         then:
-        r.matterPairStatus != null
+        r.matterPairStatus == [initMap: [stage: 'node 3001'], deviceMap: [:]]
         !r.containsKey('nodeState')
     }
 
-    def "includeStatus attaches the join/antenna/nodeReplace pollers"() {
+    def "includeStatus attaches each lifecycle poller under its own key"() {
         given:
         settingsMap.enableRead = true
-        hubGet.register('/hub/zwaveDetails/json') { p -> JsonOutput.toJson([enabled: true]) }
+        hubGet.register('/hub/zwaveDetails/json') { p -> JsonOutput.toJson([enabled: true, zwaveJS: true]) }
         ['/hub/zwaveRepair2Status', '/hub/checkZwaveRepairRunning', '/hub/zwaveExclude/status',
          '/hub/searchZwaveDevices', '/hub/zwave2/antennaTestProgress', '/hub/zwave/nodeReplace/status',
-         '/hub/zwave/nodeReplace/info', '/hub/zigbeeInfo/status'].each { ep -> hubGet.register(ep) { p -> '{}' } }
+         '/hub/zwave/nodeReplace/info', '/hub/zigbeeInfo/status', '/hub/zwave2/updateStatus',
+         '/hub/zwave/localBackup/status', '/hub/zwave/deviceFirmware/batchProgress'].each { ep ->
+            hubGet.register(ep) { p -> JsonOutput.toJson([from: ep]) }
+        }
 
         when:
         def r = script.toolGetRadioDetails([radio: 'zwave', includeStatus: true])
 
-        then:
-        r.status?.containsKey('zwaveJoinDiscovery')
-        r.status?.containsKey('zwaveAntennaTest')
-        r.status?.zwaveNodeReplace?.containsKey('status')
-        r.status?.zwaveNodeReplace?.containsKey('info')
-        r.status?.containsKey('zwaveRepair')    // pre-existing pollers survive the rewrite
-        r.status?.containsKey('zwaveExclude')
+        then: 'a failed poll would carry an error map instead of its own route'
+        r.status == [
+            zwaveRepair: [from: '/hub/zwaveRepair2Status'],
+            zwaveRepairRunning: [from: '/hub/checkZwaveRepairRunning'],
+            zwaveExclude: [from: '/hub/zwaveExclude/status'],
+            zwaveJoinDiscovery: [from: '/hub/searchZwaveDevices'],
+            zwaveAntennaTest: [from: '/hub/zwave2/antennaTestProgress'],
+            zwaveNodeReplace: [status: [from: '/hub/zwave/nodeReplace/status'], info: [from: '/hub/zwave/nodeReplace/info']],
+            zigbee: [from: '/hub/zigbeeInfo/status'],
+            zwaveJs: [from: '/hub/zwave2/updateStatus'],
+            zwaveLocalBackup: [from: '/hub/zwave/localBackup/status'],
+            zwaveFirmwareBatch: [from: '/hub/zwave/deviceFirmware/batchProgress']
+        ]
     }
 
     def "hub_set_zigbee settings merge preserves the unspecified flag"() {
