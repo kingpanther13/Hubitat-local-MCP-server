@@ -866,6 +866,11 @@ def toolGetSource(args) {
 int _sourceChunkArg(value, String name, int dflt, int min) {
     if (value == null) return dflt
     String s = value.toString().trim()
+    // JSON clients may send 3 as 3.0; a number with no fractional part is still that integer.
+    if (value instanceof Number) {
+        double d = value.doubleValue()
+        if (d == Math.rint(d) && Math.abs(d) <= Integer.MAX_VALUE) s = ((int) d).toString()
+    }
     if (!s.isInteger() || s.toInteger() < min) throw new IllegalArgumentException("${name} must be an integer of at least ${min} (got '${value}').")
     return s.toInteger()
 }

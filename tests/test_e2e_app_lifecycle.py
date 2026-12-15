@@ -63,7 +63,7 @@ class AppCodeClient:
             if "offset" in args:
                 # Offsets count UTF-16 units, and an emoji cut by the end of a chunk stays whole in it.
                 units = result["source"].encode("utf-16-le")
-                start, end = args["offset"], args["offset"] + args["length"]
+                start, end = args["offset"], args["offset"] + int(args["length"])
                 if 0xD8 <= units[2 * end - 1] <= 0xDB:
                     end += 1
                 result.update(source=units[2 * start:2 * end].decode("utf-16-le"), nextOffset=end)

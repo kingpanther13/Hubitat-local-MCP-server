@@ -932,6 +932,7 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         'a zero length'    | [type: 'app', id: '5', length: 0]           | 'length must be an integer of at least 1'
         'a negative length'| [type: 'app', id: '5', length: -1]         | 'length must be an integer of at least 1'
         'a decimal length' | [type: 'library', id: '5', length: 2.5]     | 'length must be an integer of at least 1'
+        'a huge offset'    | [type: 'app', id: '5', offset: 1E+1000000000G] | 'offset must be an integer of at least 0'
     }
 
     @spock.lang.Unroll
@@ -1322,6 +1323,26 @@ class ToolAppsDriversSpec extends ToolSpecBase {
             [['app', '/app/ajax/code'], ['driver', '/driver/ajax/code'], ['library', '/library/list/single/data/456']],
             [[0, 2, 'ab', 0, 2], [0, 3, 'ab\uD83D\uDE00', 0, 4], [2, 1, '\uD83D\uDE00', 2, 4], [3, 2, 'c', 4, 5], [4, 2, 'cd', 4, null]]
         ].combinations()
+    }
+
+    @spock.lang.Unroll
+    def "hub_get_source accepts whole numbers sent as decimals: offset #offset, length #length"() {
+        given:
+        enableRead()
+        hubGet.register('/app/ajax/code') { params -> appCode(id: 5, source: 'abcdef') }
+
+        when:
+        def args = [type: 'app', id: '5', offset: offset, length: length]
+        def results = [script.toolGetSource(args), mcpDriver.parseInner(mcpDriver.callTool('hub_get_source', args))]
+
+        then:
+        results.every { [it.source, it.offset, it.nextOffset] == ['cde', 2, 5] }
+
+        where:
+        offset | length
+        2.0    | 3.0
+        2.0d   | 3.0d
+        '2'    | 3
     }
 
     @spock.lang.Unroll

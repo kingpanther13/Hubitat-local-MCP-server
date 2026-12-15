@@ -12825,10 +12825,10 @@ def updated() {}
             version_after = int(after["version"])
             assert version_after > version_before, \
                 f"version did not advance after update ({version_before} -> {version_after})"
-            # In UTF-16 units, as offsets count.
+            # In UTF-16 units, as offsets count. The length goes as 2.0: a whole number sent as a decimal is accepted.
             cut = len(source_v2[:source_v2.index("\U0001F600")].encode("utf-16-le")) // 2 + 1
             head, tail = (self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_source", "args": {
-                "type": "app", "id": code_app_id, "offset": offset, "length": 2}}) for offset in (cut - 2, cut + 1))
+                "type": "app", "id": code_app_id, "offset": offset, "length": 2.0}}) for offset in (cut - 2, cut + 1))
             assert head.get("source") == " \U0001F600" and head.get("nextOffset") == cut + 1, f"chunk ending inside the emoji: {head}"
             assert tail.get("source") == " e", f"chunk after the emoji: {tail}"
 
