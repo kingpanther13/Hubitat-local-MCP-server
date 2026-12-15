@@ -400,11 +400,31 @@ class HealthMrtrSpec extends ToolSpecBase {
         'LAN legacy headerless'    | false | 6000          | null         | SCAN                                         | 1
         'no includeChannelScan'    | true  | 6000          | '2026-07-28' | [radio: 'zigbee']                            | 0
         'includeChannelScan false' | true  | 6000          | '2026-07-28' | [radio: 'zigbee', includeChannelScan: false] | 0
-        // No scan runs for a Z-Wave read, so nothing is refused.
-        'Z-Wave over cloud legacy' | true  | 6000          | null         | [radio: 'zwave', includeChannelScan: true]   | 0
-        'capitalised Z-Wave'       | true  | 6000          | '2026-07-28' | [radio: 'ZWave', includeChannelScan: true]   | 0
-        'Thread over cloud legacy' | true  | 6000          | null         | [radio: 'Thread', includeChannelScan: true]  | 0
-        'Thread over cloud modern' | true  | 6000          | '2026-07-28' | [radio: 'thread', includeChannelScan: true]  | 0
+        'Z-Wave over cloud'        | true  | 6000          | '2026-07-28' | [radio: 'zwave']                             | 0
+        'Thread over cloud legacy' | true  | 6000          | null         | [radio: 'Thread']                            | 0
+    }
+
+    // Only a Zigbee or omitted radio takes a scan: any other radio is refused inline, before a requestState is reserved.
+    def 'includeChannelScan with radio #label is refused in one response with nothing reserved'() {
+        when:
+        def response = oneCall(version, args, outer)
+
+        then:
+        response.result.isError == true
+        response.result.requestState == null
+        mcpDriver.parseInner(response).error.contains("includeChannelScan applies to radio 'zigbee' or an omitted radio.")
+        hubGet.calls.empty
+        runInMillisCalls.empty
+        !(atomicStateMap.mrtrRequests instanceof Map) || (atomicStateMap.mrtrRequests as Map).isEmpty()
+        !script._mrtrEligibleCall(outer, RADIO, outer == RADIO ? args : [tool: RADIO, args: args])
+
+        where:
+        label                    | version      | args                                         | outer
+        'Z-Wave, legacy'         | null         | [radio: 'zwave', includeChannelScan: true]   | RADIO
+        'capitalised Z-Wave'     | '2026-07-28' | [radio: 'ZWave', includeChannelScan: true]   | RADIO
+        'Thread, legacy'         | null         | [radio: 'Thread', includeChannelScan: true]  | 'hub_read_diagnostics'
+        'Thread, modern'         | '2026-07-28' | [radio: 'thread', includeChannelScan: true]  | 'hub_manage_radio'
+        'Matter, modern'         | '2026-07-28' | [radio: 'MATTER', includeChannelScan: true]  | RADIO
     }
 
     // The cloud relay drops a one-response scan long before it ends, so such a call is refused before it starts one.
@@ -449,6 +469,46 @@ class HealthMrtrSpec extends ToolSpecBase {
         mcpDriver.parseInner(response).error.contains("radio must be 'zwave', 'zigbee', 'matter', or 'thread'")
         !hubGet.calls*.path.contains(SCAN_PATH)
         scanTimeouts.empty
+        !(atomicStateMap.mrtrRequests instanceof Map) || (atomicStateMap.mrtrRequests as Map).isEmpty()
+    }
+
+    // The scan reserves its requestState before it starts; a start that fails hands that record back.
+    def 'a channel scan whose start fails after its requestState is reserved returns the error and keeps no record'() {
+        given:
+        List recordsAtStart = []
+        RUN_IN_MILLIS_OVERRIDE.set({ List scheduled ->
+            recordsAtStart << ((atomicStateMap.mrtrRequests ?: [:]) as Map).size()
+            throw new IllegalStateException('scheduler unavailable')
+        })
+
+        when:
+        def response = scan()
+
+        then: 'the record was held when the scan tried to start'
+        recordsAtStart == [1]
+        response.result.isError == true
+        response.result.requestState == null
+        mcpDriver.parseInner(response).error != null
+        hubGet.calls.empty
+        !(atomicStateMap.mrtrRequests instanceof Map) || (atomicStateMap.mrtrRequests as Map).isEmpty()
+    }
+
+    // A worker fault is named by tool and exception class only; its text can quote what the read fetched.
+    def 'a channel scan whose background read throws ends with the wait-a-minute text and no exception message'() {
+        given:
+        script.metaClass.toolGetRadioDetails = { Map radioArgs -> throw new IllegalStateException('fetch http://h/x?token=S14KEY failed') }
+        String token = scan().result.requestState
+        assert token != null
+
+        when:
+        finish(runInMillisCalls[0])
+        def done = scan(token)
+        def inner = mcpDriver.parseInner(done)
+
+        then:
+        done.result.isError == true
+        inner.error.contains('hub_get_radio_details read failed (IllegalStateException); wait a minute before calling again (an overlapping channel scan returns partial rows).')
+        !JsonOutput.toJson(done).contains('S14KEY')
     }
 
     def 'a channel scan that lands inside the first observe window answers complete in one response'() {

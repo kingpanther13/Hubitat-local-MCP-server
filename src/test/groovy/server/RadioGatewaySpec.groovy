@@ -934,12 +934,12 @@ class RadioGatewaySpec extends ToolSpecBase {
     // ---- hub_get_radio_details radio='thread' ----
 
     @spock.lang.Unroll
-    def "radio='#radio' reads the Thread page once and returns it under threadData, with no scan"() {
+    def "radio='#radio' reads the Thread page once and returns it under threadData"() {
         given:
         hubGet.register(THREAD_PATH) { p -> THREAD_DETAILS }
 
         when:
-        def r = script.toolGetRadioDetails([radio: radio, includeChannelScan: true])
+        def r = script.toolGetRadioDetails([radio: radio])
 
         then:
         hubGet.calls*.key == [THREAD_PATH]
@@ -975,22 +975,33 @@ class RadioGatewaySpec extends ToolSpecBase {
 
     def "radio='thread' with a reply that is not the Thread details is success:false: #label"() {
         given:
-        hubGet.register(THREAD_PATH) { p -> reply }
+        hubGet.register(THREAD_PATH) { p -> if (reply instanceof Exception) throw reply; reply }
+        List warnings = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null ->
+            if (level == 'warn') warnings << message
+        }
 
         when:
         def r = script.toolGetRadioDetails([radio: 'thread'])
 
         then:
         r.success == false
-        r.error == 'Thread query failed: the reply was not the Thread details'
+        r.error == error
         r.note.contains('retry')
+        r.note.contains('Hub Security credentials') == credentials
+        r.note.contains('hub fault') == !credentials
         !r.containsKey('threadData')
         !r.toString().contains('Login')
+        // One warn line, carrying the start of a non-JSON reply.
+        warnings == ["Thread endpoint ${THREAD_PATH} failed: ${error - 'Thread query failed: '}${logged}".toString()]
 
         where:
-        label        | reply
-        'a page'     | '<html>Login</html>'
-        'a JSON list'| '[]'
+        label         | reply                      | error                                                       | credentials | logged
+        'a page'      | '<html>Login</html>'       | 'Thread query failed: the reply was not the Thread details' | true        | ': <html>Login</html>'
+        'a JSON list' | '[]'                       | 'Thread query failed: the reply was not the Thread details' | false       | ': []'
+        'HTTP 403'    | new FakeHttpException(403) | 'Thread query failed: HTTP 403'                             | true        | ''
+        'HTTP 401'    | new FakeHttpException(401) | 'Thread query failed: HTTP 401'                             | true        | ''
+        'HTTP 500'    | new FakeHttpException(500) | 'Thread query failed: HTTP 500'                             | false       | ''
     }
 
     def "radio='thread' with nodeId is refused before any hub call"() {
@@ -1024,7 +1035,7 @@ class RadioGatewaySpec extends ToolSpecBase {
             if (!respond) throw new RuntimeException('HTTP 500')
             THREAD_DETAILS
         }
-        Map leafArgs = [radio: 'Thread', includeChannelScan: true]
+        Map leafArgs = [radio: 'Thread']
 
         when:
         def response = outer == 'hub_get_radio_details' ?
@@ -1122,6 +1133,26 @@ class RadioGatewaySpec extends ToolSpecBase {
         'JSON with error'   | { p -> JsonOutput.toJson([error: 'Radio offline']) }              | 'Radio offline'                                                | ''
     }
 
+    def "a channel scan the hub refuses for credentials points at Hub Security, not a running scan: HTTP #status"() {
+        given:
+        hubGet.register('/hub/zigbeeDetails/json') { p -> JsonOutput.toJson([enabled: true, channel: 20]) }
+        hubGet.register('/hub/zigbeeChannelScanJson') { p -> throw new FakeHttpException(status) }
+
+        when:
+        def r = script.toolGetRadioDetails([radio: 'zigbee', includeChannelScan: true])
+
+        then:
+        r.zigbeeData.channel == 20
+        r.channelScan.error == "Failed to fetch /hub/zigbeeChannelScanJson: HTTP ${status}".toString()
+        r.channelScan.note == (credentials ? 'The hub refused the scan: check Hub Security credentials.' : SCAN_FAILED_NOTE)
+
+        where:
+        status | credentials
+        401    | true
+        403    | true
+        500    | false
+    }
+
     // A hub with Zigbee off answers the scan endpoint with HTTP 500 (the error map); an empty list is not a failure.
     def "an empty channel scan row list is returned as the scan"() {
         given:
@@ -1137,7 +1168,7 @@ class RadioGatewaySpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "the channel scan runs only for a Zigbee or omitted radio: #label"() {
+    def "the channel scan runs for a Zigbee or omitted radio: #label"() {
         given:
         hubGet.register('/hub/zwaveDetails/json') { p -> JsonOutput.toJson([enabled: true]) }
         hubGet.register('/hub/zigbeeDetails/json') { p -> JsonOutput.toJson([enabled: true, channel: 20]) }
@@ -1160,10 +1191,48 @@ class RadioGatewaySpec extends ToolSpecBase {
         where:
         label     | radio    | scans
         'zigbee'  | 'zigbee' | 1
+        'Zigbee'  | 'Zigbee' | 1
         'omitted' | null     | 1
-        'zwave'   | 'zwave'  | 0
-        'matter'  | 'matter' | 0
-        'thread'  | 'thread' | 0
+    }
+
+    @spock.lang.Unroll
+    def "includeChannelScan with radio='#radio' is refused before any hub call, and is no background read"() {
+        when:
+        script.toolGetRadioDetails([radio: radio, includeChannelScan: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message == "includeChannelScan applies to radio 'zigbee' or an omitted radio."
+        hubGet.calls.isEmpty()
+        !script._deviceSnapshotRead('hub_get_radio_details', [radio: radio, includeChannelScan: true])
+
+        where:
+        radio << ['zwave', 'matter', 'thread', 'Thread', 'ZWAVE']
+    }
+
+    @spock.lang.Unroll
+    def "dispatch: includeChannelScan with radio='#radio' is refused through #outer with nothing reserved"() {
+        given:
+        settingsMap.enableRead = true
+        settingsMap.useGateways = true
+        Map leafArgs = [radio: radio, includeChannelScan: true]
+        Map args = outer == 'hub_get_radio_details' ? leafArgs : [tool: 'hub_get_radio_details', args: leafArgs]
+
+        when:
+        def response = mcpDriver.callTool(outer, args)
+
+        then:
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains("includeChannelScan applies to radio 'zigbee' or an omitted radio.")
+        hubGet.calls.isEmpty()
+        runInMillisCalls.isEmpty()
+        !(atomicStateMap.mrtrRequests)
+
+        where:
+        outer                   | radio
+        'hub_get_radio_details' | 'matter'
+        'hub_read_diagnostics'  | 'Thread'
+        'hub_manage_radio'      | 'zwave'
     }
 
     @spock.lang.Unroll
@@ -1806,6 +1875,10 @@ class RadioGatewaySpec extends ToolSpecBase {
         enableWrite()
         def posted = stubThreadPost(postReply)
         if (getKey) hubGet.register(getKey) { p -> getReply }
+        List warnings = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null ->
+            if (level == 'warn') warnings << message
+        }
 
         when:
         def r = script.toolCallThread(args)
@@ -1816,17 +1889,24 @@ class RadioGatewaySpec extends ToolSpecBase {
         r.error == expected
         r.note.contains("hub_get_radio_details(radio='thread')")
         posted.size() == (getKey ? 0 : 1)
+        // A non-JSON reply is logged, never echoed, and points at the credentials.
+        boolean nonJson = expected.endsWith('with JSON.')
+        r.containsKey('response') == !nonJson
+        r.note.contains('Hub Security credentials') == nonJson
+        !r.toString().contains('<html')
+        warnings.size() == (nonJson ? 1 : 0)
+        !nonJson || warnings[0].startsWith("hub_call_thread ${action}: the hub answered ")
 
         where:
         action                    | label          | args                                        | getKey                            | getReply             | postReply                                    | expected
         'set_channel'             | 'no reply'     | [action: 'set_channel', channel: 15]        | null                              | null                 | null                                         | 'The hub returned no answer to set_channel.'
-        'set_channel'             | 'a page'       | [action: 'set_channel', channel: 15]        | null                              | null                 | [_unparseable: true, message: 'hub returned a non-JSON body from /hub/thread/channel: <html>'] | 'The hub refused set_channel: hub returned a non-JSON body from /hub/thread/channel: <html>'
+        'set_channel'             | 'a page'       | [action: 'set_channel', channel: 15]        | null                              | null                 | [_unparseable: true, message: 'hub returned a non-JSON body from /hub/thread/channel: <html>'] | 'The hub did not answer set_channel with JSON.'
         'network_detach'          | 'no reply'     | [action: 'network_detach', confirm: true]   | null                              | null                 | null                                         | 'The hub returned no answer to network_detach.'
-        'network_detach'          | 'a page'       | [action: 'network_detach', confirm: true]   | null                              | null                 | [_unparseable: true, message: 'hub returned a non-JSON body from /hub/thread/network/detach: <html>'] | 'The hub refused network_detach: hub returned a non-JSON body from /hub/thread/network/detach: <html>'
+        'network_detach'          | 'a page'       | [action: 'network_detach', confirm: true]   | null                              | null                 | [_unparseable: true, message: 'hub returned a non-JSON body from /hub/thread/network/detach: <html>'] | 'The hub did not answer network_detach with JSON.'
         'log_snapshot'            | 'no reply'     | [action: 'log_snapshot']                    | '/hub/thread/createLogSnapshot'   | ''                   | null                                         | 'The hub returned no answer to log_snapshot.'
-        'log_snapshot'            | 'plain text'   | [action: 'log_snapshot']                    | '/hub/thread/createLogSnapshot'   | 'Snapshot saved'     | null                                         | 'The hub refused log_snapshot: Snapshot saved'
+        'log_snapshot'            | 'plain text'   | [action: 'log_snapshot']                    | '/hub/thread/createLogSnapshot'   | 'Snapshot saved'     | null                                         | 'The hub did not answer log_snapshot with JSON.'
         'discover_border_routers' | 'no reply'     | [action: 'discover_border_routers']         | '/hub/thread/borderRouters/json'  | ''                   | null                                         | 'The hub returned no answer to discover_border_routers.'
-        'discover_border_routers' | 'a page'       | [action: 'discover_border_routers']         | '/hub/thread/borderRouters/json'  | '<html>Login</html>' | null                                         | 'The hub refused discover_border_routers: <html>Login</html>'
+        'discover_border_routers' | 'a page'       | [action: 'discover_border_routers']         | '/hub/thread/borderRouters/json'  | '<html>Login</html>' | null                                         | 'The hub did not answer discover_border_routers with JSON.'
     }
 
     @spock.lang.Unroll
@@ -1912,6 +1992,22 @@ class RadioGatewaySpec extends ToolSpecBase {
         r.response == [success: false]
     }
 
+    def "hub_call_matter reinstall answered with a web page is refused without echoing the page"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/matter/reinstall') { p -> '<html><body>Login</body></html>' }
+
+        when:
+        def r = script.toolCallMatter([action: 'reinstall', confirm: true])
+
+        then:
+        r.success == false
+        r.error == 'The hub did not answer reinstall with JSON.'
+        r.note.contains('Hub Security credentials')
+        !r.containsKey('response')
+        !r.toString().contains('Login')
+    }
+
     def "hub_call_matter unpair GETs /hub/matter/unpair with deviceId and asks the caller to verify"() {
         given:
         enableWrite()
@@ -1930,11 +2026,11 @@ class RadioGatewaySpec extends ToolSpecBase {
         r.note.contains('matterData.devices')
     }
 
-    def "hub_call_matter unpair refuses a device that is not in the hub's Matter list: #label"() {
+    def "hub_call_matter unpair refuses before the unpair when the hub's Matter list rules it out: #label"() {
         given:
         enableWrite()
         settingsMap.selectedDevices = [new TestDevice(id: 42)]
-        hubGet.register('/hub/matterDetails/json') { p -> details }
+        hubGet.register('/hub/matterDetails/json') { p -> if (details instanceof Exception) throw details; details }
 
         when:
         def r = script.toolCallMatter([action: 'unpair', deviceId: '42', confirm: true])
@@ -1946,10 +2042,39 @@ class RadioGatewaySpec extends ToolSpecBase {
 
         where:
         label                 | details                                                              | fragment
-        'node id, not id'     | JsonOutput.toJson([devices: [[id: 9, nodeId: '42']]])                | 'is not a Matter device on this hub'
-        'no Matter devices'   | JsonOutput.toJson([enabled: false, devices: []])                     | 'is not a Matter device on this hub'
-        'list unreadable'     | '<html>Login</html>'                                                 | 'could not be read'
-        'Matter off, no list' | JsonOutput.toJson([enabled: false, installed: false])               | 'is not a Matter device on this hub'
+        'node id, not id'     | JsonOutput.toJson([enabled: true, devices: [[id: 9, nodeId: '42']]]) | 'Device 42 is not a Matter device on this hub; nothing was unpaired.'
+        'no Matter devices'   | JsonOutput.toJson([enabled: true, devices: []])                      | 'Device 42 is not a Matter device on this hub; nothing was unpaired.'
+        'list unreadable'     | '<html>Login</html>'                                                 | "The hub's Matter device list could not be read; nothing was unpaired."
+        'list read HTTP 500'  | new FakeHttpException(500)                                           | "The hub's Matter device list could not be read; nothing was unpaired."
+        'Matter off, no list' | JsonOutput.toJson([enabled: false, installed: false])               | 'Matter is disabled on this hub; nothing was unpaired.'
+        'Matter off, listed'  | JsonOutput.toJson([enabled: false, devices: [[id: 42]]])            | 'Matter is disabled on this hub; nothing was unpaired.'
+    }
+
+    // The hub answers an unpair with an empty 200; a JSON refusal or a page is not that answer.
+    def "hub_call_matter unpair the hub refuses after the list check is success:false: #label"() {
+        given:
+        enableWrite()
+        settingsMap.selectedDevices = [new TestDevice(id: 42)]
+        hubGet.register('/hub/matterDetails/json') { p -> JsonOutput.toJson([enabled: true, devices: [[id: 42, nodeId: '3', name: 'Plug']]]) }
+        hubGet.register('/hub/matter/unpair?deviceId=42') { p -> reply }
+
+        when:
+        def r = script.toolCallMatter([action: 'unpair', deviceId: '42', confirm: true])
+
+        then:
+        hubGet.calls*.key == ['/hub/matterDetails/json', '/hub/matter/unpair?deviceId=42']
+        r.success == false
+        r.deviceId == '42'
+        r.error == error
+        r.note.contains("hub_get_radio_details(radio='matter')")
+        r.containsKey('response') == echoed
+        !r.toString().contains('<html')
+
+        where:
+        label            | reply                                                      | error                                                             | echoed
+        'success:false'  | '{"success":false,"message":"Device is busy"}'             | 'The hub did not unpair device 42: Device is busy'               | true
+        'an error'       | '{"error":"Matter is not running"}'                        | 'The hub did not unpair device 42: Matter is not running'        | true
+        'a login page'   | '<html><body>Login</body></html>'                          | 'The hub did not unpair device 42: its reply was not JSON'       | false
     }
 
     def "hub_call_matter unpair reports a thrown hub fault as success:false"() {
@@ -2048,11 +2173,13 @@ class RadioGatewaySpec extends ToolSpecBase {
         r.target == 'thread'
         r.error == expected
         r.note.contains("before repeating it")
+        r.containsKey('response') == (reply == null)
+        !r.toString().contains('<html')
 
         where:
         label      | reply                                                                                          | expected
         'no reply' | null                                                                                           | 'The hub returned no answer to the Thread network reset.'
-        'a page'   | [_unparseable: true, message: 'hub returned a non-JSON body from /hub/thread/network/reset: <html>'] | 'The hub refused the Thread network reset: hub returned a non-JSON body from /hub/thread/network/reset: <html>'
+        'a page'   | [_unparseable: true, message: 'hub returned a non-JSON body from /hub/thread/network/reset: <html>'] | 'The hub did not answer the Thread network reset with JSON.'
     }
 
     def "hub_call_destructive_ops thread refuses #label before any hub call"() {
@@ -2180,6 +2307,31 @@ class RadioGatewaySpec extends ToolSpecBase {
         302    | null                          | 'The hub did not accept the failed node check (HTTP 302).'
     }
 
+    // A client that followed the redirect to the login page answers 200 with that page.
+    def "hub_call_zwave failed_node_check reports a 2xx page as not confirmed, without echoing it: #label"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/zwaveDetails/json') { p -> JsonOutput.toJson([zwaveJS: false]) }
+        stubRawGet { p -> [status: status, location: location, data: data] }
+
+        when:
+        def r = script.toolCallZwave([action: 'failed_node_check'])
+
+        then:
+        r.success == false
+        r.error == "The hub did not confirm the failed node check started (HTTP ${status}).".toString()
+        r.note.contains('Hub Security credentials')
+        r.note.contains("hub_get_radio_details(radio='zwave', includeStatus=true)")
+        !r.containsKey('response')
+        !r.toString().contains('Login')
+
+        where:
+        label                 | status | location        | data
+        'login page'          | 200    | null            | '<html><body>Login</body></html>'
+        'login page, located' | 200    | '/hub/zwaveInfo'| '<html><body>Login</body></html>'
+        'empty 204'           | 204    | null            | null
+    }
+
     @spock.lang.Unroll
     def "dispatch: hub_call_zwave failed_node_check routes (useGateways=#useGateways)"() {
         given:
@@ -2232,18 +2384,19 @@ class RadioGatewaySpec extends ToolSpecBase {
         then:
         r.status.zigbee == [networkState: 'ONLINE']
         r.status.failedNodes == failedOut
-        r.status.containsKey('backgroundRssi') == (rssiOut != 'absent')
-        rssiOut == 'absent' || r.status.backgroundRssi == rssiOut
+        r.status.containsKey('backgroundRssi')
+        r.status.backgroundRssi == rssiOut
+        r.status.containsKey('backgroundRssiNote') == (rssiOut == null)
 
         where:
         label                    | failed                      | rssi                         | failedOut                                                           | rssiOut
         'both legacy reads fail' | new FakeHttpException(500)  | new FakeHttpException(500)   | [error: 'Failed to fetch /hub/zwave/getFailedNodes: HTTP 500']      | [error: 'Failed to fetch /hub/zwaveRssi: HTTP 500']
-        'No Report'              | '[]'                        | 'No Report'                  | []                                                                  | 'absent'
-        'No Report + newline'    | '[]'                        | 'No Report\n'                | []                                                                  | 'absent'
+        'No Report'              | '[]'                        | 'No Report'                  | []                                                                  | null
+        'No Report + newline'    | '[]'                        | 'No Report\n'                | []                                                                  | null
         'other text'             | '[]'                        | 'Not available'              | []                                                                  | 'Not available'
     }
 
-    def "includeStatus omits backgroundRssi when the hub has no reading yet"() {
+    def "includeStatus returns a null backgroundRssi with a note when the hub has no reading yet"() {
         given:
         settingsMap.enableRead = true
         hubGet.register('/hub/zwaveDetails/json') { p -> JsonOutput.toJson([enabled: true, zwaveJS: false]) }
@@ -2255,7 +2408,9 @@ class RadioGatewaySpec extends ToolSpecBase {
 
         then:
         r.status.failedNodes == [[nodeId: 5]]
-        !r.status.containsKey('backgroundRssi')
+        r.status.containsKey('backgroundRssi')
+        r.status.backgroundRssi == null
+        r.status.backgroundRssiNote == 'The hub has no background RSSI reading yet.'
     }
 
     def "includeStatus on Z-Wave JS makes neither legacy call"() {
@@ -2269,6 +2424,7 @@ class RadioGatewaySpec extends ToolSpecBase {
         then:
         !r.status.containsKey('failedNodes')
         !r.status.containsKey('backgroundRssi')
+        !r.status.containsKey('backgroundRssiNote')
         !hubGet.calls.any { it.path in ['/hub/zwave/getFailedNodes', '/hub/zwaveRssi'] }
     }
 }

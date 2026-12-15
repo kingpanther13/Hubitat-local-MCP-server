@@ -3506,6 +3506,19 @@ class TestRunner:
         self._expect_tool_refusal("hub_call_matter", {"action": "reinstall"}, "SAFETY CHECK FAILED")
         self._expect_tool_refusal("hub_call_matter", {"action": "unpair", "deviceId": "999999"}, "SAFETY CHECK FAILED")
         self._expect_tool_refusal("hub_call_matter", {"action": "unpair", "confirm": True}, "unpair requires deviceId")
+        # A virtual switch is no Matter device: unpair checks the hub's Matter list (or finds Matter off)
+        # and refuses before the unpair request. The suite holds a recent backup, so confirm passes.
+        switch_id = self._ensure_perm_fixture("switch_a")
+        try:
+            unpaired = self.client.call_tool("hub_call_matter", {"action": "unpair", "deviceId": switch_id, "confirm": True})
+        except McpToolError as exc:
+            text = str(exc)
+            assert "nothing was unpaired" in text and (
+                f"Device {switch_id} is not a Matter device on this hub" in text
+                or "Matter is disabled on this hub" in text), \
+                f"unpair of a non-Matter device refused for the wrong reason: {text[:400]}"
+        else:
+            raise AssertionError(f"unpair of non-Matter device {switch_id} must be refused, got: {str(unpaired)[:400]}")
         source = result.get("source")
         assert source in ("hub_api", "hub_api_raw", "sdk_only"), \
             f"radio='matter' did not set a recognized source (fold path didn't fire?): {result}"
@@ -3528,6 +3541,8 @@ class TestRunner:
             f"radio='thread' did not return threadData with a boolean enabled: {str(thread)[:400]}"
         # hub_call_thread refusals that fire before any hub call, so nothing on the Thread page changes.
         self._expect_tool_refusal("hub_call_thread", {"action": "set_channel"}, "set_channel requires channel")
+        self._expect_tool_refusal("hub_call_thread", {"action": "set_channel", "channel": "abc"},
+                                  "channel must be a whole number")
         self._expect_tool_refusal("hub_call_thread", {"action": "network_join"}, "network_join requires ipAddress")
         self._expect_tool_refusal("hub_call_thread", {"action": "disable"}, "SAFETY CHECK FAILED")
         self._expect_tool_refusal("hub_call_thread", {"action": "network_detach"}, "SAFETY CHECK FAILED")
@@ -3863,20 +3878,29 @@ class TestRunner:
     def _round_text(result: dict) -> str:
         return next((row.get("text", "") for row in result.get("content", []) if row.get("type") == "text"), "")
 
+    # The server keeps eight read requestState records; the background-read snapshot pool also has eight.
+    READ_RECORD_POOL: ClassVar[int] = 8
+
     def _assert_scan_refused_with_read_pool_full(self) -> None:
         # With every read requestState record held open, a channel scan is refused before it
         # starts. Pings to unroutable addresses stay pending past the first response; each held
-        # read is then continued to its end so no record is left active for later tests.
+        # read is then continued to its end so no record is left active for later tests. The scan
+        # itself fills the record pool: a ninth ping could instead meet the separate snapshot pool
+        # (finished reads leave it only 30 s later) and be refused for that reason.
         held: list[tuple[dict, str]] = []
         pool_full = False
         try:
-            for i in range(12):
+            # A few spare pings: one answered inside its first response holds no record.
+            for i in range(self.READ_RECORD_POOL + 4):
+                if len(held) == self.READ_RECORD_POOL:
+                    break
                 args = {"pingHosts": [f"10.255.255.{i + 1}"], "pingCount": 5}
                 res = self._first_round("hub_get_device_health", args)
                 text = self._round_text(res)
                 if res.get("resultType") == "input_required":
                     held.append((args, res["requestState"]))
                 elif "request_state_capacity" in text:
+                    # A record another test left active filled the pool early.
                     pool_full = True
                     break
                 else:
@@ -3884,7 +3908,8 @@ class TestRunner:
                     if not held:
                         print("    read pool leg: this transport answers reads in one response; no record to hold")
                         return
-            assert pool_full, f"read pool never filled after {len(held)} held reads"
+            assert pool_full or len(held) == self.READ_RECORD_POOL, \
+                f"read pool never filled: {len(held)} of {self.READ_RECORD_POOL} reads held"
             started = time.monotonic()
             scan = self._first_round("hub_get_radio_details", {"radio": "zigbee", "includeChannelScan": True})
             text = self._round_text(scan)
@@ -3927,6 +3952,11 @@ class TestRunner:
             failed_ok = not radio_online and isinstance(scan, dict) and "error" in scan and "note" in scan
             assert rows_ok or failed_ok, \
                 f"unexpected channelScan (Zigbee radio online={radio_online}): {str(scan)[:400]}"
+            if radio_online:
+                # An online radio scans every 2.4 GHz Zigbee channel; one with no network heard is still a row.
+                channels = {row["channel"] for row in scan}
+                assert channels == set(range(11, 27)), \
+                    f"an online Zigbee radio's scan must cover channels 11-26, got: {sorted(channels, key=str)}"
             assert not had_details or isinstance(result.get("zigbeeData"), dict), \
                 f"the scan read dropped zigbeeData: {str(result)[:400]}"
         self._assert_scan_refused_with_read_pool_full()
@@ -4046,9 +4076,13 @@ class TestRunner:
                     except Exception as restore_error:
                         print(f"    hub_set_zigbee: restoring {current} failed: {restore_error}")
                     raise
+        elif details is None:
+            # The settings read failed, so the values a failed refusal would overwrite are unknown:
+            # skip the legs that could write rather than write without a restore.
+            print("    hub_set_zigbee: settings read failed; skipping the rebuildOnReboot/pingInactive type-check legs")
         else:
-            # A hub that does not expose both settings (or whose read failed) gets single-key legs: the
-            # type check fires before any hub read, and such a hub has no settings to change.
+            # A hub that does not expose both settings gets single-key legs: the type check fires
+            # before any hub read, and such a hub has no settings to change.
             for name in current:
                 self._expect_tool_refusal("hub_set_zigbee", {name: "true"},
                                           f"{name} must be a boolean (true or false), got: true")
