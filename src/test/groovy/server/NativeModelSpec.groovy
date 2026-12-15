@@ -490,6 +490,32 @@ class NativeModelSpec extends ToolSpecBase {
         !ignored.success
     }
 
+    def 'an action write (#row) starts without what an editor left open keeps in the rule state'() {
+        given: 'the keys a C-7 keeps when the editor of an IF, While, Wait, END-IF or gated action is left open'
+        List left = ['hasDevice', 'hasCondition', 'editIf', 'hasWhileRule', 'needRuleButtons', 'needWaitButtons']
+        left.each { key -> nativeState.put(key, key == 'hasDevice' ? 'THEN' : true) }
+        if (row.id) {
+            nativeState.actions = ['1': [method: 'getLogMsg', cond: null]]
+            nativeState.actionList = ['1']
+        }
+        List seen = []
+        nativeRule.doActPage = { -> seen << nativeState.keySet().findAll { it in left }.toList(); authorForm([[name: 'logmsg.1', type: 'text', multiple: false]]) }
+        nativeRule.appButtonHandler = { String name ->
+            if (name == 'actionDone') {
+                nativeState.actions = ['1': [method: 'getLogMsg', indent: '']]
+                nativeState.actionList = ['1']
+            }
+        }
+        when:
+        def result = script._nmUpsertAction(42L, row + [type: 'messageActs', subtype: 'getLogMsg', fields: [[name: 'logmsg.#', type: 'text', value: 'hello']]])
+        then:
+        result.success
+        seen && seen.every { it == [] }
+        nativeState.keep == [unknown: true]
+        where:
+        row << [[:], [id: '1']]
+    }
+
     def 'new action commits through native context and verifies persisted inputs and compiled method'() {
         given:
         List contexts = []

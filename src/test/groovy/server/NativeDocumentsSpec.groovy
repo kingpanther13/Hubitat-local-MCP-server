@@ -607,11 +607,11 @@ class NativeDocumentsSpec extends ToolSpecBase {
         then:
         def early = thrown(IllegalArgumentException)
         early.message.contains(hint)
-        when: "an action change after it, which only the Required Expression's rewrite allows"
-        String late = null
-        try { script._ndPreflight(42L, [repair, log]) } catch (IllegalArgumentException failure) { late = failure.message }
+        early.message.contains('ahead of any action change')
+        when: 'an action change comes after it'
+        script._ndPreflight(42L, [repair, log])
         then:
-        kind == 'Required Expression' ? late == null : late.contains('changes no action')
+        noExceptionThrown()
         where:
         kind                  | stored                             | repair                                                      | hint
         'Required Expression' | ['0': ['4', 'AND']]                | [part: 'required', value: [tokens: ['4']]]                  | "{part:'required'"

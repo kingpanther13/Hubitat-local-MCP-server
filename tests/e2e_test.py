@@ -8197,6 +8197,15 @@ def updated() {}
         assert len(rows) == 1, {"name": name, "title": title, "match": match, "controls": form["controls"]}
         return rows[0]
 
+    def _rm_open_action(self, app_id: Any, action_id: Any) -> dict:
+        """Open a saved action in the native editor and leave it open; returns the form."""
+        form = self._rm_open(app_id, "selectActions")
+        edit = [row for row in form["controls"] if str(row.get("controlId")).split(".")[0] == str(action_id)
+                and row["controlId"].endswith("||doAct")]
+        assert len(edit) == 1, form
+        form = self._rm_submit(app_id, form, control=edit[0])
+        return self._rm_submit(app_id, form, control=self._rm_control(form, kind="href", page="doActPage"))
+
     def _rm_new_action_editor(self, app_id: Any) -> tuple[dict, str]:
         """Open a new action row in the native editor; returns the form and the row's allocated id."""
         form = self._rm_open(app_id, "selectActions")
@@ -10308,22 +10317,25 @@ def updated() {}
             built = self._rm_update(app_id, [native_change("action", type="condActs", subtype="getIfThen", fields=[], expression=[changed]),
                                              native_change("terminator", subtype="endIf")])
             if_row = next(row for row in built["document"]["actions"] if row["value"]["method"] == "getIfThen")
-            form = self._rm_open(app_id, "selectActions")
-            edit = [row for row in form["controls"] if str(row.get("controlId")).split(".")[0] == str(if_row["id"])
-                    and row["controlId"].endswith("||doAct")]
-            assert len(edit) == 1, form
-            form = self._rm_submit(app_id, form, control=edit[0])
-            form = self._rm_submit(app_id, form, control=self._rm_control(form, kind="href", page="doActPage"))
+            form = self._rm_open_action(app_id, if_row["id"])
             self._rm_submit(app_id, form, {"oper": "AND"})
             half_if = self._rm_refuse(app_id, [native_log("BAT_E2E half-built IF")])
             assert "which an action uses, is unfinished" in half_if and "part:'expression'" in half_if, half_if
             expression_id = str(if_row["value"]["rule"])
-            # Its editor is still open, so the update that rewrites it can add no action; the next one can.
-            rewrite = native_change("expression", id=expression_id, tokens=[changed])
-            assert "changes no action" in self._rm_refuse(app_id, [rewrite, native_log("BAT_E2E too early")])
-            self._rm_update(app_id, [rewrite])
-            fixed = self._rm_update(app_id, [native_log("BAT_E2E IF repaired")])
+            repair = [native_change("expression", id=expression_id, tokens=[changed]), native_log("BAT_E2E IF repaired")]
+            assert "ahead of any action change" in self._rm_refuse(app_id, repair[::-1])
+            fixed = self._rm_update(app_id, repair)
             assert fixed["document"]["expressions"][expression_id] == [changed], fixed["document"]["expressions"]
+            assert self._rm_health(app_id)["ok"] is True, self._rm_health(app_id)
+            # An action's editor left open, its expression whole, does not get in the way of the next action.
+            end_row = next(row for row in built["document"]["actions"] if row["value"]["method"] == "getEndIf")
+            for left_open in (if_row, end_row):
+                self._rm_open_action(app_id, left_open["id"])
+                marker = f"BAT_E2E after open {left_open['value']['method']}"
+                added = self._rm_update(app_id, [native_log(marker)])["document"]
+                assert added["actions"][-1]["value"]["method"] == "getLogMsg", added["actions"]
+                assert added["expressions"][expression_id] == [changed], added["expressions"]
+                assert marker in self._rm_page(app_id), marker
             assert self._rm_health(app_id)["ok"] is True, self._rm_health(app_id)
         finally:
             self._delete_native(app_id)
