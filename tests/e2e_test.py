@@ -16840,6 +16840,8 @@ def updated() {}
             return (r.get("time") or r.get("name"), r.get("message"))
         first_past = past_page(fresh=True)
         assert first_past.get("nextCursor"), f"a past log of 3+ rows must offer a second page: {first_past}"
+        expected_past = [past_key(r) for r in past_page(cursor=first_past["nextCursor"])["entries"]]
+        assert expected_past, f"the cursor {first_past['nextCursor']} must lead to at least one row"
         switch = self._ensure_perm_fixture("switch_a")
         for command in ("on", "off"):
             self.client.call_tool("hub_call_device_command", {"deviceId": switch, "command": command, "includeState": False})
@@ -16849,6 +16851,8 @@ def updated() {}
         newer = past_page(fresh=True)
         assert past_key(newer["entries"][0]) != past_key(first_past["entries"][0]), \
             f"the switch commands must add a past-log line: {first_past['entries']} then {newer['entries']}"
+        assert [past_key(r) for r in second_past["entries"]] == expected_past, \
+            f"the second page must hold the rows it held before the new lines: {expected_past} then {second_past['entries']}"
         assert not {past_key(r) for r in second_past["entries"]} & {past_key(r) for r in first_past["entries"]}, \
             f"the second page repeated a first-page row: {first_past['entries']} then {second_past['entries']}"
         last_time = first_past["entries"][-1].get("time") or ""
