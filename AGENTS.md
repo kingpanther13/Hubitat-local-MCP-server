@@ -41,15 +41,15 @@ Run the ones your change touches before pushing, or rely on the matching CI lane
 
 ## Design principles
 
-- Read from the hub instead of hand-writing. Accepted types, option lists, control and button catalogs and thresholds come from what the hub returns. Hand-written data that can go stale is allowed only when the hub returns nothing usable, and the PR says why. Instructions in the tool guide are fine; hand-written schemas and catalogs are not.
+- Read from the hub instead of hand-writing. Accepted types, option lists, control and button catalogs and thresholds come from what the hub returns. Hand-written data that can go stale is allowed only when the hub returns nothing usable, and the PR says why. Instructions in the tool guide are fine.
 - A tool does its own job. A caller should not need a second tool to get a schema or to read what a result left out. Workflows that really need several tools are fine.
-- Several clients may connect, each with its own token and permissions, but only one client making calls at a time is supported. Do not write code for two clients calling at once, and do not treat a problem that needs that as a defect.
-- One client may send reads in parallel. Writes are sent one at a time, and a read is not sent while a write (a change to the MCP device selection included) is in flight: say so in the tool description and guide. A read that fails or reads stale state only when it overlaps a write is not a defect. Do not add locks, retries or read-backs to protect a write from another writer, in the hub UI or elsewhere.
+- Several clients may connect, each with its own token and permissions, but only one client making calls at a time is supported.
+- A client makes its tool calls one at a time, waiting for each to return or fail before sending the next: say so in the guide. Parallel calls are not officially supported and are not blocked: parallel reads usually work, parallel writes are never correct use, and the write cap (`maxConcurrentWrites`) is the only guard. A result that is wrong only because two calls overlapped is not a defect, and no lock, guard or retry is added for it. The exception is `hub_get_info`: it must work while a long write is running, and a failure there is a defect. One tool may read and write inside a single call, and a call that returned `in_progress` has returned: reading its progress or continuing it is the next call. Do not add locks, retries or read-backs to protect a write from another writer, in the hub UI or elsewhere.
 - A result that claims success for a write that did not land is a bug. Refuse the call, or read from the hub what it accepts.
 - A write that changes another app refuses when that app is on the Protected apps list, and no `force` argument overrides it.
 - Measure a size budget the way the client receives the response: the whole envelope with escaping counted. An optional extra (history, details) never costs the main value.
 - Only the current stable Hubitat firmware is supported. Do not add version checks, fallbacks or alternate paths for older firmware. A beta-firmware feature is welcome when current stable keeps a working path. An existing older-firmware fallback that makes a new test or tool fail is removed, not fixed.
-- `hubitat-mcp-rule.groovy` and the `custom_*` tools are a legacy engine. Bug fixes are accepted; new features go to the native Rule Machine tools. Do not add e2e or BAT coverage for it. Its version header is frozen.
+- `hubitat-mcp-rule.groovy` and the `custom_*` tools are a legacy engine. Bug fixes are accepted; new features go to the native Rule Machine tools. Do not add e2e or BAT coverage for it.
 
 ## Tools
 
@@ -98,17 +98,17 @@ Read [docs/agents/github-workflow.md](docs/agents/github-workflow.md) before edi
 
 - Before starting on an issue, and before saying a PR closes it, read its body and every comment, and check each item against the diff and what is already merged.
 - Generally a PR closes its issue: every item in the issue is done in it, and the body says `Closes #N`, not `Refs #N` or `Related to #N`. One issue that spans several tools is still one PR, and several issues on the same tool go in one PR.
-- Prefer one larger PR to several small ones. Every PR costs a review and a full CI and e2e run, so a chain of small PRs is slower than one large diff. When in doubt, take the larger diff.
+- Prefer one larger PR to several small ones. Every PR costs a review and a full CI and e2e run.
 - 1,000 to 2,000 added lines, tests included, is a rough guide, not a limit. Do not leave an item out or plan work to fit it, and do not explain a PR's size in its body.
 - A change that will be far larger than that from the start may be opened as stacked PRs with `gh stack`: opened together, merged together. Only the last one says `Closes #N`; the others say `Part of #N` and name the stack. Stacks are rare, and a very large refactor is the usual case.
 - Splitting a PR that is already open is a human maintainer's or the owner's decision. Work a review adds on tools the PR already changes goes into that PR, whatever its size.
-- When PRs that are accepted as separate would conflict with each other, open them as one stack. This is not a reason to stack PRs that have nothing to do with each other.
+- When PRs that are accepted as separate would conflict with each other, open them as one stack. Do not stack unrelated PRs.
 - An issue that takes several separate PRs says so in its body, with a checklist of its parts. Only the owner or the issue's author marks it that way, usually because the diff would be very large (#561 is one). A PR on such an issue says `Part of #N` and finishes the whole part it claims, decisions and research included, with the results in the PR body.
 - Do not hold an item back to wait for an answer on GitHub from the owner or a maintainer. Read the docs, take the direction they support, do the item, and say in the PR what you chose. A real design choice is settled in review and live testing.
 
 ## Boy Scout rule and scope
 
-- Leave the code better than you found it. A small problem you find during the work is fixed in the current PR without asking, wherever it is: inside your diff or outside it, related to your change or not, there before your change or not. Stale comments, dead pointers, weak assertions, and a failing test or red CI lane you did not cause all count. Bundling these fixes saves a CI run each. Name them in the PR's Changes section.
+- Leave the code better than you found it. A small problem you find during the work is fixed in the current PR without asking, inside your diff or outside it, related to your change or not, there before it or not. Stale comments, dead pointers, weak assertions, and a failing test or red CI lane you did not cause all count. Name them in the PR's Changes section.
 - A large fix is more than about 500 added lines. State it and ask the human whether it goes into this PR or into an issue: they decide, not the agent. A fix that CI needs to go green usually has to go into this PR.
 
 ## No deferrals
