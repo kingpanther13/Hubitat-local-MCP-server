@@ -1013,10 +1013,9 @@ private _deviceConfigurationPublicValue(value, key = '') {
 // Masked text says so: the marker can hide what differs between two values, or that the value changed at all.
 private String _deviceMaskedNote() { 'secret parts masked' }
 
-// The result renderer masks access tokens after this, so a token it will mask counts as masked here.
-private boolean _deviceShownMasked(shown, raw) {
-    shown != raw || (_redactsAccessTokens() && _redactAccessTokens(shown) != shown)
-}
+// The value as the client will see it: the result renderer masks access tokens after this, which would be too late
+// for a length measured here and for the note.
+private _deviceRendered(shown) { _redactsAccessTokens() ? _redactAccessTokens(shown) : shown }
 
 // A device's own name and label are shown as stored, like hub_list_devices shows them; other fields are masked.
 private _deviceFieldPublicValue(value, key) {
@@ -1025,9 +1024,10 @@ private _deviceFieldPublicValue(value, key) {
 
 // deviceField false: a data value, whose key may be named "label" or "name" and is masked like any other.
 private String _deviceShownJson(value, key, boolean deviceField = true) {
-    def shown = deviceField ? _deviceFieldPublicValue(value, key) : _deviceConfigurationPublicValue(value, key)
+    def shown = _deviceRendered(deviceField ? _deviceFieldPublicValue(value, key) : _deviceConfigurationPublicValue(value, key))
     String text = groovy.json.JsonOutput.toJson(shown)
-    _deviceShownMasked(shown, value) ? "${text} (${_deviceMaskedNote()})".toString() : text
+    if (text.length() > _deviceEditEchoLimit()) text = "a different value of ${_deviceEditLength(shown)} characters"
+    shown != value ? "${text} (${_deviceMaskedNote()})".toString() : text
 }
 
 // Z-Wave Alliance manufacturer IDs. Canonical form is hex (e.g. 0x027A = Zooz), but Hubitat
@@ -3196,11 +3196,7 @@ private Map _applyDeviceEdit(deviceId, Map fj, Map fields, Map send, Map prefere
             for (item in wanted) {
                 if (actual instanceof Map && actual.get(item.key)?.toString() == item.value) {
                     if (d.data instanceof Map && d.data.get(item.key)?.toString() == item.value) unchanged << "dataValue.${item.key}".toString()
-                    else {
-                        def change = [property: "dataValue.${item.key}", newValue: _deviceConfigurationPublicValue(item.value, item.key)]
-                        if (_deviceShownMasked(change.newValue, item.value)) change.note = _deviceMaskedNote()
-                        changes << change
-                    }
+                    else changes << _deviceEditValues([property: "dataValue.${item.key}"], [newValue: item.value], item.key, false)
                 }
                 else errors << [property: "dataValue.${item.key}", error: "Saved, but the data value reads back as ${_deviceShownJson(actual.get(item.key), item.key, false)}; inspect device data before retrying."]
             }
@@ -3213,11 +3209,8 @@ private Map _applyDeviceEdit(deviceId, Map fj, Map fields, Map send, Map prefere
         if (matches && (keepLink || _deviceEditReadable(name, fj) && _deviceEditValuesMatch(name, wanted, _deviceEditCurrentValue(name, fj)))) {
             unchanged << name
         } else if (matches) {
-            def before = _deviceEditCurrentValue(name, fj)
-            def shown = name == 'room' ? (wanted ?: 'none') : wanted
-            def change = [property: name, oldValue: _deviceFieldPublicValue(before, name), newValue: _deviceFieldPublicValue(shown, name)]
-            if (_deviceShownMasked(change.oldValue, before) || _deviceShownMasked(change.newValue, shown)) change.note = _deviceMaskedNote()
-            changes << change
+            changes << _deviceEditValues([property: name], [oldValue: _deviceEditCurrentValue(name, fj),
+                        newValue: name == 'room' ? (wanted ?: 'none') : wanted], name)
         } else {
             def assistantError = specs[name].save == 'assistants' ?
                 assistantResults?.get(name.replace('Enabled', ''))?.reason : null
@@ -3248,6 +3241,26 @@ private Map _applyDeviceEdit(deviceId, Map fj, Map fields, Map send, Map prefere
     }
     return result
 }
+
+// A long value, whether the caller sent it or the device already held it, is reported by its length: echoing it could
+// push the result past the response-size cap, whose envelope keeps the outcome but drops changes. A preference keeps
+// its type and reports the length of its value. The length is that of the masked text, so a masked value says so.
+private Map _deviceEditValues(Map entry, Map values, name, boolean deviceField = true) {
+    boolean masked = false
+    values.each { key, value ->
+        def shown = _deviceRendered(deviceField ? _deviceFieldPublicValue(value, name) : _deviceConfigurationPublicValue(value, name))
+        masked = masked || shown != value
+        if (groovy.json.JsonOutput.toJson(shown).length() <= _deviceEditEchoLimit()) entry.put(key, shown)
+        else if (shown instanceof Map && shown.containsKey("value")) entry.put(key, shown.findAll { it.key != "value" } + [valueLength: _deviceEditLength(shown.value)])
+        else entry.put("${key}Length".toString(), _deviceEditLength(shown))
+    }
+    if (masked) entry.note = _deviceMaskedNote()
+    return entry
+}
+
+private int _deviceEditLength(value) { value instanceof CharSequence ? value.length() : groovy.json.JsonOutput.toJson(value).length() }
+
+private int _deviceEditEchoLimit() { 1000 }
 
 // Whether the read-back carries a well-formed value for the field, so a missing one never confirms a clear.
 private boolean _deviceEditReadable(String name, Map fj) {
@@ -3363,41 +3376,47 @@ private boolean _devicePreferenceUnchanged(Map model, String name, Map setting) 
 }
 
 private void _verifyDevicePreferenceWrite(String name, Map setting, List changes, List errors, Map model) {
-    def entry = model == null ? null : _lookupDevicePreference(model, name)
-    if (model?.writeSafe != true || entry == null || entry.valueStatus in ["unknown", "invalid"]) {
-        errors << [property: "preference.${name}", stage: "verify", status: entry?.valueStatus == "invalid" ? "invalid" : "unavailable", error: "Saved, but the preference could not be read back to confirm it."]
-        return
-    }
-    if (_devicePreferenceMatches(model, name, setting)) {
-        def change = [property: "preference.${name}", newValue: _devicePreferenceIsSecret(entry) ? [type: entry.type, value: _appConfigRedactedMarker()] : _deviceConfigurationPublicValue(setting)]
-        if (_deviceShownMasked(change.newValue, setting)) change.note = _deviceMaskedNote()
-        changes << change
-    } else {
-        errors << [property: "preference.${name}", stage: "verify", status: "mismatch", error: "Saved, but the preference reads back as a different value. Inspect the device configuration before retrying."]
-    }
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    ({ wrapped ->
+        def entry = model == null ? null : _lookupDevicePreference(model, name)
+        if (model?.writeSafe != true || entry == null || entry.valueStatus in ["unknown", "invalid"]) {
+            errors << [property: "preference.${name}", stage: "verify", status: entry?.valueStatus == "invalid" ? "invalid" : "unavailable", error: "Saved, but the preference could not be read back to confirm it."]
+            return
+        }
+        if (_devicePreferenceMatches(model, name, setting)) {
+            def change = _devicePreferenceIsSecret(entry) ? [property: "preference.${name}", newValue: [type: entry.type, value: _appConfigRedactedMarker()], note: _deviceMaskedNote()] :
+                _deviceEditValues([property: "preference.${name}"], [newValue: setting], '', false)
+            changes << change
+        } else {
+            errors << [property: "preference.${name}", stage: "verify", status: "mismatch", error: "Saved, but the preference reads back as a different value. Inspect the device configuration before retrying."]
+        }
+    }).call(null)
 }
 
 // The driver's updateDataValue, one call per key. verify=false skips the read-back; the update tool confirms
 // data values from its own single read-back.
 private void _applyNativeDeviceDataValues(deviceId, Map values, List changes, List errors, boolean verify = true) {
-    for (item in values) {
-        try {
-            def payload = [id: _prefSaveDeviceId(deviceId), method: 'updateDataValue',
-                           args: [[type: 'STRING', value: item.key], [type: 'STRING', value: item.value]]]
-            def result = hubInternalPostJson('/device/runmethod', groovy.json.JsonOutput.toJson(payload))
-            if (!(result instanceof Map) || result.success != true) {
-                errors << [property: "dataValue.${item.key}", error: 'Native data-value update was not accepted; inspect device data before retrying.']
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    ({ wrapped ->
+        for (item in values) {
+            try {
+                def payload = [id: _prefSaveDeviceId(deviceId), method: 'updateDataValue',
+                               args: [[type: 'STRING', value: item.key], [type: 'STRING', value: item.value]]]
+                def result = hubInternalPostJson('/device/runmethod', groovy.json.JsonOutput.toJson(payload))
+                if (!(result instanceof Map) || result.success != true) {
+                    errors << [property: "dataValue.${item.key}", error: 'Native data-value update was not accepted; inspect device data before retrying.']
+                }
+            } catch (Exception ignored) {
+                errors << [property: "dataValue.${item.key}", error: 'Native data-value update failed; inspect device data before retrying.']
             }
-        } catch (Exception ignored) {
-            errors << [property: "dataValue.${item.key}", error: 'Native data-value update failed; inspect device data before retrying.']
         }
-    }
-    if (!verify || errors) return
-    def data = _fetchDeviceFullJson(deviceId)?.device?.data
-    for (item in values) {
-        if (data instanceof Map && data.get(item.key)?.toString() == item.value) changes << [property: "dataValue.${item.key}", newValue: item.value]
-        else errors << [property: "dataValue.${item.key}", error: 'Native update accepted but the data value could not be confirmed; inspect device data before retrying.']
-    }
+        if (!verify || errors) return
+        def data = _fetchDeviceFullJson(deviceId)?.device?.data
+        for (item in values) {
+            if (data instanceof Map && data.get(item.key)?.toString() == item.value) changes << _deviceEditValues([property: "dataValue.${item.key}"], [newValue: item.value], item.key, false)
+            else errors << [property: "dataValue.${item.key}", error: 'Native update accepted but the data value could not be confirmed; inspect device data before retrying.']
+        }
+    }).call(null)
 }
 
 private void _requireCompleteDeviceFormSource(Map full, deviceId) {
