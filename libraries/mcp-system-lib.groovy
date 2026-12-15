@@ -1048,11 +1048,12 @@ def toolManageMode(args) {
             def name = args?.name?.toString()?.trim()
             if (!name) throw new IllegalArgumentException("name is required to create a mode")
             def body = args?.icon ? [name: name, icon: args.icon.toString()] : [name: name]
+            def oldIds = location.modes?.collect { it?.id?.toString() } ?: []
             def created = _modeWrite("create", body, name)
             // The hub's answer carries no id; the location's own mode list does, with no extra request.
             if (created.success == true) {
-                // By name only: a numeric name could also match another mode's id.
-                def newId = location.modes?.find { it?.name?.equalsIgnoreCase(name) }?.id
+                // Not an id from before the create: the hub accepts a second mode of the same name.
+                def newId = location.modes?.find { it?.name?.equalsIgnoreCase(name) && !oldIds.contains(it?.id?.toString()) }?.id
                 if (newId != null) { created.modeId = newId.toString(); created.name = name }
                 else created.note = "Created; its id was not in this request's mode list yet -- read it with hub_list_modes."
             }

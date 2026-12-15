@@ -15580,33 +15580,41 @@ def updated() {}
 
     @test("system_tools")
     def test_mode_create_numeric_name_returns_its_own_id(self) -> None:
-        # A mode named like another mode's id: create must report the NEW mode's id. The cleanup
-        # deletes by that id (an id resolves before a name, so deleting by the name would hit the
+        # A mode named like another mode's id, then a second mode of that same name (the hub accepts
+        # both): each create must report the NEW mode's id. A name the hub refuses changes nothing. The
+        # cleanup deletes by id (an id resolves before a name, so deleting by the name would hit the
         # other mode).
-        modes = self.client.call_tool("hub_list_modes", {}).get("modes") or []
+        def listed() -> list:
+            return self.client.call_tool("hub_list_modes", {}).get("modes") or []
+
+        modes = listed()
         names = {str(m.get("name")) for m in modes}
-        taken = next((str(m.get("id")) for m in modes if str(m.get("id")) not in names), None)
+        known = {str(m.get("id")) for m in modes}
+        taken = next((i for i in sorted(known) if i not in names), None)
         if taken is None:
             raise SkipTest("every mode id is also a mode name on this hub")
-        new_id = None
+        seen = set(known)
         try:
-            cr = self.client.call_tool("hub_manage_mode", {"action": "create", "name": taken})
-            assert isinstance(cr, dict) and cr.get("success") is True, f"create of mode {taken!r} failed: {cr}"
-            listed = self.client.call_tool("hub_list_modes", {}).get("modes") or []
-            new_id = next((str(m.get("id")) for m in listed if str(m.get("name")) == taken), None)
-            assert new_id and new_id != taken, f"created mode {taken!r} not listed under its own id: {listed}"
-            assert str(cr.get("modeId")) == new_id, \
-                f"create of mode {taken!r} returned modeId {cr.get('modeId')!r}, not the new mode's id {new_id}"
+            for label in ("first", "second"):
+                cr = self.client.call_tool("hub_manage_mode", {"action": "create", "name": taken})
+                assert isinstance(cr, dict) and cr.get("success") is True, f"{label} create of mode {taken!r} failed: {cr}"
+                new = [str(m.get("id")) for m in listed() if str(m.get("name")) == taken and str(m.get("id")) not in seen]
+                assert len(new) == 1, f"the {label} created mode {taken!r} is not listed under its own id: {new}"
+                assert str(cr.get("modeId")) == new[0], \
+                    f"{label} create of mode {taken!r} returned modeId {cr.get('modeId')!r}, not the new mode's id {new[0]}"
+                seen.add(new[0])
+            refused = self.client.call_tool_failure("hub_manage_mode", {"action": "create", "name": "x" * 600})
+            assert "Nothing was changed" in str(refused.get("note")), f"a refused create must say nothing changed: {refused}"
+            assert {str(m.get("id")) for m in listed()} == seen, "a refused create must leave the modes as they were"
         finally:
-            if not new_id:
-                # The read-back failed: find the created mode by its exact name, never the id-taken one.
-                try:
-                    again = self.client.call_tool("hub_list_modes", {}).get("modes") or []
-                    new_id = next((str(m.get("id")) for m in again
-                                   if str(m.get("name")) == taken and str(m.get("id")) != taken), None)
-                except Exception as exc:
-                    print(f"    [WARN] numeric-name mode cleanup could not list modes: {exc}")
-            if new_id:
+            # Only the modes this test made: named as it named them, and not there before.
+            try:
+                made = [str(m.get("id")) for m in listed()
+                        if str(m.get("id")) not in known and str(m.get("name")) in (taken, "x" * 600)]
+            except Exception as exc:
+                made = sorted(seen - known)
+                print(f"    [WARN] numeric-name mode cleanup could not list modes: {exc}")
+            for new_id in made:
                 try:
                     self.client.call_tool("hub_manage_mode", {"action": "delete", "mode": new_id, "confirm": True})
                 except Exception as exc:
@@ -15632,9 +15640,8 @@ def updated() {}
         # the runtime statistics via the watchdog and retries once (the limiter contract the dispatch
         # tests use) -- coverage is unchanged, only a limited call is retried. The hub is sacrificial +
         # watchdog-recoverable; the runner's startup backup satisfies the delete confirm gate.
-        # NOTE: the SDK fallback in hub_list_modes and the structured create/delete write-FAILURE
-        # contracts need fault injection / firmware-dependent states (a duplicate-name or
-        # delete-current refusal), so they are proven in ToolModeSpec unit tests, not here.
+        # NOTE: the SDK fallback in hub_list_modes, a refused delete and a lost reply need fault
+        # injection, so they are proven in ToolModeSpec unit tests, not here.
         import time as _time
         STEP = 0.2      # spacing between actions inside a portion
         PORTION = 1.0   # pause between portions (keeps a limiter trip localisable to a portion)

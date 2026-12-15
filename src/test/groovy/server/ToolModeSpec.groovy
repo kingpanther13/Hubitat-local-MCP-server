@@ -116,6 +116,19 @@ class ToolModeSpec extends ToolSpecBase {
         result.name == 'Vacation'
     }
 
+    def "hub_manage_mode create of a name already in use returns the new mode's id, not the old one's"() {
+        given:
+        enableWrite()
+        seedModes()
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false ->
+            sharedLocation.modes = sharedLocation.modes + [[id: 7, name: 'Night']]
+            [success: true]
+        }
+
+        expect:
+        script.toolManageMode([action: 'create', name: 'night']).modeId == '7'
+    }
+
     def "hub_manage_mode create of a numeric name returns the new mode's id, not a mode whose id is that number"() {
         given:
         enableWrite()
