@@ -486,7 +486,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
         hubGet.calls*.path == ["/hub/advanced/${verb}HubMeshAlwaysFetchOnFullRefresh".toString()]
         result.success == ok
         result.applied == (ok ? ['alwaysFetchOnFullRefresh'] : [])
-        ok || result.error.contains('unexpected hub reply')
+        ok ? result.note.contains('cannot show it') : result.error.contains('unexpected hub reply')
 
         where:
         value | verb      | reply      | ok

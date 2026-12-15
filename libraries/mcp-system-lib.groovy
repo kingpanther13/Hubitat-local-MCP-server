@@ -678,6 +678,9 @@ private String _meshFollowUp(List applied) {
         note += " Enabling/disabling Hub Mesh requires a hub REBOOT to take effect " +
                 "(hub_reboot in hub_manage_destructive_ops) -- the tool itself does not reboot."
     }
+    if ("alwaysFetchOnFullRefresh" in applied) {
+        note += " The hub's reply confirmed alwaysFetchOnFullRefresh; hub_get_hub_mesh cannot show it."
+    }
     if ("regenerateToken" in applied) {
         note += " This hub's mesh token changed: every peer that stored the old one must be given the new one " +
                 "(read it with hub_get_hub_mesh(includeToken=true), store it on each peer with hub_update_hub_mesh(peerHubId, peerToken))."
