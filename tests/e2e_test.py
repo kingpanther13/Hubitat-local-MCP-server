@@ -3968,6 +3968,9 @@ class TestRunner:
         dataValues manufacturer="634" (0x027A = Zooz) PLUS a Z-Wave marker (inClusters) -- resolution
         is gated on the device data carrying a Z-Wave marker, so a numeric id alone is not labelled.
         The raw id is preserved for chaining and manufacturerName ("Zooz") is added beside it.
+        The same device then takes a 105,000-character data value: the write result reports it by length and stays
+        under the response cap, a failing label write beside it keeps its errors and message, and a paged read
+        confirms the value landed.
         """
         label = f"{PREFIX}ZwaveMfr"
         dev_id = self._create_virtual_switch_device(label)
@@ -4123,6 +4126,50 @@ class TestRunner:
                 f"enable + dataValues on a disabled device must land both: {re_enabled}"
             assert {row.get("property") for row in re_enabled.get("changes", [])} == {"enabled", "dataValue.afterEnable"}, \
                 f"both the enable and the data value must report as changes: {re_enabled}"
+            # A long written value is reported by its length instead of echoed, so the result stays under the
+            # 99,000-byte cap and keeps its outcome. The fixture device and the value go in the finally below.
+            big = "Q" * 105000
+            cut = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"dataValues": {"bigValue": big}}})
+            assert cut.get("success") is True and "responseTooLarge" not in cut, \
+                f"a long data value must not push the write result past the cap: {str(cut)[:500]}"
+            assert cut.get("changes") == [{"property": "dataValue.bigValue", "newValueLength": 105000}], \
+                f"a long value must be reported by its length: {str(cut)[:500]}"
+            # A long value holding a URL password reports the masked text's length, and the note says it was masked.
+            masked_length = len("http://u:***redacted (password)***@h.invalid/") + 2000
+            long_secret = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {"dataValues": {
+                "longEndpoint": "http://u:E2ELONGPW@h.invalid/" + "x" * 2000}}})
+            assert long_secret.get("success") is True and long_secret.get("changes") == [
+                {"property": "dataValue.longEndpoint", "newValueLength": masked_length, "note": "secret parts masked"}], \
+                f"a long masked value must give its masked length and the note: {str(long_secret)[:500]}"
+            # A failing write beside a long value keeps its reason: the hub trims the label's trailing spaces, so the
+            # label's read-back check fails while the data value lands.
+            try:
+                failed = self.client.call_tool("hub_update_device", {"deviceId": dev_id, "fields": {
+                    "label": f"{label}   ", "dataValues": {"bigValue": "R" * 105000}}})
+                raise AssertionError(f"a trimmed label must fail its read-back: {str(failed)[:500]}")
+            except McpToolError as exc:
+                failed = json.loads(exc.content_text)
+            assert failed.get("success") is False and "responseTooLarge" not in failed, \
+                f"the failed write must keep its outcome: {str(failed)[:500]}"
+            assert [row.get("property") for row in failed.get("errors", [])] == ["label"] and failed.get("message"), \
+                f"the failed write must keep errors and message: {str(failed)[:500]}"
+            assert {"property": "dataValue.bigValue", "newValueLength": 105000} in failed.get("changes", []), \
+                f"the landed long value must be reported by its length: {str(failed)[:500]}"
+            big = "R" * 105000
+            fragments, cursor = [], None
+            for _ in range(30):
+                page = self.client.call_tool("hub_get_device", {
+                    "deviceId": dev_id, "mode": "details", "sections": ["data"], "fields": ["bigValue"],
+                    **({"cursor": cursor} if cursor else {})})
+                assert page.get("contentFormat") == "json-fragment", f"the oversized read was not paged: {page.keys()}"
+                fragments.append(page["content"])
+                cursor = page.get("nextCursor")
+                if not cursor:
+                    break
+            assert not cursor, "the paged read-back did not terminate"
+            landed = json.loads("".join(fragments))
+            assert ((landed.get("sections") or {}).get("data") or {}).get("bigValue") == big, \
+                f"the oversized write did not land: {str(landed)[:500]}"
             # A credential-named ATTRIBUTE (a lock's lockCodes) hides the same way in the command
             # snapshot and the event rows, where the description repeats the value.
             lock_label = f"{PREFIX}LockCodes"
@@ -5474,6 +5521,21 @@ class TestRunner:
             f"a batch entry must not carry a state snapshot: {results[0]}"
         assert results[1].get("success") is False and "99999" in str(results[1].get("error", "")), \
             f"the bad entry should be reported in its own slot, naming the device: {results}"
+
+        # The same partial batch whose echoed parameter is too large to send back: the envelope keeps the outcome, the
+        # counts and the failed ids, and says to read back instead of repeating.
+        omni = self._ensure_perm_fixture("omni")
+        try:
+            cut = self.client.call_tool_failure("hub_call_device_command", {"commands": [
+                {"deviceId": omni, "command": "setVariable", "parameters": ["S" * 105000]},
+                {"deviceId": "99999", "command": "on"},
+            ]})
+        finally:
+            self._native_device_command({"deviceId": omni, "command": "setVariable", "parameters": ["ok"]})
+        assert cut.get("responseTooLarge") is True and "results" not in cut, f"the batch result was not cut: {str(cut)[:500]}"
+        assert [cut.get(k) for k in ("success", "partial", "sentCount", "failedCount", "failedDeviceIds")] == \
+            [False, True, 1, 1, ["99999"]], f"the cut batch lost its outcome: {str(cut)[:500]}"
+        assert "instead of repeating the write" in str(cut.get("suggestion")), f"wrong advice for a write: {str(cut)[:500]}"
 
         # --- 2. malformed batch fires nothing ---
         # The first entry is VALID and would flip the switch back off, so a fire-then-validate
@@ -14678,6 +14740,8 @@ def updated() {}
             else:
                 raise AssertionError(f"a bulk create with a refused item did not set isError: {mixed_result}")
             assert mixed.get("createdCount") == 1 and mixed.get("failedCount") == 1, f"bulk counts are wrong: {mixed}"
+            assert mixed.get("partial") is True and bad_name in str(mixed.get("error")), \
+                f"a partly failed bulk create must say so and name the failed variable: {mixed}"
             refused_item = next((r for r in mixed.get("results") or [] if r.get("name") == bad_name), {})
             assert "Use a name of 1-255 characters" in str(refused_item.get("error")), \
                 f"the hub's naming message did not reach the refused item: {mixed}"
@@ -15488,6 +15552,9 @@ def updated() {}
                         big = self.client.call_tool("hub_read_file", {"fileName": escaped, "length": 60000})
                         assert big.get("responseTooLarge") is True and "length" in str(big.get("suggestion")), \
                             f"a 30000-backslash chunk read at length 60000 was not refused as too large with a length hint: {big}"
+                        # The envelope keeps the cut read's outcome, and a successful read is not turned into an error.
+                        assert big.get("success") is True and "isError" not in big, \
+                            f"an oversized successful read must keep success and carry no isError: {big}"
                         small = self.client.call_tool("hub_read_file", {"fileName": escaped, "length": 10000})
                         assert small.get("success") is True and small.get("chunkLength") == 10000, \
                             f"a 10000-character chunk of backslashes did not fit: {({k: small.get(k) for k in ('success', 'chunkLength', 'responseTooLarge')})}"
