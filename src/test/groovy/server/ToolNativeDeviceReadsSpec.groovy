@@ -5,6 +5,8 @@ import spock.lang.Unroll
 import support.TestDevice
 import support.ToolSpecBase
 
+// Native device reads (libraries/mcp-devices-lib.groovy): allowlist gating before any fetch, hub_get_device
+// waitFor polling, numeric and credential values, hub_list_device_events row provenance, and its hoursBack window.
 class ToolNativeDeviceReadsSpec extends ToolSpecBase {
     private Map nativeModel
 
@@ -254,6 +256,66 @@ class ToolNativeDeviceReadsSpec extends ToolSpecBase {
     }
 
     @Unroll
+    def 'waitFor.finalValue masks a URL secret while the wait compares the stored value (#surface, Hide #hide)'() {
+        given:
+        fixture('selected')
+        settingsMap.redactCredentials = hide
+        String stored = 'http://u:I607WPW@h.invalid/snap?token=I607WTOK'
+        nativeModel.device.currentStates.image = [value: stored, dataType: 'STRING']
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> [success: true] }
+        Closure run = { String expected ->
+            Map w = [attribute: 'image', expectedValue: expected, timeoutMs: 100, pollIntervalMs: 50]
+            surface == 'hub_get_device' ? wait(w) : script.toolSendCommand('10', 'on', [], w)
+        }
+        String shown = hide ? 'http://u:***redacted (password)***@h.invalid/snap?token=***redacted (password)***' : stored
+
+        when:
+        def right = run(stored)
+        def wrong = run('http://u:WRONG@h.invalid/snap?token=NOPE')
+
+        then:
+        right.waitFor.finalValue == shown
+        wrong.waitFor.finalValue == shown
+        right.waitFor.converged == true
+        wrong.waitFor.converged == false
+        surface != 'hub_get_device' || right.attributes.find { it.name == 'image' }.value == right.waitFor.finalValue
+        JsonOutput.toJson([right.waitFor.finalValue, wrong.waitFor.finalValue, right.attributes, right.state]).contains('I607W') == !hide
+
+        where:
+        [surface, hide] << [['hub_get_device', 'hub_call_device_command'], [true, false]].combinations()
+    }
+
+    @Unroll
+    def 'location and app event rows mask URL secrets and credential-named values as device rows do (Hide #hide)'() {
+        given:
+        settingsMap.redactCredentials = hide
+        String url = 'http://u:I607EPW@h.invalid/?apikey=I607EKEY'
+        List rows = [[name: 'variable:feedUrl', value: url, descriptionText: "feedUrl is ${url}".toString(), date: '2026-09-10T10:02:00.000+0000', isStateChange: true],
+                     [name: 'variable:apiToken', value: 'I607ETOKVAL', descriptionText: 'apiToken is I607ETOKVAL', date: '2026-09-10T10:01:00.000+0000', isStateChange: true]]
+        hubGet.register('/logs/eventsJson') { JsonOutput.toJson(rows) }
+        hubGet.register('/hub/eventsJson') { JsonOutput.toJson([]) }
+        hubGet.register('/installedapp/eventsJson/974') { JsonOutput.toJson(rows) }
+        String marker = script._appConfigRedactedMarker()
+        String shownUrl = hide ? 'http://u:***redacted (password)***@h.invalid/?apikey=***redacted (password)***' : url
+
+        when:
+        def location = script.toolGetDeviceHistory([since: '2026-09-10T10:00:00Z'])
+        def app = script.toolGetDeviceHistory([appId: 974, since: '2026-09-10T10:00:00Z'])
+
+        then:
+        [location, app].every { result ->
+            def feed = result.events.find { it.name == 'variable:feedUrl' }
+            def token = result.events.find { it.name == 'variable:apiToken' }
+            feed.value == shownUrl && feed.description == "feedUrl is ${shownUrl}".toString() &&
+                token.value == (hide ? marker : 'I607ETOKVAL') && token.description == (hide ? marker : 'apiToken is I607ETOKVAL')
+        }
+        JsonOutput.toJson([location, app]).contains('I607E') == !hide
+
+        where:
+        hide << [true, false]
+    }
+
+    @Unroll
     def 'a wait for a credential-named attribute is refused before any read while redaction is on (#surface)'() {
         given:
         fixture('selected')
@@ -395,5 +457,111 @@ class ToolNativeDeviceReadsSpec extends ToolSpecBase {
 
         then:
         events.every { it.keySet() == ['name', 'value', 'unit', 'description', 'date', 'isStateChange'] as Set }
+    }
+
+    // hub_list_device_events hoursBack: a fractional window works, a value outside (0, 168] or not a number is a validation error raised before any history read, and since makes hoursBack ignored.
+
+    private String ago(int minutes) {
+        new Date(script.now() - minutes * 60000L).format("yyyy-MM-dd'T'HH:mm:ss.SSSZ")
+    }
+
+    private void locationEvents() {
+        hubGet.register('/logs/eventsJson') { params ->
+            JsonOutput.toJson([[name: 'mode', value: 'Night', descriptionText: 'recent', date: ago(20)],
+                               [name: 'mode', value: 'Day', descriptionText: 'older', date: ago(50)]])
+        }
+        hubGet.register('/hub/eventsJson') { params -> '[]' }
+    }
+
+    def 'a fractional hoursBack bounds the window'() {
+        given:
+        locationEvents()
+
+        when:
+        def result = script.toolGetDeviceHistory([hoursBack: 0.5G])
+
+        then:
+        result.events*.description == ['recent']
+        result.hoursBack == 0.5G
+        result.sinceMode == 'relative'
+    }
+
+    def 'hoursBack 168 is still accepted'() {
+        given:
+        locationEvents()
+
+        expect:
+        script.toolGetDeviceHistory([hoursBack: 168]).count == 2
+    }
+
+    def 'hoursBack outside (0, 168] or not a number is refused before any read (#value)'() {
+        when:
+        script.toolGetDeviceHistory([hoursBack: value])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains('hoursBack must be a number greater than 0 and at most 168')
+        hubGet.calls.isEmpty()
+
+        where:
+        value << [0, -1, 168.5G, 500, '12']
+    }
+
+    def 'hoursBack is ignored, not refused, when since is given (#value)'() {
+        given:
+        locationEvents()
+
+        when:
+        def result = script.toolGetDeviceHistory([since: script.now() - 30 * 60000L, hoursBack: value])
+
+        then:
+        result.events*.description == ['recent']
+        result.sinceMode == 'explicit'
+        !result.containsKey('hoursBack')
+
+        where:
+        value << [500, 0]
+    }
+
+    def 'dispatch accepts a fractional hoursBack (useGateways=#useGateways)'() {
+        given:
+        settingsMap.useGateways = useGateways
+        locationEvents()
+
+        when:
+        def response = mcpDriver.callTool('hub_list_device_events', [hoursBack: 0.5])
+
+        then:
+        response.error == null
+        !response.result.isError
+        mcpDriver.parseInner(response).events*.description == ['recent']
+
+        where:
+        useGateways << [true, false]
+    }
+
+    def 'dispatch maps an out-of-range hoursBack to an isError validation result (useGateways=#useGateways)'() {
+        given:
+        settingsMap.useGateways = useGateways
+
+        when:
+        def response = mcpDriver.callTool('hub_list_device_events', [hoursBack: 200])
+
+        then:
+        response.error == null
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains('at most 168')
+
+        where:
+        useGateways << [true, false]
+    }
+
+    def 'the schema declares hoursBack as a number and says what appId lists'() {
+        when:
+        def tool = script.getAllToolDefinitions().find { it.name == 'hub_list_device_events' }
+
+        then:
+        tool.inputSchema.properties.hoursBack.type == 'number'
+        tool.description.contains('A command an app sends is not an event of that app')
     }
 }

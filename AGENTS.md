@@ -7,11 +7,11 @@ Instructions for AI coding agents working on this repo.
 - `AGENTS.md` is the one file to edit. `CLAUDE.md` only imports it.
 - This file holds the rules that apply to every change. Each section names a chapter under `docs/agents/` and says when to read it. Read that chapter before starting that kind of work.
 - If a chapter and this file disagree, this file wins. Fix the chapter.
-- Before reviewing a pull request, read [`REVIEW.MD`](REVIEW.MD): what to check, what not to raise and which findings can block. Human contributors start at [`CONTRIBUTING.md`](CONTRIBUTING.md).
+- Before reviewing a pull request, read [`REVIEW.MD`](REVIEW.MD): what to check, what not to raise, which review state to post and how to re-review. Human contributors start at [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## When in doubt, read, then ask
 
-When you are unsure about anything (what a request or a rule means, whether a fix belongs in this PR, how large a change should be, whether an action is safe), first read every doc that covers it: this file, the chapter for the area, and the docs they link. If the request and these instructions still leave it unclear, ask the user. Do not assume, and do not answer the question for them. Do not ask a question the docs already answer, or one asked only for the sake of asking.
+When you are unsure about anything (what a request or a rule means, whether a large fix belongs in this PR, whether an action is safe), first read every doc that covers it: this file, the chapter for the area, and the docs they link. If the request and these instructions still leave it unclear, ask the user: the person running you, not the repo owner. Do not assume, and do not answer the question for them. Do not ask a question the docs already answer, one asked only for the sake of asking, or a choice between options you made up yourself: when the docs point one way, take it.
 
 ## Commands
 
@@ -35,7 +35,7 @@ Run the ones your change touches before pushing, or rely on the matching CI lane
 - Use `atomicState` for state that concurrent executions share and `state` for UI values and counters. Compare device IDs as strings.
 - Comment only where the reason is not obvious from the code, and keep the comment shorter than the code it explains.
 - Issue and PR numbers may appear in code comments, tests and repo docs. They never appear in text the server sends to a client, because the reader cannot follow them.
-- The parse lane fails a compiled class over 64,000 constant-pool entries or a method over 60,000 bytes. The parent app is close to the class limit, so new code goes into a library method.
+- Libraries compile into the parent app's class, which the parse lane holds at its baseline size: a change that adds code to either frees as many entries as it adds ([docs/testing.md](docs/testing.md#additive-hub-closer-lanes)).
 - A tool that reads or changes a device calls `_requireDeviceToolAccess`. Sandbox lint fails without it.
 - Before working out a hub endpoint, payload or app data model by hand, read `resources/hub2-source/README.md`: it catalogues the hub's own UI code and an endpoint inventory found nowhere else. Add what you learn to it.
 
@@ -92,18 +92,31 @@ Read [docs/agents/github-workflow.md](docs/agents/github-workflow.md) before edi
 - The title starts with `feat:`, `fix:`, `chore:`, `refactor:`, `docs:`, `test:` or `ci:`, matching the ticked Type of change box. `build:` is reserved for Dependabot.
 - `## Release Notes` bullets are what users see in the update prompt, so write them for users. Leave the section blank when nothing is user-facing; never write "None".
 - Open the PR as a draft. Only its author marks it ready.
-- Aim for 1,000 to 2,000 added lines, tests included. This is a target, not a limit: do not hold back a needed change to meet it.
-- Several issues on the same tool go in one PR. When the changes are too large for that, open them as stacked PRs with `gh stack`, which needs branches in this repo, not a fork.
-- When in doubt about a PR's size, or whether to split or stack it, ask the user.
-- After a review, fix every finding that is real. A small finding left over at approval goes into the next push if another push is coming for any reason; it is never left behind because it was called a nit.
+- A collaborator opens PRs from a branch in this repo, not a fork, so that they can be stacked. Throwaway test runs before the PR is opened stay on the fork ([how](docs/testing.md#fast-lanes-on-a-fork-before-a-pr)). An outside contributor working from a fork keeps to one PR.
+
+## One issue, one PR
+
+- Before starting on an issue, and before saying a PR closes it, read its body and every comment, and check each item against the diff and what is already merged.
+- Generally a PR closes its issue: every item in the issue is done in it, and the body says `Closes #N`, not `Refs #N` or `Related to #N`. One issue that spans several tools is still one PR, and several issues on the same tool go in one PR.
+- Prefer one larger PR to several small ones. Every PR costs a review and a full CI and e2e run, so a chain of small PRs is slower than one large diff. When in doubt, take the larger diff.
+- 1,000 to 2,000 added lines, tests included, is a rough guide, not a limit. Do not leave an item out or plan work to fit it, and do not explain a PR's size in its body.
+- A change that will be far larger than that from the start may be opened as stacked PRs with `gh stack`: opened together, merged together. Only the last one says `Closes #N`; the others say `Part of #N` and name the stack. Stacks are rare, and a very large refactor is the usual case.
+- Splitting a PR that is already open is a human maintainer's or the owner's decision. Work a review adds on tools the PR already changes goes into that PR, whatever its size.
+- When PRs that are accepted as separate would conflict with each other, open them as one stack. This is not a reason to stack PRs that have nothing to do with each other.
+- An issue that takes several separate PRs says so in its body, with a checklist of its parts. Only the owner or the issue's author marks it that way, usually because the diff would be very large (#561 is one). A PR on such an issue says `Part of #N` and finishes the whole part it claims, decisions and research included, with the results in the PR body.
+- Do not hold an item back to wait for an answer on GitHub from the owner or a maintainer. Read the docs, take the direction they support, do the item, and say in the PR what you chose. A real design choice is settled in review and live testing.
 
 ## Boy Scout rule and scope
 
-- Leave the code better than you found it. Fix the small things you notice in a file you are already editing, and anything one or two files away that your change makes wrong: stale comments, dead pointers, weak assertions. Name the extra fixes in the PR's Changes section.
-- A small or medium fix found during the work goes into the current PR. That a problem was there before your change is not a reason to skip it: fixing such problems is the point of this rule.
-- For a large fix (a broad surface, a separate subsystem, a much bigger review), state the finding and ask the user whether to fix it here or elsewhere. The user decides scope, not the agent.
-- Do not defer a real problem on your own. Wording such as "out of scope", "follow-up", "pre-existing", "non-blocking", "tracking issue" or "separate concern" does not settle anything: fix the problem, or name it and ask.
-- When the docs leave it unclear whether something is small enough to fix here, ask the user.
+- Leave the code better than you found it. A small problem you find during the work is fixed in the current PR without asking, wherever it is: inside your diff or outside it, related to your change or not, there before your change or not. Stale comments, dead pointers, weak assertions, and a failing test or red CI lane you did not cause all count. Bundling these fixes saves a CI run each. Name them in the PR's Changes section.
+- A large fix is more than about 500 added lines. State it and ask the human whether it goes into this PR or into an issue: they decide, not the agent. A fix that CI needs to go green usually has to go into this PR.
+
+## No deferrals
+
+- After a review, fix every finding that is real. "Unrelated", "pre-existing", "out of scope", "follow-up", "non-blocking", "same on main", "next PR" and "can be added later" are not reasons, whether they come from you, a reviewer or a bot: verify the problem, then fix it.
+- Work that is left is never recorded only in a PR body, a comment or a chat message, where it gets missed. It is fixed in the PR, or a human has deferred it and it is in an issue or another open PR.
+- Only a human maintainer or the owner may defer, never an AI agent, and the owner has the final say. The usual case is a PR where everything else is settled and a small finding is not worth another CI run: it goes into an issue or another open PR. A docs-only finding left at that point always goes to another PR; never push a settled PR for one. An approved PR is merged, not pushed to.
+- Two kinds of finding may be dropped, with a line saying why: a purely cosmetic one, and one that cannot be reproduced live, which is probably not real. An item of the issue that your hub cannot exercise is different: say what blocked it and ask a maintainer to run it.
 
 ## Boundaries
 
@@ -114,7 +127,7 @@ Never edit, because the release bot owns them and PR Guard fails the PR:
 - the `## Version History` section of `README.md`
 - `CHANGELOG.md`
 
-Ask first: force-pushes, branch deletion, bypassing hooks, editing another contributor's PR description, anything that touches Z-Wave or Zigbee radios on a live hub.
+Ask first: force-pushes, branch deletion, bypassing hooks, editing another contributor's PR description, removing a tool, mode or capability the issue does not ask to remove, anything that touches Z-Wave or Zigbee radios on a live hub.
 
 Fine without asking: local edits, running tests, opening draft PRs, updating your own PR's description, refactors and fixes covered by tests.
 

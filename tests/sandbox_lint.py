@@ -2797,6 +2797,7 @@ DEVICE_GATE_SELF_TEST_CASES = [
 # path literal can never reach the hub through them. Every entry is checked for staleness.
 NATIVE_WRAPPER_UNANCHORED = {
     "_nfExecute": "its second argument is the plan _nfPrepare returns; plan.reload is the /installedapp/configure/json page path _nfReloadPath builds from the app's own breadcrumbs, never a caller-supplied path",
+    "_nfRun": "it passes its plan straight to _nfExecute (see that entry) and only adds the plan's defaults reports to the caller's lists",
 }
 
 _NATIVE_WRAPPER_DECL = re.compile(

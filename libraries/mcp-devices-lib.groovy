@@ -136,10 +136,11 @@ private Map _listDevicesOptions(Map args) {
         }
         stateFilter = [:]
         args.stateFilter.each { k, v -> stateFilter.put(k.toString(), v.toString()) }
-        // Matching a hidden value would confirm a guess at it, one call per guess.
-        List hidden = _redactsCredentials() ? stateFilter.keySet().findAll { _deviceConfigurationSecretKey(it) } as List : []
+        // A hidden attribute (credential-named, or an access token) would confirm a guess at its value, one call per
+        // guess, so it is refused. Any other attribute is compared as stored.
+        List hidden = stateFilter.keySet().findAll { _deviceAttributeHidden(it) } as List
         if (hidden) {
-            throw new IllegalArgumentException("stateFilter cannot match ${hidden.join(', ')}: credential-named attributes are hidden while 'Hide passwords and credentials' is on.")
+            throw new IllegalArgumentException("stateFilter cannot match ${hidden.join(', ')}: ${_hiddenAttributeReason()}")
         }
     }
     for (argName in ["attributeNames", "fields"]) {
@@ -395,7 +396,7 @@ private Map _listDeviceRecord(Map rec, Map opts, List attrNames, Map caps, Map b
     if (f.contains("mcpManaged") && childIds.contains(rec.id)) row.mcpManaged = true
     if (f.contains("linked") && rec.linked) row.linked = true
     if (f.contains("tags") && rec.tags) row.tags = rec.tags
-    if (f.contains("notes")) row.notes = rec.notes
+    if (f.contains("notes")) row.notes = _deviceConfigurationPublicValue(rec.notes)
     if (f.contains("source")) row.source = rec.source
     for (key in ["orphan", "user", "defaultCurrentState", "meshEnabled", "homekit", "showOnHome", "dashboardTypes", "defaultIcon", "remoteDeviceUrl"]) {
         if (f.contains(key)) row.put(key, rec.get(key))
@@ -440,6 +441,16 @@ private Map _listDeviceRecord(Map rec, Map opts, List attrNames, Map caps, Map b
 
 private _listStateValue(String name, value, boolean redact) {
     return redact ? _devicePublicAttributeValue(name, value) : value
+}
+
+// A hidden attribute reads whole as a marker, so a filter or wait on it would confirm a guess at its value.
+private boolean _deviceAttributeHidden(name) {
+    return (_redactsCredentials() && _deviceConfigurationSecretKey(name)) || (_redactsAccessTokens() && name?.toString() ==~ /(?i)access_?token/)
+}
+
+private String _hiddenAttributeReason() {
+    return callerClient != null ? "credential-named attributes and access tokens are always hidden from a per-client access token." :
+        "credential-named attributes are hidden while 'Hide passwords and credentials' is on, and access tokens while 'Hide access tokens' is on."
 }
 
 private Map _emptyDeviceList(String format, String message) {
@@ -751,14 +762,14 @@ private String _bypassDeviceLabel(Map fj, deviceId) {
 // Map one /device/eventsJson row (description <- descriptionText; the ISO date string passes
 // through). Single source for both the recent-N (toolGetDeviceEvents) and the windowed
 // (_deviceHistoryBypass) branches. type/producedBy/triggered are added only when the hub supplies them.
+// While credentials are hidden, a credential-named event's value and description read the marker (the
+// description repeats the value), and any other event's have their URL secrets masked.
 private Map _mapBypassEventRow(evt) {
-    // The description text repeats a credential value, so it is hidden with the value.
-    boolean hidden = _redactsCredentials() && _deviceConfigurationSecretKey(evt.name)
     def row = [
         name: evt.name,
-        value: hidden && evt.value != null ? _appConfigRedactedMarker() : evt.value,
+        value: _devicePublicAttributeValue(evt.name, evt.value),
         unit: evt.unit,
-        description: hidden && evt.descriptionText != null ? _appConfigRedactedMarker() : evt.descriptionText,
+        description: _devicePublicAttributeValue(evt.name, evt.descriptionText),
         date: evt.date,
         isStateChange: evt.isStateChange
     ]
@@ -987,7 +998,34 @@ private _deviceConfigurationPublicValue(value, key = '') {
         return copy
     }
     if (value instanceof List) return value.collect { _deviceConfigurationPublicValue(it) }
+    // A URL's user:password@ password and a URL parameter (query, matrix, fragment) whose name looks like a credential
+    // to the setting-name test, so a bare key= or a hardware led_pin= stays. Both need an '=' or an '@', so text with
+    // neither skips the regex passes.
+    if (value instanceof CharSequence) {
+        String text = value.toString()
+        return text.indexOf('=') < 0 && text.indexOf('@') < 0 ? value : _ruleSecretsMasked(text, [names: [], codes: [], nameTestOnly: true])
+    }
     return value
+}
+
+// Masked text says so: the marker can hide what differs between two values, or that the value changed at all.
+private String _deviceMaskedNote() { 'secret parts masked' }
+
+// The result renderer masks access tokens after this, so a token it will mask counts as masked here.
+private boolean _deviceShownMasked(shown, raw) {
+    shown != raw || (_redactsAccessTokens() && _redactAccessTokens(shown) != shown)
+}
+
+// A device's own name and label are shown as stored, like hub_list_devices shows them; other fields are masked.
+private _deviceFieldPublicValue(value, key) {
+    key in ['name', 'label'] ? value : _deviceConfigurationPublicValue(value, key)
+}
+
+// deviceField false: a data value, whose key may be named "label" or "name" and is masked like any other.
+private String _deviceShownJson(value, key, boolean deviceField = true) {
+    def shown = deviceField ? _deviceFieldPublicValue(value, key) : _deviceConfigurationPublicValue(value, key)
+    String text = groovy.json.JsonOutput.toJson(shown)
+    _deviceShownMasked(shown, value) ? "${text} (${_deviceMaskedNote()})".toString() : text
 }
 
 // Z-Wave Alliance manufacturer IDs. Canonical form is hex (e.g. 0x027A = Zooz), but Hubitat
@@ -1060,10 +1098,11 @@ private Map _publicDevicePreference(Map entry) {
     return copy
 }
 
-private Map _deviceConfigurationProjection(Map source, List keys) {
+// asStored: keys returned unmasked (the device's own name and label).
+private Map _deviceConfigurationProjection(Map source, List keys, Collection asStored = []) {
     def result = [:]
     keys.each { key ->
-        if (source?.containsKey(key)) result.put(key, _deviceConfigurationPublicValue(source.get(key), key))
+        if (source?.containsKey(key)) result.put(key, key in asStored ? source.get(key) : _deviceConfigurationPublicValue(source.get(key), key))
     }
     return result
 }
@@ -1081,7 +1120,7 @@ private List _deviceConfigurationEditableFields(Map fj) {
         String unavailable = d ? _deviceEditUnavailable(name, fj) : 'The native device details could not be read.'
         field.writable = unavailable == null
         if (unavailable) field.reason = unavailable
-        if (d) field.value = _deviceConfigurationPublicValue(_deviceEditCurrentValue(name, fj), name)
+        if (d) field.value = _deviceFieldPublicValue(_deviceEditCurrentValue(name, fj), name)
         if (name == 'room') field.optionsReference = [gateway: 'hub_read_rooms', tool: 'hub_list_rooms', args: [:]]
         if (name == 'deviceTypeId') field.optionsReference = [gateway: 'hub_read_apps_code', tool: 'hub_list_drivers', args: [include: 'all']]
         if (name == 'dashboardIds' && fj?.dashboards instanceof List) field.options = fj.dashboards.collect { [id: it.id, name: it.name] }
@@ -1205,10 +1244,11 @@ private _readBypassAttrValueFrom(Map fullJson, attribute) {
     return _nativeDeviceStateValue(entry)
 }
 
-// A credential-named attribute's value as a read returns it: masked while credentials are hidden,
-// when a wait on one is refused instead.
+// An attribute's value as a read returns it while credentials are hidden: a credential-named one masked whole,
+// any other with its URL secrets masked, as the details read does. A wait on a credential-named one is refused instead.
 private _devicePublicAttributeValue(name, value) {
-    return value != null && _redactsCredentials() && _deviceConfigurationSecretKey(name) ? _appConfigRedactedMarker() : value
+    if (value == null || !_redactsCredentials()) return value
+    return _deviceConfigurationSecretKey(name) ? _appConfigRedactedMarker() : _deviceConfigurationPublicValue(value)
 }
 
 private List _nativeReportedDeviceAttributes(Map d) {
@@ -1295,7 +1335,7 @@ private Map _deviceDetailSourceCoverage(Map fj) {
     def unknownDevice = fj?.device instanceof Map ? fj.device.keySet().findAll { !deviceKeys.contains(it) }.toList() : []
     return [status: fj?.device instanceof Map ? (unknownRoot || unknownDevice ? 'partial' : 'complete') : 'unavailable',
             unmappedRootFields: unknownRoot, unmappedDeviceFields: unknownDevice,
-            representedSeparately: [settings: 'configuration.preferences', inputValues: 'configuration.preferences',
+            representedSeparately: [appsUsingForDialog: 'relationships.appsUsing', appsUsingForDialogMore: 'relationships.appsUsing', settings: 'configuration.preferences', inputValues: 'configuration.preferences',
                                    'device.dataJson': 'data (parsed native data map; raw duplicate omitted)']]
 }
 
@@ -1311,7 +1351,7 @@ private Map _deviceDetailReadStatus(String section, Map fj, Map d, value, device
         commands: [root: [commands: 'list']], data: [device: [data: 'map']],
         state: [root: [deviceState: 'map']], jobs: [root: [scheduledJobs: 'list']],
         relationships: [root: [parentApp: 'map', childDevices: 'map', hasChildren: 'scalar',
-            appsUsing: 'list', appsUsingCount: 'scalar', appsUsingForDialog: 'list', appsUsingForDialogMore: 'scalar']],
+            appsUsing: 'list', appsUsingCount: 'scalar']],
         integrations: [root: [amazonAlexaEnabled: 'scalar', amazonAlexaInstalled: 'scalar', amazonAlexaSupported: 'scalar',
             googleHomeEnabled: 'scalar', googleHomeInstalled: 'scalar', googleHomeSupported: 'scalar',
             homeKitEnabled: 'scalar', homeKitSelectionEnabled: 'scalar', dashboards: 'list', hasDashboards: 'scalar',
@@ -1351,7 +1391,7 @@ private List _deviceDetailFieldNames(String section, value) {
 
 private _deviceDetailSelectedFields(String section, value, List fields) {
     if (value instanceof Map) {
-        def selected = _deviceConfigurationProjection(value, fields)
+        def selected = _deviceConfigurationProjection(value, fields, section == 'identity' ? ['name', 'label', 'displayName'] : [])
         if (section == 'attributes') {
             if (value.currentStates instanceof Map && !fields.contains('currentStates')) {
                 def states = _deviceConfigurationProjection(value.currentStates, fields)
@@ -1360,6 +1400,12 @@ private _deviceDetailSelectedFields(String section, value, List fields) {
             if (value.declaredAttributes instanceof List && !fields.contains('declaredAttributes')) {
                 def attributes = value.declaredAttributes.findAll { fields.contains(it.name) }
                 if (attributes) selected.declaredAttributes = attributes
+            }
+        }
+        // Paging and lookup-status keys describe the appsUsing list, so a field selection keeps them.
+        if (section == 'relationships') {
+            ['dependentsTotal', 'dependentsNextCursor', 'platformLookup', 'appListLookup', 'appsUsingError', 'countMismatch'].each { k ->
+                if (value.containsKey(k)) selected.put(k, value.get(k))
             }
         }
         return selected
@@ -1372,7 +1418,117 @@ private _deviceDetailSelectedFields(String section, value, List fields) {
     return value
 }
 
-private Map _deviceExpandedResult(deviceId, Map identity, Map fj, String mode, sections, fields = null) {
+// getAppsUsingDevice(Long) from the app API, projected like the device page's appsUsing rows.
+// Null when the call fails or returns something other than a list.
+private List _platformAppsUsingDevice(String deviceId) {
+    try {
+        def apps = getAppsUsingDevice(deviceId as Long)
+        if (!(apps instanceof List)) return null
+        return apps.findAll { it != null }.collect { a ->
+            def disabled = null
+            try { disabled = a.disabled } catch (Exception ignored) { }
+            def trueLabel = null
+            try { trueLabel = a.trueLabel } catch (Exception ignored) { }
+            [id: a.id, name: a.name, label: a.label, trueLabel: trueLabel, disabled: disabled == true]
+        }
+    } catch (Exception e) {
+        mcpLog("warn", "installed-apps", "getAppsUsingDevice(${deviceId}) unavailable: ${e.message}")
+        return null
+    }
+}
+
+// Each installed app's hidden flag and parent id, from the list the Apps page loads. Null on failure.
+private Map _installedAppHierarchy() {
+    try {
+        def parsed = new groovy.json.JsonSlurper().parseText(hubInternalGet('/hub2/appsList') ?: '')
+        if (!(parsed instanceof Map) || !(parsed.apps instanceof List)) return null
+        def index = [:]
+        def walk
+        walk = { node, parentId ->
+            if (!(node instanceof Map)) return
+            def d = node.data instanceof Map ? node.data : [:]
+            if (d.id != null) index.put(d.id.toString(), [hidden: d.hidden == true, parentId: parentId])
+            if (node.children instanceof List) node.children.each { c -> walk(c, d.id?.toString()) }
+        }
+        parsed.apps.each { walk(it, null) }
+        return index
+    } catch (Exception e) {
+        mcpLog("warn", "installed-apps", "/hub2/appsList unavailable for dependent markers: ${e.message}")
+        return null
+    }
+}
+
+// The full dependent list: the device page's appsUsing plus the apps only the platform lookup
+// reports (the page leaves out some, such as Easy Mobile Dashboards), marked so dashboard and
+// hidden-parent entries can be told apart from real automations before a delete.
+private Map _deviceDependents(String deviceId, Map fj, dependentsCursor) {
+    def out = [:]
+    def pageRows = fj?.appsUsing
+    if (pageRows != null && !(pageRows instanceof List)) {
+        String shape = _typeName(pageRows)
+        mcpLog("warn", "installed-apps", "hub_get_device: appsUsing is ${shape} not List for device ${deviceId}")
+        out.appsUsingError = "The device page returned appsUsing as ${shape}, not a list; only apps the platform lookup reports are listed.".toString()
+        pageRows = null
+    }
+    pageRows = pageRows ?: []
+    def count
+    try {
+        count = fj?.appsUsingCount != null ? (fj.appsUsingCount as Integer) : pageRows.size()
+    } catch (NumberFormatException ignored) {
+        mcpLog("warn", "installed-apps", "hub_get_device: non-numeric appsUsingCount '${fj?.appsUsingCount}' for device ${deviceId}; using appsUsing.size()=${pageRows.size()}")
+        count = pageRows.size()
+    }
+    def dashboardIds = fj?.dashboards instanceof List ?
+        (fj.dashboards.findAll { it instanceof Map && it.id != null && it.selected == true }.collect { it.id.toString() } as Set) : ([] as Set)
+    def rows = pageRows.collect { a ->
+        def row = [id: a?.id, name: a?.name, label: a?.label, trueLabel: a?.trueLabel, disabled: a?.disabled == true, source: 'devicePage']
+        if (dashboardIds.contains(a?.id?.toString())) row.legacyDashboard = true
+        row
+    }
+    boolean countMismatch = count != rows.size()
+    def seen = rows.collect { it.id?.toString() } as Set
+    def platformApps = _platformAppsUsingDevice(deviceId)
+    if (platformApps == null) out.platformLookup = 'unavailable'
+    def extra = (platformApps ?: []).findAll { !seen.contains(it.id?.toString()) }
+    if (extra) {
+        // Only rows the page leaves out need the app list, so a device without them costs no extra request.
+        def hierarchy = _installedAppHierarchy()
+        if (hierarchy == null) out.appListLookup = 'unavailable'
+        extra.each { a ->
+            def row = a + [source: 'platform']
+            def node = hierarchy?.get(a.id?.toString())
+            if (hierarchy != null) {
+                // The hub creates some apps itself (Easy Mobile Dashboards for every room and for All
+                // Devices) and leaves them off the Apps list, or hidden there, until the user adds one;
+                // a dependent like that is not something the user set up.
+                if (node?.parentId != null) row.parentAppId = node.parentId
+                if (node == null || node.hidden || (node.parentId != null && hierarchy.get(node.parentId)?.hidden)) {
+                    row.notAddedByUser = true
+                }
+            }
+            rows << row
+        }
+        count = Math.max(count as int, rows.size())
+    }
+    // _paginateList's range error names `cursor`, a different hub_get_device parameter.
+    if (dependentsCursor && (dependentsCursor.length() > 9 || (dependentsCursor.toInteger() > 0 && dependentsCursor.toInteger() >= rows.size()))) {
+        throw new IllegalArgumentException("dependentsCursor ${dependentsCursor} is out of range (size=${rows.size()}); use relationships.dependentsNextCursor, or '' for the first page".toString())
+    }
+    def paged = _paginateList(rows, dependentsCursor, 100, 'hub_get_device dependents')
+    out.appsUsing = paged.page
+    out.appsUsingCount = count
+    // With appsUsingError the page list was dropped, so a mismatch says nothing about truncation.
+    if (countMismatch && !out.appsUsingError) {
+        out.countMismatch = "appsUsingCount=${fj?.appsUsingCount} but appsUsing carries ${pageRows.size()} entries -- firmware may be truncating".toString()
+    }
+    if (dependentsCursor != null) {
+        out.dependentsTotal = rows.size()
+        if (paged.nextCursor != null) out.dependentsNextCursor = paged.nextCursor
+    }
+    return out
+}
+
+private Map _deviceExpandedResult(deviceId, Map identity, Map fj, String mode, sections, fields = null, dependentsCursor = null) {
     if (mode == 'configuration') return _deviceConfigurationResult(deviceId, identity, fj, fields)
     Map d = fj?.device instanceof Map ? fj.device : [:]
     def selected = sections == null ? _deviceDetailSections() : sections
@@ -1380,9 +1536,7 @@ private Map _deviceExpandedResult(deviceId, Map identity, Map fj, String mode, s
                   sections: [:], sectionRead: [:], availableSections: _deviceDetailSections(),
                   sourceCoverage: _deviceDetailSourceCoverage(fj),
                   references: [events: [gateway: 'hub_read_devices', tool: 'hub_list_device_events',
-                                       args: [deviceId: deviceId.toString(), limit: 50]],
-                               dependents: [gateway: 'hub_read_apps_code', tool: 'hub_list_device_dependents',
-                                            args: [deviceId: deviceId.toString()]]]]
+                                       args: [deviceId: deviceId.toString(), limit: 50]]]]
     selected.each { section ->
         def value
         def keys = []
@@ -1395,7 +1549,7 @@ private Map _deviceExpandedResult(deviceId, Map identity, Map fj, String mode, s
                     'deviceNetworkId', 'zigbeeId', 'lanId', 'endpointId', 'network', 'controllerType',
                     'roomId', 'roomName', 'roomAssigned', 'hubId', 'hubName', 'locationId', 'locationName',
                     'groupId', 'groupName', 'virtual', 'isComponent', 'disabled', 'status', 'orphan',
-                    'createTime', 'updateTime', 'lastActivityTime', 'version'])
+                    'createTime', 'updateTime', 'lastActivityTime', 'version'], ['name', 'label', 'displayName'])
                 value.driver = _deviceConfigurationInfo(fj).driver
                 break
             case 'attributes':
@@ -1415,8 +1569,13 @@ private Map _deviceExpandedResult(deviceId, Map identity, Map fj, String mode, s
                 value = _deviceConfigurationPublicValue(fj?.deviceState)
                 break
             case 'relationships':
-                keys = ['parentApp', 'childDevices', 'hasChildren', 'appsUsing', 'appsUsingCount', 'appsUsingForDialog', 'appsUsingForDialogMore']
-                value = _deviceConfigurationProjection(fj, keys)
+                value = [:]
+                // The raw parentApp carries the app type's OAuth secret; keep its identity only.
+                if (fj?.parentApp instanceof Map) value.parentApp = [id: fj.parentApp.id, name: fj.parentApp.name,
+                    label: fj.parentApp.label, parentAppId: fj.parentApp.parentAppId]
+                else if (fj?.containsKey('parentApp')) value.parentApp = fj.parentApp
+                value.putAll(_deviceConfigurationProjection(fj, ['childDevices', 'hasChildren']))
+                value.putAll(_deviceDependents(deviceId.toString(), fj, dependentsCursor))
                 value.device = _deviceConfigurationProjection(d, ['parentDeviceId', 'parentAppId', 'displayAsChild', 'compatibleDeviceId', 'linkedDevice', 'linkedAndDisabled'])
                 break
             case 'jobs':
@@ -1461,8 +1620,8 @@ private Map _deviceReadFragment(Map snapshot, String token, int start) {
             note: 'Concatenate content fragments in order, then parse the joined JSON. Repeat with nextCursor and unchanged arguments within five minutes; fields=[] discovers smaller selections.']
 }
 
-private String _deviceReadSelection(deviceId, String mode, sections, fields) {
-    return _mrtrSha256(groovy.json.JsonOutput.toJson([app?.id?.toString(), callerClient?.id?.toString(), deviceId.toString(), mode, sections, fields]))
+private String _deviceReadSelection(deviceId, String mode, sections, fields, dependentsCursor = null) {
+    return _mrtrSha256(groovy.json.JsonOutput.toJson([app?.id?.toString(), callerClient?.id?.toString(), deviceId.toString(), mode, sections, fields, dependentsCursor]))
 }
 
 private Map _deviceReadContinuation(String cursor, String selection) {
@@ -1532,7 +1691,7 @@ private Map _deviceReadPage(Map result, String selection) {
     return _deviceReadFragment(snapshot, token, 0)
 }
 
-def toolGetDevice(deviceId, mode = 'summary', sections = null, fields = null, cursor = null, waitFor = null, reqT0 = null) {
+def toolGetDevice(deviceId, mode = 'summary', sections = null, fields = null, cursor = null, waitFor = null, reqT0 = null, dependentsCursor = null) {
     def canonicalId = _canonicalDeviceIdArg(deviceId)
     if (canonicalId == null) {
         throw new IllegalArgumentException("deviceId must be a non-empty string or integral number (got: ${_describeValueForError(deviceId)})")
@@ -1557,8 +1716,14 @@ def toolGetDevice(deviceId, mode = 'summary', sections = null, fields = null, cu
     if (cursor != null && (selectedMode == 'summary' || !(cursor instanceof String))) {
         throw new IllegalArgumentException('cursor is a string continuation for configuration/details mode only.')
     }
+    if (dependentsCursor != null && (selectedMode != 'details' || (sections != null && !sections.contains('relationships')))) {
+        throw new IllegalArgumentException("dependentsCursor pages relationships.appsUsing: use it with mode='details' and the relationships section.")
+    }
+    if (dependentsCursor != null && !(dependentsCursor instanceof String && dependentsCursor ==~ /\d*/)) {
+        throw new IllegalArgumentException('dependentsCursor must be "" for the first page or a prior relationships.dependentsNextCursor.')
+    }
     boolean listed = _requireDeviceToolAccess(deviceId)
-    String selection = selectedMode == 'summary' ? null : _deviceReadSelection(deviceId, selectedMode, sections, fields)
+    String selection = selectedMode == 'summary' ? null : _deviceReadSelection(deviceId, selectedMode, sections, fields, dependentsCursor)
     if (cursor) return _deviceReadContinuation(cursor, selection)
     def full = _fetchDeviceFullJson(deviceId)
     if (!(full?.device instanceof Map)) {
@@ -1566,7 +1731,7 @@ def toolGetDevice(deviceId, mode = 'summary', sections = null, fields = null, cu
                 note: 'Check the native Devices page and retry.']
     }
     if (selectedMode == 'summary') {
-        // The summary comes from the wait's last read, so it agrees with waitFor.finalValue.
+        // The summary comes from the wait's last read and both mask URL secrets alike, so it agrees with waitFor.finalValue.
         Map wait = waitSpec ? _waitForRun(waitSpec, [deviceId.toString()], false, full, reqT0) : null
         Map result
         try {
@@ -1578,7 +1743,7 @@ def toolGetDevice(deviceId, mode = 'summary', sections = null, fields = null, cu
         return result
     }
     def identity = [name: full?.device?.name, label: _bypassDeviceLabel(full, deviceId)]
-    return _deviceReadPage(_deviceExpandedResult(deviceId, identity, full, selectedMode, sections, fields), selection)
+    return _deviceReadPage(_deviceExpandedResult(deviceId, identity, full, selectedMode, sections, fields, dependentsCursor), selection)
 
 }
 
@@ -2168,8 +2333,8 @@ def _evalAttrCondition(value, comparator, matchSet, numericThreshold, betweenLow
 
 // A wait for a hidden value would confirm a guess at it, one call per guess.
 private void _refuseCredentialPoll(attribute) {
-    if (attribute != null && _redactsCredentials() && _deviceConfigurationSecretKey(attribute)) {
-        throw new IllegalArgumentException("Cannot wait for a value of ${attribute}: credential-named attributes are hidden while 'Hide passwords and credentials' is on.")
+    if (attribute != null && _deviceAttributeHidden(attribute)) {
+        throw new IllegalArgumentException("Cannot wait for a value of ${attribute}: ${_hiddenAttributeReason()}")
     }
 }
 
@@ -2323,7 +2488,8 @@ def _waitForCore(Map spec, List ids, boolean page, first, Long deadlineMs) {
     int nonNumeric = 0
     boolean transitioning = false
     List rows = (0..<n).collect { i ->
-        Map row = [deviceId: ids[i], finalValue: values[i], matched: matched[i]]
+        // Compared as stored; only the reported value is masked.
+        Map row = [deviceId: ids[i], finalValue: _devicePublicAttributeValue(attribute, values[i]), matched: matched[i]]
         if (readError[i]) row.readError = true
         if (timedOut) {
             if (!everNonNull[i]) row.neverReported = true
@@ -2402,7 +2568,7 @@ private Integer _pollSleepMs(pollIntervalMs, remainingMs, tickElapsedMs) {
 // caller error.
 def _resolveSinceWindow(args, hoursBack) {
     if (args.since == null) {
-        return [new Date(now() - (hoursBack * 3600000L)), "relative", hoursBack, null]
+        return [new Date(now() - ((hoursBack * 3600000L) as long)), "relative", hoursBack, null]
     }
     def parsed = _parseSinceArg(args.since)
     if (parsed == null) {
@@ -2421,7 +2587,14 @@ def _resolveSinceWindow(args, hoursBack) {
 }
 
 def toolGetDeviceHistory(args) {
-    def hoursBack = Math.min(args.hoursBack ?: 24, 168)
+    def hoursBack = 24
+    // since bounds the window on its own, so hoursBack is ignored there rather than refused.
+    if (args.hoursBack != null && args.since == null) {
+        if (!(args.hoursBack instanceof Number) || args.hoursBack <= 0 || args.hoursBack > 168) {
+            throw new IllegalArgumentException("hoursBack must be a number greater than 0 and at most 168 (7 days), e.g. 0.5 for 30 minutes (got: ${_describeValueForError(args.hoursBack)})")
+        }
+        hoursBack = args.hoursBack
+    }
     def limit = Math.min(args.limit ?: 100, 500)
     def attributeFilter = args.attribute
     def (sinceDate, sinceMode, effectiveHoursBack, sinceEcho) = _resolveSinceWindow(args, hoursBack)
@@ -2483,8 +2656,8 @@ def toolGetDeviceHistory(args) {
             if (untilDate != null && evtDate != null && evtDate.after(untilDate)) continue
             appResults << [
                 name: evt.name,
-                value: evt.value,
-                description: evt.descriptionText,
+                value: _devicePublicAttributeValue(evt.name, evt.value),
+                description: _devicePublicAttributeValue(evt.name, evt.descriptionText),
                 date: evt.date
             ]
             if (appResults.size() >= limit) break
@@ -2571,9 +2744,9 @@ def toolGetDeviceHistory(args) {
                 if (untilDate != null && evtDate != null && evtDate.after(untilDate)) continue
                 locResults << [
                     name: evt.name,
-                    value: evt.value,
+                    value: _devicePublicAttributeValue(evt.name, evt.value),
                     unit: evt.unit,
-                    description: evt.descriptionText,
+                    description: _devicePublicAttributeValue(evt.name, evt.descriptionText),
                     date: evt.date,
                     type: evt.type,
                     isStateChange: evt.isStateChange,
@@ -2743,7 +2916,8 @@ private void _checkDeviceEditValue(String field, Map spec, value) {
     else if (field == 'tags' && (!(value instanceof List) || value.any { !(it instanceof String) || it.contains(',') })) bad = 'must be an array of strings without commas'
     else if (field == 'dashboardIds' && (!(value instanceof List) || value.any { !_deviceEditInteger(it, [:]) })) bad = 'must be an array of dashboard IDs'
     else if (field == 'dataValues' && (!(value instanceof Map) || !value || value.any { k, v -> !k?.toString()?.trim() || !(v instanceof String) })) bad = 'must be a non-empty object of string values keyed by data name'
-    else if (field == 'dataValues' && value.any { k, v -> _isRedactionMarker(v) }) bad = 'cannot take a value containing a redaction marker; send the real value, or omit the key to keep the stored one'
+    else if (field == 'dataValues' && value.any { k, v -> _isRedactionMarker(v) }) bad = 'cannot take a value containing a redaction marker: the stored value holds a secret that reads masked. Ask the user for the full text, or omit the key to keep the stored one'
+    else if (field != 'dataValues' && _isRedactionMarker(value)) bad = 'cannot take a value containing a redaction marker: the stored value holds a secret that reads masked. Ask the user for the full text, or omit the field to keep the stored one'
     else if (field in ['name', 'deviceNetworkId'] && !value.trim()) bad = 'cannot be empty'
     if (bad) throw new IllegalArgumentException("${field} ${bad}")
 }
@@ -2752,7 +2926,7 @@ private _normalizedDevicePreferenceValue(Map entry, value) {
     if (value == null || (value instanceof String && !value.trim()) || (value instanceof List && value.isEmpty())) {
         throw new IllegalArgumentException("Preference '${entry.name}' cannot use a blank value; omit it to preserve the setting or use {clear:true} to remove an optional setting")
     }
-    if (_isRedactionMarker(value)) throw new IllegalArgumentException("Preference '${entry.name}' contains a redaction marker, not its real value; send the real value, or omit it to keep the stored one")
+    if (_isRedactionMarker(value)) throw new IllegalArgumentException("Preference '${entry.name}' contains a redaction marker: the stored value holds a secret that reads masked. Ask the user for the full text, or omit it to keep the stored one")
     def type = entry.type?.toString()
     if (type in ["bool", "boolean"]) {
         if (value instanceof Boolean) return value
@@ -3020,9 +3194,13 @@ private Map _applyDeviceEdit(deviceId, Map fj, Map fields, Map send, Map prefere
             for (item in wanted) {
                 if (actual instanceof Map && actual.get(item.key)?.toString() == item.value) {
                     if (d.data instanceof Map && d.data.get(item.key)?.toString() == item.value) unchanged << "dataValue.${item.key}".toString()
-                    else changes << [property: "dataValue.${item.key}", newValue: _deviceConfigurationPublicValue(item.value, item.key)]
+                    else {
+                        def change = [property: "dataValue.${item.key}", newValue: _deviceConfigurationPublicValue(item.value, item.key)]
+                        if (_deviceShownMasked(change.newValue, item.value)) change.note = _deviceMaskedNote()
+                        changes << change
+                    }
                 }
-                else errors << [property: "dataValue.${item.key}", error: "Saved, but the data value reads back as ${groovy.json.JsonOutput.toJson(_deviceConfigurationPublicValue(actual.get(item.key), item.key))}; inspect device data before retrying."]
+                else errors << [property: "dataValue.${item.key}", error: "Saved, but the data value reads back as ${_deviceShownJson(actual.get(item.key), item.key, false)}; inspect device data before retrying."]
             }
             continue
         }
@@ -3033,13 +3211,16 @@ private Map _applyDeviceEdit(deviceId, Map fj, Map fields, Map send, Map prefere
         if (matches && (keepLink || _deviceEditReadable(name, fj) && _deviceEditValuesMatch(name, wanted, _deviceEditCurrentValue(name, fj)))) {
             unchanged << name
         } else if (matches) {
-            changes << [property: name, oldValue: _deviceConfigurationPublicValue(_deviceEditCurrentValue(name, fj), name),
-                        newValue: _deviceConfigurationPublicValue(name == 'room' ? (wanted ?: 'none') : wanted, name)]
+            def before = _deviceEditCurrentValue(name, fj)
+            def shown = name == 'room' ? (wanted ?: 'none') : wanted
+            def change = [property: name, oldValue: _deviceFieldPublicValue(before, name), newValue: _deviceFieldPublicValue(shown, name)]
+            if (_deviceShownMasked(change.oldValue, before) || _deviceShownMasked(change.newValue, shown)) change.note = _deviceMaskedNote()
+            changes << change
         } else {
             def assistantError = specs[name].save == 'assistants' ?
                 assistantResults?.get(name.replace('Enabled', ''))?.reason : null
             errors << [property: name, error: assistantError ? "Assistant update failed: ${assistantError}" :
-                "Saved, but ${name} reads back as ${groovy.json.JsonOutput.toJson(_deviceConfigurationPublicValue(actual, name))}; inspect the device before retrying."]
+                "Saved, but ${name} reads back as ${_deviceShownJson(actual, name)}; inspect the device before retrying."]
         }
     }
     if (preferences) {
@@ -3186,7 +3367,9 @@ private void _verifyDevicePreferenceWrite(String name, Map setting, List changes
         return
     }
     if (_devicePreferenceMatches(model, name, setting)) {
-        changes << [property: "preference.${name}", newValue: _devicePreferenceIsSecret(entry) ? [type: entry.type, value: _appConfigRedactedMarker()] : setting]
+        def change = [property: "preference.${name}", newValue: _devicePreferenceIsSecret(entry) ? [type: entry.type, value: _appConfigRedactedMarker()] : _deviceConfigurationPublicValue(setting)]
+        if (_deviceShownMasked(change.newValue, setting)) change.note = _deviceMaskedNote()
+        changes << change
     } else {
         errors << [property: "preference.${name}", stage: "verify", status: "mismatch", error: "Saved, but the preference reads back as a different value. Inspect the device configuration before retrying."]
     }
@@ -3862,183 +4045,138 @@ def toolDeleteDevice(args) {
 }
 
 def toolCallDeviceSwap(args) {
-    requireDestructiveConfirm(args?.confirm as Boolean)
+    boolean reviewOnly = args?.review == true
+    if (!reviewOnly) {
+        try {
+            requireDestructiveConfirm(args?.confirm as Boolean)
+        } catch (IllegalArgumentException e) {
+            if (args?.confirm as Boolean) throw e
+            throw new IllegalArgumentException("${e.message} Or pass review: true to preview the swap without changing anything.".toString())
+        }
+    }
     def fromId = args?.fromDeviceId?.toString()?.trim()
     def toId = args?.toDeviceId?.toString()?.trim()
     if (!fromId) throw new IllegalArgumentException("fromDeviceId is required")
     if (!toId) throw new IllegalArgumentException("toDeviceId is required")
     if (fromId == toId) throw new IllegalArgumentException("fromDeviceId and toDeviceId must be different devices")
-    boolean fromListed = _requireDeviceToolAccess(fromId)
-    boolean toListed = _requireDeviceToolAccess(toId)
-    // Resolve both permissions before any native request, and verify bypass-only
-    // identities before the direct alias creates a transient Swap Device instance.
-    for (def entry in [[id: fromId, listed: fromListed], [id: toId, listed: toListed]]) {
-        if (!entry.listed) {
-            def metadata = _fetchDeviceFullJson(entry.id)
-            if (!(metadata?.device instanceof Map) || metadata.device.id?.toString() != entry.id) {
-                return [success: false, error: "Device metadata could not be verified for ${entry.id}.",
-                        note: "Verify the device exists in the native Devices page and retry. Nothing was swapped."]
-            }
-        }
-    }
+    _requireDeviceToolAccess(fromId)
+    _requireDeviceToolAccess(toId)
 
-    // The hub's Swap Device exchanges the two device records' identities (label, name, DNI,
-    // state, create time) and leaves every app reference on its id, so verification compares
-    // each device's identity before and after the click. The before-count is the reported
-    // blast radius: the apps that referenced fromDeviceId now drive the replacement.
-    def fromBefore = _deviceSwapSnapshot(fromId)
-    def toBefore = _deviceSwapSnapshot(toId)
-    // Without both identities the outcome cannot be checked, and an unchecked swap cannot be safely retried.
-    def unread = [[fromId, fromBefore], [toId, toBefore]]
-        .findAll { it[1] == null || (it[1].dni == null && it[1].createTime == null) }.collect { it[0] }
-    if (unread) {
-        return [success: false,
-                error: "Device(s) ${unread.join(', ')} could not be read before the swap, so its outcome could not be verified. Nothing was swapped.".toString(),
-                note: "Check the device(s) with hub_get_device, then retry."]
-    }
-    def beforeCount = fromBefore?.dependents
-    mcpLog("info", "device-swap", "Swap requested: ${fromId} -> ${toId}; ${beforeCount == null ? 'unknown' : beforeCount} dependent app(s) before swap")
-
-    def appId = _resolveDirectAppId("swapDevice")
-    if (appId == null) {
-        return [success: false,
-                error: "Could not open the built-in Swap Device tool (direct/swapDevice did not resolve to an app instance).",
-                note: "Likely causes: the firmware does not expose the direct/swapDevice alias, the redirect chain shape changed, or the hub auto-followed an absolute Location (200 with no Location header). A hub-admin warn log entry summarizes which; hub_set_log_level(level=info) captures per-hop detail on retry. Verify Settings > Swap Apps Device exists in the hub UI, then retry. Nothing was swapped."]
-    }
-    mcpLog("info", "device-swap", "Swap Device transient instance ${appId} opened")
-
+    String path = "/hub2/swapDevice/${fromId}/${toId}".toString()
+    def review = null
     try {
-        // Eligibility pre-check: the Swap Device page only offers oldDev candidates
-        // that are referenced by at least one app AND not owned as another app's
-        // child/component device (verified live on fw 2.5.0.143). Every MCP-created
-        // virtual device is a child device of this app, so it never appears.
-        def oldDevOptions = _deviceSwapEnumOptions(_deviceSwapFindInput(_rmFetchConfigJson(appId, "mainPage"), "oldDev"))
-        if (!oldDevOptions.any { it.id == fromId }) {
-            mcpLog("warn", "device-swap", "fromDeviceId ${fromId} not among ${oldDevOptions.size()} swappable oldDev option(s) -- closing instance ${appId}")
-            _deviceSwapCleanup(appId)
-            return [success: false,
-                    error: "The hub's Swap Device tool does not offer device ${fromId} as swappable.",
-                    oldDevOptionCount: oldDevOptions.size(),
-                    note: "Swap Device only offers devices that are referenced by at least one app AND not owned as another app's child/component device. MCP-created virtual devices (hub_manage_virtual_device) are child devices and are always ineligible. Pick a free-standing fromDeviceId, or use hub_list_device_dependents(deviceId=${fromId}) to confirm it is referenced by an app. Nothing was swapped; the transient instance was closed."]
-        }
-
-        def applied = []
-        def skipped = []
-        _rmWriteSettingOnPage(appId, "mainPage", "oldDev", fromId, applied, null, skipped)
-        def oldDevSkip = skipped.find { it.key == "oldDev" }
-        if (oldDevSkip) {
-            _deviceSwapCleanup(appId)
-            return [success: false,
-                    error: "Swap Device page did not accept the oldDev selection (${oldDevSkip.reason}).",
-                    note: "Hub firmware may have renamed the device pickers on the Swap Device page. Nothing was swapped; the transient instance was closed."]
-        }
-        mcpLog("info", "device-swap", "oldDev=${fromId} written on instance ${appId}")
-
-        // The hub fills newDev's options with compatible replacements only
-        // after oldDev lands — this re-fetch IS the compatibility check.
-        def cfg = _rmFetchConfigJson(appId, "mainPage")
-        def options = _deviceSwapEnumOptions(_deviceSwapFindInput(cfg, "newDev"))
-        if (!options.any { it.id == toId }) {
-            mcpLog("warn", "device-swap", "toDeviceId ${toId} not among ${options.size()} compatible replacement(s) for ${fromId} -- closing instance ${appId}")
-            _deviceSwapCleanup(appId)
-            return [success: false,
-                    error: options.isEmpty()
-                        ? "The hub offered NO compatible replacement devices for ${fromId}."
-                        : "Device ${toId} is not a compatible replacement for ${fromId} -- the hub did not offer it.",
-                    compatibleOptions: options.take(30),
-                    compatibleOptionCount: options.size(),
-                    note: "The Swap Device tool only offers devices with compatible capabilities, and excludes devices owned as another app's child/component device -- toDeviceId may be an app child device (every MCP-created virtual device is one). Pick a toDeviceId from compatibleOptions${options.size() > 30 ? " (showing first 30 of ${options.size()})" : ""}, or choose free-standing replacement hardware of the same device class. Nothing was swapped."]
-        }
-
-        _rmWriteSettingOnPage(appId, "mainPage", "newDev", toId, applied, null, skipped)
-        def newDevSkip = skipped.find { it.key == "newDev" }
-        if (newDevSkip) {
-            _deviceSwapCleanup(appId)
-            return [success: false,
-                    error: "Swap Device page did not accept the newDev selection (${newDevSkip.reason}).",
-                    note: "The replacement was offered but the write did not land -- likely a transient hub blip. Nothing was swapped; the transient instance was closed. Retry the call."]
-        }
-        mcpLog("info", "device-swap", "newDev=${toId} written on instance ${appId}")
-
-        // The swap-action button only renders once both pickers are set, and
-        // its name is firmware-defined — discover it instead of hardcoding.
-        def buttons = _deviceSwapActionButtons(_rmFetchConfigJson(appId, "mainPage"))
-        if (buttons.size() != 1) {
-            mcpLog("warn", "device-swap", "Expected exactly one swap-action button, found ${buttons.size()} ${buttons} -- closing instance ${appId}")
-            _deviceSwapCleanup(appId)
-            return [success: false,
-                    error: buttons.isEmpty()
-                        ? "No swap-action button appeared after selecting both devices -- the hub did not unlock the swap."
-                        : "Ambiguous Swap Device page: ${buttons.size()} action buttons found (${buttons.join(', ')}); refusing to click blindly.",
-                    buttonsFound: buttons,
-                    note: "Hub firmware may have changed the Swap Device page layout. Nothing was swapped; the transient instance was closed. Verify the swap manually via Settings > Swap Apps Device and report the button names with hub_report_issue if this persists."]
-        }
-        mcpLog("info", "device-swap", "Clicking swap action '${buttons[0]}' on instance ${appId}")
-        _rmClickAppButton(appId, buttons[0], null, "mainPage")
-
-        // This render PERFORMS the swap: the click only arms it, and every render of the instance
-        // swaps the two devices again (live, fw 2.5.2.129: render 1 swapped, render 2 swapped back).
-        // Render exactly once, then delete the instance before anything can render it again.
-        def instanceGone = false
-        try {
-            _rmFetchConfigJson(appId, "mainPage")
-        } catch (Exception e) {
-            instanceGone = true
-            mcpLog("warn", "device-swap", "post-click render threw ${e.class.simpleName}: ${e.message} -- the identity read-back below decides whether the swap ran")
-        }
-        boolean instanceDeleted = _deviceSwapCleanup(appId)
-
-        def fromAfter = _deviceSwapSnapshot(fromId)
-        def toAfter = _deviceSwapSnapshot(toId)
-        def outcome = _deviceSwapIdentityOutcome(fromBefore, toBefore, fromAfter, toAfter)
-        def leftover = { Map r ->
-            if (!instanceDeleted) {
-                r.leftoverSwapInstance = appId
-                r.warning = "The transient Swap Device instance ${appId} could not be deleted. Do NOT open it in the hub UI: every render of its page swaps the two devices again. Delete it with hub_delete_native_app(appId=${appId}, force=true).".toString()
-            }
-            return r
-        }
-        if (outcome == "unchanged") {
-            return leftover([success: false, verified: true,
-                    error: "The Swap Device action was clicked but neither device changed identity -- nothing was swapped.",
-                    note: "Both devices kept their own label and network id. Check that both still exist and are compatible (hub_get_device), then retry."])
-        }
-        if (outcome != "exchanged") {
-            return leftover([success: false, verified: false,
-                    error: "The Swap Device action was clicked but the swap could not be confirmed (${outcome == 'unreadable' ? 'a device could not be read back' : 'the two devices did not cleanly trade identities'}).",
-                    note: "Inspect devices ${fromId} and ${toId} with hub_get_device before doing anything else. Do NOT simply retry: if the swap did take, running it again swaps the devices back."])
-        }
-        mcpLog("info", "device-swap", "Swap ${fromId} -> ${toId} complete; identities exchanged; post-click render ${instanceGone ? 'threw' : 'ran'}; instance ${instanceDeleted ? 'deleted' : 'NOT deleted'}")
-        def toDeps = toBefore?.dependents
-        String toNote = (toDeps == 0) ?
-            "Device ${toId} now carries the old device's identity ('${toAfter.label}'); nothing used it before the swap, so it can be removed once you confirm the automations behave." :
-            (toBefore?.onlySelf ?
-                "Device ${toId} now carries the old device's identity ('${toAfter.label}'); only this MCP server's device selection used it, nothing else, so it can be removed once you confirm the automations behave." :
-            (toDeps == null ?
-                "Device ${toId} now carries the old device's identity ('${toAfter.label}'); apps that used it now run on the OLD hardware -- check hub_list_device_dependents(deviceId=${toId}) before removing it." :
-                "Device ${toId} now carries the old device's identity ('${toAfter.label}'), and the ${toDeps} app(s) that used it now run on the OLD hardware -- re-point them (hub_list_device_dependents(deviceId=${toId})) before removing it."))
-        def result = [success: true,
-                      swapped: [from: fromId, to: toId],
-                      identityExchanged: true,
-                      verified: true,
-                      fromDevice: [id: fromId, label: fromAfter.label, deviceNetworkId: fromAfter.dni],
-                      toDevice: [id: toId, label: toAfter.label, deviceNetworkId: toAfter.dni],
-                      fromDeviceDependents: beforeCount,
-                      toDeviceDependents: toDeps,
-                      note: "The hub exchanged the two devices' identities (name, label, network id, driver, room, current state; event history stays with the id). Every app that referenced device ${fromId} still references id ${fromId}, which now carries the replacement's identity ('${fromAfter.label}') and hardware. ${toNote} Running the swap again would swap them back.".toString()]
-        return leftover(result)
+        review = _deviceSwapParse(hubInternalGet(path), fromId, toId)
     } catch (Exception e) {
-        mcpLogError("device-swap", "hub_call_device_swap ${fromId} -> ${toId} failed", e)
-        boolean closed = _deviceSwapCleanup(appId)
-        def failed = [success: false,
-                error: "Device swap failed: ${e.message}",
-                note: "The swap may or may not have committed: app references stay on their ids either way, so compare devices ${fromId} and ${toId} with hub_get_device (label and network id) -- if they traded, the swap ran. Do NOT retry before checking; a second swap swaps them back.".toString()]
-        if (!closed) {
-            failed.leftoverSwapInstance = appId
-            failed.warning = "The transient Swap Device instance ${appId} could not be deleted. Do NOT open it in the hub UI: every render of its page swaps the two devices again. Delete it with hub_delete_native_app(appId=${appId}, force=true).".toString()
-        }
-        return failed
+        if (_httpStatusOf(e) == 409) return _deviceSwapRefusal(fromId, toId, _hubErrorMessage(e))
+        mcpLogError("device-swap", "review of ${fromId} -> ${toId} failed", e)
+        return [success: false, error: "The hub could not review the swap: ${_hubErrorMessage(e)}".toString(),
+                note: "Nothing was swapped. Check both devices with hub_get_device, then retry."]
     }
+    if (!review?.token) {
+        mcpLog("warn", "device-swap", "review of ${fromId} -> ${toId} was not usable")
+        return [success: false, error: "The hub's answer was not a usable swap review for devices ${fromId} and ${toId}.".toString(),
+                note: "Nothing was swapped. Check both devices with hub_get_device and the Hub Security credentials, then retry."]
+    }
+    // Without both app lists and both function lists the result could not say what a swap moves.
+    def lacking = [['original.apps', review.original.apps], ['original.features', review.original.features],
+                   ['replacement.apps', review.replacement.apps], ['replacement.features', review.replacement.features]]
+        .findAll { !(it[1] instanceof List) }.collect { it[0] }
+    if (lacking) {
+        mcpLog("warn", "device-swap", "review of ${fromId} -> ${toId} lacked ${lacking.join(', ')}")
+        return [success: false, error: "The hub's swap review for devices ${fromId} and ${toId} lacked ${lacking.join(', ')}.".toString(),
+                note: "Nothing was swapped. Check which apps use each device by hand with hub_get_device(mode='details', sections=['relationships']) on both ids, then retry."]
+    }
+    def side = { String id, Map apps, Map identity, List missing ->
+        def out = [id: id, name: identity.name, apps: apps.apps.collect { [id: it?.id, name: it?.name] }]
+        if (missing) out.missingFeatures = missing
+        out
+    }
+    // Device-level difference: each side's apps move to the other hardware, so each side lists the
+    // functions that hardware lacks (whether an app uses them is not checked).
+    def fromMissing = review.original.features - review.replacement.features
+    def toMissing = review.replacement.features - review.original.features
+    String missingNote = (fromMissing || toMissing) ?
+        " Check the apps under ${[fromMissing ? 'fromDevice' : null, toMissing ? 'toDevice' : null].findAll().join(' and ')}: the hardware they move to lacks the listed missingFeatures (whether an app uses them is not checked).".toString() : ""
+    if (reviewOnly) {
+        mcpLog("info", "device-swap", "Reviewed swap ${fromId} -> ${toId}")
+        return [success: true, review: true,
+                fromDevice: side(fromId, review.original, review.original, fromMissing),
+                toDevice: side(toId, review.replacement, review.replacement, toMissing),
+                note: ("Nothing was swapped. A swap would run the fromDevice apps on '${review.replacement.name}' and the toDevice apps on '${review.original.name}'." +
+                    missingNote + " To apply, call again with confirm: true instead of review.").toString()]
+    }
+
+    boolean confirmed = false
+    String failure = "the hub's answer was not a swap result"
+    try {
+        confirmed = _deviceSwapParse(hubInternalPostWithHeaders(path, ["X-Hubitat-Swap-Review": review.token.toString()]), fromId, toId) != null
+    } catch (Exception e) {
+        failure = _hubErrorMessage(e)
+        // The hub checks the review before it swaps, so these two answers mean nothing was changed.
+        if (_httpStatusOf(e) in [400, 409]) {
+            mcpLog("warn", "device-swap", "hub refused swap ${fromId} -> ${toId}: ${failure}")
+            return [success: false, error: failure,
+                    note: "Nothing was swapped. The call reviews the devices again each time, so it is safe to repeat."]
+        }
+        mcpLogError("device-swap", "apply of swap ${fromId} -> ${toId} failed (HTTP ${_httpStatusOf(e) ?: 'none'})", e)
+    }
+    if (!confirmed) {
+        mcpLog("error", "device-swap", "outcome of swap ${fromId} -> ${toId} is unknown: ${failure}")
+        return [success: false, outcomeUnknown: true, error: "The hub did not confirm the swap: ${failure}".toString(),
+                note: "The swap may have run. Compare devices ${fromId} and ${toId} with hub_get_device: if they traded labels and network ids, it did. Do NOT retry before checking, because a second swap reverses the first.".toString()]
+    }
+
+    mcpLog("info", "device-swap", "Swapped ${fromId} -> ${toId}")
+    return [success: true, swapped: [from: fromId, to: toId],
+            fromDevice: side(fromId, review.original, review.replacement, fromMissing),
+            toDevice: side(toId, review.replacement, review.original, toMissing),
+            note: ("The apps listed under fromDevice now run on '${review.replacement.name}'; those under toDevice now run on '${review.original.name}': re-point any automations there before removing that hardware." +
+                missingNote + " Running the swap again reverses it.").toString()]
+}
+
+// A swap review or result for exactly these two devices, or null. The body holds the review token,
+// so it never goes into an error or a log.
+private Map _deviceSwapParse(raw, String fromId, String toId) {
+    def parsed = null
+    try { parsed = raw ? new groovy.json.JsonSlurper().parseText(raw.toString()) : null } catch (Exception ignored) { }
+    boolean matches = parsed instanceof Map && parsed.original instanceof Map && parsed.replacement instanceof Map &&
+        parsed.original.id?.toString() == fromId && parsed.replacement.id?.toString() == toId
+    return matches ? (Map) parsed : null
+}
+
+// The hub refuses a pair with one line and no detail; its eligible-device list says which device is the problem.
+private Map _deviceSwapRefusal(String fromId, String toId, String hubMessage) {
+    mcpLog("warn", "device-swap", "hub refused to review swap ${fromId} -> ${toId}: ${hubMessage}")
+    def out = [success: false, error: hubMessage]
+    def eligible = null
+    try {
+        def parsed = new groovy.json.JsonSlurper().parseText(hubInternalGet("/hub2/swapDevice/devices"))
+        if (parsed instanceof List) eligible = parsed.findAll { it instanceof Map }
+        else mcpLog("warn", "device-swap", "eligible-device read returned no list")
+    } catch (Exception e) {
+        mcpLog("warn", "device-swap", "eligible-device read failed (${e.class.simpleName}): ${e.message}")
+    }
+    if (eligible == null) {
+        out.note = "Nothing was swapped. The hub's list of swappable devices could not be read, so the reason may be either device."
+        return out
+    }
+    def notEligible = [fromId, toId].findAll { id -> !eligible.any { it.id?.toString() == id } }
+    if (notEligible) {
+        out.notEligible = notEligible
+        out.note = "Nothing was swapped. The hub does not offer the notEligible device(s) for swapping: either it has no device with that id, or an app owns the device, which includes every virtual device made with hub_manage_virtual_device."
+        return out
+    }
+    def features = eligible.find { it.id?.toString() == fromId }.features ?: []
+    def allowedIds = _mcpAuthorizedIds(getChildDevices() ?: [])
+    def options = eligible.findAll { row ->
+        String id = row.id?.toString()
+        id != fromId && (allowedIds == null || allowedIds.contains(id)) && (row.features ?: []).any { it in features }
+    }
+    out.compatibleOptions = options.take(30).collect { [id: it.id?.toString(), name: it.name, features: it.features] }
+    out.compatibleOptionCount = options.size()
+    out.note = options ? "Nothing was swapped. Pick toDeviceId from compatibleOptions, the devices that share a function with fromDeviceId." :
+        "Nothing was swapped. No other device within current MCP device access shares a function with fromDeviceId."
+    return out
 }
 
 def toolCallDeviceReplace(args) {
@@ -4052,7 +4190,7 @@ def toolCallDeviceReplace(args) {
     boolean oldListed = _requireDeviceToolAccess(oldId)
     boolean newListed = newId ? _requireDeviceToolAccess(newId) : true
     // A bypass-only id passed the gate on format alone. Confirm it names a real device before
-    // any native request -- the same pre-flight swap runs -- so an unverified id never reaches
+    // any native request, so an unverified id never reaches
     // /device/replace or the replacement-options read.
     for (def entry in [[id: oldId, listed: oldListed], [id: newId, listed: newListed]]) {
         if (entry.id && !entry.listed) {
@@ -4078,7 +4216,7 @@ def toolCallDeviceReplace(args) {
                 return [success: false, error: "Replacement-options read returned an unexpected (non-list) response.", response: raw?.take(300),
                         note: "Verify oldDeviceId (from hub_list_devices) and Hub Security credentials; the hub did not return a candidate list."]
             }
-            def allowedIds = _bypassEnabled() ? null : (((selectedDevices ?: []) + (getChildDevices() ?: [])).collect { it.id?.toString() } as Set)
+            def allowedIds = _mcpAuthorizedIds(getChildDevices() ?: [])
             def candidates = allowedIds == null ? parsed : parsed.findAll { it instanceof Map && allowedIds.contains(it.id?.toString()) }
             def options = candidates.collect { [id: it?.id?.toString(), name: it?.name, deviceTypes: it?.deviceTypes] }
             def out = [success: true, listOptions: true, oldDeviceId: oldId, options: options, optionCount: options.size(),
@@ -4111,107 +4249,6 @@ def toolCallDeviceReplace(args) {
         mcpLogError("device-replace", "replace ${oldId} -> ${newId} failed", e)
         return [success: false, error: "Device replace failed: ${e.message}",
                 note: "Verify the device ids and Hub Security credentials. The replace may not have committed -- check hub_get_device(deviceId=${oldId})."]
-    }
-}
-
-// One /device/fullJson read per device: the dependent count (blast radius) plus the identity
-// fields the swap exchanges. Null when the read fails.
-private Map _deviceSwapSnapshot(String deviceId) {
-    try {
-        def responseText = hubInternalGet("/device/fullJson/${deviceId}")
-        if (!responseText) return null
-        def parsed = new groovy.json.JsonSlurper().parseText(responseText)
-        if (!(parsed instanceof Map)) return null
-        // Unknown stays null: a missing count must not read as "nothing uses this device".
-        Integer dependents = (parsed.appsUsing instanceof List) ? (parsed.appsUsing as List).size() : null
-        try {
-            if (parsed.appsUsingCount != null) dependents = parsed.appsUsingCount as Integer
-        } catch (NumberFormatException ignored) { }
-        // True when the only app using the device is this server, through its own device selection.
-        def selfId = app?.id?.toString()
-        boolean onlySelf = dependents == 1 && selfId && (parsed.appsUsing instanceof List) &&
-            (parsed.appsUsing as List).any { it instanceof Map && it.id?.toString() == selfId }
-        def dev = (parsed.device instanceof Map) ? parsed.device : [:]
-        return [dependents: dependents, onlySelf: onlySelf, dni: dev.deviceNetworkId?.toString(),
-                createTime: dev.createTime?.toString(), label: dev.label?.toString()]
-    } catch (Exception e) {
-        mcpLog("warn", "device-swap", "snapshot read failed for device ${deviceId} (${e.message}) -- swap verification degraded")
-        return null
-    }
-}
-
-// exchanged | unchanged | unreadable | inconsistent. Network ids are unique per device, so a
-// clean swap is each device now carrying the other's network id (create time as the fallback
-// identity when a network id is missing).
-private String _deviceSwapIdentityOutcome(Map fromBefore, Map toBefore, Map fromAfter, Map toAfter) {
-    if (fromBefore == null || toBefore == null || fromAfter == null || toAfter == null) return "unreadable"
-    for (key in ["dni", "createTime"]) {
-        def fb = fromBefore[key], tb = toBefore[key], fa = fromAfter[key], ta = toAfter[key]
-        if (fb == null || tb == null || fa == null || ta == null || fb == tb) continue
-        if (fa == tb && ta == fb) return "exchanged"
-        if (fa == fb && ta == tb) return "unchanged"
-        return "inconsistent"
-    }
-    return "unreadable"
-}
-
-// Raw input descriptor lookup on a configure/json page. _rmCollectInputSchema
-// drops `options`, which the compatibility check needs.
-private Map _deviceSwapFindInput(Map cfg, String name) {
-    for (s in (cfg?.configPage?.sections ?: [])) {
-        for (i in (s?.input ?: [])) {
-            if (i instanceof Map && i.name?.toString() == name) return i
-        }
-    }
-    return null
-}
-
-// Normalize an enum input's options to [[id, label], ...]. The hub renders
-// device options as a list of single-entry maps ([{<deviceId>: <label>}, ...]);
-// tolerate a plain map too in case firmware flattens the shape.
-private List _deviceSwapEnumOptions(Map input) {
-    def out = []
-    def opts = input?.options
-    if (opts instanceof Map) {
-        opts.each { k, v -> out << [id: k?.toString(), label: v?.toString()] }
-    } else if (opts instanceof List) {
-        for (opt in opts) {
-            if (opt instanceof Map) {
-                opt.each { k, v -> out << [id: k?.toString(), label: v?.toString()] }
-            }
-        }
-    }
-    return out
-}
-
-// All type:button inputs on the page except the Cancel button (closeApp).
-// After both pickers are set the hub reveals exactly one swap-action button.
-private List _deviceSwapActionButtons(Map cfg) {
-    def names = []
-    for (s in (cfg?.configPage?.sections ?: [])) {
-        for (i in (s?.input ?: [])) {
-            if (i instanceof Map && i.type?.toString() == "button" && i.name && i.name.toString() != "closeApp") {
-                names << i.name.toString()
-            }
-        }
-    }
-    return names
-}
-
-// Remove the transient Swap Device instance. The Cancel button (closeApp) does NOT
-// reap a pending (installed:false) instance -- verified live on fw 2.5.0.143; only
-// /installedapp/delete/<id> does. Never throws: cleanup runs on failure paths where
-// the original error must win.
-private boolean _deviceSwapCleanup(Integer appId) {
-    try {
-        hubInternalGetRaw("/installedapp/delete/${appId}")
-        mcpLog("info", "device-swap", "Transient Swap Device instance ${appId} deleted")
-        return true
-    } catch (Exception e) {
-        // error (not warn) so the orphan-leak case is queryable at the default error-only MCP log level.
-        // Not harmless: rendering a leftover instance's page performs the swap again.
-        mcpLogError("device-swap", "Delete of Swap Device instance ${appId} failed -- opening it in the hub UI would swap the devices again", e)
-        return false
     }
 }
 
@@ -4261,7 +4298,7 @@ def _getAllToolDefinitions_partDevices() {
         ],
         [
             name: "hub_get_device",
-            description: """Inspect one device. Default summary gives capabilities, current attributes and commands; waitFor blocks until an attribute matches. Use mode='configuration' before updates[[FLAT_TRIM]] to discover editable fields, saved preferences, types/defaults/options and driver information; mode='details' exposes configuration and other device information by section[[/FLAT_TRIM]].[[FLAT_TRIM]] Read status distinguishes unavailable information from unset values.[[/FLAT_TRIM]]""",
+            description: """Inspect one device. Default summary gives capabilities, current attributes and commands; waitFor blocks until an attribute matches. Use mode='configuration' before updates[[FLAT_TRIM]] to discover editable fields, saved preferences, types/defaults/options and driver information; mode='details' exposes configuration and other device information by section[[/FLAT_TRIM]].[[FLAT_TRIM]] Read status distinguishes unavailable information from unset values.[[/FLAT_TRIM]] Before deleting, disabling or replacing a device, read sections=['relationships']: appsUsing lists every app that uses it.[[FLAT_TRIM]] Each row says where it came from (source devicePage or platform) and marks legacyDashboard and notAddedByUser entries, so dashboards and apps the hub created on its own can be told from automations. See hub_get_tool_guide(section='performance_devices').[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -4271,6 +4308,7 @@ def _getAllToolDefinitions_partDevices() {
                     sections: [type: "array", items: [type: "string", enum: _deviceDetailSections()],
                                description: "details mode only: non-empty section selection. Omit for all sections.[[FLAT_TRIM]] Large histories remain reachable through read-tool references.[[/FLAT_TRIM]]"],
                     fields: [type: "array", items: [type: "string"], description: "configuration/details only: omit for all values, [] for availableFields name discovery, or select exact field/preference names.[[FLAT_TRIM]] For commands/jobs use row indices from availableFields; attributes also accepts individual attribute names.[[/FLAT_TRIM]]"],
+                    dependentsCursor: [type: "string", description: "details with relationships only: \"\" pages appsUsing 100 at a time; pass back relationships.dependentsNextCursor. Omit for the full list."],
                     cursor: [type: "string", description: "Oversized reads return contentFormat=json-fragment and nextCursor. Repeat with unchanged arguments within five minutes, concatenate content, then parse JSON.[[FLAT_TRIM]] Expired/evicted snapshots require restarting. Prefer fields/sections for smaller reads.[[/FLAT_TRIM]]"],
                     waitFor: _waitForSchema(false)
                 ],
@@ -4328,13 +4366,13 @@ If no exact device match: suggest similar devices and get user confirmation befo
         ],
         [
             name: "hub_list_device_events",
-            description: """Event history for one device (deviceId), the events one installed app or rule emitted (appId), or with neither the location and hub events (mode, HSM, hub variables, reboots, low memory).[[FLAT_TRIM]] Device rows carry producedBy (what caused the event) and triggered (the apps it fired); attribute 'command-on' shows who sent a command. Without hoursBack, since, until or attribute, a device call returns its most recent events. Location rows carry kind 'location' or 'hub'.[[/FLAT_TRIM]]""",
+            description: """Event history for one device (deviceId), the events one installed app or rule emitted itself (appId), or with neither the location and hub events (mode, HSM, hub variables, reboots, low memory).[[FLAT_TRIM]] A command an app sends is not an event of that app: it appears in the target device's events. Device rows carry producedBy (what caused the event) and triggered (the apps it fired); attribute 'command-on' shows who sent a command. Without hoursBack, since, until or attribute, a device call returns its most recent events. Location rows carry kind 'location' or 'hub'.[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
                     deviceId: [type: ["string", "integer"], description: "Exclusive with appId; omit both for location and hub events"],
                     appId: [type: "integer", description: "Installed app or rule; exclusive with deviceId"],
-                    hoursBack: [type: "integer", description: "Max 168; ignored with since"],
+                    hoursBack: [type: "number", description: "Hours, over 0 and at most 168, e.g. 0.5; ignored with since"],
                     since: [type: ["string", "integer"], description: "Window start (exclusive): ISO-8601 with offset or epoch ms"],
                     until: [type: ["string", "integer"], description: "Window end (inclusive), same formats"],
                     attribute: [type: "string", description: "Device attribute, e.g. switch; location: mode, hsmStatus, hsmAlert or variable:<name> for a hub variable"],
@@ -4375,15 +4413,16 @@ PRE-FLIGHT: 1) Backup <24h 2) hub_get_device to verify 3) Warn user 4) Z-Wave/Zi
             name: "hub_call_device_swap",
             description: """⚠️ DESTRUCTIVE: Swap a device — apps and rules using fromDeviceId run on toDeviceId's hardware afterwards. Running it again swaps them back.[[FLAT_TRIM]] The hub exchanges the two devices' identities (name, label, network id, driver, room, current state; event history stays): app references stay on both ids, so fromDeviceId's apps run on the replacement and toDeviceId's apps on the old device.[[/FLAT_TRIM]]
 
-Pre-flight (mandatory): 1) hub backup <24h (hub_create_backup); 2) hub_list_device_dependents on both ids — fromDeviceId's apps move to the new hardware, toDeviceId's to the old; 3) confirm with the user.""",
+Pre-flight (mandatory): 1) hub backup <24h (hub_create_backup); 2) review=true on the same ids — fromDeviceId's apps move to the new hardware, toDeviceId's to the old; 3) confirm with the user.""",
             inputSchema: [
                 type: "object",
                 properties: [
                     fromDeviceId: [type: "string", description: "Device the apps use today (from hub_list_devices).[[FLAT_TRIM]] Its id keeps every app reference and takes on the replacement's identity.[[/FLAT_TRIM]]"],
-                    toDeviceId: [type: "string", description: "Replacement device ID. Must be capability-compatible — on mismatch the error lists the compatible candidates."],
-                    confirm: [type: "boolean", description: "REQUIRED: Must be true. Confirms a hub backup exists (<24h) and the user approved the swap."]
+                    toDeviceId: [type: "string", description: "Replacement device ID. Must share a function with fromDeviceId — on mismatch the error lists the compatible candidates."],
+                    review: [type: "boolean", description: "Read-only: list each device's apps and the functions the hardware they would move to lacks, without swapping (no confirm)."],
+                    confirm: [type: "boolean", description: "REQUIRED to apply (omit for review): confirms a hub backup exists (<24h) and the user approved the swap."]
                 ],
-                required: ["fromDeviceId", "toDeviceId", "confirm"]
+                required: ["fromDeviceId", "toDeviceId"]
             ]
         ],
         [

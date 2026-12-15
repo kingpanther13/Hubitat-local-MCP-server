@@ -8,6 +8,24 @@ Groovy unit tests run under Spock + HubitatCI via the Gradle wrapper. CI runs `.
 - **Build:** Gradle 9.8.1 via wrapper (`./gradlew test`)
 - **Python tests and E2E:** Python 3.11 or newer. The suite imports `datetime.UTC` and uses union type annotations and strict `zip`; CI selects the current Python 3 release.
 
+## Fast lanes on a fork before a PR
+
+Run the fast lanes before you open a PR or push to one, so the push is green the first time. Running them on your own machine is fine: the commands are in [AGENTS.md](../AGENTS.md#commands). If you cannot run them locally, a throwaway branch on your own fork runs the same lanes, so there is always a way to do it. They need no secrets and no hub.
+
+1. Turn Actions on for your fork (its Actions tab) and sync its `main`. On a manual run PR Guard compares against `origin/main`, which is the fork's.
+2. Push your work to a throwaway branch on the fork.
+3. Start each fast lane on that branch:
+
+   ```bash
+   for wf in unit-tests groovy24-parse groovy2x-spock sandbox-lint pr-guard python-tests ruff; do
+     gh workflow run "$wf.yml" --repo <you>/<fork> --ref <branch>
+   done
+   ```
+
+4. When every lane is green, live-test the change on a hub if it changes code a hub runs, then push the PR branch. A docs, CI or test change has nothing to live-test, and a contributor without a hub asks a maintainer in the PR's Testing section (see [Live testing on a physical hub](../CONTRIBUTING.md#live-testing-on-a-physical-hub)). Delete the throwaway branch when the PR is done.
+
+Never start `hub-e2e.yml` or `hub-e2e-ephemeral.yml` on a fork: they need the test hub's secrets.
+
 ## Physical hub E2E lane
 
 `hub-e2e.yml` runs the full E2E registry and the SDK conformance script against the shared test
@@ -57,6 +75,16 @@ runtime is Groovy 2.4.x, so a 3.0-green can still hide hub failures:
   primitives, Throwable subclasses, the file's own classes and the `hubitat.*` / `com.hubitat.*`
   namespaces. It checks class expressions (`instanceof`, static calls), casts, constructor calls,
   declared variable, field, parameter, return, catch and loop types, imports and annotations.
+  Last, it compiles each file to bytecode and fails a class over 64,000 constant-pool entries (the
+  hub refused to load the server at 65,439), a method over 60,000 bytes, or a class grown past its
+  entry in [`class-size-baseline.json`](../ci/groovy24-parse/class-size-baseline.json). Keys are
+  class names (the file's base name), so the source and its `dist/` build share one entry. In a PR
+  the limit is the lower of the entry and the size the same checker measures on the base branch,
+  so a change that adds code has to free as many entries as it adds, usually by running a
+  call-heavy method body as a local closure (as `executeTool` does; writes to `@Field` variables
+  must stay outside the closure). A change that shrinks the class leaves the baseline alone: after
+  the merge, `release.yml` lowers the entry to main's size. A PR that raises or removes an entry
+  fails, and the full `parse24` run fails a key that matches no checked file.
   `parse24` runs its positive/negative fixtures first;
   they can also run directly via `parse_check.groovy --self-test <absolute-repo-root>`.
 - **Groovy 2.5 Spock** (`ci/groovy2x-spock/`) — runs this same spec corpus against a Groovy 2.5

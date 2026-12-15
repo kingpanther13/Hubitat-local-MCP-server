@@ -39,7 +39,8 @@ Read this before editing anything under `.github/workflows/` or `.github/scripts
 - Never update the watchdog while the MCP server is broken, or the server while the watchdog is broken. Each is the other's only repair path.
 - Change the watchdog only when a CI flow (health check, lease, install, purge) or the operator repair path needs something it lacks. Its manual tools are not kept in step with the server's, so a server tool change needs no matching watchdog change.
 - A hub write is submitted once. A lost response is followed by reading status, never by sending the write again.
-- The lease blocks a CI run only while a person holds the hub by hand. Runs are serialized by the workflow's concurrency group, not by the lease.
+- The lease blocks a CI run only while a person holds the hub by hand. Runs are serialized by the workflow's concurrency group, not by the lease. Its 120-minute TTL covers a whole run, and the run clears it when it ends.
+- Firmware is installed only by a CI job holding the lease in the `hub-e2e-serialized` group: `hub-firmware-update.yml` daily, and the e2e job before its install. The watchdog never installs it on its own.
 - Nothing reinstalls `main` after a run. The next run installs over the PR's package; the `install_main` dispatch installs `main` on demand.
 - A purge that reports leftovers fails the job. A cancelled run does a best-effort purge and never fails.
 

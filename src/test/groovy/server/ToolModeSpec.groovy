@@ -512,6 +512,74 @@ class ToolModeSpec extends ToolSpecBase {
         !result.containsKey('modeManager')
     }
 
+    private Map formMap(String name) {
+        def field = script.class.getDeclaredField(name)
+        field.accessible = true
+        field.get(null) as Map
+    }
+
+    def "hub_manage_mode #label drops every caller's kept form page of every app and records the drop at the default log level"() {
+        given:
+        enableWrite()
+        seedModes()
+        settingsMap.mcpLogLevel = 'error'
+        def entries = script.initDebugLogs().entries
+        entries.clear()
+        formMap('NATIVE_FORM_CONTEXTS').putAll(['a|50': [appId: 50L, page: [name: 'p'], expires: 0L], 'b|77': [appId: 77L, page: [name: 'p'], expires: 0L]])
+        formMap('NATIVE_FORM_OVERSIZED')['c|77'] = [appId: 77L, page: 'big', expires: 0L]
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> if (lost) throw new RuntimeException('Read timed out'); [success: true] }
+        hubGet.register('/modes/jsonDelete/2') { params -> if (lost) throw new RuntimeException('relay down'); '{"success":true}' }
+
+        when:
+        def thrown = null
+        try { script.toolManageMode(args) } catch (RuntimeException failure) { thrown = failure }
+
+        then:
+        (thrown != null) == raises
+        formMap('NATIVE_FORM_CONTEXTS').isEmpty() && formMap('NATIVE_FORM_OVERSIZED').isEmpty()
+        entries.any { it.entry.level == 'info' && it.entry.message == "Dropped 2 kept form page(s) of every caller: a rename or delete of mode 'Night' (id 2) may have landed" }
+
+        cleanup:
+        ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_OVERSIZED'].each { formMap(it).clear() }
+
+        where:
+        label                        | lost  | raises | args
+        'rename that landed'         | false | false  | [action: 'rename', mode: 'Night', name: 'Evening']
+        'rename by id'               | false | false  | [action: 'rename', mode: '2', name: 'Evening']
+        'rename with no reply'       | true  | true   | [action: 'rename', mode: 'Night', name: 'Evening']
+        'delete that landed'         | false | false  | [action: 'delete', mode: 'Night', confirm: true]
+        'delete by id'               | false | false  | [action: 'delete', mode: '2', confirm: true]
+        'delete with a failed reply' | true  | false  | [action: 'delete', mode: 'Night', confirm: true]
+    }
+
+    def "hub_manage_mode keeps every kept form page for #action"() {
+        given:
+        enableWrite()
+        seedModes()
+        formMap('NATIVE_FORM_CONTEXTS')['a|50'] = [appId: 50L, page: [name: 'p'], expires: 0L]
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> [success: true] }
+
+        when:
+        def thrown = null
+        try { script.toolManageMode(args) } catch (Exception refusal) { thrown = refusal }
+
+        then:
+        (thrown != null) == refused
+        formMap('NATIVE_FORM_CONTEXTS').keySet() == ['a|50'] as Set
+
+        cleanup:
+        formMap('NATIVE_FORM_CONTEXTS').clear()
+
+        where:
+        action                         | refused | args
+        'a create'                     | false   | [action: 'create', name: 'Evening']
+        'an activate'                  | false   | [action: 'activate', mode: 'Night']
+        'a rename of an unknown mode'  | true    | [action: 'rename', mode: 'Nope', name: 'Evening']
+        'a rename without a name'      | true    | [action: 'rename', mode: 'Night']
+        'a delete of an unknown mode'  | true    | [action: 'delete', mode: 'Nope', confirm: true]
+        'a delete without confirm'     | true    | [action: 'delete', mode: 'Night']
+    }
+
     def "hub_list_modes omits modeManager when the payload lacks the manager keys"() {
         given:
         seedModes()
