@@ -4,7 +4,7 @@
  * A native MCP (Model Context Protocol) server that runs directly on Hubitat
  * with a built-in custom rule engine for creating automations via Claude.
  *
- * Version: 5.4.3 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
+ * Version: 5.4.5 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
  *
  * Installation:
  * 1. Go to Hubitat > Apps Code > New App
@@ -5667,20 +5667,21 @@ def toolGenerateBugReport(args) {
         throw new IllegalArgumentException("title, expected and actual are required")
     }
     def issueType = _bugReportNormalizeIssueType(args.issueType)
+    def echo = { value -> _bugReportScrubSecrets(value?.toString()) }
     if (issueType == null) {
-        throw new IllegalArgumentException("issueType must be bug, enhancement or agent_behavior (got '${args.issueType}'). Leave it out for a bug report.")
+        throw new IllegalArgumentException("issueType must be bug, enhancement or agent_behavior (got '${echo(args.issueType)}'). Leave it out for a bug report.")
     }
-    def privacyMode = args.privacyMode == null ? "private" : args.privacyMode.toString().toLowerCase()
+    def privacyMode = args.privacyMode == null ? "private" : args.privacyMode.toString().trim().toLowerCase()
     if (!(privacyMode in ["private", "public"])) {
-        throw new IllegalArgumentException("privacyMode must be 'private' or 'public' (got '${args.privacyMode}'). Leave it out for a private report.")
+        throw new IllegalArgumentException("privacyMode must be 'private' or 'public' (got '${echo(args.privacyMode)}'). Leave it out for a private report.")
     }
     ["includeRawLogs", "includeUnrelatedRecentLogs"].each { String key ->
         if (args[key] != null && !(args[key] instanceof Boolean)) {
-            throw new IllegalArgumentException("${key} must be true or false as a JSON boolean, not text (got '${args[key]}').")
+            throw new IllegalArgumentException("${key} must be the JSON boolean true or false (got '${echo(args[key])}').")
         }
     }
     if (args.logWindowSeconds != null && !_isWholeNumberIn(args.logWindowSeconds, 1L, Integer.MAX_VALUE)) {
-        throw new IllegalArgumentException("logWindowSeconds must be a positive whole number of seconds (got '${args.logWindowSeconds}'). Leave it out for 120.")
+        throw new IllegalArgumentException("logWindowSeconds must be a positive whole number of seconds (got '${echo(args.logWindowSeconds)}'). Leave it out for 120.")
     }
     def includeRawLogs = privacyMode == "private" && args.includeRawLogs != false
     def windowMs = ((args.logWindowSeconds == null ? 120 : args.logWindowSeconds) as Long) * 1000L
@@ -5917,28 +5918,105 @@ private String _bugReportFence(String text) {
     return "`".multiply(Math.max(3, longest + 1))
 }
 private String _bugReportProse(String text) {
-    if (text == null) return null
-    String normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    String open = null
-    String openPrefix = ""
-    boolean inList = false
-    normalized.split("\n", -1).each { String line ->
-        if (line =~ /^[ \t]*+(?:>[ \t]*+)*+(?:[-*+]|\d{1,9}[.)])[ \t]/) inList = true
-        if (!inList && line =~ /^(?: {4}| {0,3}\t)/) return
-        String head = line.find(/^(?:[ \t]*+(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))*+[ \t]*+(?:`{3,}|~{3,})/)
-        if (head == null) return
-        String run = head.find(/(?:`++|~++)$/)
-        String rest = line.substring(head.length())
-        if (open == null) {
-            if (!(run.startsWith("`") && rest.contains("`"))) {
-                open = run
-                openPrefix = head.substring(0, head.length() - run.length()).replaceAll(/[-*+]|\d{1,9}[.)]/) { String m -> " " * m.length() }
+    return { wrapped ->
+        if (text == null) return null
+        String normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+        List containers = []
+        List fenceContainers = []
+        String open = null
+        String openPrefix = ""
+        boolean paragraph = false
+        normalized.split("\n", -1).each { String line ->
+            boolean blank = !line.trim()
+            List cs = open != null ? fenceContainers : containers
+            int pos = 0
+            int col = 0
+            int matched = 0
+            for (Object c in cs) {
+                List ws = _mdSkipSpace(line, pos, col)
+                if (c == -1) {
+                    if (ws[1] - col > 3 || ws[0] >= line.length() || line.charAt(ws[0]) != ('>' as char)) break
+                    List after = _mdSkipSpace(line, ws[0] + 1, ws[1] + 1, ws[1] + 2)
+                    pos = after[0]
+                    col = after[1]
+                } else if (!blank) {
+                    if (ws[1] < (c as int)) break
+                    List at = _mdSkipSpace(line, pos, col, c as int)
+                    pos = at[0]
+                    col = at[1]
+                }
+                matched++
             }
-        } else if (run[0] == open[0] && run.length() >= open.length() && !rest.trim()) {
-            open = null
+            if (open != null) {
+                if (matched == cs.size()) {
+                    List ws = _mdSkipSpace(line, pos, col)
+                    String run = ws[1] - col <= 3 ? line.substring(ws[0]).find(/^(?:`{3,}+|~{3,}+)[ \t]*+$/)?.trim() : null
+                    if (run && run[0] == open[0] && run.length() >= open.length()) open = null
+                    return
+                }
+                open = null
+                containers = cs.take(matched)
+                paragraph = false
+            } else if (matched < cs.size()) {
+                String rest = line.substring(_mdSkipSpace(line, pos, col)[0])
+                if (paragraph && !blank && !(rest =~ /^(?:>|`{3}|~{3}|#{1,6}(?:[ \t]|$)|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$))/)) return
+                containers = cs.take(matched)
+            }
+            boolean fresh = false
+            boolean interrupts = paragraph && matched == cs.size()
+            int ruleFrom = line.length() - (line.reverse().find(/^[ \t]*+([-*_])(?:[ \t]*+\1)*+/)?.length() ?: 0)
+            while (true) {
+                List ws = _mdSkipSpace(line, pos, col)
+                if (ws[1] - col > 3 || ws[0] >= line.length()) break
+                String rest = line.substring(ws[0])
+                if (ws[0] >= ruleFrom && rest =~ /^(?:(?:\*[ \t]*+){3,}+|(?:-[ \t]*+){3,}+|(?:_[ \t]*+){3,}+)$/) {
+                    paragraph = false
+                    return
+                }
+                if (rest.startsWith(">")) {
+                    containers << -1
+                    List after = _mdSkipSpace(line, ws[0] + 1, ws[1] + 1, ws[1] + 2)
+                    pos = after[0]
+                    col = after[1]
+                } else {
+                    String marker = rest.find(/^(?:[-*+]|\d{1,9}[.)])(?=[ \t]|$)/)
+                    if (marker == null) break
+                    if (interrupts && !fresh && (!rest.substring(marker.length()).trim() || marker.length() > 1 && !(marker ==~ /0*1[.)]/))) break
+                    int markerPos = ws[0] + marker.length()
+                    int markerCol = ws[1] + marker.length()
+                    List after = _mdSkipSpace(line, markerPos, markerCol)
+                    if (after[0] >= line.length() || after[1] - markerCol > 4) after = _mdSkipSpace(line, markerPos, markerCol, markerCol + 1)
+                    containers << after[1]
+                    pos = after[0]
+                    col = after[1]
+                }
+                fresh = true
+            }
+            List ws = _mdSkipSpace(line, pos, col)
+            boolean indentedCode = ws[1] - col > 3
+            String rest = line.substring(ws[0])
+            String run = indentedCode ? null : rest.find(/^(?:`{3,}+|~{3,}+)/)
+            if (run != null && !(run.startsWith("`") && rest.substring(run.length()).contains("`"))) {
+                open = run
+                fenceContainers = new ArrayList(containers)
+                openPrefix = line.substring(0, ws[0]).replaceAll(/[-*+]|\d{1,9}[.)]/) { String m -> " " * m.length() }
+                paragraph = false
+                return
+            }
+            paragraph = rest && (indentedCode ? paragraph && !fresh : !(rest =~ /^#{1,6}(?:[ \t]|$)/))
         }
+        return open == null ? normalized : normalized + "\n" + openPrefix + open
+    }.call(null)
+}
+private List _mdSkipSpace(String line, int pos, int col, int limit = Integer.MAX_VALUE) {
+    while (pos < line.length() && col < limit) {
+        char ch = line.charAt(pos)
+        if (ch == (' ' as char)) col++
+        else if (ch == ('\t' as char)) col = (col.intdiv(4) + 1) * 4
+        else break
+        pos++
     }
-    return open == null ? normalized : normalized + "\n" + openPrefix + open
+    return [pos, col]
 }
 private List _bugReportMissingContext(args, String issueType, Map client, String identityError) {
     identityError = _bugReportScrubSecrets(identityError)
@@ -6020,7 +6098,7 @@ private Map _bugReportRuleInfo(args) {
     if (!args.ruleId) return null
     try {
         def childApp = getChildAppById(args.ruleId)
-        if (!childApp) return null
+        if (!childApp) return [id: args.ruleId, lookupError: "no custom MCP rule has this id"]
         def ruleData = childApp.getRuleData()
         return [
             id: args.ruleId,
@@ -6198,54 +6276,74 @@ _Add any other context, screenshots, or transcripts when filing._
         _stripLibraryMarkers(contextPart)
 }
 private String _bugReportScrubSecrets(String text) {
-    if (text == null) return null
-    String compoundHead = "(?-i:[a-zA-Z][a-zA-Z0-9]*(?:"
-    String pwSuffixes = "Password|Passwd|Pwd"
-    String camel = "${compoundHead}Secret|Token|${pwSuffixes}|ApiKey|AccessKey|SecretKey|PrivateKey))"
-    String pwKeys = "password|passwd|pwd|${compoundHead}${pwSuffixes}))"
-    String named = "access_token|refresh_token|id_token|auth_token|authtoken|access_key|accesskey|secret_key|secretkey|private_key|privatekey|api_key|apikey|api-key|client_secret|${camel}|secret|${pwKeys}|token|bearer"
-    String narrowKeys = "${named}|signature|authorization|cookie"
-    String start = /(?:(?<![\w-])|(?<=[_.-]))/
-    String nextField = /["']?[\w.-]+["']?[ \t]*(?::|=(?=[^=\s,;&}\])]))/
-    String flagWord = "(?:true|false|null|none)"
-    String notFlag = /(?!${flagWord}(?:(?![^\s"'&}\])])|[,;](?:(?!\S)|[ \t]*${nextField})))/
-    String out = text.replaceAll(/(?i)((?<![a-z0-9+.-])[a-z][a-z0-9+.-]*+:\/\/[^\s\/?#@:"'<>]*+:)[^\s\/?#"'<>]+(?=@)/, '$1<redacted>')
-    String lockCodesKey = /(?i)${start}(lock_?codes\\*["']?[ \t]*[:=][ \t]*)/
-    out = out.replaceAll(/${lockCodesKey}((\\*)(["']))(?:(?!(?<!\\)\3\4)[^\n])*+((?<!\\)\3\4)?/, '$1$2<redacted>$5')
-    out = out.replaceAll(/${lockCodesKey}(?:\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*+\})*+\})*+\}|\{(?:[^}]*+\})*+(?:(?<!\})[\s\S]*+)?)/, '$1<redacted>')
-    out = out.replaceAll(/${lockCodesKey}(?![{"'\\]|<redacted>)\S++/, '$1<redacted>')
-    String rowName = /(?:lock_?codes?|pin(?:_?code)?|pass_?code|password|passwd|pwd)/
-    String rowValue = /(?:(\2")(?:(?!(?<!\\)\2")[^\n])*+((?<!\\)\2")?|[^\s,}\]\\"]++)/
-    out = out.replaceAll(/(?i)((?<!\\)(\\*)"name\2"[ \t]*:[ \t]*\2"${rowName}\2"(?:(?!\2"(?:current)?value\2"[ \t]*:)[^{}\n]){0,256}+\2"(?:current)?value\2"[ \t]*:[ \t]*)${rowValue}/, '$1$3<redacted>$4')
-    out = out.replaceAll(/(?i)((?<!\\)(\\*)"(?:current)?value\2"[ \t]*:[ \t]*)(?!\2"<redacted>)${rowValue}(?=(?:(?!\2"name\2")[^{}\n]){0,256}+\2"name\2"[ \t]*:[ \t]*\2"${rowName}\2")/, '$1$3<redacted>$4')
-    String sep = /[,;](?=\S)(?!${nextField})/
-    String eqLead = /${notFlag}(?!\\["'])/
-    for (List eqForm in [[/(?<=[?&])/, /[^&\s"',;#]/], [/${start}(?<![?&])/, /[^&\s"',;]/]]) {
-        String at = eqForm[0]
-        String v = eqForm[1]
-        out = out.replaceAll(/(?i)${at}(${named}|authorization|cookie)=${eqLead}${v}++(?:${sep}${v}*+)*+/, '$1=<redacted>')
-        out = out.replaceAll(/(?i)${at}(signature|sig|auth|key)=${eqLead}(?=${v}{0,15}?(?:[0-9+\/=_~]|\.${v})|${v}{16})${v}++(?:${sep}${v}*+)*+/, '$1=<redacted>')
-    }
-    out = out.replaceAll(/(?i)${start}((?:\\")?(?:${narrowKeys})\\"[ \t]*:[ \t]*\\")(?!${flagWord}\\")(?:\\\\(?:\\.|[^\\\r\n])|\\[^"\\\r\n]|[^\\"\r\n])*+(\\"|(?![^\r\n]))/, '$1<redacted>$2')
-    String keyed = /(?:${start}\\?["']?(?:${narrowKeys})\\?["']?[ \t]*[:=][ \t]*|(?<![\w.-])\\?["']?(?:sig|auth|key)\\?["']?=)/
-    out = out.replaceAll(/(?i)(${keyed})(\\?["'])(?!${flagWord}\2)(?:(?!\2)(?:\\[^\r\n]|[^\\\r\n]))*+\2/, '$1$2<redacted>$2')
-    out = out.replaceAll(/(?i)(${keyed}(\\?["']))(?!${flagWord}\2)(?![ \t]*<redacted>)[ \t]*\S+/, '$1<redacted>')
-    String hv = /(?:[^\s"',;})\]]|[})\]]++(?=[^\s"',;})\].]|\.[^\s"',;})\]]|${sep}))/
-    String plain = /[^\s"',;})\]0-9=+\/_~.]*+(?:\.(?!${hv}))?+/
-    String shaped = /(?:(?!${plain}(?:${sep}${plain})*+(?!${hv}|${sep}))|(?=(?:${hv}|${sep}){16}))/
-    String strongHeader = /(?<![\w-])x-(?:(?!(?:api|access|secret|private)-key\b(?!-))[a-z0-9_]++-)*+[a-z0-9_]*?(?:secret|password|passwd|pwd|api-?key|access-?key|secret-?key|private-?key)/
-    out = out.replaceAll(/(?i)(${strongHeader})[ \t]*:[ \t]*((?:Bearer|Basic|Digest|Token)[ \t]+(?!<redacted>)|${notFlag}(?!<redacted>)(?!(?:Bearer|Basic|Digest|Token)(?=\s|\z)))${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')
-    out = out.replaceAll(/(?i)((?<=[A-Za-z0-9-])-(?:${named})|(?:(?<![\w-])|(?<=-))api-key)[ \t]*:[ \t]*((?:Bearer|Basic|Digest|Token)[ \t]+(?!<redacted>)|${notFlag}(?!<redacted>)${shaped})${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')
-    String spacedSep = /([ \t]*)(:|(?<=[ \t])=|=(?=[ \t]))[ \t]*/
-    out = out.replaceAll(/(?i)${start}(${narrowKeys})(\\?["']?)${spacedSep}${notFlag}(?!<redacted>)${shaped}${hv}++(?:${sep}${hv}*+)*+/, '$1$2$3$4 <redacted>')
-    out = out.replaceAll(/(?i)${start}(${pwKeys})${spacedSep}${notFlag}(?!<redacted>)[^\s"']{6,}/, '$1$2$3 <redacted>')
-    String pinValue = /[^\s"'&#,;})\]\\]/
-    out = out.replaceAll(/(?i)${start}(pin|pin_?code|lock_?code|pass_?code)(\\?["']?[ \t]*[:=][ \t]*\\?["']?)${notFlag}(?!<redacted>)(?=${pinValue}{0,15}?(?:[0-9+\/=_~]|\.${pinValue})|${pinValue}{16})${pinValue}++/, '$1$2<redacted>')
-    out = out.replaceAll(/(?i)((?:Proxy-)?Authorization:[ \t]*(?:Bearer|Basic|Digest|Token)[ \t]+)[^\s"']+/, '$1<redacted>')
-    out = out.replaceAll(/(?i)((?:Proxy-)?Authorization:[ \t]*)(?!(?:Bearer|Basic|Digest|Token)\b)[^\s"']+/, '$1<redacted>')
-    out = out.replaceAll(/(?i)((?:Set-)?Cookie:[ \t]*)[^"'\r\n]+/, '$1<redacted>')
-    out = out.replaceAll(/(?i)\b(Bearer|Basic|Digest|Token)[ \t]+(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1 <redacted>')
-    return out
+    return { wrapped ->
+        if (text == null) return null
+        String compoundHead = "(?-i:[a-zA-Z][a-zA-Z0-9]*(?:"
+        String pwSuffixes = "Password|Passwd|Pwd"
+        String camel = "${compoundHead}Secret|Token|${pwSuffixes}|ApiKey|AccessKey|SecretKey|PrivateKey))"
+        String pwKeys = "password|passwd|pwd|${compoundHead}${pwSuffixes}))"
+        String named = "access_token|refresh_token|id_token|auth_token|authtoken|access_key|accesskey|secret_key|secretkey|private_key|privatekey|api_key|apikey|api-key|client_secret|${camel}|secret|${pwKeys}|token|bearer"
+        String narrowKeys = "${named}|signature|authorization|cookie"
+        String start = /(?:(?<![\w-])|(?<=[_.-]))/
+        String nextField = /\\*+["']?[\w.-]+\\*+["']?[ \t]*(?::|=(?=[^=\s,;&}\])]))/
+        String flagWord = "(?:true|false|null|none)"
+        String notFlag = /(?!${flagWord}(?:(?![^\s"'&}\])])|[,;](?:(?!\S)|[ \t]*${nextField})))/
+        String out = text.replaceAll(/(?i)((?<![a-z0-9+.-])[a-z][a-z0-9+.-]*+:\/\/[^\s\/?#@:"'<>]*+:)([^\s"'<>]*+)/) { String all, String head, String rest ->
+            int at = rest.lastIndexOf("@")
+            at > 0 ? head + "<redacted>" + rest.substring(at) : all
+        }
+        String lockCodesKey = /(?i)${start}(lock_?codes\\*["']?[ \t]*[:=][ \t]*)/
+        out = out.replaceAll(/${lockCodesKey}((\\*)(["']))(?:(?!(?<!\\)\3\4)[^\n])*+((?<!\\)\3\4)?/, '$1$2<redacted>$5')
+        String flat = /(?:(?<!\\)"[^"\\]*+(?:\\[\s\S][^"\\]*+)*+"|\\"(?:(?!\\")[^\n])*+\\"|\\"|(?<=[\[{:, ])'[^'\n]*+'(?=[ \t]*[,:\]}])|[^\[\]{}"])/
+        String inner = /[\[{](?:${flat}|[\[{]${flat}*+[\]}])*+[\]}]/
+        out = out.replaceAll(/${lockCodesKey}(?:[\[{](?:${flat}|${inner})*+[\]}]|\{(?:[^}]*+\})*+(?:(?<!\})[\s\S]*+)?|\[(?:[^\]]*+\])*+(?:(?<!\])[\s\S]*+)?)/, '$1<redacted>')
+        out = out.replaceAll(/${lockCodesKey}${notFlag}(?![\[{"'\\]|<redacted>)\S++/, '$1<redacted>')
+        String codeWords = "(?:lock|user|alarm|access|door|master|admin|guest|entry|security|keypad|arm|disarm|unlock|hsm)"
+        String codeKeys = /[a-z0-9]*?${codeWords}_?(?:codes?|pins?(?:_?codes?)?)|(?-i:[a-zA-Z][a-zA-Z0-9]*(?:Pin|(?<=[a-z0-9])PIN))(?:_?codes?|s)?/
+        String rowName = /(?:pins?(?:_?codes?)?|pass_?code|password|passwd|pwd|${codeKeys}|[a-z0-9][a-z0-9_]*_pins?)/
+        String rowValue = /(?:(\2")(?:(?!(?<!\\)\2")[^\n])*+((?<!\\)\2")?|[^\s,}\]\\"]++)/
+        out = out.replaceAll(/(?i)((?<!\\)(\\*)"name\2"[ \t]*:[ \t]*\2"${rowName}\2"(?:(?!\2"(?:current)?value\2"[ \t]*:)[^{}]){0,256}+\2"(?:current)?value\2"[ \t]*:[ \t]*)${rowValue}/, '$1$3<redacted>$4')
+        out = out.replaceAll(/(?i)((?<!\\)(\\*)"(?:current)?value\2"[ \t]*:[ \t]*)(?!\2"<redacted>)${rowValue}(?=(?:(?!\2"name\2")[^{}]){0,256}+\2"name\2"[ \t]*:[ \t]*\2"${rowName}\2")/, '$1$3<redacted>$4')
+        String codeArg = /\[\s*+[^,\[\]{}()\n]{0,32}+,\s*+/
+        String codeValue = /(\\*+["']?)(?!<redacted>)[^,\]\\"'\n]++/
+        String paramsLead = /"parameters\2"[ \t]*:\s*+(?:\\*+"[ \t]*+)?${codeArg}/
+        out = out.replaceAll(/(?i)((?<!\\)(\\*)"command\2"[ \t]*:[ \t]*\2"setCode\2"(?:(?!\2"parameters\2")[^{}]){0,256}+\2${paramsLead})${codeValue}/, '$1$3<redacted>')
+        out = out.replaceAll(/(?i)((?<!\\)(\\*)${paramsLead})${codeValue}(?=(?:(?!\2"command\2")[^{}]){0,256}+\2"command\2"[ \t]*:[ \t]*\2"setCode\2")/, '$1$3<redacted>')
+        out = out.replaceAll(/(?i)((?<![\w$])setCode[ \t]*:?[ \t]*(?:\(|(?=\[))(?:${codeArg}|[^,\[\]{}()\n]{0,32}+,\s*+)["']?)(?!<redacted>)[^\s,()\[\]"']++/, '$1<redacted>')
+        String sep = /[,;](?=\S)(?!${nextField})/
+        def scrubEquals = { String part ->
+            String v = /[^&\s"',;]/
+            String lead = /${notFlag}(?!\\["']|<redacted>)/
+            String value = /(?:${v}|${sep})++/
+            part.replaceAll(/(?i)${start}(${pwKeys})=${lead}(?:${v}|[,;](?=\S))++/, '$1=<redacted>')
+                .replaceAll(/(?i)${start}(${named}|authorization|cookie)=${lead}${value}/, '$1=<redacted>')
+                .replaceAll(/(?i)${start}(signature|sig|auth|key)=${lead}(?=${v}{0,15}?(?:[0-9+\/=_~]|\.${v})|${v}{16})${value}/, '$1=<redacted>')
+        }
+        out = scrubEquals(out.replaceAll(/\?[^\s"'#]++/) { String query -> scrubEquals(query) })
+        out = out.replaceAll(/(?i)${start}((?:\\")?(?:${narrowKeys})\\"[ \t]*:[ \t]*\\")(?!${flagWord}\\")(?:\\\\(?:\\.|[^\\\r\n])|\\[^"\\\r\n]|[^\\"\r\n])*+(\\"|(?![^\r\n]))/, '$1<redacted>$2')
+        String keyed = /(?:${start}\\?["']?(?:${narrowKeys})\\?["']?[ \t]*[:=][ \t]*|(?<![\w.-])\\?["']?(?:sig|auth|key)\\?["']?=)/
+        out = out.replaceAll(/(?i)(${keyed})(\\?["'])(?!${flagWord}\2)(?:(?!\2)(?:\\[^\r\n]|[^\\\r\n]))*+\2/, '$1$2<redacted>$2')
+        out = out.replaceAll(/(?i)(${keyed}(\\?["']))(?!${flagWord}\2)(?![ \t]*<redacted>)[ \t]*\S+/, '$1<redacted>')
+        String hv = /(?:[^\s"',;})\]]|[})\]]++(?=[^\s"',;})\].]|\.[^\s"',;})\]]|${sep}))/
+        String plain = /[^\s"',;})\]0-9=+\/_~.]*+(?:\.(?!${hv}))?+/
+        String shaped = /(?:(?!${plain}(?:${sep}${plain})*+(?!${hv}|${sep}))|(?=(?:${hv}|${sep}){16}))/
+        String strongHeader = /(?<![\w-])x-(?:(?!(?:api|access|secret|private)-key\b(?!-))[a-z0-9_]++-)*+[a-z0-9_]*?(?:secret|password|passwd|pwd|api-?key|access-?key|secret-?key|private-?key)/
+        out = out.replaceAll(/(?i)(${strongHeader})[ \t]*:[ \t]*((?:Bearer|Basic|Digest|Token)[ \t]+(?!<redacted>)|${notFlag}(?!<redacted>)(?!(?:Bearer|Basic|Digest|Token)(?=\s|\z)))${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')
+        out = out.replaceAll(/(?i)((?<=[A-Za-z0-9-])-(?:${named})|(?:(?<![\w-])|(?<=-))api-key)[ \t]*:[ \t]*((?:Bearer|Basic|Digest|Token)[ \t]+(?!<redacted>)|${notFlag}(?!<redacted>)${shaped})${hv}++(?:${sep}${hv}*+)*+/, '$1: $2<redacted>')
+        String spacedSep = /([ \t]*)(:|(?<=[ \t])=(?!=)|=(?=[ \t]))[ \t]*/
+        out = out.replaceAll(/(?i)${start}(${narrowKeys})(\\?["']?)${spacedSep}${notFlag}(?!<redacted>)${shaped}${hv}++(?:${sep}${hv}*+)*+/, '$1$2$3$4 <redacted>')
+        out = out.replaceAll(/(?i)${start}(${pwKeys})${spacedSep}${notFlag}(?!<redacted>)[^\s"']{6,}/, '$1$2$3 <redacted>')
+        String pinKey = /${start}(pins?|pin_?codes?|pass_?code|${codeKeys})(\\?["']?[ \t]*[:=][ \t]*)/
+        String quotedPin = /(?:(?!\3)(?:\\[^\r\n]|[^\\\r\n]))/
+        out = out.replaceAll(/(?i)${pinKey}(\\?["'])(?!${flagWord}\3|<redacted>)(?=${quotedPin}{0,64}?[0-9+\/=_~])${quotedPin}*+\3/, '$1$2$3<redacted>$3')
+        String pinValue = /[^\s"'&,;})\]\\]/
+        out = out.replaceAll(/(?i)${pinKey}(\\?["']?)${notFlag}(?!<redacted>)(?=${pinValue}{0,15}?(?:[0-9+\/=_~]|\.${pinValue})|${pinValue}{16})(?:${pinValue}|${sep})++/, '$1$2$3<redacted>')
+        out = out.replaceAll(/(?i)((?:Proxy-)?Authorization:[ \t]*(?:Bearer|Basic|Digest|Token)[ \t]+)[^\s"']+/, '$1<redacted>')
+        out = out.replaceAll(/(?i)((?:Proxy-)?Authorization:[ \t]*)(?!(?:Bearer|Basic|Digest|Token)\b)[^\s"']+/, '$1<redacted>')
+        out = out.replaceAll(/(?i)((?:Set-)?Cookie:[ \t]*)[^"'\r\n]+/, '$1<redacted>')
+        out = out.replaceAll(/(?i)\b(Bearer|Basic|Digest|Token)[ \t]+(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1 <redacted>')
+        return out
+    }.call(null)
 }
 private String _bugReportRawSection(String heading, String body, boolean includeRawLogs, boolean needsEvidence, String privacyMode) {
     if (!body) return needsEvidence ? "\n## ${heading}\n_Not provided_\n".toString() : ""
@@ -19621,28 +19719,10 @@ def toolUpdateMcpSettings(args) {
     if (!args.settings || !(args.settings instanceof Map) || args.settings.isEmpty()) {
         throw new IllegalArgumentException("settings must be a non-empty map of {settingName: newValue}, or pass clientToken instead")
     }
-    def allowedSettings = [
-        "mcpLogLevel":            "enum",
-        "debugLogging":           "bool",
-        "maxCapturedStates":      "number",
-        "loopGuardMax":           "number",
-        "loopGuardWindowSec":     "number",
-        "enableRead":             "bool",
-        "enableCustomRuleEngine": "bool",
-        "useGateways":            "bool",
-        "enableMandatoryBPS":     "bool",
-        "bypassDeviceAllowlist":  "bool",
-        "maxConcurrentWrites":    "number",
-        "backupBeforeRuleEdits":  "bool",
-        "backupEveryRuleWrite":   "bool",
-        "backupBudgetMb":         "number",
-        "enableLocalAccess":      "bool",
-        "enableCloudAccess":      "bool",
-        "redactAccessTokens":     "bool",
-        "redactCredentials":      "bool"
-    ]
-    def allowedKeyNames = ((allowedSettings.keySet() + ["selectedDevices"]) as List).sort()
+    Set blocked = _mcpSettingsBlocked()
+    Map inputs = null
     def updates = [:]
+    def types = [:]
     def previous = [:]
     boolean hasDeviceScope = false
     def deviceScopeRaw = null
@@ -19653,31 +19733,21 @@ def toolUpdateMcpSettings(args) {
             deviceScopeRaw = value
             return
         }
-        if (!allowedSettings.containsKey(keyStr)) {
-            throw new IllegalArgumentException("Setting '${keyStr}' is not allowed for self-modification via hub_update_mcp_settings. Allowed: ${allowedKeyNames.join(', ')}")
+        if (blocked.contains(keyStr)) {
+            throw new IllegalArgumentException("Setting '${keyStr}' can only be changed on the MCP Rule Server app page in the hub UI. Blocked here: ${(blocked as List).sort().join(', ')}.")
         }
-        def coerced = coerceSettingValue(keyStr, value, allowedSettings.get(keyStr))
-        if (keyStr == "mcpLogLevel" && !getLogLevels().contains(coerced)) {
-            throw new IllegalArgumentException("Setting 'mcpLogLevel' must be one of ${getLogLevels()}, got: ${coerced}")
+        if (inputs == null) inputs = _mcpSettingInputs()
+        Map input = inputs.get(keyStr) instanceof Map ? inputs.get(keyStr) as Map : null
+        if (input == null || input.type == "button") {
+            def known = (inputs.findAll { k, v -> v?.type != "button" && !blocked.contains(k) }.keySet() as List).sort()
+            throw new IllegalArgumentException("'${keyStr}' is not a setting on the MCP Rule Server app's pages. A setting the page shows only while another is on appears once that one is set. Settings: ${known.join(', ')}.")
         }
-        if (keyStr == "maxConcurrentWrites") {
-            BigDecimal numeric = coerced as BigDecimal
-            if (numeric < 0 || numeric > 100 || numeric.remainder(BigDecimal.ONE) != BigDecimal.ZERO) {
-                throw new IllegalArgumentException("Setting 'maxConcurrentWrites' must be an integer between 0 and 100 (0 disables the cap), got: ${coerced}")
-            }
-            coerced = numeric.intValue()
-        }
-        if (keyStr == "backupBudgetMb") {
-            BigDecimal numeric = coerced as BigDecimal
-            if (numeric < 1 || numeric > ITEM_BACKUP_MAX_BUDGET_MB || numeric.remainder(BigDecimal.ONE) != BigDecimal.ZERO) {
-                throw new IllegalArgumentException("Setting 'backupBudgetMb' must be a whole number of MB from 1 to ${ITEM_BACKUP_MAX_BUDGET_MB}, got: ${coerced}")
-            }
-            coerced = numeric.intValue()
-        }
+        def coerced = coerceSettingValue(keyStr, value, input)
         String ownTransportKey = _isCloudRequest() ? "enableCloudAccess" : "enableLocalAccess"
         if (keyStr == ownTransportKey && coerced == false) {
             throw new IllegalArgumentException("Refusing to set '${keyStr}' to false over the connection it controls: this request arrived through it, so the change would lock this client out. Turn it off from the other connection or the MCP Rule Server app page on the hub.")
         }
+        types.put(keyStr, input.type.toString())
         previous.put(keyStr, settings?.get(keyStr))
         updates.put(keyStr, coerced)
     }
@@ -19697,20 +19767,21 @@ def toolUpdateMcpSettings(args) {
         if (key == "mcpLogLevel") {
             toolSetLogLevel([level: value.toString()])
         } else {
-            app.updateSetting(key, [type: allowedSettings.get(key), value: value])
+            app.updateSetting(key, [type: types.get(key), value: value])
         }
     }
+    if (updates.containsKey("retainReportErrors") && updates.retainReportErrors != true) atomicState.remove("reportErrors")
     mcpLog("warn", "developer-mode", "hub_update_mcp_settings: applied=${updates}")
     if (hasDeviceScope) {
         mcpLog("warn", "developer-mode", "hub_update_mcp_settings selectedDevices: applied mode=${deviceScopeResult.mode} authorizedCount=${deviceScopeResult.resultIds.size()}")
     }
     def updateCount = updates.size() + (hasDeviceScope ? 1 : 0)
     def settingWord = updateCount == 1 ? "setting" : "settings"
-    def schemaAffectingKeys = ["enableRead", "enableCustomRuleEngine", "useGateways"] as Set
+    def schemaAffectingKeys = ["enableRead", "enableCustomRuleEngine", "useGateways", "enableHubToolNumber", "hubToolNumber"] as Set
     def touchedSchemaKey = updates.keySet().any { schemaAffectingKeys.contains(it) }
     def message = "Updated ${updateCount} ${settingWord}."
     if (touchedSchemaKey) {
-        message += " MCP clients (Claude Code, etc.) may need to reconnect to refresh cached tool schemas if you toggled an enable* flag or useGateways."
+        message += " MCP clients (Claude Code, etc.) may need to reconnect to refresh cached tool schemas: this change reshapes the tool list."
     }
     def result = [
         success: true,
@@ -19860,10 +19931,25 @@ private Map _validateMcpDeviceScope(scopeValue) {
         message: "MCP device-access scope updated (mode=${mode}): ${resultIds.size()} ${dw(resultIds.size())} authorized, ${added.size()} ${dw(added.size())} added, ${removed.size()} ${dw(removed.size())} removed. Device visibility changed -- MCP clients may need to reconnect to refresh which devices are exposed."
     ]
 }
-private coerceSettingValue(String key, value, String type) {
+private Set _mcpSettingsBlocked() {
+    return ["enableWrite", "enableDeveloperMode", "disabled_tools", "disabled_gateways",
+            "protectedAppIds", "enforceOriginValidation", "additionalAllowedOrigins"] as Set
+}
+private Map _mcpSettingInputs() {
+    Map inputs = [:]
+    Integer appId = app.id as Integer
+    [null, "advancedOverridesPage"].each { String page ->
+        (_rmFetchConfigJson(appId, page)?.configPage?.sections ?: []).each { section ->
+            (section?.input ?: []).each { input -> if (input?.name) inputs.put(input.name.toString(), input) }
+        }
+    }
+    return inputs
+}
+private coerceSettingValue(String key, value, Map input) {
     if (value == null) {
         throw new IllegalArgumentException("Setting '${key}' value cannot be null")
     }
+    String type = input.type?.toString()
     switch (type) {
         case "bool":
             if (value instanceof Boolean) return value
@@ -19872,16 +19958,39 @@ private coerceSettingValue(String key, value, String type) {
             if (s == "false") return false
             throw new IllegalArgumentException("Setting '${key}' expects a boolean (true/false), got: ${_describeValueForError(value)}")
         case "number":
-            if (value instanceof Number) return value
+        case "decimal":
             def s = value.toString()
-            if (s.isInteger()) return s.toInteger()
-            if (s.isLong()) return s.toLong()
-            if (s.isBigDecimal()) return s.toBigDecimal()
-            throw new IllegalArgumentException("Setting '${key}' expects a number, got: ${_describeValueForError(value)}")
+            if (!(value instanceof Number) && !s.isBigDecimal()) {
+                throw new IllegalArgumentException("Setting '${key}' expects a number, got: ${_describeValueForError(value)}")
+            }
+            BigDecimal n = s.toBigDecimal()
+            if (type == "number" && n.remainder(BigDecimal.ONE) != BigDecimal.ZERO) {
+                throw new IllegalArgumentException("Setting '${key}' expects a whole number, got: ${s}")
+            }
+            def range = input.range?.toString()?.split(/\.\./)
+            if (range?.size() == 2 && range.every { it.isBigDecimal() } && (n < range[0].toBigDecimal() || n > range[1].toBigDecimal())) {
+                throw new IllegalArgumentException("Setting '${key}' must be from ${range[0]} to ${range[1]}, got: ${s}")
+            }
+            return type == "number" ? (n.abs() <= Integer.MAX_VALUE ? n.intValue() : n.longValue()) : n
         case "enum":
+            List allowed = (input.options ?: []).collect { it instanceof Map ? it.keySet() : [it] }.flatten()*.toString()
+            List chosen = input.multiple == true ? (value instanceof List ? value : [value])*.toString() : [value.toString()]
+            def bad = chosen.findAll { !allowed.contains(it) }
+            if (bad || (input.multiple != true && value instanceof List)) {
+                throw new IllegalArgumentException("Setting '${key}' must be ${input.multiple == true ? 'a list of' : 'one of'}: ${allowed.join(', ')}; got: ${_describeValueForError(value)}")
+            }
+            return input.multiple == true ? chosen : chosen[0]
+        case "text":
+        case "textarea":
+        case "string":
+        case "email":
+        case "phone":
+            if (value instanceof Map || value instanceof List) {
+                throw new IllegalArgumentException("Setting '${key}' expects text, got: ${_describeValueForError(value)}")
+            }
             return value.toString()
         default:
-            return value
+            throw new IllegalArgumentException("Setting '${key}' is a ${type} input, which this tool cannot write. Change it on the MCP Rule Server app page.")
     }
 }
 def getPackageSourceBase() {
@@ -20327,7 +20436,7 @@ def _getAllToolDefinitions_partSelfAdmin() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    settings: [type: "object", description: "Map of setting key → new value[[FLAT_TRIM]] (e.g. {\"mcpLogLevel\":\"warn\",\"enableCustomRuleEngine\":true})[[/FLAT_TRIM]]. Unlisted keys are rejected. bypassDeviceAllowlist (bool, default OFF): DANGEROUS escape hatch — when ON native device reads, writes, commands, inventory, health, dependents, swaps and replacements reach ANY hub device by id, IGNORING selectedDevices. Allowlisted keys: mcpLogLevel, debugLogging, maxCapturedStates, loopGuardMax, loopGuardWindowSec, enableRead, enableCustomRuleEngine, useGateways, enableMandatoryBPS, bypassDeviceAllowlist, maxConcurrentWrites, backupBeforeRuleEdits, backupEveryRuleWrite, backupBudgetMb, enableLocalAccess, enableCloudAccess, redactAccessTokens, redactCredentials, selectedDevices.[[FLAT_TRIM]] enableLocalAccess / enableCloudAccess (bool): allow requests over the LAN / Hubitat cloud endpoint; a call cannot turn off the connection it arrived on.[[/FLAT_TRIM]] mcpLogLevel: debug|info|warn|error. maxConcurrentWrites: integer 0-100[[FLAT_TRIM]] (default 2; 0 disables the server-side all-write concurrency cap)[[/FLAT_TRIM]]. backupBeforeRuleEdits (bool, default ON): take one fresh snapshot per native rule edit batch or form workflow. backupEveryRuleWrite (bool, default OFF): take a fresh snapshot before every edit instead of reusing the app's snapshot from the last hour.[[FLAT_TRIM]] backupBudgetMb: whole number of MB from 1 to 1000000 (default 10): code and rule backups are evicted only when together they exceed it, oldest first across every item, and only the backup being taken and an active restore target are kept; see hub_get_tool_guide(section='backup').[[/FLAT_TRIM]][[FLAT_TRIM]] bypassDeviceAllowlist is independent of Developer Mode.[[/FLAT_TRIM]] selectedDevices = the device-access scope[[FLAT_TRIM]]: {mode:replace|add|remove, ids:[device id strings]}; a bare array is shorthand for a destructive replace[[/FLAT_TRIM]] — see hub_get_tool_guide(section='hub_admin_write_system') for per-mode semantics."],
+                    settings: [type: "object", description: "Map of setting key → new value[[FLAT_TRIM]] (e.g. {\"mcpLogLevel\":\"warn\",\"enableCustomRuleEngine\":true})[[/FLAT_TRIM]]. Any setting on the app's pages except enableWrite, enableDeveloperMode, disabled_tools, disabled_gateways, protectedAppIds, enforceOriginValidation and additionalAllowedOrigins; its type, range and options come from the page, and an unknown key is refused with the list of settings. bypassDeviceAllowlist (bool, default OFF): DANGEROUS escape hatch — when ON native device reads, writes, commands, inventory, health, dependents, swaps and replacements reach ANY hub device by id, IGNORING selectedDevices.[[FLAT_TRIM]] enableLocalAccess / enableCloudAccess (bool): allow requests over the LAN / Hubitat cloud endpoint; a call cannot turn off the connection it arrived on.[[/FLAT_TRIM]] mcpLogLevel: debug|info|warn|error. maxConcurrentWrites: integer 0-100[[FLAT_TRIM]] (default 2; 0 disables the server-side all-write concurrency cap)[[/FLAT_TRIM]]. backupBeforeRuleEdits (bool, default ON): take one fresh snapshot per native rule edit batch or form workflow. backupEveryRuleWrite (bool, default OFF): take a fresh snapshot before every edit instead of reusing the app's snapshot from the last hour.[[FLAT_TRIM]] backupBudgetMb: whole number of MB from 1 to 1000000 (default 10): code and rule backups are evicted only when together they exceed it, oldest first across every item, and only the backup being taken and an active restore target are kept; see hub_get_tool_guide(section='backup').[[/FLAT_TRIM]][[FLAT_TRIM]] bypassDeviceAllowlist is independent of Developer Mode.[[/FLAT_TRIM]] selectedDevices = the device-access scope[[FLAT_TRIM]]: {mode:replace|add|remove, ids:[device id strings]}; a bare array is shorthand for a destructive replace[[/FLAT_TRIM]] — see hub_get_tool_guide(section='hub_admin_write_system') for per-mode semantics."],
                     clientToken: [type: "object", description: "Per-client tokens, instead of settings: see hub_get_tool_guide(section='hub_admin_write_system').[[FLAT_TRIM]] {action: list|create|update|rotate|revoke, ...}. Shape: clientId (update/rotate/revoke), label (create), access? {tools: [names]|\"all\", read, write, local, cloud, toolNumber: main|none|0-9}. create and rotate return the new token; a new client starts with every grantable tool on and access narrows it.[[/FLAT_TRIM]]"],
                     confirm: [type: "boolean", description: "REQUIRED: must be true to confirm the operation"]
                 ],
@@ -28419,8 +28528,8 @@ def advancedOverridesPage() {
         section("Backup storage") {
             paragraph "Automatic code and rule backups live in File Manager. File Manager files use hub storage and count toward a full local backup's 100 MiB file limit; database backups leave them out. Backups are removed only when they exceed this budget together, oldest first across every item. Only the backup just taken and a restore in progress are never removed; an item's only backup goes when it is the oldest. When those alone exceed the budget nothing is removed, and the backups stay over it until a later backup's removal reaches them, oldest first."
             input "backupBudgetMb", "number", title: "Backup storage budget (MB)",
-                  description: "Total size of the automatic code and rule backups (default: 10; range 1 to 1000000, values outside it use the nearest end).",
-                  defaultValue: 10, required: false
+                  description: "Total size of the automatic code and rule backups (default: 10; 1 to 1000000).",
+                  defaultValue: 10, range: "1..${ITEM_BACKUP_MAX_BUDGET_MB}", required: false
         }
         section("Bug report error retention") {
             paragraph "Every MCP server error is already written to the hub's own Past Logs, which hub_report_issue reads. This option additionally keeps the ten newest errors in app state, so a bug report still includes them after they have rolled out of Past Logs. It costs an app-state write on every error, so it is off by default."
@@ -29142,13 +29251,14 @@ def _handleMcpRequestBody() {
     return render(renderArgs)
 }
 def _requestHeader(String name) {
+    boolean inRequest = requestStartedAt != null
     try {
         def headers = request?.headers
         if (!(headers instanceof Map)) {
-            _noteHeadersReadable(false)
+            if (inRequest) _noteHeadersReadable(false)
             return null
         }
-        _noteHeadersReadable(true)
+        if (inRequest) _noteHeadersReadable(true)
         String wanted = name?.toLowerCase()
         def hit = headers.find { k, v -> k?.toString()?.toLowerCase() == wanted }
         if (hit == null) return null
@@ -29156,7 +29266,7 @@ def _requestHeader(String name) {
         if (value instanceof List) value = value.isEmpty() ? null : value[0]
         return value == null ? null : value.toString().trim()
     } catch (Exception ignored) {
-        _noteHeadersReadable(false)
+        if (inRequest) _noteHeadersReadable(false)
         return null
     }
 }
@@ -35865,7 +35975,7 @@ private Map _rmForceDeleteApp(Integer appId) {
     return resp
 }
 def currentVersion() {
-    return "5.4.3"
+    return "5.4.5"
 }
 def hubBpsGuideKey(String section, Long atMs = null) {
     long bucket = ((atMs != null ? atMs : now()) as long).intdiv(3600000L)
@@ -36430,14 +36540,17 @@ If the hub's Devices page cannot be read while validating a `replace` or `add`, 
 
 **`clientToken`** (instead of `settings`) -- manage per-client access tokens, the same operations as Advanced > Per-client access tokens on the app page. `{action: "list"}` returns every client with its `clientId`, `label`, `token` and `access`. `{action: "create", label, access?}` issues a token (firmware 2.5.2+; the label is 1-40 characters, no comma, unused) that starts with every grantable tool on, applies `access` if given, and returns the token plus its `localUrl` / `cloudUrl` (those carry the token in the query string, which proxies and client logs can record; where the client supports it, send the token as an `Authorization: Bearer` header instead, which both endpoints accept). `{action: "update", clientId, access}` changes a client's access, `{action: "rotate", clientId}` issues it a new token (the old one is refused at once) and `{action: "revoke", clientId}` removes it. `list` also reports `untrackedTokens`, tokens the hub accepts that belong to no client (left by two token changes racing); they are refused, and `{action: "revokeUntracked"}` revokes them. With `redactAccessTokens` on, every token this returns is masked. `access` takes any of `tools` (a list of tool names, or `"all"`; the main-token-only tools cannot be granted, and `hub_get_tool_guide` / `hub_search_tools` are always included), `read`, `write`, `local`, `cloud` (booleans; they can only narrow the main-page settings) and `toolNumber` (`main`, `none` or a digit). A bad `access` map is refused before anything changes. Only the main token reaches this tool, so the tokens it returns give nothing the caller lacks; treat them as secrets all the same.
 
-**Deliberately NOT allowlisted:**
+**Which settings.** Every setting on the app's main and Advanced pages can be written, with the type, range and options the page gives it, except these, which stay UI-only:
 - `enableWrite` -- would disable this tool's own write path mid-session.
 - `enableDeveloperMode` -- lockout protection; must stay UI-only to disable.
 - `disabled_tools` / `disabled_gateways` -- could self-disable this tool.
+- `protectedAppIds`, `enforceOriginValidation`, `additionalAllowedOrigins` -- protections an agent must not weaken.
 
-**Schema refresh / reconnect.** Changing an `enable*` toggle or `useGateways` reshapes `tools/list`; changing `selectedDevices` changes which devices are visible. So MCP clients may need to reconnect to refresh cached schemas / device visibility.
+A setting the page shows only while another is on (`hubToolNumber` under `enableHubToolNumber`) is accepted once that one is on.
 
-**Gating.** Requires Developer Mode, which is the "Enable Developer Mode Tools" toggle (default OFF, can only be turned off in the Hubitat UI). It also requires the Write master, `confirm=true` and a backup <24h. Each successful write is logged at WARN for audit. On "Developer Mode tools are disabled", direct the user to that toggle in the MCP app settings. The accepted keys are listed in the `settings` parameter description; any other key is rejected.
+**Schema refresh / reconnect.** Changing `enableRead`, `enableCustomRuleEngine`, `useGateways` or the tool-name digit reshapes `tools/list`; changing `selectedDevices` changes which devices are visible. So MCP clients may need to reconnect to refresh cached schemas / device visibility.
+
+**Gating.** Requires Developer Mode, which is the "Enable Developer Mode Tools" toggle (default OFF, can only be turned off in the Hubitat UI). It also requires the Write master, `confirm=true` and a backup <24h. Each successful write is logged at WARN for audit. On "Developer Mode tools are disabled", direct the user to that toggle in the MCP app settings. A key that is not a setting on those pages is refused with the list of settings.
 
 ### hub_get_hub_mesh
 
@@ -36500,7 +36613,7 @@ Deploys every declared library bundle + app from the manifest at `ref`, saving t
 
 **selectedDevices** is the MCP device-access scope. Pass {"mode":"replace"|"add"|"remove", "ids":[<device id strings>], "allowEmpty":<bool>} -- or a bare array as shorthand for replace ({"selectedDevices":["42","108"]} == {mode:"replace", ids:["42","108"]}). 'replace' sets the authorized set to exactly ids; 'add' unions ids with the current set (safest for "grant one device" -- no need to re-enumerate the whole list); 'remove' subtracts ids. For replace/add every id is validated against the full hub device list (discover ids via hub_list_devices(scope='all'), each carries an mcpAuthorized flag) -- one unknown id rejects the whole batch and nothing is written; 'remove' does not validate (removing an absent/since-deleted id is a no-op). Refuses to empty the scope unless allowEmpty:true.
 
-**Deliberately NOT allowlisted** by hub_update_mcp_settings: enableWrite (would disable this tool's own write path mid-session), enableDeveloperMode (lockout protection -- must stay UI-only to disable), disabled_tools/disabled_gateways (could self-disable this tool).
+**UI-only settings** (hub_update_mcp_settings refuses them): enableWrite (would disable this tool's own write path mid-session), enableDeveloperMode (lockout protection -- must stay UI-only to disable), disabled_tools/disabled_gateways (could self-disable this tool), protectedAppIds, enforceOriginValidation and additionalAllowedOrigins (protections an agent must not weaken).
 ''',
         virtual_devices: '''## Virtual Device Types
 
@@ -36883,7 +36996,7 @@ Rule routing: a legacy custom MCP rule-engine rule id goes in the `ruleId` param
 
 Issue-type routing: `issueType` picks the GitHub issue template behind `submitUrl` -- `bug` opens the bug-report template, `enhancement` the feature template, `agent_behavior` the agent-behavior template -- and sets the report heading and the title prefix (`[bug]` / `[feature]` / `[agent-behavior]`) with it. Filing a feature request as a bug lands the user on the wrong form, so pick the type before you call.
 
-**Before filing a bug.** The result carries `preflight` (bug and agent_behavior reports) and `missingContext`; resolve both before handing the user the link. On a bug, preflight asks you to raise the MCP log level to debug (`hub_set_log_level`), reproduce the failure, and then attach the debug lines from `hub_get_logs(mode='mcp')` via `clientLogs` -- the report itself only embeds error/warn entries, so debug output reaches the maintainer only if you paste it. That step is present only when the level is not already debug. Then attach logs from EVERY source -- `hub_get_logs(mode='past')` for the native hub log around the failure and the client host's own MCP log via `clientLogs`. In `privacyMode='public'` the verbatim and client-log sections and the raw log text are withheld unconditionally -- a placeholder names how many lines were held back, and there is no override; `includeRawLogs` only matters in private mode, where `false` withholds the same content. `privacyMode` takes only `private` (the default) or `public`, `issueType` only its listed types or a known alias, the two include flags only JSON booleans, and `logWindowSeconds` only a positive whole number: anything else is refused before the report is built, so a misspelt `public` never falls back to private mode. The link also prefills the MCP server version, hub firmware, client and failing tool, and labels the issue `diag-prefilled` so a tool-generated report is recognisable. In both modes credentials are redacted (including a URL's password, a PIN, lock code or passcode once it holds a digit, and a lock's lockCodes) -- the same redaction also runs over `expected`, `actual`, `stepsToReproduce`, the title and the embedded log block. The settings snapshot prints posture only (no hostname, no token), which is why it is kept in public mode.
+**Before filing a bug.** The result carries `preflight` (bug and agent_behavior reports) and `missingContext`; resolve both before handing the user the link. On a bug, preflight asks you to raise the MCP log level to debug (`hub_set_log_level`), reproduce the failure, and then attach the debug lines from `hub_get_logs(mode='mcp')` via `clientLogs` -- the report itself only embeds error/warn entries, so debug output reaches the maintainer only if you paste it. That step is present only when the level is not already debug. Then attach logs from EVERY source -- `hub_get_logs(mode='past')` for the native hub log around the failure and the client host's own MCP log via `clientLogs`. In `privacyMode='public'` the verbatim and client-log sections and the raw log text are withheld unconditionally -- a placeholder names how many lines were held back, and there is no override; `includeRawLogs` only matters in private mode, where `false` withholds the same content. `privacyMode` takes only `private` (the default) or `public`, `issueType` only its listed types or a known alias, the two include flags only JSON booleans, and `logWindowSeconds` only a positive whole number: anything else is refused before the report is built, so a misspelt `public` never falls back to private mode. The link also prefills the MCP server version, hub firmware, client and failing tool, and labels the issue `diag-prefilled` so a tool-generated report is recognisable. In both modes credentials are redacted (including a URL's `user:password@` password, up to the last `@` before a space or quote; a PIN, passcode or lock, alarm or user code once it holds a digit, also under a compound key such as `userPin`, `master_pin` or `alarmCode`; a lock's lockCodes; and the code a setCode call carries) -- the same redaction also runs over `expected`, `actual`, `stepsToReproduce`, the title and the embedded log block. The settings snapshot prints posture only (no hostname, no token), which is why it is kept in public mode.
 
 **What to pass.** `llmClient` is the host app plus version (`Claude Code 2.1`, `Claude Desktop`, `Claude.ai web`, `ChatGPT desktop`, `Cursor`); `Claude` alone is not enough -- ask the user. When the server has no client self-report, or it names a transport wrapper (mcp-remote, mcp-proxy, fastmcp-remote, supergateway, or the Python SDK default identity those bridges send -- `mcp 0.1.0`, or `mcp` with no version), the result says so in missingContext: ask the user and never infer the host app or model from context. Wrapper detection reads only what THIS request self-reported; nothing is carried over from an earlier one. A legacy client names itself on `initialize` alone, so an ordinary tool call from one reports `not reported on this request` and the tool asks the user instead. `llmModel` is the model behind it (`Claude Opus 5`, `Sonnet 5`, `Haiku 4.5`, `GPT-5`); ask if unknown. `verbatimToolCalls` takes the exact failing call (tool name and args JSON) and the exact raw response or error text copied from the transcript -- never a paraphrase, the real wording is usually the diagnosis. `clientLogs` takes raw log lines from the client host for the failure window (Claude Desktop writes `mcp-server-*.log`; Claude Code has its own debug log), and also takes pasted `hub_get_logs` output. An `agent_behavior` report asks for `stepsToReproduce`, `verbatimToolCalls` and `clientLogs` exactly as a bug does, and renders the same sections.
 
