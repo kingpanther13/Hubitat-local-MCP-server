@@ -56,7 +56,8 @@ class NativeDocumentsSpec extends ToolSpecBase {
             child.stateOf = { -> spec.nativeState }
             child.lineText = { String method, List args ->
                 spec.labelCalls << ([method] + args)
-                def text = spec.lineTexts.get(([method] + args).join(':'))
+                // A condition or trigger with no text given draws nothing, as one whose device is gone.
+                def text = spec.lineTexts.getOrDefault(([method] + args).join(':'), method == 'conditionLabelN' ? '' : null)
                 text instanceof Closure ? text() : text
             }
             child
@@ -184,6 +185,9 @@ class NativeDocumentsSpec extends ToolSpecBase {
         given:
         String text = ('\u263a"\\\n' * 90)
         nativeState.capabsfalse = ['1': text, '2': text, '3': text]
+        // The trailing line break goes, as the one Rule Machine ends a line with.
+        String shown = text.trim()
+        ['1', '2', '3'].each { lineTexts['conditionLabelN:' + it + ':false'] = text }
         def unpaged = script.toolGetRuleDocument([ruleId: 42, sections: ['conditions']])
         script.metaClass._responseSizeLimitBytes = { -> 5000 }
         List pages = []
@@ -199,7 +203,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         JsonOutput.toJson(unpaged).getBytes('UTF-8').length < 5000 - 1024
         JsonOutput.toJson(script.jsonRpcResult(0, [content: [[type: 'text', text: JsonOutput.toJson(unpaged)]]])).getBytes('UTF-8').length > 5000 - 1024
         pages.size() > 1
-        pages.collectEntries { it.conditions } == nativeState.capabsfalse
+        pages.collectEntries { it.conditions } == ['1': shown, '2': shown, '3': shown]
         pages.collectMany { it.conditions.keySet().toList() } == ['1', '2', '3']
         pages.every { result ->
             JsonOutput.toJson(script.jsonRpcResult(0, [content: [[type: 'text', text: JsonOutput.toJson(result)]]])).getBytes('UTF-8').length <= 5000 - 1024
@@ -210,7 +214,8 @@ class NativeDocumentsSpec extends ToolSpecBase {
 
     def 'one oversized native row fails the read with its health, without mutation or truncation'() {
         given:
-        nativeState.capabsfalse = ['1': '\u263a"\\' * 2000]
+        nativeState.capabsfalse = ['1': 'old text']
+        lineTexts['conditionLabelN:1:false'] = '\u263a"\\' * 2000
         script.metaClass._responseSizeLimitBytes = { -> 5000 }
         def before = JsonOutput.toJson(nativeState)
         when:
@@ -990,10 +995,10 @@ class NativeDocumentsSpec extends ToolSpecBase {
         !result.success
         !result.partial
         result.broken
-        result.brokenRows == [[kind: 'trigger', id: '5', setting: 'tDev5', text: 'Porch switch turns on'],
-                              [kind: 'trigger', id: '6', setting: 'reltDevice6', text: 'Hall switch turns on'],
-                              [kind: 'trigger', id: '6', setting: 'tDev6', text: 'Hall switch turns on']]
-        result.error == "Rule 42 is already broken: trigger 5 ('Porch switch turns on'); trigger 6 ('Hall switch turns on'); no change was written."
+        result.brokenRows == [[kind: 'trigger', id: '5', setting: 'tDev5', text: '**Broken Trigger**'],
+                              [kind: 'trigger', id: '6', setting: 'reltDevice6', text: '**Broken Trigger**'],
+                              [kind: 'trigger', id: '6', setting: 'tDev6', text: '**Broken Trigger**']]
+        result.error == "Rule 42 is already broken: trigger 5 ('**Broken Trigger**'); trigger 6 ('**Broken Trigger**'); no change was written."
         result.note.contains("operation:'form'")
         backups.isEmpty()
         events.empty
@@ -1014,7 +1019,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
         then:
         result.success == true
-        result.brokenRowsBefore == [[kind: 'condition', id: '4', setting: 'rDev_4', text: 'Switch is on']]
+        result.brokenRowsBefore == [[kind: 'condition', id: '4', setting: 'rDev_4', text: '**Broken Condition**']]
     }
 
     def 'deleting a trigger does not free a condition the Required Expression still uses: the batch is refused before any backup or write'() {
@@ -1120,7 +1125,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         then:
         result.success == true
         result.broken == false
-        result.brokenRowsBefore == [[kind: 'condition', id: '4', setting: 'rDev_4', text: 'Switch is on'], [kind: 'action', id: null, text: "IF (**Broken Condition**) Log: 'gated'"]]
+        result.brokenRowsBefore == [[kind: 'condition', id: '4', setting: 'rDev_4', text: '**Broken Condition**'], [kind: 'action', id: null, text: "IF (**Broken Condition**) Log: 'gated'"]]
         backups == [42]
         events.contains('action')
     }
@@ -1195,7 +1200,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         then:
         health.broken == false
         health.ok == false
-        health.brokenRows == [[kind: 'condition', id: '4', setting: 'rDev_4', text: 'Switch is on']]
+        health.brokenRows == [[kind: 'condition', id: '4', setting: 'rDev_4', text: '**Broken Condition**']]
         health.issues == ["Rule Machine marks 1 row(s) on the rule's page (brokenRows) but does not call the rule broken; an update that marks no new row is allowed."]
         renders.isEmpty()
     }
@@ -1215,8 +1220,8 @@ class NativeDocumentsSpec extends ToolSpecBase {
         health.broken == false
         where:
         label                                              | kind        | setting         | used            | marked
-        'a condition no action or expression uses'         | 'condition' | 'rDev_4'        | 'rDev_2'        | [kind: 'condition', id: '2', setting: 'rDev_2', text: 'two']
-        'a trigger picker for a row not yet added'         | 'trigger'   | 'tDev9'         | 'tDev5'         | [kind: 'trigger', id: '5', setting: 'tDev5', text: 'Switch changed']
+        'a condition no action or expression uses'         | 'condition' | 'rDev_4'        | 'rDev_2'        | [kind: 'condition', id: '2', setting: 'rDev_2', text: '**Broken Condition**']
+        'a trigger picker for a row not yet added'         | 'trigger'   | 'tDev9'         | 'tDev5'         | [kind: 'trigger', id: '5', setting: 'tDev5', text: '**Broken Trigger**']
         'an action row outside the action list'            | 'action'    | 'onOffSwitch.8' | 'onOffSwitch.3' | [kind: 'action', id: '3', setting: 'onOffSwitch.3']
     }
 
@@ -1229,7 +1234,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         def health = script.toolGetRuleDocument([ruleId: 42, sections: []]).health
         then:
         health.broken == false
-        health.brokenRows == [[kind: 'condition', id: '4', setting: 'rDev_4', text: 'Switch is on']]
+        health.brokenRows == [[kind: 'condition', id: '4', setting: 'rDev_4', text: '**Broken Condition**']]
     }
 
     def 'an update whose compiled state cannot be read is refused before its backup and any write, though its broken check answers'() {
@@ -1691,6 +1696,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
     def 'a #what read masks its rows from the reads it already makes (#gets settings reads)'() {
         given:
         nativeState.capabsfalse = ['4': 'cam http://192.0.2.1/?apikey=N15KEY is on']
+        lineTexts = ['conditionLabelN:4:false': 'cam http://192.0.2.1/?apikey=N15KEY is on']
         when:
         def document = script.toolGetRuleDocument(args)
         then:
@@ -2323,7 +2329,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
         then:
         result.success == true
-        result.brokenRowsBefore == [[kind: 'condition', id: '4', setting: 'rDev_4', text: 'Switch is on'], [kind: 'action', id: null, text: "IF (**Broken Condition**) Log: 'gated'"]]
+        result.brokenRowsBefore == [[kind: 'condition', id: '4', setting: 'rDev_4', text: '**Broken Condition**'], [kind: 'action', id: null, text: "IF (**Broken Condition**) Log: 'gated'"]]
     }
 
     def 'an update reads the rule labels once before its write and runs no second health check for its read-back'() {

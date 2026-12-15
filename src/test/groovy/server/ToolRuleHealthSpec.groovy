@@ -154,7 +154,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         then:
         h.broken == true
         h.ok == false
-        h.brokenRows == [[kind: 'trigger', id: '1', setting: 'tDev1', text: 'Porch turns on']]
+        h.brokenRows == [[kind: 'trigger', id: '1', setting: 'tDev1', text: '**Broken Trigger**']]
         h.issues == ["Rule Machine marks this rule broken: a trigger, condition or action refers to something that is gone; brokenRows lists the rows its page marks."]
         count('/installedapp/configure/json/100') == 0
     }
@@ -175,9 +175,9 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         def rows = script._rmCheckRuleHealth(100).brokenRows
 
         then: "triggers, then conditions, then actions, each by its own id; an action's stored row is a map, so it carries no text"
-        rows == [[kind: 'trigger', id: '2', setting: 'tDev2', text: 'A turns on'],
-                 [kind: 'trigger', id: '3', setting: 'tDev3', text: 'B turns on'],
-                 [kind: 'condition', id: '1', setting: 'rDev_1', text: 'C is on'],
+        rows == [[kind: 'trigger', id: '2', setting: 'tDev2', text: '**Broken Trigger**'],
+                 [kind: 'trigger', id: '3', setting: 'tDev3', text: '**Broken Trigger**'],
+                 [kind: 'condition', id: '1', setting: 'rDev_1', text: '**Broken Condition**'],
                  [kind: 'action', id: '1', setting: 'onOffSwitch.1']]
     }
 
@@ -190,7 +190,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
               setting('relDevice_4', 'capability.switch', []), setting('notify', 'capability.notification', [])])
 
         expect: "only the dead picker of a row the rule holds, in a kind its labels mark, counts"
-        script._rmCheckRuleHealth(100).brokenRows == [[kind: 'trigger', id: '2', setting: 'tDev2', text: 'B turns on']]
+        script._rmCheckRuleHealth(100).brokenRows == [[kind: 'trigger', id: '2', setting: 'tDev2', text: '**Broken Trigger**']]
     }
 
     def "an action setting whose base name holds digits or underscores is an action, and an unknown name is no trigger"() {
@@ -203,7 +203,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
               setting('relDevice_2', 'capability.switch', [])])
 
         expect:
-        script._rmCheckRuleHealth(100).brokenRows == [[kind: 'condition', id: '2', setting: 'relDevice_2', text: 'C is on'],
+        script._rmCheckRuleHealth(100).brokenRows == [[kind: 'condition', id: '2', setting: 'relDevice_2', text: '**Broken Condition**'],
                                                       [kind: 'action', id: '3', setting: 'foo2.3'],
                                                       [kind: 'action', id: '4', setting: 'a_b.4']]
     }
@@ -387,8 +387,8 @@ class ToolRuleHealthSpec extends ToolSpecBase {
               setting('tDev1', 'capability.temperatureMeasurement', [])])
 
         expect:
-        script._rmCheckRuleHealth(100).brokenRows == [[kind: 'trigger', id: '1', setting: 'reltDevice1', text: 'Temp above Other'],
-                                                      [kind: 'trigger', id: '1', setting: 'tDev1', text: 'Temp above Other']]
+        script._rmCheckRuleHealth(100).brokenRows == [[kind: 'trigger', id: '1', setting: 'reltDevice1', text: '**Broken Trigger**'],
+                                                      [kind: 'trigger', id: '1', setting: 'tDev1', text: '**Broken Trigger**']]
     }
 
     def "a condition whose device was deleted is a marked row, not a broken rule: broken stays Rule Machine's own false"() {
@@ -403,9 +403,26 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         then:
         h.broken == false
         h.ok == false
-        h.brokenRows == [[kind: 'condition', id: '1', setting: 'rDev_1', text: 'C is on'], [kind: 'action', id: null, text: "IF (**Broken Condition**) Log: 'gated'"]]
+        h.brokenRows == [[kind: 'condition', id: '1', setting: 'rDev_1', text: '**Broken Condition**'], [kind: 'action', id: null, text: "IF (**Broken Condition**) Log: 'gated'"]]
         h.issues == ["Rule Machine marks 2 row(s) on the rule's page (brokenRows) but does not call the rule broken; an update that marks no new row is allowed."]
         h.checkErrors == []
+    }
+
+    def "a marked row found by id reads Rule Machine's current text, never the stored one, and leaves the other marked line its own"() {
+        given: "trigger 1 names one live renamed device and one deleted; trigger 2 uses a deleted variable; the stored texts name the old device"
+        ruleBroken = true
+        lineTexts = ['1:true': given]
+        labels.trigger = 'Variable gone ' + marker('Trigger') + '<br>New lamp turns on ' + marker('Trigger')
+        seed(100, [capabstrue: ['1': 'Old lamp turns on', '2': 'Old variable']], [:], [setting('tDev1', 'capability.switch', [])])
+
+        expect:
+        script._rmCheckRuleHealth(100).brokenRows == [[kind: 'trigger', id: null, text: 'Variable gone **Broken Trigger**'],
+                                                      [kind: 'trigger', id: '1', setting: 'tDev1'] + shown]
+
+        where:
+        given                                                                              | shown
+        "New lamp turns on <span class='text-hubitat-danger'>**Broken Trigger**</span>"    | [text: 'New lamp turns on **Broken Trigger**']
+        null                                                                               | [:]
     }
 
     def "a condition only a ticked Conditional Trigger on a held trigger uses counts, though inUseConds leaves it out"() {
@@ -423,7 +440,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
 
         then:
         h.broken == false
-        h.brokenRows == [[kind: 'condition', id: '1', setting: 'rDev_1', text: 'C is on']]
+        h.brokenRows == [[kind: 'condition', id: '1', setting: 'rDev_1', text: '**Broken Condition**']]
         h.checkErrors == []
     }
 
