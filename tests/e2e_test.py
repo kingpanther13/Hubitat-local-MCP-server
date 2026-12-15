@@ -8986,13 +8986,18 @@ def updated() {}
             assert "e2e-cookie-value" not in json.dumps(plain), "the cookie local leaked through the rule's page"
             local_rows = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": []}).get("localVariables") or []
             assert [(row.get("name"), row.get("redacted")) for row in local_rows] == [("e2eSessionCookie", True)], local_rows
-            # A local named like a Token action's position setting is the user's own, so it is masked too.
-            self._rm_update(app_id, [native_change("variable", operation="create", name="valToken.1", type="string", value="E2E_VT_LOCAL")])
-            vt_row = next((row for row in self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": []}).get("localVariables") or []
-                           if row.get("name") == "valToken.1"), None)
-            assert vt_row is not None and vt_row.get("value") is None and vt_row.get("redacted") is True, vt_row
+            # Rule Machine's own page accepts a dot in a local's name, so a local can be named like a Token action's position
+            # setting; its value is masked. The page leaves a Boolean's true/false options on the text value input.
+            page = self._rm_open(app_id, "selectActions")
+            page = self._rm_submit(app_id, page, control=next(row for row in page["controls"] if row.get("name") == "moreVar"))
+            for fields in ({"hbVar": "valToken.1"}, {"varType": "String"}, {"varValue": "E2E_VT_LOCAL"}):
+                page = self._rm_submit(app_id, page, fields=fields)
+            vt_read = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": []})
+            vt_row = next((row for row in vt_read.get("localVariables") or [] if row.get("name") == "valToken.1"), None)
+            assert vt_row == {"name": "valToken.1", "type": "string", "value": None, "redacted": True}, vt_read
             vt_page = self.client.call_tool("hub_get_app_config", {"appId": str(app_id)})
-            assert "E2E_VT_LOCAL" not in json.dumps(vt_page), "the valToken.1 local leaked through the rule's page"
+            vt_form = self._rm_open(app_id, "selectActions")
+            assert "E2E_VT_LOCAL" not in json.dumps([vt_page, vt_form]), "the valToken.1 local leaked through a page or form"
             # A URL in a local's value has its secret query value masked as the same URL in settings is, in hub_get_rule's
             # localVariables and in the App Status appState.
             self._rm_update(app_id, [native_change("variable", operation="create", name="e2eNote", type="string", value="http://x.invalid/?token=E2E_QTOK")])
