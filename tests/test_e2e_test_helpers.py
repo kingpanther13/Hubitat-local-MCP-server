@@ -4249,8 +4249,8 @@ class _DriverPagesClient:
             return self.broken
         start = int(args["cursor"] or 0)
         if start == self.fail_at:
-            return {"drivers": [], "count": 0, "source": "unavailable"}
-        out = {"drivers": self.rows[start:start + 2], "source": "hub_api"}
+            return {"success": False, "error": "Could not read the driver catalog from the hub: x.", "note": "Retry."}
+        out = {"drivers": self.rows[start:start + 2], "count": len(self.rows[start:start + 2])}
         if start + 2 < len(self.rows):
             out["nextCursor"] = str(start + 2)
         return out
@@ -4270,9 +4270,9 @@ def test_driver_catalog_pages_from_an_empty_cursor_and_joins_every_page():
 
 
 @pytest.mark.parametrize("broken", [{"responseTooLarge": True, "truncated": True},
-                                    {"drivers": [], "source": "unavailable"},
-                                    {"drivers": [], "source": "hub_api_raw", "rawResponse": "<html>"},
-                                    {"drivers": [], "note": "Empty response from hub API"}])
+                                    {"success": False, "error": "Could not read the Drivers Code list from the hub: x."},
+                                    {"drivers": [], "success": False},
+                                    {"note": "no drivers key"}])
 def test_driver_catalog_refuses_a_page_that_is_not_a_successful_read(broken):
     with pytest.raises(AssertionError, match="driver catalog read failed"):
         _driver_catalog_runner(_DriverPagesClient([], broken=broken))._driver_catalog()
@@ -4280,7 +4280,7 @@ def test_driver_catalog_refuses_a_page_that_is_not_a_successful_read(broken):
 
 def test_driver_catalog_refuses_a_failed_later_page_instead_of_returning_the_earlier_rows():
     client = _DriverPagesClient([{"id": i, "name": f"D{i}"} for i in range(5)], fail_at=2)
-    with pytest.raises(AssertionError, match="source='unavailable'"):
+    with pytest.raises(AssertionError, match="driver catalog read failed"):
         _driver_catalog_runner(client)._driver_catalog("all")
 
 
@@ -4290,8 +4290,8 @@ def test_driver_catalog_reads_the_user_list_by_default_from_an_empty_cursor():
     assert client.args == [{"include": "user", "cursor": ""}]
 
 
-@pytest.mark.parametrize("page", [{"drivers": {"1": "Mine"}, "source": "hub_api"},
-                                  {"drivers": ["Mine"], "source": "hub_api"}])
+@pytest.mark.parametrize("page", [{"drivers": {"1": "Mine"}},
+                                  {"drivers": ["Mine"]}])
 def test_driver_catalog_refuses_rows_that_are_not_driver_objects(page):
     with pytest.raises(AssertionError, match="driver catalog"):
         _driver_catalog_runner(_DriverPagesClient([], broken=page))._driver_catalog()
@@ -4300,7 +4300,7 @@ def test_driver_catalog_refuses_rows_that_are_not_driver_objects(page):
 def test_driver_catalog_stops_when_next_cursor_never_ends():
     class Endless:
         def call_tool(self, name, arguments):
-            return {"drivers": [{"id": 1}], "source": "hub_api", "nextCursor": "1"}
+            return {"drivers": [{"id": 1}], "nextCursor": "1"}
     with pytest.raises(AssertionError, match="never ended"):
         _driver_catalog_runner(Endless())._driver_catalog("all")
 

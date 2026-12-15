@@ -2015,14 +2015,14 @@ class TestRunner:
     def _driver_catalog(self, include: str = "user") -> list[dict]:
         """Every hub_list_drivers row, read page by page from cursor "" so a large catalog never
         reaches the response-size guard. A page that is not a successful hub read raises: a failed
-        read answers drivers=[] with a different or missing source, which is not 'driver absent'."""
+        read answers success:false with no drivers list, which is not 'driver absent'."""
         rows: list[dict] = []
         cursor = ""
         for _ in range(200):
             page = self.client.call_tool("hub_read_apps_code", {
                 "tool": "hub_list_drivers", "args": {"include": include, "cursor": cursor}})
-            assert isinstance(page.get("drivers"), list) and page.get("source") == "hub_api", \
-                f"driver catalog read failed (source={page.get('source')!r}) -- this is NOT 'driver absent': {page}"
+            assert isinstance(page.get("drivers"), list) and page.get("success") is not False, \
+                f"driver catalog read failed -- this is NOT 'driver absent': {page}"
             assert all(isinstance(d, dict) for d in page["drivers"]), \
                 f"driver catalog rows are not objects: {page['drivers'][:3]}"
             rows += page["drivers"]
@@ -12733,7 +12733,8 @@ def updated() {}
             # version counter, and be readable back via hub_get_source.
             # The endpoint URL built from a GString is source code, never a token, so Hide access tokens leaves it alone.
             callback_line = 'def e2eCallbackUrl() { return "http://h/x?accessToken=${state.accessToken}&a=1" }'
-            source_v2 = source_v1.replace("UPDATE-LEG-MARKER-V1", "UPDATE-LEG-MARKER-V2") + "\n" + callback_line + "\n"
+            # An emoji takes two offset units; a chunk boundary inside it leaves it whole in the chunk it starts in.
+            source_v2 = source_v1.replace("UPDATE-LEG-MARKER-V1", "UPDATE-LEG-MARKER-V2") + "\n" + callback_line + "\n// \U0001F600 end\n"
             updated = self.client.call_tool("hub_manage_code", {
                 "tool": "hub_update_app",
                 "args": {"appId": code_app_id, "source": source_v2,
@@ -12762,6 +12763,12 @@ def updated() {}
             version_after = int(after["version"])
             assert version_after > version_before, \
                 f"version did not advance after update ({version_before} -> {version_after})"
+            # In UTF-16 units, as offsets count.
+            cut = len(source_v2[:source_v2.index("\U0001F600")].encode("utf-16-le")) // 2 + 1
+            head, tail = (self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_source", "args": {
+                "type": "app", "id": code_app_id, "offset": offset, "length": 2}}) for offset in (cut - 2, cut + 1))
+            assert head.get("source") == " \U0001F600" and head.get("nextOffset") == cut + 1, f"chunk ending inside the emoji: {head}"
+            assert tail.get("source") == " e", f"chunk after the emoji: {tail}"
 
             print("    [PHASE] APP_CODE_UPDATE compiler rejection")
             # Leg 2: compile error -- the hub's verbatim compiler text must ride back in
@@ -13602,6 +13609,13 @@ def updated() {}
             f"no built-in app type surfaced -- appsList enrichment likely failed: {result.get('note')}"
         assert any(a.get("system") is False for a in apps), \
             f"no community app type surfaced: {apps}"
+        assert "source" not in result and "rawResponse" not in result, f"scope='types' kept a fallback marker: {sorted(result)}"
+        # Arguments only scope='instances' reads, and an unknown scope, are refused before any read.
+        self._expect_tool_refusal("hub_list_apps", {"scope": "types", "filter": "user"},
+                                  "filter applies only to scope='instances'")
+        self._expect_tool_refusal("hub_list_apps", {"scope": "types", "includeHidden": True},
+                                  "includeHidden applies only to scope='instances'")
+        self._expect_tool_refusal("hub_list_apps", {"scope": "everything"}, "scope must be 'instances' or 'types'")
 
         # #5: the menu tab is wired through -- at least one type (built-in types reliably
         # declare one on tab-aware firmware) reports a recognized Apps/Automations/Integrations
@@ -15504,6 +15518,58 @@ def updated() {}
         assert src.get("chunkLength", 0) <= 30000 and src.get("hasMore") is True \
             and src.get("totalLength", 0) > 30000, \
             f"hub_get_source default chunk: {({k: src.get(k) for k in ('chunkLength', 'hasMore', 'totalLength')})}"
+        assert src.get("type") == "app" and src.get("id") == str(child["id"]) and src.get("name") == "MCP Rule" \
+            and src.get("version") is not None, \
+            f"hub_get_source shape: {({k: v for k, v in src.items() if k != 'source'})}"
+        app_id = str(child["id"])
+        # Only the offset-0 read writes the File Manager copy, so an edit to it survives a later chunk read.
+        copy_name = src.get("sourceFile")
+        assert copy_name == f"mcp-source-app-{app_id}.groovy", f"offset-0 read of a long source named no saved copy: {copy_name!r}"
+        try:
+            edited = "// E2E edited copy"
+            wr = self.client.call_tool("hub_manage_files", {"tool": "hub_write_file", "args": {
+                "fileName": copy_name, "content": edited, "confirm": True}})
+            assert wr.get("success") is True, f"could not edit the saved copy: {wr}"
+            # The second chunk overlaps the first by 100 characters, so a chunk cut from the wrong place shows.
+            later = self.client.call_tool("hub_get_source", {"type": "app", "id": app_id, "offset": 29900})
+            assert later.get("offset") == 29900 and later.get("source", "")[:100] == src["source"][29900:30000] and "sourceFile" not in later, \
+                f"second chunk: {({k: v for k, v in later.items() if k != 'source'})}"
+            rd = self.client.call_tool("hub_manage_files", {"tool": "hub_read_file", "args": {"fileName": copy_name}})
+            assert (rd.get("content") or "").strip() == edited, f"a later chunk read rewrote the edited copy: {(rd.get('content') or '')[:80]!r}"
+        finally:
+            try:
+                self.client.call_tool("hub_manage_files", {"tool": "hub_delete_file", "args": {"fileName": copy_name, "confirm": True}})
+            except Exception as exc:
+                print(f"    [WARN] saved copy cleanup failed (delete {copy_name}): {exc}")
+            # The overwrite and the delete each took a backup copy.
+            stem = f"mcp-source-app-{app_id}_backup_"
+            for nm in [n for n in self._list_all_file_names(stem)[0] if isinstance(n, str) and n.startswith(stem)]:
+                try:
+                    self.client.call_tool("hub_manage_files", {"tool": "hub_delete_file", "args": {"fileName": nm, "confirm": True}})
+                except Exception as exc:
+                    print(f"    [WARN] could not delete {nm}: {exc}")
+        # The hub does not share built-in code, and an ID it does not have is refused with the list tool to use.
+        types = self.client.call_tool("hub_list_apps", {"scope": "types", "nameFilter": "Rule Machine"})
+        built_in = next(a for a in types.get("apps") or [] if a.get("isBuiltIn"))
+        drivers = self.client.call_tool("hub_list_drivers", {"include": "all", "nameFilter": "Virtual Switch"})
+        sys_driver = next(d for d in drivers.get("drivers") or [] if d.get("bucket") != "user")
+        for args, expected, recovery in (
+                ({"type": "app", "id": str(built_in["id"])}, "built-in", "isBuiltIn=false"),
+                ({"type": "driver", "id": str(sys_driver["id"])}, "built-in", "hub_list_drivers"),
+                ({"type": "app", "id": "999999"}, "was found", "hub_list_apps"),
+                ({"type": "driver", "id": "999999"}, "Could not read driver ID 999999", "hub_list_drivers"),
+                ({"type": "library", "id": "999999"}, "was found", "hub_list_libraries")):
+            refused = self.client.call_tool_failure("hub_get_source", args)
+            assert expected in refused.get("error", "") and recovery in refused.get("note", ""), (args, refused)
+        self._expect_tool_refusal("hub_get_source", {"type": "app", "id": "abc"}, "id must be a positive integer")
+        # Out-of-range chunk bounds are refused before the hub is read or any File Manager copy is written.
+        for bad, needle in (({"length": -1}, "length must be an integer of at least 1"),
+                            ({"length": 0}, "length must be an integer of at least 1"),
+                            ({"offset": -5}, "offset must be an integer of at least 0")):
+            self._expect_tool_refusal("hub_get_source", {"type": "app", "id": app_id, **bad}, needle)
+        past_end = self.client.call_tool("hub_get_source", {"type": "app", "id": app_id, "offset": src["totalLength"] + 10})
+        assert past_end.get("source") == "" and past_end.get("hasMore") is False and "sourceFile" not in past_end, \
+            f"offset past the end: {({k: v for k, v in past_end.items() if k != 'source'})}"
         name = f"{PREFIX}chunk.txt"
         try:
             wr = self.client.call_tool("hub_manage_files", {"tool": "hub_write_file", "args": {
@@ -16289,16 +16355,11 @@ def updated() {}
         result = self.client.call_tool("hub_list_libraries")
         libs = result if isinstance(result, list) else result.get("libraries", [])
         assert isinstance(libs, list), "hub_list_libraries did not return a list"
-        source = result.get("source") if isinstance(result, dict) else None
-        # The assertions below require the hub's library API to return its populated JSON-array
-        # shape (source == "hub_api"). The degraded shapes (hub_api_raw / unavailable) return an
-        # empty list, so requiring hub_api here turns a genuinely-unreadable library API into a
-        # clear failure. level99's hub returns the array today.
-        assert source == "hub_api", (
-            f"hub_list_libraries did not return the populated hub API shape (source={source!r})"
-        )
+        # An unreadable library list is success:false, never an empty list.
+        assert isinstance(result, dict) and result.get("success") is not False, f"hub_list_libraries failed: {result}"
         for lib in libs:
             assert "id" in lib and "name" in lib, "library summary missing id/name"
+            assert "usedByAppTypes" in lib and "usedByDeviceTypes" in lib and "lastModified" in lib, f"library row lacks the hub's usedBy fields: {lib}"
             assert "source" not in lib, "hub_list_libraries should omit source (read it via hub_get_source)"
         # The package ships no libraries since issue #522 (the parent is installed with them
         # inlined): a fresh hub lists none of ours, a hub upgraded from 4.6.0 still carries the old
@@ -16314,6 +16375,9 @@ def updated() {}
         assert readback.get("source"), f"library {lib['id']} read back empty"
         assert readback.get("version") is not None and readback.get("version") == lib.get("version"), \
             f"library source/list versions differ: source={readback.get('version')}, list={lib.get('version')}"
+        assert readback.get("type") == "library" and readback.get("id") == str(lib["id"]) \
+            and readback.get("name") == lib.get("name") and readback.get("namespace") == lib.get("namespace"), \
+            f"library source read names a different library: {({k: v for k, v in readback.items() if k != 'source'})}"
 
     def _hub_fw_at_least(self, version: str) -> bool:
         """Whether the hub's firmware is at least `version` (dotted numbers), from one cached hub_get_info."""

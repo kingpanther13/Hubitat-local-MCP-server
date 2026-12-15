@@ -3588,7 +3588,7 @@ Write tools (`hub_create_library`, `hub_update_library`, `hub_delete_item` with 
 }
 ```
 
-**Expected**: AI calls `hub_read_apps_code(tool='hub_get_source', args={type:'library', id:'999999'})`. Result: `{success:false, error:'...not found...'}` or similar. AI reports the error clearly and suggests using hub2/userLibraries or the Hubitat web UI (FOR DEVELOPERS > Libraries code) to find valid library IDs.
+**Expected**: AI calls `hub_read_apps_code(tool='hub_get_source', args={type:'library', id:'999999'})`. Result: `success:false` with error `No library code with ID 999999 was found on the hub.` and a note naming `hub_list_libraries`. AI reports the error clearly and suggests `hub_list_libraries` to find valid library IDs.
 
 ### T508 — hub_delete_item (type=library) refuses when the pre-delete backup fails
 

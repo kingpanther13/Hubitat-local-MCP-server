@@ -6,13 +6,13 @@ import support.ToolSpecBase
  * Spec for the library management tools in the hub_read_apps_code
  * (hub_get_source) and hub_manage_code (create/update/delete) gateways:
  *
- * - toolGetLibrarySource   -> hub_get_source (type:library)
+ * - toolGetSource (type:library) -> hub_get_source; the app/driver cases are in ToolAppsDriversSpec
  * - toolCreateLibrary -> hub_create_library
  * - toolUpdateLibraryCode  -> hub_update_library
  * - toolDeleteItem (type=library) -> hub_delete_item
  *
  * Hub API contracts verified here:
- *   GET  /library/list/single/data/<id>  -- returns [{id, version, source, name, namespace, ...}]
+ *   GET  /library/list/single/data/<id>  -- returns [{id, version, source, name, namespace, ...}]; [] for an unknown id
  *   POST /library/saveOrUpdateJson       -- JSON body {id, source, version}; returns {success, message, id, version}
  *   GET  /library/edit/deleteJson/<id>   -- returns {success: true, message: null}
  *
@@ -56,9 +56,9 @@ def helperMethod() { return "ok" }
         stateMap.lastBackupTimestamp = 1234567890000L  // matches fixed now()
     }
 
-    // -------- toolGetLibrarySource --------
+    // -------- toolGetSource (type: library) --------
 
-    def "get_library_source throws when Read tools are disabled"() {
+    def "hub_get_source library throws when Read tools are disabled"() {
         given:
         settingsMap.enableRead = false
 
@@ -71,7 +71,7 @@ def helperMethod() { return "ok" }
     }
 
     @spock.lang.Unroll
-    def "get_library_source via dispatch returns an isError validation result when Read tools disabled (useGateways=#useGateways)"() {
+    def "hub_get_source library via dispatch returns an isError validation result when Read tools disabled (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         settingsMap.enableRead = false
@@ -88,20 +88,20 @@ def helperMethod() { return "ok" }
         useGateways << [true, false]
     }
 
-    def "get_library_source throws when libraryId is missing"() {
+    def "hub_get_source library throws when id is missing"() {
         given:
         enableRead()
 
         when:
-        script.toolGetLibrarySource([:])
+        script.toolGetSource([type: 'library'])
 
         then:
         def ex = thrown(IllegalArgumentException)
-        ex.message.contains('libraryId is required')
+        ex.message.contains('id must be a positive integer')
     }
 
     @spock.lang.Unroll
-    def "get_library_source via dispatch returns isError validation result envelope when libraryId missing (useGateways=#useGateways)"() {
+    def "hub_get_source library via dispatch returns isError validation result envelope when id missing (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         enableRead()
@@ -111,13 +111,13 @@ def helperMethod() { return "ok" }
 
         then:
         response.result.isError == true
-        mcpDriver.parseInner(response).error.contains('libraryId is required')
+        mcpDriver.parseInner(response).error.contains('id must be a positive integer')
 
         where:
         useGateways << [true, false]
     }
 
-    def "get_library_source returns source and metadata for a known library"() {
+    def "hub_get_source library returns source and metadata for a known library"() {
         given:
         enableRead()
         hubGet.register('/library/list/single/data/42') { params ->
@@ -125,11 +125,11 @@ def helperMethod() { return "ok" }
         }
 
         when:
-        def result = script.toolGetLibrarySource([libraryId: '42'])
+        def result = script.toolGetSource([type: 'library', id: '42'])
 
         then:
         result.success == true
-        result.libraryId == '42'
+        result.id == '42'
         result.version == 1
         result.name == 'TestLib'
         result.namespace == 'level99'
@@ -137,10 +137,15 @@ def helperMethod() { return "ok" }
         result.offset == 0
         result.hasMore == false
         result.source != null
+
+        and: 'only the safe record fields ride along, never the rest of the hub record'
+        result.type == 'library'
+        result.keySet() == ['success', 'type', 'id', 'name', 'namespace', 'version', 'source',
+                            'totalLength', 'offset', 'chunkLength', 'hasMore'] as Set
     }
 
     @spock.lang.Unroll
-    def "get_library_source via dispatch returns source and metadata for a known library (useGateways=#useGateways)"() {
+    def "hub_get_source library via dispatch returns source and metadata for a known library (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         enableRead()
@@ -154,7 +159,7 @@ def helperMethod() { return "ok" }
         !response.result.isError
         def inner = mcpDriver.parseInner(response)
         inner.success == true
-        inner.libraryId == '42'
+        inner.id == '42'
         inner.version == 1
         inner.name == 'TestLib'
         inner.namespace == 'level99'
@@ -167,22 +172,22 @@ def helperMethod() { return "ok" }
         useGateways << [true, false]
     }
 
-    def "get_library_source returns error when library not found"() {
+    def "hub_get_source library returns error when library not found"() {
         given:
         enableRead()
         hubGet.register('/library/list/single/data/999') { params -> '[]' }
 
         when:
-        def result = script.toolGetLibrarySource([libraryId: '999'])
+        def result = script.toolGetSource([type: 'library', id: '999'])
 
         then:
         result.success == false
-        result.error.contains('999')
-        result.error.toLowerCase().contains('not found')
+        result.error == 'No library code with ID 999 was found on the hub.'
+        result.note.contains('hub_list_libraries')
     }
 
     @spock.lang.Unroll
-    def "get_library_source via dispatch returns success=false envelope when library not found (useGateways=#useGateways)"() {
+    def "hub_get_source library via dispatch returns success=false envelope when library not found (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         enableRead()
@@ -196,28 +201,47 @@ def helperMethod() { return "ok" }
         response.result.isError == true
         def inner = mcpDriver.parseInner(response)
         inner.success == false
-        inner.error.contains('999')
-        inner.error.toLowerCase().contains('not found')
+        inner.error == 'No library code with ID 999 was found on the hub.'
+        inner.note.contains('hub_list_libraries')
 
         where:
         useGateways << [true, false]
     }
 
-    def "get_library_source returns error on empty hub response"() {
+    def "hub_get_source library with an id but no source says the hub returned none"() {
+        given:
+        enableRead()
+        hubGet.register('/library/list/single/data/42') { params -> '[{"id":42,"version":1,"name":"TestLib","namespace":"ns","type":"usr","private":false,"source":""}]' }
+
+        when:
+        def result = script.toolGetSource([type: 'library', id: '42'])
+        def response = mcpDriver.callTool('hub_get_source', [type: 'library', id: '42'])
+
+        then:
+        result.success == false
+        result.error == 'The hub returned no source for library ID 42 (TestLib).'
+        result.note.contains('Libraries Code')
+        !result.error.contains('built-in')
+        response.result.isError == true
+        mcpDriver.parseInner(response).error == result.error
+    }
+
+    def "hub_get_source library returns error on empty hub response"() {
         given:
         enableRead()
         hubGet.register('/library/list/single/data/42') { params -> null }
 
         when:
-        def result = script.toolGetLibrarySource([libraryId: '42'])
+        def result = script.toolGetSource([type: 'library', id: '42'])
 
         then:
         result.success == false
-        result.error.contains('Empty response')
+        result.error.contains('empty response')
+        result.note.contains('Retry')
     }
 
     @spock.lang.Unroll
-    def "get_library_source via dispatch returns success=false envelope on empty hub response (useGateways=#useGateways)"() {
+    def "hub_get_source library via dispatch returns success=false envelope on empty hub response (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         enableRead()
@@ -231,13 +255,14 @@ def helperMethod() { return "ok" }
         response.result.isError == true
         def inner = mcpDriver.parseInner(response)
         inner.success == false
-        inner.error.contains('Empty response')
+        inner.error.contains('empty response')
+        inner.note.contains('Retry')
 
         where:
         useGateways << [true, false]
     }
 
-    def "get_library_source saves full source to File Manager and returns chunk when source exceeds 64KB"() {
+    def "hub_get_source library saves full source to File Manager and returns chunk when source exceeds 64KB"() {
         given:
         enableRead()
         // Build a source string slightly over the 64000-char chunk limit
@@ -252,7 +277,7 @@ def helperMethod() { return "ok" }
         }
 
         when:
-        def result = script.toolGetLibrarySource([libraryId: '10'])
+        def result = script.toolGetSource([type: 'library', id: '10'])
 
         then:
         result.success == true
@@ -265,7 +290,7 @@ def helperMethod() { return "ok" }
     }
 
     @spock.lang.Unroll
-    def "get_library_source via dispatch saves full source to File Manager and returns chunk when source exceeds 64KB (useGateways=#useGateways)"() {
+    def "hub_get_source library via dispatch saves full source to File Manager and returns chunk when source exceeds 64KB (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         enableRead()
@@ -297,7 +322,7 @@ def helperMethod() { return "ok" }
         useGateways << [true, false]
     }
 
-    def "get_library_source respects offset and length for chunked reading"() {
+    def "hub_get_source library respects offset and length for chunked reading"() {
         given:
         enableRead()
         def source = 'A' * 200
@@ -305,7 +330,7 @@ def helperMethod() { return "ok" }
         hubGet.register('/library/list/single/data/5') { params -> libJson }
 
         when:
-        def result = script.toolGetLibrarySource([libraryId: '5', offset: 100, length: 50])
+        def result = script.toolGetSource([type: 'library', id: '5', offset: 100, length: 50])
 
         then:
         result.success == true
@@ -317,7 +342,7 @@ def helperMethod() { return "ok" }
     }
 
     @spock.lang.Unroll
-    def "get_library_source via dispatch respects offset and length for chunked reading (useGateways=#useGateways)"() {
+    def "hub_get_source library via dispatch respects offset and length for chunked reading (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         enableRead()
@@ -1962,17 +1987,17 @@ def helperMethod() { return "ok" }
 
     // -------- libraryId integer validation (Finding #10) --------
     //
-    // Three tools share the same positive-integer guard for libraryId:
-    // get_library_source, hub_update_library, delete_library.
+    // Three tools refuse the same non-positive-integer ids: hub_get_source (its `id`),
+    // hub_update_library (libraryId) and hub_delete_item.
     // All three should reject the same bad-input cases identically.
 
     @spock.lang.Unroll
-    def "get_library_source rejects invalid libraryId: #description"() {
+    def "hub_get_source library rejects invalid id: #description"() {
         given:
         enableRead()
 
         when:
-        script.toolGetLibrarySource([libraryId: badId])
+        script.toolGetSource([type: 'library', id: badId])
 
         then:
         def ex = thrown(IllegalArgumentException)
@@ -1987,7 +2012,7 @@ def helperMethod() { return "ok" }
     }
 
     @spock.lang.Unroll
-    def "get_library_source via dispatch returns isError validation result envelope for invalid libraryId '#badId' (useGateways=#useGateways)"() {
+    def "hub_get_source library via dispatch returns isError validation result envelope for invalid id '#badId' (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         enableRead()

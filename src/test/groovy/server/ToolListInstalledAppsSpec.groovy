@@ -5,7 +5,8 @@ import support.ToolSpecBase
 
 /**
  * Spec for toolListInstalledApps (libraries/mcp-code-management-lib.groovy).
- * Tool: hub_list_apps with scope:"instances" (the merged-in former hub_list_installed_apps).
+ * Tool: hub_list_apps with scope:"instances" (the default), routed by toolListApps; its scope checks
+ * and scope:"types" are in ToolAppsDriversSpec.
  * Gateway: hub_read_apps_code -> hub_list_apps.
  *
  * Covers: gate-throw, golden path flattening with parentId wiring and the
@@ -59,6 +60,20 @@ class ToolListInstalledAppsSpec extends ToolSpecBase {
 
         where:
         useGateways << [true, false]
+    }
+
+    def "hub_list_apps without a scope lists instances, and filter and includeHidden are accepted there"() {
+        given:
+        hubGet.register('/hub2/appsList') { params ->
+            JsonOutput.toJson([apps: [[data: [id: 10, name: 'Hidden', type: 'X', user: true, hidden: true], children: []]]])
+        }
+
+        when:
+        def result = script.toolListApps([filter: 'user', includeHidden: true])
+
+        then:
+        result.apps*.id == [10]
+        !hubGet.calls.any { it.path == '/hub2/userAppTypes' }
     }
 
     def "golden path: 2-level tree flattens with parentId wiring"() {
