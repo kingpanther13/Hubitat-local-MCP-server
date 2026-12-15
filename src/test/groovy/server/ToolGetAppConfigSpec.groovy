@@ -1650,6 +1650,16 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         'http://o/?token=***redactedSECRET&room=den'            | 'http://o/?token=***redacted (password)***&room=den'
         'http://o/?token=***redacted (password)***SECRET&r=1'  | 'http://o/?token=***redacted (password)***&r=1'
         'GET http://h/x?psw=ab?cd<br>then'                      | 'GET http://h/x?psw=***redacted (password)***<br>then'
+        // A value wrapped in markup is masked inside its tags; a tag after the '=' that wraps nothing is page layout.
+        'cam http://h/?apikey=<b>SECRET</b> is on'              | 'cam http://h/?apikey=<b>***redacted (password)***</b> is on'
+        "http://h/?psw=<span class='x'><i>SECRET&m=1</i></span>" | "http://h/?psw=<span class='x'><i>***redacted (password)***&m=1</i></span>"
+        'http://h/?mode=<b>on</b>'                              | 'http://h/?mode=<b>on</b>'
+        'http://h/?psw=<br>then'                                | 'http://h/?psw=<br>then'
+        '<p>http://h/?psw=<br>then</p>'                         | '<p>http://h/?psw=<br>then</p>'
+        "http://h/?psw=<b style='color:#f00;top:0' id='a'>S</b>" | "http://h/?psw=<b style='color:#f00;top:0' id='a'>***redacted (password)***</b>"
+        // A tag whose own attribute holds a parameter is read, not stepped over.
+        '&nbsp;Endpoint=<a href="http://h/?apikey=SECRET">open</a>' | '&nbsp;Endpoint=<a href="http://h/?apikey=***redacted (password)***">open</a>'
+        '?token=<a href="http://h/?a=1&apikey=SECRET">x</a>'    | '?token=<a href="http://h/?a=1&apikey=***redacted (password)***">x</a>'
         // Every nested query is judged, however deep.
         'http://h/?a=?b=?c=?apikey=SECRET'                      | 'http://h/?a=?b=?c=?apikey=***redacted (password)***'
         'http://h/?a=?b=?c=?d=?e=?apikey=SECRET&room=den'       | 'http://h/?a=?b=?c=?d=?e=?apikey=***redacted (password)***&room=den'

@@ -5576,8 +5576,9 @@ private def _redactAccessTokens(value) {
         // masked whole to the access-token marker, a password marker in it or as all of it included, so a value that only
         // starts with marker text shows nothing after it. A value
         // starting with $ is a Groovy expression in source code (${state.accessToken}), never a token, and masking it
-        // would break the source if it were written back.
-        String masked = text.replaceAll(/(?i)(access_?token=)(?!\*\*\*redacted \(access token\)\*\*\*(?:[&\s"'<>#]|$)|\$)(?:\*\*\*redacted \((?:access token|password)\)\*\*\*|[^&\s"'<>#])++/, '$1' + marker)
+        // would break the source if it were written back. Tags a value is wrapped in (access_token=<b>X</b>) stay,
+        // and a link's own address is searched for its token.
+        String masked = text.replaceAll(/(?i)(access_?token=(?:(?:<(?!(?:br|hr|img|input)\b|[^<>]*[?&;#][^=&;\s"'<>#?]+=)\w[^<>]*>){1,8}(?=[^<>]*<\/))?)(?!\*\*\*redacted \(access token\)\*\*\*(?:[&\s"'<>#]|$)|\$)(?:\*\*\*redacted \((?:access token|password)\)\*\*\*|[^&\s"'<>#])++/, '$1' + marker)
                             .replaceAll(/(?i)("access_?token"\s*:\s*")[^"]*(")/, '$1' + marker + '$2')
         // Once clientTokens appears, every "token" string value in the text is masked: a
         // serialized clientTokens map carries each token under that key, and over-masking is safe.
@@ -10614,7 +10615,8 @@ private Object _ruleSecretsMasked(Object value, Map lock) {
         // after it is read whole. A secret value is masked up to the next '&', '#', whitespace, quote, '<' or '>', so '?'
         // and ';' inside it stay masked (psw=ab?cd, psw=ab;cd); any other value ends at the next '?' or ';', so a nested
         // URL's own query (?next=http://h/?apikey=X) is judged parameter by parameter in the same single pass, at any
-        // depth and in linear time.
+        // depth and in linear time. Tags a value is wrapped in (key=<b>X</b>, as in a
+        // device name) stay and what they hold is judged; a tag with a parameter of its own (a link's address) is scanned instead.
         String text = node.toString()
         // A URL's own password (scheme://user:password@host), run to the authority's last '@' so p@ss is masked whole; a
         // raw '/' in it cannot be told from the path, so that one stays. It runs before the parameter scan, which would otherwise end a
@@ -10625,7 +10627,7 @@ private Object _ruleSecretsMasked(Object value, Map lock) {
         String held = '\u0001'
         if (credentials) text = text.replaceAll(/([A-Za-z][\w+.\-]{0,31}:\/\/[^\s:\/@?#"'<>]*:)[^\s\/?#"'<>]+(?=@)/) { all, pre -> "${pre}${held}".toString() }
         if (credentials) {
-            def pair = text =~ /([?&;#])([^=&;\s"'<>#?]+)=([^&;\s"'<>#?]*)/
+            def pair = text =~ /([?&;#])([^=&;\s"'<>#?]+)=(?:(?:<(?!(?:br|hr|img|input)\b|[^<>]*[?&;#][^=&;\s"'<>#?]+=)\w[^<>]*>){1,8}(?=[^<>]*<\/))?([^&;\s"'<>#?]*)/
             def stop = text =~ /[&\s"'<>#]/
             StringBuilder out = new StringBuilder()
             int pos = 0
@@ -11025,9 +11027,10 @@ Map _rmMarkedRows(handle, Map compiled, List settings) {
     // Each marked line of a label as drawn (a disabled line's closing tags follow its line break and stay with it), with the
     // key it is compared by across a write: the same line without the live values Rule Machine draws in spans of their own
     // ("(off)", " FALSE"), which change with no edit.
+    Closure still = { String line -> line.replaceAll(/\(<span\b[^>]*>(?!\s*\*\*Broken)[^<]*<\/span>\)|<span\b[^>]*>(?!\s*\*\*Broken)[^<]*<\/span>/, '') }
     Map lines = labels.collectEntries { kind, text ->
         [(kind): text.toString().split(/(?i)<br\s*\/?>/)*.findAll(/[^\n]+(?:\n(?:<\/\w+>)+)?/).flatten().findAll { it =~ marker }.collect { line ->
-            [text: line, key: line.replaceAll(/\(<span\b[^>]*>(?!\s*\*\*Broken)[^<]*<\/span>\)|<span\b[^>]*>(?!\s*\*\*Broken)[^<]*<\/span>/, '')].collectEntries { name, drawn ->
+            [text: line, key: still.call(line)].collectEntries { name, drawn ->
                 [(name): _ruleSecretsMasked(drawn, lock)] }
         }]
     }
@@ -11047,6 +11050,7 @@ Map _rmMarkedRows(handle, Map compiled, List settings) {
         if (binds) inUse << setting.value.toString()
     }
     def rows = []
+    Map keys = [:]
     List emptied = []
     settings.each { setting ->
         if (!setting.type?.startsWith('capability') || setting.deviceIds) return
@@ -11065,7 +11069,10 @@ Map _rmMarkedRows(handle, Map compiled, List settings) {
         if (!(id in (held ?: [])*.toString())) return
         Map row = [kind: kind, id: id, setting: setting.name]
         String text = _nmLineText(handle, kind, id)
-        if (text != null) row.text = _ruleSecretsMasked(text, lock)
+        if (text != null) {
+            row.text = _ruleSecretsMasked(text, lock)
+            keys.put(kind + id, _ruleSecretsMasked(still.call(text), lock))
+        }
         rows << row
     }
     rows = rows.unique()
@@ -11074,9 +11081,11 @@ Map _rmMarkedRows(handle, Map compiled, List settings) {
         List free = new ArrayList(found)
         // Each row found by id, however many of its pickers are empty, takes one line: of those that hold its text or, for
         // text of several lines, are part of it, the closest in length (a blank row's bare marker is in every marked line).
+        // Compared without live values, as one can change between the two reads.
         List byId = rows.findAll { it.kind == kind }.unique(false) { it.id }
         byId.findAll { it.text }.each { row ->
-            def taken = free.findAll { it.text.contains(row.text) || row.text.contains(it.text) }.min { Math.abs(it.text.length() - row.text.length()) }
+            String own = keys.get(row.kind + row.id)
+            def taken = free.findAll { it.key.contains(own) || own.contains(it.key) }.min { Math.abs(it.key.length() - own.length()) }
             if (taken) free.remove(taken)
         }
         int extra = found.size() - byId.size()

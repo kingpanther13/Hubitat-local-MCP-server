@@ -10452,17 +10452,18 @@ def updated() {}
             # Only Rule Machine's status span marks a row, so a condition on a device whose own label reads
             # **Broken Pipe** compiles, and so do a condition and a trigger on one whose label holds BROKEN and null,
             # words Rule Machine also prints for its own marking and a missing value. A secret URL parameter in a
-            # device's label reads masked in the document and in the write's per-change label, as in brokenRows.
+            # device's label, wrapped in a tag or not, reads masked in the document and in the write's per-change label, as in brokenRows.
             odd_id, odd_dni, _ = self._rm_disposable_switch("**Broken Pipe**")
-            url_id, url_dni, _ = self._rm_disposable_switch("cam http://192.0.2.1/?apikey=E2EN15KEY")
+            url_id, url_dni, _ = self._rm_disposable_switch("cam http://192.0.2.1/?apikey=E2EN15KEY&psw=<b>E2EN15TAG</b>")
             word_id, word_dni, _ = self._rm_disposable_switch("BROKEN window null zone")
             labelled = self._rm_update(app_id, [self._rm_switch_condition(odd_id), self._rm_switch_condition(url_id),
                                                 self._rm_switch_condition(word_id), self._rm_switch_trigger(word_id)])
             odd, url_cond, word_cond, word_trig = self._rm_ids(labelled)
-            assert "E2EN15KEY" not in json.dumps(labelled.get("results")), labelled.get("results")
+            assert "E2EN15" not in json.dumps(labelled.get("results")), labelled.get("results")
             read_conditions = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["conditions"]}).get("conditions") or {}
             assert "**Broken Pipe**" in str(read_conditions.get(odd)), read_conditions
-            assert "?apikey=***redacted (password)***" in str(read_conditions.get(url_cond)) and "E2EN15KEY" not in json.dumps(read_conditions), read_conditions
+            masked_label = "?apikey=***redacted (password)***&psw=<b>***redacted (password)***</b>"
+            assert masked_label in str(read_conditions.get(url_cond)) and "E2EN15" not in json.dumps(read_conditions), read_conditions
             assert "BROKEN window null zone" in str(read_conditions.get(word_cond)), read_conditions
             self._rm_update(app_id, [native_delete("condition", odd), native_delete("condition", url_cond),
                                      native_delete("condition", word_cond), native_delete("trigger", word_trig)])

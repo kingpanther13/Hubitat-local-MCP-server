@@ -441,6 +441,37 @@ class ToolRuleHealthSpec extends ToolSpecBase {
                                                       [kind: 'trigger', id: '1', setting: 'tDev1', text: '**Broken Trigger**']]
     }
 
+    def "a row found by id takes its own line when a masked device name runs up to its live value"() {
+        given:
+        ruleBroken = true
+        settingsMap.redactCredentials = true
+        Closure line = { String key -> "cam http://h/?apikey=${key}(<span class='text-color'>off</span>) and ".toString() + marker('Trigger') }
+        labels.trigger = line.call('SECRET') + '\nVariable gone ' + marker('Trigger') + '\n'
+        lineTexts = ['1:true': line.call('SECRET')]
+        seed(100, [capabstrue: ['1': 'cam', '2': 'Old variable']], [:], [setting('tDev1', 'capability.switch', [])])
+
+        when:
+        def rows = script._rmCheckRuleHealth(100).brokenRows
+
+        then:
+        rows*.id == [null, '1']
+        rows[0].text == 'Variable gone ' + marker('Trigger')
+        !rows.toString().contains('SECRET')
+    }
+
+    def "a row found by id takes its own line when its live value changes between the two reads"() {
+        given: "the trigger label is read first; the line of trigger 1, read after it, shows a newer value"
+        ruleBroken = true
+        Closure line = { int value -> "Temp(<span class='text-color'>${value}</span>) above ".toString() + marker('Trigger') }
+        labels.trigger = line.call(71) + '\nVariable gone ' + marker('Trigger') + '\n'
+        lineTexts = ['1:true': line.call(72)]
+        seed(100, [capabstrue: ['1': 'Temp above Other', '2': 'Old variable']], [:], [setting('reltDevice1', 'capability.temperatureMeasurement', [])])
+
+        expect:
+        script._rmCheckRuleHealth(100).brokenRows == [[kind: 'trigger', id: null, text: 'Variable gone ' + marker('Trigger')],
+                                                      [kind: 'trigger', id: '1', setting: 'reltDevice1', text: line.call(72)]]
+    }
+
     def "a row found by id masks a secret in its current text while Hide passwords and credentials is #state"() {
         given:
         settingsMap.redactCredentials = redact
