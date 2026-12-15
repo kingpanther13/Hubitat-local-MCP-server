@@ -5655,7 +5655,7 @@ def _responseTooLargeSuggestion(String toolName) {
         case "hub_get_rule":
             return "For a Rule Machine rule or Button Rule, page one section at a time, localVariables included: sections:['localVariables'], cursor:'', limit:20, then follow nextCursor; a smaller limit returns fewer rows per page, and health returns with every page. A Basic Rule's settings come back whole: read them with hub_get_app_config(appId, includeSettings: true)."
         case "hub_get_hub_mesh":
-            return "This tool has no filters or pagination -- the payload is driven by the shared/linked device and hub-variable lists on a large multi-hub mesh. Read the full device inventory via hub_list_devices (which does paginate) instead; note includeToken is off by default and does not affect size."
+            return "Page the shared/linked lists with cursor='' then nextCursor (50 rows of each list per page)."
         default:
             // Default-branch hits are interesting telemetry -- they're the tools we should
             // be adding specific suggestions for. info level so it only surfaces when log
@@ -6091,7 +6091,7 @@ def getGatewayConfig() {
                     hub_get_device: "Inspect one device. Args: deviceId, mode? (summary/configuration/details), sections? (details mode), fields? (configuration/details field selector), cursor? (continue one oversized scalar), dependentsCursor? (page relationships.appsUsing), waitFor? (summary mode: block until an attribute matches). Configuration mode discovers editable fields, saved preferences, driver identity, and read status before an update.",
                     hub_list_device_events: "Recent device events, a time-windowed history (hoursBack, max 168), an absolute bookmark (since -- events after an exact timestamp; round-trip a returned date) with an optional end (until), per-app events (appId), or location and hub events (mode/HSM/hub-variable, reboots/low memory; omit deviceId/appId). Args: deviceId?, appId?, hoursBack?, since?, until?, attribute?, limit?",
                     hub_get_compatible_devices: "Search Hubitat's compatible-device catalog (brands/models + pairing/exclude/factory-reset instructions). Args: query?, brand?, protocol?, deviceType?, includeInstructions?, cursor?",
-                    hub_get_hub_mesh: "Read Hub Mesh (hub-to-hub device/variable sharing on the LAN) as the hub reports it: enabled state, peer hubs (hubList), shared/linked devices + hub variables, sync interval, mode-following hub. Args: includeToken?"
+                    hub_get_hub_mesh: "Read Hub Mesh (hub-to-hub device/variable sharing on the LAN) as the hub reports it: enabled state, peer hubs (hubList), shared/linked devices + hub variables, sync interval, mode-following hub. Args: includeToken?, cursor?"
                 ],
                 searchHints: [
                     hub_list_devices: "show all devices switches lights sensors locks state inventory enumerate context summary snapshot overview house whats on right now changed since room stale disabled virtual owned deviceIds wait until poll verify confirm batch multiple devices any all converge across",
@@ -6149,7 +6149,7 @@ def getGatewayConfig() {
                     hub_list_devices: "List devices with current states from the hub's Devices page; format='context' = plain-text house snapshot. Args: scope?, format?, labelFilter?, capabilityFilter?, roomFilter?, disabled?, staleHours?, changedSince?, stateFilter?, attributeNames?, fields?, limit?, cursor?, deviceIds?, waitFor? (needs deviceIds, max 20: block until an attribute matches, mode any/all)",
                     hub_get_device: "Inspect one device. Args: deviceId, mode? (summary/configuration/details), sections? (details mode), fields? (configuration/details field selector), cursor? (continue one oversized scalar), dependentsCursor? (page relationships.appsUsing), waitFor? (summary mode: block until an attribute matches). Configuration mode discovers editable fields and preference definitions/current values before an update.",
                     hub_list_device_events: "Recent device events, a time-windowed history, an absolute bookmark (since) with an optional end (until), per-app events (appId), or location and hub events (reboots, low memory). Args: deviceId?, appId?, hoursBack?, since?, until?, attribute?, limit?",
-                    hub_get_hub_mesh: "Read Hub Mesh (hub-to-hub device/variable sharing on the LAN) as the hub reports it: enabled state, peer hubs (hubList), shared/linked devices + hub variables, sync interval, mode-following hub. Args: includeToken?",
+                    hub_get_hub_mesh: "Read Hub Mesh (hub-to-hub device/variable sharing on the LAN) as the hub reports it: enabled state, peer hubs (hubList), shared/linked devices + hub variables, sync interval, mode-following hub. Args: includeToken?, cursor?",
                     hub_update_hub_mesh: "Change Hub Mesh settings or run its maintenance actions (enable/disable needs a hub reboot; per-device sharing is hub_update_device fields.meshEnabled). Args: enabled?, fullRefreshInterval? (0/120/300/3600), modeHubId? ('none'=local modes), peerHubId?+peerToken?, refreshNow?, reconnect?, regenerateToken? + confirm, migrateLinkedDevices? {sourceHubId, targetHubId} + confirm"
                 ],
                 searchHints: [
@@ -12295,11 +12295,13 @@ Reads `/hub2/hubMeshJson` — Hub Mesh is Hubitat's hub-to-hub DEVICE/VARIABLE s
 - `privateDeviceCount` / `localHubVariableCount` replace the hub's `privateDevices` / `localHubVariables` lists, which can run to hundreds of rows; read the full lists with `hub_list_devices` / `hub_list_variables`.
 - `hubMeshToken` — this hub's own mesh auth token, returned ONLY with `includeToken: true` (a credential; a peer needs it when this hub has UI login security).
 
+`cursor` pages the six shared/linked lists together, 50 rows of each per page: pass `""` first, then each `nextCursor`. The settings and hub lists come back on every page. Omit it to get everything.
+
 When the hub cannot be read the call returns `success:false`; retry shortly.
 
 ### hub_update_hub_mesh
 
-PATCH-like write over Hub Mesh's hub-level settings and maintenance actions. Every parameter is optional; validation fires before any hub call, and each applied field is echoed in `applied` (a mid-way failure returns `success:false` with `applied` carrying what already committed). Legs, in apply order:
+PATCH-like write over Hub Mesh's hub-level settings and maintenance actions. Every parameter is optional; validation fires before any change, and each applied field is echoed in `applied` (a mid-way failure returns `success:false` with `applied` carrying what already committed). Legs, in apply order:
 
 - `enabled` → `/hub/advanced/enableHubMesh|disableHubMesh`. ⚠️ Takes effect only after a hub REBOOT (`hub_reboot`); the tool never reboots on its own.
 - `fullRefreshInterval` → `/device/setHubMeshFullRefreshInterval/<s>`; only 0 (never), 120, 300, or 3600, the values the hub's own picker offers.
@@ -12307,7 +12309,7 @@ PATCH-like write over Hub Mesh's hub-level settings and maintenance actions. Eve
 - `peerHubId` + `peerToken` (TOGETHER) → `POST /device/setHubMeshToken`; stores that peer's mesh token here (`peerHubId` must be in `hubList[]`), needed when the peer has UI login security. Read the token on the PEER via its own `hub_get_hub_mesh(includeToken=true)`. Any answer other than the hub's plain confirmation is a failure with the store unconfirmed: check that peer's `hubList[].warning` before retrying.
 - `refreshNow: true` → `/device/hubMeshFullRefreshNow`: start a full sync now.
 - `reconnect: true` → `/device/hubMeshReconnect`: reconnect the mesh links; current connections drop briefly.
-- `migrateLinkedDevices: {sourceHubId, targetHubId}` (needs `confirm: true` and a hub backup under 24 hours old) → `/device/migrateAllLinkedDevices`: repoints every device linked from the source hub to the target hub. ⚠️ Use it only after restoring the source hub's backup onto the target hub, which is what the hub's own page says; a target without those devices would leave the links pointing at nothing it has. Ids come from `hub_get_hub_mesh` `migrationSourceHubs[].id` / `migrationDestinationHubs[].id`; an id missing from those lists is refused before any change, because the hub itself answers success for a hub it does not know. The hub's own error text comes back as `success:false`.
+- `migrateLinkedDevices: {sourceHubId, targetHubId}` (needs `confirm: true` and a hub backup under 24 hours old) → `/device/migrateAllLinkedDevices`: repoints every device linked from the source hub to the target hub, including devices not selected in the MCP app. ⚠️ Use it only after restoring the source hub's backup onto the target hub, which is what the hub's own page says; a target without those devices would leave the links pointing at nothing it has. Ids come from `hub_get_hub_mesh` `migrationSourceHubs[].id` / `migrationDestinationHubs[].id`; an id missing from those lists is refused before any change, because the hub itself answers success for a hub it does not know. The hub's own error text comes back as `success:false`.
 - `regenerateToken: true` (needs `confirm: true` and a hub backup under 24 hours old) → `/device/generateHubMeshToken`: a new token for THIS hub. Every peer that stored the old token loses access until it is given the new one: read it with `hub_get_hub_mesh(includeToken=true)` and store it on each peer with that peer's `hub_update_hub_mesh(peerHubId, peerToken)`.
 
 `refreshNow`, `reconnect` and `regenerateToken` take only `true`; omit them otherwise. Writes are sent one at a time. Peer hubs are auto-discovered on the LAN; there is no "add peer" write, and enabling mesh on both hubs is what makes them peers. Per-DEVICE sharing is `hub_update_device` (`fields.meshEnabled`), not this tool; `fields.meshFullSync` there applies to a LINKED device (with Hub Mesh refresh enabled), keeping the local proxy synced on the periodic refresh.

@@ -16130,17 +16130,46 @@ def updated() {}
         assert "hubMeshToken" in with_token, \
             "hub_get_hub_mesh(includeToken=true) did not surface the hubMeshToken key"
 
+        page = self.client.call_tool("hub_get_hub_mesh", {"cursor": ""})
+        assert len(page["hubList"]) == len(res["hubList"]), \
+            "a cursor page dropped hubList"
+        assert len(page["availableLinkedDevices"]) <= 50, "a cursor page is longer than 50 rows"
+        try:
+            self.client.call_tool("hub_get_hub_mesh", {"cursor": "abc"})
+        except McpError as exc:
+            assert "nextcursor" in str(exc).lower(), f"bad cursor: unexpected rejection {exc}"
+        else:
+            raise AssertionError("hub_get_hub_mesh(cursor='abc') must be rejected")
+
 
     @test("system_tools")
     def test_hub_mesh_update_validation(self) -> None:
-        # NO state-changing Hub Mesh write is ever made against the shared CI hub: enable/disable
-        # needs a hub reboot, and follow-modes / peer tokens are hub-wide settings other tests would
-        # inherit. What IS proven live is the validation contract -- every rejection fires BEFORE
-        # any change and surfaces as an isError validation result, so a caller can correct and
-        # retry safely.
-        print("    [E2E-GAP] hub_update_hub_mesh state changes (enable/disable, sync interval, "
-              "follow-modes, peer token, refresh, reconnect, regenerate token, migrate) are intentionally NOT e2e-tested -- they mutate shared hub "
-              "state and enable/disable needs a reboot; ToolHubMeshSpec covers them against a mocked hub.")
+        # The shared CI hub's mesh settings are never changed: enable/disable needs a reboot, and
+        # follow-modes / peer tokens are hub-wide. Every rejection must fire before any change and
+        # surface as an isError validation result, so a caller can correct and retry safely.
+        print("    [E2E-GAP] hub_update_hub_mesh changes (enable/disable, a new sync interval, follow-modes, "
+              "peer token, refresh, reconnect, regenerate token, migrate) are NOT e2e-tested -- they alter "
+              "shared hub state; ToolHubMeshSpec covers them against a mocked hub.")
+        # Writing the current interval back runs the apply path on a live hub and changes nothing.
+        before = self.client.call_tool("hub_get_hub_mesh", {})
+        if before.get("fullRefreshInterval") in (0, 120, 300, 3600):
+            res = self.client.call_tool("hub_update_hub_mesh", {"fullRefreshInterval": before["fullRefreshInterval"]})
+            assert res.get("success") is True and res.get("applied") == ["fullRefreshInterval"], \
+                f"same-value interval write did not apply: {res}"
+            after = self.client.call_tool("hub_get_hub_mesh", {})
+            assert after["fullRefreshInterval"] == before["fullRefreshInterval"], f"interval changed: {after}"
+        else:
+            print(f"    [E2E-GAP] current interval {before.get('fullRefreshInterval')!r} is not settable; no round-trip")
+        # Which refusal comes first depends on whether the hub has a backup under 24 hours old.
+        try:
+            detail = self.client.call_tool("hub_update_hub_mesh", {
+                "migrateLinkedDevices": {"sourceHubId": "e2e-no-such-hub", "targetHubId": "e2e-no-such-hub"},
+                "confirm": True})
+        except McpError as exc:
+            assert "migrationSourceHubs" in str(exc) or "BACKUP REQUIRED" in str(exc), \
+                f"unknown migrate hub: unexpected rejection {exc}"
+        else:
+            raise AssertionError(f"migrating from an unknown hub must be rejected, got: {detail}")
         for args, needle, label in (
             # Each needle is the value check's own wording, which an unknown-argument refusal
             # naming the parameter would not carry.

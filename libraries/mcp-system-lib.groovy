@@ -703,6 +703,14 @@ def toolGetHubMesh(args = null) {
     parsed.each { k, v ->
         if (!(k in ["hubMeshToken", "privateDevices", "localHubVariables"])) result.put(k, v)
     }
+    if (args.cursor != null) {
+        // One cursor steps through every shared/linked list together; the settings and hub lists come on each page.
+        def paged = result.keySet().findAll { it =~ /^(shared|localLinked|availableLinked)/ && result.get(it) instanceof List }
+        int total = paged.collect { result.get(it).size() }.max() ?: 0
+        int start = _parseListCursor(args.cursor, total, "hub_get_hub_mesh")
+        paged.each { result.put(it, result.get(it).drop(start).take(50)) }
+        if (start + 50 < total) result.nextCursor = (start + 50).toString()
+    }
     result.modeHubId = parsed.modeHubId ?: "none"
     result.privateDeviceCount = (parsed.privateDevices ?: []).size()
     result.localHubVariableCount = (parsed.localHubVariables ?: []).size()
@@ -719,7 +727,7 @@ def toolUpdateHubMesh(args) {
     def settable = ["enabled", "fullRefreshInterval", "modeHubId", "peerHubId", "peerToken",
                     "refreshNow", "reconnect", "regenerateToken", "migrateLinkedDevices"]
 
-    // Every check runs before any hub call, so a refused call can be corrected and retried safely.
+    // Every check runs before any change, so a refused call can be corrected and retried safely.
     if (!settable.any { args.containsKey(it) }) {
         throw new IllegalArgumentException(
             "Provide at least one field to change: ${settable.join(', ')}. All are optional; pass only what changes. " +
@@ -809,7 +817,8 @@ def toolUpdateHubMesh(args) {
     if (followPeer || hasPeerId || migrate) {
         Map mesh = _meshJson()
         if (mesh == null) {
-            return [success: false, applied: [], error: "Could not read the hub's Hub Mesh lists to check the hub id; nothing was changed. Retry shortly."]
+            return [success: false, applied: [], error: "Could not read the hub's Hub Mesh lists to check the hub id; nothing was changed.",
+                    note: "Retry shortly; the hub may be busy or restarting."]
         }
         def known = { String field, String id, String listKey, String idKey ->
             def row = mesh.get(listKey).find { it.get(idKey)?.toString() == id }
@@ -1580,7 +1589,8 @@ def _getAllToolDefinitions_partSystem() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    includeToken: [type: "boolean", description: "Also return this hub's mesh token (a credential; off by default).[[FLAT_TRIM]] A peer hub needs it to reach THIS hub when THIS hub has UI login security.[[/FLAT_TRIM]]"]
+                    includeToken: [type: "boolean", description: "Also return this hub's mesh token (a credential; off by default).[[FLAT_TRIM]] A peer hub needs it to reach THIS hub when THIS hub has UI login security.[[/FLAT_TRIM]]"],
+                    cursor: [type: "string", description: "Pages the shared/linked lists, 50 rows of each: \"\" first, then nextCursor. Omit for all."]
                 ]
             ]
         ],

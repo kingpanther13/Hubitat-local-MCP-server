@@ -130,6 +130,46 @@ class ToolHubMeshSpec extends ToolSpecBase {
         !result.containsKey('note')
     }
 
+    def "cursor pages the shared and linked lists together and keeps the settings on every page"() {
+        given: '120 available devices, 60 shared devices and 1 linked variable'
+        def rows = { int n -> groovy.json.JsonOutput.toJson((0..<n).collect { [id: it] }) }
+        stubMeshLists("""{"hubMeshEnabled": true, "fullRefreshInterval": 300, "hubList": [{"hubId": "${HUB_A}"}],
+            "availableLinkedDevices": ${rows(120)}, "sharedDevices": ${rows(60)}, "localLinkedHubVariables": ${rows(1)}}""")
+
+        when:
+        def pages = ['', '50', '100'].collect { script.toolGetHubMesh([cursor: it]) }
+        def whole = script.toolGetHubMesh([:])
+
+        then:
+        pages*.nextCursor == ['50', '100', null]
+        pages.collectMany { it.availableLinkedDevices*.id } == (0..<120).toList()
+        pages.collectMany { it.sharedDevices*.id } == (0..<60).toList()
+        pages*.localLinkedHubVariables*.size() == [1, 0, 0]
+        pages.every { it.hubList*.hubId == [HUB_A] && it.fullRefreshInterval == 300 }
+
+        and: 'without a cursor everything comes back'
+        whole.availableLinkedDevices.size() == 120
+        !whole.containsKey('nextCursor')
+    }
+
+    @Unroll
+    def "cursor '#bad' is refused"() {
+        given:
+        stubMeshLists()
+
+        when:
+        script.toolGetHubMesh([cursor: bad])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains(needle)
+
+        where:
+        bad   | needle
+        'abc' | 'nextCursor'
+        '999' | 'out of range'
+    }
+
     def "hub_get_hub_mesh returns privateDevices and localHubVariables as COUNTS only"() {
         given:
         hubGet.register('/hub2/hubMeshJson') { params -> MESH_JSON }
@@ -239,7 +279,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
     }
 
     // -----------------------------------------------------------------------
-    // hub_update_hub_mesh -- validation (all of it must fire before ANY hub call)
+    // hub_update_hub_mesh -- validation (all of it must fire before any change)
     // -----------------------------------------------------------------------
 
     def "no settable field provided throws IllegalArgumentException listing the fields"() {
@@ -518,6 +558,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
         result.success == false
         result.applied == []
         result.error.contains('nothing was changed')
+        result.note.contains('Retry')
         hubGet.calls*.path == ['/hub2/hubMeshJson']
     }
 
