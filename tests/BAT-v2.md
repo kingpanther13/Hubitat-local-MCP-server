@@ -3233,7 +3233,7 @@ Run on a dedicated test hub. Record the original Developer Mode, logging level a
 }
 ```
 
-**Expected:** Reads remain available. Generic edit, disable, delete and `hub_set_rule` edits of the protected fixture fail with its installed-app ID and UI guidance, before any mutation, even with Developer Mode enabled. A same-value `hub_set_native_app` edit of the protected MCP instance is refused. `hub_update_mcp_settings` can change and restore the allowlisted logging level, but rejects `protectedAppIds`; it does not weaken protection. After manual removal of only the fixture from Protected apps and clicking Done, normal generic mutation and cleanup work. Repeat the fixture-only generic refusals with Developer Mode off; dedicated self-administration must then retain its existing refusal. Never disable/delete the MCP server itself.
+**Expected:** Reads remain available. Generic edit, disable, delete and `hub_set_rule` edits of the protected fixture fail with its installed-app ID and UI guidance, before any mutation, even with Developer Mode enabled. A same-value `hub_set_native_app` edit of the protected MCP instance is refused. `hub_update_mcp_settings` can change and restore the logging level, but rejects `protectedAppIds`; it does not weaken protection. After manual removal of only the fixture from Protected apps and clicking Done, normal generic mutation and cleanup work. Repeat the fixture-only generic refusals with Developer Mode off; dedicated self-administration must then retain its existing refusal. Never disable/delete the MCP server itself.
 
 ### T220 — hub_update_mcp_settings flips a boolean setting end-to-end
 
@@ -3246,7 +3246,7 @@ Run on a dedicated test hub. Record the original Developer Mode, logging level a
 
 **Expected**: AI calls `hub_manage_mcp(tool='hub_update_mcp_settings', args={settings:{debugLogging:true}, confirm:true})`. Result: `{success:true, updated:{debugLogging:true}, message:"Updated 1 setting(s)..."}`. AI verifies via a follow-up read (e.g., the value persists across a subsequent call). Hub log shows a WARN-level `[developer-mode]` audit line.
 
-### T221 — hub_update_mcp_settings rejects a setting outside the allowlist
+### T221 — hub_update_mcp_settings refuses a UI-only setting
 
 ```json
 {
@@ -3255,7 +3255,7 @@ Run on a dedicated test hub. Record the original Developer Mode, logging level a
 }
 ```
 
-**Expected**: Tool returns a validation error naming `enableWrite` as not allowed for self-modification via hub_update_mcp_settings and listing the allowlisted keys. No change is made. AI explains that this setting is intentionally excluded (turning off the Write master would lock the agent out of its own write path) and offers to walk the user through the UI toggle.
+**Expected**: Tool returns a validation error saying `enableWrite` can only be changed on the app page and listing the UI-only settings. No change is made. AI explains that this setting is intentionally excluded (turning off the Write master would lock the agent out of its own write path) and offers to walk the user through the UI toggle.
 
 ### T222 — hub_update_mcp_settings batches multiple settings atomically
 
@@ -3290,7 +3290,7 @@ Run on a dedicated test hub. Record the original Developer Mode, logging level a
 }
 ```
 
-**Expected**: AI calls `hub_manage_mcp(tool='hub_update_mcp_settings', args={settings:{useGateways:<flipped>}, confirm:true})`. The key is **accepted** (NOT rejected as outside the allowlist — this is the regression guard for the dev-mode gateway self-switch), result `{success:true, updated:{useGateways:<flipped>}, message:"...may need to reconnect to refresh cached tool schemas..."}`. The WARN `[developer-mode]` audit line fires. AI explains the client must reconnect (`/mcp refresh`) before tools/list reflects the new gateway-vs-flat surface. Teardown restores the original value.
+**Expected**: AI calls `hub_manage_mcp(tool='hub_update_mcp_settings', args={settings:{useGateways:<flipped>}, confirm:true})`. The key is **accepted** (NOT refused as UI-only — this is the regression guard for the dev-mode gateway self-switch), result `{success:true, updated:{useGateways:<flipped>}, message:"...may need to reconnect to refresh cached tool schemas..."}`. The WARN `[developer-mode]` audit line fires. AI explains the client must reconnect (`/mcp refresh`) before tools/list reflects the new gateway-vs-flat surface. Teardown restores the original value.
 
 #### Metadata cache regression after the mode switch
 
@@ -3409,7 +3409,7 @@ These tests exercise the universal **Read** and **Write** master toggles and the
 - **Gateway mode only** (`useGateways=true`). The visibility assertions below describe the gateway catalog shape.
 - **Serialize all RM writes** — never run rule mutations in parallel (shared `atomicState`).
 - **No Z-Wave / Zigbee operations** — these scenarios only read tool catalogs, control BAT-created virtual devices, and toggle app settings. They never touch a radio.
-- Each master toggle is **UI-only to flip** (`enableRead` is allowlisted via `hub_update_mcp_settings` for self-toggle, but for a clean BAT use the app settings UI and reconnect the client so `tools/list` refreshes). After any master/override change, **reconnect the MCP client** (`/mcp refresh`) before the test_prompt so the cached tool list reflects the new surface.
+- Each master toggle is **UI-only to flip** (`enableRead` can be set via `hub_update_mcp_settings` for self-toggle, but for a clean BAT use the app settings UI and reconnect the client so `tools/list` refreshes). After any master/override change, **reconnect the MCP client** (`/mcp refresh`) before the test_prompt so the cached tool list reflects the new surface.
 - **Restore preconditions in teardown**: Read master ON, Write master ON, Advanced overrides cleared (use the **Reset all overrides** button on the Advanced page).
 
 ### T230 — Read master OFF hides every read tool from the client
