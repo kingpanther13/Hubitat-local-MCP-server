@@ -1772,6 +1772,14 @@ class NativeDocumentsSpec extends ToolSpecBase {
         backups == [42]
     }
 
+    def 'a condition or trigger label in the per-change results reads without tags, as in the document'() {
+        expect: "a comparison is not a tag, and a result with no label is left as it is"
+        script._ndMaskResults([results: [[part: 'condition', result: [success: true, label: "Temp <5> A(<span class='text-color'>72</span>) is < 70.0"]],
+                                         [part: 'action', result: [success: true, id: '4']], [part: 'order', result: null]]], [names: [], codes: []]) ==
+            [results: [[part: 'condition', result: [success: true, label: 'Temp <5> A(72) is < 70.0']],
+                       [part: 'action', result: [success: true, id: '4']], [part: 'order', result: null]]]
+    }
+
     // A native restore rebuilds with no changes and no before-health, so it has no per-change results and no lock.
     def 'a write with no per-change results is neither cut nor logged as cut'() {
         given:

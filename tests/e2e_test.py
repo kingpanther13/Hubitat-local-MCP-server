@@ -10371,11 +10371,14 @@ def updated() {}
             # sensor with no reading yet (the Omni fixture never reports energy) shows null there and compiles.
             self._rm_form(app_id, self._rm_step(self._rm_open(app_id), fields={"dValues": True}))
             omni = self._ensure_perm_fixture("omni")
-            energy = self._rm_ids(self._rm_update(app_id, [native_change("condition", capability="Energy meter", fields=[
+            added = self._rm_update(app_id, [native_change("condition", capability="Energy meter", fields=[
                 native_field("rDev_#", "capability.energyMeter", [str(omni)]), native_field("RelrDev_#", "enum", ">"),
-                native_field("state_#", "decimal", 70)])]))[0]
+                native_field("state_#", "decimal", 70)])])
+            energy = self._rm_ids(added)[0]
             label = str(self._native_rule_document(app_id)["conditions"][energy])
             assert "null" in label, f"the Omni fixture reported an energy value, so the no-reading label was not exercised: {label}"
+            # The write's own result shows the line as the document does, without Rule Machine's tags.
+            assert added["results"][0]["result"]["label"] == label, added["results"]
         finally:
             self._delete_native(app_id)
 
@@ -10509,6 +10512,19 @@ def updated() {}
             # The health names the row with the same current text, never the stored line with the deleted device's name.
             row_text = next(row.get("text") for row in health["brokenRows"] if str(row.get("id")) == str(gone))
             assert row_text == gone_text, row_text
+            # Rule Machine's own actionLabel() is empty once any action is disabled; the marked action is still listed.
+            def marked_actions() -> list[tuple]:
+                return [(row.get("id"), "gated by a deleted device" in str(row.get("text"))) for row in self._rm_health(app_id).get("brokenRows") or []
+                        if row.get("kind") == "action"]
+            marked = marked_actions()
+            assert marked == [(None, True)], marked
+            toggle = self._rm_open(app_id, "selectActions")
+            toggle = self._rm_submit(app_id, toggle, control=self._rm_control(toggle, name="disableL"))
+            toggle = self._rm_submit(app_id, toggle, control=self._rm_control(toggle, name=f"disable{gated}"))
+            assert self._rm_health(app_id).get("disabledActions") == [str(gated)] and marked_actions() == marked, self._rm_health(app_id)
+            toggle = self._rm_submit(app_id, toggle, control=self._rm_control(toggle, name=f"disable{gated}"))
+            self._rm_submit(app_id, toggle, control=self._rm_control(toggle, name="disableL"))
+            assert self._rm_health(app_id).get("disabledActions") == [], self._rm_health(app_id)
             # An unrelated edit is written, and reports the rows already marked before it.
             unrelated = self._rm_update(app_id, [native_log("unrelated")])
             assert any(str(row.get("id")) == str(gone) for row in unrelated.get("brokenRowsBefore") or []), unrelated

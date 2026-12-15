@@ -890,6 +890,8 @@ private Map _ndMaskResults(Map result, Map lock) {
             // it reads as the document's localVariables row does: a credential-named or accessToken value hidden, redacted:true.
             result.results.each { row ->
                 def variable = row instanceof Map && row.result instanceof Map ? row.result.variable : null
+                // A condition's or trigger's label has Rule Machine's tags around a current value; the document shows it bare.
+                if (row instanceof Map && row.result instanceof Map && row.result.label instanceof CharSequence) row.result.label = row.result.label.toString().replaceAll(/<\/?[a-zA-Z][^>]*>/, '')
                 if (variable instanceof Map && variable.name instanceof CharSequence) row.result.variable = variable + _rmPublicLocalVariable(variable.name.toString(), variable)
             }
             if (_redactsCredentials()) {

@@ -40,6 +40,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
             new Expando(broken: { -> ruleBroken instanceof Closure ? ruleBroken() : ruleBroken },
                         triggerLabel: { -> label('trigger') }, conditionLabel: { -> label('condition') }, actionLabel: { -> label('action') },
                         conditionLabelN: { Object line, Object trigger -> def text = lineTexts.getOrDefault(line + ':' + trigger, ''); text instanceof Closure ? text() : text },
+                        thisActionLabel: { Object line -> lineTexts.get('action:' + line) },
                         getState: { -> liveState })
         }
     }
@@ -423,6 +424,19 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         given                                                                              | shown
         "New lamp turns on <span class='text-hubitat-danger'>**Broken Trigger**</span>"    | [text: 'New lamp turns on **Broken Trigger**']
         null                                                                               | [:]
+    }
+
+    def "a rule with a disabled action still lists its marked actions, each with its own text"() {
+        given: "live: actionLabel() returns null once any action is disabled, while thisActionLabel(id) still draws each line"
+        labels.action = null
+        lineTexts = ['action:1': "\t<span class='text-hubitat-danger'><i>${marker('Action')}\n</i></span>",
+                     'action:2': "IF (${marker('Condition')}<span class='text-hubitat-warning'> [FALSE]</span>) THEN\n", 'action:3': "\tLog: 'hi'\n"]
+        seed(100, [actionList: ['1', '2', '3'], disabledActions: ['1'], actions: ['1': [method: 'getOnOffSwitch', indent: '\t'], '2': [method: 'getIfThen', rule: 1],
+                   '3': [method: 'getLogMsg', indent: '\t']]], [:], [setting('onOffSwitch.1', 'capability.switch', [])])
+
+        expect:
+        script._rmCheckRuleHealth(100).brokenRows == [[kind: 'action', id: null, text: 'IF (**Broken Condition** [FALSE]) THEN'],
+                                                      [kind: 'action', id: '1', setting: 'onOffSwitch.1', text: '**Broken Action**']]
     }
 
     def "a condition only a ticked Conditional Trigger on a held trigger uses counts, though inUseConds leaves it out"() {
