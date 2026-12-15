@@ -271,8 +271,8 @@ def _nmLineText(handle, kind, line) {
         try { drawn = kind == 'action' ? handle.thisActionLabel(line) : handle.conditionLabelN(line, kind == 'trigger') }
         catch (Exception unread) { return null }
         if (!(drawn instanceof CharSequence)) return null
-        // Only a tag goes: a comparison ("is < 70") or a device named "Sw <5>" keeps its text.
-        String text = drawn.toString().replaceAll(/<\/?[a-zA-Z][^>]*>/, '').replaceAll(/\s+$/, '')
+        // Only a tag Rule Machine draws goes. It does not escape a name, so a device named "Fan <Office>" keeps its text.
+        String text = drawn.toString().replaceAll(/(?i)<\/?(?:span|div|font|strong|small|br|[abipu])(?:\s+[\w-]+=[^>]*)?\s*\/?>/, '').replaceAll(/\s+$/, '')
         text ?: (kind == 'action' ? null : "**Broken ${kind.capitalize()}**".toString())
     }.call(null)
 }

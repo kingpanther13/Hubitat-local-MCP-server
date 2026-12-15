@@ -2324,6 +2324,32 @@ class NativeDocumentsSpec extends ToolSpecBase {
         result.note.startsWith('Every change was written, but a check after the write failed, so Done was not pressed. Do not send the changes again')
     }
 
+    @spock.lang.Unroll
+    def 'an id-less marked row whose live values change during the write is not a new row (#after)'() {
+        given: "live: Rule Machine draws a current value and a condition's result in spans of their own"
+        labels.action = { -> 'IF (' + marker('Condition') + (events.contains('action') ? after : before) + ") Log: 'gated'\n" }
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
+        then:
+        result.success == true
+        where:
+        before                                                                                                      | after
+        ''                                                                                                          | "<span class='text-hubitat-warning'> FALSE</span>"
+        " OR Sw(<span class='text-color'>off</span>) is on<span class='text-hubitat-warning'> FALSE</span>"         | " OR Sw(<span class='text-color'>on</span>) is on<span class='text-hubitat-success'> TRUE</span>"
+        ' OR Sw is on'                                                                                              | " OR Sw(<span class='text-color'>on</span>) is on"
+    }
+
+    def 'an update that marks an action while another is disabled fails after the write'() {
+        given:
+        nativeState.disabledActions = ['3']
+        labels.action = { -> "<span class='text-hubitat-danger'><i>Log: 'off'\n</i></span>" + (events.contains('action') ? 'IF (' + marker('Condition') + ") Log: 'gated'\n" : "Log: 'gated'\n") }
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
+        then:
+        !result.success
+        result.error.contains('The write adds rows Rule Machine marks broken: action (1 marked, 0 before)')
+    }
+
     def 'moving an action off a marked condition keeps that condition marked without an id, which is not a new row'() {
         given: "before the write the action is gated on marked condition 4; after it nothing uses 4 (Rule Machine's list is rebuilt by the labels)"
         labels.condition = { -> if (events.contains('action')) nativeState.inUseConds = []; marker('Condition') }
@@ -2408,12 +2434,12 @@ class NativeDocumentsSpec extends ToolSpecBase {
     def 'only tags are removed: a comparison and a device label with angle brackets stay whole'() {
         given:
         staleRule()
-        lineTexts['conditionLabelN:4:false'] = 'Sw <5> x is on'
+        lineTexts['conditionLabelN:4:false'] = "Sw <5> Fan <Office> <B side>(<span class='text-color'>on</span>) is on"
         lineTexts['thisActionLabel:3'] = '<b>IF</b> (Temp of A is < 70 AND Temp of B is > 60) THEN'
         when:
         def document = script.toolGetRuleDocument([ruleId: 42, sections: ['actions', 'conditions']])
         then:
-        document.conditions == ['4': 'Sw <5> x is on']
+        document.conditions == ['4': 'Sw <5> Fan <Office> <B side>(on) is on']
         document.actions[0].label == 'IF (Temp of A is < 70 AND Temp of B is > 60) THEN'
     }
 
@@ -3572,7 +3598,8 @@ class NativeDocumentChild {
     Closure stateOf = { -> [:] }
     Object triggerLabel() { labelText('trigger') }
     Object conditionLabel() { labelText('condition') }
-    Object actionLabel() { labelText('action') }
+    Object actionLabel() { null }
+    Object actionLabelText() { labelText('action') }
     // The per-line label methods the rule's editor calls: conditionLabelN(id, true) draws a trigger, (id, false) a condition.
     Closure lineText = { String method, List args -> null }
     Object conditionLabelN(Object id, Object trigger) { lineText('conditionLabelN', [id, trigger]) }

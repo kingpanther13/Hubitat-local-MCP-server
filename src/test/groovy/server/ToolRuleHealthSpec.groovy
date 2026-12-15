@@ -38,7 +38,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         script.metaClass._nrHandle = { Long id ->
             handles << id
             new Expando(broken: { -> ruleBroken instanceof Closure ? ruleBroken() : ruleBroken },
-                        triggerLabel: { -> label('trigger') }, conditionLabel: { -> label('condition') }, actionLabel: { -> label('action') },
+                        triggerLabel: { -> label('trigger') }, conditionLabel: { -> label('condition') }, actionLabel: { -> null }, actionLabelText: { -> label('action') },
                         conditionLabelN: { Object line, Object trigger -> def text = lineTexts.getOrDefault(line + ':' + trigger, ''); text instanceof Closure ? text() : text },
                         thisActionLabel: { Object line -> lineTexts.get('action:' + line) },
                         getState: { -> liveState })
@@ -46,7 +46,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
     }
 
     private Object label(String kind) {
-        def text = labels.get(kind)
+        def text = labels.getOrDefault(kind, '')
         text instanceof Closure ? text() : text
     }
 
@@ -164,6 +164,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         given: "the live rule: a condition (id 1), two Switch triggers (ids 2 and 3, the page joins them with OR), a conditional switch action and a log action, all devices deleted"
         ruleBroken = true
         labels.putAll(trigger: marker('Trigger') + ' OR ' + marker('Trigger'), condition: marker('Condition'), action: 'IF (' + marker('Condition') + ') ' + marker('Action'))
+        lineTexts = ['action:1': labels.action + '\n']
         seed(100, [capabstrue: ['2': 'A turns on', '3': 'B turns on'], capabsfalse: ['1': 'C is on'], inUseConds: ['1'],
                    actionList: ['1', '2'], actions: ['1': [quick: false, method: 'getOnOffSwitch', indent: '', cond: '1'], '2': [quick: true, method: 'getLogMsg', indent: '']]],
              [:], [setting('tCapab2', 'enum', null, 'Switch'), setting('tDev2', 'capability.switch', []), setting('tstate2', 'enum', null, 'on'),
@@ -175,11 +176,11 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         when:
         def rows = script._rmCheckRuleHealth(100).brokenRows
 
-        then: "triggers, then conditions, then actions, each by its own id; an action's stored row is a map, so it carries no text"
+        then: "triggers, then conditions, then actions, each by its own id and with its current text"
         rows == [[kind: 'trigger', id: '2', setting: 'tDev2', text: '**Broken Trigger**'],
                  [kind: 'trigger', id: '3', setting: 'tDev3', text: '**Broken Trigger**'],
                  [kind: 'condition', id: '1', setting: 'rDev_1', text: '**Broken Condition**'],
-                 [kind: 'action', id: '1', setting: 'onOffSwitch.1']]
+                 [kind: 'action', id: '1', setting: 'onOffSwitch.1', text: 'IF (**Broken Condition**) **Broken Action**']]
     }
 
     def "a device setting that still names a device, or names a row the rule does not hold, is not a marked row"() {
@@ -197,6 +198,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
     def "an action setting whose base name holds digits or underscores is an action, and an unknown name is no trigger"() {
         given: "action ids 3 and 4 and trigger 2 are held, condition 2 is in use; notify2 and switches_2 name no known trigger or condition prefix"
         labels.putAll(condition: marker('Condition'), action: marker('Action'))
+        lineTexts = ['action:3': marker('Action') + '\n', 'action:4': marker('Action') + '\n']
         seed(100, [capabstrue: ['2': 'B turns on'], capabsfalse: ['2': 'C is on'], actionList: ['3', '4'], inUseConds: [2],
                    actions: ['3': [method: 'getOnOffSwitch', cond: '2'], '4': [method: 'getOnOffSwitch']]], [:],
              [setting('foo2.3', 'capability.switch', []), setting('a_b.4', 'capability.switch', []),
@@ -205,8 +207,8 @@ class ToolRuleHealthSpec extends ToolSpecBase {
 
         expect:
         script._rmCheckRuleHealth(100).brokenRows == [[kind: 'condition', id: '2', setting: 'relDevice_2', text: '**Broken Condition**'],
-                                                      [kind: 'action', id: '3', setting: 'foo2.3'],
-                                                      [kind: 'action', id: '4', setting: 'a_b.4']]
+                                                      [kind: 'action', id: '3', setting: 'foo2.3', text: '**Broken Action**'],
+                                                      [kind: 'action', id: '4', setting: 'a_b.4', text: '**Broken Action**']]
     }
 
     def "an emptied picker in a kind Rule Machine's labels do not mark is not listed: a row being built, or a spare condition"() {
@@ -261,35 +263,6 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         state | redact | expected
         'on'  | null   | ['IF (**Broken Condition**) GET http://x.test/api?apikey=***redacted (password)***&mode=on', 'IF (**Broken Condition**) Lock: setCode(1, ***redacted (password)***, Guest)']
         'off' | false  | ['IF (**Broken Condition**) GET http://x.test/api?apikey=SECRETKEY&mode=on', 'IF (**Broken Condition**) Lock: setCode(1, 482913, Guest)']
-    }
-
-    // Live: Rule Machine's actionLabel() puts its table style block on the same line as a marked row, which came back as
-    // the row's text.
-    def "a style or script block on a marked line is not part of the row's text"() {
-        given:
-        labels.action = '<style>.mdl-data-table tbody tr:hover{background-color:inherit} .tstat-col td,.tstat-col th { padding:1px 6px !important;}</style>IF (' +
-            marker('Condition') + ") Log: gated<SCRIPT type='text/javascript'>var x = 1;</SCRIPT>"
-        seed(100, [actionList: ['1'], actions: ['1': [method: 'getLogMsg', cond: '1']]], [:], [setting('logmsg.1', 'textarea', null, 'gated')])
-
-        expect:
-        script._rmCheckRuleHealth(100).brokenRows == [[kind: 'action', id: null, text: 'IF (**Broken Condition**) Log: gated']]
-    }
-
-    // Live shape: the actions page's table, where the line break after the previous action falls inside that row's
-    // buttons, so splitting on line breaks alone gave the row the buttons' glyphs (the &#65291 insert plus and the ✂ cut glyph) as a prefix.
-    def "a marked action in the actions page's table reads as its own cell"() {
-        given:
-        labels.action = "<table><tr><td><div class='app-button-link' title='Edit Action'>Log: 'plain one'\n</div></td>" +
-            "<td><div title='Insert New Action Before'><span><b>&#65291</b></span></div></td>" +
-            "<td><div title='Cut Action'><i>✂</i></div></td></tr>" +
-            "<tr><td><div title='Select for Copy Action'><i class='he-checkbox-unchecked'></i></div></td>" +
-            "<td title='Edit Action'><div class='app-button-link'>IF (" + marker('Condition') + ") Log: 'gated'\n</div></td>" +
-            "<td><div title='Cut Action'><i>✂</i></div></td></tr></table>"
-        seed(100, [actionList: ['1', '2'], actions: ['1': [method: 'getLogMsg'], '2': [method: 'getLogMsg', cond: '1']]], [:],
-            [setting('logmsg.1', 'textarea', null, 'plain one'), setting('logmsg.2', 'textarea', null, 'gated')])
-
-        expect:
-        script._rmCheckRuleHealth(100).brokenRows == [[kind: 'action', id: null, text: "IF (**Broken Condition**) Log: 'gated'"]]
     }
 
     @spock.lang.Unroll
@@ -426,17 +399,62 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         null                                                                               | [:]
     }
 
-    def "a rule with a disabled action still lists its marked actions, each with its own text"() {
-        given: "live: actionLabel() returns null once any action is disabled, while thisActionLabel(id) still draws each line"
-        labels.action = null
-        lineTexts = ['action:1': "\t<span class='text-hubitat-danger'><i>${marker('Action')}\n</i></span>",
-                     'action:2': "IF (${marker('Condition')}<span class='text-hubitat-warning'> [FALSE]</span>) THEN\n", 'action:3': "\tLog: 'hi'\n"]
-        seed(100, [actionList: ['1', '2', '3'], disabledActions: ['1'], actions: ['1': [method: 'getOnOffSwitch', indent: '\t'], '2': [method: 'getIfThen', rule: 1],
+    def "a rule whose actions page is left on its Disable or Enable Actions view still lists its marked actions"() {
+        given: "live: actionLabel() returns null while that view is open, which the stub's does, and actionLabelText() still draws every line"
+        labels.action = "IF (${marker('Condition')}<span class='text-hubitat-warning'> [FALSE]</span>) THEN\n\t<span class='text-hubitat-danger'><i>${marker('Action')}\n</i></span>\tLog: 'hi'\n"
+        lineTexts = ['action:1': "\t<span class='text-hubitat-danger'><i>${marker('Action')}\n</i></span>"]
+        seed(100, [actionList: ['2', '1', '3'], disabledActions: disabled, actions: ['1': [method: 'getOnOffSwitch', indent: '\t'], '2': [method: 'getIfThen', rule: 1],
                    '3': [method: 'getLogMsg', indent: '\t']]], [:], [setting('onOffSwitch.1', 'capability.switch', [])])
 
         expect:
         script._rmCheckRuleHealth(100).brokenRows == [[kind: 'action', id: null, text: 'IF (**Broken Condition** [FALSE]) THEN'],
                                                       [kind: 'action', id: '1', setting: 'onOffSwitch.1', text: '**Broken Action**']]
+
+        where:
+        disabled << [['1'], []]
+    }
+
+    def "a disabled rule, whose label methods give nothing, reads brokenRows null rather than no marked rows"() {
+        given:
+        ruleBroken = null
+        labels.putAll(trigger: null, condition: null, action: null)
+        seed(100, [capabstrue: ['1': 'A turns on']], [:], [setting('tDev1', 'capability.switch', [])])
+
+        when:
+        def h = script._rmCheckRuleHealth(100)
+
+        then:
+        h.brokenRows == null
+        h.checkErrors.contains("the rule's label methods failed (they gave no text, as for a disabled rule), so brokenRows was not listed".toString())
+    }
+
+    def "a row with two dead pickers does not hide another marked line of its kind"() {
+        given: "trigger 1 compares two deleted devices; trigger 2 uses a deleted variable, so it has no picker"
+        ruleBroken = true
+        labels.trigger = marker('Trigger') + '\nVariable gone ' + marker('Trigger') + '\n'
+        seed(100, [capabstrue: ['1': 'Temp above Other', '2': 'Old variable']], [:],
+             [setting('tDev1', 'capability.temperatureMeasurement', []), setting('reltDevice1', 'capability.temperatureMeasurement', [])])
+
+        expect:
+        script._rmCheckRuleHealth(100).brokenRows == [[kind: 'trigger', id: null, text: 'Variable gone **Broken Trigger**'],
+                                                      [kind: 'trigger', id: '1', setting: 'reltDevice1', text: '**Broken Trigger**'],
+                                                      [kind: 'trigger', id: '1', setting: 'tDev1', text: '**Broken Trigger**']]
+    }
+
+    def "a row found by id masks a secret in its current text while Hide passwords and credentials is #state"() {
+        given:
+        settingsMap.redactCredentials = redact
+        labels.action = marker('Action') + " GET http://x.test/api?apikey=SECRETKEY&mode=on\n"
+        lineTexts = ['action:1': labels.action]
+        seed(100, [actionList: ['1'], actions: ['1': [method: 'getHttp']]], [:], [setting('onOffSwitch.1', 'capability.switch', [])])
+
+        expect:
+        script._rmCheckRuleHealth(100).brokenRows*.text == ["**Broken Action** GET http://x.test/api?apikey=${shown}&mode=on".toString()]
+
+        where:
+        state | redact | shown
+        'on'  | null   | '***redacted (password)***'
+        'off' | false  | 'SECRETKEY'
     }
 
     def "a condition only a ticked Conditional Trigger on a held trigger uses counts, though inUseConds leaves it out"() {

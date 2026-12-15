@@ -8579,7 +8579,7 @@ def updated() {}
                 disabled_before = self._rm_health(app_id)
                 # Rule Machine gives no line text for a disabled rule, so the read returns none, never the stored text.
                 silent = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["conditions", "triggers", "actions"]})
-                assert silent["health"]["disabled"] is True and (silent.get("triggers") and silent.get("actions")), silent
+                assert silent["health"]["disabled"] is True and silent["health"]["brokenRows"] is None and (silent.get("triggers") and silent.get("actions")), silent
                 assert all(text is None for section in ("conditions", "triggers") for text in silent[section].values()), silent
                 assert not any("label" in row or "label" in (row.get("value") or {}) for row in silent["actions"]), silent["actions"]
                 for action, rule_ids in (("actions", app_id), ("pause", app_id), ("stop", app_id), ("resume", [app_id]), ("start", [app_id])):
@@ -10470,7 +10470,8 @@ def updated() {}
             # Rule Machine saves a line's text only when the line is edited, so after a device rename the read takes
             # each line's text from Rule Machine itself: the new name, never the saved old one.
             moved_id, moved_dni, old_label = self._rm_disposable_switch("RenameOld")
-            new_label = old_label.replace("RenameOld", "RenameNew")
+            # The name's angle brackets are text, not a tag: Rule Machine does not escape them.
+            new_label = old_label.replace("RenameOld", "Rename <New>")
             moved = self._rm_ids(self._rm_update(app_id, [self._rm_switch_condition(moved_id), self._rm_switch_trigger(moved_id),
                                                           self._rm_switch_action(moved_id)]))
             renamed = self.client.call_tool("hub_update_device", {"deviceId": moved_id, "fields": {"label": new_label}, "confirm": True})
@@ -10483,14 +10484,24 @@ def updated() {}
             assert all(new_label in line and old_label not in line for line in lines), lines
             assert all("label" not in (row.get("value") or {}) for row in action_rows.values()), action_rows
             # A device event changes the live values in the text, not the paged revision, so paging does not restart.
+            live_gate = self._rm_ids(self._rm_update(app_id, [native_log("live gate", condition=moved[0])]))[0]
+            self._rm_form(app_id, self._rm_step(self._rm_open(app_id), fields={"dValues": True}))
+
+            def live_lines() -> list[str]:
+                read = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["conditions", "triggers", "actions"]})
+                return [str(read["conditions"][moved[0]]), str(read["triggers"][moved[1]]),
+                        next(str(row.get("label")) for row in read["actions"] if str(row["id"]) == live_gate)]
+
             def first_page(section: str) -> str:
                 return self.client.call_tool("hub_get_rule", {
                     "ruleId": int(app_id), "sections": [section], "cursor": "", "limit": 1})["page"]["revision"]
             revisions = {section: first_page(section) for section in ("actions", "conditions", "triggers")}
             for command in ("on", "off"):
                 self.client.call_tool("hub_call_device_command", {"deviceId": moved_id, "command": command})
+                self._rm_wait(lambda value=command: all(f"{new_label}({value})" in line for line in live_lines()), what=f"live value {command}")
                 assert {section: first_page(section) for section in revisions} == revisions, command
-            self._rm_update(app_id, [native_delete("action", moved[2]), native_delete("condition", moved[0]), native_delete("trigger", moved[1])])
+            self._rm_form(app_id, self._rm_step(self._rm_open(app_id), fields={"dValues": False}))
+            self._rm_update(app_id, [native_delete("action", live_gate), native_delete("action", moved[2]), native_delete("condition", moved[0]), native_delete("trigger", moved[1])])
             self._rm_delete_device(moved_dni)
             # Once a conditional action's device is deleted its condition renders "**Broken Condition**", which
             # Rule Machine does not call broken: the rule stays editable, until an edit of the gated action itself.
@@ -10503,7 +10514,7 @@ def updated() {}
             assert health.get("broken") is False and health.get("ok") is False, health
             assert ("condition", str(gone), f"rDev_{gone}") in \
                 [(row.get("kind"), str(row.get("id")), row.get("setting")) for row in health.get("brokenRows") or []], health
-            # Rule Machine's action labels carry a style block on the gated action's line, which is not the row's text.
+            # A row's text is the line alone, without the actions page's style block.
             assert not any("{" in str(row.get("text") or "") or "mdl-data-table" in str(row.get("text") or "")
                            for row in health.get("brokenRows") or []), health.get("brokenRows")
             assert "Broken Condition" in self._rm_page(app_id), "deleting the device did not break its condition"
@@ -10512,7 +10523,8 @@ def updated() {}
             # The health names the row with the same current text, never the stored line with the deleted device's name.
             row_text = next(row.get("text") for row in health["brokenRows"] if str(row.get("id")) == str(gone))
             assert row_text == gone_text, row_text
-            # Rule Machine's own actionLabel() is empty once any action is disabled; the marked action is still listed.
+            # Rule Machine draws no actions page label while its Disable or Enable Actions view is open; the marked action is
+            # still listed, with an action disabled and after none is.
             def marked_actions() -> list[tuple]:
                 return [(row.get("id"), "gated by a deleted device" in str(row.get("text"))) for row in self._rm_health(app_id).get("brokenRows") or []
                         if row.get("kind") == "action"]
@@ -10523,8 +10535,8 @@ def updated() {}
             toggle = self._rm_submit(app_id, toggle, control=self._rm_control(toggle, name=f"disable{gated}"))
             assert self._rm_health(app_id).get("disabledActions") == [str(gated)] and marked_actions() == marked, self._rm_health(app_id)
             toggle = self._rm_submit(app_id, toggle, control=self._rm_control(toggle, name=f"disable{gated}"))
+            assert self._rm_health(app_id).get("disabledActions") == [] and marked_actions() == marked, self._rm_health(app_id)
             self._rm_submit(app_id, toggle, control=self._rm_control(toggle, name="disableL"))
-            assert self._rm_health(app_id).get("disabledActions") == [], self._rm_health(app_id)
             # An unrelated edit is written, and reports the rows already marked before it.
             unrelated = self._rm_update(app_id, [native_log("unrelated")])
             assert any(str(row.get("id")) == str(gone) for row in unrelated.get("brokenRowsBefore") or []), unrelated

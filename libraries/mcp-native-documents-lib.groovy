@@ -650,19 +650,20 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
         // A simple conditional action whose condition renders nothing raises no broken flag; Rule Machine's labels mark
         // it, so a row they mark that was not marked before the write fails it, while one already marked may stay or be repaired.
         // A restore rebuild (no baseline, not created) is verified against its recovery state instead.
-        Map marks = before ?: (created ? [rows: [], marks: [:]] : null)
+        Map marks = before ?: (created ? [rows: [], marks: [:], loose: []] : null)
         List added = []
         if (marks != null) {
             Map after = _ndMarkedNow(id)
             added = after.rows.findAll { row -> row.id != null && !marks.rows.any { it.kind == row.kind && it.id == row.id } }.collect { "${it.kind} ${it.id}".toString() }
             List grown = []
             after.marks.each { kind, count -> if (count > (marks.marks.get(kind) ?: 0)) { grown << kind; added << "${kind} (${count} marked, ${marks.marks.get(kind) ?: 0} before)".toString() } }
-            // An id-less row is compared by kind and text too, so repairing one and adding another of the same kind shows.
+            // An id-less row is compared by its line too, live values left out, so repairing one and adding another of the same
+            // kind shows, and a device event during the write does not.
             // A row loses its id once nothing uses it (an action moved off a marked condition, C-7), so an id-less row of
             // a kind that lost an id'd row is that row, not a new one.
-            List was = marks.rows.findAll { it.id == null }.collect { "${it.kind} ('${it.text}')".toString() }
+            List was = new ArrayList(marks.loose ?: [])
             List lost = marks.rows.findAll { row -> row.id != null && !after.rows.any { it.kind == row.kind && it.id == row.id } }*.kind
-            after.rows.findAll { it.id == null && !(it.kind in grown) }.each { row -> String key = "${row.kind} ('${row.text}')".toString(); if (!was.remove(key) && !lost.remove(row.kind)) added << key }
+            after.loose.findAll { !(it.kind in grown) }.each { row -> if (!was.remove(row) && !lost.remove(row.kind)) added << "${row.kind} ('${row.key}')".toString() }
         }
         if (added) structuralIssues << "The write adds rows Rule Machine marks broken: ${added.join('; ')}".toString()
         if (structuralIssues) throw new IllegalStateException(structuralIssues.join('; '))
@@ -891,7 +892,7 @@ private Map _ndMaskResults(Map result, Map lock) {
             result.results.each { row ->
                 def variable = row instanceof Map && row.result instanceof Map ? row.result.variable : null
                 // A condition's or trigger's label has Rule Machine's tags around a current value; the document shows it bare.
-                if (row instanceof Map && row.result instanceof Map && row.result.label instanceof CharSequence) row.result.label = row.result.label.toString().replaceAll(/<\/?[a-zA-Z][^>]*>/, '')
+                if (row instanceof Map && row.result instanceof Map && row.result.label instanceof CharSequence) row.result.label = row.result.label.toString().replaceAll(/(?i)<\/?(?:span|div|font|strong|small|br|[abipu])(?:\s+[\w-]+=[^>]*)?\s*\/?>/, '')
                 if (variable instanceof Map && variable.name instanceof CharSequence) row.result.variable = variable + _rmPublicLocalVariable(variable.name.toString(), variable)
             }
             if (_redactsCredentials()) {
