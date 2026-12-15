@@ -1854,6 +1854,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         def response = mcpDriver.parseResponseJson()
         response.error == null
         response.result.tools instanceof List
+        stateMap.headersReadable == false
     }
 
     def "request.headers throwing degrades to the legacy path"() {
@@ -1869,6 +1870,22 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         def response = mcpDriver.parseResponseJson()
         response.error == null
         response.result.tools instanceof List
+        stateMap.headersReadable == false
+    }
+
+    def "a header read outside a request records nothing, so a background job cannot mark readable headers unreadable"() {
+        given: 'a request recorded readable headers'
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 322, method: 'tools/list', params: [:]])
+        script.handleMcpRequest()
+        assert stateMap.headersReadable == true
+
+        when: 'a background job, which has no request, builds a result'
+        script.requestStartedAt = null
+        mcpDriver.nullHeaders = true
+        script.jsonRpcResult(0, [ok: true])
+
+        then:
+        stateMap.headersReadable == true
     }
 
     def "GET on the endpoint is 405 regardless of Origin -- the POST-only rule is the outer boundary"() {
