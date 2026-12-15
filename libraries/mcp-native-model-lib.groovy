@@ -62,78 +62,84 @@ Map _nmValidateInputs(Object page, List fields) {
 }
 
 private Map _nmWriteExposed(Long ruleId, List fields, List selectors, Object page, Closure render, Closure advance = null) {
-    if (fields.collect { it.name }.unique().size() != fields.size()) throw new IllegalArgumentException('Native inputs must not be repeated')
-    List pending = new ArrayList(fields)
-    while (pending) {
-        Map inputs = [:]
-        if (page instanceof Map) _nmCollectInputs(page, inputs)
-        List selectorRows = pending.findAll { it.name in selectors }
-        if (selectorRows) {
-            Map saved = _nrSettings(ruleId, selectorRows.collect { it.name })
-            for (Object row in selectorRows) {
-                if (!inputs.containsKey(row.name)) {
-                    def prior = saved.get(row.name)
-                    if (prior?.type == row.type && _nrComparableSetting(row.type, prior.value) == _nrComparableSetting(row.type, row.value)) pending.remove(row)
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        if (fields.collect { it.name }.unique().size() != fields.size()) throw new IllegalArgumentException('Native inputs must not be repeated')
+        List pending = new ArrayList(fields)
+        while (pending) {
+            Map inputs = [:]
+            if (page instanceof Map) _nmCollectInputs(page, inputs)
+            List selectorRows = pending.findAll { it.name in selectors }
+            if (selectorRows) {
+                Map saved = _nrSettings(ruleId, selectorRows.collect { it.name })
+                for (Object row in selectorRows) {
+                    if (!inputs.containsKey(row.name)) {
+                        def prior = saved.get(row.name)
+                        if (prior?.type == row.type && _nrComparableSetting(row.type, prior.value) == _nrComparableSetting(row.type, row.value)) pending.remove(row)
+                    }
+                }
+                selectorRows = pending.findAll { it.name in selectors }
+            }
+            if (!pending) break
+            List batch = []
+            for (Object descriptor in inputs.values()) {
+                def row = pending.find { it.name == descriptor.name && (!selectorRows || it.name in selectors) }
+                if (row != null) {
+                    batch << row
+                    if (descriptor.submitOnChange == true || row.name in selectors) break
                 }
             }
-            selectorRows = pending.findAll { it.name in selectors }
-        }
-        if (!pending) break
-        List batch = []
-        for (Object descriptor in inputs.values()) {
-            def row = pending.find { it.name == descriptor.name && (!selectorRows || it.name in selectors) }
-            if (row != null) {
-                batch << row
-                if (descriptor.submitOnChange == true || row.name in selectors) break
+            if (!batch && !selectorRows && advance != null) {
+                Map opened = advance.call(pending)
+                if (opened?.error) return [success: false, partial: true, error: opened.error, fieldErrors: []]
+                if (opened) { page = opened.page; continue }
             }
+            Map validation = _nmValidateInputs(page, batch ?: pending)
+            if (!batch || validation.success != true) return [success: false, partial: true, error: validation.error ?: 'Native inputs are not exposed; no authoring progress is possible', fieldErrors: validation.fieldErrors]
+            Map written = _nrWriteSettings(ruleId, batch)
+            if (written.success != true) return [success: false, partial: true, error: 'Native input persistence failed', settings: written]
+            pending.removeAll(batch)
+            page = render.call()
         }
-        if (!batch && !selectorRows && advance != null) {
-            Map opened = advance.call(pending)
-            if (opened?.error) return [success: false, partial: true, error: opened.error, fieldErrors: []]
-            if (opened) { page = opened.page; continue }
-        }
-        Map validation = _nmValidateInputs(page, batch ?: pending)
-        if (!batch || validation.success != true) return [success: false, partial: true, error: validation.error ?: 'Native inputs are not exposed; no authoring progress is possible', fieldErrors: validation.fieldErrors]
-        Map written = _nrWriteSettings(ruleId, batch)
-        if (written.success != true) return [success: false, partial: true, error: 'Native input persistence failed', settings: written]
-        pending.removeAll(batch)
-        page = render.call()
-    }
-    [success: true, page: page]
+        [success: true, page: page]
+    }.call(null)
 }
 
 // Run Custom Action shows one parameter at a time. Closes the open one and goes to the lowest numbered parameter still
 // to be written: [page] that shows a pending field, [error], or null when a parameter is not what is missing. A stored
 // parameter is picked by number; a new one gets the number Rule Machine gives it.
 private Map _nmOpenParameter(Long ruleId, String id, List pending, Map stored, Closure render) {
-    Map inputs = [:]
-    Closure look = { Object page ->
-        inputs.clear()
-        if (page instanceof Map) _nmCollectInputs(page, inputs)
-        pending.any { inputs.containsKey(it.name) } ? [page: page] : null
-    }
-    Map found = look.call(_nmCloseParameter(ruleId, render))
-    List waiting = pending.findAll { it.name ==~ /(?:cpType|cpVal|uVar|xVar)\d{1,4}\..*/ }
-    if (found || !waiting) return found
-    Closure number = { row -> row.name.replaceAll(/\..*|\D/, '').toInteger() }
-    Map next = waiting.min(number)
-    int slot = number.call(next)
-    if (stored.containsKey("cpType${slot}.${id}".toString())) {
-        // A new parameter left open in the native form keeps the stored ones from being picked.
-        if (inputs.containsKey('cancelParam')) {
-            _nrHandle(ruleId).appButtonHandler('cancelParam')
-            render.call()
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        Map inputs = [:]
+        Closure look = { Object page ->
+            inputs.clear()
+            if (page instanceof Map) _nmCollectInputs(page, inputs)
+            pending.any { inputs.containsKey(it.name) } ? [page: page] : null
         }
-        Map chosen = _nrWriteSettings(ruleId, [[name: 'editParam', type: 'enum', value: slot.toString()]])
-        if (chosen.success != true) return [error: "Rule Machine did not open parameter ${slot} for editing: ${chosen.error ?: chosen.reason ?: 'the choice was not saved'}".toString()]
-        found = look.call(render.call())
-    } else if (inputs.containsKey('moreParams')) {
-        _nrHandle(ruleId).appButtonHandler('moreParams')
-        found = look.call(render.call())
-    }
-    String offered = inputs.keySet().find { it ==~ /cpType\d+\..*/ }
-    if (found || !offered) return found
-    [error: "Rule Machine does not offer '${next.name}', it offers '${offered}'. Number a new action's parameters from 1 without gaps; in an edit, use the stored numbers, or the offered one to add a parameter. Each parameter takes cpType with cpVal, or cpType with uVar true and xVar, not both; send uVar false to go from a variable back to cpVal".toString()]
+        Map found = look.call(_nmCloseParameter(ruleId, render))
+        List waiting = pending.findAll { it.name ==~ /(?:cpType|cpVal|uVar|xVar)\d{1,4}\..*/ }
+        if (found || !waiting) return found
+        Closure number = { row -> row.name.replaceAll(/\..*|\D/, '').toInteger() }
+        Map next = waiting.min(number)
+        int slot = number.call(next)
+        if (stored.containsKey("cpType${slot}.${id}".toString())) {
+            // A new parameter left open in the native form keeps the stored ones from being picked.
+            if (inputs.containsKey('cancelParam')) {
+                _nrHandle(ruleId).appButtonHandler('cancelParam')
+                render.call()
+            }
+            Map chosen = _nrWriteSettings(ruleId, [[name: 'editParam', type: 'enum', value: slot.toString()]])
+            if (chosen.success != true) return [error: "Rule Machine did not open parameter ${slot} for editing: ${chosen.error ?: chosen.reason ?: 'the choice was not saved'}".toString()]
+            found = look.call(render.call())
+        } else if (inputs.containsKey('moreParams')) {
+            _nrHandle(ruleId).appButtonHandler('moreParams')
+            found = look.call(render.call())
+        }
+        String offered = inputs.keySet().find { it ==~ /cpType\d+\..*/ }
+        if (found || !offered) return found
+        [error: "Rule Machine does not offer '${next.name}', it offers '${offered}'. Number a new action's parameters from 1 without gaps; in an edit, use the stored numbers, or the offered one to add a parameter. Each parameter takes cpType with cpVal, or cpType with uVar true and xVar, not both; send uVar false to go from a variable back to cpVal".toString()]
+    }.call(null)
 }
 
 // Rule Machine closes a new parameter on the render after its value lands, and an edited one on its doneParams button.

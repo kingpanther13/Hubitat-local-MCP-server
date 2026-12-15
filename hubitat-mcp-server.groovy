@@ -10582,14 +10582,17 @@ private Map _appStatusLists(Object subscriptions, Object jobs) {
 // or more, a PIN, is masked in page text and labels too. A lock action keeps its PIN when its command is changed, so a
 // parameter of four digits or more is masked on any lock action. settings: the app's setting name -> value.
 private Map _ruleLockParams(Map settings) {
-    Closure actions = { String field, String value -> settings.findAll { k, v -> k.toString() ==~ "${field}\\.\\d+" && v?.toString() == value }.collect { k, v -> k.toString().substring(field.size() + 1) } }
-    List codeActions = actions.call('cCmd', 'setCode')
-    List lockActions = actions.call('myCapab', 'Lock')
-    List names = settings.findAll { k, v ->
-        String action = k.toString() ==~ /cpVal\d+\.\d+/ ? k.toString().replaceFirst(/.*\./, '') : null
-        action && (action in codeActions || (action in lockActions && v?.toString() ==~ /\d{4,}/))
-    }.collect { k, v -> k.toString() }
-    [names: names, codes: names.collect { settings.get(it)?.toString() }.findAll { it ==~ /\d{4,}/ }]
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        Closure actions = { String field, String value -> settings.findAll { k, v -> k.toString() ==~ "${field}\\.\\d+" && v?.toString() == value }.collect { k, v -> k.toString().substring(field.size() + 1) } }
+        List codeActions = actions.call('cCmd', 'setCode')
+        List lockActions = actions.call('myCapab', 'Lock')
+        List names = settings.findAll { k, v ->
+            String action = k.toString() ==~ /cpVal\d+\.\d+/ ? k.toString().replaceFirst(/.*\./, '') : null
+            action && (action in codeActions || (action in lockActions && v?.toString() ==~ /\d{4,}/))
+        }.collect { k, v -> k.toString() }
+        [names: names, codes: names.collect { settings.get(it)?.toString() }.findAll { it ==~ /\d{4,}/ }]
+    }.call(null)
 }
 
 // With Hide passwords and credentials on, masks a secret-named URL query, matrix (;) or fragment (#) parameter (an
