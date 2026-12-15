@@ -281,6 +281,7 @@ private boolean _nfRuleMachine(Map model) {
 // from: the parent page of a sub-page opened directly. A direct render carries no breadcrumb trail,
 // so the page's Done would have nowhere to return; the parent becomes the trail, as a link would make it.
 private Map _nfContext(Long id, Map model, String from = null) {
+    Closure body = { wrapped ->
     if (model.app?.id?.toString() != id.toString() || !(model.configPage instanceof Map)) throw new IllegalStateException('Native response does not identify the requested app and classic form')
     Map page = model.configPage
     Map fields = [:], controls = [:]
@@ -309,6 +310,8 @@ private Map _nfContext(Long id, Map model, String from = null) {
     Map context = [appId: id, page: [name: page.name ?: '', title: _nfText(page.title)], fields: fields, controls: controls, messages: messages.unique(),
                    unsupported: unsupported.unique(), envelope: envelope, expires: now() + 300000L, ruleMachine: _nfRuleMachine(model)]
     context
+    }
+    body.call(null)
 }
 
 private String _nfReloadPath(Long id, Map context) {
