@@ -5926,6 +5926,7 @@ private String _bugReportProse(String text) {
         String open = null
         String openPrefix = ""
         boolean paragraph = false
+        String rule = /(?:(?:\*[ \t]*+){3,}+|(?:-[ \t]*+){3,}+|(?:_[ \t]*+){3,}+)$/
         normalized.split("\n", -1).each { String line ->
             boolean blank = !line.trim()
             List cs = open != null ? fenceContainers : containers
@@ -5959,7 +5960,7 @@ private String _bugReportProse(String text) {
                 paragraph = false
             } else if (matched < cs.size()) {
                 String rest = line.substring(_mdSkipSpace(line, pos, col)[0])
-                if (paragraph && !blank && !(rest =~ /^(?:>|`{3}|~{3}|#{1,6}(?:[ \t]|$)|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$))/)) return
+                if (paragraph && !blank && !(rest =~ /^(?:>|`{3}|~{3}|#{1,6}(?:[ \t]|$)|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)|${rule})/)) return
                 containers = cs.take(matched)
             }
             boolean fresh = false
@@ -5968,17 +5969,17 @@ private String _bugReportProse(String text) {
             while (true) {
                 List ws = _mdSkipSpace(line, pos, col)
                 if (ws[1] - col > 3 || ws[0] >= line.length()) break
-                String rest = line.substring(ws[0])
-                if (ws[0] >= ruleFrom && rest =~ /^(?:(?:\*[ \t]*+){3,}+|(?:-[ \t]*+){3,}+|(?:_[ \t]*+){3,}+)$/) {
-                    paragraph = false
-                    return
-                }
-                if (rest.startsWith(">")) {
+                if (line.charAt(ws[0]) == ('>' as char)) {
                     containers << -1
                     List after = _mdSkipSpace(line, ws[0] + 1, ws[1] + 1, ws[1] + 2)
                     pos = after[0]
                     col = after[1]
                 } else {
+                    String rest = line.substring(ws[0])
+                    if (ws[0] >= ruleFrom && rest =~ /^${rule}/) {
+                        paragraph = false
+                        return
+                    }
                     String marker = rest.find(/^(?:[-*+]|\d{1,9}[.)])(?=[ \t]|$)/)
                     if (marker == null) break
                     if (interrupts && !fresh && (!rest.substring(marker.length()).trim() || marker.length() > 1 && !(marker ==~ /0*1[.)]/))) break
@@ -6003,7 +6004,8 @@ private String _bugReportProse(String text) {
                 paragraph = false
                 return
             }
-            paragraph = rest && (indentedCode ? paragraph && !fresh : !(rest =~ /^#{1,6}(?:[ \t]|$)/))
+            paragraph = rest && (indentedCode ? paragraph && !fresh :
+                !(rest =~ /^#{1,6}(?:[ \t]|$)/) && !(paragraph && !fresh && rest =~ /^(?:=++|-++)[ \t]*+$/))
         }
         return open == null ? normalized : normalized + "\n" + openPrefix + open
     }.call(null)
@@ -6098,7 +6100,7 @@ private Map _bugReportRuleInfo(args) {
     if (!args.ruleId) return null
     try {
         def childApp = getChildAppById(args.ruleId)
-        if (!childApp) return [id: args.ruleId, lookupError: "no custom MCP rule has this id"]
+        if (!childApp) return [id: _bugReportField(args.ruleId), lookupError: "no custom MCP rule has this id"]
         def ruleData = childApp.getRuleData()
         return [
             id: args.ruleId,
@@ -6111,8 +6113,8 @@ private Map _bugReportRuleInfo(args) {
             executionCount: ruleData.executionCount ?: 0
         ]
     } catch (Throwable e) {
-        mcpLog("warn", "bug-report", "_bugReportRuleInfo: getRuleData(${args.ruleId}) failed (${e.message}) — id may not refer to a custom MCP rule")
-        return [id: args.ruleId, lookupError: e.message ?: e.toString()]
+        mcpLog("warn", "bug-report", "_bugReportRuleInfo: getRuleData(${_bugReportField(args.ruleId)}) failed (${_bugReportField(e.message)}) — id may not refer to a custom MCP rule")
+        return [id: _bugReportField(args.ruleId), lookupError: _bugReportField(e.message ?: e.toString())]
     }
 }
 private String _bugReportSuggestedTitle(args, String issueType) {
@@ -6292,15 +6294,15 @@ private String _bugReportScrubSecrets(String text) {
             int at = rest.lastIndexOf("@")
             at > 0 ? head + "<redacted>" + rest.substring(at) : all
         }
-        String lockCodesKey = /(?i)${start}(lock_?codes\\*["']?[ \t]*[:=][ \t]*)/
+        String lockCodesKey = /(?i)${start}(lock[ _-]?codes\\*["']?[ \t]*[:=]\s*+)/
         out = out.replaceAll(/${lockCodesKey}((\\*)(["']))(?:(?!(?<!\\)\3\4)[^\n])*+((?<!\\)\3\4)?/, '$1$2<redacted>$5')
         String flat = /(?:(?<!\\)"[^"\\]*+(?:\\[\s\S][^"\\]*+)*+"|(?<!\\)\\"(?:\\{4}|\\{3}"|(?!\\")[^\n])*+\\"|\\{3}"(?:\\{8}|\\{7}"|(?!\\{3}")[^\n])*+\\{3}"|\\"(?:(?!\\")[^\n])*+\\"|\\"|(?<=[\[{:, ])'[^'\n]*+'(?=[ \t]*[,:\]}])|[^\[\]{}"])/
         String inner = /[\[{](?:${flat}|[\[{]${flat}*+[\]}])*+[\]}]/
         out = out.replaceAll(/${lockCodesKey}(?:[\[{](?:${flat}|${inner})*+[\]}]|\{(?:[^}]*+\})*+(?:(?<!\})[\s\S]*+)?|\[(?:[^\]]*+\])*+(?:(?<!\])[\s\S]*+)?)/, '$1<redacted>')
-        out = out.replaceAll(/${lockCodesKey}${notFlag}(?![\[{"'\\]|<redacted>)\S++/, '$1<redacted>')
+        out = out.replaceAll(/(?i)${start}(lock_?codes\\*["']?[ \t]*[:=](?:[ \t]*|\s*+(?=\S{0,64}?\d)))${notFlag}(?![\[{"'\\]|<redacted>)\S++/, '$1<redacted>')
         String codeWords = "(?:lock|user|alarm|access|door|master|admin|guest|entry|security|keypad|arm|disarm|unlock|hsm)"
-        String codeKeys = /[a-z0-9]*?${codeWords}_?(?:codes?|pins?(?:_?codes?)?)|(?-i:[a-zA-Z][a-zA-Z0-9]*(?:Pin|(?<=[a-z0-9])PIN))(?:_?codes?|s)?/
-        String rowName = /(?:pins?(?:_?codes?)?|pass_?code|password|passwd|pwd|${codeKeys}|[a-z0-9][a-z0-9_]*_pins?)/
+        String codeKeys = /[a-z0-9]*?${codeWords}[ _-]?(?:codes?|pins?(?:_?codes?)?)|(?-i:[a-zA-Z][a-zA-Z0-9]*(?:Pin|(?<=[a-z0-9])PIN))(?:_?codes?|s)?/
+        String rowName = /(?:pins?(?:[ _-]?codes?)?|pass[ _-]?code|password|passwd|pwd|${codeKeys}|[a-z0-9][a-z0-9_]*_pins?)/
         String rowValue = /(?:(\2")(?:(?!(?<!\\)\2")[^\n])*+((?<!\\)\2")?|[^\s,}\]\\"]++)/
         out = out.replaceAll(/(?i)((?<!\\)(\\*)"name\2"[ \t]*:[ \t]*\2"${rowName}\2"(?:(?!\2"(?:current)?value\2"[ \t]*:)[^{}]){0,256}+\2"(?:current)?value\2"[ \t]*:[ \t]*)${rowValue}/, '$1$3<redacted>$4')
         out = out.replaceAll(/(?i)((?<!\\)(\\*)"(?:current)?value\2"[ \t]*:[ \t]*)(?!\2"<redacted>)${rowValue}(?=(?:(?!\2"name\2")[^{}]){0,256}+\2"name\2"[ \t]*:[ \t]*\2"${rowName}\2")/, '$1$3<redacted>$4')
@@ -6309,17 +6311,19 @@ private String _bugReportScrubSecrets(String text) {
         String paramsLead = /"parameters\2"[ \t]*:\s*+(?:\\*+"[ \t]*+)?${codeArg}/
         out = out.replaceAll(/(?i)((?<!\\)(\\*)"command\2"[ \t]*:[ \t]*\2"setCode\2"(?:(?!\2"parameters\2")[^{}]){0,256}+\2${paramsLead})${codeValue}/, '$1$3<redacted>')
         out = out.replaceAll(/(?i)((?<!\\)(\\*)${paramsLead})${codeValue}(?=(?:(?!\2"command\2")[^{}]){0,256}+\2"command\2"[ \t]*:[ \t]*\2"setCode\2")/, '$1$3<redacted>')
-        out = out.replaceAll(/(?i)((?<![\w$])setCode[ \t]*:?[ \t]*(?:\(|(?=\[))(?:${codeArg}|[^,\[\]{}()\n]{0,32}+,\s*+)["']?)(?!<redacted>)[^\s,()\[\]"']++/, '$1<redacted>')
+        out = out.replaceAll(/(?i)((?<![\w$])setCode[ \t]*:?[ \t]*(?:\(|(?=\[))(?:${codeArg}|[^,\[\]{}()\n]{0,32}+,\s*+)\\*+["']?)(?!<redacted>)(?:[^\s,()\[\]"'\\]|\\++(?!["']))++/, '$1<redacted>')
         String sep = /[,;](?=\S)(?!${nextField})/
+        String v = /[^&\s"',;]/
+        String lead = /${notFlag}(?!\\["']|<redacted>)/
+        String value = /(?:${v}|${sep})++/
         def scrubEquals = { String part ->
-            String v = /[^&\s"',;]/
-            String lead = /${notFlag}(?!\\["']|<redacted>)/
-            String value = /(?:${v}|${sep})++/
             part.replaceAll(/(?i)${start}(${pwKeys})=${lead}(?:${v}|[,;](?=\S))++/, '$1=<redacted>')
                 .replaceAll(/(?i)${start}(${named}|authorization|cookie)=${lead}${value}/, '$1=<redacted>')
                 .replaceAll(/(?i)${start}(signature|sig|auth|key)=${lead}(?=${v}{0,15}?(?:[0-9+\/=_~]|\.${v})|${v}{16})${value}/, '$1=<redacted>')
         }
-        out = scrubEquals(out.replaceAll(/\?[^\s"'#]++/) { String query -> scrubEquals(query) })
+        out = scrubEquals(out.replaceAll(/\?[^\s"'#]++/) { String query ->
+            scrubEquals(query).replaceAll(/(?i)${start}(signature|sig|auth)=${lead}${value}/, '$1=<redacted>')
+        })
         out = out.replaceAll(/(?i)${start}((?:\\")?(?:${narrowKeys})\\"[ \t]*:[ \t]*\\")(?!${flagWord}\\")(?:\\\\(?:\\.|[^\\\r\n])|\\[^"\\\r\n]|[^\\"\r\n])*+(\\"|(?![^\r\n]))/, '$1<redacted>$2')
         String keyed = /(?:${start}\\?["']?(?:${narrowKeys})\\?["']?[ \t]*[:=][ \t]*|(?<![\w.-])\\?["']?(?:sig|auth|key)\\?["']?=)/
         out = out.replaceAll(/(?i)(${keyed})(\\?["'])(?!${flagWord}\2)(?:(?!\2)(?:\\[^\r\n]|[^\\\r\n]))*+\2/, '$1$2<redacted>$2')
@@ -6333,9 +6337,9 @@ private String _bugReportScrubSecrets(String text) {
         String spacedSep = /([ \t]*)(:|(?<=[ \t])=(?!=)|=(?=[ \t]))[ \t]*/
         out = out.replaceAll(/(?i)${start}(${narrowKeys})(\\?["']?)${spacedSep}${notFlag}(?!<redacted>)${shaped}${hv}++(?:${sep}${hv}*+)*+/, '$1$2$3$4 <redacted>')
         out = out.replaceAll(/(?i)${start}(${pwKeys})${spacedSep}${notFlag}(?!<redacted>)[^\s"']{6,}/, '$1$2$3 <redacted>')
-        String pinKey = /${start}(pins?|pin_?codes?|pass_?code|${codeKeys})(\\?["']?[ \t]*[:=][ \t]*)/
+        String pinKey = /${start}(pins?|pin[ _-]?codes?|pass[ _-]?code|${codeKeys})(\\?["']?[ \t]*[:=][ \t]*)/
         String quotedPin = /(?:(?!\3)(?:\\[^\r\n]|[^\\\r\n]))/
-        out = out.replaceAll(/(?i)${pinKey}(\\?["'])(?!${flagWord}\3|<redacted>)(?=${quotedPin}{0,64}?[0-9+\/=_~])${quotedPin}*+\3/, '$1$2$3<redacted>$3')
+        out = out.replaceAll(/(?i)${pinKey}(\\?["'])(?!${flagWord}\3|<redacted>)(?=(?:(?!\3)(?:\\[^\r\n]|[^\\\r\n0-9+\/=_~]))*+[0-9+\/=_~])${quotedPin}*+\3/, '$1$2$3<redacted>$3')
         String pinValue = /[^\s"'&,;})\]\\]/
         out = out.replaceAll(/(?i)${pinKey}(\\?["']?)${notFlag}(?!<redacted>)(?=${pinValue}{0,15}?(?:[0-9+\/=_~]|\.${pinValue})|${pinValue}{16})(?:${pinValue}|${sep})++/, '$1$2$3<redacted>')
         out = out.replaceAll(/(?i)((?:Proxy-)?Authorization:[ \t]*(?:Bearer|Basic|Digest|Token)[ \t]+)[^\s"']+/, '$1<redacted>')
@@ -36996,7 +37000,7 @@ Rule routing: a legacy custom MCP rule-engine rule id goes in the `ruleId` param
 
 Issue-type routing: `issueType` picks the GitHub issue template behind `submitUrl` -- `bug` opens the bug-report template, `enhancement` the feature template, `agent_behavior` the agent-behavior template -- and sets the report heading and the title prefix (`[bug]` / `[feature]` / `[agent-behavior]`) with it. Filing a feature request as a bug lands the user on the wrong form, so pick the type before you call.
 
-**Before filing a bug.** The result carries `preflight` (bug and agent_behavior reports) and `missingContext`; resolve both before handing the user the link. On a bug, preflight asks you to raise the MCP log level to debug (`hub_set_log_level`), reproduce the failure, and then attach the debug lines from `hub_get_logs(mode='mcp')` via `clientLogs` -- the report itself only embeds error/warn entries, so debug output reaches the maintainer only if you paste it. That step is present only when the level is not already debug. Then attach logs from EVERY source -- `hub_get_logs(mode='past')` for the native hub log around the failure and the client host's own MCP log via `clientLogs`. In `privacyMode='public'` the verbatim and client-log sections and the raw log text are withheld unconditionally -- a placeholder names how many lines were held back, and there is no override; `includeRawLogs` only matters in private mode, where `false` withholds the same content. `privacyMode` takes only `private` (the default) or `public`, `issueType` only its listed types or a known alias, the two include flags only JSON booleans, and `logWindowSeconds` only a positive whole number: anything else is refused before the report is built, so a misspelt `public` never falls back to private mode. The link also prefills the MCP server version, hub firmware, client and failing tool, and labels the issue `diag-prefilled` so a tool-generated report is recognisable. In both modes credentials are redacted (including a URL's `user:password@` password, up to the last `@` before a space or quote; a PIN, passcode or lock, alarm or user code once it holds a digit, also under a compound key such as `userPin`, `master_pin` or `alarmCode`; a lock's lockCodes; and the code a setCode call carries) -- the same redaction also runs over `expected`, `actual`, `stepsToReproduce`, the title and the embedded log block. The settings snapshot prints posture only (no hostname, no token), which is why it is kept in public mode.
+**Before filing a bug.** The result carries `preflight` (bug and agent_behavior reports) and `missingContext`; resolve both before handing the user the link. On a bug, preflight asks you to raise the MCP log level to debug (`hub_set_log_level`), reproduce the failure, and then attach the debug lines from `hub_get_logs(mode='mcp')` via `clientLogs` -- the report itself only embeds error/warn entries, so debug output reaches the maintainer only if you paste it. That step is present only when the level is not already debug. Then attach logs from EVERY source -- `hub_get_logs(mode='past')` for the native hub log around the failure and the client host's own MCP log via `clientLogs`. In `privacyMode='public'` the verbatim and client-log sections and the raw log text are withheld unconditionally -- a placeholder names how many lines were held back, and there is no override; `includeRawLogs` only matters in private mode, where `false` withholds the same content. `privacyMode` takes only `private` (the default) or `public`, `issueType` only its listed types or a known alias, the two include flags only JSON booleans, and `logWindowSeconds` only a positive whole number: anything else is refused before the report is built, so a misspelt `public` never falls back to private mode. The link also prefills the MCP server version, hub firmware, client and failing tool, and labels the issue `diag-prefilled` so a tool-generated report is recognisable. In both modes credentials are redacted (including a URL's `user:password@` password, up to the last `@` before a space or quote; a PIN, passcode or lock, alarm or user code once it holds a digit, also under a compound key such as `userPin`, `master_pin`, `alarmCode` or `lock code`; a lock's lockCodes; and the code a setCode call carries) -- the same redaction also runs over `expected`, `actual`, `stepsToReproduce`, the title and the embedded log block. The settings snapshot prints posture only (no hostname, no token), which is why it is kept in public mode.
 
 **What to pass.** `llmClient` is the host app plus version (`Claude Code 2.1`, `Claude Desktop`, `Claude.ai web`, `ChatGPT desktop`, `Cursor`); `Claude` alone is not enough -- ask the user. When the server has no client self-report, or it names a transport wrapper (mcp-remote, mcp-proxy, fastmcp-remote, supergateway, or the Python SDK default identity those bridges send -- `mcp 0.1.0`, or `mcp` with no version), the result says so in missingContext: ask the user and never infer the host app or model from context. Wrapper detection reads only what THIS request self-reported; nothing is carried over from an earlier one. A legacy client names itself on `initialize` alone, so an ordinary tool call from one reports `not reported on this request` and the tool asks the user instead. `llmModel` is the model behind it (`Claude Opus 5`, `Sonnet 5`, `Haiku 4.5`, `GPT-5`); ask if unknown. `verbatimToolCalls` takes the exact failing call (tool name and args JSON) and the exact raw response or error text copied from the transcript -- never a paraphrase, the real wording is usually the diagnosis. `clientLogs` takes raw log lines from the client host for the failure window (Claude Desktop writes `mcp-server-*.log`; Claude Code has its own debug log), and also takes pasted `hub_get_logs` output. An `agent_behavior` report asks for `stepsToReproduce`, `verbatimToolCalls` and `clientLogs` exactly as a bug does, and renders the same sections.
 
