@@ -186,16 +186,12 @@ private void _attachHubVarHistory(Map found, String name) {
 // fields: long String values would otherwise replace the whole result, current value included, with a size error.
 private int _hubVarHistoryBudgetBytes() { _responseSizeLimitBytes() - 4000 }
 
-// Drops the oldest events (the list is newest first) until the result fits its budget. Each candidate is measured the
-// way the guard measures it: JSON text inside the result envelope, then escaped once more for the relay, so text full
-// of backslashes or quotes is counted at its real size. Returns true when it dropped any.
+// Drops the oldest events (the list is newest first) until the result fits its budget, each candidate measured as
+// the guard measures it (_toolResultEnvelopeBytes). Returns true when it dropped any.
 private boolean _hubVarHistoryFit(Map found, Map history, String note) {
     List events = (history.events instanceof List) ? history.events : []
-    Closure bytes = { Map candidate ->
-        _resultFitBytes(groovy.json.JsonOutput.toJson(jsonRpcResult(0, [content: [[type: 'text', text: groovy.json.JsonOutput.toJson(candidate)]]])))
-    }
-    if (bytes(found + [history: history]) <= _hubVarHistoryBudgetBytes()) return false
-    Closure fits = { n -> bytes(found + [history: history + [events: events.take(n), count: n, truncated: true], historyNote: note]) <= _hubVarHistoryBudgetBytes() }
+    if (_toolResultEnvelopeBytes(found + [history: history]) <= _hubVarHistoryBudgetBytes()) return false
+    Closure fits = { n -> _toolResultEnvelopeBytes(found + [history: history + [events: events.take(n), count: n, truncated: true], historyNote: note]) <= _hubVarHistoryBudgetBytes() }
     int lo = 0, hi = events.size() - 1
     while (lo < hi) {
         int mid = (int) ((lo + hi + 1) / 2)
@@ -643,66 +639,73 @@ private Map _createLinkedMeshVariable(String meshHubId, String meshName) {
 // Per-item try/catch so one failure never aborts the rest -- a malformed item or a bad name/type/value
 // fails only itself and carries its own `error`.
 private Map _createVariablesBulk(variables) {
-    if (!(variables instanceof List) || variables.isEmpty()) {
-        throw new IllegalArgumentException("variables must be a non-empty array of {name, type, value} objects.")
-    }
-
-    def results = []
-    int createdCount = 0
-    int failedCount = 0
-
-    variables.eachWithIndex { item, idx ->
-        def itemName = (item instanceof Map) ? item.name?.toString()?.trim() : null
-        try {
-            if (!(item instanceof Map)) {
-                throw new IllegalArgumentException("variables[${idx}] must be an object with name, type, and value.")
-            }
-            // Unknown keys first, so a misspelt key is named rather than reported as a missing field.
-            def unknown = item.keySet().findAll { !(it in ["name", "type", "value"]) }
-            if (unknown) {
-                throw new IllegalArgumentException("variables[${idx}] has unknown key(s): ${unknown.join(', ')}. Each item takes name, type and value.")
-            }
-            _validateHubVarName(itemName)
-            def itemType = _validateHubVarType(item.type?.toString())
-            _validateInitialValue(itemName, itemType, item.value)
-
-            // Pre-flight existence check (matches the single-create refusal).
-            def existing = null
-            try { existing = getGlobalVar(itemName) } catch (Exception e) {
-                mcpLog("debug", "hub-vars", "hub_create_variable bulk: getGlobalVar('${itemName}') threw ${e.class.simpleName}: ${e.message}")
-            }
-            if (existing != null) {
-                throw new IllegalArgumentException(
-                    "Hub variable '${itemName}' already exists (type=${existing.type}). Use hub_set_variable to change the value, or pick a different name.")
-            }
-
-            def created = _createOneVariable(itemName, itemType, item.value)
-            results << [name: itemName, success: true, type: created.type, value: created.value]
-            createdCount++
-        } catch (Exception e) {
-            // Fall back to the array index when the item carried no usable name, so
-            // every failed entry is traceable to its request position. Guard the
-            // .name read behind the Map check -- a non-Map item has no name property.
-            def rawName = (item instanceof Map) ? item.name : null
-            Map failed = [name: (itemName ?: rawName ?: "variables[${idx}]"), success: false, error: e.message ?: e.toString()]
-            mcpLog("warn", "hub-vars", "hub_create_variable bulk: '${failed.name}' failed: ${failed.error}")
-            // A validation refusal is fixed from its error alone; a hub failure needs to say what may have landed.
-            if (!(e instanceof IllegalArgumentException)) {
-                failed.note = _hubVarsRefused(e) ? _hubVarsRefusedNote() : _hubVarsUnknownOutcomeNote()
-            }
-            results << failed
-            failedCount++
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        if (!(variables instanceof List) || variables.isEmpty()) {
+            throw new IllegalArgumentException("variables must be a non-empty array of {name, type, value} objects.")
         }
-    }
 
-    Map result = [
-        success: failedCount == 0,
-        results: results,
-        createdCount: createdCount,
-        failedCount: failedCount
-    ]
-    if (failedCount) result.isError = true
-    return result
+        def results = []
+        int createdCount = 0
+        int failedCount = 0
+
+        variables.eachWithIndex { item, idx ->
+            def itemName = (item instanceof Map) ? item.name?.toString()?.trim() : null
+            try {
+                if (!(item instanceof Map)) {
+                    throw new IllegalArgumentException("variables[${idx}] must be an object with name, type, and value.")
+                }
+                // Unknown keys first, so a misspelt key is named rather than reported as a missing field.
+                def unknown = item.keySet().findAll { !(it in ["name", "type", "value"]) }
+                if (unknown) {
+                    throw new IllegalArgumentException("variables[${idx}] has unknown key(s): ${unknown.join(', ')}. Each item takes name, type and value.")
+                }
+                _validateHubVarName(itemName)
+                def itemType = _validateHubVarType(item.type?.toString())
+                _validateInitialValue(itemName, itemType, item.value)
+
+                // Pre-flight existence check (matches the single-create refusal).
+                def existing = null
+                try { existing = getGlobalVar(itemName) } catch (Exception e) {
+                    mcpLog("debug", "hub-vars", "hub_create_variable bulk: getGlobalVar('${itemName}') threw ${e.class.simpleName}: ${e.message}")
+                }
+                if (existing != null) {
+                    throw new IllegalArgumentException(
+                        "Hub variable '${itemName}' already exists (type=${existing.type}). Use hub_set_variable to change the value, or pick a different name.")
+                }
+
+                def created = _createOneVariable(itemName, itemType, item.value)
+                results << [name: itemName, success: true, type: created.type, value: created.value]
+                createdCount++
+            } catch (Exception e) {
+                // Fall back to the array index when the item carried no usable name, so
+                // every failed entry is traceable to its request position. Guard the
+                // .name read behind the Map check -- a non-Map item has no name property.
+                def rawName = (item instanceof Map) ? item.name : null
+                Map failed = [name: (itemName ?: rawName ?: "variables[${idx}]"), success: false, error: e.message ?: e.toString()]
+                mcpLog("warn", "hub-vars", "hub_create_variable bulk: '${failed.name}' failed: ${failed.error}")
+                // A validation refusal is fixed from its error alone; a hub failure needs to say what may have landed.
+                if (!(e instanceof IllegalArgumentException)) {
+                    failed.note = _hubVarsRefused(e) ? _hubVarsRefusedNote() : _hubVarsUnknownOutcomeNote()
+                }
+                results << failed
+                failedCount++
+            }
+        }
+
+        Map result = [
+            success: failedCount == 0,
+            results: results,
+            createdCount: createdCount,
+            failedCount: failedCount
+        ]
+        if (failedCount) {
+            result.isError = true
+            if (createdCount) result.partial = true
+            result.error = "${failedCount} of ${results.size()} variables failed: ${results.findAll { !it.success }*.name.join(', ')}. Check each with hub_get_variable before retrying it${createdCount ? '; do not resend the ones that were created' : ''}.".toString()
+        }
+        return result
+    }.call(null)
 }
 
 // A null value cannot be stored; an empty String can.
@@ -1048,6 +1051,7 @@ private Map _renameHubVariable(String name, newName, boolean force) {
     try { _hubVarsNativePost("rename", [name: name, newName: target]) }
     catch (Exception e) {
         if (_hubVarsRefused(e)) return _hubVarsPostFailure("hub_set_variable", e)
+        _nfForgetAllApps(name)
         List pending = users.rules.findAll { !it.stopped }.collect { [id: it.id, label: it.label] }
         String doneText = pending ? " Then open each rule in rulesPendingDone and press Done so it listens on '${target}'." : ""
         Map failure = _hubVarsFailureWithNote("hub_set_variable", e.message ?: e.class.simpleName,
@@ -1057,6 +1061,7 @@ private Map _renameHubVariable(String name, newName, boolean force) {
         return failure
     }
     mcpLog("info", "hub-vars", "Renamed hub variable '${name}' to '${target}'")
+    _nfForgetAllApps(name)
     List updated = [], notUpdated = []
     users.rules.findAll { !it.stopped }.each { rule ->
         String reason = _hubVarsRenameDone(rule, name, target)
@@ -1561,11 +1566,18 @@ def toolDeleteHubVariable(args) {
         // A mesh mirror acknowledges use because the hub counts the mesh link itself as one;
         // inUseByApps gated it above.
         try { _hubVarsNativePost("remove", [name: varName, acknowledgeUse: force || linkedMirrorRow != null]) }
-        catch (Exception e) { return _hubVarsPostFailure("hub_delete_variable", e) }
+        catch (Exception e) {
+            if (!_hubVarsRefused(e)) _nfForgetAllApps(varName)
+            return _hubVarsPostFailure("hub_delete_variable", e)
+        }
         def stillThere
         try { stillThere = getGlobalVar(varName) }
-        catch (Exception e) { return _hubVarsNativeFailure("hub_delete_variable", "could not verify whether '${varName}' was deleted: ${e.message}") }
+        catch (Exception e) {
+            _nfForgetAllApps(varName)
+            return _hubVarsNativeFailure("hub_delete_variable", "could not verify whether '${varName}' was deleted: ${e.message}")
+        }
         if (stillThere != null) return _hubVarsNativeFailure("hub_delete_variable", "the hub accepted the delete, but '${varName}' still exists in getGlobalVar.")
+        _nfForgetAllApps(varName)
         // A rule-engine variable of the same name would otherwise outlive the hub variable: hub_get_variable
         // would return its old value and hub_set_variable would write to it.
         boolean ruleEngineCopyDeleted = false
@@ -1676,7 +1688,7 @@ def _getAllToolDefinitions_partVariables() {
                     name: [type: "string", description: "Variable name"],
                     value: [description: "New value: text, a number, or true/false; not a JSON object or array.[[FLAT_TRIM]] A DateTime takes text such as 2026-02-04T14:00 or a {date, time} map. Optional when meshShared is given.[[/FLAT_TRIM]]"],
                     increment: [type: "number", description: "[[FLAT_TRIM]]Add this amount to a Number/Decimal hub variable (instead of value; send alone). A Number takes a whole amount only.[[/FLAT_TRIM]]"],
-                    newName: [type: "string", description: "Rename this hub variable.[[FLAT_TRIM]] Send alone (force may go with it). The hub keeps the value and connector and repoints Rule Machine rules to the new name; the tool then presses Done on each running or paused rule that uses it so it listens on the new name. Refused when another kind of app uses it, unless force=true; always refused when it is the current name or an app using it is protected. Change events from before the rename stay under the old name.[[/FLAT_TRIM]]"],
+                    newName: [type: "string", description: "Rename this hub variable.[[FLAT_TRIM]] Send alone (force may go with it). The hub keeps the value and connector and repoints Rule Machine rules to the new name; the tool then presses Done on each running or paused rule that uses it so it listens on the new name. Refused when another kind of app uses it, unless force=true; always refused when it is the current name or an app using it is protected. Change events from before the rename stay under the old name. A rename that may have landed drops every kept hub_set_rule or hub_set_native_app form page, so reopen a form in progress once this call returns (see Native Rule Forms in hub_get_tool_guide section='set_rule_reference').[[/FLAT_TRIM]]"],
                     force: [type: "boolean", description: "With newName only: rename even when apps other than Rule Machine rules use the variable.[[FLAT_TRIM]] Their handling of a rename is not verified; they come back in appsNotUpdated. Does not override Protected apps.[[/FLAT_TRIM]]"],
                     meshShared: [type: "boolean", description: "Hub Mesh: share/unshare this hub variable.[[FLAT_TRIM]] true shares into the mesh, false unshares; hub variables only; may accompany value or stand alone.[[/FLAT_TRIM]]"]
                 ],
@@ -1710,7 +1722,7 @@ def _getAllToolDefinitions_partVariables() {
         ],
         [
             name: "hub_delete_variable",
-            description: "Permanently delete a variable (DESTRUCTIVE — no undo). Auto-detects whether the target is a hub variable (also deletes its connector device when one exists, and a rule_engine variable of the same name) or a rule_engine variable. Gated on the Write master + confirm=true + a recent backup.[[FLAT_TRIM]]\n\n**Reference safety:** for a hub variable the tool first reads the hub's own in-use registry (what Settings > Hub Variables shows in orange, covering Rule Machine and other registering apps) and refuses when it is in use or when the registry cannot be read. It also scans this server's child rules for the name, quoted or as a %name% substitution. Apps that never register use, such as webCoRE pistons, are not covered (see `coverageNote`). To proceed anyway, pass `force=true` after acknowledging the breakage; `brokenConsumers` then lists the affected child rules.\n\nIf the transport drops, verify whether the variable still exists before retrying.[[/FLAT_TRIM]]",
+            description: "Permanently delete a variable (DESTRUCTIVE — no undo). Auto-detects whether the target is a hub variable (also deletes its connector device when one exists, and a rule_engine variable of the same name) or a rule_engine variable. Gated on the Write master + confirm=true + a recent backup.[[FLAT_TRIM]]\n\n**Reference safety:** for a hub variable the tool first reads the hub's own in-use registry (what Settings > Hub Variables shows in orange, covering Rule Machine and other registering apps) and refuses when it is in use or when the registry cannot be read. It also scans this server's child rules for the name, quoted or as a %name% substitution. Apps that never register use, such as webCoRE pistons, are not covered (see `coverageNote`). To proceed anyway, pass `force=true` after acknowledging the breakage; `brokenConsumers` then lists the affected child rules.\n\nA hub variable delete that may have landed drops every kept hub_set_rule or hub_set_native_app form page, so reopen a form in progress once this call returns (see Native Rule Forms in hub_get_tool_guide section='set_rule_reference').\n\nIf the transport drops, verify whether the variable still exists before retrying.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [

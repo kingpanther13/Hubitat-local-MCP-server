@@ -261,7 +261,7 @@ class HealthMrtrSpec extends ToolSpecBase {
         changed.error.code == -32602
         lost.error == null
         lost.result.isError == true
-        mcpDriver.parseInner(lost).error.contains('snapshot expired or was lost')
+        mcpDriver.parseInner(lost).error.contains('Background read snapshot expired or was lost')
         hubGet.calls.empty
     }
 }

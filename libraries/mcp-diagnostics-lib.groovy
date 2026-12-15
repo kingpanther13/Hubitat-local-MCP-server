@@ -463,7 +463,7 @@ private Map _hubReadSnapshot(Map query, Map args, Map deviceRead) {
                 throw new IllegalArgumentException("Device access changed during this read; start a fresh call.")
             }
             if (!(current instanceof Map) && deviceRead.fresh != true) {
-                throw new IllegalArgumentException("Device read snapshot expired or was lost; start a fresh call.")
+                throw new IllegalArgumentException("Background read snapshot expired or was lost; start a fresh call.")
             }
         }
         // Returning a continuation reserves its snapshot through terminal replay.
@@ -569,8 +569,7 @@ def _runNativeLogFetchBody(Map job = [:]) {
             int bytes = text.getBytes("UTF-8").length
             int limit = _responseSizeLimitBytes()
             boolean fits = bytes <= limit
-            if (!fits) text = groovy.json.JsonOutput.toJson(
-                _responseTooLargeEnvelope(work.tool.toString(), bytes, limit))
+            if (!fits) text = groovy.json.JsonOutput.toJson(_responseTooLargeEnvelope(work.tool.toString(), bytes, limit, payload))
             // The hub's JSON parser sorts keys, so the leaf's top-level order (hub_get_rule's health first) is kept beside the text.
             result = [text: text, scope: work.scope, keys: fits && payload instanceof Map ? payload.keySet().collect { it.toString() } : null]
         } else {
@@ -636,7 +635,8 @@ private Map _logsOwner(link) {
     return [type: m.group(1) == "device/edit" ? "device" : "app", id: m.group(2) as Integer]
 }
 
-// pattern must match; patterns combine by patternMode ('any' default, 'all'). A row matches a regex
+// pattern counts as one more entry of patterns, so a client sending both gets their union ('any', the
+// default) or intersection ('all'), never an implicit AND of the two arguments. A row matches a regex
 // when any of its tab's searchable fields does.
 private Map _logsPatterns(Map args) {
     if (args.pattern != null && !(args.pattern instanceof String)) {
@@ -665,15 +665,14 @@ private Map _logsPatterns(Map args) {
             throw new IllegalArgumentException("Invalid regex ${label} '${p}': ${e.message}")
         }
     }
-    List list = []
+    List list = args.pattern != null ? [compile("pattern", args.pattern)] : []
     (args.patterns ?: []).eachWithIndex { p, int i -> list << compile("patterns[${i}]", p) }
-    return [single: args.pattern != null ? compile("pattern", args.pattern) : null, list: list, all: patternMode == "all"]
+    return [list: list, all: patternMode == "all"]
 }
 
 private boolean _logsRowMatches(Map row, List fields, Map patterns) {
     List texts = fields.collect { row[it] == null ? "" : row[it].toString() }
     def hit = { java.util.regex.Pattern p -> texts.any { p.matcher(it).find() } }
-    if (patterns.single != null && !hit(patterns.single)) return false
     if (!patterns.list) return true
     return patterns.all ? patterns.list.every(hit) : patterns.list.any(hit)
 }
@@ -687,19 +686,20 @@ private Long _logsRowTime(Map row) {
     return row.date != null ? _parseSinceArg(row.date)?.time : null
 }
 
-// since/until for past and the event tabs: a relative age ('30m', '2h', '7d'; at most 30 days),
-// ISO-8601 with an offset or Z, epoch milliseconds, or a time without a zone, read in the hub's own
-// time zone because that is how current past rows give their time.
+// since/until for past and the event tabs: a relative age ('90s', '30m', '2h', '7d'; a leading '-'
+// is ignored, since clients write ages either way; at most 30 days), ISO-8601 with an offset or Z,
+// epoch milliseconds, or a time without a zone, read in the hub's own time zone because that is how
+// current past rows give their time.
 private Date _logsTimeArg(String name, value) {
     if (value == null) return null
     if (!(value instanceof String) && !(value instanceof Number)) {
         throw new IllegalArgumentException("${name} must be a string or epoch milliseconds")
     }
     String s = value.toString().trim()
-    String formats = "use a relative age like '30m', '2h' or '1d', a time like '2026-06-23 10:00:00' (hub time) or '2026-06-23T16:00:00Z', or epoch milliseconds"
-    def rel = s =~ /^(\d+)([mhd])$/
+    String formats = "use a relative age like '90s', '30m', '2h' or '1d', a time like '2026-06-23 10:00:00' (hub time) or '2026-06-23T16:00:00Z', or epoch milliseconds"
+    def rel = s =~ /^-?(\d+)([smhd])$/
     if (rel.matches()) {
-        long unitMs = [m: 60000L, h: 3600000L, d: 86400000L][rel.group(2)] as Long
+        long unitMs = [s: 1000L, m: 60000L, h: 3600000L, d: 86400000L][rel.group(2)] as Long
         // Compare the count before multiplying: a huge count would overflow into a future time.
         if (rel.group(1).length() > 9 || rel.group(1).toLong() > (30L * 86400000L).intdiv(unitMs)) {
             throw new IllegalArgumentException("${name} exceeds the 30d cap (got '${s}'); use an ISO-8601 time for older bounds")
@@ -1071,7 +1071,7 @@ private Map _pastLogs(Map args, Map query) {
     }
     // The rows are already filtered above (the hub scoped the read), so _logsPage only limits and
     // pages them here.
-    Map out = [mode: "past"] + _logsPage("past", entries, query + [patterns: [single: null, list: []], since: null, until: null, deviceId: null, appId: null])
+    Map out = [mode: "past"] + _logsPage("past", entries, query + [patterns: [list: []], since: null, until: null, deviceId: null, appId: null])
     out.total = rows.size()
     if (unparseable > 0) out.timeFilterUnparseable = unparseable
     if (fetchedAt != null) out.snapshot = [fetchedAt: fetchedAt, ageMs: Math.max(0L, now() - (fetchedAt as Long))]
@@ -3006,9 +3006,9 @@ def _getAllToolDefinitions_partDiagnostics() {
                     deviceId: [type: "string", description: "Numeric device id to scope past logs, stats or jobs to."],
                     appId: [type: "string", description: "Numeric app id, the same way."],
                     pattern: [type: "string", maxLength: 100, description: "Case-insensitive regex over the row's name, and its message, methodName, descriptionText or value where it has one; mcp: component and message. No backreferences."],
-                    patterns: [type: "array", items: [type: "string", maxLength: 100], description: "More regexes, combined by patternMode."],
+                    patterns: [type: "array", items: [type: "string", maxLength: 100], description: "More regexes. pattern counts as one more entry: a row is returned when any of them matches, or every one with patternMode all."],
                     patternMode: [type: "string", enum: ["any", "all"], description: "Default any."],
-                    since: [type: ["string", "integer"], description: "past and events: rows after this time, so a returned time never repeats. '30m', '2h', '7d', a time as rows show it (no zone = hub time), ISO-8601 with a zone, or epoch ms."],
+                    since: [type: ["string", "integer"], description: "past and events: rows after this time, so a returned time never repeats. '90s', '30m', '2h', '7d', a time as rows show it (no zone = hub time), ISO-8601 with a zone, or epoch ms."],
                     until: [type: ["string", "integer"], description: "Rows at or before this time."],
                     sortBy: [type: "string", enum: ["pct", "count", "total", "stateSize", "name"], description: "devices and apps only: row order, default pct (% busy)."],
                     limit: [type: "integer", description: "Max rows; 0 = all."],
@@ -3290,4 +3290,39 @@ def _toolDisplayMeta_partDiagnostics() {
         hub_list_captured_states: [title: "List Captured States", summary: "List saved device state snapshots."],
         hub_delete_captured_state: [title: "Delete Captured State", summary: "Delete one or all captured device state snapshots."]
     ]
+}
+
+// Returned in place of the real result when the size guard trips. A write has already run by then, so the cut result's
+// outcome survives (success, partial, isError, rejoined, the batch counts, stoppedEarly, outcomeUnknown) with as much
+// of its detail as still fits: the texts, errors, and a command's waitFor, failedDeviceIds and remainingCommands. Past
+// the limit, errors becomes errorCount first, then the longest detail goes.
+def _responseTooLargeEnvelope(String toolName, int actualBytes, int limitBytes, result, rpcId = 0) {
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        Map envelope = [responseTooLarge: true, truncated: true, estimatedBytes: actualBytes, sizeLimitBytes: limitBytes, tool: _externalToolName(toolName)]
+        String suggestion = _responseTooLargeSuggestion(toolName)
+        if (!(result instanceof Map)) return envelope + [suggestion: suggestion]
+        Map cut = result as Map
+        ["success", "partial"].each { if (cut.get(it) instanceof Boolean) envelope.put(it, cut.get(it)) }
+        ["createdCount", "sentCount", "failedCount"].each { if (cut.get(it) instanceof Number) envelope.put(it, cut.get(it)) }
+        ["isError", "rejoined", "stoppedEarly", "outcomeUnknown"].each { if (cut.get(it) == true) envelope.put(it, true) }
+        Map reason = [:]
+        ["status", "error", "message", "note", "stateError"].each { if (cut.get(it) instanceof CharSequence) reason.put(it, cut.get(it).toString()) }
+        ["errors", "failedDeviceIds", "remainingCommands"].each { if (cut.get(it) instanceof List) reason.put(it, cut.get(it)) }
+        // finalValue can be the long value itself; converged must outlive it.
+        if (cut.waitFor instanceof Map) reason.waitFor = cut.waitFor.findAll { groovy.json.JsonOutput.toJson(it.value).length() <= 1000 }
+        while (reason && !_responseFitsSizeLimits(envelope + reason + [suggestion: suggestion], rpcId)) {
+            if (reason.remove("errors") != null) envelope.errorCount = (cut.errors as List).size()
+            else reason.remove(reason.max { it.value.toString().length() }.key)
+        }
+        return envelope + reason + [suggestion: suggestion]
+    }.call(null)
+}
+
+// The whole JSON-RPC response, and that response escaped once more as the cloud relay carries it. A background read has
+// no request id, so it measures with 0.
+private boolean _responseFitsSizeLimits(Map content, rpcId) {
+    String wire = groovy.json.JsonOutput.toJson(jsonRpcResult(rpcId, [content: [[type: "text", text: groovy.json.JsonOutput.toJson(content)]], isError: true]))
+    return wire.getBytes("UTF-8").length <= _responseSizeLimitBytes() &&
+        groovy.json.JsonOutput.toJson(wire).getBytes("UTF-8").length <= _relayMessageLimitBytes()
 }

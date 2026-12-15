@@ -113,8 +113,8 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
     }
 
     def "the tool-result cap is 99,000 bytes on every transport and stays below the LAN render guard"() {
-        // The outer render guard (=124000 on the LAN, ~7 KB under the 128 KiB hub cap) keeps room for the flat
-        // tools/list; every tool result is held to 99,000 bytes, what the cloud relay delivers, on both transports.
+        // The outer render guard (=124000 on the LAN and for tools/list over the cloud, ~7 KB under the 128 KiB hub
+        // cap) keeps room for the flat tools/list; every tool result is held to 99,000 bytes, what the cloud relay delivers, on both transports.
         // That the cloud's outer guard sits above the cap is pinned by the oversized-result test, which needs the
         // responseTooLarge envelope, not the outer guard's error, over the cloud.
         expect:
@@ -334,6 +334,138 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
 
         and: 'no rooms leak through the envelope (the whole point of fail-soft)'
         inner.rooms == null
+
+        and: 'a read without an outcome key gets none and keeps the narrowing advice'
+        !inner.containsKey('success')
+        inner.suggestion.toLowerCase().contains('narrow your query')
+    }
+
+    // Issue 607 item 4. hub_update_device no longer echoes long values, so the stub stands in for any write whose
+    // result passes the cap; it has hub_update_device's real shape (errors[] and message, no top-level error).
+    def "an oversized write result keeps its outcome and reason, and says to read back instead of repeating (success=#success)"() {
+        given:
+        settingsMap.enableWrite = true
+        script.metaClass.toolUpdateDevice = { Map updateArgs ->
+            Map result = [success: success, device: 'Big', deviceId: '88',
+                changes: [[property: 'dataValue.big', newValue: 'Q' * 200000]]]
+            if (!success) result += [errors: [[property: 'label', error: 'Saved, but label reads back as "Big"; inspect the device before retrying.']],
+                isError: true, message: 'Updated 1 of 2; inspect errors and the device before retrying.']
+            result
+        }
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 102, method: 'tools/call',
+            params: [name: 'hub_update_device', arguments: [deviceId: '88', fields: [dataValues: [big: 'Q']]]]])
+
+        when:
+        script.handleMcpRequest()
+
+        then:
+        def response = mcpDriver.parseResponseJson()
+        response.error == null
+        (response.result.isError == true) == !success
+        def inner = new groovy.json.JsonSlurper().parseText(response.result.content[0].text)
+        inner.responseTooLarge == true
+        inner.tool == 'hub_update_device'
+        inner.success == success
+        (inner.isError == true) == !success
+        inner.message == (success ? null : 'Updated 1 of 2; inspect errors and the device before retrying.')
+        inner.errors == (success ? null : [[property: 'label', error: 'Saved, but label reads back as "Big"; inspect the device before retrying.']])
+        !inner.containsKey('changes') && !inner.containsKey('device') && !inner.containsKey('deviceId')
+        inner.suggestion == script._responseTooLargeSuggestion('hub_update_device')
+        inner.suggestion.contains('instead of repeating the write')
+        !inner.suggestion.toLowerCase().contains('narrow')
+
+        where:
+        success << [true, false]
+    }
+
+    def "an oversized read result keeps success:true and the read's own advice, with no isError"() {
+        given:
+        script.metaClass.toolReadFile = { Map readArgs -> [success: true, fileName: 'big.txt', content: 'x' * 120000] }
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 103, method: 'tools/call',
+            params: [name: 'hub_read_file', arguments: [fileName: 'big.txt']]])
+
+        when:
+        script.handleMcpRequest()
+
+        then:
+        def response = mcpDriver.parseResponseJson()
+        response.result.isError != true
+        def inner = new groovy.json.JsonSlurper().parseText(response.result.content[0].text)
+        inner.responseTooLarge == true
+        inner.success == true
+        !inner.containsKey('content')
+        inner.suggestion == script._responseTooLargeSuggestion('hub_read_file')
+    }
+
+    def "a token in the reason the too-large envelope keeps is redacted"() {
+        given:
+        settingsMap.enableWrite = true
+        settingsMap.redactAccessTokens = true
+        script.metaClass.toolUpdateDevice = { Map updateArgs ->
+            [success: false, isError: true, changes: [[property: 'dataValue.big', newValue: 'Q' * 200000]],
+             message: 'failed {"accessToken":"' + 'S' * 40 + '"}']
+        }
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 104, method: 'tools/call',
+            params: [name: 'hub_update_device', arguments: [deviceId: '88', fields: [dataValues: [big: 'Q']]]]])
+
+        when:
+        script.handleMcpRequest()
+
+        then:
+        def response = mcpDriver.parseResponseJson()
+        response.result.isError == true
+        def inner = new groovy.json.JsonSlurper().parseText(response.result.content[0].text)
+        inner.responseTooLarge == true
+        inner.message.contains('***redacted')
+        !response.result.content[0].text.contains('SSS')
+    }
+
+    def "tools/list keeps the 124,000-byte limit over the cloud; only the relay's escaped limit is extra there (cloud=#cloud, #pad x #per)"() {
+        given: "a synthetic catalog between 99,500 and 124,000 bytes, plain or escape-heavy, or one over 124,000"
+        def tools = (1..100).collect { i -> [name: "synthetic_${i}", description: pad * per, inputSchema: [type: "object", properties: [:]]] }
+        script.metaClass.getToolDefinitions = { -> tools }
+        script.metaClass._isCloudRequest = { -> cloud }
+        String wire = groovy.json.JsonOutput.toJson(script.handleToolsList([id: 7]))
+        int wireBytes = wire.getBytes("UTF-8").length
+        int relayBytes = groovy.json.JsonOutput.toJson(wire).getBytes("UTF-8").length
+        assert wireBytes > 99500 && (per > 1050 ? wireBytes > 124000 : wireBytes < 124000)
+        assert pad == 'x' ? relayBytes <= 128000 || per > 1050 : relayBytes > 128000
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 7, method: 'tools/list', params: [:]])
+
+        when:
+        script.handleMcpRequest()
+
+        then:
+        def response = mcpDriver.parseResponseJson()
+        refusal ? response.error?.code == -32603 && response.error.message.contains(refusal)
+                : response.error == null && response.result.tools.size() == 100
+
+        where:
+        cloud | pad  | per  | refusal
+        true  | 'x'  | 1050 | null
+        false | 'x'  | 1050 | null
+        true  | '\\' | 560  | '128000-byte limit of the cloud relay'
+        false | '\\' | 560  | null
+        true  | 'x'  | 1300 | "124000-byte limit under the hub's 128 KiB cap"
+        false | 'x'  | 1300 | "124000-byte limit under the hub's 128 KiB cap"
+    }
+
+    def "any other response between 99,500 and 124,000 bytes is still refused over the cloud only (cloud=#cloud)"() {
+        given: 'a resources/read answer of about 110 KB'
+        script.metaClass.processJsonRpcMessage = { msg -> [jsonrpc: '2.0', id: msg.id, result: [contents: [[uri: 'hubitat://synthetic', mimeType: 'text/markdown', text: 'x' * 110000]]]] }
+        script.metaClass._isCloudRequest = { -> cloud }
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 8, method: 'resources/read', params: [uri: 'hubitat://synthetic']])
+
+        when:
+        script.handleMcpRequest()
+
+        then:
+        def response = mcpDriver.parseResponseJson()
+        cloud ? response.error?.code == -32603 && response.error.message.contains('99500-byte limit of the cloud relay')
+              : response.error == null && response.result.contents[0].text.size() == 110000
+
+        where:
+        cloud << [true, false]
     }
 
     def "a result over 99,000 bytes, or one escaping past 128,000 as the relay carries it, is held over the LAN as well as the cloud (#pad)"() {
@@ -762,7 +894,96 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         'hub_get_source'      | 'File Manager'
         'hub_set_rule'        | 'do NOT resend it'
         'hub_get_rule'        | "sections:['localVariables']"
-        'unknown_tool_xyz'    | 'narrow your query'
+        'hub_list_rooms'      | 'narrow your query'
+        'hub_update_device'   | 'instead of repeating the write'
+        'unknown_tool_xyz'    | 'instead of repeating the write'
+        'hub_read_devices'    | 'narrow your query'
+        'hub_manage_devices'  | 'narrow your query'
+    }
+
+    def "the too-large envelope keeps boolean outcomes, a true isError and rejoined, and its reason and batch detail (#label)"() {
+        expect:
+        Map envelope = script._responseTooLargeEnvelope('hub_update_device', 1, 1, input)
+        (envelope.keySet() - ['responseTooLarge', 'truncated', 'estimatedBytes', 'sizeLimitBytes', 'tool', 'suggestion']) == kept as Set
+
+        where:
+        label                 | input                                                                | kept
+        'outcomes'            | [success: true, partial: false, deviceId: '1', changes: []]          | ['success', 'partial']
+        'string outcome'      | [success: 'true', partial: 'false']                                  | []
+        'isError true'        | [isError: true]                                                      | ['isError']
+        'isError false'       | [isError: false, rejoined: false]                                    | []
+        'rejoined'            | [success: true, rejoined: true]                                      | ['success', 'rejoined']
+        'batch counts'        | [createdCount: 1, sentCount: 2, failedCount: 0, count: 2, results: []] | ['createdCount', 'sentCount', 'failedCount']
+        'batch detail'        | [stoppedEarly: true, failedDeviceIds: ['5'], remainingCommands: [[deviceId: '6', command: 'on']]] | ['stoppedEarly', 'failedDeviceIds', 'remainingCommands']
+        'command wait'        | [success: true, waitFor: [converged: false], outcomeUnknown: true, parameters: ['x']] | ['success', 'waitFor', 'outcomeUnknown']
+        'reason strings'      | [status: 'in_progress', error: 'e', message: 'm', note: 'n', stateError: 's'] | ['status', 'error', 'message', 'note', 'stateError']
+        'non-string reason'   | [status: [s: 1], error: [code: 1], message: 2, note: [text: 'n']]    | []
+        'errors list'         | [errors: [[property: 'label', error: 'e']]]                          | ['errors']
+        'errors not a list'   | [errors: 'e']                                                        | []
+        'not a map'           | ['a', 'b']                                                           | []
+    }
+
+    def "the too-large envelope keeps a long reason whole while it fits, then trades errors for a count, then drops the longest text"() {
+        when:
+        Map fits = script._responseTooLargeEnvelope('hub_update_device', 1, 1,
+            [success: false, isError: true, rejoined: true, message: 'M' * 5000, errors: [[property: 'p', error: 'E' * 5000]]])
+        Map manyErrors = script._responseTooLargeEnvelope('hub_update_device', 1, 1,
+            [success: false, partial: true, isError: true, status: 'partial', message: 'Updated 3 of 400',
+             errors: (1..400).collect { [property: "p${it}", error: 'E' * 300] }])
+        Map longMessage = script._responseTooLargeEnvelope('hub_update_device', 1, 1,
+            [success: false, partial: true, isError: true, rejoined: true, status: 'partial', note: 'short', message: 'M' * 120000,
+             errors: [[property: 'p', error: 'e'], [property: 'q', error: 'e']]])
+
+        then:
+        fits.message == 'M' * 5000
+        fits.errors[0].error == 'E' * 5000
+        manyErrors.message == 'Updated 3 of 400'
+        manyErrors.status == 'partial'
+        manyErrors.errorCount == 400
+        !manyErrors.containsKey('errors')
+        (longMessage.keySet() - ['responseTooLarge', 'truncated', 'estimatedBytes', 'sizeLimitBytes', 'tool', 'suggestion']) ==
+            ['success', 'partial', 'isError', 'rejoined', 'errorCount', 'status', 'note'] as Set
+        longMessage.errorCount == 2
+        script._responseFitsSizeLimits(longMessage, 0)
+    }
+
+    def "the fit check counts the request's own id"() {
+        given:
+        String longId = 'i' * 600
+        Map content = [responseTooLarge: true, message: 'M' * (script._responseSizeLimitBytes() - 500)]
+
+        expect:
+        script._responseFitsSizeLimits(content, 0)
+        !script._responseFitsSizeLimits(content, longId)
+    }
+
+    // A replayed oversized write must keep rejoined: true, or it reads as a first run and the caller may repeat it.
+    def "an oversized rejoined replay keeps rejoined in the envelope"() {
+        when:
+        def response = script._renderToolResult(9, 'hub_update_device', 'hub_update_device', [:],
+            script._mrtrMarkRejoined([success: true, changes: [[property: 'dataValue.big', newValue: 'Q' * 200000]]], true))
+
+        then:
+        def inner = new groovy.json.JsonSlurper().parseText(response.result.content[0].text)
+        inner.responseTooLarge == true
+        inner.rejoined == true
+        inner.success == true
+    }
+
+    def "a command's wait result keeps converged when the final value itself is too long"() {
+        expect:
+        script._responseTooLargeEnvelope('hub_call_device_command', 1, 1,
+            [success: true, waitFor: [attribute: 'variable', converged: false, finalValue: 'S' * 105000]]).waitFor == [attribute: 'variable', converged: false]
+    }
+
+    def "a reason that fits the LAN limit but escapes past the relay limit is dropped"() {
+        when:
+        Map envelope = script._responseTooLargeEnvelope('hub_update_device', 1, 1, [success: false, error: '\\' * 20000])
+
+        then:
+        !envelope.containsKey('error')
+        !envelope.containsKey('errorCount')
+        envelope.success == false
     }
 
     def "_responseTooLargeSuggestion for hub_get_rule never suggests the health-only read, which a rule with large locals cannot fit"() {
@@ -1806,6 +2027,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         def response = mcpDriver.parseResponseJson()
         response.error == null
         response.result.tools instanceof List
+        stateMap.headersReadable == false
     }
 
     def "request.headers throwing degrades to the legacy path"() {
@@ -1821,6 +2043,22 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         def response = mcpDriver.parseResponseJson()
         response.error == null
         response.result.tools instanceof List
+        stateMap.headersReadable == false
+    }
+
+    def "a header read outside a request records nothing, so a background job cannot mark readable headers unreadable"() {
+        given: 'a request recorded readable headers'
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 322, method: 'tools/list', params: [:]])
+        script.handleMcpRequest()
+        assert stateMap.headersReadable == true
+
+        when: 'a background job, which has no request, builds a result'
+        script.requestStartedAt = null
+        mcpDriver.nullHeaders = true
+        script.jsonRpcResult(0, [ok: true])
+
+        then:
+        stateMap.headersReadable == true
     }
 
     def "GET on the endpoint is 405 regardless of Origin -- the POST-only rule is the outer boundary"() {
@@ -2410,27 +2648,36 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         body.version ==~ /\d+\.\d+\.\d+.*/
     }
 
-    def "flat-mode tools/list catalog stays under the hub's 124,000-byte cap"() {
-        // Keep the catalog under the hub's 124,000-byte tools/list cap (over it, handleMcpRequest
-        // returns -32603 and useGateways=false clients see ZERO tools). Pin the
-        // budget so a future verbose description / un-stripped field fails loudly
-        // here instead of silently on a user's hub.
+    def "flat-mode tools/list catalog stays under the hub's 124,000-byte cap and the relay's escaped limit (Developer Mode #devMode)"() {
+        // Keep the catalog under the hub's 124,000-byte tools/list cap and, escaped once more as the cloud
+        // relay carries it, under 128,000 (over either, handleMcpRequest returns -32603 and useGateways=false
+        // clients on that transport see ZERO tools). Pin the budget so a future verbose description /
+        // un-stripped field fails loudly here instead of silently on a user's hub.
         given:
         settingsMap.useGateways = false
         settingsMap.enableCustomRuleEngine = true
+        settingsMap.enableDeveloperMode = devMode
 
         when: 'sized as the REAL wire response — that is what the outer guard measures'
         // Measuring handleToolsList's own envelope (not a bare [tools: ...] wrap) keeps
         // the tripwire honest: the JSON-RPC frame, the resultType/_meta decoration and
         // the ttlMs/cacheScope cache hints all spend budget on a user's hub too.
-        int flatBytes = groovy.json.JsonOutput.toJson(script.handleToolsList([id: 1])).getBytes("UTF-8").length
+        String flatJson = groovy.json.JsonOutput.toJson(script.handleToolsList([id: 1]))
+        int flatBytes = flatJson.getBytes("UTF-8").length
+        int relayBytes = groovy.json.JsonOutput.toJson(flatJson).getBytes("UTF-8").length
         int fullBytes = groovy.json.JsonOutput.toJson([tools: script.getAllToolDefinitions()]).getBytes("UTF-8").length
 
         then: 'the flat catalog fits under the cap'
         assert flatBytes < 124000 : "flat tools/list wire response is ${flatBytes} bytes, over the 124,000 cap"
 
+        and: 'and fits the relay once escaped, so cloud clients get it too'
+        assert relayBytes <= 128000 : "flat tools/list escapes to ${relayBytes} bytes over the relay, over its 128,000 limit"
+
         and: '[[FLAT_TRIM]] is load-bearing: the full definitions are materially larger'
         fullBytes > flatBytes
+
+        where:
+        devMode << [false, true]
     }
 
     def "output schemas stay absent from definitions and tools/list with a saved publication toggle"() {
