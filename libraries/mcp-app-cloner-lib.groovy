@@ -256,6 +256,11 @@ def toolExportNativeApp(args) {
             result.savedAs = saveAs
             String hubIp = location?.hub?.localIP?.toString()
             if (hubIp) result.savedUrl = "http://${hubIp}/local/${saveAs}".toString()
+            // The size guard would drop savedAs along with the text.
+            if (!_responseFitsSizeLimits(result, 0)) {
+                result.remove('jsonContent')
+                result.note = "The export is too large to return here, so it is only in '${saveAs}'. Pass that name as fromFile to hub_import_native_app to create the app again. ${leftover.note ?: ''}".toString().trim()
+            }
         } catch (Exception fileErr) {
             mcpLogError("rm-native", "hub_export_native_app: saving '${saveAs}' failed", fileErr)
             result.putAll([success: false, partial: true, error: "The export is in jsonContent, but it could not be saved as '${saveAs}': ${fileErr.message}".toString()])

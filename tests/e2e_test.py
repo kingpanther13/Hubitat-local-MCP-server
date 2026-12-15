@@ -8846,8 +8846,10 @@ def updated() {}
     def test_clone_stage_disabled(self) -> None:
         # Clone and import can stage the copy disabled; the source stays enabled. Text with quotes and backslashes
         # survives the export and import. An unnamed clone of a paused rule keeps the source's name, with one (Paused) tag.
+        # An export too large for a response comes back as its saved file, which imports again.
         message = 'say "hi"\tC:\\dir\\'
         source, _ = self._rm_rule("StageSrc", [native_log(message)])
+        large_file = f"{PREFIX}large_export_{_run_artifact_suffix()}.json"
         copies = []
 
         def label(app: Any) -> str:
@@ -8873,6 +8875,23 @@ def updated() {}
                 self.created_native_app_ids.append(copies[-1])
             assert imported.get("success") is True and copies[-1] in map(str, imported.get("stagedDisabled", [])), imported
             assert self._rm_settings(copies[-1])["logmsg.1"]["value"] == message, "the imported rule's text changed"
+            # Every quote is escaped again at each layer of the response, so this stays a small request.
+            large = json.loads(exported["jsonContent"])
+            row = next(r for r in large["appData"][str(source)]["appSettings"] if r["name"] == "logmsg.1")
+            row["value"] = '"' * 15000
+            for args in ({"jsonContent": json.dumps(large)}, {"fromFile": large_file}):
+                imported = self.client.call_tool("hub_import_native_app", {
+                    **args, "newName": f"{PREFIX}LargeImport_{_run_artifact_suffix()}", "stageDisabled": True, "confirm": True})
+                if imported.get("newAppId"):
+                    copies.append(str(imported["newAppId"]))
+                    self.created_native_app_ids.append(copies[-1])
+                assert imported.get("success") is True, imported
+                if "jsonContent" in args:
+                    saved = self.client.call_tool("hub_export_native_app", {"appId": copies[-1], "saveAs": large_file})
+                    assert saved.get("success") is True and saved.get("savedAs") == large_file, saved
+                    assert "jsonContent" not in saved and "fromFile" in saved.get("note", ""), saved
+                    assert saved.get("contentLength", 0) > 2 * len(row["value"]), saved
+
             def states() -> dict:
                 rows = self.client.call_tool("hub_list_rules", {}).get("rules", [])
                 return {str(row.get("id")): row.get("disabled") for row in rows}
@@ -8907,6 +8926,10 @@ def updated() {}
         finally:
             for app in [source, *copies]:
                 self._delete_native(app)
+            try:
+                self.client.call_tool("hub_delete_file", {"fileName": large_file, "confirm": True})
+            except McpToolError as exc:
+                print(f"  (cleanup) {large_file} was not deleted: {exc}")
 
     @test("native_apps")
     def test_call_rule_multi_id_aggregates_per_rule(self) -> None:

@@ -1973,6 +1973,26 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         'x.json' | true
     }
 
+    def "an export too large for a response comes back as its saved file"() {
+        given:
+        def cloner = fakeCloner()
+        cloner.export = FakeAppCloner.exportOf(100, 'x' * 100000)
+        def uploaded = [:]
+        script.metaClass.uploadHubFile = { String fn, byte[] bytes -> uploaded[fn] = new String(bytes, 'UTF-8') }
+
+        when:
+        def result = script.toolExportNativeApp([appId: 100, saveAs: 'x.json'])
+
+        then:
+        result.success == true
+        result.savedAs == 'x.json'
+        uploaded == ['x.json': cloner.export]
+        !result.containsKey('jsonContent')
+        result.contentLength == cloner.export.length()
+        result.note.contains("only in 'x.json'")
+        result.note.contains('fromFile')
+    }
+
     def "hub_export_native_app answers the file-name prompt a label with an apostrophe brings (a paused rule's has one)"() {
         given:
         def cloner = fakeCloner()
