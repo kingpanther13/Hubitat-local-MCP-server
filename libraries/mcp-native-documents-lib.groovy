@@ -156,7 +156,7 @@ Map toolGetRuleDocument(Map args, Object health = null, Map lock = null) {
     List sections = read.sections
     def cursor = read.cursor
     def limit = read.limit
-    _nrHandle(id)
+    def handle = _nrHandle(id)
     try {
         // The health check's status read carries the settings, so it also yields the lock-code parameters (marked.lock).
         Map marked = [:]
@@ -181,7 +181,7 @@ Map toolGetRuleDocument(Map args, Object health = null, Map lock = null) {
                     note: "Nothing was read past this point; retry with the same cursor. See hub_get_tool_guide(section='builtin_app_tools_rules')."]
             }
         }
-        _ndLiveRows(id, nativeState, document, sections)
+        if (nativeState != null) _ndLiveRows(handle, nativeState, document, sections)
         if ('expressions' in sections) document.expressions = nativeState.eval instanceof Map ? nativeState.eval : [:]
         Map settingsRead = [:]
         if ('settings' in sections) {
@@ -233,8 +233,12 @@ Map toolGetRuleDocument(Map args, Object health = null, Map lock = null) {
             int total = rows.size()
             int start = _parseListCursor(cursor, total, toolName)
             int end = Math.min(start + limit.toInteger(), total)
+            // Line text can carry live device values, so the revision hashes the stored rows: an edit changes it, a device
+            // event does not.
+            def stored = section == 'actions' ? complete.collect { row -> row.findAll { name, value -> name != 'label' } } :
+                section in ['conditions', 'triggers'] ? _ruleSecretsMasked(nativeState.get(section == 'triggers' ? 'capabstrue' : 'capabsfalse') ?: [:], [names: [], codes: []]) : complete
             document.page = [offset: start, limit: limit, total: total,
-                revision: _mrtrSha256(groovy.json.JsonOutput.toJson(_mrtrCanonicalArgs(complete)))]
+                revision: _mrtrSha256(groovy.json.JsonOutput.toJson(_mrtrCanonicalArgs(stored)))]
             while (true) {
                 List selected = rows.subList(start, end)
                 document.put(section, complete instanceof Map ? selected.collectEntries { entry -> [(entry.key): entry.value] } : selected)
@@ -822,64 +826,17 @@ Map toolUpdateRuleDocument(Map args) {
     }
 }
 
-// Rule Machine saves a line's text only when the line is edited, so a renamed device leaves it stale: each line's text
-// comes from the label methods the rule's editor calls. Those methods keep nesting and broken flags in state while they
-// run, so a guarded key they changed is put back; nothing is written when none changed, and no other key is touched,
-// since a running rule updates its own. Actions are labelled in actionList order, every one, as Rule Machine computes
-// each line's indent from the lines before it.
-private void _ndLiveRows(Long id, Map nativeState, Map document, List sections) {
+// The actions, conditions and triggers sections, each line with Rule Machine's current text rather than the stored one.
+// An action's stored label is left out of its value, so stale text is never returned.
+private void _ndLiveRows(handle, Map nativeState, Map document, List sections) {
     Closure body = { wrapped ->
-        List wanted = ['actions', 'conditions', 'triggers'].findAll { it in sections }
-        if (!wanted) return
-        def handle = _nrHandle(id)
-        List keys = _nmLabelStateKeys()
-        Map before = _nrState(id).findAll { key, value -> key in keys }.collectEntries { key, value -> [(key): value instanceof List ? new ArrayList(value) : value instanceof Map ? new LinkedHashMap(value) : value] }
-        // Exception text can quote stored values (a PIN), so only the failed lines and the exception classes are logged.
-        List unread = []
-        Set failures = new LinkedHashSet()
-        Closure text = { String kind, String line ->
-            def value = null
-            try { value = kind == 'action' ? handle.thisActionLabel(line) : handle.conditionLabelN(line, kind == 'trigger') }
-            catch (Exception failure) { failures << failure.class.name }
-            if (value instanceof CharSequence) return value.toString().replaceAll(/<\/?span\b[^>]*>/, '')
-            unread << "${kind}:${line}".toString()
-            null
+        if ('actions' in sections) document.actions = (nativeState.actionList instanceof List ? nativeState.actionList : []).collect { actionId ->
+            def entry = nativeState.actions instanceof Map ? _nmEntry(nativeState.actions, actionId.toString()) : null
+            String label = _nmLineText(handle, 'action', actionId.toString())
+            [id: actionId.toString()] + (label == null ? [:] : [label: label]) + [value: entry instanceof Map ? entry.findAll { key, value -> key != 'label' } : entry]
         }
-        Exception labelFailure = null
-        try {
-            ['triggers', 'conditions'].findAll { it in wanted }.each { section ->
-                def saved = nativeState.get(section == 'triggers' ? 'capabstrue' : 'capabsfalse')
-                document.put(section, (saved instanceof Map ? saved : [:]).collectEntries { key, value ->
-                    def live = text.call(section == 'triggers' ? 'trigger' : 'condition', key.toString())
-                    // A line whose device or variable is gone draws nothing; the editor shows Rule Machine's marker instead.
-                    [(key): live == null ? value : live.trim() ? live : (section == 'triggers' ? '**Broken Trigger**' : '**Broken Condition**')]
-                })
-            }
-            if ('actions' in wanted) document.actions = (nativeState.actionList instanceof List ? nativeState.actionList : []).collect { actionId ->
-                def entry = nativeState.actions instanceof Map ? _nmEntry(nativeState.actions, actionId.toString()) : null
-                Map row = [id: actionId.toString()]
-                def live = text.call('action', actionId.toString())
-                def label = live != null ? live.trim() : (entry instanceof Map ? entry.get('label') : null)
-                if (label != null) row.label = label
-                row.value = entry instanceof Map ? entry.findAll { key, value -> key != 'label' } : entry
-                row
-            }
-            if (unread) mcpLog('warn', 'rm-native', "Rule ${id}: Rule Machine did not give the text of ${unread.size()} line(s) ${unread}${failures ? ' (' + failures.join(', ') + ')' : ''}; the saved text is used where there is one".toString())
-        } catch (Exception failure) {
-            labelFailure = failure
-            throw failure
-        } finally {
-            List changed = keys
-            try {
-                Map after = _nrState(id)
-                changed = keys.findAll { key -> before.containsKey(key) != after.containsKey(key) || before.get(key) != after.get(key) }
-                if (changed) _nrStatePatch(id, before.findAll { key, value -> key in changed }, changed.findAll { !before.containsKey(it) })
-            } catch (Exception restoreFailure) {
-                String why = "Rule Machine's line-label state keys ${changed} could not be put back on rule ${id} (${restoreFailure.class.name})".toString()
-                mcpLog('error', 'rm-native', why)
-                // A failure of the labelling itself is the one to report; the restore failure is logged beside it.
-                if (labelFailure == null) throw new IllegalStateException(why)
-            }
+        [conditions: ['condition', nativeState.capabsfalse], triggers: ['trigger', nativeState.capabstrue]].each { section, source ->
+            if (section in sections) document.put(section, (source[1] instanceof Map ? source[1] : [:]).collectEntries { key, value -> [(key): _nmLineText(handle, source[0], key.toString())] })
         }
     }
     body.call(null)

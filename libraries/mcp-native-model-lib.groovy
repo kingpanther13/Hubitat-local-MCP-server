@@ -261,13 +261,23 @@ private void _nmRefreshHealth(Long ruleId, Map baseline) {
     if (validated != (baseline.broken == true) || health.broken != validated) throw new IllegalStateException('Native row health was not restored after cancellation')
 }
 
-// The state keys Rule Machine's line-label methods set while they draw a line (nesting, broken flags, the in-use
-// condition lists): a caller that runs those methods puts these back, and only these, since a running rule updates
-// its other keys itself.
-List _nmLabelStateKeys() {
-    // Built in a closure, whose class carries the names: the server class sits at the JVM's constant-pool limit.
-    return { wrapped -> ['actLabelIndent', 'nestedLabel', 'inIf', 'inRepeat', 'inRepIf', 'nestedElse', 'nestedInIf', 'nestedRepIf', 'hasElse', 'broken', 'inUseConds', 'inUseTrigConds'] }.call(null)
+// Rule Machine's current text for one trigger, condition or action line, as the rule's editor draws it, its tags removed
+// and an action's nesting tabs kept. Rule Machine stores a line's text only when the line is edited, so the stored text
+// goes stale when a device is renamed. A trigger or condition drawn as nothing has lost its device or variable and reads
+// as the editor's marker. Null when Rule Machine gives no text, as for a disabled rule.
+String _nmLineText(handle, String kind, String line) {
+    return { wrapped ->
+        def drawn = null
+        try { drawn = kind == 'action' ? handle.thisActionLabel(line) : handle.conditionLabelN(line, kind == 'trigger') }
+        catch (Exception unread) { return null }
+        if (!(drawn instanceof CharSequence)) return null
+        String text = _nmUntagged(drawn.toString()).replaceAll(/\s+$/, '')
+        text ?: (kind == 'action' ? null : "**Broken ${kind.capitalize()}**".toString())
+    }.call(null)
 }
+
+// Only a tag goes: a comparison ("is < 70") or a device named "Sw <5>" keeps its text.
+String _nmUntagged(String text) { text.replaceAll(/<\/?[a-zA-Z][^>]*>/, '') }
 
 // Rule Machine sets state.broken when an action's label method, or a condition in its IF or wait expression, renders
 // nothing. A simple conditional action whose condition renders nothing only draws a **Broken Condition** status span,
@@ -275,8 +285,9 @@ List _nmLabelStateKeys() {
 // for a healthy label, 'marked' when Rule Machine flagged or marked the row, and 'empty' when the label drew nothing.
 private String _nmActionLabel(Long ruleId, String id) {
     Map before = _nrState(ruleId)
-    List keys = _nmLabelStateKeys()
-    Map format = before.findAll { key, value -> key in keys }.collectEntries { key, value -> [(key): value instanceof List ? new ArrayList(value) : value instanceof Map ? new LinkedHashMap(value) : value] }
+    List keys = ['actLabelIndent', 'nestedLabel', 'inIf', 'inRepeat', 'broken']
+    Map format = before.findAll { key, value -> key in keys }
+    if (format.nestedLabel instanceof List) format.put('nestedLabel', new ArrayList(format.nestedLabel))
     def label
     boolean broken
     try {

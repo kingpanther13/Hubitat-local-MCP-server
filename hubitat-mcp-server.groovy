@@ -11022,7 +11022,7 @@ Map _rmMarkedRows(handle, Map compiled, List settings) {
     // break falls inside the previous row's buttons, so table, row and cell boundaries and block (div, p, li)
     // boundaries end a line too.
     Map lines = labels.collectEntries { kind, text ->
-        [(kind): text == null ? [] : text.toString().split(/(?i)<br\s*\/?>|\n|<\/?(?:table|thead|tbody|tr|th|td|div|p|li)\b[^>]*>/).findAll { it =~ marker }.collect { _ruleSecretsMasked(it.replaceAll(/<[^>]+>/, '').trim(), lock) }]
+        [(kind): text == null ? [] : text.toString().split(/(?i)<br\s*\/?>|\n|<\/?(?:table|thead|tbody|tr|th|td|div|p|li)\b[^>]*>/).findAll { it =~ marker }.collect { _ruleSecretsMasked(_nmUntagged(it).trim(), lock) }]
     }
     def state = handle.getState()
     List inUse = state instanceof Map && state.inUseConds != null ? state.inUseConds.toString().findAll(/\d+/) : []
@@ -11057,14 +11057,19 @@ Map _rmMarkedRows(handle, Map compiled, List settings) {
         def held = kind == 'condition' ? inUse : (kind == 'action' ? compiled.actionList : (stored instanceof Map ? stored.keySet() : null))
         if (!(id in (held ?: [])*.toString())) return
         Map row = [kind: kind, id: id, setting: setting.name]
-        def text = stored instanceof Map ? _nmEntry(stored, id) : null
-        if (text instanceof String) row.text = _ruleSecretsMasked(text, lock)
+        String text = kind == 'action' ? null : _nmLineText(handle, kind, id)
+        if (text != null) row.text = _ruleSecretsMasked(text, lock)
         rows << row
     }
     rows = rows.unique()
     lines.each { kind, found ->
-        List known = rows.findAll { it.kind == kind && it.text }*.text
-        List free = found.findAll { line -> !known.any { line.contains(it) } }
+        List free = new ArrayList(found)
+        // Each row found by id takes one line: the one that reads the same, else one that contains its text.
+        rows.findAll { it.kind == kind && it.text }.unique(false) { it.id }.each { row ->
+            int taken = free.indexOf(row.text)
+            if (taken < 0) taken = free.findIndexOf { it.contains(row.text) }
+            if (taken >= 0) free.remove(taken)
+        }
         int extra = found.size() - rows.count { it.kind == kind }
         // A marked kind whose lines went unsplit still lists one row.
         if (extra <= 0 && marks.get(kind) && !rows.any { it.kind == kind }) extra = 1
