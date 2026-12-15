@@ -313,7 +313,8 @@ class NativeFormsSpec extends ToolSpecBase {
     def 'one button shown under two titles is one control, and pressing it posts the one request both send'() {
         given: 'Rule Machine shows actionDone as both Cancel and Done editing an action, listed in input and again in body'
         List done = [[element: 'input', name: 'actionDone', type: 'button', title: 'Cancel editing Action'],
-                     [element: 'input', name: 'actionDone', type: 'button', title: 'Done editing Action']]
+                     [element: 'input', name: 'actionDone', type: 'button', title: 'Done editing Action'],
+                     [element: 'input', name: 'toggleIt', type: 'button', title: 'On / Off']]
         model.configPage.sections[0].input += done
         model.configPage.sections[0].body = done.collect { it.clone() }
         when:
@@ -323,6 +324,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         opened.success
         opened.controls.findAll { it.name == 'actionDone' }*.title == ['Cancel editing Action / Done editing Action']
+        opened.controls.findAll { it.name == 'toggleIt' }*.title == ['On / Off']
         result.success
         calls*.path == ['/installedapp/btn', '/installedapp/update/json']
         calls[0].body == [id: '42', name: 'actionDone', stateAttribute: '', 'settings[actionDone]': 'clicked', 'actionDone.type': 'button']

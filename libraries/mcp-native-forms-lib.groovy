@@ -161,7 +161,7 @@ private void _nfControl(Map controls, Map control) {
     // A page may show one button under two titles (Rule Machine's Cancel and Done editing an action):
     // the browser posts the same request for both, so they are one control.
     if (known != null && control.kind == 'button' && known.kind == 'button' && known.findAll { it.key != 'title' } == control.findAll { it.key != 'title' }) {
-        if (control.title && !(control.title in (known.title?.toString()?.split(' / ') as List))) known.title = [known.title, control.title].findAll().join(' / ')
+        if (control.title && !" / ${known.title} / ".contains(" / ${control.title} / ")) known.title = [known.title, control.title].findAll().join(' / ')
         return
     }
     if (known != null && known != control) throw new IllegalStateException('Native form contains ambiguous controls')
