@@ -3375,41 +3375,47 @@ private boolean _devicePreferenceUnchanged(Map model, String name, Map setting) 
 }
 
 private void _verifyDevicePreferenceWrite(String name, Map setting, List changes, List errors, Map model) {
-    def entry = model == null ? null : _lookupDevicePreference(model, name)
-    if (model?.writeSafe != true || entry == null || entry.valueStatus in ["unknown", "invalid"]) {
-        errors << [property: "preference.${name}", stage: "verify", status: entry?.valueStatus == "invalid" ? "invalid" : "unavailable", error: "Saved, but the preference could not be read back to confirm it."]
-        return
-    }
-    if (_devicePreferenceMatches(model, name, setting)) {
-        def change = _devicePreferenceIsSecret(entry) ? [property: "preference.${name}", newValue: [type: entry.type, value: _appConfigRedactedMarker()], note: _deviceMaskedNote()] :
-            _deviceEditValues([property: "preference.${name}"], [newValue: setting], '', false)
-        changes << change
-    } else {
-        errors << [property: "preference.${name}", stage: "verify", status: "mismatch", error: "Saved, but the preference reads back as a different value. Inspect the device configuration before retrying."]
-    }
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    ({ wrapped ->
+        def entry = model == null ? null : _lookupDevicePreference(model, name)
+        if (model?.writeSafe != true || entry == null || entry.valueStatus in ["unknown", "invalid"]) {
+            errors << [property: "preference.${name}", stage: "verify", status: entry?.valueStatus == "invalid" ? "invalid" : "unavailable", error: "Saved, but the preference could not be read back to confirm it."]
+            return
+        }
+        if (_devicePreferenceMatches(model, name, setting)) {
+            def change = _devicePreferenceIsSecret(entry) ? [property: "preference.${name}", newValue: [type: entry.type, value: _appConfigRedactedMarker()], note: _deviceMaskedNote()] :
+                _deviceEditValues([property: "preference.${name}"], [newValue: setting], '', false)
+            changes << change
+        } else {
+            errors << [property: "preference.${name}", stage: "verify", status: "mismatch", error: "Saved, but the preference reads back as a different value. Inspect the device configuration before retrying."]
+        }
+    }).call(null)
 }
 
 // The driver's updateDataValue, one call per key. verify=false skips the read-back; the update tool confirms
 // data values from its own single read-back.
 private void _applyNativeDeviceDataValues(deviceId, Map values, List changes, List errors, boolean verify = true) {
-    for (item in values) {
-        try {
-            def payload = [id: _prefSaveDeviceId(deviceId), method: 'updateDataValue',
-                           args: [[type: 'STRING', value: item.key], [type: 'STRING', value: item.value]]]
-            def result = hubInternalPostJson('/device/runmethod', groovy.json.JsonOutput.toJson(payload))
-            if (!(result instanceof Map) || result.success != true) {
-                errors << [property: "dataValue.${item.key}", error: 'Native data-value update was not accepted; inspect device data before retrying.']
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    ({ wrapped ->
+        for (item in values) {
+            try {
+                def payload = [id: _prefSaveDeviceId(deviceId), method: 'updateDataValue',
+                               args: [[type: 'STRING', value: item.key], [type: 'STRING', value: item.value]]]
+                def result = hubInternalPostJson('/device/runmethod', groovy.json.JsonOutput.toJson(payload))
+                if (!(result instanceof Map) || result.success != true) {
+                    errors << [property: "dataValue.${item.key}", error: 'Native data-value update was not accepted; inspect device data before retrying.']
+                }
+            } catch (Exception ignored) {
+                errors << [property: "dataValue.${item.key}", error: 'Native data-value update failed; inspect device data before retrying.']
             }
-        } catch (Exception ignored) {
-            errors << [property: "dataValue.${item.key}", error: 'Native data-value update failed; inspect device data before retrying.']
         }
-    }
-    if (!verify || errors) return
-    def data = _fetchDeviceFullJson(deviceId)?.device?.data
-    for (item in values) {
-        if (data instanceof Map && data.get(item.key)?.toString() == item.value) changes << _deviceEditValues([property: "dataValue.${item.key}"], [newValue: item.value], item.key, false)
-        else errors << [property: "dataValue.${item.key}", error: 'Native update accepted but the data value could not be confirmed; inspect device data before retrying.']
-    }
+        if (!verify || errors) return
+        def data = _fetchDeviceFullJson(deviceId)?.device?.data
+        for (item in values) {
+            if (data instanceof Map && data.get(item.key)?.toString() == item.value) changes << _deviceEditValues([property: "dataValue.${item.key}"], [newValue: item.value], item.key, false)
+            else errors << [property: "dataValue.${item.key}", error: 'Native update accepted but the data value could not be confirmed; inspect device data before retrying.']
+        }
+    }).call(null)
 }
 
 private void _requireCompleteDeviceFormSource(Map full, deviceId) {

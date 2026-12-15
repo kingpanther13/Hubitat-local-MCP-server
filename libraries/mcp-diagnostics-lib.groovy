@@ -3296,20 +3296,23 @@ def _toolDisplayMeta_partDiagnostics() {
 // outcome survives (success, partial, isError, rejoined) with as much of its reason as still fits: status, error,
 // message, note, stateError and errors. Past the limit, errors becomes errorCount first, then the longest text goes.
 def _responseTooLargeEnvelope(String toolName, int actualBytes, int limitBytes, result, rpcId = 0) {
-    Map envelope = [responseTooLarge: true, truncated: true, estimatedBytes: actualBytes, sizeLimitBytes: limitBytes, tool: _externalToolName(toolName)]
-    String suggestion = _responseTooLargeSuggestion(toolName)
-    if (!(result instanceof Map)) return envelope + [suggestion: suggestion]
-    Map cut = result as Map
-    ["success", "partial"].each { if (cut.get(it) instanceof Boolean) envelope.put(it, cut.get(it)) }
-    ["isError", "rejoined"].each { if (cut.get(it) == true) envelope.put(it, true) }
-    Map reason = [:]
-    ["status", "error", "message", "note", "stateError"].each { if (cut.get(it) instanceof CharSequence) reason.put(it, cut.get(it).toString()) }
-    if (cut.errors instanceof List) reason.errors = cut.errors
-    while (reason && !_responseFitsSizeLimits(envelope + reason + [suggestion: suggestion], rpcId)) {
-        if (reason.remove("errors") != null) envelope.errorCount = (cut.errors as List).size()
-        else reason.remove(reason.max { it.value.toString().length() }.key)
-    }
-    return envelope + reason + [suggestion: suggestion]
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        Map envelope = [responseTooLarge: true, truncated: true, estimatedBytes: actualBytes, sizeLimitBytes: limitBytes, tool: _externalToolName(toolName)]
+        String suggestion = _responseTooLargeSuggestion(toolName)
+        if (!(result instanceof Map)) return envelope + [suggestion: suggestion]
+        Map cut = result as Map
+        ["success", "partial"].each { if (cut.get(it) instanceof Boolean) envelope.put(it, cut.get(it)) }
+        ["isError", "rejoined"].each { if (cut.get(it) == true) envelope.put(it, true) }
+        Map reason = [:]
+        ["status", "error", "message", "note", "stateError"].each { if (cut.get(it) instanceof CharSequence) reason.put(it, cut.get(it).toString()) }
+        if (cut.errors instanceof List) reason.errors = cut.errors
+        while (reason && !_responseFitsSizeLimits(envelope + reason + [suggestion: suggestion], rpcId)) {
+            if (reason.remove("errors") != null) envelope.errorCount = (cut.errors as List).size()
+            else reason.remove(reason.max { it.value.toString().length() }.key)
+        }
+        return envelope + reason + [suggestion: suggestion]
+    }.call(null)
 }
 
 // The whole JSON-RPC response, and that response escaped once more as the cloud relay carries it.
