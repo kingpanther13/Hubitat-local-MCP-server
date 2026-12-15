@@ -803,6 +803,28 @@ def toolUpdateHubMesh(args) {
     }
     if (args.regenerateToken || migrate) requireDestructiveConfirm(args.confirm)
 
+    // The hub answers 200 for a hub id it does not know, so check each id against its own lists.
+    boolean followPeer = modeHubId && modeHubId != "none"
+    def peerRow = null
+    if (followPeer || hasPeerId || migrate) {
+        Map mesh = _meshJson()
+        if (mesh == null) {
+            return [success: false, applied: [], error: "Could not read the hub's Hub Mesh lists to check the hub id; nothing was changed. Retry shortly."]
+        }
+        def known = { String field, String id, String listKey, String idKey ->
+            def row = mesh.get(listKey).find { it.get(idKey)?.toString() == id }
+            if (row) return row
+            throw new IllegalArgumentException("${field} '${id}' is not in this hub's ${listKey}. Nothing was changed. " +
+                "Known ids: ${mesh.get(listKey).collect { it.get(idKey) }.join(', ') ?: 'none'}. See hub_get_hub_mesh.")
+        }
+        if (followPeer) known("modeHubId", modeHubId, "hubList", "hubId")
+        if (hasPeerId) peerRow = known("peerHubId", peerHubId, "hubList", "hubId")
+        if (migrate) {
+            known("sourceHubId", migrate.sourceHub, "migrationSourceHubs", "id")
+            known("targetHubId", migrate.targetHub, "migrationDestinationHubs", "id")
+        }
+    }
+
     // Each step is its own hub call; `run` returns the hub's refusal text, or null when it took the call.
     def steps = []
     if (args.containsKey("enabled")) {
@@ -814,20 +836,17 @@ def toolUpdateHubMesh(args) {
                   path: "/device/setHubMeshFullRefreshInterval/${interval}"]
     }
     if (modeHubId) {
-        // Encoded so a stray value cannot add path segments.
         steps << [key: "modeHubId", what: "set the mode-following hub",
-                  path: "/device/followModes/${java.net.URLEncoder.encode(modeHubId, 'UTF-8')}",
-                  hint: "modeHubId is a hubId from hub_get_hub_mesh hubList[], or 'none'."]
+                  path: "/device/followModes/${modeHubId}"]
     }
     if (hasPeerId) {
         steps << [key: "peerToken", what: "store the peer hub's mesh token",
-                  hint: "The store is unconfirmed: check that peer's hub_get_hub_mesh hubList[].warning, that peerHubId matches hubList[].hubId, and that " +
+                  hint: "The store is unconfirmed: check that peer's hub_get_hub_mesh hubList[].warning, and that " +
                         "the token came from that peer's own hub_get_hub_mesh(includeToken=true).",
                   run: {
-            // The hub page posts the hubId with the JSON type it read; isLong() keeps an oversized
-            // all-digits id a string instead of throwing after earlier steps committed.
+            // The hub page posts the hubId with the JSON type it read.
             def res = hubInternalPostJson("/device/setHubMeshToken", groovy.json.JsonOutput.toJson(
-                [hubId: peerHubId.isLong() ? peerHubId.toLong() : peerHubId, token: peerToken]))
+                [hubId: peerRow.hubId, token: peerToken]))
             // The endpoint answers 200 {} on success; anything else leaves the store unconfirmed.
             if (res instanceof Map && res._unparseable != true && res.success != false) return null
             String got = res == null ? 'empty' : res instanceof Map && res._unparseable ? 'not JSON' : res.toString()
@@ -838,7 +857,6 @@ def toolUpdateHubMesh(args) {
     if (args.reconnect) steps << [key: "reconnect", what: "reconnect the Hub Mesh links", path: "/device/hubMeshReconnect"]
     if (migrate) {
         steps << [key: "migrateLinkedDevices", what: "migrate the linked devices",
-                  hint: "Pick sourceHubId from hub_get_hub_mesh migrationSourceHubs[].id and targetHubId from migrationDestinationHubs[].id.",
                   // The hub answers an empty body on success and its own error text otherwise.
                   run: { hubInternalGet("/device/migrateAllLinkedDevices", migrate)?.toString()?.trim() }]
     }

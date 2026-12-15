@@ -16136,7 +16136,7 @@ def updated() {}
         # NO state-changing Hub Mesh write is ever made against the shared CI hub: enable/disable
         # needs a hub reboot, and follow-modes / peer tokens are hub-wide settings other tests would
         # inherit. What IS proven live is the validation contract -- every rejection fires BEFORE
-        # any hub call and surfaces as an isError validation result, so a caller can correct and
+        # any change and surfaces as an isError validation result, so a caller can correct and
         # retry safely.
         print("    [E2E-GAP] hub_update_hub_mesh state changes (enable/disable, sync interval, "
               "follow-modes, peer token, refresh, reconnect, regenerate token, migrate) are intentionally NOT e2e-tested -- they mutate shared hub "
@@ -16150,13 +16150,15 @@ def updated() {}
             ({"peerHubId": "12"}, "must be provided TOGETHER", "peerHubId without peerToken"),
             ({"enabled": "true"}, "enabled must be a boolean", "non-boolean enabled"),
             # The maintenance actions take only true, and the two destructive ones need confirm.
-            # Each is refused before any hub call, so nothing here touches the shared hub.
+            # Each is refused before any change; the two unknown ids read the mesh lists first.
             ({"refreshNow": False}, "refreshNow=false does nothing", "refreshNow false"),
             ({"regenerateToken": True}, "must set confirm=true", "regenerateToken without confirm"),
             ({"migrateLinkedDevices": {"sourceHubId": "a", "targetHubId": "b"}}, "must set confirm=true",
              "migrateLinkedDevices without confirm"),
             ({"migrateLinkedDevices": {"sourceHub": "a", "targetHubId": "b"}, "confirm": True},
              "unknown key(s): sourceHub", "migrateLinkedDevices unknown key"),
+            ({"modeHubId": "e2e-no-such-hub"}, "is not in this hub's hubList", "unknown modeHubId"),
+            ({"peerHubId": "e2e-no-such-hub", "peerToken": "x"}, "is not in this hub's hubList", "unknown peerHubId"),
             ({"reconnect": "true"}, "reconnect must be true when given", "non-boolean reconnect"),
             ({"regenerateToken": True, "confirm": "true"}, "confirm must be a boolean", "non-boolean confirm"),
             ({"migrateLinkedDevices": "a", "confirm": True}, "migrateLinkedDevices must be an object",
