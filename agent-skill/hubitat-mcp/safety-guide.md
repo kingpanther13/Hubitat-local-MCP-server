@@ -201,7 +201,7 @@ If MCP itself is broken:
 
 ## General Guidelines
 
-- **Make writes one at a time** - Reads may go in parallel with each other, but not alongside a write or a change to the MCP device selection
+- **Make writes one at a time** - Reads may go in parallel with each other, but not alongside a write or a change to the MCP device selection. Checking a running write's status is fine, e.g. `hub_get_info.lastSelfDeploy` after `hub_update_package`
 - **Tool results are capped at about 99KB on every connection** - Use pagination for large data
 - **Duration triggers max out at 2 hours** (7200 seconds)
 - **Captured states default to 20 max** (configurable 1-100)
