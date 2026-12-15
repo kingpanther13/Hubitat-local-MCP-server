@@ -754,7 +754,7 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
         Map lists = _appStatusLists(subscriptions, jobs)
         Map written = [success: true, ruleId: id, created: created, results: outcomes, broken: false, stopped: stopped, paused: paused, eventSubscriptions: lists.eventSubscriptions, scheduledJobs: lists.scheduledJobs, verification: 'Native persistence, compilation and activation checks passed; verify intended device behavior independently.']
         if (suppressed) written.subscriptionSettle = 'SUPPRESSED: Required Expression is false'
-        // An oversized result is replaced whole by the size guard, which would drop this receipt and its backup key
+        // The size guard keeps only an oversized result's outcome, which would drop this receipt and its backup key
         // (added after this returns, so room is kept for it): long lists are cut to counts first.
         int budget = _responseSizeLimitBytes() - 3072
         if (_toolResultEnvelopeBytes(written) > budget) {
