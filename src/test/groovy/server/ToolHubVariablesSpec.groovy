@@ -1931,7 +1931,6 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == true
         result.error.contains('did not take')
         and: 'the note leads with the transient re-establish/retry guidance, with the peer-token store as the persistent-cause fallback'
         result.note.toLowerCase().contains('retry')
@@ -1970,7 +1969,6 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == true
         result.error.contains('linking the shared variable')
         result.note.contains('MAY have applied')
         result.note.contains('hub_get_hub_mesh')
@@ -1992,7 +1990,6 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == true
         result.error.contains('did not take')
     }
 

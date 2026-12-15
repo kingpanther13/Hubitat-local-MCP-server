@@ -8384,6 +8384,20 @@ private Map _meshJson() {
     }
 }
 
+// Failure result for a Hub Mesh device or variable link: linked=false is a proven no-op, null is unknown.
+private Map _meshLinkFailure(String what, String listKey, Boolean linked, String threw) {
+    String error = linked == false ?
+        "Linking ${what} did not take: ${threw ? "the hub call errored (${threw}) and" : 'the hub accepted the request but'} ${listKey} still shows linkedLocally=false." :
+        "Hub call errored linking ${what}: ${threw}"
+    mcpLogError("server", error, null)
+    return [success: false, error: error,
+            note: (linked == false ? "" : "The link MAY have applied (a read timeout can fire after the hub commits); verify with hub_get_hub_mesh before retrying. ") +
+                  "This is usually transient: Hub Mesh takes time to re-establish a peer connection after that peer reboots or updates. " +
+                  "Wait a bit and retry. If it persists, check the peer in hub_get_hub_mesh hubList[] (offline=false, warning=null) and that " +
+                  "this hub holds its mesh token: read it from the peer's OWN hub_get_hub_mesh(includeToken=true) and store it here with " +
+                  "hub_update_hub_mesh(peerHubId, peerToken)."]
+}
+
 // A GET sent in an existing hub session (a name=value session cookie): some page tokens are only
 // honoured in the session that issued them.
 def hubInternalGetInSession(String path, Map query, String sessionCookie, int timeout = 30) {
