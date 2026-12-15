@@ -15554,6 +15554,28 @@ def updated() {}
                     decimal = self.client.call_tool("hub_read_file", {"fileName": name, "length": 3.0})
                     assert decimal.get("success") is True and decimal.get("content") == "ver", \
                         f"a whole-number length sent as 3.0 was not accepted: {decimal}"
+                    # An emoji takes two offset units; a chunk boundary inside one leaves it whole in the chunk it starts in.
+                    # The second file's name only looks like a backup copy's, so its delete still takes a copy.
+                    emoji, lookalike = (f"{PREFIX}659_{kind}_{int(time.time())}.txt" for kind in ("emoji", "backup_old"))
+                    try:
+                        text = "a\U0001F600b"
+                        wrote = self.client.call_tool("hub_write_file", {"fileName": emoji, "content": text, "confirm": True})
+                        assert wrote.get("success") is True, f"could not write the emoji fixture: {wrote}"
+                        for offset, length, content, start, following in (
+                                (0, 2, "a\U0001F600", 0, 3), (1, 1, "\U0001F600", 1, 3), (2, 2, "b", 3, None)):
+                            part = self.client.call_tool("hub_read_file", {"fileName": emoji, "offset": offset, "length": length})
+                            assert (part.get("content"), part.get("offset"), part.get("nextOffset")) == (content, start, following), \
+                                f"chunk at {offset}, length {length}: {part}"
+                        wrote = self.client.call_tool("hub_write_file", {"fileName": lookalike, "content": "my notes", "confirm": True})
+                        assert wrote.get("success") is True, f"could not write {lookalike}: {wrote}"
+                        gone = self.client.call_tool("hub_delete_file", {"fileName": lookalike, "confirm": True})
+                        assert gone.get("backupFile"), f"{lookalike} was deleted without a copy: {gone}"
+                        kept = self.client.call_tool("hub_read_file", {"fileName": gone["backupFile"]})
+                        assert kept.get("content") == "my notes", f"the copy of {lookalike} differs: {kept}"
+                    finally:
+                        for _ in range(2):  # the second pass removes the copies the first one's deletes made
+                            for f in (self.client.call_tool("hub_list_files", {"filter": f"{PREFIX}659_"}).get("files") or []):
+                                self.client.call_tool("hub_delete_file", {"fileName": f["name"], "confirm": True})
                     # Backslashes cost several bytes each once JSON-escaped, so a 30000-character chunk
                     # read at length 60000 exceeds the response cap; the suggestion names a smaller
                     # length, which then fits.
@@ -21428,8 +21450,8 @@ def updated() {}
         # list eventually outgrows the 99KB response guard and every no-cursor
         # hub_list_files degrades to a responseTooLarge envelope (the false-'absent'
         # failure mode test_export_bundle hit). Two passes: originals first (each delete
-        # spawns a fresh backup), then re-list and sweep the _backup_ files (deleting a
-        # _backup_ file spawns no backup-of-backup). Paginated listing keeps this sweep
+        # spawns a fresh backup), then re-list and sweep the _backup_<ts> files (deleting
+        # one spawns no backup-of-backup). Paginated listing keeps this sweep
         # working no matter how crufty the hub already is.
         #
         # The harness's OWN artifacts compounded the same way: Layer 4 used to rewrite
@@ -21466,17 +21488,15 @@ def updated() {}
             # The e2e- stem matches ONLY _backup_ siblings: any other e2e-* file (such as
             # watchdog v2's control files, kept on the hub) carries no marker and is left
             # alone. The rm-backup stem
-            # matches outright: those files ARE the snapshots, and their own
-            # backup-of-backup (spawned when pass 1 deletes one, since that name carries no
-            # "_backup_" marker) starts with the same stem and so is reaped by pass 2.
+            # matches outright: those files ARE the snapshots, and deleting one spawns no copy.
             return (nm.startswith(litter_stems[0]) and "_backup_" in nm) or nm.startswith(litter_stems[1])
 
         def _sweepable(nm: str) -> bool:
             return nm.startswith(PREFIX) or _is_litter(nm)
 
-        # _backup_ pass FIRST: hub_delete_file backs up every non-_backup_ file it deletes, so
+        # _backup_ pass FIRST: hub_delete_file backs up every file it deletes unless it is a backup itself, so
         # a pass-1 delete of an original spawns a replacement and nets zero -- if the budget were
-        # spent there the hub's file count would not drop at all that run. Deleting a _backup_
+        # spent there the hub's file count would not drop at all that run. Deleting a _backup_<ts>
         # file spawns nothing, so giving that pass first claim makes every budgeted delete a net
         # removal. Originals still go in the second pass with whatever budget remains, and the
         # replacements they spawn are reaped by the CLOSING backup pass, so a run still drains

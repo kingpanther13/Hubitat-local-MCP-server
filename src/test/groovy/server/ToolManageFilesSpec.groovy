@@ -396,6 +396,74 @@ class ToolManageFilesSpec extends ToolSpecBase {
         result.nextOffset == 6
     }
 
+    def "hub_read_file never splits a character between chunks (offset #offset, length #length)"() {
+        given: 'the emoji is one character held as two UTF-16 units, at 3 and 4'
+        script.metaClass.downloadHubFile = { String name -> 'abc\uD83D\uDE00de'.getBytes('UTF-8') }
+
+        when:
+        def result = script.toolReadFile([fileName: 'emoji.txt', offset: offset, length: length])
+
+        then:
+        result.success == true
+        result.content == content
+        result.offset == start
+        result.chunkLength == content.length()
+        result.nextOffset == next
+        result.hasMore == (next != null)
+        result.remainingChars == (next == null ? null : 7 - next)
+        next == null || result.hint.contains("offset: ${next} ")
+        result.totalLength == 7
+
+        where:
+        offset | length || start | content               | next
+        0      | 3      || 0     | 'abc'                 | 3
+        0      | 4      || 0     | 'abc\uD83D\uDE00'     | 5
+        3      | 1      || 3     | '\uD83D\uDE00'        | 5
+        4      | 1      || 5     | ''                    | 5
+        4      | 2      || 5     | 'd'                   | 6
+        50     | 1      || 50    | ''                    | null
+        5      | 10     || 5     | 'de'                  | null
+    }
+
+    def "hub_read_file has no further chunk once an emoji that ends the file is returned whole"() {
+        given:
+        script.metaClass.downloadHubFile = { String name -> 'ab\uD83D\uDE00'.getBytes('UTF-8') }
+
+        when:
+        def result = script.toolReadFile([fileName: 'emoji.txt', offset: 0, length: 3])
+
+        then:
+        result.content == 'ab\uD83D\uDE00'
+        result.hasMore == false
+        !result.containsKey('nextOffset')
+    }
+
+    def "stepping #step through a file of emoji by a fixed length of #length reads it back exactly"() {
+        given:
+        String text = 'a' + '\uD83D\uDE00' * 20 + 'b'
+        script.metaClass.downloadHubFile = { String name -> text.getBytes('UTF-8') }
+
+        when:
+        String joined = ''
+        Integer at = 0
+        while (at != null) {
+            def chunk = script.toolReadFile([fileName: 'emoji.txt', offset: at, length: length])
+            assert new String(chunk.content.getBytes('UTF-8'), 'UTF-8') == chunk.content
+            joined += chunk.content
+            at = step == 'by nextOffset' ? chunk.nextOffset : (chunk.hasMore ? at + length : null)
+        }
+
+        then:
+        joined == text
+
+        where:
+        step             | length
+        'by nextOffset'  | 3
+        'by nextOffset'  | 1
+        'by length'      | 3
+        'by length'      | 4
+    }
+
     def "hub_read_file says a missing file does not exist, with no listing"() {
         given: 'the hub throws NoSuchFileException for a missing file; a listing would fail'
         script.metaClass.downloadHubFile = { String name -> throw noSuchFile(name) }
@@ -711,7 +779,7 @@ class ToolManageFilesSpec extends ToolSpecBase {
         'hub_read_file'   | 'toolReadFile'   | 'webcore'
         'hub_write_file'  | 'toolWriteFile'  | 'webcore'
         'hub_delete_file' | 'toolDeleteFile' | 'webcore'
-        'hub_delete_file' | 'toolDeleteFile' | 'old_backup_dir'
+        'hub_delete_file' | 'toolDeleteFile' | 'old_backup_20260419-100000'   // named as a backup, so deleted without a download
     }
 
     def "hub_write_file creates a new file when none exists"() {
@@ -1324,7 +1392,7 @@ class ToolManageFilesSpec extends ToolSpecBase {
     }
 
     def "hub_delete_file skips auto-backup on files that are already backups (#fileName)"() {
-        given: 'isBackupFile trips on any of four markers: the _backup_ substring and the mcp-backup-, mcp-rm-backup- and mcp-prerestore- prefixes'
+        given: 'each name is one the server gives its own backups'
         enableWrite()
         def uploads = []
         def deleted = []
@@ -1336,7 +1404,7 @@ class ToolManageFilesSpec extends ToolSpecBase {
         when:
         def result = script.toolDeleteFile([fileName: fileName, confirm: true])
 
-        then: 'no backup-of-a-backup is written — each trigger wired independently'
+        then: 'no backup-of-a-backup is written'
         uploads == []
         deleted == [fileName]
         result.success == true
@@ -1345,10 +1413,39 @@ class ToolManageFilesSpec extends ToolSpecBase {
 
         where:
         fileName                              | _
-        'notes_backup_20260419-100000.txt'    | _   // substring _backup_
+        'notes_backup_20260419-100000.txt'    | _   // a copy, as older versions named it
+        'notes_backup_20260419-100000-123.txt' | _  // a copy
+        'notes_backup_20260419-100000-123'    | _   // a copy of a file with no extension
+        'site.tar_backup_20260419-100000-123.gz' | _ // a copy of a file with two dots
+        'mcp_rule_backup_Porch_20260419-100000.json' | _ // a deleted custom rule
         'mcp-backup-app-42.groovy'            | _   // prefix mcp-backup-
         'mcp-rm-backup-42-20260419.json'       | _   // native-rule backup prefix
         'mcp-prerestore-driver-9.groovy'      | _   // prefix mcp-prerestore-
+    }
+
+    def "hub_delete_file takes a copy of a user's file whose name only looks like a backup (#fileName)"() {
+        given:
+        enableWrite()
+        def uploads = []
+        def deleted = []
+        listing([fileEntry(fileName)])
+        script.metaClass.downloadHubFile = { String name -> 'my notes'.getBytes('UTF-8') }
+        script.metaClass.uploadHubFile = { String name, byte[] content -> uploads << [name: name, text: new String(content, 'UTF-8')] }
+        script.metaClass.deleteHubFile = { String name -> deleted << name }
+
+        when:
+        def result = script.toolDeleteFile([fileName: fileName, confirm: true])
+
+        then:
+        result.success == true
+        uploads.size() == 1
+        uploads[0].name == result.backupFile
+        uploads[0].text == 'my notes'
+        deleted == [fileName]
+
+        where:
+        fileName << ['notes_backup_old.txt', 'my_backup_plan.txt', 'notes_backup_20260419.txt',
+                     'notes_backup_20260419-100000-final.txt', 'notes_backup_20260419-100000.old.txt']
     }
 
     def "hub_delete_file unlinks every manifest entry for the deleted backup file"() {

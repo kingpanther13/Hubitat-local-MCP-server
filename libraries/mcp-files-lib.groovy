@@ -219,30 +219,24 @@ def toolReadFile(args) {
         ]
     }
 
-    def totalLength = content.length()
-    long requestedEnd = (long) requestedOffset + requestedLength
-    int endIndex = (int) Math.min(requestedEnd, (long) totalLength)
-    def chunk = (requestedOffset < totalLength) ? content.substring(requestedOffset, endIndex) : ""
-    def hasMore = endIndex < totalLength
-
-    def result = [
-        success: true,
-        fileName: fileName,
-        totalLength: totalLength,
-        offset: requestedOffset,
-        chunkLength: chunk.length(),
-        hasMore: hasMore,
-        content: chunk,
-        directDownload: _filesDownloadUrl(fileName)
-    ]
-    if (hasMore) {
-        result.nextOffset = endIndex
-        result.remainingChars = totalLength - endIndex
-        result.hint = "Call again with offset: ${endIndex} to get the next chunk."
+    // Offsets count UTF-16 units and an emoji takes two. Half of one is not valid text, so a cut inside it moves one
+    // unit on. In a closure, whose own class carries the call sites: the server class may not grow.
+    Closure chunk = {
+        int total = content.length()
+        def (start, end) = [requestedOffset, (requestedOffset as long) + requestedLength].collect { at ->
+            int index = (int) Math.min(at as long, total as long)
+            if (index <= 0 || index >= total) return index
+            int before = (int) content.charAt(index - 1), after = (int) content.charAt(index)
+            before >= 0xD800 && before <= 0xDBFF && after >= 0xDC00 && after <= 0xDFFF ? index + 1 : index
+        }
+        boolean hasMore = end < total
+        Map result = [success: true, fileName: fileName, totalLength: total, offset: Math.max(start, requestedOffset), chunkLength: end - start,
+                      hasMore: hasMore, content: content.substring(start, end), directDownload: _filesDownloadUrl(fileName)]
+        if (hasMore) result += [nextOffset: end, remainingChars: total - end, hint: "Call again with offset: ${end} to get the next chunk."]
+        mcpLog("info", "file-manager", "Read file '${fileName}' (${total} chars total, returned offset ${start}..${end}${hasMore ? ', more available' : ''})")
+        result
     }
-
-    mcpLog("info", "file-manager", "Read file '${fileName}' (${totalLength} chars total, returned offset ${requestedOffset}..${endIndex}${hasMore ? ', more available' : ''})")
-    return result
+    return chunk()
 }
 
 def toolWriteFile(args) {
@@ -352,9 +346,9 @@ def toolDeleteFile(args) {
     _filesRequireRootName(fileName, "hub_delete_file")
     String missingError = "File '${fileName}' does not exist in File Manager; nothing was deleted."
 
-    // Skip auto-backup for files that are already backups (prevent infinite backup chains)
-    def isBackupFile = fileName.contains("_backup_") || fileName.startsWith("mcp-backup-") ||
-        fileName.startsWith("mcp-rm-backup-") || fileName.startsWith("mcp-prerestore-")
+    // No copy of a file the server named as a backup, which would chain copies of copies. A copy is known by its
+    // timestamp, so a user's own notes_backup_old.txt still gets one.
+    boolean isBackupFile = fileName ==~ /(mcp-backup-|mcp-rm-backup-|mcp-prerestore-|mcp_rule_backup_).*|.+_backup_\d{8}-\d{6}(-\d{3})?(\.[^.]*)?/
 
     // deleteHubFile does not fail for a missing name, so existence is checked first: through the
     // backup download for a normal file, and through the listing when that download fails for
