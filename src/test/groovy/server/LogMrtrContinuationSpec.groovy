@@ -160,6 +160,30 @@ class LogMrtrContinuationSpec extends ToolSpecBase {
         landed << [false, true]
     }
 
+    def "a terminal replay serves the read it answered from when a newer read landed before its record was stored"() {
+        given:
+        hubGet.register('/logs/past/json') { params -> JsonOutput.toJson(["2026-09-06 12:00:00.000\tINFO\tapp|42|Example|read 1"]) }
+        def args = [tool: 'hub_get_logs', args: [appId: '42', fresh: true]]
+        String stateId = call('hub_read_diagnostics', args).result.requestState
+        script.runNativeLogFetch(runInMillisCalls[0][2].data as Map)
+        long readAt = script.now()
+        NOW_OVERRIDE.set({ -> readAt + 4000L })
+        assert mcpDriver.parseInner(call('hub_read_diagnostics', args, stateId)).entries[0].message.endsWith('read 1')
+
+        when: 'another fresh read had replaced that read just before the record was stored'
+        Map snapshots = scriptStaticField('NATIVE_LOG_SNAPSHOTS') as Map
+        String key = snapshots.keySet().find { it.endsWith(':app:42') }
+        Map first = snapshots[key] as Map
+        snapshots.put("${key}@${first.at}".toString(), first)
+        snapshots.put(key, first + [at: readAt + 4000L, fetchId: 'newer', text: (first.text as String).replace('read 1', 'read 2')])
+        def replay = call('hub_read_diagnostics', args, stateId)
+
+        then:
+        atomicStateMap.mrtrRequests[stateId].finishedAt == readAt + 4000L
+        mcpDriver.parseInner(replay).entries[0].message.endsWith('read 1')
+        hubGet.calls.size() == 1
+    }
+
     def "a kept read that another fresh read replaced gives up its slot when all are in use"() {
         given: 'one kept read beside its replacement, and six reads still running'
         long at = script.now()

@@ -17024,6 +17024,8 @@ def updated() {}
         result = self._delete_owner_jobs({"mode": "scheduledJobs", "deviceId": dev_id, "confirm": True})
         assert result.get("success") is False and "lists no scheduled jobs" in str(result.get("error", "")) \
             and "deletedJobIds" not in result, f"a device with no jobs must be refused without a delete: {result}"
+        assert "wait 5 seconds" in str(result.get("note", "")) and "fresh=true" in str(result.get("note", "")), \
+            f"the refusal must say the jobs list may be a few seconds old: {result}"
 
     def _apps_uptime_seconds(self) -> int | None:
         """App Stats' uptime (since its last reset) from hub_get_logs(mode='apps'), polled up to 60 s."""

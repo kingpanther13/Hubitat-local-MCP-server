@@ -1260,10 +1260,10 @@ class ToolGetHubLogsSpec extends ToolSpecBase {
         page1.nextCursor ==~ /100@\d+\.\d+/   // past pages carry the newest row's time and how many rows had it
 
         when: 'last page within the limit pool'
-        def page2 = script.toolGetHubLogs([limit: 150, cursor: '100'])
+        def page2 = script.toolGetHubLogs([limit: 150, cursor: page1.nextCursor])
 
-        then:
-        page2.entries.size() == 50
+        then: 'candidates 101-150, newest first'
+        page2.entries*.message == (199..150).collect { "msg ${it}".toString() }
         !page2.containsKey('nextCursor')
     }
 

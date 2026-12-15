@@ -3068,6 +3068,61 @@ class ToolManageLogsSpec extends ToolSpecBase {
         'a job with no readable time counts as left'   | [nextRun: 'soon']                       | [nextRun: 'later']                      || false   | 'to see what is left'
     }
 
+    @Unroll
+    def "hub_delete_logs after a failed owner request does not claim a one-time job that may have run: #label"() {
+        given:
+        NOW_OVERRIDE.set({ -> Date.parse("yyyy-MM-dd'T'HH:mm:ssZ", '2026-12-13T08:00:00+0000').time })
+        def requested = new java.util.concurrent.atomic.AtomicBoolean(false)
+        hubGet.register('/logs/json') { params ->
+            JsonOutput.toJson([uptime: '1d', runningJobs: [], hubCommands: [], jobs: requested.get() ? [] :
+                [[id: jobId, name: 'x', link: '/installedapp/configure/40', methodName: 'off'] + run]])
+        }
+        hubGet.register('/hub/advanced/deleteAppJobs/40') { params ->
+            requested.set(true)
+            if (fails) throw new RuntimeException('timeout')
+            'done, please reboot hub'
+        }
+
+        when:
+        def result = script.toolDeleteLogs([mode: 'scheduledJobs', appId: 40, confirm: true])
+
+        then:
+        result.success == !unsure
+        result.deletedJobIds == (unsure ? [] : [jobId])
+        result.remainingJobIds == []
+        result.unconfirmedJobIds == (unsure ? [jobId] : null)
+        !unsure || result.error == 'The delete request failed: timeout. The jobs list no longer shows the one-time jobs in unconfirmedJobIds, which may have run on their own.'
+
+        where:
+        label                                       | jobId              | run                                     | fails || unsure
+        'its time had come'                         | 'app40Once.off'    | [nextRunDt: '2026-12-13T08:00:00+0000'] | true  || true
+        'its time cannot be read'                   | 'app40Once.off'    | [nextRun: 'soon']                       | true  || true
+        'a recurring job does not leave by running' | 'app40Recur.poll'  | [nextRunDt: '2026-12-13T08:00:00+0000'] | true  || false
+        'the hub accepted the delete'               | 'app40Once.off'    | [nextRunDt: '2026-12-13T08:00:00+0000'] | false || false
+    }
+
+    def "hub_delete_logs compares a job's old time with when the jobs list was read back, not with when it is judged"() {
+        given: 'the list read back at 9 s shows the job scheduled again; its old time, 10 s, has passed once that is judged'
+        long t = 1234567890000L
+        def clock = [t]
+        NOW_OVERRIDE.set({ -> clock.size() > 1 ? clock.remove(0) : clock[0] })
+        def requested = new java.util.concurrent.atomic.AtomicBoolean(false)
+        hubGet.register('/logs/json') { params ->
+            if (requested.get()) clock = [t + 9000L, t + 11000L]
+            JsonOutput.toJson([uptime: '1d', runningJobs: [], hubCommands: [], jobs: [[id: 'app40Once.off', name: 'x',
+                link: '/installedapp/configure/40', methodName: 'off', nextRunDt: "${t + (requested.get() ? 40000L : 10000L)}".toString()]]])
+        }
+        hubGet.register('/hub/advanced/deleteAppJobs/40') { params -> requested.set(true); 'done, please reboot hub' }
+
+        when:
+        def result = script.toolDeleteLogs([mode: 'scheduledJobs', appId: 40, confirm: true])
+
+        then:
+        result.success == true
+        result.deletedJobIds == ['app40Once.off']
+        result.remainingJobIds == []
+    }
+
     def "hub_delete_logs re-reads the jobs list when the cached Logs page is over about 5 s old, so it reports only what this delete removed"() {
         given: 'a 20 s old cached page lists app12Once.A, which has since run; the app scheduled app12Recur.B'
         def virtualNow = new java.util.concurrent.atomic.AtomicLong(1234567890000L)
@@ -3102,7 +3157,7 @@ class ToolManageLogsSpec extends ToolSpecBase {
         then:
         result.success == false
         result.error == 'The hub lists no scheduled jobs for device 9, so nothing was deleted.'
-        result.note.contains("hub_get_logs(mode='scheduledJobs', deviceId='9')")
+        result.note == "A job scheduled in the last few seconds may not be listed yet: wait 5 seconds, then repeat this call or read hub_get_logs(mode='scheduledJobs', deviceId='9', fresh=true)."
         !result.containsKey('isError')
         hubGet.calls*.path == ['/logs/json']
     }
@@ -3373,6 +3428,51 @@ class ToolManageLogsSpec extends ToolSpecBase {
         snapshots.clear()
     }
 
+    @Unroll
+    def "hub_delete_logs mode=past during a read's fetch: the deleted rows reach only a caller already waiting (waiting: #waiting)"() {
+        given: 'the hub reads the old row, and the delete lands before that answer arrives'
+        settingsMap.relayBudgetMs = 6000
+        script.metaClass._isCloudRequest = { -> true }
+        def virtualNow = new java.util.concurrent.atomic.AtomicLong(1234567890000L)
+        NOW_OVERRIDE.set({ -> virtualNow.get() })
+        def deletes = []
+        hubGet.register('/hub/advanced/deletePastLogs') { params -> 'done, reboot hub to restart logging' }
+        hubGet.register('/logs/past/json') { params ->
+            if (deletes) return '[]'
+            deletes << script.toolDeleteLogs([mode: 'past', confirm: true])
+            JsonOutput.toJson(['2026-09-06 12:00:01.000\tinfo\tapp|1|A|old line'])
+        }
+        PAUSE_EXECUTION_OVERRIDE.set({ Long ms ->
+            virtualNow.addAndGet(ms)
+            if (waiting && !deletes) script.runNativeLogFetch(runInMillisCalls[0][2].data as Map)
+        })
+        Map snapshots = scriptStaticField('NATIVE_LOG_SNAPSHOTS') as Map
+
+        when:
+        def reader = script.toolGetHubLogs([mode: 'past', __reqT0: virtualNow.get()])
+        if (!waiting) script.runNativeLogFetch(runInMillisCalls[0][2].data as Map)
+
+        then:
+        deletes*.success == [true]
+        waiting ? reader.entries*.message == ['app|1|A|old line'] : reader.status == 'in_progress'
+
+        when: 'a read that starts after the delete'
+        def next = script.toolGetHubLogs([mode: 'past', __reqT0: virtualNow.get()])
+        assert next.status == 'in_progress'
+        script.runNativeLogFetch(runInMillisCalls[-1][2].data as Map)
+        next = script.toolGetHubLogs([mode: 'past', __reqT0: virtualNow.get()])
+
+        then: 'it is a new read without the deleted row'
+        next.entries == []
+        runInMillisCalls.size() == 2
+
+        cleanup:
+        snapshots.clear()
+
+        where:
+        waiting << [true, false]
+    }
+
     def "hub_delete_logs mode=past drops the kept past-log reads even when the request throws"() {
         given:
         hubGet.register('/hub/advanced/deletePastLogs') { params -> throw new RuntimeException('timeout') }
@@ -3560,6 +3660,32 @@ class ToolManageLogsSpec extends ToolSpecBase {
         afterFresh.count == 1
         afterStale.count == 1
         !cache.containsKey('fetchStartedAt')
+    }
+
+    def "a stale worker that finishes while its replacement is still pending leaves the replacement's marker"() {
+        given:
+        settingsMap.enableRead = true
+        settingsMap.relayBudgetMs = 6000
+        script.metaClass._isCloudRequest = { -> true }
+        hubGet.register('/logs/json') { params -> logsJsonWithJobs(1) }
+        def virtualNow = new java.util.concurrent.atomic.AtomicLong(1234567890000L)
+        NOW_OVERRIDE.set({ -> virtualNow.get() })
+        PAUSE_EXECUTION_OVERRIDE.set({ Long ms -> virtualNow.addAndGet(ms) })
+        script.toolGetHubLogs([mode: 'scheduledJobs', __reqT0: virtualNow.get()])
+        virtualNow.addAndGet(45000L)
+        script.toolGetHubLogs([mode: 'scheduledJobs', __reqT0: virtualNow.get()])
+        def cache = scriptStaticField('LOGS_JSON_SNAPSHOT') as Map
+        def marker = cache.fetchStartedAt
+
+        when: 'the stale worker runs first, then another call reads'
+        script.runLogsJsonFetch(runInMillisCalls[0][2].data as Map)
+        def waiting = script.toolGetHubLogs([mode: 'scheduledJobs', __reqT0: virtualNow.get()])
+
+        then: 'the marker stands, so no third worker is queued'
+        marker != null
+        cache.fetchStartedAt == marker
+        waiting.status == 'in_progress'
+        runInMillisCalls.size() == 2
     }
 
     def "a scheduler failure rolls back the in-flight marker and surfaces as the tool's error"() {

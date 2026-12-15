@@ -440,9 +440,12 @@ private Map _hubReadSnapshot(Map query, Map args, Map deviceRead) {
     String owner = app?.id?.toString() ?: "0"
     String key = deviceRead != null ? "${owner}:device:${deviceRead.id}".toString() :
         "${owner}:${query?.type ?: 'all'}:${query?.id ?: ''}".toString()
+    String baseKey = key
     Map job = null
     String fetchId
     synchronized (NATIVE_LOG_SNAPSHOTS) {
+        // A slot read before the past logs were deleted stays only for the callers already waiting on it.
+        while (NATIVE_LOG_SNAPSHOTS[key]?.deleted == true) key = "${key}@new".toString()
         NATIVE_LOG_SNAPSHOTS.entrySet().findAll { entry ->
             Map value = entry.value as Map
             // Health permits serial 30s traceroute + 30s gateway ping + 90s speedtest + ping work, plus
@@ -470,11 +473,11 @@ private Map _hubReadSnapshot(Map query, Map args, Map deviceRead) {
             }
         }
         if (args?.__replayAt instanceof Number) {
-            // The read a replayed call finished with is the newest one that had landed by then.
-            long finishedAt = args.__replayAt as Long
-            key = NATIVE_LOG_SNAPSHOTS.findAll { k, v ->
-                (k == key || k.startsWith("${key}@")) && v.pending != true && (v.at as Long) <= finishedAt
-            }.max { it.value.at }?.key ?: key
+            // The read the replayed call answered from, identified by when it landed.
+            long readAt = args.__replayAt as Long
+            key = NATIVE_LOG_SNAPSHOTS.find { k, v ->
+                (k == baseKey || k.startsWith("${baseKey}@")) && v.pending != true && (v.at as Long) == readAt
+            }?.key ?: key
         }
         if (deviceRead != null) {
             def current = NATIVE_LOG_SNAPSHOTS[key]
@@ -612,6 +615,7 @@ def _runNativeLogFetchBody(Map job = [:]) {
         if (NATIVE_LOG_SNAPSHOTS[job.key]?.fetchId == job.fetchId) {
             NATIVE_LOG_SNAPSHOTS.put(job.key, result + [at: now(), fetchId: job.fetchId, pending: false,
                 replayProtected: NATIVE_LOG_SNAPSHOTS[job.key].replayProtected == true,
+                deleted: NATIVE_LOG_SNAPSHOTS[job.key].deleted == true,
                 readers: NATIVE_LOG_SNAPSHOTS[job.key].readers ?: 0])
         }
     }
@@ -1320,7 +1324,8 @@ private Map _deleteOwnerJobs(Map args, String idKey) {
             Map failure = _logsJsonFailure("hub_delete_logs", before.error as String)
             return out + [error: "Nothing was deleted: ${failure.error}".toString(), note: failure.note]
         }
-        if (!before.ids) return out + [error: "The hub lists no scheduled jobs for ${type} ${id}, so nothing was deleted.", note: "Read current jobs with ${check}."]
+        if (!before.ids) return out + [error: "The hub lists no scheduled jobs for ${type} ${id}, so nothing was deleted.",
+                                         note: "A job scheduled in the last few seconds may not be listed yet: wait 5 seconds, then repeat this call or read hub_get_logs(mode='scheduledJobs', ${idKey}='${id}', fresh=true).".toString()]
         String path = "/hub/advanced/delete${type == 'app' ? 'App' : 'Device'}Jobs/${id}"
         try {
             out.reply = hubInternalGet(path, null, 30)?.toString()?.trim()
@@ -1341,19 +1346,25 @@ private Map _deleteOwnerJobs(Map args, String idKey) {
         // scheduled again by its owner if its old time is still ahead; if that time has passed, the job may just
         // have run and moved on, which the list cannot tell apart, so it counts as remaining.
         List afterKeys = after.keys as List
-        long readBackAt = now()
+        long readBackAt = after.at as long
         Map split = (before.keys as List).groupBy { String k ->
             if (afterKeys.contains(k)) return "left"
             int bar = k.lastIndexOf("|")
-            if (!(after.ids as List).contains(k.substring(0, bar))) return "gone"
             Long due = _parseSinceArg(k.substring(bar + 1))?.time
-            return due == null || due <= readBackAt ? "left" : "gone"
+            boolean mayHaveRun = due == null || due <= readBackAt
+            if ((after.ids as List).contains(k.substring(0, bar))) return mayHaveRun ? "left" : "gone"
+            // Only a one-time job leaves the list by running, so after a failed request that is no proof of a delete.
+            return out.requestError != null && mayHaveRun && k.startsWith("${prefix}Once.") ? "unsure" : "gone"
         }
         out.deletedJobIds = (split.gone ?: []).collect { it.substring(0, it.lastIndexOf("|")) }
         out.remainingJobIds = (split.left ?: []).collect { it.substring(0, it.lastIndexOf("|")) }
-        out.success = !out.remainingJobIds
+        out.success = !out.remainingJobIds && !split.unsure
         if (!out.success) {
-            String left = "The hub still lists ${out.remainingJobIds.size()} of this ${type}'s jobs."
+            if (split.unsure) {
+                out.unconfirmedJobIds = split.unsure.collect { it.substring(0, it.lastIndexOf("|")) }
+            }
+            String left = out.remainingJobIds ? "The hub still lists ${out.remainingJobIds.size()} of this ${type}'s jobs." :
+                "The jobs list no longer shows the one-time jobs in unconfirmedJobIds, which may have run on their own."
             out.error = out.requestError != null ? "The delete request failed: ${out.requestError}. ${left}".toString() : left
             out.note = "Read ${check} to see what is left. The ${type} schedules jobs again only if its own code does, for example when its settings are saved."
             return out
@@ -1374,7 +1385,7 @@ private Map _logsJsonOwnerJobIds(String prefix, Map window) {
         if (snap.state != "ready") return [state: snap.state, error: snap.error]
         List owned = (snap.snapshot.jobs ?: []).findAll { it instanceof Map && it.id?.toString() ==~ "${prefix}(Recur|Once)\\..+".toString() }
         // A job scheduled again keeps its id, so the next run time tells it apart from the one listed before.
-        return [state: "ready", ids: owned*.id*.toString(), keys: owned.collect { "${it.id}|${it.nextRunDt ?: it.nextRun ?: ''}".toString() }]
+        return [state: "ready", at: snap.snapshot.at, ids: owned*.id*.toString(), keys: owned.collect { "${it.id}|${it.nextRunDt ?: it.nextRun ?: ''}".toString() }]
     } catch (Exception e) {
         return [state: "failed", error: e.message ?: e.class.simpleName]
     }
@@ -1396,10 +1407,12 @@ private Map _deleteHubLogData(String mode) {
     } finally {
         _logsJsonInvalidate()
         // A kept past-log read would serve the deleted rows, and a read still in flight with no caller
-        // waiting on it could publish them; a slot a caller is waiting on stays, and so does a device read.
+        // waiting on it could publish them; a slot a caller is waiting on stays for that caller only, and a
+        // device read stays.
         if (past) {
             synchronized (NATIVE_LOG_SNAPSHOTS) {
                 NATIVE_LOG_SNAPSHOTS.keySet().removeAll(NATIVE_LOG_SNAPSHOTS.findAll { k, v -> v instanceof Map && v.work == null && !v.readers }.keySet())
+                NATIVE_LOG_SNAPSHOTS.each { k, v -> if (v instanceof Map && v.work == null) v.deleted = true }
             }
         }
     }
