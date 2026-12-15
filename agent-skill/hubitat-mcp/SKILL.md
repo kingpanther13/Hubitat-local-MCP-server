@@ -127,8 +127,8 @@ Each domain has its own gateway pair — call the gateway with no args for its s
 - `format='ids'` returns `{deviceIds, count, total}` (cheapest shape, pages with `limit`/`cursor`); `fields=[...]` projects only named fields; only `attributes`/`commands` cost a per-device read
 - `hub_list_device_events` default limit 10, max recommended 50
 - `hub_get_logs`: 100 log lines by default, `limit: 0` for all; page with `cursor`/`pageSize` and narrow with filters
-- Make tool calls sequentially, not in parallel (hub is single-threaded)
-- Every `tools/call` response is bounded by a 99KB size guard; an oversized response comes back as a `{responseTooLarge: true, ..., suggestion}` envelope — follow the per-tool `suggestion`, or opt into cursor pagination on list tools (`cursor: ""` for the first page, iterate `nextCursor` until absent)
+- Make writes one at a time; reads may go in parallel with each other, but not alongside a write or a change to the MCP device selection
+- Every `tools/call` response is bounded by a 99KB size guard; an oversized response comes back as a `{responseTooLarge: true, ..., suggestion}` envelope — follow the per-tool `suggestion`, or opt into cursor pagination on list tools (`cursor: ""` for the first page, iterate `nextCursor` until absent). A write already ran: the envelope keeps its `success`, `partial` and error text, so read the target back instead of repeating it
 - Use `labelFilter`, `capabilityFilter`, `fields`, or pagination to stay under the response-size limit
 
 ## On-Demand Reference

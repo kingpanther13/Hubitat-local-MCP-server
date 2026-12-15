@@ -1520,6 +1520,35 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
         'preference'   | 'preference.callbackUrl' | true   | { [preferences: [callbackUrl: it]] }
     }
 
+    // The renderer masks an access token after the length is measured, so the length must already be the masked text's.
+    @Unroll
+    def 'a long value holding a JSON access token reports its masked length (#outcome)'() {
+        given:
+        settingsMap.redactAccessTokens = true
+        String raw = '{"accessToken":"LONGTOKEN9-0123456789-0123456789-0123456789","pad":"' + 'x' * 2000 + '"}'
+        int shownLength = raw.replace('LONGTOKEN9-0123456789-0123456789-0123456789', '***redacted (access token)***').length()
+        def model = fixture()
+        model.device.notes = stored ? raw : 'plain'
+        registerFixture(model, true)
+        stubPosts { path, body -> if (path == '/device/update' && !stored) model.device.notes = body.notes; null }
+
+        when:
+        def result = script.toolUpdateDevice([deviceId: '10', fields: [notes: stored ? 'short' : raw]])
+
+        then:
+        shownLength != raw.length()
+        if (stored) {
+            assert result.errors*.error == ["Saved, but notes reads back as a different value of ${shownLength} characters (secret parts masked); inspect the device before retrying.".toString()]
+        } else {
+            assert result.changes == [[property: 'notes', oldValue: 'plain', newValueLength: shownLength, note: 'secret parts masked']]
+        }
+
+        where:
+        outcome    | stored
+        'saved'    | false
+        'mismatch' | true
+    }
+
     @Unroll
     def 'a long read-back mismatch holding a URL secret gives its masked length and says it was masked (#kind)'() {
         given: 'the hub keeps the old value'

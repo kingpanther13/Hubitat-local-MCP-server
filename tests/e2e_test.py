@@ -5522,6 +5522,21 @@ class TestRunner:
         assert results[1].get("success") is False and "99999" in str(results[1].get("error", "")), \
             f"the bad entry should be reported in its own slot, naming the device: {results}"
 
+        # The same partial batch whose echoed parameter is too large to send back: the envelope keeps the outcome, the
+        # counts and the failed ids, and says to read back instead of repeating.
+        omni = self._ensure_perm_fixture("omni")
+        try:
+            cut = self.client.call_tool_failure("hub_call_device_command", {"commands": [
+                {"deviceId": omni, "command": "setVariable", "parameters": ["S" * 105000]},
+                {"deviceId": "99999", "command": "on"},
+            ]})
+        finally:
+            self._native_device_command({"deviceId": omni, "command": "setVariable", "parameters": ["ok"]})
+        assert cut.get("responseTooLarge") is True and "results" not in cut, f"the batch result was not cut: {str(cut)[:500]}"
+        assert [cut.get(k) for k in ("success", "partial", "sentCount", "failedCount", "failedDeviceIds")] == \
+            [False, True, 1, 1, ["99999"]], f"the cut batch lost its outcome: {str(cut)[:500]}"
+        assert "instead of repeating the write" in str(cut.get("suggestion")), f"wrong advice for a write: {str(cut)[:500]}"
+
         # --- 2. malformed batch fires nothing ---
         # The first entry is VALID and would flip the switch back off, so a fire-then-validate
         # implementation would leave a visible trace on the hub.
@@ -14650,6 +14665,8 @@ def updated() {}
             else:
                 raise AssertionError(f"a bulk create with a refused item did not set isError: {mixed_result}")
             assert mixed.get("createdCount") == 1 and mixed.get("failedCount") == 1, f"bulk counts are wrong: {mixed}"
+            assert mixed.get("partial") is True and bad_name in str(mixed.get("error")), \
+                f"a partly failed bulk create must say so and name the failed variable: {mixed}"
             refused_item = next((r for r in mixed.get("results") or [] if r.get("name") == bad_name), {})
             assert "Use a name of 1-255 characters" in str(refused_item.get("error")), \
                 f"the hub's naming message did not reach the refused item: {mixed}"

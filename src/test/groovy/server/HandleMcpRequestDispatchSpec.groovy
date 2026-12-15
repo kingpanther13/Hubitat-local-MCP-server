@@ -901,7 +901,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         'hub_manage_devices'  | 'narrow your query'
     }
 
-    def "the too-large envelope keeps boolean outcomes, a true isError and rejoined, and string status, error, message, note, stateError and an errors list (#label)"() {
+    def "the too-large envelope keeps boolean outcomes, a true isError and rejoined, and its reason and batch detail (#label)"() {
         expect:
         Map envelope = script._responseTooLargeEnvelope('hub_update_device', 1, 1, input)
         (envelope.keySet() - ['responseTooLarge', 'truncated', 'estimatedBytes', 'sizeLimitBytes', 'tool', 'suggestion']) == kept as Set
@@ -913,6 +913,9 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         'isError true'        | [isError: true]                                                      | ['isError']
         'isError false'       | [isError: false, rejoined: false]                                    | []
         'rejoined'            | [success: true, rejoined: true]                                      | ['success', 'rejoined']
+        'batch counts'        | [createdCount: 1, sentCount: 2, failedCount: 0, count: 2, results: []] | ['createdCount', 'sentCount', 'failedCount']
+        'batch detail'        | [stoppedEarly: true, failedDeviceIds: ['5'], remainingCommands: [[deviceId: '6', command: 'on']]] | ['stoppedEarly', 'failedDeviceIds', 'remainingCommands']
+        'command wait'        | [success: true, waitFor: [converged: false], outcomeUnknown: true, parameters: ['x']] | ['success', 'waitFor', 'outcomeUnknown']
         'reason strings'      | [status: 'in_progress', error: 'e', message: 'm', note: 'n', stateError: 's'] | ['status', 'error', 'message', 'note', 'stateError']
         'non-string reason'   | [status: [s: 1], error: [code: 1], message: 2, note: [text: 'n']]    | []
         'errors list'         | [errors: [[property: 'label', error: 'e']]]                          | ['errors']
@@ -965,6 +968,12 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         inner.responseTooLarge == true
         inner.rejoined == true
         inner.success == true
+    }
+
+    def "a command's wait result keeps converged when the final value itself is too long"() {
+        expect:
+        script._responseTooLargeEnvelope('hub_call_device_command', 1, 1,
+            [success: true, waitFor: [attribute: 'variable', converged: false, finalValue: 'S' * 105000]]).waitFor == [attribute: 'variable', converged: false]
     }
 
     def "a reason that fits the LAN limit but escapes past the relay limit is dropped"() {

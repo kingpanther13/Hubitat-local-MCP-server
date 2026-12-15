@@ -3293,8 +3293,9 @@ def _toolDisplayMeta_partDiagnostics() {
 }
 
 // Returned in place of the real result when the size guard trips. A write has already run by then, so the cut result's
-// outcome survives (success, partial, isError, rejoined) with as much of its reason as still fits: status, error,
-// message, note, stateError and errors. Past the limit, errors becomes errorCount first, then the longest text goes.
+// outcome survives (success, partial, isError, rejoined, the batch counts, stoppedEarly, outcomeUnknown) with as much
+// of its detail as still fits: the texts, errors, and a command's waitFor, failedDeviceIds and remainingCommands. Past
+// the limit, errors becomes errorCount first, then the longest detail goes.
 def _responseTooLargeEnvelope(String toolName, int actualBytes, int limitBytes, result, rpcId = 0) {
     // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->
@@ -3303,10 +3304,13 @@ def _responseTooLargeEnvelope(String toolName, int actualBytes, int limitBytes, 
         if (!(result instanceof Map)) return envelope + [suggestion: suggestion]
         Map cut = result as Map
         ["success", "partial"].each { if (cut.get(it) instanceof Boolean) envelope.put(it, cut.get(it)) }
-        ["isError", "rejoined"].each { if (cut.get(it) == true) envelope.put(it, true) }
+        ["createdCount", "sentCount", "failedCount"].each { if (cut.get(it) instanceof Number) envelope.put(it, cut.get(it)) }
+        ["isError", "rejoined", "stoppedEarly", "outcomeUnknown"].each { if (cut.get(it) == true) envelope.put(it, true) }
         Map reason = [:]
         ["status", "error", "message", "note", "stateError"].each { if (cut.get(it) instanceof CharSequence) reason.put(it, cut.get(it).toString()) }
-        if (cut.errors instanceof List) reason.errors = cut.errors
+        ["errors", "failedDeviceIds", "remainingCommands"].each { if (cut.get(it) instanceof List) reason.put(it, cut.get(it)) }
+        // finalValue can be the long value itself; converged must outlive it.
+        if (cut.waitFor instanceof Map) reason.waitFor = cut.waitFor.findAll { groovy.json.JsonOutput.toJson(it.value).length() <= 1000 }
         while (reason && !_responseFitsSizeLimits(envelope + reason + [suggestion: suggestion], rpcId)) {
             if (reason.remove("errors") != null) envelope.errorCount = (cut.errors as List).size()
             else reason.remove(reason.max { it.value.toString().length() }.key)
@@ -3315,7 +3319,8 @@ def _responseTooLargeEnvelope(String toolName, int actualBytes, int limitBytes, 
     }.call(null)
 }
 
-// The whole JSON-RPC response, and that response escaped once more as the cloud relay carries it.
+// The whole JSON-RPC response, and that response escaped once more as the cloud relay carries it. A background read has
+// no request id, so it measures with 0.
 private boolean _responseFitsSizeLimits(Map content, rpcId) {
     String wire = groovy.json.JsonOutput.toJson(jsonRpcResult(rpcId, [content: [[type: "text", text: groovy.json.JsonOutput.toJson(content)]], isError: true]))
     return wire.getBytes("UTF-8").length <= _responseSizeLimitBytes() &&

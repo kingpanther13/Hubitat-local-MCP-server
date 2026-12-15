@@ -1011,10 +1011,9 @@ private _deviceConfigurationPublicValue(value, key = '') {
 // Masked text says so: the marker can hide what differs between two values, or that the value changed at all.
 private String _deviceMaskedNote() { 'secret parts masked' }
 
-// The result renderer masks access tokens after this, so a token it will mask counts as masked here.
-private boolean _deviceShownMasked(shown, raw) {
-    shown != raw || (_redactsAccessTokens() && _redactAccessTokens(shown) != shown)
-}
+// The value as the client will see it: the result renderer masks access tokens after this, which would be too late
+// for a length measured here and for the note.
+private _deviceRendered(shown) { _redactsAccessTokens() ? _redactAccessTokens(shown) : shown }
 
 // A device's own name and label are shown as stored, like hub_list_devices shows them; other fields are masked.
 private _deviceFieldPublicValue(value, key) {
@@ -1023,10 +1022,10 @@ private _deviceFieldPublicValue(value, key) {
 
 // deviceField false: a data value, whose key may be named "label" or "name" and is masked like any other.
 private String _deviceShownJson(value, key, boolean deviceField = true) {
-    def shown = deviceField ? _deviceFieldPublicValue(value, key) : _deviceConfigurationPublicValue(value, key)
+    def shown = _deviceRendered(deviceField ? _deviceFieldPublicValue(value, key) : _deviceConfigurationPublicValue(value, key))
     String text = groovy.json.JsonOutput.toJson(shown)
     if (text.length() > _deviceEditEchoLimit()) text = "a different value of ${_deviceEditLength(shown)} characters"
-    _deviceShownMasked(shown, value) ? "${text} (${_deviceMaskedNote()})".toString() : text
+    shown != value ? "${text} (${_deviceMaskedNote()})".toString() : text
 }
 
 // Z-Wave Alliance manufacturer IDs. Canonical form is hex (e.g. 0x027A = Zooz), but Hubitat
@@ -3247,8 +3246,8 @@ private Map _applyDeviceEdit(deviceId, Map fj, Map fields, Map send, Map prefere
 private Map _deviceEditValues(Map entry, Map values, name, boolean deviceField = true) {
     boolean masked = false
     values.each { key, value ->
-        def shown = deviceField ? _deviceFieldPublicValue(value, name) : _deviceConfigurationPublicValue(value, name)
-        masked = masked || _deviceShownMasked(shown, value)
+        def shown = _deviceRendered(deviceField ? _deviceFieldPublicValue(value, name) : _deviceConfigurationPublicValue(value, name))
+        masked = masked || shown != value
         if (groovy.json.JsonOutput.toJson(shown).length() <= _deviceEditEchoLimit()) entry.put(key, shown)
         else if (shown instanceof Map && shown.containsKey("value")) entry.put(key, shown.findAll { it.key != "value" } + [valueLength: _deviceEditLength(shown.value)])
         else entry.put("${key}Length".toString(), _deviceEditLength(shown))
