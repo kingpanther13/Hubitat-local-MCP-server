@@ -213,9 +213,12 @@ Only run Z-Wave radio operations when the user explicitly asks for them.
 **hub_call_destructive_ops** - IRREVERSIBLE / DISRUPTIVE, by `target`. target=zwave|zigbee|matter: reset unpairs EVERY device on that radio; a firmware flash can brick hardware if interrupted. target=network: disconnect_wifi/disconnect_ethernet drop that link (the hub may go unreachable). target=cloud: disable severs Alexa/Google, cloud dashboards, cloud firmware updates, and subscription features until enable restores them. Backup <24h, explicit target+action+confirm=true, never power-cycle during a flash.
 
 **hub_delete_device** - MOST DESTRUCTIVE, NO UNDO. For ghost/orphaned devices, stale DB records, stuck virtual devices.
-- Use hub_get_device to verify correct device
-- Warn if recent activity or Z-Wave/Zigbee (do exclusion first)
-- A Hub Mesh LINKED device (a local proxy for a peer's shared device) is UNLINKED local-only: only this hub's proxy is removed, the peer's source device is untouched. The tool warns when local apps use it (appsUsing), and distinctly when it could not check (mesh read failed / row missing).
+- Call with `review: true` first (no confirm; deletes nothing): it returns `warnings` (recent activity, apps using it, Z-Wave/Zigbee from the hub's controller type), `appsUsing` ([{id, label}]), `appsUsingCount`, `radio` (zwave, zigbee or null), `parentApp` ({id, label} when an app owns the device) and `blocked` (why the delete will be refused whatever you pass, else null). Review needs the Write master, because it reads devices outside the MCP selection. Show the warnings to the user.
+- A Z-Wave or Zigbee device should be excluded or reset first; deleting a paired node leaves a ghost.
+- When apps use the device (this MCP server's own device selection does not count), the delete is refused unless `acknowledgeAppsUsing: true` is also passed. The refusal names the apps. The list is the hub's own Remove dialog list plus apps that dialog leaves out, such as Easy Mobile Dashboards; a dashboard the hub made itself carries `notAddedByUser: true` and needs no acknowledgement. When the tool could not check every app it says COULD NOT CHECK and asks for `acknowledgeAppsUsing` too. When a listed app is on Protected apps the delete is refused with no override.
+- A device that belongs to an app is deleted through that app (`deletedVia: parentApp`). It is refused when that app is on Protected apps (no override), and for this server's own virtual devices, which `hub_manage_virtual_device(action='delete')` removes. Other devices go through the hub's force delete (`deletedVia: forceDelete`); `deleteStatus` is the hub's answer.
+- A missing device id returns `success: false` before anything is sent. Success means the device no longer reads back and the hub did not report a problem; anything else is `success: false` with `error` and `note`. `partial: true` means the hub removed the device from its Devices list only (a Z-Wave node stays in Z-Wave details until the radio marks it failed): do not retry. `outcomeUnknown: true` means the device could not be read back.
+- A Hub Mesh LINKED device (a local proxy for a peer's shared device) is UNLINKED local-only: only this hub's proxy is removed, the peer's source device is untouched. Local apps that use it need `acknowledgeAppsUsing` like any other device. An app known only from the Hub Mesh list comes back by name with a null `id` and is matched to Protected apps by that name.
 - All details logged to MCP debug logs for audit
 
 **hub_delete_room** - Devices become unassigned (not deleted). List affected devices first with hub_get_room(roomId).
@@ -334,19 +337,21 @@ hub_update_driver bulk mode: `updates=[{driverId, sourceFile|source|importUrl|re
 
 **Response `state` snapshot (single-device form only -- the `commands` form returns none).** Returns a native `state` snapshot with per-attribute values and freshness timestamps after dispatch. It may still show the previous state if the driver has not reported the effect. To confirm the resulting state, pass `waitFor` and check convergence, or read hub_get_device separately. With `waitFor`, the snapshot follows polling and the `waitFor` result reports whether the expected value converged. Native command rejection returns success: false for both selected and bypass-accessible devices.
 
+**Z-Wave command-class commands** (a raw command the driver does not offer) go through `hub_call_zwave(action='cc_command')`, not this tool.
+
 **`parameters` arg.** Omit for no-arg commands like on/off. Each element is a string; numbers and JSON-object values are passed as strings (e.g. `["{"hue":0,"saturation":100,"level":50}"]`) and coerced hub-side.
 
 **`waitFor` arg.** Same keys and `waitFor` result as hub_get_device's waitFor (see that section), with timeoutMs up to 30000 and a 250 ms default pollIntervalMs. BLOCKS the request up to timeoutMs and queues concurrent MCP calls.
 
-A malformed `waitFor` spec is rejected before the command fires, so the device is not actuated. The attribute name is the exception: a mistyped name still fires the command, then times out with `neverReported`.
+A malformed `waitFor` spec, including an unknown key (named in the error), is rejected before the command fires, so the device is not actuated. The attribute name is the exception: a mistyped name still fires the command, then times out with `neverReported`.
 
 **`commands` arg (several devices in one call).** Up to 20 entries of `{deviceId, command, parameters?}`, sent in the order given. Reach for it whenever an intent touches more than one device ("turn off the kitchen lights", "close all the shades"): the per-call round trip -- not the hub actuating the device -- is nearly the whole cost. Measured on a live hub over LAN: one command ~1.0s end to end; six sent separately ~4.4s (~0.73s each); the same six Z-Wave switches as one batch ~1.5s; a batch of 1, 2 or 4 flat at ~0.95s. Firing separate calls in parallel does NOT help; the hub serialises them anyway. Devices behind a bridge carry real per-device time that batching cannot remove -- six Bond-bridged shades batched came back at ~2.75s, against ~5.0s sent separately.
 
 - **Mutually exclusive with `deviceId`/`command`**, and cannot be combined with `waitFor` -- that would block a hub thread per device.
 - **Batch entries return no state snapshot.** Confirm with hub_list_devices `deviceIds` + `waitFor`: one call to fire, one to confirm each target state (a waitFor applies one condition to every listed device).
 - **What it does NOT change.** The hub still actuates the devices one at a time, so they do not all move simultaneously. What disappears is the protocol overhead, not the hub's own work.
-- **Entries are independent.** Mixed devices and mixed commands. A bad entry (unknown id, unsupported command) is reported in its own `results[]` slot and the remaining entries are still sent; `success` is true only when every entry was sent. A partly-failed batch carries `failedDeviceIds` plus `partial: true` -- re-send ONLY those ids, because the successful entries have already actuated. Malformed input -- a missing deviceId, a `parameters` value that is neither an array nor a string, more than 20 entries -- is rejected before anything is sent, so a bad request never actuates part of a batch.
-- **A very large batch of slow bridged devices can stop early.** As the request nears the relay time budget the batch returns `stoppedEarly: true` with `remainingCommands` -- the untried tail, verbatim. Re-send exactly that in a new call; the attempted entries already went.
+- **Entries are independent.** Mixed devices and mixed commands. A bad entry (unknown id, unsupported command) is reported in its own `results[]` slot and the remaining entries are still sent; `success` is true only when every entry was sent. A partly-failed batch carries `failedDeviceIds` plus `partial: true` -- re-send ONLY those ids, because the successful entries have already actuated. Malformed input -- an unknown key in an entry (named in the error), a missing deviceId, a `parameters` value that is neither an array nor a string, more than 20 entries -- is rejected before anything is sent, so a bad request never actuates part of a batch.
+- **A very large batch of slow bridged devices can stop early.** As the request nears the relay time budget the batch returns `stoppedEarly: true` with `remainingCommands` -- the untried tail. Re-send only that in a new call, replacing a parameter that reads redacted with the value you sent (a redaction marker is refused); the attempted entries already went.
 - **Groups and scenes are better for a set you command repeatedly** -- one device to command, with the hub doing the fan-out. `commands` is for the set nobody defined in advance: the arbitrary collection of devices a spoken sentence resolves to, which cannot be anticipated as a group without predicting the sentence.
 
 ### hub_call_device_swap
@@ -383,6 +388,15 @@ Creates a device from a driver TYPE id (the `id` from `hub_list_drivers(include=
 - For built-in LAN/integration/cloud and software/component drivers with no pairing flow.
 - NOT for Z-Wave/Zigbee/Matter hardware -- pair those with `hub_call_zwave`/`zigbee`/`matter`. A radio driver created here is a non-functional orphan shell; the response warns.
 - For MCP-managed virtual devices use `hub_manage_virtual_device` instead.
+- A create the hub answers without a real device id (it returns id 0 for a driver it cannot instantiate) is `success: false`: the hub created nothing, so check the driver.
+
+**MQTT import** (the hub's MQTT device import, for a broker connection already set up on the hub):
+- `mqttRead: {}` (read-only, no `confirm`): `connections` ([{sourceKey, alias, brokerUri, connected}], any login removed from brokerUri) and the hub's `capabilities` ([{name, attributes, commands, attributeDetails, ...}]); an import's `capabilities` takes the `name` values.
+- `mqttRead: {type, sourceKey}` with type `ha`, `zigbee` or `tasmota`: that connection's detected `devices` as the hub lists them (ha rows carry `sourceId`; zigbee and tasmota rows carry `rootTopic`, a suggested `label` and `capabilities`, tasmota also `commandPrefix` and `relayCount`). Type `manual` returns the connection's `topics`. A row with `imported: true` is already a device. Both come with `total`; on a busy broker add `cursor: ""` and iterate `nextCursor` (50 per page). An unknown sourceKey is refused with the hub's sourceKeys.
+- `mqttRead: {type:'manual', deviceId}`: one manually imported device's topics and mappings as `device`.
+- `mqttImport` (needs `confirm: true`) creates devices from those rows: `{type:'ha', sourceKey, sourceIds:[...], labelsBySourceId?:{sourceId: label}}`; `{type:'zigbee', sourceKey, rootTopic, label, capabilities:[...]}`; `{type:'tasmota', sourceKey, rootTopic, commandPrefix, relayCount, label, capabilities}`; `{type:'manual', sourceKey, rootTopic, label, capabilities, stateMappings, stateValueMappings?, commandMappings?, commandPayloads?}` with at least one state mapping (topic to attribute, topic to {payload: value}, command to topic, command to payload; `stateValueMappings` runs the opposite way to the {value: payload} `defaultValueMappings` in the hub's capabilities). An unknown key is refused. The result gives `deviceId` (ha: `devices` [{sourceId, deviceId}] and `deviceIds`); the hub's `error` comes back as `success: false`, and an ha import that leaves some sourceIds out lists them in `failedSourceIds`.
+- To change a manually imported device, send `mqttImport: {type:'manual', deviceId, ...}` with only the fields to change; the rest keep their current values and the device keeps its id. A mapping object you send replaces the whole current one.
+- Imported devices join this server's device selection, as other created devices do.
 
 
 ### hub_get_info
@@ -552,7 +566,7 @@ The hub-LEVEL settings above are `hub_update_hub_mesh`; the per-entity share/lin
 
 - **Share a device** into the mesh: `hub_update_device(deviceId, fields={meshEnabled: true|false}, confirm=true)`. Its full reference is `hub_get_tool_guide(section='update_device')`.
 - **Link a device** a peer shares: `hub_create_device(meshSourceHubId, meshSourceDeviceId, confirm=true)` — pair from `hub_get_hub_mesh` `availableLinkedDevices[]`. On the resulting LINKED device, `hub_update_device(fields={meshFullSync: true}, confirm=true)` (requires Hub Mesh refresh enabled) keeps the local proxy synced on the periodic refresh.
-- **Unlink a device**: `hub_delete_device(deviceId, confirm=true)` — removes only the local proxy; warns on `appsUsing`, and distinctly when it could not check.
+- **Unlink a device**: `hub_delete_device(deviceId, confirm=true)` removes only the local proxy. When local apps use it, the call is refused until `acknowledgeAppsUsing=true` is also passed.
 - **Share a variable**: `hub_set_variable(name, meshShared=true|false)` (hub variables only).
 - **Link a variable** a peer shares: `hub_create_variable(meshSourceHubId, meshSourceName, confirm=true)` — pair from `hub_get_hub_mesh` `availableLinkedHubVariables[]`. The variable references are in `hub_get_tool_guide(section='variables')`.
 - **Unlink a variable**: `hub_delete_variable(name, confirm=true)` on the local mirror (its DECORATED `"<var> on <peer>"` name) — removes only the local copy, peer untouched; needs `force=true` when a real local app uses it OR when that use can't be confirmed (`inUseByApps` true or unreadable), not when `inUseByApps` is confirmed false. Teardown order: unlink on the linking hub(s) first, THEN unshare on the owner (unsharing first strands the mirrors). Full reference in `hub_get_tool_guide(section='variables')`.
@@ -587,23 +601,7 @@ Deploys every declared library bundle + app from the manifest at `ref`, saving t
 
 ## Virtual Device Types
 
-| Type | Description | Use Case |
-|------|-------------|----------|
-| Virtual Switch | on/off toggle | Boolean flags, triggers |
-| Virtual Button | pushable button | Triggering automations |
-| Virtual Contact Sensor | open/closed | Simulate door/window |
-| Virtual Motion Sensor | active/inactive | Simulate motion |
-| Virtual Presence | present/not present | Presence simulation |
-| Virtual Lock | lock/unlock | Lock state simulation |
-| Virtual Temperature Sensor | numeric temp | Temperature reporting |
-| Virtual Humidity Sensor | numeric humidity | Humidity reporting |
-| Virtual Dimmer | switch + level 0-100 | Dimmable light simulation |
-| Virtual RGBW Light | color-controllable | Color light simulation |
-| Virtual Shade | open/close + position | Window shade control |
-| Virtual Garage Door Controller | open/close | Garage door state |
-| Virtual Leak Sensor | wet/dry | Water leak simulation |
-| Virtual Omni Sensor | multi-purpose | Combined sensor types |
-| Virtual Fan Controller | fan speed | Fan simulation |
+`deviceType` is the exact name of one of the hub's built-in virtual drivers: the system drivers whose name starts with `Virtual ` (Virtual Switch, Virtual Button, Virtual Contact Sensor, Virtual Motion Sensor, Virtual Dimmer, Virtual Omni Sensor and more; the set depends on the firmware). The tool reads that list when it creates a device, and an unknown name is refused with the hub's full list. hub_list_drivers(include='all', nameFilter='virtual') also lists them; a user-installed driver in that list goes through `customDriver`.
 
 ### Custom drivers
 
@@ -628,13 +626,14 @@ MCP-managed virtual devices:
 `{success, message, tips, device: {id, name, label, deviceNetworkId, driverNamespace, driverType, typeName (deprecated alias for driverType -- prefer driverType), capabilities, commands, attributes}}`
 
 **action="create" error surfaces:**
-- Built-in `deviceType` not-found surfaces as a platform error (`isError`).
+- A `deviceType` the hub does not list as a built-in virtual driver is refused before anything is created, with the hub's names.
+- A listed built-in driver the hub then fails to create, or a driver list it cannot read, returns `success: false` with `error` and `note`; `outcomeUnknown: true` means check `hub_list_devices(scope='owned')` before retrying.
 - `customDriver` not-found surfaces as an `isError` validation result with a `hub_list_drivers` hint.
 
 **`customDriver` object:** Both fields (`namespace`, `name`) are required.
 
 **action="delete" response shape:**
-`{success, deviceId, deviceNetworkId, deviceLabel, message}`
+`{success, deviceId, deviceNetworkId, deviceLabel, message}`; on failure `error` and `note` replace `message`.
 
 **Virtual inventory (`hub_list_devices(scope='owned')`):** the devices this app created, in the ordinary `hub_list_devices` record shape (`mcpManaged: true`). `format='detailed'` adds `driverNamespace`: the namespace saved at create time, or the native driver namespace when none was saved. Create returns `attributes` as a list of `{name, value}`.
 
@@ -665,7 +664,7 @@ Hub Mesh shares devices between Hubitat hubs on the same LAN (not the Z-Wave/Zig
 
 - **Share / unshare** one of THIS hub's devices into the mesh: `hub_update_device(deviceId, fields={meshEnabled: true|false}, confirm=true)`. No dedicated tool — it is a device property. (`meshFullSync` is NOT a share flag: it applies to a LINKED device, below.)
 - **Link** a device a PEER hub shares onto this hub: `hub_create_device(meshSourceHubId, meshSourceDeviceId, confirm=true)` — the pair comes from `hub_get_hub_mesh` `availableLinkedDevices[]` (`hubId` + `deviceId`). The result carries the new local `deviceId` (resolved by a `localLinkedDevices` diff). On that resulting linked device, `hub_update_device(fields={meshFullSync: true}, confirm=true)` (requires Hub Mesh refresh enabled) keeps the local proxy synced on the periodic refresh. Linking a device already linked here returns `success` with `alreadyLinked:true` (no fresh link is issued). The `createLinked` GET returns 200 with an empty body even when nothing actually links, so the tool reads mesh state back and keys on the source: if the device links (it drops out of `availableLinkedDevices[]` or its row flips `linkedLocally:true`) you get `success` with the new id; if it stays present with `linkedLocally:false` (a confirmed silent no-op) you get a `success:false` FAILURE, NOT a soft warning; only an unreadable mesh list is a warn-not-fail. A no-op is usually transient — Hub Mesh takes time to re-establish a peer connection after that peer reboots or updates and a link briefly no-ops during that window before clearing itself — so wait and retry. If it persists, confirm the peer is online in `hub_get_hub_mesh` `peers[]` (`offline:false`, `warning:null`) and that this hub holds its mesh token (store it with `hub_update_hub_mesh(peerHubId, peerToken)`, read from the peer's OWN `hub_get_hub_mesh(includeToken=true)`).
-- **Unlink** a linked device: `hub_delete_device(deviceId, confirm=true)`. This removes ONLY the local proxy; the source device on the peer hub is untouched. The tool warns when the linked device is in use by local apps (`appsUsing`), which will break.
+- **Unlink** a linked device: `hub_delete_device(deviceId, confirm=true)`. This removes ONLY the local proxy; the source device on the peer hub is untouched. When local apps use the linked device (`appsUsing`), they will break, so the call is refused until `acknowledgeAppsUsing=true` is also passed.
 
 Read the current mesh state (shared/linked/available lists, per-device `appsUsing`) with `hub_get_hub_mesh`; the hub-level mesh settings are in `hub_update_hub_mesh`.
 
@@ -880,7 +879,7 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 - The batch result always carries `count` (entries attempted), `sentCount`, `failedCount` and a per-entry `results[]`. Any failure adds `failedDeviceIds`, `error` and `note`. A result with `success: false` (a failed entry or an early stop) is sent with `isError: true`. An entry's `deviceId` may be a string or an integer.
 
 - Batch entries return NO state snapshot, and waitFor is not accepted with `commands`. To confirm, follow with hub_list_devices using deviceIds + waitFor (multi-device convergence): one batch to fire, one poll to confirm -- two round trips for a group that shares a target state (one poll per target state otherwise).
-- A very large batch of slow bridged devices can stop early at the relay time budget: the result carries stoppedEarly:true with remainingCommands, the untried tail verbatim, to re-send in a new call; it is `success: false` and flagged `isError: true` even when no entry failed.
+- A very large batch of slow bridged devices can stop early at the relay time budget: the result carries stoppedEarly:true with remainingCommands, the untried tail, to re-send in a new call with the value you sent in place of any that reads redacted; it is `success: false` and flagged `isError: true` even when no entry failed.
 - For a set commanded repeatedly, a group or scene beats both: one device to command and the hub fans out. `commands` is for the ad-hoc set that was never defined in advance.
 
 **hub_list_devices:**
@@ -1030,6 +1029,8 @@ To read one attribute, take it from `attributes[]` by name; an absent entry mean
 - `deviceType` filter is a device-type substring, e.g. 'Dimmer', 'Water Sensor'.
 - `includeInstructions`: use with a narrow filter; pages are smaller in this mode.
 - `cursor` page size: 40 (summary) / 12 (with instructions).
+- Rows carry brand, name, deviceType, productNumber, protocol, driverName, deviceTypeId, id, supportedHubs, integrationAppName, appTypeId and zwaveAllianceId.
+- The hub fetches this catalog from the cloud. When it returns an empty list the tool says so with `success: false`: the hub needs internet access, and changing the filter will not help.
 
 ## Installed-App & Native-Rule Tools
 

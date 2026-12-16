@@ -20,7 +20,7 @@ def toolManageVirtualDevice(args) {
                 throw new IllegalArgumentException("deviceType and customDriver are mutually exclusive. Provide ONE: deviceType for built-in virtual drivers, or customDriver={namespace, name} for user-installed drivers.")
             }
             if (!hasDeviceType && !hasCustomDriver) {
-                throw new IllegalArgumentException("Either deviceType or customDriver is required for action='create'. Supported deviceType values: ${getSupportedVirtualDeviceTypes().join(', ')}. For user-installed drivers use customDriver={namespace, name}.")
+                throw new IllegalArgumentException("Either deviceType or customDriver is required for action='create'. deviceType is the name of one of the hub's built-in Virtual drivers, e.g. 'Virtual Switch' (an unknown name lists them all). For user-installed drivers use customDriver={namespace, name}.")
             }
             if (!args.deviceLabel) throw new IllegalArgumentException("deviceLabel is required for action='create'.")
             return toolCreateVirtualDevice(args)
@@ -32,16 +32,20 @@ def toolManageVirtualDevice(args) {
     }
 }
 
-// Single source of truth: the tool-schema enum, the missing-arg error,
-// and the create-time validator must all agree on this list.
-def getSupportedVirtualDeviceTypes() {
-    [
-        "Virtual Switch", "Virtual Button", "Virtual Contact Sensor",
-        "Virtual Motion Sensor", "Virtual Presence", "Virtual Lock",
-        "Virtual Temperature Sensor", "Virtual Humidity Sensor", "Virtual Dimmer",
-        "Virtual RGBW Light", "Virtual Shade", "Virtual Garage Door Controller",
-        "Virtual Leak Sensor", "Virtual Omni Sensor", "Virtual Fan Controller"
-    ]
+// The hub's built-in virtual drivers: /device/drivers rows of type "sys" whose name starts "Virtual ".
+// Read at call time only, never while listing tools.
+private List _hubVirtualDrivers() {
+    def catalog
+    try {
+        def txt = hubInternalGet('/device/drivers')
+        catalog = txt ? new groovy.json.JsonSlurper().parseText(txt) : null
+    } catch (Exception e) {
+        throw new IllegalStateException("Could not read the hub's driver list to check deviceType: ${e.message}. Nothing was created.")
+    }
+    if (!(catalog instanceof Map) || !(catalog.drivers instanceof List)) {
+        throw new IllegalStateException("The hub's driver list was unreadable, so deviceType could not be checked. Nothing was created.")
+    }
+    return catalog.drivers.findAll { it instanceof Map && it.type == 'sys' && it.name?.toString()?.startsWith('Virtual ') }
 }
 
 private Map resolveDriverSpec(args) {
@@ -50,6 +54,8 @@ private Map resolveDriverSpec(args) {
         if (!(cd instanceof Map)) {
             throw new IllegalArgumentException("customDriver must be an object with 'namespace' and 'name' fields.")
         }
+        def unknown = (cd.keySet().collect { it.toString() } - ['namespace', 'name']).sort()
+        if (unknown) throw new IllegalArgumentException("customDriver has ${unknown.size() == 1 ? 'an unknown key' : 'unknown keys'}: ${unknown.join(', ')}. Valid keys: name, namespace.")
         // Coerce to String then trim so both numeric values (123) and whitespace-only strings ("  ")
         // are rejected cleanly rather than producing an opaque hub error downstream.
         def nsRaw   = cd.namespace
@@ -61,13 +67,16 @@ private Map resolveDriverSpec(args) {
         }
         return [namespace: nsTrimmed, typeName: nameTrimmed, displayType: "${nsTrimmed}:${nameTrimmed}"]
     } else {
-        def deviceType = args.deviceType
+        def deviceType = args.deviceType?.toString()?.trim()
         if (!deviceType) throw new IllegalArgumentException("deviceType is required")  // defensive; dispatch already validated
-        def supportedTypes = getSupportedVirtualDeviceTypes()
-        if (!supportedTypes.contains(deviceType)) {
-            throw new IllegalArgumentException("Unsupported device type: '${deviceType}'. Supported types: ${supportedTypes.join(', ')}")
+        def drivers = _hubVirtualDrivers()
+        def match = drivers.find { it.name.toString() == deviceType }
+        if (match == null) {
+            def names = drivers.collect { it.name.toString() }.unique().sort()
+            throw new IllegalArgumentException("Unsupported device type: '${deviceType}'. This hub's built-in virtual drivers: ${names.join(', ')}. Nothing was created.")
         }
-        return [namespace: "hubitat", typeName: deviceType, displayType: deviceType]
+        String ns = match.namespace?.toString() ?: "hubitat"
+        return [namespace: ns, typeName: deviceType, displayType: deviceType]
     }
 }
 
@@ -79,7 +88,12 @@ def toolCreateVirtualDevice(args) {
 
     if (!deviceLabel) throw new IllegalArgumentException("deviceLabel is required")  // defensive; dispatch already validated
 
-    def spec = resolveDriverSpec(args)
+    def spec
+    try {
+        spec = resolveDriverSpec(args)
+    } catch (IllegalStateException e) {
+        return [success: false, error: e.message, note: "Retry; if it keeps failing, check that the hub answers with hub_get_info."]
+    }
     def namespace   = spec.namespace
     def typeName    = spec.typeName
     def displayType = spec.displayType
@@ -116,9 +130,7 @@ def toolCreateVirtualDevice(args) {
     }
 
     def newDevice = null
-    // Exception-class distinction: customDriver throws IllegalArgumentException because the bad driver spec is caller-supplied
-    // (recoverable by fixing args); built-in throws RuntimeException because the hub firmware not including a built-in driver
-    // is a platform condition, not a caller error.
+    // A customDriver the hub rejects is a bad argument and throws; a listed built-in driver that fails is a run-time failure.
     try {
         newDevice = addChildDevice(namespace, typeName, dni, null, [
             name: typeName,
@@ -132,16 +144,16 @@ def toolCreateVirtualDevice(args) {
             throw new IllegalArgumentException("Failed to create virtual device with custom driver '${namespace}:${typeName}'. If the driver is not installed, use hub_list_drivers to verify the namespace and name match. (Hub reported: ${e.message})", e)
         }
         if (e.message?.contains("UnknownDeviceTypeException") || e.message?.contains("not found")) {
-            throw new RuntimeException("Driver '${typeName}' not found on this hub. The hub firmware may not include this built-in driver -- verify deviceType is one of the supported values (see hub_get_tool_guide) and check the Hubitat docs for built-in virtual driver availability on your firmware version. (Hub reported: ${e.message})", e)
+            return [success: false, error: "The hub lists '${typeName}' as a built-in driver but could not create it. (Hub reported: ${e.message})", note: "Check the driver on the hub's Drivers page."]
         }
         if (e.message?.contains("already exists") || e.message?.contains("unique")) {
-            throw new RuntimeException("A device with network ID '${dni}' already exists or conflicts with an existing device. (Hub reported: ${e.message})", e)
+            return [success: false, error: "A device with network ID '${dni}' already exists or conflicts with an existing device. (Hub reported: ${e.message})", note: "Pass another deviceNetworkId, or omit it to have one generated."]
         }
-        throw new RuntimeException("Failed to create virtual device: ${e.message}", e)
+        return [success: false, error: "Failed to create virtual device: ${e.message}", note: "Check hub_list_devices(scope='owned') before retrying."]
     }
 
     if (!newDevice) {
-        throw new RuntimeException("Failed to create virtual device -- addChildDevice returned null. A device with DNI '${dni}' may have been partially registered. Check hub_list_devices(scope='owned') and Hubitat UI before retrying with the same DNI.")
+        return [success: false, outcomeUnknown: true, error: "Failed to create virtual device -- addChildDevice returned null. A device with DNI '${dni}' may have been partially registered.", note: "Check hub_list_devices(scope='owned') and the hub's Devices page before retrying with the same DNI."]
     }
 
     def deviceId = newDevice.id.toString()
@@ -217,7 +229,7 @@ def toolDeleteVirtualDevice(args) {
         deleteChildDevice(dni)
     } catch (Exception e) {
         mcpLogError("device", "Failed to delete virtual device '${deviceLabel}' (DNI: ${dni})", e)
-        throw new RuntimeException("Failed to delete virtual device: ${e.message}")
+        return [success: false, deviceId: deviceId, deviceNetworkId: dni, deviceLabel: deviceLabel, error: "Failed to delete virtual device: ${e.message}", note: "Check hub_list_devices(scope='owned') before retrying."]
     }
 
     // Verify deletion
@@ -230,11 +242,9 @@ def toolDeleteVirtualDevice(args) {
         success: verified,
         deviceId: deviceId,
         deviceNetworkId: dni,
-        deviceLabel: deviceLabel,
-        message: verified
-            ? "Virtual device '${deviceLabel}' (DNI: ${dni}) has been permanently deleted."
-            : "Delete command was sent but device may still exist. Check Hubitat web UI to verify."
-    ]
+        deviceLabel: deviceLabel
+    ] + (verified ? [message: "Virtual device '${deviceLabel}' (DNI: ${dni}) has been permanently deleted."]
+        : [error: "The delete was sent, but virtual device '${deviceLabel}' still exists.", note: "Check hub_list_devices(scope='owned') before retrying."])
 }
 
 def _getAllToolDefinitions_partVirtualDevices() {
@@ -244,7 +254,7 @@ def _getAllToolDefinitions_partVirtualDevices() {
             name: "hub_manage_virtual_device",
             description: """Create or delete MCP-managed virtual devices. Requires Write master + confirm; see hub_get_tool_guide(section='virtual_devices') for device types and response shapes.
 [[FLAT_TRIM]]
-action="create": provide EITHER deviceType (built-in virtual type, see enum) OR customDriver={namespace, name} (user-installed driver) -- exactly one -- plus deviceLabel; deviceNetworkId auto-generates when omitted. Discover custom-driver namespace+name via hub_read_apps_code(tool="hub_list_drivers").
+action="create": provide EITHER deviceType (the name of a built-in Virtual driver on this hub, e.g. 'Virtual Switch'; an unknown name lists them) OR customDriver={namespace, name} (user-installed driver) -- exactly one -- plus deviceLabel; deviceNetworkId auto-generates when omitted. Discover custom-driver namespace+name via hub_read_apps_code(tool="hub_list_drivers").
 action="delete": provide the target deviceNetworkId.
 [[/FLAT_TRIM]]
 """,
@@ -252,8 +262,7 @@ action="delete": provide the target deviceNetworkId.
                 type: "object",
                 properties: [
                     action: [type: "string", description: "Operation to perform", enum: ["create", "delete"]],
-                    deviceType: [type: "string", description: "Built-in virtual driver type for create; mutually exclusive with customDriver.",
-                        enum: getSupportedVirtualDeviceTypes()],
+                    deviceType: [type: "string", description: "Built-in Virtual driver name for create, e.g. 'Virtual Switch'; mutually exclusive with customDriver."],
                     customDriver: [type: "object", description: "User-installed custom driver for create; mutually exclusive with deviceType.",
                         properties: [
                             namespace: [type: "string", description: "Driver namespace (e.g., 'level99-vesync')."],

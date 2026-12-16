@@ -88,8 +88,8 @@ ALL destructive write tools (`confirm`+backup tier) require these steps in order
 - **THE MOST DESTRUCTIVE TOOL - NO UNDO**
 - **Intended for**: Ghost/orphaned Z-Wave nodes, stale database records, stuck virtual devices
 - **Pre-flight**:
-  1. Use `hub_get_device` to verify correct device
-  2. Check for recent activity (warn if device was active recently)
+  1. Call it with `review=true` (deletes nothing): verify the name, and show the user the warnings, the apps using the device and any `blocked` reason
+  2. When apps use the device, pass `acknowledgeAppsUsing=true` only after the user agrees to removing it from them
   3. For Z-Wave/Zigbee: warn user to do proper exclusion/removal first
   4. All device details logged to MCP debug logs for audit trail
 - **Never**: Delete a working device. If user wants to remove a device, guide them through proper exclusion first.
@@ -141,7 +141,7 @@ ALL destructive write tools (`confirm`+backup tier) require these steps in order
 - Use `hub_manage_virtual_device` with `action="create"` or `action="delete"` for MCP-managed virtual devices
 - Do NOT use `hub_delete_device` for virtual devices created by MCP
 - Virtual devices created by MCP are automatically accessible to all device tools
-- 15 supported types: Virtual Switch, Button, Contact Sensor, Motion Sensor, Presence, Lock, Temperature Sensor, Humidity Sensor, Dimmer, RGBW Light, Shade, Garage Door Controller, Leak Sensor, Omni Sensor, Fan Controller
+- Types are the hub's built-in `Virtual ...` drivers; an unknown name is refused with the hub's list
 
 ---
 

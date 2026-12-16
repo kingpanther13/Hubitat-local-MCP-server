@@ -20,6 +20,8 @@ class ToolNativeVirtualDevicesSpec extends ToolSpecBase {
 
     def setup() {
         stateMap.lastBackupTimestamp = 1234567890000L
+        // Live /device/drivers shape: built-in virtual drivers are type "sys" rows named "Virtual ...".
+        hubGet.register('/device/drivers') { JsonOutput.toJson([drivers: [[id: 101, name: 'Virtual Switch', namespace: 'hubitat', type: 'sys']]]) }
         def self = this
         wireLifecycle({ Object... args ->
             if (args.length == 1 && args[0] == 'list') return self.childDevicesList
@@ -316,6 +318,33 @@ class ToolNativeVirtualDevicesSpec extends ToolSpecBase {
         result.deviceLabel == 'Native label'
         hubGet.calls.any { it.path == '/device/fullJson/77' }
         writes.empty
+    }
+
+    @Unroll
+    def 'virtual delete reports a failure through dispatch when #scenario'() {
+        given:
+        owned('77')
+        def self = this
+        wireLifecycle({ Object... args ->
+            if (args.length == 1 && args[0] == 'list') return self.childDevicesList
+            if (thrown) throw new RuntimeException(thrown)
+        })
+
+        when:
+        def response = mcpDriver.callTool('hub_manage_virtual_device', [action: 'delete', deviceNetworkId: 'mcp-77', confirm: true])
+
+        then:
+        response.result.isError == true
+        def result = mcpDriver.parseInner(response)
+        result.success == false
+        result.error.contains(error)
+        result.note.contains("scope='owned'")
+        !result.containsKey('message')
+
+        where:
+        scenario                  | thrown          || error
+        'the hub refuses'         | 'device in use' || 'Failed to delete virtual device: device in use'
+        'the device still exists' | null            || 'still exists'
     }
 
     @Unroll

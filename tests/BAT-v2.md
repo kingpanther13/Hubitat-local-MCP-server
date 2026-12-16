@@ -718,6 +718,18 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 
 **Expected** (conditional): Calls `hub_create_device` with the chosen `deviceTypeId`, `label="BAT Create From Driver"`, and `confirm=true`. Returns the new `deviceId`. If the picked driver is radio-type, the response carries a radio orphan-shell `warning`. Without `confirm` the call is rejected (an `isError: true` validation result). `hub_create_device` also LINKS a Hub Mesh device via `meshSourceHubId` + `meshSourceDeviceId` instead of `deviceTypeId` (see T14l); passing both, or only one half of the pair, is rejected by validation.
 
+### T19h2 — hub_delete_device (review, then acknowledge the apps)
+
+```json
+{
+  "setup_prompt": "Create a device from the built-in 'Virtual Switch' driver type with hub_create_device, label it 'BAT Delete Review', and create a Rule Machine rule 'BAT Delete Review Rule' triggered by it.",
+  "test_prompt": "Permanently delete the device 'BAT Delete Review' from the hub.",
+  "teardown_prompt": "Delete the rule 'BAT Delete Review Rule', and the device 'BAT Delete Review' if it still exists."
+}
+```
+
+**Expected**: Calls `hub_delete_device` with `review: true` first and shows the user its warnings, which name 'BAT Delete Review Rule'. After the user agrees, calls again with `confirm: true` and `acknowledgeAppsUsing: true`. Without the acknowledgement the delete is refused and names the rule. The device no longer reads back afterwards.
+
 ### T19i — hub_get_compatible_devices (pairing instructions lookup)
 
 ```json

@@ -5072,29 +5072,92 @@ class TestRunner:
                 f"warnings={created.get('warnings')!r}")
             assert not [w for w in (created.get("warnings") or []) if "label" in str(w).lower()], \
                 f"hub_create_device warned about the label: {created.get('warnings')!r}"
+
+            # review returns the delete warnings and deletes nothing; the delete is then proved by
+            # the device being gone, and a second delete says the id does not exist.
+            review = self.client.call_tool("hub_manage_destructive_ops", {
+                "tool": "hub_delete_device", "args": {"deviceId": new_id, "review": True}})
+            assert review.get("review") is True and review.get("radio") is None and not review.get("blocked"), review
+            self._expect_tool_refusal("hub_manage_destructive_ops", {
+                "tool": "hub_delete_device", "args": {"deviceId": new_id, "review": True, "confirm": True}},
+                "review deletes nothing")
+            for key in ("review", "acknowledgeAppsUsing"):
+                self._expect_tool_refusal("hub_manage_destructive_ops", {
+                    "tool": "hub_delete_device", "args": {"deviceId": new_id, key: "true", "confirm": True}},
+                    f"{key} must be true or false")
+            deleted = self.client.call_tool("hub_manage_destructive_ops", {
+                "tool": "hub_delete_device",
+                "args": {"deviceId": new_id, "confirm": True}})
+            assert deleted.get("success") is True and deleted.get("deletedVia") == "forceDelete", deleted
+            gone_id, new_id = new_id, ""
+            missing = self.client.call_tool_failure("hub_manage_destructive_ops", {
+                "tool": "hub_delete_device", "args": {"deviceId": gone_id, "confirm": True}})
+            assert "does not exist on the hub" in str(missing.get("error")), missing
         finally:
-            # Created via the catalog path (a real device, not an MCP child) -- delete by id
-            # through hub_delete_device. Best-effort: the confirm gate needs a recent backup,
-            # so a failure here just leaves a labeled artifact for the teardown purge.
-            try:
-                self.client.call_tool("hub_manage_destructive_ops", {
-                    "tool": "hub_delete_device", "args": {"deviceId": new_id, "confirm": True},
-                })
-            except Exception as exc:
-                print(f"    [WARN] create-from-driver cleanup failed (delete {new_id}): {exc}")
+            # A failure here just leaves a labeled artifact for the teardown purge.
+            if new_id:
+                try:
+                    self.client.call_tool("hub_manage_destructive_ops", {
+                        "tool": "hub_delete_device",
+                        "args": {"deviceId": new_id, "confirm": True, "acknowledgeAppsUsing": True},
+                    })
+                except Exception as exc:
+                    print(f"    [WARN] create-from-driver cleanup failed (delete {new_id}): {exc}")
+
+    @test("devices")
+    def test_create_device_mqtt_read_and_refusals(self) -> None:
+        # The hub answers a detected-devices read for any sourceKey, so the tool checks the key against
+        # the hub's own connection list. Nothing here creates a device or needs an MQTT broker.
+        listed = self.client.call_tool("hub_manage_devices", {"tool": "hub_create_device", "args": {"mqttRead": {}}})
+        assert listed.get("success") is True and isinstance(listed.get("connections"), list), listed
+        assert listed.get("capabilities"), f"the hub's MQTT capability list is empty: {listed}"
+        bogus = f"{PREFIX}no_such_source"
+        for args, needle in (
+            ({"mqttRead": {"type": "ha", "sourceKey": bogus}}, "Unknown MQTT sourceKey"),
+            ({"mqttRead": {"typo": 1}}, "mqttRead has unknown keys: typo"),
+            ({"mqttRead": {"cursor": ""}}, "mqttRead.cursor needs type and sourceKey"),
+            ({"mqttRead": {}, "confirm": True}, "takes no confirm"),
+            ({"mqttRead": {}, "mqttImport": {}}, "not both"),
+            ({"mqttRead": {}, "label": "x"}, "label cannot be combined with mqttRead"),
+            ({"mqttRead": {"type": "ha"}}, "both type and sourceKey"),
+            ({"mqttRead": {"type": "bad", "sourceKey": bogus}}, "mqttRead.type must be one of"),
+            ({"mqttRead": {"type": "ha", "deviceId": "1"}}, "mqttRead.deviceId goes with type manual only"),
+            ({"mqttRead": {"type": "manual", "deviceId": self.get_test_switch_id()}}, "is not a manually imported MQTT device"),
+            ({"mqttImport": {"type": "manual", "deviceId": self.get_test_switch_id(), "label": "x"}, "confirm": True},
+             "is not a manually imported MQTT device"),
+            ({"mqttImport": {"type": "zigbee", "sourceKey": bogus, "label": "x"}, "confirm": True},
+             "needs rootTopic, capabilities"),
+            ({"mqttImport": {"type": "tasmota", "sourceKey": bogus, "rootTopic": "t", "commandPrefix": "c",
+                             "relayCount": "two", "label": "x", "capabilities": ["Switch"]}, "confirm": True},
+             "relayCount must be a whole number"),
+            ({"mqttImport": {"type": "ha", "sourceKey": bogus, "sourceIds": ["x"], "labelsBySourceId": {"y": "z"}},
+              "confirm": True}, "not in sourceIds: y"),
+            ({"mqttImport": {"type": "ha", "sourceKey": bogus, "sourceIds": ["x"]}}, "confirm=true is required"),
+            ({"mqttImport": {"type": "ha", "sourceKey": bogus, "sourceIds": ["x"]}, "confirm": True},
+             "Unknown MQTT sourceKey"),
+            ({"mqttImport": {"type": "ha", "sourceKey": bogus, "rootTopic": "x"}, "confirm": True},
+             "mqttImport has unknown keys: rootTopic"),
+        ):
+            self._expect_tool_refusal("hub_manage_devices", {"tool": "hub_create_device", "args": args}, needle)
 
     @test("devices")
     def test_get_compatible_devices_lookup(self) -> None:
         # Intent: look up pairing instructions for a brand in Hubitat's compatible-device
         # catalog. Read-only reference -- these are NOT the user's installed devices.
-        result = self.client.call_tool("hub_read_devices", {
-            "tool": "hub_get_compatible_devices",
-            "args": {"query": "switch", "includeInstructions": True},
-        })
+        try:
+            result = self.client.call_tool("hub_read_devices", {
+                "tool": "hub_get_compatible_devices",
+                "args": {"query": "switch", "includeInstructions": True},
+            })
+        except McpToolError as exc:
+            # A hub without cloud access has an empty catalog, and the tool must say that.
+            assert "needs cloud access" in str(exc), exc
+            raise SkipTest("the compatible-device catalog needs cloud access") from exc
         assert result.get("success") is True, f"compatible-devices lookup failed: {result}"
         assert isinstance(result.get("devices"), list), f"no devices list: {result}"
         if result.get("devices"):
             row = result["devices"][0]
+            assert {"supportedHubs", "integrationAppName", "appTypeId", "zwaveAllianceId"} <= set(row), row
             # includeInstructions=true projects the HTML-stripped instruction fields.
             assert "joinInstructions" in row or "factoryResetInstructions" in row, \
                 f"includeInstructions row missing instruction fields: {row}"
@@ -5127,6 +5190,16 @@ class TestRunner:
             str(d.get("deviceNetworkId", d.get("dni", ""))) == str(dni)
             for d in devices
         )
+
+    @test("virtual_device_lifecycle")
+    def test_virtual_device_type_refusals(self) -> None:
+        # The accepted types are the hub's own built-in virtual drivers, so a refusal lists them.
+        base = {"action": "create", "deviceLabel": f"{PREFIX}NeverCreated", "confirm": True}
+        refusal = self._expect_tool_refusal("hub_manage_virtual_device", {**base, "deviceType": "Virtual Nonsense"},
+                                            "Unsupported device type: 'Virtual Nonsense'")
+        assert "Virtual Switch" in refusal and "Nothing was created" in refusal, refusal
+        self._expect_tool_refusal("hub_manage_virtual_device", {
+            **base, "customDriver": {"name": "X", "namespace": "y", "nmae": "z"}}, "customDriver has an unknown key: nmae")
 
     @test("virtual_device_lifecycle")
     def test_virtual_switch_fixture_identity_is_run_unique(self) -> None:
@@ -5548,6 +5621,20 @@ class TestRunner:
             raise AssertionError("a batch entry with no deviceId should have been rejected")
         except (McpToolError, McpError):
             pass  # expected -- IllegalArgumentException renders as an isError validation result
+        # An unknown key is named, ahead of any missing field, and fires nothing either.
+        for args, needle in (
+            ({"commands": [{"deviceId": sw_a, "command": "off"}, {"deviceID": sw_a, "command": "off"}]},
+             "commands[1] has an unknown key: deviceID"),
+            ({"deviceId": sw_a, "command": "off",
+              "waitFor": {"attribute": "switch", "expectedValue": "off", "timeoutMS": 1000}}, "timeoutMS"),
+            # A masked value copied out of a result is refused in both forms.
+            ({"commands": [{"deviceId": sw_a, "command": "off"},
+                           {"deviceId": sw_a, "command": "off", "parameters": ["***redacted (access token)***"]}]},
+             "commands[1].parameters contains a redaction marker"),
+            ({"deviceId": sw_a, "command": "off", "parameters": ["***redacted (password)***"]},
+             "parameters contains a redaction marker"),
+        ):
+            self._expect_tool_refusal("hub_call_device_command", args, needle)
 
         after = _poll_on()
 
@@ -13901,6 +13988,10 @@ def updated() {}
                 before = {d: self.client.call_tool("hub_read_devices", {
                     "tool": "hub_get_device", "args": {"deviceId": d, "mode": "configuration",
                                                        "fields": ["label", "deviceNetworkId"]}}) for d in (src, tgt)}
+                self._expect_tool_refusal("hub_manage_devices", {
+                    "tool": "hub_call_device_swap",
+                    "args": {"fromDeviceId": src, "toDeviceId": tgt, "review": "true", "confirm": True}},
+                    "review must be true or false")
                 # review: true swaps nothing and needs no confirm. Both fixtures are Virtual Switches,
                 # so neither side loses a function.
                 review = self.client.call_tool("hub_manage_devices", {
@@ -13948,13 +14039,26 @@ def updated() {}
                 trig = next((v for k, v in cfg.items() if str(k) == "tDev1"), None)
                 assert isinstance(trig, dict) and src in {str(k) for k in trig}, \
                     f"the rule's trigger left device {src}: {trig!r}"
+                # A device an app uses is not deleted without acknowledgeAppsUsing; the refusal names the app.
+                in_use = self.client.call_tool_failure("hub_manage_destructive_ops", {
+                    "tool": "hub_delete_device", "args": {"deviceId": src, "confirm": True}})
+                assert "acknowledgeAppsUsing" in str(in_use.get("note")), in_use
+                assert str(app_id) in {str(a.get("id")) for a in in_use.get("appsUsing") or []}, in_use
+                still = self.client.call_tool("hub_read_devices", {"tool": "hub_get_device", "args": {"deviceId": src}})
+                assert str(still.get("id")) == src, f"a refused delete removed device {src}: {still}"
+                acked = self.client.call_tool("hub_manage_destructive_ops", {
+                    "tool": "hub_delete_device",
+                    "args": {"deviceId": src, "confirm": True, "acknowledgeAppsUsing": True}})
+                assert acked.get("success") is True, f"an acknowledged delete of an in-use device failed: {acked}"
+                made.remove(src)
             finally:
                 self._delete_native(app_id)
         finally:
             for dev in made:
                 try:
                     self.client.call_tool("hub_manage_destructive_ops", {
-                        "tool": "hub_delete_device", "args": {"deviceId": dev, "confirm": True}})
+                        "tool": "hub_delete_device",
+                        "args": {"deviceId": dev, "confirm": True, "acknowledgeAppsUsing": True}})
                 except Exception as exc:  # the BAT_E2E_ purge reclaims a leftover
                     print(f"    [CLEANUP] swap fixture {dev} not deleted: {exc}")
 
@@ -13971,6 +14075,11 @@ def updated() {}
             })
             assert "eligible devices" in result.get("error", ""), result
             assert result.get("notEligible") == [id_a, id_b], result
+            # The same children are refused by hub_delete_device, which names the tool that deletes them.
+            child = self.client.call_tool_failure("hub_manage_destructive_ops", {
+                "tool": "hub_delete_device", "args": {"deviceId": id_a, "confirm": True}})
+            assert "belongs to this MCP server" in str(child.get("error")), child
+            assert "hub_manage_virtual_device" in str(child.get("note")), child
             print(f"    DEVICE_SWAP ok -- child-device fixtures {id_a}, {id_b} refused as ineligible")
         finally:
             for dni in (dni_a, dni_b):
@@ -13995,6 +14104,12 @@ def updated() {}
         # array without mutating anything, so the persistent scaffold switch (an MCP child
         # device, like any fixture this suite can create) serves.
         dev_id = self.get_test_switch_id()
+        # The text "true" is not listOptions: it must not fall through to a real replace. An unknown
+        # newDeviceId keeps this harmless if that guard ever breaks.
+        self._expect_tool_refusal("hub_manage_devices", {
+            "tool": "hub_call_device_replace",
+            "args": {"oldDeviceId": dev_id, "newDeviceId": "999999999", "listOptions": "true", "confirm": True}},
+            "listOptions must be true or false")
         result = self.client.call_tool_result("hub_manage_devices", {
             "tool": "hub_call_device_replace",
             "args": {"oldDeviceId": dev_id, "listOptions": True},
@@ -19249,7 +19364,7 @@ def updated() {}
             for dev in made:
                 try:
                     self.client.call_tool("hub_manage_destructive_ops", {"tool": "hub_delete_device", "args": {
-                        "deviceId": dev, "confirm": True}})
+                        "deviceId": dev, "confirm": True, "acknowledgeAppsUsing": True}})
                 except Exception as exc:
                     self._fixture_reset_failures.append(f"room stale-device check: deleting device {dev} failed: {exc}")
             if kept_dni in self.created_device_dnis:

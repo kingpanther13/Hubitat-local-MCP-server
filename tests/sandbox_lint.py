@@ -2600,8 +2600,8 @@ def _device_gate_libraries() -> list[str]:
 DEVICE_GATE_EXEMPT = {
     "toolListDevices": "population is the Devices page scoped by _mcpAuthorizedIds (selection + MCP children, or every device with bypass); no caller-supplied device id",
     "toolGetRoom": "room devices are served from the Devices page only for ids in _mcpAuthorizedIds (or every device with bypass); any other id gets the accessible=false row; no caller-supplied device id",
-    "toolDeleteDevice": "administrative force-delete keeps its documented broader scope behind confirm + backup",
-    "toolCreateDevice": "creates the device it then reads; there is no pre-existing device to authorize",
+    "toolDeleteDevice": "administrative force-delete keeps its documented broader scope behind the Write master (its review mode included), and confirm + backup to delete",
+    "toolCreateDevice": "creates the device it then reads; the one pre-existing device it can touch, a manual MQTT import named by deviceId, is gated in _mqttManualDevice",
     "toolCreateVirtualDevice": "MCP-child ownership scoped (reads only the child it created)",
     "toolDeleteVirtualDevice": "MCP-child ownership scoped",
     "toolGetHubLogs": "hub-wide diagnostics by design; deviceId is a log filter and the identity probe returns a boolean only",

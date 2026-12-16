@@ -1085,6 +1085,32 @@ class ToolDeviceBasicsSpec extends ToolSpecBase {
         0 * device.on()
     }
 
+    def "toolSendCommand names an unknown waitFor key before a missing deviceId"() {
+        when:
+        script.toolSendCommand(null, 'on', [], [attribute: 'switch', expectedValue: 'on', timeout: 5])
+
+        then: 'the misspelled key is named, not the missing deviceId'
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('waitFor has an unknown key: timeout')
+    }
+
+    @spock.lang.Unroll
+    def "via dispatch: an unknown waitFor key is named before a missing deviceId (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+
+        when:
+        def inner = mcpDriver.parseInner(mcpDriver.callTool('hub_call_device_command',
+            [command: 'on', waitFor: [attribute: 'switch', expectedValue: 'on', timeout: 5]]))
+
+        then:
+        inner.success == false
+        inner.error.contains('waitFor has an unknown key: timeout')
+
+        where:
+        useGateways << [false, true]
+    }
+
     def "toolSendCommand waitFor with an unreported attribute actuates then times out"() {
         given: 'reported native states cannot prove whether an absent attribute is supported'
         def device = Spy(TestDevice) {
@@ -1529,7 +1555,33 @@ class ToolDeviceBasicsSpec extends ToolSpecBase {
         'blank deviceId'          | [[deviceId: '10', command: 'on'], [deviceId: ' ', command: 'on']]           || 'deviceId is required'
         'missing command'         | [[deviceId: '10', command: 'on'], [deviceId: '11']]                         || 'command is required'
         'parameters not an array' | [[deviceId: '10', command: 'on'], [deviceId: '11', command: 'on', parameters: [level: 5]]] || 'must be an array'
-        'unknown key'             | [[deviceId: '10', command: 'on'], [deviceId: '11', command: 'on', waitFor: [:]]]      || 'unknown keys: waitFor'
+        'unknown key'             | [[deviceId: '10', command: 'on'], [deviceId: '11', command: 'on', waitFor: [:]]]      || 'an unknown key: waitFor'
+        'misspelled key first'    | [[deviceId: '10', command: 'on'], [device_id: '11', command: 'on']]          || 'commands[1] has an unknown key: device_id'
+        'unknown before missing'  | [[deviceId: '10', command: 'on'], [device_id: '11', cmd: 'on']]              || 'unknown keys: cmd, device_id'
+        'masked token'            | [[deviceId: '10', command: 'on'], [deviceId: '11', command: 'on', parameters: ['http://x/?access_token=***redacted (access token)***']]] || 'commands[1].parameters contains a redaction marker'
+    }
+
+    @spock.lang.Unroll
+    def "a parameter holding a redaction marker is refused before anything is sent (#scenario)"() {
+        given:
+        def device = switchDevice(10, 'Lamp A', ['speak'])
+        childDevicesList << device
+        childDevicesList.each { registerNativeCommandDevice(it) }
+
+        when:
+        script.toolSendCommand('10', 'speak', parameters)
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('parameters contains a redaction marker')
+        nativeWrites.isEmpty()
+
+        where:
+        scenario          | parameters
+        'token in a URL'  | ['http://x/?access_token=***redacted (access token)***']
+        'password'        | ['***redacted (password)***']
+        'inside a map'    | [[url: 'http://x/', token: '***redacted (access token)***']]
+        'String form'     | '["***redacted (access token)***"]'
     }
 
     @spock.lang.Unroll
@@ -1755,14 +1807,15 @@ class ToolDeviceBasicsSpec extends ToolSpecBase {
         nativeWrites.count { it.id == a.id && it.method == 'off' && it.args*.value == [] } == 0
         0 * a.off()
 
-        and: 'the tail comes back verbatim, so the caller re-sends exactly what was not sent'
+        and: 'the untried tail comes back, with what to do when a token in it is masked'
         result.success == false
         result.stoppedEarly == true
         result.count == 1
         result.results.size() == 1
         result.remainingCommands == tail
         result.error.contains('Stopped after attempting 1 of 3')
-        result.note.contains('remainingCommands')
+        result.note.contains('re-send ONLY remainingCommands')
+        result.note.contains('use the value you sent')
     }
 
     def "a batch with NO request clock times itself from the loop start, so nothing stops early"() {

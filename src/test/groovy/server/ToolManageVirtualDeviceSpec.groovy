@@ -39,7 +39,18 @@ class ToolManageVirtualDeviceSpec extends ToolSpecBase {
     Map nativeDataValues = [:]
     boolean nativeWriteFailure = false
 
+    // Live /device/drivers shape (fw 2.5.3.149): built-in virtual drivers are type "sys" rows named
+    // "Virtual ..." in the hubitat or demo namespace; user and non-virtual rows must not match.
+    static final String DRIVER_CATALOG = JsonOutput.toJson([drivers: [
+        [id: 101, name: 'Virtual Switch', namespace: 'hubitat', type: 'sys', category: 'Virtual'],
+        [id: 102, name: 'Virtual Omni Sensor', namespace: 'hubitat', type: 'sys'],
+        [id: 103, name: 'Virtual Demo Light', namespace: 'demo', type: 'sys'],
+        [id: 104, name: 'Virtual Toaster', namespace: 'me', type: 'usr'],
+        [id: 105, name: 'Generic Zigbee Outlet', namespace: 'hubitat', type: 'sys']
+    ]])
+
     def setup() {
+        hubGet.register('/device/drivers') { DRIVER_CATALOG }
         wireChildDeviceFactory()
         script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 ->
             assert path == '/device/runmethod'
@@ -834,10 +845,77 @@ class ToolManageVirtualDeviceSpec extends ToolSpecBase {
             confirm: true
         ])
 
-        then:
+        then: 'a user driver named Virtual ... is not a built-in; the refusal lists the hub\'s built-in virtual drivers only'
         def ex = thrown(IllegalArgumentException)
         ex.message.contains('Virtual Toaster')
         ex.message.contains('Unsupported device type')
+        ex.message.contains("This hub's built-in virtual drivers: Virtual Demo Light, Virtual Omni Sensor, Virtual Switch.")
+        !ex.message.contains('Generic Zigbee Outlet')
+    }
+
+    def "create accepts any built-in virtual driver the hub lists and uses its namespace"() {
+        given:
+        enableWrite()
+        def captured = [:]
+        def fakeDevice = Mock(ChildDeviceWrapper) {
+            getId() >> '77'
+            getIdAsLong() >> 77L
+            getDeviceNetworkId() >> 'mcp-virtual-DEMO'
+        }
+        childDeviceFactoryStub = { ns, name, dni, hubId, props ->
+            captured = [ns: ns, name: name]
+            fakeDevice
+        }
+
+        when:
+        script.toolCreateVirtualDevice([deviceType: ' Virtual Demo Light ', deviceLabel: 'Demo', confirm: true])
+
+        then: 'a type not in any hand-written list is accepted from the hub catalog, with the demo namespace'
+        captured == [ns: 'demo', name: 'Virtual Demo Light']
+    }
+
+    def "create refuses when the hub driver catalog cannot be read, before addChildDevice"() {
+        given:
+        enableWrite()
+        hubGet.register('/device/drivers') { '<html>login</html>' }
+        int created = 0
+        childDeviceFactoryStub = { Object[] a -> created++; null }
+
+        when:
+        def result = script.toolCreateVirtualDevice([deviceType: 'Virtual Switch', deviceLabel: 'X', confirm: true])
+
+        then:
+        result.success == false
+        result.error.contains('Nothing was created')
+        created == 0
+    }
+
+    def "tools/list does not read the hub driver catalog"() {
+        when:
+        def defs = script.getAllToolDefinitions()
+
+        then:
+        def vd = defs.find { it.name == 'hub_manage_virtual_device' }
+        vd.inputSchema.properties.deviceType.enum == null
+        !hubGet.calls.any { it.path == '/device/drivers' }
+    }
+
+    @spock.lang.Unroll
+    def "customDriver refuses an unknown key (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableWrite()
+
+        when:
+        def response = mcpDriver.callTool('hub_manage_virtual_device', [action: 'create',
+            customDriver: [namespace: 'me', name: 'Drv', version: '1'], deviceLabel: 'X', confirm: true])
+
+        then:
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains('customDriver has an unknown key: version')
+
+        where:
+        useGateways << [true, false]
     }
 
     @spock.lang.Unroll
@@ -863,10 +941,7 @@ class ToolManageVirtualDeviceSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
-    def "create with built-in deviceType: UnknownDeviceTypeException stays RuntimeException with firmware hint"() {
-        // Invariant: built-in driver-not-found is a platform condition that throws RuntimeException,
-        // NOT IllegalArgumentException. The distinction preserves the semantic that caller-fixable
-        // errors (wrong args) become IAE, while platform/firmware gaps become RuntimeException.
+    def "create with built-in deviceType: UnknownDeviceTypeException returns a failure with the driver hint"() {
         given:
         enableWrite()
         childDeviceFactoryStub = { ns, name, dni, hubId, props ->
@@ -874,16 +949,15 @@ class ToolManageVirtualDeviceSpec extends ToolSpecBase {
         }
 
         when:
-        script.toolCreateVirtualDevice([
+        def result = script.toolCreateVirtualDevice([
             deviceType: 'Virtual Switch',
             deviceLabel: 'BAT Built-in Not-Found Test',
             confirm: true
         ])
 
         then:
-        def ex = thrown(RuntimeException)
-        !(ex instanceof IllegalArgumentException)  // pins the class distinction from customDriver path
-        ex.message.contains('may not include this built-in driver')
+        result.success == false
+        result.error.contains('could not create it')
     }
 
     @spock.lang.Unroll
@@ -903,10 +977,10 @@ class ToolManageVirtualDeviceSpec extends ToolSpecBase {
             confirm: true
         ])
 
-        then: 'platform error: RuntimeException wraps to isError=true (not isError validation result)'
+        then: 'a run-time failure: success false, marked isError'
         response.error == null
         response.result.isError == true
-        response.result.content[0].text.contains('may not include this built-in driver')
+        response.result.content[0].text.contains('could not create it')
 
         where:
         useGateways << [true, false]
@@ -991,7 +1065,7 @@ class ToolManageVirtualDeviceSpec extends ToolSpecBase {
         }
     }
 
-    // -------- M3: cause-chain probe (two-arg IllegalArgumentException/RuntimeException ctors) --------
+    // -------- M3: cause-chain probe (two-arg IllegalArgumentException ctor) --------
 
     def "create with customDriver: thrown IllegalArgumentException preserves cause chain"() {
         // Verifies that the two-arg constructor IllegalArgumentException(msg, e) preserves the
@@ -1043,30 +1117,8 @@ class ToolManageVirtualDeviceSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
-    def "create with built-in: RuntimeException preserves cause chain"() {
-        // Mirrors the customDriver cause-chain probe for the built-in path RuntimeException.
-        given:
-        enableWrite()
-        def originalEx = new Exception("UnknownDeviceTypeException: not found")
-        childDeviceFactoryStub = { ns, name, dni, hubId, props -> throw originalEx }
-
-        when:
-        script.toolCreateVirtualDevice([
-            deviceType: 'Virtual Switch',
-            deviceLabel: 'Cause Test Built-in',
-            confirm: true
-        ])
-
-        then:
-        def ex = thrown(RuntimeException)
-        ex.cause != null
-        ex.cause.is(originalEx)
-    }
-
     @spock.lang.Unroll
-    def "via dispatch: create with built-in RuntimeException root cause echoed in isError message (useGateways=#useGateways)"() {
-        // Dispatch envelope wraps RuntimeException as isError=true; .cause is not observable through render.
-        // Parallel assertion: root-cause text is woven into the isError message via "(Hub reported: ...)".
+    def "via dispatch: create with built-in failure root cause echoed in isError message (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         enableWrite()
@@ -1339,22 +1391,23 @@ class ToolManageVirtualDeviceSpec extends ToolSpecBase {
 
     // -------- M8: addChildDevice returns null --------
 
-    def "create: addChildDevice returning null throws RuntimeException with partial-registration guidance"() {
+    def "create: addChildDevice returning null is an unknown outcome with partial-registration guidance"() {
         given:
         enableWrite()
         childDeviceFactoryStub = { ns, name, dni, hubId, props -> null }
 
         when:
-        script.toolCreateVirtualDevice([
+        def result = script.toolCreateVirtualDevice([
             deviceType: 'Virtual Switch',
             deviceLabel: 'Null Return Test',
             confirm: true
         ])
 
         then:
-        def ex = thrown(RuntimeException)
-        ex.message.contains('addChildDevice returned null')
-        ex.message.contains('partially registered')
+        result.success == false
+        result.error.contains('addChildDevice returned null')
+        result.error.contains('partially registered')
+        result.outcomeUnknown == true
     }
 
     @spock.lang.Unroll
@@ -1372,7 +1425,7 @@ class ToolManageVirtualDeviceSpec extends ToolSpecBase {
             confirm: true
         ])
 
-        then: 'platform error: RuntimeException wraps to isError=true (not isError validation result)'
+        then: 'a run-time failure: success false, marked isError'
         response.error == null
         response.result.isError == true
         response.result.content[0].text.contains('addChildDevice returned null')
