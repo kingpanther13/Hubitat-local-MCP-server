@@ -15871,6 +15871,10 @@ def updated() {}
         status = with_status["platformUpdate"].get("installStatus")
         assert isinstance(status, dict) and status.get("status"), \
             f"includeUpdateStatus must return the hub's install status: {status!r}"
+        if status["status"] in ("IDLE", "RUNNING_LATEST"):
+            check = with_status["platformUpdate"].get("updateCheck")
+            assert check == "unavailable" or (isinstance(check, dict) and check.get("status") and "accountEmails" not in check), \
+                "includeUpdateStatus must return the hub's update check without the account emails"
         # Firmware 2.5.2.129+ no longer reports a pending update in /hub2/hubData; available is then
         # null with a note, never a guessed false.
         assert isinstance(pu.get("available"), bool) or (pu.get("available") is None and pu.get("note")), \
@@ -16265,14 +16269,12 @@ def updated() {}
     def test_set_system_settings(self) -> None:
         # hub_set_system_settings writes hub-GLOBAL location/identity settings via a read-merge of
         # GET /hub/details/json -> POST /location/update. To keep the sacrificial e2e hub usable
-        # mid-suite this test NEVER changes timeZone (schedules on the hub follow it). It proves EVERY
-        # aspect of the tool:
-        #   1 ALL settable non-tz fields (temperatureScale, hubName, latitude, longitude, zipCode)
-        #     round-trip to their CURRENT values in ONE atomic no-op POST -> success + each in applied
-        #     (the read-merge preserves everything; nothing actually changes)
-        #   2 out-of-range latitude is rejected by validation (-32602) before any hub write
-        #   3 the timeZone leg's confirm gate REJECTS without confirm AND the hub's timeZone is
-        #     unchanged afterward (no reboot, nothing mutated)
+        # mid-suite this test NEVER changes timeZone (schedules on the hub follow it). Its steps:
+        #   1 every readable non-tz location field round-trips to its CURRENT value in one POST
+        #   2 date/time format and restartBonjour are changed, read back and restored; an mdnsName the hub
+        #     cleans up is reported; uiSsl and an absent access limit are set to what they already are
+        #   3 bad values are refused before any hub write
+        #   4 the timeZone leg's confirm gate refuses without confirm and the hub's timeZone is unchanged
         # Every write goes through _set_call so an "excessive hub load" limiter trip resets the runtime
         # statistics via the watchdog and retries once -- the same contract the mode-lifecycle test uses.
         def _set_call(args: dict, label: str) -> Any:
@@ -16283,7 +16285,7 @@ def updated() {}
                     return self.client.call_tool("hub_set_system_settings", args)
                 raise
 
-        # Read current settings to round-trip them (no-op writes -- nothing actually changes).
+        # The values to round-trip and restore.
         before = self.client.call_tool("hub_get_info")
         assert isinstance(before, dict), f"hub_get_info returned {type(before)}"
         cur_tz = before.get("timeZone")
@@ -16315,6 +16317,7 @@ def updated() {}
         # A change that reads back proves the hub took the field, which writing the current value cannot.
         fmt = before.get("dateFormat")
         clock = before.get("timeFormat")
+        assert fmt and clock, f"date and time format not readable, so they could not be restored: {fmt!r}, {clock!r}"
         other = {"dateFormat": "DMY" if fmt != "DMY" else "YMD", "timeFormat": "24" if clock == "12" else "12"}
         try:
             changed = _set_call(other, "date and time format change")
@@ -16327,7 +16330,11 @@ def updated() {}
 
         # The hub drops the '!' from a LAN name, so this stores the current name; the result must say so.
         if before.get("mdnsName"):
-            cleaned = _set_call({"mdnsName": before["mdnsName"] + "!"}, "mdnsName the hub cleans up")
+            try:
+                cleaned = _set_call({"mdnsName": before["mdnsName"] + "!"}, "mdnsName the hub cleans up")
+            finally:
+                if self.client.call_tool("hub_get_info").get("mdnsName") != before["mdnsName"]:
+                    _set_call({"mdnsName": before["mdnsName"]}, "mdnsName restore")
             assert cleaned.get("success") is True and f"stored mdnsName as '{before['mdnsName']}'" in cleaned.get("note", ""), \
                 f"the result must name the LAN name the hub stored: {cleaned}"
 
@@ -16335,12 +16342,16 @@ def updated() {}
         net = self.client.call_tool("hub_get_info", {"includeNetwork": True}).get("network") or {}
         bonjour = net.get("restartBonjourOnSchedule")
         if isinstance(bonjour, bool):
-            for want in (not bonjour, bonjour):
-                rb = _set_call({"restartBonjour": want}, f"restartBonjour={want}")
+            try:
+                rb = _set_call({"restartBonjour": not bonjour}, "restartBonjour flip")
                 assert rb.get("success") is True and rb.get("applied") == ["restartBonjour"], f"restartBonjour failed: {rb}"
                 after = self.client.call_tool("hub_get_info", {"includeNetwork": True})["network"]
-                assert after.get("restartBonjourOnSchedule") is want, \
-                    f"restartBonjour did not read back {want}: {after.get('restartBonjourOnSchedule')!r}"
+                assert after.get("restartBonjourOnSchedule") is (not bonjour), \
+                    f"restartBonjour did not read back {not bonjour}: {after.get('restartBonjourOnSchedule')!r}"
+            finally:
+                _set_call({"restartBonjour": bonjour}, "restartBonjour restore")
+            after = self.client.call_tool("hub_get_info", {"includeNetwork": True})["network"]
+            assert after.get("restartBonjourOnSchedule") is bonjour, f"restartBonjour not restored: {after}"
         if (net.get("accessLimit") or {}).get("mode") == "unrestricted":
             opened = _set_call({"accessLimit": {"mode": "unrestricted"}, "confirm": True}, "accessLimit unrestricted")
             assert opened.get("success") is True and opened.get("applied") == ["accessLimit"], f"accessLimit failed: {opened}"
@@ -16394,6 +16405,9 @@ def updated() {}
         self._expect_tool_refusal("hub_set_system_settings", {"darkMode": "on"}, "darkMode must be true or false")
         self._expect_tool_refusal("hub_set_system_settings", {"network": {"ethernetAutoneg": "yes"}},
                                   "network.ethernetAutoneg must be true or false")
+        # No confirm, so nothing could be sent even if the field check broke.
+        self._expect_tool_refusal("hub_set_system_settings", {"network": {"ipMode": "dhcp", "address": "192.0.2.1"}},
+                                  "network.address cannot be used with network.ipMode='dhcp'")
         # Values checked against the hub's own lists, before anything is applied (darkMode rides along
         # to prove no leg runs). The bad timeZone carries confirm, so it is the list check that refuses.
         self._expect_tool_refusal("hub_set_system_settings", {"ttsVoice": "NoSuchVoice-e2e", "darkMode": False},
@@ -16616,10 +16630,10 @@ def updated() {}
             result = self.client.call_tool("hub_update_firmware", {"confirm": True, "version": "0.0.0.0"})
         except McpToolError as exc:
             text = str(exc)
-            assert any(s in text for s in ("already running", "No firmware update is pending",
+            assert "SAFETY CHECK" not in text, f"the e2e hub has no recent backup, so the refusal was not reached: {text}"
+            assert any(s in text for s in ("already running", "No firmware update is pending", "gave no usable answer",
                                            "not newer than the running firmware", "not the requested 0.0.0.0")), \
                 f"hub_update_firmware refused for an unexpected reason: {text}"
-            assert "SAFETY CHECK" not in text, f"the e2e hub has no recent backup, so the refusal was not reached: {text}"
         else:
             raise AssertionError(f"hub_update_firmware must refuse version 0.0.0.0, got: {str(result)[:400]}")
 

@@ -2059,7 +2059,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         response.error == null
         response.result.isError != true
         inner.identifyHubTriggered == true
-        seen == [identifyHub: true]          // no longer budget-aware: no request clock
+        seen == [identifyHub: true]          // not budget-aware: no request clock
     }
 
     def "mixed-mode metrics count only snapshot writes and a firmware install always counts as a write"() {

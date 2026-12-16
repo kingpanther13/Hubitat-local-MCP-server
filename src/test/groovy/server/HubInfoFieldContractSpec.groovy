@@ -336,6 +336,30 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         ''                                                  | 'unavailable'
     }
 
+    @spock.lang.Unroll
+    def "getHubInfo includeUpdateStatus adds the hub's own update check only while no install runs (#status)"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        hubGet.register('/hub/cloud/checkUpdateStatus') { params -> "{\"status\":\"${status}\"}".toString() }
+        hubGet.register('/hub/cloud/checkForUpdate') { params -> reply }
+
+        when:
+        def result = script.toolGetHubInfo([includeUpdateStatus: true])
+
+        then:
+        result.platformUpdate.updateCheck == expected
+        result.platformUpdate.containsKey('updateCheck') == asked
+        hubGet.calls.any { it.path == '/hub/cloud/checkForUpdate' } == asked
+        !result.toString().contains('secret@example.com')
+
+        where:
+        status                 | reply                                                                                                   | asked | expected
+        'IDLE'                 | '{"status":"UPDATE_AVAILABLE","version":"2.5.0.157","accountEmails":["secret@example.com"]}'            | true  | [status: 'UPDATE_AVAILABLE', version: '2.5.0.157']
+        'RUNNING_LATEST'       | '{"status":"NO_UPDATE_AVAILABLE"}'                                                                      | true  | [status: 'NO_UPDATE_AVAILABLE']
+        'IDLE'                 | '<html>login</html>'                                                                                    | true  | 'unavailable'
+        'DOWNLOAD_IN_PROGRESS' | '{"status":"NO_UPDATE_AVAILABLE"}'                                                                      | false | null
+    }
+
     def "getHubInfo includeUpdateStatus reports unavailable when the status read fails"() {
         given:
         sharedLocation.hub = new TestHub()

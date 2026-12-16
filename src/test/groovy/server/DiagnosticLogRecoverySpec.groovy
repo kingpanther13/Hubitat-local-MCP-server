@@ -45,9 +45,12 @@ class DiagnosticLogRecoverySpec extends ToolSpecBase {
         hubGet.register('/logs/past/json') { params -> '[]' }
         script.getDebugLogReadResult([:])
         def loaded = script.toolGetHubInfo([:])
+        script.mcpLog('error', 'server', 'first')
+        script.mcpLog('error', 'server', 'second')
 
         then:
         loaded.mcpLogEntries == 0
+        script.toolGetHubInfo([:]).mcpLogEntries == 2
     }
 
     def "bug report retains environment and issue context while marking unavailable logs"() {

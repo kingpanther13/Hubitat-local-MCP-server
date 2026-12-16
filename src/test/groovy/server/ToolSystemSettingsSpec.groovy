@@ -426,6 +426,21 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         !result.note.contains('Nothing was changed')
     }
 
+    def "a non-JSON /location/update reply is an unknown outcome, not 'nothing was changed'"() {
+        given:
+        enableWrite()
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> [_unparseable: true, message: 'hub returned a non-JSON body'] }
+
+        when:
+        def result = script.toolSetSystemSettings([temperatureScale: 'C'])
+
+        then:
+        result.success == false
+        result.error.contains('non-JSON body')
+        result.note.contains('may still have landed')
+        !result.note.contains('Nothing was changed')
+    }
+
     def "an unreadable /hub/details/json surfaces a structured error and makes NO POST"() {
         given:
         enableWrite()
@@ -543,6 +558,20 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         !hubGet.calls.any { it.path.startsWith('/hub/applyDarkMode') }
     }
 
+    def "a timeZone and ttsVoice are sent as given when the hub returns no lists to check them against"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/details/json') { params -> '{"hubName":"x","timeZone":"UTC"}' }
+
+        when:
+        def result = script.toolSetSystemSettings([timeZone: 'America/Chicago', ttsVoice: 'Nicole', confirm: true])
+
+        then:
+        result.success == true
+        posted.body.timeZone == 'America/Chicago'
+        posted.body.voice == 'Nicole'
+    }
+
     def "a timeZone the hub does not offer is refused with examples, before the dark mode, alert and network legs"() {
         given:
         enableWrite()
@@ -654,7 +683,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
     def "network DHCP fires GET /hub/advanced/switchToDhcp with nameserver+useDNSFallover and no /location/update POST"() {
         given:
         enableWrite()
-        hubGet.register('/hub/advanced/switchToDhcp?nameserver=8.8.8.8&useDNSFallover=true') { params -> "ok" }
+        hubGet.register('/hub/advanced/switchToDhcp?nameserver=8.8.8.8&useDNSFallover=true') { params -> '' }
 
         when:
         def result = script.toolSetSystemSettings([network: [ipMode: 'dhcp', nameserver: '8.8.8.8', useDNSFallover: true], confirm: true])
@@ -669,7 +698,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
     def "network static IP fires GET /hub/advanced/switchToStaticIp with address+netmask+gateway+nameserver"() {
         given:
         enableWrite()
-        hubGet.register('/hub/advanced/switchToStaticIp?address=192.168.1.50&netmask=255.255.255.0&gateway=192.168.1.1&nameserver=1.1.1.1') { params -> "ok" }
+        hubGet.register('/hub/advanced/switchToStaticIp?address=192.168.1.50&netmask=255.255.255.0&gateway=192.168.1.1&nameserver=1.1.1.1') { params -> '' }
 
         when:
         def result = script.toolSetSystemSettings([network: [ipMode: 'static', address: '192.168.1.50',
@@ -698,7 +727,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
     def "network WiFi fires GET /hub/advanced/setWiFiNetworkInfo with ssid+psk (psk = wifiPassword)"() {
         given:
         enableWrite()
-        hubGet.register('/hub/advanced/setWiFiNetworkInfo?ssid=MyNet&psk=secret123') { params -> "ok" }
+        hubGet.register('/hub/advanced/setWiFiNetworkInfo?ssid=MyNet&psk=secret123') { params -> '' }
 
         when:
         def result = script.toolSetSystemSettings([network: [wifiSsid: 'MyNet', wifiPassword: 'secret123'], confirm: true])
@@ -712,7 +741,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
     def "a network-only call makes NO /location/update POST"() {
         given:
         enableWrite()
-        hubGet.register('/hub/advanced/switchToDhcp?nameserver=&useDNSFallover=false') { params -> "ok" }
+        hubGet.register('/hub/advanced/switchToDhcp?nameserver=&useDNSFallover=false') { params -> '' }
 
         when:
         def result = script.toolSetSystemSettings([network: [ipMode: 'dhcp'], confirm: true])
@@ -793,7 +822,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         given:
         enableWrite()
         // DHCP leg succeeds; the ethernet leg then throws -> partial apply.
-        hubGet.register('/hub/advanced/switchToDhcp?nameserver=&useDNSFallover=false') { params -> "ok" }
+        hubGet.register('/hub/advanced/switchToDhcp?nameserver=&useDNSFallover=false') { params -> '' }
         hubGet.register('/hub/advanced/network/ethernetMode/true') { params -> throw new RuntimeException('link down') }
 
         when:
@@ -809,7 +838,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
     def "combined location + network applies BOTH (one /location/update POST + the network leg)"() {
         given:
         enableWrite()
-        hubGet.register('/hub/advanced/switchToDhcp?nameserver=&useDNSFallover=false') { params -> "ok" }
+        hubGet.register('/hub/advanced/switchToDhcp?nameserver=&useDNSFallover=false') { params -> '' }
 
         when:
         def result = script.toolSetSystemSettings([hubName: 'Loft', network: [ipMode: 'dhcp'], confirm: true])
@@ -826,7 +855,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         given:
         settingsMap.useGateways = useGateways
         enableWrite()
-        hubGet.register('/hub/advanced/switchToDhcp?nameserver=&useDNSFallover=false') { params -> "ok" }
+        hubGet.register('/hub/advanced/switchToDhcp?nameserver=&useDNSFallover=false') { params -> '' }
 
         when:
         def response = mcpDriver.callTool('hub_set_system_settings', [network: [ipMode: 'dhcp'], confirm: true])
@@ -852,7 +881,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         // compose the key identically.
         given:
         enableWrite()
-        hubGet.register('/hub/advanced/setWiFiNetworkInfo?ssid=My Net&psk=p@ss&w=rd') { params -> "ok" }
+        hubGet.register('/hub/advanced/setWiFiNetworkInfo?ssid=My Net&psk=p@ss&w=rd') { params -> '' }
 
         when:
         def result = script.toolSetSystemSettings([network: [wifiSsid: 'My Net', wifiPassword: 'p@ss&w=rd'], confirm: true])
@@ -868,14 +897,61 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         call.params.psk == 'p@ss&w=rd'
     }
 
+    // ---------- the hub answers a refused IP-mode or Wi-Fi change with 200 and the error text ----------
+
+    @spock.lang.Unroll
+    def "a #leg change the hub refuses in its reply text fails, masks the password and stops the later legs"() {
+        given:
+        enableWrite()
+        hubGet.register(path) { params -> 'Cannot join with hunter2-pass' }
+
+        when:
+        def result = script.toolSetSystemSettings([network: net + [wifiPassword: 'hunter2-pass'], uiSsl: true, confirm: true])
+
+        then:
+        result.success == false
+        result.error.contains('Cannot join with ***')
+        !result.toString().contains('hunter2-pass')
+        result.applied == []
+        result.note.contains("Not applied: network.${first}")
+        result.note.contains('Not sent: uiSsl')
+
+        where:
+        leg      | path                                | first      | net
+        'static' | '/hub/advanced/switchToStaticIp'    | 'ipMode'   | [ipMode: 'static', address: '192.168.1.50', netmask: '255.255.255.0', gateway: '192.168.1.1', wifiSsid: 'x']
+        'DHCP'   | '/hub/advanced/switchToDhcp'        | 'ipMode'   | [ipMode: 'dhcp', wifiSsid: 'x']
+        'Wi-Fi'  | '/hub/advanced/setWiFiNetworkInfo'  | 'wifiSsid' | [wifiSsid: 'x']
+    }
+
+    @spock.lang.Unroll
+    def "network fields the change would not use are refused before any hub call: #net"() {
+        given:
+        enableWrite()
+
+        when:
+        script.toolSetSystemSettings([network: net, confirm: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains(named)
+        hubGet.calls.every { !it.path.startsWith('/hub/advanced/') }
+
+        where:
+        net                                                                                                                | named
+        [ipMode: 'dhcp', address: '192.168.1.50']                                                                          | 'network.address'
+        [ethernetAutoneg: true, netmask: '255.255.255.0', gateway: '192.168.1.1']                                          | 'network.netmask, network.gateway'
+        [wifiSsid: 'x', address: '192.168.1.50']                                                                           | 'network.address'
+        [ipMode: 'static', address: '192.168.1.50', netmask: '255.255.255.0', gateway: '192.168.1.1', useDNSFallover: true] | 'network.useDNSFallover'
+    }
+
     // ---------- ordered multi-leg apply ----------
 
     def "an ordered multi-leg network apply records the legs in apply order"() {
         given:
         enableWrite()
-        hubGet.register('/hub/advanced/switchToDhcp?nameserver=&useDNSFallover=false') { params -> "ok" }
+        hubGet.register('/hub/advanced/switchToDhcp?nameserver=&useDNSFallover=false') { params -> '' }
         hubGet.register('/hub/advanced/network/ethernetMode/true') { params -> "ok" }
-        hubGet.register('/hub/advanced/setWiFiNetworkInfo?ssid=x&psk=') { params -> "ok" }
+        hubGet.register('/hub/advanced/setWiFiNetworkInfo?ssid=x&psk=') { params -> '' }
 
         when:
         def result = script.toolSetSystemSettings([network: [ipMode: 'dhcp', ethernetAutoneg: true, wifiSsid: 'x'], confirm: true])
@@ -893,7 +969,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         enableWrite()
         // Groovy treats the String "false" as truthy; the tool coerces via equalsIgnoreCase, so the
         // query must end useDNSFallover=false (a bare `network.useDNSFallover ?` would send true).
-        hubGet.register('/hub/advanced/switchToDhcp?nameserver=&useDNSFallover=false') { params -> "ok" }
+        hubGet.register('/hub/advanced/switchToDhcp?nameserver=&useDNSFallover=false') { params -> '' }
 
         when:
         def result = script.toolSetSystemSettings([network: [ipMode: 'dhcp', useDNSFallover: 'false'], confirm: true])
@@ -1250,12 +1326,15 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
 
         when:
         def refused = script.toolSetSystemSettings([uiSsl: true, confirm: true])
+        stubSsl(false, [status: 'error', message: 'keystore is locked'])
+        def explained = script.toolSetSystemSettings([uiSsl: true, confirm: true])
         hubGet.register('/hub/advanced/certificateJson') { params -> '<html>login</html>' }
         def unreadable = script.toolSetSystemSettings([uiSsl: true, confirm: true])
 
         then:
         refused.success == false
         refused.error.contains('did not confirm the HTTPS change (status error)')
+        explained.error.contains('keystore is locked')
         unreadable.success == false
         unreadable.error.contains('Could not read the hub\'s HTTPS setting')
         toggles.size() == 1

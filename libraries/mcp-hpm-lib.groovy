@@ -5,15 +5,15 @@ private Map _fetchAppsListTree(String caller) {
     try {
         responseText = hubInternalGet("/hub2/appsList")
     } catch (Exception e) {
-        throw new IllegalArgumentException("Failed to fetch installed apps for ${caller} [${e.class.simpleName}]: ${e.message ?: e.toString()}")
+        throw new IllegalStateException("Failed to fetch installed apps for ${caller} [${e.class.simpleName}]: ${e.message ?: e.toString()}")
     }
     if (!responseText) {
-        throw new IllegalArgumentException("Empty response from /hub2/appsList during ${caller} -- hub internal API may be unavailable")
+        throw new IllegalStateException("Empty response from /hub2/appsList during ${caller} -- hub internal API may be unavailable")
     }
     try {
         return new groovy.json.JsonSlurper().parseText(responseText)
     } catch (Exception e) {
-        throw new IllegalArgumentException("Failed to parse /hub2/appsList for ${caller}: ${e.message ?: e.toString()}")
+        throw new IllegalStateException("Failed to parse /hub2/appsList for ${caller}: ${e.message ?: e.toString()}")
     }
 }
 
@@ -105,9 +105,12 @@ private String _hpmResolveAppId(args) {
     return _hpmDiscoverAppId()
 }
 
-// HPM's id and package records, or the failure result to return.
+// HPM's id and package records, or the failure result when the hub could not be read. A bad hpmAppId, or no HPM, throws.
 private Map _hpmLoad(args) {
-    def hpmAppId = _hpmResolveAppId(args)
+    def hpmAppId
+    try { hpmAppId = _hpmResolveAppId(args) } catch (IllegalStateException e) {
+        return [success: false, error: e.message, note: "The hub's installed-app list could not be read, so HPM was not looked up. Retry in a minute."]
+    }
     try {
         return [hpmAppId: hpmAppId, manifests: _hpmFetchManifests(hpmAppId)]
     } catch (IllegalArgumentException e) {
@@ -171,9 +174,10 @@ def toolGetHpmDrift(args, Map loaded = _hpmLoad(args)) {
     def manifests = loaded.manifests
     def registries = [app   : _hpmRegistryIds("/hub2/userAppTypes") { hubInternalGet("/hub2/userAppTypes") },
                       driver: _hpmRegistryIds("/hub2/userDeviceTypes") { hubInternalGet("/hub2/userDeviceTypes") }]
-    def failed = registries.values().find { it.error }
+    def failed = registries.values()*.error.findAll { it }
     if (failed) {
-        return [success: false, error: failed.error, hpmAppId: hpmAppId,
+        mcpLog("warn", "hpm", failed.join(" "))
+        return [success: false, error: failed.join(" "), hpmAppId: hpmAppId,
                 note: "No drift was computed. Retry for the drift check."]
     }
 

@@ -98,8 +98,8 @@ class ToolHpmReadonlySpec extends ToolSpecBase {
 
     /**
      * Build a statusJson response where appState[].value is a Map (already-parsed shape).
-     * This matches the live-hub shape: the outer JsonSlurper recursively parses the
-     * inner JSON string, so entry.value arrives as a Map, not a String.
+     * This matches the live-hub shape: the hub sends value as a nested JSON
+     * object, so entry.value arrives as a Map, not a String.
      * Use this fixture for happy-path tests.
      */
     private static String makeHpmStatusJson(String hpmAppId, Map manifests) {
@@ -236,6 +236,28 @@ class ToolHpmReadonlySpec extends ToolSpecBase {
         def ex = thrown(IllegalArgumentException)
         ex.message.contains("998")
         ex.message.contains("not found in installed apps -- verify the ID or omit hpmAppId to use auto-discovery")
+    }
+
+    @spock.lang.Unroll
+    def "hub_list_hpm_packages returns success:false, not a bad-argument error, when the installed-app list #what (hpmAppId #hpmAppId)"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/hub2/appsList', reply)
+
+        when:
+        def result = script.toolListHpmPackagesWithDrift([hpmAppId: hpmAppId, includeDrift: true])
+
+        then:
+        result.success == false
+        result.error.contains(text)
+        result.note.contains('Retry')
+        !result.containsKey('packages')
+
+        where:
+        what           | hpmAppId | reply                                                     | text
+        'cannot be read' | null   | { p -> throw new RuntimeException('connection refused') } | 'connection refused'
+        'is empty'       | '37'   | { p -> '' }                                               | 'Empty response from /hub2/appsList'
+        'is not JSON'    | null   | { p -> '<html>' }                                         | 'Failed to parse /hub2/appsList'
     }
 
     // -------------------------------------------------------------------------
@@ -675,7 +697,6 @@ class ToolHpmReadonlySpec extends ToolSpecBase {
         result.packagesWithDrift == 0
         result.totalDriftSignals == 0
         result.packages == []
-        // Singular noun form: "1 tracked package." (not "packages") -- ternary uses '' for singular, 's' for plural
     }
 
     def "HPM drift surfaces missing-required signal when required app has null heID"() {
@@ -999,7 +1020,8 @@ class ToolHpmReadonlySpec extends ToolSpecBase {
         result.totalDriftSignals == 0
     }
 
-    def "HPM drift returns success:false with a recovery note when /hub2/userAppTypes fails"() {
+    @spock.lang.Unroll
+    def "HPM drift returns success:false naming every unreadable registry (driver registry down too: #driverRegistryDown)"() {
         given:
         settingsMap.enableRead = true
         hubGet.register('/installedapp/statusJson/37') { makeHpmStatusJson("37", onePackageManifests()) }
@@ -1012,10 +1034,8 @@ class ToolHpmReadonlySpec extends ToolSpecBase {
                 ]
             ])
         }
-        // /hub2/userAppTypes throws -- simulates transport failure
         hubGet.register('/hub2/userAppTypes') { throw new RuntimeException("connection refused") }
-        // /hub2/userDeviceTypes succeeds normally
-        hubGet.register('/hub2/userDeviceTypes') { makeUserDriverTypes(["89"]) }
+        hubGet.register('/hub2/userDeviceTypes') { driverRegistryDown ? '' : makeUserDriverTypes(["89"]) }
 
         when:
         def result = script.toolGetHpmDrift([hpmAppId: "37"])
@@ -1024,8 +1044,12 @@ class ToolHpmReadonlySpec extends ToolSpecBase {
         result.success == false
         result.error.contains('/hub2/userAppTypes')
         result.error.contains('connection refused')
+        result.error.contains('/hub2/userDeviceTypes') == driverRegistryDown
         result.note.contains('Retry for the drift check')
         !result.containsKey('packages')
+
+        where:
+        driverRegistryDown << [false, true]
     }
 
     def "HPM drift reports orphan-app when the Apps Code registry is empty (fresh hub)"() {
@@ -1364,9 +1388,7 @@ class ToolHpmReadonlySpec extends ToolSpecBase {
         hubGet.register('/hub2/userDeviceTypes') { makeUserDriverTypes(["89"]) }
 
         when:
-        // Drift is now a projection of hub_list_hpm_packages: includeDrift=true attaches the
-        // toolGetHpmDrift result under a `drift` key. The gateway's nested drift block must
-        // deep-equal the direct toolGetHpmDrift call.
+        // includeDrift=true attaches the toolGetHpmDrift result, without its `success`, under `drift`.
         def direct  = script.toolGetHpmDrift([hpmAppId: "37"])
         def gateway = script.executeTool('hub_read_apps_code', [tool: 'hub_list_hpm_packages', args: [hpmAppId: "37", includeDrift: true]])
 

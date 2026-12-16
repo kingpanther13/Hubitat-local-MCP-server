@@ -9,7 +9,8 @@ import support.ToolSpecBase
  * - toolShutdownHub    -> hub_shutdown
  * - toolUpdateFirmware -> hub_update_firmware
  * - toolDeleteDevice   -> hub_delete_device
- * plus hub_create_backup. All run through requireDestructiveConfirm (confirm + 24h backup)
+ * plus hub_create_backup. All but hub_create_backup (which needs only confirm, since it makes the
+ * backup) run through requireDestructiveConfirm (confirm + 24h backup)
  * and are gated centrally on the Write master in executeTool, so every
  * golden-path test must seed:
  *   settingsMap.enableWrite      = true
@@ -404,7 +405,7 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         'an install is running'          | [status: '{"status":"DOWNLOAD_IN_PROGRESS","percent":40}']             | [:]                    | 'already running (status DOWNLOAD_IN_PROGRESS)'
         'the status reply is not JSON'   | [status: 'UPDATING']                                                   | [:]                    | 'had no status'
         'no update is pending'           | [check: '{"status":"NO_UPDATE_AVAILABLE"}']            | [:]                    | 'No firmware update is pending'
-        'the hub runs the latest'        | [check: '{"status":"RUNNING_LATEST"}']                                 | [:]                    | 'answered RUNNING_LATEST'
+        'the hub runs the latest'        | [check: '{"status":"RUNNING_LATEST"}']                                 | [:]                    | 'no usable answer (status RUNNING_LATEST), so whether an update is pending is unknown'
         'upgrade is the string false'    | [check: '{"version":"2.4.0.1","upgrade":"false","status":"UPDATE_AVAILABLE"}'] | [:]            | 'not newer than the running firmware'
         'the offered version is older'   | [check: '{"version":"2.4.0.1","upgrade":false,"status":"UPDATE_AVAILABLE"}'] | [:]              | 'not newer than the running firmware'
         'the check is not JSON'          | [check: '<html>login</html>']                                          | [:]                    | 'could not be parsed'
@@ -461,7 +462,7 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.error.contains('did not accept the update to 2.5.0.157')
+        result.error.contains('could not be read; the install of 2.5.0.157 may have started')
         result.note.contains('includeUpdateStatus=true')
 
         where:
@@ -485,6 +486,7 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         then:
         none.note.contains('newest firmware')
         !unknown.note.contains('newest firmware')
+        !unknown.error.contains('No firmware update is pending')
         unknown.note.contains('Retry')
         failed.success == false
         failed.error.contains('checkForUpdate) failed: cloud down')
@@ -789,6 +791,8 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         result.success == false
         result.error.contains('Shutdown failed')
         result.error.contains('Timeout')
+        result.note.contains('may already be shutting down')
+        result.note.contains('hub_get_info')
     }
 
     @spock.lang.Unroll
