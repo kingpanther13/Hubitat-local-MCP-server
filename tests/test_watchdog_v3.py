@@ -681,6 +681,16 @@ def test_a_cancelled_teardown_survives_a_watchdog_that_never_answers(module, mon
     assert timeouts == [20]
 
 
+def test_a_cancelled_teardown_survives_an_endpoint_cache_cut_off_mid_write(module, monkeypatch, tmp_path, capsys):
+    (tmp_path / "watchdog-v3-1-endpoint").touch()
+    monkeypatch.setattr(module, "_test_pids", list)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("MCP_URL", "https://hub.invalid/mcp")
+    monkeypatch.setenv("WATCHDOG_URL", "https://hub.invalid/watchdog")
+    module.main(["teardown", "--cancelled"])
+    assert "were left for the next run" in capsys.readouterr().out
+
+
 def test_an_uncancelled_teardown_never_stops_processes(cli, monkeypatch):
     module, hub, seen, _dist = cli
     monkeypatch.setattr(module, "stop_test_processes", lambda **_: pytest.fail("only a cancelled run stops processes"))

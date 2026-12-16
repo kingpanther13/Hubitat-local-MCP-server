@@ -573,7 +573,7 @@ def cancelled_teardown():
             log("::warning::The purge reported failures; the fixtures were left for the next run.")
     except (HubError, ToolError, Unreadable) as error:
         log(f"::warning::The hold or the fixtures were left for the next run: {error}")
-    except OSError:
+    except (OSError, ValueError, KeyError):
         log("::warning::The watchdog did not answer; the hold and the fixtures were left for the next run.")
 
 
