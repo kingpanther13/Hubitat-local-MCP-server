@@ -949,15 +949,18 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     // The copy replaces the old rule only once it matches the backup: same triggers and actions, not broken.
     String mismatch = _rmNativeCopyMismatch(newId, snapshot)
     if (mismatch) {
-        def dropped
-        try { dropped = toolDeleteNativeApp([appId: newId, force: true, confirm: true])?.success == true } catch (Exception dropExc) {
+        // A setting the backup left out is the likely cause; with no original to fall back on, the copy is kept to be completed.
+        List leftOut = _rmRedactedSettings(snapshot)
+        boolean keep = leftOut && !exists
+        def dropped = false
+        if (!keep) try { dropped = toolDeleteNativeApp([appId: newId, force: true, confirm: true])?.success == true } catch (Exception dropExc) {
             mcpLog("warn", "rm-native", "Restore of app ${savedId}: deleting the mismatched copy ${newId} threw (${dropExc.message})")
             dropped = false
         }
         def failed = [success: false, type: "rm-rule", ruleId: savedId, originalRuleId: savedId, restoredVia: "nativeImport", backupFile: fileName,
-                      error: "The App Cloner copy of the backup does not match it: ${mismatch}.".toString(),
-                      note: ((dropped ? "The copy was deleted" : "The copy is app ${newId}, left disabled; delete it with hub_delete_native_app") +
-                          (exists ? ", and rule ${savedId} was not changed." : ".") +
+                      error: "The App Cloner copy of the backup does not match it: ${mismatch}.${leftOut ? " The backup does not hold the value of ${leftOut.join(', ')}, which can be why." : ''}".toString(),
+                      note: (keep ? "The copy is app ${newId}, left disabled. To complete it, enable it with hub_set_app_disabled(disabled=false), which also lets its triggers run, set ${leftOut.join(', ')} (a setting's number is its action's id) with hub_set_rule or on its native page, then check its health with hub_get_rule. Do not retry the restore, which would create another copy." : (dropped ? "The copy was deleted" : "The copy is app ${newId}, left disabled; delete it with hub_delete_native_app") +
+                          (exists ? ", and rule ${savedId} was not changed." : ". The backup is unchanged: read it with hub_read_file(fileName='${fileName}') to build the rule again.") +
                           (exists ? " Pass preserveRuleId:true to restore by settings replay instead." : "")).toString()]
         if (!dropped) { failed.partial = true; failed.importedAppId = newId }
         return failed

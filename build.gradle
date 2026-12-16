@@ -130,7 +130,7 @@ java {
 
 test {
     useJUnitPlatform()
-    // Specs load the app and library sources at run time; without this an edit to them leaves the task up to date.
+    // Specs load these at run time.
     inputs.files(fileTree(projectDir) { include '*.groovy', 'libraries/*.groovy' })
     // Keep specs single-threaded. RMUtilsMock and NetworkUtilsMock inject static
     // metaclass methods on hubitat.helper.RMUtils / .NetworkUtils — concurrent

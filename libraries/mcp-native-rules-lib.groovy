@@ -1775,7 +1775,8 @@ Map _rmBackupRuleSnapshot(Integer ruleId, String reason, boolean requireNativeEx
     return _withBackupLock("rule ${ruleId} snapshot (${reason})") { _rmWriteRuleSnapshotLocked(ruleId, reason, built.snapshot as Map, protectedKey) }
 }
 
-// Password-typed and credential-named settings never reach a File Manager snapshot: their values are
+// The settings _appConfigIsSecretSetting calls secret never reach a File Manager snapshot (a credential-named toggle
+// and a rule's valToken.<n> are stored): their values are
 // dropped and their names returned, so a restore can leave the live value alone or ask for it to be re-entered.
 // hidden collects each dropped value -> the marker, for the text that can print it.
 private Set _rmRedactSnapshotPasswords(Map config, Map status, Map hidden = [:]) {

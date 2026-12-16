@@ -109,6 +109,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         ]
         // Merge overrides at top level
         overrides.each { k, v -> base[k] = v }
+        storedSettings = base.settings instanceof Map ? base.settings : [:]
         return JsonOutput.toJson(withElements(base))
     }
 
@@ -123,12 +124,21 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         page
     }
 
-    // /installedapp/statusJson/<id>: appSettings types every setting of the app, whichever page
-    // declares it. hub_get_app_config reads it for includeSettings=true redaction.
+    // The settings of the configure page last served, so App Status answers with the same values.
+    private static Map storedSettings = [:]
+
+    def setup() { storedSettings = [:] }
+
+    // /installedapp/statusJson/<id>: appSettings types every setting of the app, whichever page declares it, with its
+    // value as text; a device picker's value is null and its ids are in deviceIdsForDeviceList.
     private void registerStatusJson(Map<String, String> types, int appId = 35, Map appType = null) {
         hubGet.register("/installedapp/statusJson/${appId}".toString()) { params ->
             JsonOutput.toJson([installedApp: [id: appId] + (appType ? [appType: appType] : [:]),
-                               appSettings: types.collect { n, t -> [name: n, type: t, value: null, multiple: false] },
+                               appSettings: types.collect { n, t ->
+                                   def stored = storedSettings.get(n)
+                                   boolean picker = t?.startsWith('capability')
+                                   [name: n, type: t, value: picker ? null : stored?.toString(), multiple: false,
+                                    deviceIdsForDeviceList: picker && stored instanceof List ? stored : []] },
                                appState: []])
         }
     }
@@ -1193,7 +1203,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
     }
 
     // Live: a community app's paragraph quoting its password input came back in clear unless includeSettings was set.
-    def "the default call masks a stored secret the page prints, without returning settings or reading App Status"() {
+    def "the default call masks a stored secret the page prints, without returning settings"() {
         given:
         settingsMap.enableRead = true
         def sections = [[title: '', input: [], body: [[element: 'input', name: 'brokerPw', type: 'password', title: 'Password'],
@@ -1202,6 +1212,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
             makeAppConfigJson([configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: sections],
                                settings: [brokerPw: 'S3CRETPW', apiKey: 'APIKEY99', count: 1234]])
         }
+        registerStatusJson([brokerPw: 'password', apiKey: 'text', count: 'number'])
 
         when:
         def result = script.toolGetAppConfig([appId: 35])
@@ -1209,7 +1220,79 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         then:
         result.page.sections[0].paragraphs == ['Broker login: ***redacted (password)***, key ***redacted (password)***, count 1234']
         !result.containsKey('settings')
+        !result.containsKey('pageTextNote')
+    }
+
+    // Live: the configure page leaves another page's inputs untyped, so a text secret holding "true" read as a toggle in
+    // the page text, and a password under an ordinary name was not searched for at all.
+    @spock.lang.Unroll
+    def "settings another page declares are masked in the page text by their App Status types (#flags)"() {
+        given:
+        settingsMap.enableRead = true
+        def sections = [[title: '', input: [], body: [[element: 'paragraph', description: 'echo: true; login OFFPAGE77; count 1234']]]]
+        hubGet.register('/installedapp/configure/json/35') { params ->
+            makeAppConfigJson([configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: sections],
+                               settings: [authToken2: 'true', broker: 'OFFPAGE77', count: '1234']])
+        }
+        registerStatusJson([authToken2: 'text', broker: 'password', count: 'number'])
+
+        when:
+        def result = script.toolGetAppConfig([appId: 35] + flags)
+
+        then:
+        result.page.sections[0].paragraphs == ['echo: ***redacted (password)***; login ***redacted (password)***; count 1234']
+        hubGet.calls.count { it.path.toString().startsWith('/installedapp/statusJson') } == 1
+
+        where:
+        flags << [[:], [includeSettings: true], [includeStatus: true]]
+    }
+
+    def "page text falls back to setting names, and says so, when App Status cannot be read (#label)"() {
+        given:
+        settingsMap.enableRead = true
+        def sections = [[title: '', input: [], body: [[element: 'paragraph', description: 'key APIKEY99, login OFFPAGE77']]]]
+        hubGet.register('/installedapp/configure/json/35') { params ->
+            makeAppConfigJson([configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: sections],
+                               settings: [apiKey: 'APIKEY99', broker: 'OFFPAGE77']])
+        }
+        hubGet.register('/installedapp/statusJson/35', responder)
+
+        when:
+        def result = script.toolGetAppConfig([appId: 35, includeSettings: true])
+
+        then: 'one failed read serves the settings and the page text'
+        result.page.sections[0].paragraphs == ['key ***redacted (password)***, login OFFPAGE77']
+        result.pageTextNote.contains('checked for them by name only')
+        result.settingsNote.startsWith('Raw settings withheld')
+        hubGet.calls.count { it.path.toString().startsWith('/installedapp/statusJson') } == 1
+
+        where:
+        label            | responder
+        'read fails'     | { params -> throw new IllegalStateException('hub busy') }
+        'no settings'    | { params -> '{"installedApp":{"id":35}}' }
+    }
+
+    @spock.lang.Unroll
+    def "a page that types every setting, or Hide off, reads no App Status (#label)"() {
+        given:
+        settingsMap.enableRead = true
+        settingsMap.redactCredentials = hide
+        def sections = [[title: '', input: [[name: 'note', type: 'text', title: 'Note']], body: []]]
+        hubGet.register('/installedapp/configure/json/35') { params ->
+            makeAppConfigJson([configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: sections], settings: settings])
+        }
+
+        when:
+        def result = script.toolGetAppConfig([appId: 35])
+
+        then:
+        !result.containsKey('pageTextNote')
         !hubGet.calls.any { it.path.toString().startsWith('/installedapp/statusJson') }
+
+        where:
+        label              | hide  | settings
+        'all typed'        | true  | [note: 'x', picker: ['12'], empty: '']
+        'Hide is off'      | false | [note: 'x', broker: 'OFFPAGE77']
     }
 
     // Live: the configure page returns toggles as strings, and one declared on another page has no type here, so its
@@ -1521,13 +1604,13 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
             makeAppConfigJson([configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: sections],
                                settings: [lockCodeDevices: ['12345'], apiKey: 'APIKEY99']])
         }
+        registerStatusJson([lockCodeDevices: 'capability.lockCodes', apiKey: 'text'])
 
         when:
         def result = script.toolGetAppConfig([appId: 35])
 
         then:
         result.page.sections[0].paragraphs == ['Device 12345 and key ***redacted (password)***']
-        !hubGet.calls.any { it.path.toString().startsWith('/installedapp/statusJson') }
     }
 
     def "includeStatus runs eventSubscriptions and scheduledJobs through the same masking before any truncation"() {
@@ -2957,9 +3040,9 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         'apiTokens'    | null                | []         | false
         'usePassword'  | 'bool'              | true       | false
         'usePassword'  | null                | false      | false
-        'usePassword'  | null                | 'true'     | false
-        'usePassword'  | null                | 'false'    | false
-        'hubPassword'  | null                | 'true1'    | true
+        'usePassword'  | 'bool'              | 'true'     | false
+        // No type to say it is a toggle, so the name decides.
+        'usePassword'  | null                | 'true'     | true
         'hubPassword'  | 'password'          | 'true'     | true
         'passwordMode' | 'enum'              | 'strict'   | false
         'tokenDevice'  | 'capability.switch' | 'Porch'    | false

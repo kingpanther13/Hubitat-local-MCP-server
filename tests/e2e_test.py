@@ -7589,6 +7589,7 @@ def pagePw() {
             paragraph "login: ${settings.p}"
             paragraph "short: ${settings.p3}; pw12 stays"
             paragraph "toggle: true"
+            paragraph "broker: ${settings.broker}"
             href "pageMore", title: "More", description: "open"
         }
     }
@@ -7601,6 +7602,7 @@ def pageMore() {
             input "usePassword", "bool", title: "Use password", required: false
             input "authToken2", "text", title: "Second token", required: false
             input "valToken.1", "text", title: "Token", required: false
+            input "broker", "password", title: "Broker login", required: false
         }
     }
 }
@@ -7695,8 +7697,8 @@ def updated() {}
                 assert "***redacted (password)***" in str(text), f"{where} did not carry the masked page error: {text}"
             # A toggle beside a credential holding the same word reads as stored, in the page and in the form. A
             # valToken.<n> setting is exempt only in a Rule Machine rule (its Token action's position): here it is a credential.
-            val_token = "vt-e2e-7c3a"
-            same = self._native_app("update", {"fields": {"authToken2": "true", "valToken.1": val_token}, "page": "pageMore"}, instance_id)
+            val_token, broker = "vt-e2e-7c3a", "brk-e2e-41aa"
+            same = self._native_app("update", {"fields": {"authToken2": "true", "valToken.1": val_token, "broker": broker}, "page": "pageMore"}, instance_id)
             assert same.get("success") is True, f"storing the second token failed: {same}"
             more_config = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance_id, "pageName": "pageMore"}})
             more_form = self._native_app_form(instance_id, {"kind": "open", "page": "pageMore"})
@@ -7709,6 +7711,12 @@ def updated() {}
             assert toggle_row is not None and "redacted" not in toggle_row, f"the form marked the toggle redacted: {toggle_row}"
             for where, payload in (("hub_get_app_config", more_config), ("the form", more_form)):
                 assert val_token not in json.dumps(payload), f"{where} printed another app's valToken.1: {payload}"
+            # The root page leaves pageMore's settings untyped, so its text is checked against their App Status types:
+            # a text token holding "true" and a password under an ordinary name are both masked there.
+            root_config = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance_id}})
+            root_text = json.dumps(root_config)
+            assert "toggle: ***redacted (password)***" in root_text and "broker: ***redacted (password)***" in root_text \
+                and broker not in root_text and "pageTextNote" not in root_config, f"the page printed another page's secret: {root_config}"
             # A URL parameter is judged by the credential-name test settings use: key= reads as stored, token= masked.
             url_token = "E2E-URLTOK-607"
             noted = self._native_app("update", {"fields": {"note2": f"http://h.invalid/?key=APPKEY607&token={url_token}"}, "page": "pageMore"}, instance_id)
@@ -7777,7 +7785,7 @@ def updated() {}
             assert "login: ***redacted (password)***" in stored_page and "short: ***redacted (password)***; pw12 stays" in stored_page, \
                 f"the snapshot's page text does not mask the printed passwords: {stored_page}"
             assert '"temperatureSensor"' in stored_page, f"the snapshot rewrote an input name holding a password: {stored_page}"
-            assert api_key not in content and pin not in content and val_token not in content, \
+            assert not [v for v in (api_key, pin, val_token, broker) if v in content], \
                 "the pre-write snapshot stores a credential-named text value"
             assert {"p", "apiKey", "disarmPin"} <= set(json.loads(content).get("redactedSettings") or []), \
                 f"the snapshot does not list the redacted settings: {sorted(json.loads(content))}"
@@ -7796,7 +7804,7 @@ def updated() {}
             assert cleared.get("success") is True, f"clearing the password failed: {cleared}"
             again = self._rm_restore(key, preserveRuleId=True)
             assert again.get("success") is True and again.get("passwordsToReenter") == ["p"] \
-                and sorted(again.get("passwordsKept") or []) == ["apiKey", "authToken2", "disarmPin", "p2", "p3", "valToken.1"], \
+                and sorted(again.get("passwordsKept") or []) == ["apiKey", "authToken2", "broker", "disarmPin", "p2", "p3", "valToken.1"], \
                 f"an in-place restore over an empty password should ask for it again and keep the live text secrets: {again}"
             assert "enter" in str(again.get("note")).lower(), f"the restore note should say to enter the password again: {again}"
 
@@ -11259,6 +11267,51 @@ def updated() {}
         finally:
             self._delete_native(copy_id or app_id)
 
+    def _rm_check_restore_without_token_position(self, key: str) -> None:
+        """A deleted rule's backup without its valToken, as older versions wrote it: the failed restore names the setting
+        and keeps the copy, and following its note repairs the copy. The backup file is put back afterwards."""
+        file_name, original = self._rm_recovery_file(key)
+        older = json.loads(original)
+        export = json.loads(older["nativeExport"])
+        rows = [r for d in export["appData"].values() for r in d["appSettings"]] + older["statusJson"]["appSettings"]
+        names = {r["name"] for r in rows if r["name"].startswith("valToken.")}
+        assert len(names) == 1, names
+        name = names.pop()
+        for row in rows:
+            if row["name"] == name:
+                row["value"] = None
+        older["configJson"]["settings"].pop(name, None)
+        older.update(nativeExport=json.dumps(export), redactedSettings=[name])
+        copies, copy_id = [], None
+        try:
+            written = self.client.call_tool("hub_write_file", {"fileName": file_name, "content": json.dumps(older), "confirm": True})
+            assert written.get("success") is True, written
+            copies.append(written.get("backupFile"))
+            refused = self._rm_restore(key, refused=True)
+            copy_id = refused.get("importedAppId")
+            if copy_id:
+                self.created_native_app_ids.append(str(copy_id))
+            assert refused.get("partial") is True and copy_id and name in str(refused.get("error")) \
+                and "hub_set_app_disabled(disabled=false)" in str(refused.get("note")), refused
+            enabled = self.client.call_tool("hub_set_app_disabled", {"appId": copy_id, "disabled": False, "confirm": True})
+            assert enabled.get("success") is True, enabled
+            action = name.split(".")[1]
+            names = self._ensure_perm_variables("sv_string", "sv_str_src")
+            self._rm_update(copy_id, [native_change("action", id=action, type="modeActs", subtype="getSetVariable", fields=[
+                native_field("xVarV.#", "enum", names["sv_string"]), native_field("valStringOp.#", "enum", "Token"),
+                native_field("uVar2.#", "bool", True), native_field("xVar2.#", "enum", names["sv_str_src"]),
+                native_field("valDelim.#", "text", ","), native_field("valToken.#", "number", 2)])])
+            self._rm_assert_stored(self._rm_values(copy_id), action, {"valStringOp": "Token", "valToken": 2})
+            assert self._native_rule_document(copy_id)["health"]["broken"] is False
+        finally:
+            if copies:
+                back = self.client.call_tool("hub_write_file", {"fileName": file_name, "content": original, "confirm": True})
+                copies.append(back.get("backupFile"))
+            for name in filter(None, copies):
+                self.client.call_tool_result("hub_delete_file", {"fileName": name, "confirm": True})
+            if copy_id:
+                self._delete_native(copy_id)
+
     @test("native_apps")
     def test_rm_rule_restore_of_a_deleted_rule_uses_the_exact_copy(self) -> None:
         # Deleting a rule captures it; restoring that backup imports it as a new rule with its rows and settings.
@@ -11282,7 +11335,9 @@ def updated() {}
                 cursor = page.get("nextCursor")
             return ids
         before = rule_ids()
-        restored = self._rm_restore(deleted["backup"]["backupKey"])
+        key = deleted["backup"]["backupKey"]
+        self._rm_check_restore_without_token_position(key)
+        restored = self._rm_restore(key)
         copy_id = restored.get("ruleId")
         if copy_id:
             self.created_native_app_ids.append(str(copy_id))

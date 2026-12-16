@@ -692,6 +692,38 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         !out.containsKey("importedAppId")
     }
 
+    // Live: a deleted rule's backup from before the Token position was kept restored as a broken copy, deleted with no cause given.
+    @spock.lang.Unroll
+    def "a mismatched copy of a backup that left a setting out names the setting (#label)"() {
+        given:
+        def rec = nativeStubs(mismatch: "app 200 reads as broken")
+        if (!exists) {
+            hubGet.register('/installedapp/configure/json/100') { params -> throw new RuntimeException("404") }
+            hubGet.register('/hub2/appsList') { params -> '{"apps":[{"data":{"id":21,"type":"Rule Machine","installed":true},"children":[{"data":{"id":300,"type":"Rule-5.1","installed":true},"children":[]}]}]}' }
+            atomicStateMap.parentAppIds = [rule_machine: 21]
+            hubGet.register('/installedapp/configure/json/21') { params -> '{"app":{"id":21},"configPage":{"sections":[]},"childApps":[{"id":300}]}' }
+        }
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(redactedSettings: redacted), false)
+
+        then:
+        out.success == false
+        out.error == "The App Cloner copy of the backup does not match it: app 200 reads as broken." + cause
+        rec.deletes == deletes
+        rec.enables.isEmpty()
+        rec.recorded.isEmpty()
+        out.partial == partial
+        out.importedAppId == kept
+        out.note.contains(next)
+
+        where:
+        label                          | exists | redacted       | cause                                                                                | deletes | partial | kept | next
+        'the rule is gone'             | false  | ['valToken.1'] | ' The backup does not hold the value of valToken.1, which can be why.'               | []      | true    | 200  | 'lets its triggers run, set valToken.1 (a setting'
+        'the rule still exists'        | true   | ['valToken.1'] | ' The backup does not hold the value of valToken.1, which can be why.'               | [200]   | null    | null | 'rule 100 was not changed. Pass preserveRuleId:true'
+        'nothing was left out'         | false  | null           | ''                                                                                   | [200]   | null    | null | "read it with hub_read_file(fileName='f.json')"
+    }
+
     def "the copy is recorded on the backup before the old rule is deleted"() {
         given:
         def rec = nativeStubs()

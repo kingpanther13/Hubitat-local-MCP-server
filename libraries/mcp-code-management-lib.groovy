@@ -721,17 +721,23 @@ def toolGetAppConfig(args) {
         boolean maskTokens = _redactsAccessTokens()
         _appConfigMaskedLeaves(parsed.settings, result.settings, hidden)
         // The page can print a stored secret (a paragraph quoting a password input) whether or not settings were asked for.
-        // A setting this page does not type is judged by its name only when it holds free text: an off-page lock-code
-        // device picker holds device ids.
+        // App Status types a setting this page does not. One still untyped (App Status unread) is judged by its name, and
+        // only when it holds free text: an off-page lock-code device picker holds device ids.
         Map pageTypes = pageInputTypes + (formFields ?: [:]).findAll { k, f -> f?.type }.collectEntries { k, f -> [(k): f.type] } + passwordInputNames.collectEntries { [(it): 'password'] }
-        if (parsed.settings instanceof Map) _appConfigStoredSecrets(parsed.settings.findAll { k, v -> pageTypes.containsKey(k?.toString()) || v instanceof CharSequence }, pageTypes, hidden, isRmRule)
+        if (parsed.settings instanceof Map) {
+            boolean offPage = _redactsCredentials() && parsed.settings.any { k, v -> !pageTypes.containsKey(k?.toString()) && (v instanceof CharSequence || v instanceof Number) && !_appConfigEmptyValue(v) }
+            Map statusTypes = offPage ? _appConfigSettingTypes(appIdStr as Integer, fetched) : [:]
+            if (statusTypes == null) result.pageTextNote = "The types of settings on this app's other pages could not be read from /installedapp/statusJson/${appIdStr}, so the page text was checked for them by name only: a password under an ordinary name can show, and a toggle's true or false can read as hidden. Retry for a full check.".toString()
+            Map types = (statusTypes ?: [:]) + pageTypes
+            _appConfigStoredSecrets(parsed.settings.findAll { k, v -> types.containsKey(k?.toString()) || v instanceof CharSequence }, types, hidden, isRmRule)
+        }
         // An access token is masked by the central pass, after this point, so its raw value is collected here.
         if (maskTokens && parsed.settings instanceof Map) _appConfigMaskedLeaves(parsed.settings, _redactAccessTokens(parsed.settings), hidden)
         def rawState = fetched.status instanceof Map ? fetched.status.appState : null
         Map rawRows = rawState instanceof Map ? rawState : (rawState instanceof List ? rawState.findAll { it instanceof Map }.collectEntries { [(it.name?.toString()): it.value] } : [:])
         // From the full state, not result.appState, which fitting an oversized status can drop entirely.
         if (includeStatus) rawRows.each { name, raw ->
-            def masked = _appStateMasked(name?.toString(), raw, null, null, true, isRmRule)
+            def masked = _appStateMasked(name?.toString(), raw, null, null, isRmRule)
             _appConfigMaskedLeaves(raw, maskTokens ? _redactAccessTokens([(name): masked]).get(name) : masked, hidden)
         }
         // A rule's page prints its locals whether or not includeStatus read them, so a Rule Machine rule's locals are read
@@ -929,19 +935,20 @@ private Map _appConfigInput(Map element, Map field, Object storedSettings) {
 }
 
 // name -> input type for every setting of an installed app, from statusJson appSettings.
-// Null when the read fails or the shape is not the expected list, so the caller can fail closed.
+// Null when the read fails or the shape is not the expected list, so the caller can fail closed. fetched is the call's
+// shared App Status read, made here when nothing made it yet and never repeated after a failure.
 private Map _appConfigSettingTypes(Integer appId, Map fetched = [:]) {
-    def status
-    try {
-        status = _rmFetchStatusJson(appId)
-        fetched.status = status
-    } catch (Exception e) {
-        fetched.statusError = e
-        mcpLog("warn", "hub-admin", "hub_get_app_config: statusJson read for app ${appId} failed (${e.message}); raw settings withheld")
-        return null
+    if (fetched.status == null && fetched.statusError == null) {
+        try { fetched.status = _rmFetchStatusJson(appId) }
+        catch (Exception e) {
+            fetched.statusError = e
+            mcpLog("warn", "hub-admin", "hub_get_app_config: statusJson read for app ${appId} failed (${e.message}); setting types unread")
+        }
     }
+    if (fetched.statusError != null) return null
+    def status = fetched.status
     if (!(status?.appSettings instanceof List)) {
-        mcpLog("warn", "hub-admin", "hub_get_app_config: statusJson for app ${appId} carried no appSettings list; raw settings withheld")
+        mcpLog("warn", "hub-admin", "hub_get_app_config: statusJson for app ${appId} carried no appSettings list; setting types unread")
         return null
     }
     Map types = [:]
