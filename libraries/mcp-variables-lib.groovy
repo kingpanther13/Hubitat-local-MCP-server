@@ -583,7 +583,7 @@ private Map _createLinkedMeshVariable(String meshHubId, String meshName) {
 
     // Confirmed unlinked is a definite failure; a thrown GET the read-back could not settle is unknown.
     if (linked == false || (linked == null && linkThrew != null)) {
-        return _meshLinkFailure("the shared variable (hub ${meshHubId}, name ${meshName})", "availableLinkedHubVariables", linked, linkThrew)
+        return _meshLinkFailure("variables", "the shared variable (hub ${meshHubId}, name ${meshName})", "availableLinkedHubVariables", linked, linkThrew)
     }
 
     // Could not prove linked OR not-linked (mesh list unreadable) -- warn, don't fail.

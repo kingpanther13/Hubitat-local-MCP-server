@@ -3705,7 +3705,7 @@ private Map _createLinkedMeshDevice(String meshHubId, String meshDeviceId) {
 
     // Confirmed unlinked is a definite failure; a thrown GET the read-back could not settle is unknown.
     if (linked == false || (linked == null && linkThrew != null)) {
-        return _meshLinkFailure("the shared device (hub ${meshHubId}, device ${meshDeviceId})", "availableLinkedDevices", linked, linkThrew)
+        return _meshLinkFailure("device", "the shared device (hub ${meshHubId}, device ${meshDeviceId})", "availableLinkedDevices", linked, linkThrew)
     }
 
     // Could not prove linked OR not-linked (mesh list unreadable / ambiguous) -- warn, don't fail.

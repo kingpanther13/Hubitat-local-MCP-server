@@ -8363,26 +8363,34 @@ def hubInternalGet(String path, Map query = null, int timeout = 30, boolean isRe
 // One reader for /hub2/hubMeshJson: parses it ONCE and returns the whole Map (or null when the
 // endpoint is unreachable, the body is empty/unparseable, or it is not a JSON object). Callers pull
 // the localLinked*/availableLinked*/sharedHubVariables sections off a single snapshot, so a link
-// read-back attempt fetches once instead of once per section. Generic cross-domain helper (devices,
-// variables and hub_get_hub_mesh) -- lives in main per the helper-placement rule.
-private Map _meshJson() {
-    try {
-        def raw = hubInternalGet("/hub2/hubMeshJson")
-        if (!raw?.trim()) return null
-        def parsed = new groovy.json.JsonSlurper().parseText(raw)
-        return (parsed instanceof Map) ? parsed : null
-    } catch (Exception e) {
-        mcpLog("warn", "server", "Could not read Hub Mesh JSON (/hub2/hubMeshJson): ${e.message}")
+// read-back attempt fetches once instead of once per section. `why` receives the reason for a null.
+// Shared by several libraries, so it lives in main.
+private Map _meshJson(List why = null) {
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    def read = {
+        String problem
+        try {
+            def raw = hubInternalGet("/hub2/hubMeshJson")
+            def parsed = raw?.trim() ? new groovy.json.JsonSlurper().parseText(raw) : null
+            if (parsed instanceof Map) return parsed
+            problem = raw?.trim() ? "the answer is not a JSON object" : "empty answer"
+        } catch (Exception e) {
+            problem = (e.message ?: e.toString()).take(300)
+        }
+        mcpLog("warn", "server", "Could not read Hub Mesh JSON (/hub2/hubMeshJson): ${problem}")
+        why?.add(problem)
         return null
     }
+    return read()
 }
 
 // Failure result for a Hub Mesh device or variable link: linked=false is a proven no-op, null is unknown.
-private Map _meshLinkFailure(String what, String listKey, Boolean linked, String threw) {
+// The caller has already logged a hub call that threw.
+private Map _meshLinkFailure(String component, String what, String listKey, Boolean linked, String threw) {
     String error = linked == false ?
         "Linking ${what} did not take: ${threw ? "the hub call errored (${threw}) and" : 'the hub accepted the request but'} ${listKey} still shows linkedLocally=false." :
         "Hub call errored linking ${what}: ${threw}"
-    mcpLogError("server", error, null)
+    if (!threw) mcpLogError(component, error)
     return [success: false, error: error,
             note: (linked == false ? "" : "The link MAY have applied (a read timeout can fire after the hub commits); verify with hub_get_hub_mesh before retrying. ") +
                   "This is usually transient: Hub Mesh takes time to re-establish a peer connection after that peer reboots or updates. " +

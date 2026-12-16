@@ -16201,13 +16201,17 @@ def updated() {}
         assert len(page["hubList"]) == len(res["hubList"]), \
             "a cursor page dropped hubList"
         assert len(page["availableLinkedDevices"]) <= 50, "a cursor page is longer than 50 rows"
-        try:
-            self.client.call_tool("hub_get_hub_mesh", {"cursor": "abc"})
-        except McpError as exc:
-            assert "nextcursor" in str(exc).lower(), f"bad cursor: unexpected rejection {exc}"
-        else:
-            raise AssertionError("hub_get_hub_mesh(cursor='abc') must be rejected")
-
+        longest = max(len(v) for k, v in res.items()
+                      if isinstance(v, list) and k.startswith(("shared", "localLinked", "availableLinked")))
+        assert page.get("nextCursor") == ("50" if longest > 50 else None), \
+            f"longest list has {longest} rows but nextCursor is {page.get('nextCursor')!r}"
+        for cursor, needle in (("abc", "nextcursor"), ("999999", "out of range")):
+            try:
+                self.client.call_tool("hub_get_hub_mesh", {"cursor": cursor})
+            except McpError as exc:
+                assert needle in str(exc).lower(), f"cursor {cursor!r}: unexpected rejection {exc}"
+            else:
+                raise AssertionError(f"hub_get_hub_mesh(cursor={cursor!r}) must be rejected")
 
     @test("system_tools")
     def test_hub_mesh_update_validation(self) -> None:
@@ -16227,16 +16231,6 @@ def updated() {}
             assert after["fullRefreshInterval"] == before["fullRefreshInterval"], f"interval changed: {after}"
         else:
             print(f"    [E2E-GAP] current interval {before.get('fullRefreshInterval')!r} is not settable; no round-trip")
-        # Which refusal comes first depends on whether the hub has a backup under 24 hours old.
-        try:
-            detail = self.client.call_tool("hub_update_hub_mesh", {
-                "migrateLinkedDevices": {"sourceHubId": "e2e-no-such-hub", "targetHubId": "e2e-no-such-hub"},
-                "confirm": True})
-        except McpError as exc:
-            assert "migrationSourceHubs" in str(exc) or "BACKUP REQUIRED" in str(exc), \
-                f"unknown migrate hub: unexpected rejection {exc}"
-        else:
-            raise AssertionError(f"migrating from an unknown hub must be rejected, got: {detail}")
         for args, needle, label in (
             # Each needle is the value check's own wording, which an unknown-argument refusal
             # naming the parameter would not carry.
@@ -16246,9 +16240,14 @@ def updated() {}
             ({"peerHubId": "12"}, "must be provided TOGETHER", "peerHubId without peerToken"),
             ({"enabled": "true"}, "enabled must be a boolean", "non-boolean enabled"),
             ({"alwaysFetchOnFullRefresh": "true"}, "alwaysFetchOnFullRefresh must be a boolean", "non-boolean always-fetch"),
-            # The maintenance actions take only true, and the two destructive ones need confirm.
-            # Each is refused before any change; the two unknown ids read the mesh lists first.
+            # refreshNow, reconnect and regenerateToken take only true; regenerateToken and
+            # migrateLinkedDevices need confirm and a recent backup, which the suite makes at startup.
+            # Each is refused before any change; the unknown ids read the mesh lists first.
             ({"refreshNow": False}, "refreshNow=false does nothing", "refreshNow false"),
+            ({"reconnect": False}, "reconnect=false does nothing", "reconnect false"),
+            ({"regenerateToken": False}, "regenerateToken=false does nothing", "regenerateToken false"),
+            ({"migrateLinkedDevices": {"sourceHubId": "e2e-no-such-hub", "targetHubId": "e2e-no-such-hub"},
+              "confirm": True}, "is not in this hub's migrationSourceHubs", "unknown migrate hub"),
             ({"regenerateToken": True}, "must set confirm=true", "regenerateToken without confirm"),
             ({"migrateLinkedDevices": {"sourceHubId": "a", "targetHubId": "b"}}, "must set confirm=true",
              "migrateLinkedDevices without confirm"),
@@ -16269,6 +16268,9 @@ def updated() {}
                 assert needle.lower() in str(exc).lower(), \
                     f"{label}: expected '{needle}' in the rejection, got: {exc}"
                 continue
+            if "modeHubId" in args:
+                # The hub stores an id it does not know, so put the old one back.
+                self.client.call_tool("hub_update_hub_mesh", {"modeHubId": before.get("modeHubId") or "none"})
             raise AssertionError(
                 f"{label}: hub_update_hub_mesh({args}) must be rejected by validation, got: {detail}")
 

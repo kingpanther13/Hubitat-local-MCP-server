@@ -717,6 +717,8 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         then:
         result.success == false
         result.error.contains('did not take')
+        result.error.contains('availableLinkedDevices still shows linkedLocally=false')
+        !result.note.contains('MAY have applied')
         and: 'the note leads with the transient re-establish/retry guidance, with the peer-token store as the persistent-cause fallback'
         result.note.toLowerCase().contains('retry')
         result.note.toLowerCase().contains('re-establish')
@@ -754,6 +756,7 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         then:
         result.success == false
         result.error.contains('linking the shared device')
+        result.error.contains('Hub API 500')
         result.note.contains('MAY have applied')
         result.note.contains('hub_get_hub_mesh')
     }
@@ -775,6 +778,8 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         then:
         result.success == false
         result.error.contains('did not take')
+        result.error.contains('Hub API 500')
+        !result.note.contains('MAY have applied')
     }
 
     def "toolCreateDevice rejects mixing deviceTypeId with the meshSource pair"() {
