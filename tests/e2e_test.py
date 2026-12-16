@@ -9275,7 +9275,8 @@ def updated() {}
         success:false with its text. A delete that was sent but whose jobs list could not be read back
         is never sent again: the owner's jobs list is polled read-only until it is empty, and the result
         is marked confirmedByReadBack, with the result's jobIdsBefore (the jobs the delete targeted) as its
-        deletedJobIds."""
+        deletedJobIds. A delete whose own request failed (requestError) is returned as it is: an empty list
+        does not prove it worked."""
         result: dict = {}
         for _ in range(5):
             try:
@@ -9285,7 +9286,7 @@ def updated() {}
             if "still in progress" not in str(result.get("error", "")) or "was sent" in str(result.get("error", "")):
                 break
             time.sleep(2)
-        if "was sent" in str(result.get("error", "")):
+        if "was sent" in str(result.get("error", "")) and not result.get("requestError"):
             owner = {k: str(args[k]) for k in ("appId", "deviceId") if k in args}
             for _ in range(10):
                 time.sleep(3)

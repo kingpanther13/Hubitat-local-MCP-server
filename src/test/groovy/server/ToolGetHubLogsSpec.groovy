@@ -998,6 +998,13 @@ class ToolGetHubLogsSpec extends ToolSpecBase {
         then: '5 valid + 2 unparseable = 7 total entries returned'
         result.entries.size() == 7
         result.timeFilterUnparseable == 2
+
+        when: 'the same window as a summary'
+        def summary = script.toolGetHubLogs([since: '2024-01-15T00:00:00Z', summary: true])
+
+        then: 'its counts include the 2 rows and say so'
+        summary.matched == 7
+        summary.timeFilterUnparseable == 2
     }
 
     def "timeFilterUnparseable is absent from response when no time filter is active"() {

@@ -1340,7 +1340,7 @@ private Map _deleteOwnerJobs(Map args, String idKey) {
         if (after.state != "ready") {
             String reason = after.state == "failed" ? "the Logs page read failed: ${after.error}" : "the Logs page read is still in progress"
             return out + [jobIdsBefore: before.ids, error: "The delete request was sent (${sent}), but the jobs list could not be read back: ${reason}.".toString(),
-                          note: "Do not repeat the delete. Read ${check} in a few seconds; an empty list confirms it.".toString()]
+                          note: "Do not repeat the delete. Read ${check} in a few seconds; ${out.requestError != null ? "a job no longer listed may have run instead, so an empty list does not prove the delete worked" : "an empty list confirms it"}.".toString()]
         }
         // A job listed again with the same next run time was not deleted. One listed again with another time was
         // scheduled again by its owner if its old time is still ahead; if that time has passed, the job may just
@@ -1407,11 +1407,11 @@ private Map _deleteHubLogData(String mode) {
         _logsJsonInvalidate()
         // A kept past-log read would serve the deleted rows, and a read still in flight with no caller
         // waiting on it could publish them; a slot a caller is waiting on stays for that caller only, and a
-        // device read stays.
+        // device read (the only kind with a scope) stays, pending or finished.
         if (past) {
             synchronized (NATIVE_LOG_SNAPSHOTS) {
-                NATIVE_LOG_SNAPSHOTS.keySet().removeAll(NATIVE_LOG_SNAPSHOTS.findAll { k, v -> v instanceof Map && v.work == null && !v.readers }.keySet())
-                NATIVE_LOG_SNAPSHOTS.each { k, v -> if (v instanceof Map && v.work == null) v.deleted = true }
+                NATIVE_LOG_SNAPSHOTS.keySet().removeAll(NATIVE_LOG_SNAPSHOTS.findAll { k, v -> v instanceof Map && v.scope == null && !v.readers }.keySet())
+                NATIVE_LOG_SNAPSHOTS.each { k, v -> if (v instanceof Map && v.scope == null) v.deleted = true }
             }
         }
     }

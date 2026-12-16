@@ -3322,6 +3322,22 @@ class ToolManageLogsSpec extends ToolSpecBase {
         !result.containsKey('remainingJobIds')
     }
 
+    def "hub_delete_logs does not call an empty jobs list proof when the delete request itself failed"() {
+        given:
+        boolean sent = false
+        hubGet.register('/logs/json') { params -> if (sent) throw new RuntimeException('page down'); jobsPage(['app40Once.run']) }
+        hubGet.register('/hub/advanced/deleteAppJobs/40') { params -> sent = true; throw new RuntimeException('Read timed out') }
+
+        when:
+        def result = script.toolDeleteLogs([mode: 'scheduledJobs', appId: 40, confirm: true])
+
+        then:
+        result.success == false
+        result.requestError == 'Read timed out'
+        result.jobIdsBefore == ['app40Once.run']
+        result.note == "Do not repeat the delete. Read hub_get_logs(mode='scheduledJobs', appId='40') in a few seconds; a job no longer listed may have run instead, so an empty list does not prove the delete worked."
+    }
+
     def "hub_delete_logs sends no owner delete when the jobs list cannot be read first"() {
         given:
         hubGet.register('/logs/json') { params -> throw new RuntimeException('boom') }
@@ -3376,7 +3392,7 @@ class ToolManageLogsSpec extends ToolSpecBase {
         hubGet.register('/hub/advanced/deletePastLogs') { params -> sent << params; 'done, reboot hub to restart logging' }
         Map snapshots = scriptStaticField('NATIVE_LOG_SNAPSHOTS') as Map
         snapshots.put('1:all:', [at: 0L, pending: false, fetchId: 'f1', text: '[]', readers: 0])
-        snapshots.put('1:device:5', [at: 0L, pending: false, fetchId: 'f2', work: [tool: 'hub_get_device_health'], readers: 0])
+        snapshots.put('1:device:5', [at: 0L, pending: false, fetchId: 'f2', text: '{}', scope: 's', readers: 0])
         snapshots.put('1:app:42', [at: 0L, pending: true, fetchId: 'f3', readers: 0])
         snapshots.put('1:app:43', [at: 0L, pending: true, fetchId: 'f4', readers: 1])
 
@@ -3481,14 +3497,16 @@ class ToolManageLogsSpec extends ToolSpecBase {
         Map snapshots = scriptStaticField('NATIVE_LOG_SNAPSHOTS') as Map
         snapshots.put('1:all:', [at: 0L, pending: false, fetchId: 'f1', text: '[]', readers: 0])
         snapshots.put('1:app:42', [at: 0L, pending: true, fetchId: 'f3', readers: 0])
-        snapshots.put('1:device:5', [at: 0L, pending: true, fetchId: 'f2', work: [tool: 'hub_get_device'], readers: 0])
+        snapshots.put('1:device:5', [at: 0L, pending: true, fetchId: 'f2', work: [tool: 'hub_get_device'], scope: 's', readers: 0])
+        snapshots.put('1:device:6', [at: 0L, pending: false, fetchId: 'f4', text: '{}', scope: 's', readers: 0])
 
         when:
         def result = script.toolDeleteLogs([mode: 'past', confirm: true])
 
-        then:
+        then: 'a device read stays replayable, pending or finished (a finished one no longer has work)'
         result.success == false
-        snapshots.keySet() == ['1:device:5'] as Set
+        snapshots.keySet() == ['1:device:5', '1:device:6'] as Set
+        !snapshots.values().any { it.deleted }
 
         cleanup:
         snapshots.clear()
