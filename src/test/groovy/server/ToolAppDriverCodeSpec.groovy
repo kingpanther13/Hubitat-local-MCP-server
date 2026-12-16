@@ -3828,7 +3828,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         and: 'failure is reported, original manifest entry preserved for retry'
         result.success == false
         result.error.contains('bad code')
-        result.message.contains('Check the live source') && result.message.contains('hub_get_backup')
+        result.note.contains('Check the live source') && result.note.contains('hub_get_backup')
         backupIndex.containsKey('driver_88')
     }
 
@@ -3887,8 +3887,38 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         then: 'failure is reported and the backup entry is preserved for retry'
         result.success == false
         result.error.contains('Empty response from /app/saveOrUpdateJson')
-        result.message.contains('Check the live source') && result.message.contains('hub_get_backup')
+        result.note.contains('Check the live source') && result.note.contains('hub_get_backup')
         backupIndex.containsKey('app_99')
+    }
+
+    @spock.lang.Unroll
+    def "a source restore answered with #label has outcome #outcome and the undo key only when unconfirmed"() {
+        given:
+        enableWrite()
+        backupIndex = ['app_99': [type: 'app', id: '99', fileName: 'mcp-backup-app-99.groovy', version: 4, timestamp: 1_234_000_000_000L, sourceLength: 50]]
+        stubSourceFiles(['mcp-backup-app-99.groovy': 'old source v4'.getBytes('UTF-8')])
+        hubGet.register('/app/ajax/code') { params -> '{"status": "ok", "version": 9, "source": "current source on hub"}' }
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> reply.call() }
+
+        when:
+        def result = script.toolRestoreItemBackup([backupKey: 'app_99', confirm: true])
+
+        then:
+        result.success == false
+        result.outcome == outcome
+        result.error.contains(error)
+        (result.preRestoreBackup != null) == (outcome == 'unknown')
+        result.preRestoreBackup == null || backupIndex.containsKey(result.preRestoreBackup)
+        result.note.contains('may have been restored') == (outcome == 'unknown')
+
+        where:
+        label           | reply                                                                                | outcome   | error
+        'no answer'     | { throw new SocketTimeoutException('Read timed out') }                               | 'unknown' | 'Read timed out'
+        'an HTTP 500'   | { throw new support.HubHttpException(500, 'Server Error', [message: 'broke']) }      | 'unknown' | 'broke'
+        'an empty body' | { null }                                                                             | 'unknown' | 'Empty response'
+        'an HTML page'  | { [_unparseable: true, message: 'hub returned a non-JSON body'] }                    | 'unknown' | 'non-JSON'
+        'an HTTP 403'   | { throw new support.HubHttpException(403, 'Forbidden', [message: 'not allowed']) }   | null      | 'not allowed'
+        'a compile error' | { [success: false, message: 'boom on line 1'] }                                    | null      | 'boom on line 1'
     }
 
     def "hub_restore_backup self-restore treats an empty response as assumed success and stashes lastSelfDeploy"() {

@@ -1204,6 +1204,78 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         'backup asked for, test failed'       | [testNetworkBackup: true, confirm: true]                                                  | true   | 'Nothing was saved. No backup was created.'                   | true
     }
 
+    @Unroll
+    def "a network-share save answered with #label has outcome #outcome"() {
+        given:
+        backupStubs()
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null ->
+            path.endsWith('updateBackupSchedule') ? [success: true] : reply.call()
+        }
+
+        when:
+        def r = script.toolCreateHubBackup([schedule: [hour: 3], networkBackup: [networkPath: '//n/b'], confirm: true])
+
+        then:
+        r.success == false
+        r.outcome == outcome
+        r.note.startsWith('Saved: the backup schedule. No backup was created.')
+        r.note.contains('share settings may have been saved') == (outcome == 'unknown')
+        !r.toString().contains('secret')
+
+        where:
+        label              | reply                                                   | outcome
+        'no answer'        | { throw new SocketTimeoutException('Read timed out') }  | 'unknown'
+        'an HTTP 500'      | { throw new FakeHttpException(500) }                    | 'unknown'
+        'an HTML page'     | { [_unparseable: true] }                                | 'unknown'
+        'an empty body'    | { null }                                                | 'unknown'
+        'an HTTP 403'      | { throw new FakeHttpException(403) }                    | null
+        'a hub refusal'    | { [success: false, message: 'denied'] }                 | null
+    }
+
+    def "a database backup on the same call still reports the share settings and test"() {
+        given:
+        backupStubs()
+        settingsMap.enableDeveloperMode = true
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null -> [success: true, message: 'Connection successful'] }
+
+        when:
+        def r = script.toolCreateHubBackup([testNetworkBackup: true, mock: true, confirm: true])
+
+        then:
+        r.success == true
+        r.networkBackup.test == [success: true, message: 'Connection successful']
+        !r.networkBackup.containsKey('password')
+    }
+
+    def "a database backup that cannot start still says which settings were saved"() {
+        given:
+        backupStubs()
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null -> [success: true] }
+        script.metaClass.asynchttpGet = { String handler, Map params -> throw new RuntimeException('no async') }
+
+        when:
+        def r = script.toolCreateHubBackup([schedule: [hour: 3], networkBackup: [networkPath: '//n/b'], confirm: true])
+
+        then:
+        r.success == false
+        r.error.contains('no async')
+        r.scheduleUpdated == true
+        r.networkBackup.networkPath == '//n/b'
+    }
+
+    def "a networkBackup text field of another type is refused before any hub call"() {
+        given:
+        backupStubs()
+
+        when:
+        script.toolCreateHubBackup([networkBackup: [networkPath: [a: 1], password: 5], scheduleOnly: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message == 'networkBackup networkPath, password must be a string.'
+        hubGet.calls.isEmpty()
+    }
+
     def "an unknown networkBackup field is refused before anything is written"() {
         given:
         backupStubs()
@@ -2109,20 +2181,29 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         !hubGet.calls.any { it.path == '/hub2/restoreUploadedBackup' }
     }
 
-    def "a restore the hub answers with an HTTP error is a definite refusal"() {
+    @Unroll
+    def "a whole-hub restore answered with #label has outcome #outcome"() {
         given:
         enableWrite()
         hubGet.register('/hub2/localBackups') { p -> '[{"name":"db.lzf","fullBackup":false}]' }
-        hubGet.register('/hub2/restoreLocalBackup') { p -> throw new FakeHttpException(500) }
+        hubGet.register('/hub2/restoreLocalBackup') { p -> reply.call() }
 
         when:
         def r = script.toolRestoreItemBackup([scope: 'hub_local', fileName: 'db.lzf', confirm: true])
 
         then:
         r.success == false
-        r.outcome == null
-        r.error.contains('refused')
-        r.note.contains('Nothing was restored')
+        r.outcome == outcome
+        r.error.contains(error)
+        r.note.contains('Nothing was restored') == (outcome == null)
+        r.note.contains('Do not resend') == (outcome == 'unknown')
+
+        where:
+        label         | reply                                     | outcome   | error
+        'an HTTP 403' | { throw new FakeHttpException(403) }      | null      | 'refused'
+        'an HTTP 500' | { throw new FakeHttpException(500) }      | 'unknown' | 'not confirmed'
+        'no body'     | { '' }                                    | 'unknown' | 'not readable'
+        'an HTML page' | { '<html>login</html>' }                 | 'unknown' | 'not readable'
     }
 
     @Unroll

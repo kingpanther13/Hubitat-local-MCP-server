@@ -308,8 +308,8 @@ Exception: `toolCreateHubBackup` checks `confirm` directly without requiring a p
 - `hub_list_backups` — lists all backups with metadata (type, id, version, age, size) and direct download URLs
 - `hub_get_backup` — retrieves full source code from a backup via `downloadHubFile()` by key (e.g., `app_123`); returns source inline for files ≤60KB, otherwise provides download URL
 - `hub_restore_backup` — reads backup via `downloadHubFile()` and writes the source through the hub's save endpoint directly (requires the Write master); for app/driver/library restores, first captures the current source under a distinct pre-restore key (returned as `preRestoreBackup` / `undoHint`). A failed required capture aborts before saving. Only an already-matching retry may succeed without verified undo, with `undoAvailable=false` and a warning. Libraries are saved through `/library/saveOrUpdateJson`. Rule snapshots use their own replay path
-- Every tool response includes `howToRestore` and `manualRestore` instructions for user recovery without MCP
-- All operations are fully local — no cloud involvement
+- `hub_list_backups` and `hub_get_backup` results say how to restore, with and without MCP
+- Code and rule backups stay on the hub; only the whole-hub scopes reach the Hubitat cloud or a `backupUrl`
 
 **File Manager Tools** (4 tools):
 - `hub_list_files` — lists files via `/hub/fileManager/json` internal API endpoint (size and date as numbers, free space, backup inclusion, one `downloadUrlBase`), optionally narrowed by a `filter` name substring or a `folder` (letters, digits, underscore and hyphen; no spaces or dots: the hub cannot create or list such a folder); available under the Read master

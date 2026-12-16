@@ -1311,7 +1311,7 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         result.success == false
         result.error.contains("'mcp-backup-app-6.groovy'")
         result.backupKey == 'app_6'
-        result.suggestion.contains('File Manager')
+        result.note.contains('File Manager')
     }
 
     @spock.lang.Unroll
@@ -1334,7 +1334,7 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         inner.success == false
         inner.error.contains("'mcp-backup-app-6.groovy'")
         inner.backupKey == 'app_6'
-        inner.suggestion.contains('File Manager')
+        inner.note.contains('File Manager')
 
         where:
         useGateways << [true, false]
@@ -1357,6 +1357,22 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         result.source == null
         result.message.contains('60001')
         result.manualDownload.contains('mcp-backup-driver-9.groovy')
+    }
+
+    def "hub_get_backup measures a quote-heavy source as it is sent, so the download link survives"() {
+        given: 'under 60000 characters, but every quote grows each time the response is escaped'
+        backupIndex = ['rm-rule_5_1': [type: 'rm-rule', id: '5', fileName: 'mcp-rm-backup-5.json', timestamp: 1_234_000_000_000L, sourceLength: 0]]
+        script.metaClass.downloadHubFile = { String fileName -> ('"a":1,' * 9000).getBytes('UTF-8') }
+
+        when:
+        def response = mcpDriver.callTool('hub_get_backup', [backupKey: 'rm-rule_5_1'])
+
+        then:
+        def inner = mcpDriver.parseInner(response)
+        !inner.containsKey('responseTooLarge')
+        inner.sourceTooLargeForResponse == true
+        !inner.containsKey('source')
+        inner.manualDownload.contains('mcp-rm-backup-5.json')
     }
 
     @spock.lang.Unroll

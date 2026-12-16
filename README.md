@@ -290,7 +290,7 @@ The server has 109 tools total. To keep the MCP `tools/list` manageable, **13 co
 
 | Tool | Description |
 |------|-------------|
-| `hub_create_backup` | Create a hub database, full local or cloud backup (admin writes require a recent local one) |
+| `hub_create_backup` | Create a hub database, full local or cloud backup (destructive tools require a local one within 24 hours) |
 | `hub_update_firmware` | Install the hub's pending platform/firmware update (version/update reads fold into `hub_get_info`) |
 | `hub_report_issue` | Generate comprehensive diagnostic report |
 
@@ -518,7 +518,7 @@ Source code is automatically backed up before any modify/delete operation.
 |------|-------------|
 | `hub_list_backups` | List backups. Default `scope=source` lists auto-created code and rule backups; `scope=hub_local`/`hub_cloud`/`hub`/`all` lists whole-hub database backups and the automatic-backup schedule (cloud password never returned) (also in `hub_read_apps_code`) |
 | `hub_get_backup` | Retrieve source from a code backup (also in `hub_read_apps_code`) |
-| `hub_restore_backup` | Restore an app, driver or library to its backed-up version. Rule snapshots (incl. Visual Rules) recreate a deleted rule. |
+| `hub_restore_backup` | Restore an app, driver or library to its backed-up version. Rule snapshots (incl. Visual Rules) restore a rule in place or recreate a deleted one. The `hub_local`, `hub_cloud` and `hub_uploaded` scopes restore the whole hub database and reboot the hub. |
 | `hub_delete_backup` | Delete a whole-hub database backup (`scope`: hub_local or hub_cloud) |
 
 Whole-hub backup *creation* is the flat core tool `hub_create_backup`.

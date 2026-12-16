@@ -559,7 +559,7 @@ class RetainedStateCloseoutSpec extends ToolSpecBase {
         fetched.success == false
         fetched.error.contains('pending deletion')
         fetched.error.contains('could not be recovered')
-        fetched.hint.contains('retry')
+        fetched.note.contains('retry')
         script._itemBackupManifest().app_99.deletePending == true
         restored.success == false
         restored.error.contains('pending deletion')

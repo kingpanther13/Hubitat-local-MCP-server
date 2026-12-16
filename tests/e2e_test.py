@@ -2853,7 +2853,13 @@ class TestRunner:
                                   "schedule.localBackupFrequency must be one of")
         self._expect_tool_refusal("hub_create_backup", {"cloudDownload": {"path": "p"}},
                                   "cloudDownload needs {path, cloudBackupPassword")
+        self._expect_tool_refusal("hub_create_backup", {"cloudDownload": {
+            "path": "p", "cloudBackupPassword": "x", "part": "zwave"}}, "cloudDownload.part must be 'database' or 'files'")
+        self._expect_tool_refusal("hub_create_backup", {"cloudDownload": "p"}, "cloudDownload must be an object")
+        self._expect_tool_refusal("hub_create_backup", {"schedule": {"cloudBackupPassword": 5}, "scheduleOnly": True},
+                                  "schedule.cloudBackupPassword must be a string")
         self._expect_tool_refusal("hub_create_backup", {"mockEpoch": 1}, "mockEpoch applies only with mock=true")
+        self._expect_tool_refusal("hub_create_backup", {"mock": True, "mockEpoch": "soon"}, "mockEpoch must be a whole number")
         self._expect_tool_refusal("hub_create_backup", {"cloud": True}, "cloud=true uploads a new backup")
 
     def _get_rooms_catalog(self) -> dict:
@@ -15300,20 +15306,21 @@ def updated() {}
         # Firmware 2.5.2 full-backup fields, and the network-share settings without a password.
         assert "hasFullLocalBackup" in sched, f"schedule lacks the 2.5.2 full-backup fields: {sorted(sched)}"
         nb = listing.get("networkBackup")
-        if self._hub_fw_at_least("2.5.2"):
-            # The hub serves the share settings only with full local backups.
-            if sched.get("hasFullLocalBackup") is True:
-                assert isinstance(nb, dict) and set(nb) == {"enabled", "networkPath", "username", "passwordSet"}, \
-                    f"networkBackup settings unreadable on a hub with full local backups: {nb}"
-            elif sched.get("hasFullLocalBackup") is False:
-                assert isinstance(nb, dict) and nb.get("available") is False, \
-                    f"a hub without full local backups must say network backups are unavailable: {nb}"
+        # The hub serves the share settings only with full local backups.
+        if sched.get("hasFullLocalBackup") is True:
+            assert isinstance(nb, dict) and set(nb) == {"enabled", "networkPath", "username", "passwordSet"}, \
+                f"networkBackup settings unreadable on a hub with full local backups: {nb}"
+        elif sched.get("hasFullLocalBackup") is False:
+            assert isinstance(nb, dict) and nb.get("available") is False, \
+                f"a hub without full local backups must say network backups are unavailable: {nb}"
         assert not any("networkBackup" in str(e) for e in listing.get("hubBackupErrors") or []), \
             f"a network-share read must not mark the listing partial: {listing.get('hubBackupErrors')}"
         self._expect_tool_refusal("hub_create_backup", {"cloudDownload": {"path": "p", "cloudBackupPassword": "x"}, "full": True},
                                   "cloudDownload runs on its own")
         self._expect_tool_refusal("hub_create_backup", {"networkBackup": {"share": "x"}, "scheduleOnly": True},
                                   "Unknown networkBackup field")
+        self._expect_tool_refusal("hub_create_backup", {"networkBackup": {"networkPath": {"a": 1}}, "scheduleOnly": True},
+                                  "networkBackup networkPath must be a string")
         # scope=source must NOT carry a schedule block.
         src = self.client.call_tool("hub_manage_backup", {"tool": "hub_list_backups", "args": {}})
         assert "schedule" not in src, f"scope=source should not carry a schedule block: {sorted(src.keys())}"

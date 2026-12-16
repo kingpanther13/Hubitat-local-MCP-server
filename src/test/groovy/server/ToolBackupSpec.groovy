@@ -368,6 +368,8 @@ class ToolBackupSpec extends ToolSpecBase {
         r.error.contains(error)
         r.note.contains(note)
         r.note.contains('Nothing was changed') == (outcome == null)
+        r.backupCreated == false
+        r.note.startsWith('No backup was created.')
         triggers.isEmpty()
 
         where:
@@ -462,12 +464,18 @@ class ToolBackupSpec extends ToolSpecBase {
         given:
         settingsMap.enableWrite = true
         stateMap.remove('lastBackupTimestamp')
+        def timeouts = []
+        script.metaClass.hubInternalGet = { String p, Map q = [:], Integer t = 30 ->
+            if (p == '/hub/cloud/triggerBackupWithStatus') timeouts << t
+            hubGet.call(p, q)
+        }
         hubGet.register('/hub/cloud/triggerBackupWithStatus') { params -> CLOUD_OK }
 
         when:
         def r = script.toolCreateHubBackup([cloud: true, confirm: true])
 
-        then:
+        then: 'the hub answers only when the upload ends'
+        timeouts == [300]
         r.success == true
         r.cloud == true
         r.message == 'Backup completed successfully.'
@@ -994,26 +1002,27 @@ class ToolBackupSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "a cloud delete with #label is an unknown outcome"() {
+    def "a #scope delete with #label is an unknown outcome"() {
         given:
         enableWrite()
-        hubGet.register('/hub2/deleteCloudBackup') { params -> reply.call() }
+        ['/hub2/deleteLocalBackup', '/hub2/deleteCloudBackup'].each { p -> hubGet.register(p) { params -> reply.call() } }
 
         when:
-        def r = script.toolDeleteHubBackup([scope: 'hub_cloud', path: 'cloud/abc.lzf', confirm: true])
+        def r = script.toolDeleteHubBackup([scope: scope, fileName: 'local-1.lzf', path: 'cloud/abc.lzf', confirm: true])
 
         then:
         r.success == false
         r.outcome == 'unknown'
-        r.note.contains("hub_list_backups(scope='hub_cloud')")
+        r.note.contains("hub_list_backups(scope='${scope}')")
         !r.note.contains('Nothing was deleted')
 
         where:
-        label         | reply
-        'no answer'   | { throw new SocketTimeoutException('Read timed out') }
-        'an HTTP 500' | { throw new support.HubHttpException(500, 'Server Error') }
-        'empty body'  | { '' }
-        'an HTML page' | { '<html>login</html>' }
+        [scope, label, reply] << [['hub_local', 'hub_cloud'], [
+            ['no answer', { throw new SocketTimeoutException('Read timed out') }],
+            ['an HTTP 500', { throw new support.HubHttpException(500, 'Server Error') }],
+            ['an empty body', { '' }],
+            ['an HTML page', { '<html>login</html>' }]
+        ]].combinations().collect { [it[0], it[1][0], it[1][1]] }
     }
 
     def "a cloud delete the hub refuses with an HTTP error says nothing was deleted"() {
