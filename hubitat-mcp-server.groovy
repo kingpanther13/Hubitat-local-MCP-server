@@ -5576,9 +5576,8 @@ private def _redactAccessTokens(value) {
         // masked whole to the access-token marker, a password marker in it or as all of it included, so a value that only
         // starts with marker text shows nothing after it. A value
         // starting with $ is a Groovy expression in source code (${state.accessToken}), never a token, and masking it
-        // would break the source if it were written back. Tags a value is wrapped in (access_token=<b>X</b>) stay,
-        // and a link's own address is searched for its token.
-        String masked = text.replaceAll(/(?i)(access_?token=(?:(?:<(?!(?:br|hr|img|input)\b|[^<>]*[?&;#][^=&;\s"'<>#?]+=)\w[^<>]*>){1,8}(?=[^<>]*<\/))?)(?!\*\*\*redacted \(access token\)\*\*\*(?:[&\s"'<>#]|$)|\$)(?:\*\*\*redacted \((?:access token|password)\)\*\*\*|[^&\s"'<>#])++/, '$1' + marker)
+        // would break the source if it were written back.
+        String masked = text.replaceAll(/(?i)(access_?token=)(?!\*\*\*redacted \(access token\)\*\*\*(?:[&\s"'<>#]|$)|\$)(?:\*\*\*redacted \((?:access token|password)\)\*\*\*|[^&\s"'<>#])++/, '$1' + marker)
                             .replaceAll(/(?i)("access_?token"\s*:\s*")[^"]*(")/, '$1' + marker + '$2')
         // Once clientTokens appears, every "token" string value in the text is masked: a
         // serialized clientTokens map carries each token under that key, and over-masking is safe.
@@ -10500,8 +10499,7 @@ Boolean _appStateFlag(Object value) {
  * One read of an app's App Status page (/installedapp/statusJson/<id>): appState as [{name, value}],
  * eventSubscriptions and scheduledJobs, an absent section reading as an empty list (appStateMissing marks an
  * absent appState: a gone app reads as {}, which must not read as a rule with no flags). appSettings carries each
- * setting as {name, type, value, deviceIds}, a device picker's devices in deviceIds (its value is null), reading empty
- * with appSettingsMalformed set when the page's list is absent or not a list, and
+ * setting as {name, type, value}, reading empty with appSettingsMalformed set when the page's list is absent or not a list, and
  * installedApp the app's label, red-X flag and type; the page's own installedApp also holds the app type's OAuth
  * secret, so nothing else of it is kept. With Hide
  * passwords and credentials on, an appState value whose name looks like a credential reads as the
@@ -10524,7 +10522,7 @@ Map _appStatusRead(Integer appId, Object fetched = null) {
     sections.each { key, value ->
         if (value != null && !(value instanceof List)) throw new IllegalStateException("App ${appId}'s status page returned ${key} in an unexpected shape")
     }
-    // Only rule health reads the settings (brokenRows and useST), so a malformed list reads empty and is flagged
+    // Only rule health reads the settings (the conditions in use, lock codes and useST), so a malformed list reads empty and is flagged
     // rather than failing the read.
     // An absent list is flagged too: it is settings that went unread, not an app with none ([]).
     boolean settingsMalformed = !(status.appSettings instanceof List)
@@ -10542,10 +10540,8 @@ Map _appStatusRead(Integer appId, Object fetched = null) {
         masked == row.value ? [name: row.name, value: masked] : [name: row.name, value: masked, redacted: true]
      }] + _appStatusLists(sections.eventSubscriptions, sections.scheduledJobs) + [
      appSettings: (sections.appSettings ?: []).findAll { it instanceof Map }.collect { row ->
-        def ids = row.deviceIdsForDeviceList instanceof List ? row.deviceIdsForDeviceList : []
-        if (!ids && row.deviceList instanceof Map) ids = row.deviceList.keySet().toList()
         // Masked by its type too, so a password-typed setting is masked whatever its name.
-        [name: row.name?.toString(), type: row.type?.toString(), value: _appStateMasked(row.name?.toString(), row.value, row.type?.toString()), deviceIds: ids.collect { it.toString() }]
+        [name: row.name?.toString(), type: row.type?.toString(), value: _appStateMasked(row.name?.toString(), row.value, row.type?.toString())]
      },
      installedApp: [label: status.installedApp?.label?.toString(), disabled: status.installedApp?.disabled,
                     typeName: status.installedApp?.appType?.name?.toString(), namespace: status.installedApp?.appType?.namespace?.toString()]]
@@ -10608,8 +10604,7 @@ private Object _ruleSecretsMasked(Object value, Map lock) {
         // after it is read whole. A secret value is masked up to the next '&', '#', whitespace, quote, '<' or '>', so '?'
         // and ';' inside it stay masked (psw=ab?cd, psw=ab;cd); any other value ends at the next '?' or ';', so a nested
         // URL's own query (?next=http://h/?apikey=X) is judged parameter by parameter in the same single pass, at any
-        // depth and in linear time. Tags a value is wrapped in (key=<b>X</b>, as in a
-        // device name) stay and what they hold is judged; a tag with a parameter of its own (a link's address) is scanned instead.
+        // depth and in linear time.
         String text = node.toString()
         // A URL's own password (scheme://user:password@host), run to the authority's last '@' so p@ss is masked whole; a
         // raw '/' in it cannot be told from the path, so that one stays. It runs before the parameter scan, which would otherwise end a
@@ -10620,7 +10615,7 @@ private Object _ruleSecretsMasked(Object value, Map lock) {
         String held = '\u0001'
         if (credentials) text = text.replaceAll(/([A-Za-z][\w+.\-]{0,31}:\/\/[^\s:\/@?#"'<>]*:)[^\s\/?#"'<>]+(?=@)/) { all, pre -> "${pre}${held}".toString() }
         if (credentials) {
-            def pair = text =~ /([?&;#])([^=&;\s"'<>#?]+)=(?:(?:<(?!(?:br|hr|img|input)\b|[^<>]*[?&;#][^=&;\s"'<>#?]+=)\w[^<>]*>){1,8}(?=[^<>]*<\/))?([^&;\s"'<>#?]*)/
+            def pair = text =~ /([?&;#])([^=&;\s"'<>#?]+)=([^&;\s"'<>#?]*)/
             def stop = text =~ /[&\s"'<>#]/
             StringBuilder out = new StringBuilder()
             int pos = 0
@@ -10992,40 +10987,29 @@ boolean _rmIsEditableRuleType(namespace, name) {
     return namespace?.toString() == 'hubitat' && name?.toString() in ['Rule-5.1', 'Button Rule-5.1']
 }
 
-// The rows Rule Machine's own label methods mark with a status span (**Broken Trigger**, **Broken Condition**,
-// **Broken Action**; text a user typed has no span), called without rendering the page. A marked row never makes
-// the rule broken: only broken() does, since it drives the *BROKEN* name the Automations list and the hub's own rule
-// tools go by. The marker gives the kind; an emptied device picker (tDev<id> or reltDevice<id>, rDev_<id> or
-// relDevice_<id>, <name>.<id>) only finds the row's id within it. A condition counts while Rule Machine lists it in
-// state.inUseConds, the Required Expression names it, or a ticked Conditional Trigger uses it. The labels rebuild the
-// list, so it is read after them (a list read before is stale once a batch has retargeted an action), but none of
-// them draws the Required Expression, so its conditions are added from eval 0 while useST is on. A marked kind with
-// no such picker (a deleted variable, or an action gated on a marked condition) is listed once for each marked line
-// its label draws beyond the rows found by id, with id null and that line's text, so two such rows are told apart.
-// Row text has secret URL parameters and lock codes masked (_ruleSecretsMasked). marks counts each kind's markers; loose
-// gives the kind and comparison key of each row without an id;
-// emptied lists the conditions whose device picker lost its device, in use or not.
+// The rows Rule Machine draws as broken, each read once from its own line without rendering the page: a trigger or condition
+// it draws empty (its device or variable is gone), used or not, and an action whose line carries its **Broken ...** status
+// span (text a user typed has no span). A marked row never makes the rule broken: only broken() does, since it drives the
+// *BROKEN* name the Automations list and the hub's own rule tools go by. Row text has secret URL parameters and lock
+// codes masked (_ruleSecretsMasked).
+// inUse lists the conditions in use: state.inUseConds, the Required Expression's and those of ticked Conditional Triggers.
+// emptied lists the conditions drawn empty.
 Map _rmMarkedRows(handle, Map compiled, List settings) {
     // Built in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->
-    String marker = /<span\b[^>]*>\s*\*\*Broken [^*]+\*\*\s*<\/span>/
-    // actionLabel() draws the actions page, and only it rebuilds inUseConds from nothing; it returns null while that page
-    // is left on its Disable or Enable Actions view, so the text comes from actionLabelText(), which never does.
+    // Only actionLabel() rebuilds inUseConds from nothing (a list read before is stale once a batch has retargeted an
+    // action), but it does not draw the Required Expression, so eval 0's conditions are added while useST is on.
     handle.actionLabel()
-    Map labels = [trigger: handle.triggerLabel(), condition: handle.conditionLabel(), action: handle.actionLabelText()]
-    // An empty kind draws '', so null is a label that went unread (a disabled rule gives none), not a rule with no marks.
-    if (labels.containsValue(null)) throw new IllegalStateException('they gave no text, as for a disabled rule')
-    Map marks = labels.collectEntries { kind, text -> [(kind): text.toString().findAll(marker).size()] }
     Map lock = _ruleLockParams(settings.collectEntries { [(it.name?.toString()): it.value] })
-    // Each marked line of a label as drawn (a disabled line's closing tags follow its line break and stay with it), with the
-    // key it is compared by across a write: the same line without the live values Rule Machine draws in spans of their own
-    // ("(off)", " FALSE"), which change with no edit.
-    Closure still = { String line -> line.replaceAll(/\(<span\b[^>]*>(?!\s*\*\*Broken)[^<]*<\/span>\)|<span\b[^>]*>(?!\s*\*\*Broken)[^<]*<\/span>/, '') }
-    Map lines = labels.collectEntries { kind, text ->
-        [(kind): text.toString().split(/(?i)<br\s*\/?>/)*.findAll(/[^\n]+(?:\n(?:<\/\w+>)+)?/).flatten().findAll { it =~ marker }.collect { line ->
-            [text: line, key: still.call(line)].collectEntries { name, drawn ->
-                [(name): _ruleSecretsMasked(drawn, lock)] }
-        }]
+    def rows = []
+    [trigger: compiled.capabstrue, condition: compiled.capabsfalse, action: compiled.actionList].each { kind, held ->
+        (held instanceof Map ? held.keySet() : (held ?: [])).collect { it.toString() }.sort { it.toInteger() }.each { id ->
+            def text = kind == 'action' ? handle.thisActionLabel(id) : handle.conditionLabelN(id, kind == 'trigger')
+            // A line Rule Machine does not draw went unread (a disabled rule gives none); one it draws empty is broken.
+            if (text == null) throw new IllegalStateException('they gave no text, as for a disabled rule')
+            boolean marked = kind == 'action' ? (text.toString() =~ /<span\b[^>]*>\s*\*\*Broken [^*]+\*\*\s*<\/span>/).find() : !text.toString().trim()
+            if (marked) rows << [kind: kind, id: id, text: _ruleSecretsMasked(text.toString(), lock)]
+        }
     }
     def state = handle.getState()
     List inUse = state instanceof Map && state.inUseConds != null ? state.inUseConds.toString().findAll(/\d+/) : []
@@ -11042,56 +11026,7 @@ Map _rmMarkedRows(handle, Map compiled, List settings) {
         if (binds) binds = settings.any { it.name == 'isCondTrig.' + triggerId && it.value?.toString() == 'true' }
         if (binds) inUse << setting.value.toString()
     }
-    def rows = []
-    Map keys = [:]
-    List emptied = []
-    settings.each { setting ->
-        if (!setting.type?.startsWith('capability') || setting.deviceIds) return
-        String kind = null
-        String id = null
-        ['action': /^.+\.(\d+)$/, 'condition': /^(?:rDev|relDevice)_(\d+)$/, 'trigger': /^(?:tDev|reltDevice)(\d+)$/].find { k, pattern ->
-            def match = setting.name =~ pattern
-            if (match.matches()) { kind = k; id = match.group(1) }
-            kind != null
-        }
-        // A condition whose device is gone, in use or not: an expression or action that comes to name it gets it marked.
-        if (kind == 'condition') emptied << id
-        if (kind == null || !marks.get(kind)) return
-        def stored = [trigger: compiled.capabstrue, condition: compiled.capabsfalse, action: compiled.actions].get(kind)
-        def held = kind == 'condition' ? inUse : (kind == 'action' ? compiled.actionList : (stored instanceof Map ? stored.keySet() : null))
-        if (!(id in (held ?: [])*.toString())) return
-        Map row = [kind: kind, id: id, setting: setting.name]
-        String text = _nmLineText(handle, kind, id)
-        if (text != null) {
-            row.text = _ruleSecretsMasked(text, lock)
-            keys.put(kind + id, _ruleSecretsMasked(still.call(text), lock))
-        }
-        rows << row
-    }
-    rows = rows.unique()
-    List loose = []
-    lines.each { kind, found ->
-        List free = new ArrayList(found)
-        // Each row found by id, however many of its pickers are empty, takes one line: of those that hold its text or, for
-        // text of several lines, are part of it, the closest in length (a blank row's bare marker is in every marked line).
-        // Compared without live values, as one can change between the two reads.
-        List byId = rows.findAll { it.kind == kind }.unique(false) { it.id }
-        byId.findAll { it.text }.each { row ->
-            String own = keys.get(row.kind + row.id)
-            def taken = free.findAll { it.key.contains(own) || own.contains(it.key) }.min { Math.abs(it.key.length() - own.length()) }
-            if (taken) free.remove(taken)
-        }
-        int extra = found.size() - byId.size()
-        // A marked kind whose lines went unsplit still lists one row.
-        if (extra <= 0 && marks.get(kind) && !rows.any { it.kind == kind }) extra = 1
-        for (i in 0..<Math.max(extra, 0)) {
-            rows << [kind: kind, id: null, text: i < free.size() ? free[i].text : null]
-            loose << [kind: kind, key: i < free.size() ? free[i].key : null]
-        }
-    }
-    def kinds = ['trigger', 'condition', 'action']
-    [rows: rows.sort { a, b -> kinds.indexOf(a.kind) <=> kinds.indexOf(b.kind) ?: (a.id ?: '0').toInteger() <=> (b.id ?: '0').toInteger() ?: a.setting <=> b.setting ?: a.text <=> b.text },
-     marks: marks, loose: loose, inUse: inUse, emptied: emptied]
+    [rows: rows, inUse: inUse, emptied: rows.findAll { it.kind == 'condition' }*.id]
     }.call(null)
 }
 
@@ -11115,8 +11050,8 @@ private String _rmLabelName(label) {
  * Health report for one installed app, read without rendering its page: a Rule Machine page's code rewrites the
  * rule's state on every render, so a read must not run it. A Rule Machine 5.1 rule or Button Rule answers broken
  * from its own broken() check (the one Rule Machine runs before it marks a label *BROKEN*), which sees a deleted
- * trigger device at once; its brokenRows are the rows its label methods mark, which never make it broken (Rule
- * Machine marks a condition whose device was deleted without calling the rule broken). Another Rule Machine type reports its
+ * trigger device at once; its brokenRows are the rows its line methods draw as broken, which never make it broken (a
+ * condition whose device was deleted is drawn empty without the rule being called broken). Another Rule Machine type reports its
  * compiled flag and a Visual Rule its engine's verdict. One App Status read supplies the label, the red-X flag,
  * paused, stopped, privateBoolean, the settings and the live subscription and job counts. checkErrors records a
  * read that failed, or a flag stored in a form that is not a flag: neither is evidence about the rule, but ok
@@ -12920,7 +12855,7 @@ Every action on a Rule Machine rule clicks the rule's own page button (`runActio
 
 ### hub_get_rule
 
-`hub_get_rule(ruleId, sections?, cursor?, limit?)` reads one Rule Machine rule, Button Rule or Basic Rule. It returns `health` (first), `ruleId`, `localVariables` and, for a Rule Machine 5.1 rule or Button Rule, the document hub_set_rule(operation='read') returns: `actions`, `conditions`, `triggers`, `expressions` and `settings`, all by default, or the ones named in `sections`; `sections: []` returns the health and local variables alone. An `actions` row's `label`, and the text `conditions` and `triggers` map each ID to, is Rule Machine's current text for the line, as its editor shows it; a line whose device or variable is gone carries a marker such as `**Broken Trigger**`, and a disabled rule's lines have no text (see set_rule_reference). Page one section, `localVariables` included, with `cursor` ("" first, then each `nextCursor`) and `limit` (1-100, default 50), exactly as the hub_set_rule read does (see set_rule_reference); a page of another section leaves `localVariables` out. A read over the response size cap returns `health`, then the parts that fit whole; the first that does not fit is paged (`pagedSection`, `page`, `nextCursor`: continue with `sections: [<pagedSection>]` and that cursor), the rest are listed in `omittedSections` (read each with `sections: [<name>]`, `cursor: ""`); a single row too large to send beside the health returns `success:false` with the health. A Basic Rule returns `health`, `localVariables: null` and its `settings` (the same `[{name, type, multiple, value, deviceIds}]` rows; whole, so `cursor` and `limit` are refused). Requested settings that cannot be read return `success:false` with `error`, `settingsError` and the health, for every rule type. With Hide passwords and credentials on, `settings` masks credential-named and password-typed values (`value: null`, `redacted: true`), every parameter of a lock-code custom action (setCode, whose parameters carry the PIN) the same way, and a secret-named URL query, matrix (`;`) or fragment (`#`) parameter or a URL's `user:password@` password inside a value (a password holding a raw `/` is not masked); other free-text values are not recognised. Every `settings` or `localVariables` row carrying a marker has `redacted: true`; hub_set_rule, hub_set_native_app and the form tools refuse a value that contains one. The `actions`, `conditions`, `triggers` and `expressions` sections, and a write's per-change results, are masked the same way but carry no `redacted` flag, except a variable change's `variable`, which reads like a `localVariables` row. If the rule's settings went unread, every standalone number of 4+ digits in `actions` is masked (`lockCodesNote`). A section whose masking fails reads null with `<section>Error`; read it again. A paged `localVariables` read that fails returns `success:false` with the `cursor` to retry. Any other app returns `health`, `localVariables: null` and a `note`: a Visual Rule's definition is read with hub_get_visual_rule, any other app's configuration and App Status with hub_get_app_config(includeStatus: true).
+`hub_get_rule(ruleId, sections?, cursor?, limit?)` reads one Rule Machine rule, Button Rule or Basic Rule. It returns `health` (first), `ruleId`, `localVariables` and, for a Rule Machine 5.1 rule or Button Rule, the document hub_set_rule(operation='read') returns: `actions`, `conditions`, `triggers`, `expressions` and `settings`, all by default, or the ones named in `sections`; `sections: []` returns the health and local variables alone. An `actions` row's `label`, and the text `conditions` and `triggers` map each ID to, is Rule Machine's current text for the line, as its editor shows it; a condition or trigger whose device or variable is gone reads `""`, such an action's line carries Rule Machine's marker (`**Broken Action**` or `**Broken Condition**`), and a disabled rule's lines have no text (see set_rule_reference). Page one section, `localVariables` included, with `cursor` ("" first, then each `nextCursor`) and `limit` (1-100, default 50), exactly as the hub_set_rule read does (see set_rule_reference); a page of another section leaves `localVariables` out. A read over the response size cap returns `health`, then the parts that fit whole; the first that does not fit is paged (`pagedSection`, `page`, `nextCursor`: continue with `sections: [<pagedSection>]` and that cursor), the rest are listed in `omittedSections` (read each with `sections: [<name>]`, `cursor: ""`); a single row too large to send beside the health returns `success:false` with the health. A Basic Rule returns `health`, `localVariables: null` and its `settings` (the same `[{name, type, multiple, value, deviceIds}]` rows; whole, so `cursor` and `limit` are refused). Requested settings that cannot be read return `success:false` with `error`, `settingsError` and the health, for every rule type. With Hide passwords and credentials on, `settings` masks credential-named and password-typed values (`value: null`, `redacted: true`), every parameter of a lock-code custom action (setCode, whose parameters carry the PIN) the same way, and a secret-named URL query, matrix (`;`) or fragment (`#`) parameter or a URL's `user:password@` password inside a value (a password holding a raw `/` is not masked); other free-text values are not recognised. Every `settings` or `localVariables` row carrying a marker has `redacted: true`; hub_set_rule, hub_set_native_app and the form tools refuse a value that contains one. The `actions`, `conditions`, `triggers` and `expressions` sections, and a write's per-change results, are masked the same way but carry no `redacted` flag, except a variable change's `variable`, which reads like a `localVariables` row. If the rule's settings went unread, every standalone number of 4+ digits in `actions` is masked (`lockCodesNote`). A section whose masking fails reads null with `<section>Error`; read it again. A paged `localVariables` read that fails returns `success:false` with the `cursor` to retry. Any other app returns `health`, `localVariables: null` and a `note`: a Visual Rule's definition is read with hub_get_visual_rule, any other app's configuration and App Status with hub_get_app_config(includeStatus: true).
 
 - `localVariables`: `[{name, type, value}]`, the rule's own list, including a value the running rule just set. `type` is Rule Machine's token (integer, bigdecimal, string, boolean, datetime), the value a hub_set_rule variable change takes. Values are masked as in `settings` (a credential-named variable reads `value: null`); an `accessToken` variable and a URL's `access_token=` or `accessToken=` follow Hide access tokens. Each such row has `redacted: true`. Hub globals are read with hub_list_variables.
 - If the local variables alone cannot be read, `localVariables` is null and `localVariablesError` says why; the health and the requested sections still return.
@@ -12930,7 +12865,7 @@ Every action on a Rule Machine rule clicks the rule's own page button (`runActio
 `health` has the same shape here, in hub_set_rule's read and in the update pre-check:
 
 - `ruleFormat` says what was inspected: `rm` (any Rule Machine rule or Button Rule) / `vrb-graph` / `vrb-classic` / `basic-rule` / `button-controller` / `classic-app`.
-- **Rule Machine**: `broken` comes from the rule's own broken() check alone (a Rule Machine 5.1 rule or Button Rule; an older rule type reports its stored flag): the check behind the `*BROKEN*` name the Automations list shows once the rule's page is opened, so a rule whose trigger device was deleted reads broken before then. `brokenRows` (`[{kind: trigger|action|condition, id, setting, text?}]`, Rule Machine 5.1 rules and Button Rules; `[]` for other types) lists the rows Rule Machine's own label methods mark (`**Broken Condition**` and the like). Rule Machine marks a condition whose device was deleted without calling the rule broken, so such a rule reads `broken:false`, `ok:false` and an issue naming the marked rows. The marker gives the row's kind; `id` is its native id, the one hub_set_rule changes and operation:'form' use (trigger 2 is `tDev2`), found from the device setting that lost its device (`setting`); `text` is its current text as Rule Machine draws it, markup included, left out when Rule Machine gives none. A marked condition with an emptied device setting is listed by its id while the rule uses it, and with `id: null` once nothing does (for example after an action moved off it). A marked row with no emptied device setting (a deleted variable, or an action gated on a marked condition) is listed as `{kind, id: null, text}`, one per marked line; a secret-named URL query parameter and a lock code (setCode) parameter in any `text` read as the redaction marker while Hide passwords and credentials is on. `brokenRows` is null when it was not listed because the rule's compiled state, settings or label methods went unread (as on a disabled rule); checkErrors says which. `disabledActions` and `disabledTriggers` (native ids of rows switched off; `[]` when none), `structuralIssues` (the IF/Repeat block and expression check hub_set_rule runs) and `privateBoolean`.
+- **Rule Machine**: `broken` comes from the rule's own broken() check alone (a Rule Machine 5.1 rule or Button Rule; an older rule type reports its stored flag): the check behind the `*BROKEN*` name the Automations list shows once the rule's page is opened, so a rule whose trigger device was deleted reads broken before then. `brokenRows` (`[{kind: trigger|condition|action, id, text}]`, Rule Machine 5.1 rules and Button Rules; `[]` for other types) lists the rows Rule Machine draws as broken: a trigger or condition it draws empty (its device or variable is gone), whether or not anything uses it, and an action whose line carries a `**Broken Action**` or `**Broken Condition**` marker, one gated on such a condition included. Rule Machine marks a condition whose device was deleted without calling the rule broken, so such a rule reads `broken:false`, `ok:false` and an issue naming the marked rows. `id` is the row's native id, the one hub_set_rule changes and operation:'form' use (trigger 2 is `tDev2`); `text` is its current text as Rule Machine draws it, markup included (`""` for a trigger or condition); a secret-named URL query parameter and a lock code (setCode) parameter in it read as the redaction marker while Hide passwords and credentials is on. `brokenRows` is null when it was not listed because the rule's compiled state, settings or label methods went unread (as on a disabled rule); checkErrors says which. `disabledActions` and `disabledTriggers` (native ids of rows switched off; `[]` when none), `structuralIssues` (the IF/Repeat block and expression check hub_set_rule runs) and `privateBoolean`.
 - **Visual Rules Builder**: the engine's own verdict, a graph rule's `validationErrors` (broken when non-empty), and its pause state from its builder, with the rule's own name as `label`.
 - **Other apps** (Basic Rule, Button Controller, Room Lighting, user and community apps): label, red-X flag and the state flags below; `broken` is null.
 - `paused`, `stopped` and `privateBoolean` come from the app's state on its App Status page. A Rule Machine rule with no `paused` or `stopped` entry reads `false`, and so does a Basic Rule with no `paused` entry; for an app whose state has no flag, or when the status page cannot be read, the name's "(Paused)" or "(Stopped)" decoration is used. `privateBoolean` has no such fallback. An entry stored as neither true nor false reads null with a `checkErrors` entry. `label` has the decoration removed. `disabled` is the red-X flag.

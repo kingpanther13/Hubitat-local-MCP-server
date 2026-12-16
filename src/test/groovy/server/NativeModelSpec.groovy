@@ -32,9 +32,9 @@ class NativeModelSpec extends ToolSpecBase {
         nativeRule.checkTokens = { Object id -> '' }
         nativeRule.thisActionLabel = { Object actionId -> 'Native action ' + actionId }
         nativeRule.actionLabelText = { -> '' }
-        // Rule Machine's own label methods, which mark rows and build state.inUseConds, as the hub reads them.
-        nativeRule.triggerLabel = { -> '' }
-        nativeRule.conditionLabel = { -> '' }
+        // Rule Machine's own line methods, which draw each row ('' for a gone device), and actionLabel(), which builds
+        // state.inUseConds, as the hub reads them.
+        nativeRule.conditionLabelN = { Object rowId, Object trigger -> (trigger ? 'Native trigger ' : 'Native condition ') + rowId }
         nativeRule.actionLabel = { -> '' }
         nativeRule.getState = { -> nativeState }
         nativeRule.broken = { -> nativeState.broken = false; false }
@@ -668,7 +668,7 @@ class NativeModelSpec extends ToolSpecBase {
 
     // An action left gated on a marked condition turns broken() true (C-7), so any marked or empty label is rolled back.
     def 'an action whose label comes back marked or empty is refused and rolled back, even when it was marked before (#label)'() {
-        given: "condition 2's device was deleted: Rule Machine marks it, lists it in use, and an action naming it draws the marker"
+        given: "condition 2's device was deleted: Rule Machine draws it empty, lists it in use, and an action naming it draws the marker"
         if (editing) {
             nativeState.actions = ['1': prior]
             nativeState.actionList = ['1']
@@ -676,7 +676,7 @@ class NativeModelSpec extends ToolSpecBase {
         }
         nativeState.inUseConds = ['2']
         settings.put('rDev_2', [type: 'capability.switch', value: null, deviceList: null])
-        nativeRule.conditionLabel = { -> "<span class='text-hubitat-danger'>**Broken Condition**</span>" }
+        nativeRule.conditionLabelN = { Object rowId, Object trigger -> rowId.toString() == '2' ? '' : 'Switch A on' }
         nativeRule.thisActionLabel = { Object actionId -> brokenAfter == 'empty' ? '' : (brokenAfter ? "IF (<span class='text-hubitat-danger'>**Broken Condition**</span>) Log: 'gated'" : "Log: 'edited'") }
         nativeRule.removeSetting = { String name -> settings.remove(name) }
         List buttons = []
@@ -1271,7 +1271,7 @@ class NativeModelSpec extends ToolSpecBase {
         settings.put('useST', [type: 'bool', value: true])
         settings.put('rCapab_1', [type: 'enum', value: 'Switch'])
         // The labels rebuild the list in memory without the Required Expression's conditions.
-        nativeRule.conditionLabel = { -> nativeState.inUseConds = []; '' }
+        nativeRule.actionLabel = { -> nativeState.inUseConds = []; '' }
         nativeRule.selectConditions = { Map params -> nativeState.capabsfalse.remove('1'); settings.remove('rCapab_1'); nativeState.remove('deleteCon') }
         when:
         script._nmDeleteRow(42L, 'condition', '1')
@@ -1292,7 +1292,7 @@ class NativeModelSpec extends ToolSpecBase {
         nativeState.actions = ['1': [method: 'getLogMsg', cond: '2']]
         nativeState.actionList = ['1']
         settings.put('rCapab_1', [type: 'enum', value: 'Switch'])
-        nativeRule.conditionLabel = { -> nativeState.inUseConds = ['2']; '' }
+        nativeRule.actionLabel = { -> nativeState.inUseConds = ['2']; '' }
         nativeRule.selectConditions = { Map params -> nativeState.capabsfalse.remove('1'); settings.remove('rCapab_1'); nativeState.remove('deleteCon') }
         when:
         def result = script._nmDeleteRow(42L, 'condition', '1')

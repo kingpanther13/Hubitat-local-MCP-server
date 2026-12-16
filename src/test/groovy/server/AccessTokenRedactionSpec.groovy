@@ -66,9 +66,6 @@ class AccessTokenRedactionSpec extends ToolSpecBase {
         'http://h/?access_token=***redactedSECRET&a=1'                 || 'http://h/?access_token=' + MARKER + '&a=1'
         'http://h/?access_token=' + MARKER + 'SECRET&a=1'              || 'http://h/?access_token=' + MARKER + '&a=1'
         'http://h/?access_token=' + PASSWORD_MARKER + 'SECRET&a=1'     || 'http://h/?access_token=' + MARKER + '&a=1'
-        'cam http://h/?access_token=<b>SECRET</b> is on'               || 'cam http://h/?access_token=<b>' + MARKER + '</b> is on'
-        'access_token=<a href="http://h/?access_token=SECRET">open</a>' || 'access_token=<a href="http://h/?access_token=' + MARKER + '">open</a>'
-        'use http://h/?access_token=<token>.'                          || 'use http://h/?access_token=<token>.'
         'http://h/?access_token=A' + MARKER + 'B c'                    || 'http://h/?access_token=' + MARKER + ' c'
         'http://h/?access_token=' + PASSWORD_MARKER + '&a=1'           || 'http://h/?access_token=' + MARKER + '&a=1'
     }

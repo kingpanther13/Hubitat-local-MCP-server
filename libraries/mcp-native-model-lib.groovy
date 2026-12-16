@@ -263,15 +263,14 @@ private void _nmRefreshHealth(Long ruleId, Map baseline) {
 
 // Rule Machine's current text for one trigger, condition or action line, returned unchanged, markup included: names are
 // not escaped, so no pattern can tell a tag from a name. Rule Machine stores a line's text only when the line is edited,
-// so the stored text goes stale when a device is renamed. A trigger or condition drawn as nothing has lost its device or
-// variable and reads as the editor's marker. Null when Rule Machine gives no text, as for a disabled rule.
+// so the stored text goes stale when a device is renamed. A trigger or condition whose device or variable is gone is
+// drawn empty. Null when Rule Machine gives no text, as for a disabled rule.
 def _nmLineText(handle, kind, line) {
     return { wrapped ->
         def drawn = null
         try { drawn = kind == 'action' ? handle.thisActionLabel(line) : handle.conditionLabelN(line, kind == 'trigger') }
         catch (Exception unread) { return null }
-        if (!(drawn instanceof CharSequence)) return null
-        drawn.toString().trim() ? drawn.toString() : (kind == 'action' ? null : "**Broken ${kind.capitalize()}**".toString())
+        drawn instanceof CharSequence ? drawn.toString() : null
     }.call(null)
 }
 
