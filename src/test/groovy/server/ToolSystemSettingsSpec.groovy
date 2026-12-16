@@ -558,7 +558,7 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         !hubGet.calls.any { it.path.startsWith('/hub/applyDarkMode') }
     }
 
-    def "a timeZone and ttsVoice are sent as given when the hub returns no lists to check them against"() {
+    def "a timeZone or ttsVoice is not sent when the hub returns no list to check it against"() {
         given:
         enableWrite()
         hubGet.register('/hub/details/json') { params -> '{"hubName":"x","timeZone":"UTC"}' }
@@ -567,9 +567,10 @@ class ToolSystemSettingsSpec extends ToolSpecBase {
         def result = script.toolSetSystemSettings([timeZone: 'America/Chicago', ttsVoice: 'Nicole', confirm: true])
 
         then:
-        result.success == true
-        posted.body.timeZone == 'America/Chicago'
-        posted.body.voice == 'Nicole'
+        result.success == false
+        result.error.contains('no list to check timeZone and ttsVoice against')
+        result.note.contains('Nothing was changed')
+        posted.isEmpty()
     }
 
     def "a timeZone the hub does not offer is refused with examples, before the dark mode, alert and network legs"() {

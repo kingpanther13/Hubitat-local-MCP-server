@@ -501,6 +501,12 @@ def toolSetSystemSettings(args) {
                 return [success: false, error: "Unexpected /hub/details/json response; cannot safely merge.",
                         applied: [], note: "Nothing was changed."]
             }
+            // The hub saves an unknown zone as GMT and ignores an unknown voice, answering success for both.
+            def unchecked = [timeZone: cur.timeZones, ttsVoice: cur.ttsVoices].findAll { k, v -> args.containsKey(k) && !v }.keySet()
+            if (unchecked) {
+                return [success: false, error: "The hub returned no list to check ${unchecked.join(' and ')} against.",
+                        applied: [], note: "Nothing was changed. Retry, or use Settings > Hub Details in the hub UI."]
+            }
             _validateAgainstHubList(args, "timeZone", cur.timeZones, 5)
             _validateAgainstHubList(args, "ttsVoice", cur.ttsVoices, 60)
         }
@@ -731,11 +737,11 @@ private _readAccessLimit() {
 }
 
 // Refuse a value the hub's own list (from /hub/details/json: [{id, ...}]) does not hold, naming a few
-// valid ids and where the full list is. Without a list the value is sent as given.
+// valid ids and where the full list is.
 private void _validateAgainstHubList(Map args, String field, list, int maxShown) {
-    if (!args.containsKey(field) || !(list instanceof List) || list.isEmpty()) return
+    if (!args.containsKey(field)) return
     def ids = list.findAll { it instanceof Map && it.id != null }.collect { it.id.toString() }
-    if (!ids || ids.contains(args[field].toString())) return
+    if (ids.contains(args[field].toString())) return
     def shown = ids.size() <= maxShown ? "Valid: ${ids.join(', ')}." :
         "The hub offers ${ids.size()}, e.g. ${ids.take(maxShown).join(', ')}; the full list is the dropdown in Settings > Hub Details."
     throw new IllegalArgumentException("${field} '${args[field]}' is not one the hub offers. ${shown}")
@@ -769,7 +775,7 @@ private _validateNetworkArgs(network) {
         throw new IllegalArgumentException("${unused.collect { 'network.' + it }.join(', ')} cannot be used with network.ipMode='${network.ipMode}': address, netmask and gateway need 'static', useDNSFallover needs 'dhcp'.")
     }
     if (unused && (network.containsKey("ethernetAutoneg") || network.wifiSsid)) {
-        throw new IllegalArgumentException("${unused.collect { 'network.' + it }.join(', ')} need network.ipMode='static'.")
+        throw new IllegalArgumentException("${unused.collect { 'network.' + it }.join(', ')} can only be set with network.ipMode='static'.")
     }
     // Reject shapes that validate field-by-field but map to NO executable leg (would silently
     // return success:true/applied:[]). _applyNetworkConfig only acts on ipMode, ethernetAutoneg,
@@ -808,7 +814,8 @@ private Map _applyNetworkConfig(Map network, List applied) {
         legs << [name: "network.wifi", what: "set WiFi network", path: "/hub/advanced/setWiFiNetworkInfo", textIsError: true,
                  query: [ssid: network.wifiSsid, psk: (network.wifiPassword ?: '')]]
     }
-    for (leg in legs) {
+    // findResult: the first failed leg's result, or null when every leg applied.
+    return legs.findResult { leg ->
         String failure = null
         try {
             def reply = hubInternalGet(leg.path, leg.query)?.toString()?.trim()
@@ -822,8 +829,8 @@ private Map _applyNetworkConfig(Map network, List applied) {
             return [success: false, error: "Failed to ${leg.what}: ${failure}", applied: applied, note: _networkFailNote(network, applied)]
         }
         applied << leg.name
+        return null
     }
-    return null
 }
 
 private String _networkFailNote(Map network, List applied) {
