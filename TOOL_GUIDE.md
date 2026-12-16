@@ -1220,6 +1220,7 @@ The `force` flag selects which hub admin-layer endpoint performs the delete:
 ### hub_clone_native_app
 
 - Preserves the full rule shape (conditions, expressions, IF/THEN/ELSE structure).
+- A copy of a stopped rule starts running. Stop it with hub_call_rule(action='stop').
 - A lower-overhead alternative to rebuilding via the wizard: clone an existing rule that already has the shape you want, then adjust the copy.
 - `newName` defaults to `<source-label> clone` when omitted.
 
@@ -1235,6 +1236,7 @@ Exports to the same JSON format Hubitat's UI Export button produces. Three use c
 ### hub_import_native_app
 
 - Pair with hub_export_native_app for backup/restore workflows.
+- A copy of a stopped rule starts running. Stop it with hub_call_rule(action='stop').
 - `parentHintAppId` seeds the cloner instance from an existing rule under the target parent (e.g. another RM rule for an RM import). It has no semantic effect on the imported rule beyond placing it under the same parent.
 
 ## Visual Rules Builder reference (`hub_get_visual_rule` / `hub_set_visual_rule` / `hub_delete_visual_rule`)
