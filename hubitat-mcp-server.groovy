@@ -12967,10 +12967,10 @@ The `force` flag selects which hub admin-layer endpoint performs the delete:
 
 Exports to the same JSON format Hubitat's UI Export button produces. Three use cases:
 - Backup before risky edits.
-- Edit-as-text: materialize a rule to JSON, mutate it, then re-import as a new rule via hub_import_native_app.
+- Edit-as-text: materialize a rule to JSON, mutate it, then re-import as a new rule via hub_import_native_app. In the parsed JSON a value shows each of its backslashes twice, and a tab or line break as `\\t` or `\\n`: write new text the same way.
 - Hub-to-hub transfer.
 
-`saveAs` writes the JSON to File Manager (e.g. for HPM-style distribution). An export too large for a response is saved there and comes back without `jsonContent`: import it with `fromFile`. Export instantiates a cloner app and persists it, so it counts as a write.
+`saveAs` writes the JSON to File Manager (e.g. for HPM-style distribution). With `saveAs`, an export too large for a response comes back without `jsonContent`: import the saved file with `fromFile`. Export instantiates a cloner app and persists it, so it counts as a write.
 
 ### hub_import_native_app
 
