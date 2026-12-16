@@ -7813,24 +7813,42 @@ def installed() {}
 def updated() {}
 """
 
+    FORM_OWN_NAME_APP: ClassVar[str] = """definition(name: "Deadman Test Target Form Own Name", namespace: "mcptest",
+    author: "ci", description: "Throwaway app code whose page declares its own name and mode fields", category: "Utility",
+    iconUrl: "", iconX2Url: "")
+
+preferences {
+    page(name: "mainPage", title: "Own name", install: true, uninstall: true) {
+        section {
+            input "note", "text", title: "Note", required: false
+            label title: "Name", required: false
+            mode title: "Modes", required: false
+        }
+    }
+}
+
+def installed() {}
+def updated() {}
+"""
+
     @test("native_apps")
     def test_set_native_app_form_done_page_and_default_fields(self) -> None:
         # A wizard page that names both a next and a done page offers its Done as _action_done, which
         # the hub answers by saving the page and rendering it again. An app whose preferences hold no
         # pages shows the hub's own name and mode fields; update renames the app and restricts its
         # modes through them. The hub's save of a mode write can keep an older label, so the update posts the label
-        # again on its own when the hub put one back.
+        # again on its own when the hub put one back, also on a page that declares its own name and mode fields.
         codes: list = []
         instances: list = []
         try:
-            for source in (self.FORM_WIZARD_APP, self.FORM_DEFAULTS_APP):
+            for source in (self.FORM_WIZARD_APP, self.FORM_DEFAULTS_APP, self.FORM_OWN_NAME_APP):
                 created = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"source": source, "confirm": True}})
                 assert created.get("appId"), f"creating the throwaway app code failed: {created}"
                 codes.append(created["appId"])
                 inst = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"codeAppId": created["appId"], "confirm": True}})
                 assert inst.get("instanceAppId"), f"creating the throwaway app instance failed: {inst}"
                 instances.append(inst["instanceAppId"])
-            wizard, defaults = instances
+            wizard, defaults, own_name = instances
 
             form = self._native_app_form(wizard, {"kind": "open"})
             assert form["page"]["name"] == "pageOne", f"the wizard opened on {form['page']}"
@@ -7889,6 +7907,13 @@ def updated() {}
                 and both.get("labelRestored") in (None, True), f"a label posted with mode[mode] should land: {both}"
             form = self._native_app_form(defaults, {"kind": "open"})
             assert self._native_app_field(form, "label").get("value") == together, f"the second rename did not hold: {form['fields']}"
+
+            for fields, name in (({"label": "Own Name One"}, "Own Name One"), ({"mode[mode]": [mode_id]}, "Own Name One"),
+                                 ({"label": "Own Name Two", "mode[mode]": []}, "Own Name Two")):
+                saved = self._native_app("update", {"fields": fields}, own_name)
+                assert saved.get("success") is True and saved.get("labelRestored") in (None, True), f"{fields} on a page with its own name field: {saved}"
+                form = self._native_app_form(own_name, {"kind": "open"})
+                assert self._native_app_field(form, "label").get("value") == name, f"{fields} lost the name {name}: {form['fields']}"
         finally:
             for app_id in instances:
                 try:
@@ -9671,7 +9696,19 @@ def updated() {}
             conditional = self._rm_update(app_id, [native_change("trigger", capability="Switch", fields=[
                 *self._rm_switch_fields(switch, trigger=True), native_field("isCondTrig.#", "bool", True),
                 native_field("condTrig.#", "enum", bound)])])
-            assert str(self._rm_values(app_id)["condTrig." + self._rm_ids(conditional)[0]]) == bound
+            number = self._rm_ids(conditional)[0]
+            assert str(self._rm_values(app_id)["condTrig." + number]) == bound
+            # Rule Machine's action delete removes every setting ending in the action's number, and with it the condition
+            # of the trigger that has the same number; the server writes the condition back.
+            last = max(int(row["id"]) for row in conditional["document"]["actions"])
+            assert last < int(number), f"the trigger's number should still be free for an action: {number}, {last}"
+            self._rm_update(app_id, [native_log(f"numbered {n}") for n in range(last + 1, int(number) + 1)])
+            assert "logmsg." + number in self._rm_values(app_id), f"no action got the trigger's number {number}"
+            gone = self._rm_update(app_id, [native_delete("action", number)])["results"][0]["result"]
+            assert gone.get("success") is True and not [n for n in gone["removedSettings"] if "ondTrig" in n], gone
+            values = self._rm_values(app_id)
+            assert "logmsg." + number not in values and str(values["condTrig." + number]) == bound \
+                and str(values["isCondTrig." + number]).lower() == "true", values
         finally:
             self._delete_native(app_id)
 
@@ -10619,6 +10656,20 @@ def updated() {}
             self._rm_delete_device(odd_dni)
             self._rm_delete_device(url_dni)
             self._rm_delete_device(word_dni)
+            # So do a condition and a trigger on a variable named with either word, and a compare with such a text.
+            worded = self._rm_update(app_id, [
+                native_change("variable", operation="create", name="nullCount", type="number", value=3),
+                native_change("variable", operation="create", name="plainNote", type="string", value="x"),
+                self._rm_variable_condition("nullCount", ">", 5, "number"),
+                native_change("trigger", capability="Variable", fields=[
+                    native_field("xVar#", "enum", "nullCount"), native_field("ReltDev#", "enum", "*changed*")]),
+                self._rm_variable_condition("plainNote", "=", "BROKEN"), self._rm_variable_condition("plainNote", "=", "null")])
+            count_cond, count_trig, broken_text, null_text = self._rm_ids(worded)[2:]
+            drawn = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["conditions", "triggers"]})
+            assert "nullCount" in str(drawn["conditions"].get(count_cond)) and "nullCount" in str(drawn["triggers"].get(count_trig)) \
+                and "BROKEN" in str(drawn["conditions"].get(broken_text)) and "null" in str(drawn["conditions"].get(null_text)), drawn
+            self._rm_update(app_id, [native_delete("trigger", count_trig)] +
+                            [native_delete("condition", row) for row in (count_cond, broken_text, null_text)])
             # Rule Machine saves a line's text only when the line is edited, so after a device rename the read takes
             # each line's text from Rule Machine itself: the new name, never the saved old one.
             moved_id, moved_dni, old_label = self._rm_disposable_switch("RenameOld")

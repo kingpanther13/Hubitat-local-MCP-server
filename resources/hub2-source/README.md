@@ -163,7 +163,8 @@ Supporting files:
   the current label with a mode write. Even then the save of a `mode[mode]` can
   store an older label: on one hub, a rename followed by a mode write left the
   previous label in 4 of 8 tries, while the label posted alone landed 8 of 8. So
-  after a mode write on these fields the form engine reads the label the hub
+  after a mode write, on these fields or a page's own `label` and `mode` elements
+  (which lose the name the same way), the form engine reads the label the hub
   renders and, when it is not the one posted, posts `label` alone with the Done
   (at most twice) and reports `labelRestored`.
 - **No `image` element.** Apps have no `image()` method (a page calling it errors
@@ -452,6 +453,7 @@ Rule Machine 5.1's own methods on the rule app (`getAppByAppId`-style handle), c
 - Markup is a `<span>` (markers, live values, results) or `<i>` (a disabled action). Names and typed text are not escaped, so a device named `Fan <Office>` comes back with its brackets.
 - With Display current values on, the text carries the live value in a span of its own (`(<span …>off</span>)`, `<span …> FALSE</span>`), so it changes on device events.
 - `actionLabel()` rebuilds `state.inUseConds` from nothing; `thisActionLabel` and `actionLabelText` only add to it.
+- Deleting action N (`state.delAct`, or the Actions page's own button) removes every setting ending in `.N`. Triggers have their own numbers, so this also removes `isCondTrig.N` and `condTrig.N` of a Conditional Trigger N, which then fires whether or not its condition is true (live).
 - On a disabled rule every one of these returns `null`.
 
 ## Endpoints discovered
