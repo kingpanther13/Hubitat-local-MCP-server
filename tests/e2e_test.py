@@ -7823,12 +7823,14 @@ preferences {
             input "note", "text", title: "Note", required: false
             label title: "Name", required: false
             mode title: "Modes", required: false
+            href "second", title: "Second", page: "second"
         }
     }
+    page(name: "second", title: "Second") { section { paragraph "second" } }
 }
 
 def installed() {}
-def updated() {}
+def updated() { if (note == "self") app.updateLabel("Named self") }
 """
 
     @test("native_apps")
@@ -7914,6 +7916,19 @@ def updated() {}
                 assert saved.get("success") is True and saved.get("labelRestored") in (None, True), f"{fields} on a page with its own name field: {saved}"
                 form = self._native_app_form(own_name, {"kind": "open"})
                 assert self._native_app_field(form, "label").get("value") == name, f"{fields} lost the name {name}: {form['fields']}"
+            # Next saves the fields first, so a page with its own name field keeps its name and still reaches the next page.
+            form = self._native_app_form(own_name, {"kind": "open"})
+            form = self._native_app_form(own_name, self._native_app_step(form, {"label": "Own Name Three", "mode[mode]": [mode_id]},
+                                                                         self._rm_control(form, kind="href")))
+            assert form["page"]["name"] == "second" and form.get("labelRestored") in (None, True), f"the link should lead to second: {form}"
+            form = self._native_app_form(own_name, {"kind": "open"})
+            assert self._native_app_field(form, "label").get("value") == "Own Name Three" \
+                and self._native_app_field(form, "mode[mode]").get("value") == [mode_id], f"the link lost the name or the modes: {form['fields']}"
+            # An app that names itself in updated() keeps that name over the one posted with the modes.
+            saved = self._native_app("update", {"fields": {"note": "self", "label": "Posted", "mode[mode]": []}}, own_name)
+            assert saved.get("success") is True, f"a self-naming app's mode write: {saved}"
+            form = self._native_app_form(own_name, {"kind": "open"})
+            assert self._native_app_field(form, "label").get("value") == "Named self", f"the app's own name was overwritten: {form['fields']}"
         finally:
             for app_id in instances:
                 try:
@@ -10668,6 +10683,11 @@ def updated() {}
             drawn = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["conditions", "triggers"]})
             assert "nullCount" in str(drawn["conditions"].get(count_cond)) and "nullCount" in str(drawn["triggers"].get(count_trig)) \
                 and "BROKEN" in str(drawn["conditions"].get(broken_text)) and "null" in str(drawn["conditions"].get(null_text)), drawn
+            # An edit that sends only the compared value compiles too.
+            self._rm_update(app_id, [native_change("condition", operation="update", id=count_cond, capability="Variable",
+                                                   fields=[native_field("state_#", "number", 6)])])
+            drawn = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["conditions"]})
+            assert "6" in str(drawn["conditions"].get(count_cond)), drawn
             self._rm_update(app_id, [native_delete("trigger", count_trig)] +
                             [native_delete("condition", row) for row in (count_cond, broken_text, null_text)])
             # Rule Machine saves a line's text only when the line is edited, so after a device rename the read takes

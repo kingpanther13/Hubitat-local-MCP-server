@@ -1604,10 +1604,10 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         then:
         result.success == landed
-        posts.size() == 1
+        posts.size() == 2
         posts[0].body['mode[mode]'] == '["1"]'
-        posts[0].body.label == 'G'
-        posts[0].body._action_update == 'Done'
+        posts[0].body.label == 'G' && !posts[0].body.containsKey('_action_update')
+        posts[1].body._action_update == 'Done' && !posts[1].body.containsKey('mode[mode]')
         result.fieldsApplied == (landed ? ['mode[mode]'] : [])
         result.fieldsNotLanded == (landed ? null : ['mode[mode]'])
 
@@ -1632,9 +1632,10 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         then:
         result.success == restored
-        posts.size() == (restored ? 2 : 3)
+        posts.size() == (restored ? 3 : 4)
         posts[0].body['mode[mode]'] == '["1"]'
-        posts.drop(1).every { it.body.label == 'G' && !it.body.containsKey('_action_update') && !it.body.containsKey('mode[mode]') }
+        posts.drop(1).dropRight(1).every { it.body.label == 'G' && !it.body.containsKey('mode[mode]') }
+        posts*.body*.containsKey('_action_update') == [false] * (posts.size() - 1) + [true]
         result.fieldsApplied == ['mode[mode]']
         result.labelRestored == (restored ? true : null)
         result.fieldsNotLanded == (restored ? null : ['label'])

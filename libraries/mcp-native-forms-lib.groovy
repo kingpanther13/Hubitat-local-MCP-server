@@ -883,6 +883,18 @@ private Map _nfExecute(Long id, Map plan) {
         _nfPost('/installedapp/btn', button)
         if (!control.submitOnChange) return [model: _nfJson(hubInternalGet(plan.reload))]
     } else if (control) {
+        // A mode write can lose the app's name, and the app's own code, which may set a name of its own, runs on the
+        // Done. So the fields are posted first, the name is checked, and the Done, Next or link follows on its own.
+        if (plan.relabel && control.value != 'Cancel') {
+            Map fieldsOnly = plan + [control: null]
+            Map saved
+            try { saved = _nfExecute(id, fieldsOnly) }
+            finally { if (fieldsOnly.posted) plan.posted = true }
+            body = [:] + plan.envelope
+            if (saved.model.app?.containsKey('version')) body.version = saved.model.app.version
+            Map pressed = _nfExecute(id, plan + [body: body, relabel: null])
+            return saved.findAll { k, v -> k in ['labelRestored', 'labelLost'] } + pressed
+        }
         body = [:] + body
         body.put(control.name, control.value ?: '')
         if (control.params != null) body["params_for${control.name}".toString()] = _nfEncode(groovy.json.JsonOutput.toJson(control.params))
@@ -906,29 +918,27 @@ private String _nfLabelText(Map field, Object value) {
 }
 
 // The hub's save of a mode write can store an older label than the one posted with it (live, 4 of 8
-// writes), while a label posted alone lands. So the label the hub then renders is checked, and the
-// label is posted again on its own, at most twice. A page that declares its own name
-// field loses the label the same way (live).
+// writes), while a label posted alone lands. So the stored label is read back, and the label is posted
+// again on its own, at most twice. The answer to the post is no proof: it shows the label posted (live).
 private Map _nfRelabel(Long id, Map plan, Map answer) {
     Map field = plan.relabel.field
     String wanted = _nfLabelText(field, plan.relabel.value)
-    Map app = answer.app instanceof Map ? answer.app : _nfPage(id).app
+    Map app = _nfPage(id).app
     String shown = _nfLabelText(field, app?.trueLabel ?: app?.label)
     if (shown == wanted) return [:]
     Map rendered = null
     for (int attempt = 1; attempt <= 2 && shown != wanted; attempt++) {
         mcpLog('warn', 'rm-native', "App ${id}: the hub's mode write left the label '${shown}' instead of '${wanted}'; posting the label again (${attempt} of 2)")
-        // The label alone: the submit's Done or Next already ran once and must not run again.
+        // The label alone, as a label posted with mode[mode] is the one that gets lost.
         Map repair = [:] + plan.envelope + _nfWire(field, plan.relabel.value)
         if (app?.containsKey('version')) repair.version = app.version
         Map reply = _nfPost('/installedapp/update/json', repair)
         if (reply.configPage instanceof Map) rendered = reply
-        app = reply.app instanceof Map ? reply.app : _nfPage(id).app
+        app = _nfPage(id).app
         shown = _nfLabelText(field, app?.trueLabel ?: app?.label)
     }
-    // A Done the hub accepted answered with a location, and a Next or a link with the page it leads to; the repair's
-    // page, which is the one posted, must not replace either answer.
-    Map current = answer.location != null ? [:] : (rendered && (!(answer.configPage instanceof Map) || rendered.configPage.name == answer.configPage.name) ? [model: rendered] : (answer.configPage instanceof Map ? [model: answer + [app: app]] : [:]))
+    Map page = rendered ?: answer
+    Map current = answer.location == null && page.configPage instanceof Map ? [model: page + [app: app]] : [:]
     (shown == wanted ? [labelRestored: true] : [labelLost: [posted: wanted, shown: shown]]) + current
 }
 

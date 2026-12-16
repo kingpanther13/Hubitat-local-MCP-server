@@ -11,6 +11,7 @@ class NativeFormsSpec extends ToolSpecBase {
     Map model
     List calls
     List replies
+    List reads
     List devices
 
     void setupSpec() {
@@ -21,6 +22,7 @@ class NativeFormsSpec extends ToolSpecBase {
         script.callerClient = null
         calls = []
         replies = []
+        reads = []
         devices = [[id: 7, label: 'Fixture one'], [id: 8, label: 'Fixture two']]
         model = [
             app: [id: 42, version: 4], formAction: 'update', pageBreadcrumbs: '%5B%22main%22%5D',
@@ -50,6 +52,7 @@ class NativeFormsSpec extends ToolSpecBase {
         }
         script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30, boolean retry = false ->
             calls << [path: path, query: query]
+            if (reads && path == '/installedapp/configure/json/42') return reads.remove(0)
             JsonOutput.toJson(path == '/device/listJson' ? devices : model)
         }
         script.metaClass.hubInternalPostFormRaw = { String path, String encoded, int timeout = 420, boolean retry = false ->
@@ -1009,15 +1012,28 @@ class NativeFormsSpec extends ToolSpecBase {
         [status: 200, data: JsonOutput.toJson(copy)]
     }
 
-    def 'a mode write whose answer renders an older label posts the label once more on its own and reports labelRestored'() {
+    // As live: the hub's answer to a post always shows the label posted, and only a read shows the one it stored.
+    private void labelStored(String posted, List stored) {
+        stored.eachWithIndex { label, index ->
+            replies << renderedWithLabel(posted, 5 + index, index)
+            reads << renderedWithLabel(label, 5 + index).data
+        }
+    }
+
+    private void ownNameFields() {
+        model.modeMap = ['1': 'Day']
+        model.app.label = 'Porch'
+        model.configPage.sections[0].input.addAll([[element: 'label', name: 'label', type: 'text', title: 'Name'], [element: 'mode', title: 'Modes']])
+    }
+
+    def 'a mode write that stored an older label posts the label once more on its own and reports labelRestored'() {
         given:
         model.defaultFields = true
         model.modeMap = ['1': 'Day', '2': 'Night']
         model.app.label = 'Porch'
         assert open().success
         calls.clear()
-        replies << renderedWithLabel('Old porch', 5)
-        replies << renderedWithLabel('Porch', 6, 7)
+        labelStored('Porch', ['Old porch', 'Porch'])
         when:
         def result = submit(['mode[mode]': ['1']])
         def posts = calls.findAll { it.path == '/installedapp/update/json' }
@@ -1029,22 +1045,20 @@ class NativeFormsSpec extends ToolSpecBase {
         posts[0].body['mode[mode]'] == '["1"]'
         posts[0].body.label == 'Porch'
         posts[1].body.label == 'Porch'
-        !posts[1].body.containsKey('_action_update')
         posts[1].body.version == '5'
         !posts[1].body.keySet().any { it.startsWith('mode[mode]') }
         result.fields.find { it.name == 'label' }.value == 'Porch'
-        result.fields.find { it.name == 'count' }.value == 7
+        result.fields.find { it.name == 'count' }.value == 1
     }
 
     // Live: an app page with its own label and mode fields lost its name on a mode write, and nothing said so.
-    def 'a page that declares its own name and mode fields gets the same label check and repair: #outcome'() {
+    @Unroll
+    def 'a page that declares its own name and mode fields gets the same label check and repair: #outcome #supplied'() {
         given:
-        model.modeMap = ['1': 'Day']
-        model.app.label = 'Porch'
-        model.configPage.sections[0].input.addAll([[element: 'label', name: 'label', type: 'text', title: 'Name'], [element: 'mode', title: 'Modes']])
+        ownNameFields()
         assert open().success
         calls.clear()
-        answers.each { replies << renderedWithLabel(it, 5) }
+        labelStored(posted, stored)
         when:
         def result = submit(supplied)
         def posts = calls.findAll { it.path == '/installedapp/update/json' }*.body
@@ -1052,43 +1066,56 @@ class NativeFormsSpec extends ToolSpecBase {
         result.success == (outcome != 'lost')
         result.labelRestored == (outcome == 'restored' ? true : null)
         result.fieldsNotLanded == (outcome == 'lost' ? ['label'] : null)
-        posts.size() == answers.size()
+        posts.size() == stored.size()
         posts[0]['mode[mode]'] == '["1"]'
         posts*.label.unique() == [posted]
         posts.drop(1).every { body -> !body.keySet().any { it.startsWith('mode[mode]') } }
         where:
-        outcome    | supplied                                    | posted  | answers
-        'kept'     | ['mode[mode]': ['1']]                       | 'Porch' | ['Porch']
-        'restored' | ['mode[mode]': ['1']]                       | 'Porch' | ['My App', 'Porch']
+        outcome    | supplied                                    | posted       | stored
+        'kept'     | ['mode[mode]': ['1']]                       | 'Porch'      | ['Porch']
+        'restored' | ['mode[mode]': ['1']]                       | 'Porch'      | ['My App', 'Porch']
         'restored' | [label: 'Back porch', 'mode[mode]': ['1']]  | 'Back porch' | ['My App', 'Back porch']
-        'lost'     | ['mode[mode]': ['1']]                       | 'Porch' | ['My App', 'My App', 'My App']
+        'lost'     | ['mode[mode]': ['1']]                       | 'Porch'      | ['My App', 'My App', 'My App']
     }
 
-    // The repair posts the page the caller left, so its answer is that page again.
-    def 'a label repair after a mode write with a link returns the page the link leads to'() {
+    // The link is followed after the repair, so the repair's answer, the page the caller left, never replaces it.
+    @Unroll
+    def 'a mode write with a link posts the fields, checks the label, then follows the link: #label'() {
         given:
-        model.modeMap = ['1': 'Day']
-        model.app.label = 'Porch'
-        model.configPage.sections[0].input.addAll([[element: 'label', name: 'label', type: 'text', title: 'Name'], [element: 'mode', title: 'Modes']])
+        ownNameFields()
         String link = open().controls.find { it.kind == 'href' }.controlId
-        Map next = new groovy.json.JsonSlurper().parseText(renderedWithLabel('My App', 5).data) as Map
+        calls.clear()
+        labelStored('Porch', stored)
+        Map next = new groovy.json.JsonSlurper().parseText(renderedWithLabel('Porch', 9).data) as Map
         next.configPage.name = 'next'
         replies << [status: 200, data: JsonOutput.toJson(next)]
-        replies << renderedWithLabel('Porch', 6)
         when:
-        def result = submit(['mode[mode]': ['1']], link)
+        def result = submit(['mode[mode]': ['1'], count: 3], link)
+        def posts = calls.findAll { it.path == '/installedapp/update/json' }*.body
         then:
-        result.success && result.labelRestored
+        result.success == landed
+        result.labelRestored == (landed && stored.size() > 1 ? true : null)
+        result.fieldsNotLanded == (landed ? null : ['label'])
         result.page.name == 'next'
-        when: 'the next step goes on from that page with the label and version the repair left'
+        posts.size() == stored.size() + 1
+        posts[0]['settings[count]'] == '3' && posts[0]['mode[mode]'] == '["1"]'
+        posts.dropRight(1).every { body -> !body.keySet().any { it.startsWith('_action_') } }
+        posts.last().keySet().any { it.startsWith('_action_href') }
+        !posts.last().containsKey('label') && !posts.last().containsKey('mode[mode]') && !posts.last().containsKey('settings[count]')
+        when: 'the next step goes on from that page'
         calls.clear()
         def onward = submit([count: 3], null, 'next')
         then:
         onward.success
-        calls.find { it.path == '/installedapp/update/json' }.body.version == '6'
+        calls.find { it.path == '/installedapp/update/json' }.body.version == '9'
+        where:
+        label      | stored                         | landed
+        'kept'     | ['Porch']                      | true
+        'restored' | ['My App', 'Porch']            | true
+        'lost'     | ['My App', 'My App', 'My App'] | false
     }
 
-    def 'a mode write whose answer renders the posted label posts nothing more'() {
+    def 'a mode write whose label the hub stored posts nothing more'() {
         given:
         model.defaultFields = true
         model.modeMap = ['1': 'Day']
@@ -1100,7 +1127,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         result.success
         !result.containsKey('labelRestored')
-        calls*.path == ['/installedapp/update/json']
+        calls*.path == ['/installedapp/update/json', '/installedapp/configure/json/42']
     }
 
     def 'a label the hub keeps putting back after both re-posts is reported not landed with both labels'() {
@@ -1110,8 +1137,7 @@ class NativeFormsSpec extends ToolSpecBase {
         model.app.label = 'Porch'
         assert open().success
         calls.clear()
-        2.times { replies << renderedWithLabel('Old porch', 5) }
-        replies << renderedWithLabel('Old porch', 6, 9)
+        labelStored('Porch', ['Old porch', 'Old porch', 'Old porch'])
         when:
         def result = submit(['mode[mode]': ['1']])
         then:
@@ -1120,7 +1146,8 @@ class NativeFormsSpec extends ToolSpecBase {
         !result.containsKey('labelRestored')
         result.error == "The hub's mode write put back the label 'Old porch', and posting 'Porch' again on its own did not change it."
         calls.count { it.path == '/installedapp/update/json' } == 3
-        result.fields.find { it.name == 'count' }.value == 9
+        result.fields.find { it.name == 'label' }.value == 'Old porch'
+        result.fields.find { it.name == 'count' }.value == 2
     }
 
     def 'the label field reads trueLabel, the label without the HTML an app decorates it with'() {
