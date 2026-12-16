@@ -14,7 +14,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAN = {"ref": "a" * 40, "libraries": []}
-REAL_SLEEP = time.sleep  # the module fixture turns time.sleep into a no-op
+REAL_SLEEP = time.sleep
 
 
 @pytest.fixture
@@ -427,7 +427,12 @@ def cli(module, monkeypatch, tmp_path):
     """The CLI with its hub and GitHub edges replaced; records what it would have done."""
     hub = Hub()
     seen = {"deploys": [], "order": [], "follows": []}
-    monkeypatch.setattr(module, "endpoints", lambda: (hub, "watchdog", "main"))
+
+    def endpoints(transport=None):
+        seen["transport"] = transport
+        return hub, "watchdog", "main"
+
+    monkeypatch.setattr(module, "endpoints", endpoints)
     monkeypatch.setattr(module, "clear_hold", lambda *args, **kwargs: seen["order"].append("clear_hold"))
     monkeypatch.setattr(module, "_test_pids", list)
 
@@ -573,13 +578,6 @@ def test_a_spent_time_budget_fails_calls_as_lost_responses_without_sending(modul
     assert sent == []
 
 
-def test_a_cancelled_teardown_sets_a_time_budget(cli):
-    module, hub, seen, _dist = cli
-    purging(hub, seen, [{"success": True}])
-    module.main(["teardown", "--cancelled"])
-    assert hub.deadline is not None
-
-
 def test_a_cancelled_teardown_stops_a_leftover_test_process_before_it_purges(cli, monkeypatch):
     module, hub, seen, _dist = cli
     running = [4437]
@@ -595,29 +593,92 @@ def test_a_cancelled_teardown_stops_a_leftover_test_process_before_it_purges(cli
     assert seen["order"] == ["kill 4437 SIGINT", "clear_hold", "purge"]
 
 
-def test_a_test_process_that_ignores_sigint_is_terminated_then_killed(module, monkeypatch):
+class Clock:
+    """Time that moves only when the code sleeps."""
+
+    def __init__(self, module, monkeypatch):
+        self.now = 1000.0
+        monkeypatch.setattr(module.time, "monotonic", lambda: self.now)
+        monkeypatch.setattr(module.time, "sleep", self.advance)
+
+    def advance(self, seconds):
+        self.now += seconds
+
+
+@pytest.mark.parametrize("dies_on, after_s, expected", [
+    ("SIGINT", 10, [("SIGINT", 0)]),
+    ("SIGTERM", 2, [("SIGINT", 0), ("SIGTERM", 15)]),
+    ("SIGKILL", 0, [("SIGINT", 0), ("SIGTERM", 15), ("SIGKILL", 20)]),
+    (None, 0, [("SIGINT", 0), ("SIGTERM", 15), ("SIGKILL", 20)]),
+], ids=["cleans-up-on-sigint", "ends-on-sigterm", "needs-sigkill", "survives-sigkill"])
+def test_each_signal_gets_its_grace_period_before_the_next(module, monkeypatch, capsys, dies_on, after_s, expected):
+    clock = Clock(module, monkeypatch)
     sent = []
-    clock = iter(range(0, 1000, 1))
-    monkeypatch.setattr(module.time, "monotonic", lambda: next(clock))
-    monkeypatch.setattr(module, "_test_pids", lambda: [] if "SIGKILL" in sent else [4437])
-    monkeypatch.setattr(module.os, "kill", lambda pid, sig: sent.append(sig.name))
-    module.stop_test_processes(interrupt_s=3, terminate_s=2)
-    assert sent == ["SIGINT", "SIGTERM", "SIGKILL"]
+
+    def pids():
+        gone = any(name == dies_on and clock.now >= 1000 + at + after_s for name, at in sent)
+        return [] if gone else [4437]
+
+    monkeypatch.setattr(module, "_test_pids", pids)
+    monkeypatch.setattr(module.os, "kill", lambda pid, sig: sent.append((sig.name, clock.now - 1000)))
+    module.stop_test_processes()
+    assert sent == expected
+    assert ("survived SIGKILL" in capsys.readouterr().out) == (dies_on is None)
 
 
-def test_a_finished_suite_is_left_alone(module, monkeypatch):
+def test_a_finished_suite_is_left_alone(module, monkeypatch, capsys):
     monkeypatch.setattr(module, "_test_pids", list)
     monkeypatch.setattr(module.os, "kill", lambda pid, sig: pytest.fail("nothing to stop"))
-    assert module.stop_test_processes() < 1
+    module.stop_test_processes()
+    assert "No test process was left running" in capsys.readouterr().out
 
 
-def test_the_time_spent_stopping_comes_out_of_the_cancelled_budget(cli, monkeypatch):
+@pytest.mark.parametrize("code, stdout, expected", [(0, "4437\n", [4437]), (1, "", []), (2, "", None), (3, "", None)])
+def test_a_failed_pgrep_is_not_read_as_nothing_left(module, monkeypatch, code, stdout, expected):
+    monkeypatch.setattr(module.subprocess, "run",
+                        lambda argv, **kwargs: subprocess.CompletedProcess(argv, code, stdout, ""))
+    if expected is None:
+        with pytest.raises(OSError, match=f"pgrep exited {code}"):
+            module._test_pids()
+    else:
+        assert module._test_pids() == expected
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["stopped", "stop-failed"])
+def test_a_cancelled_teardown_budgets_from_its_start_and_survives_a_failed_stop(cli, monkeypatch, capsys, fails):
     module, hub, seen, _dist = cli
-    monkeypatch.setattr(module, "stop_test_processes", lambda: 20)
+    clock = Clock(module, monkeypatch)
+
+    def stop():
+        clock.advance(20)
+        if fails:
+            raise FileNotFoundError("pgrep")
+
+    monkeypatch.setattr(module, "stop_test_processes", stop)
     purging(hub, seen, [{"success": True}])
-    before = module.time.monotonic()
     module.main(["teardown", "--cancelled"])
-    assert hub.deadline - before <= 90 + 1
+    assert seen["order"] == ["clear_hold", "purge"]
+    assert seen["transport"].deadline == 1000 + 110
+    assert ("Could not stop the test processes" in capsys.readouterr().out) == fails
+
+
+def test_a_cancelled_teardown_survives_a_watchdog_that_never_answers(module, monkeypatch, capsys):
+    timeouts = []
+
+    def dead(request, timeout):
+        timeouts.append(timeout)
+        raise OSError("https://hub.invalid/mcp?access_token=secret")
+
+    monkeypatch.setattr(module, "_test_pids", list)
+    monkeypatch.setattr(module.urllib.request, "urlopen", dead)
+    monkeypatch.delenv("RUNNER_TEMP", raising=False)
+    monkeypatch.setenv("MCP_URL", "https://hub.invalid/mcp")
+    monkeypatch.setenv("WATCHDOG_URL", "https://hub.invalid/watchdog")
+    module.main(["teardown", "--cancelled"])
+    out = capsys.readouterr().out
+    assert "left for the next run: The configured watchdog endpoint does not answer" in out
+    assert "secret" not in out
+    assert timeouts == [20]
 
 
 def test_an_uncancelled_teardown_never_stops_processes(cli, monkeypatch):
@@ -635,7 +696,6 @@ def test_a_real_leftover_suite_gets_sigint_and_runs_its_own_cleanup(module, monk
         "import sys, time\n"
         f"try:\n    open({str(ready)!r}, 'w').close()\n    time.sleep(60)\n"
         f"except KeyboardInterrupt:\n    open({str(cleaned)!r}, 'w').close(); sys.exit(130)\n")
-    # Only this test's own process matches the full path, so no other process is ever signalled.
     monkeypatch.setattr(module, "TEST_PROCESS_RE", re.escape(str(script)))
     monkeypatch.setattr(module.time, "sleep", REAL_SLEEP)
     child = subprocess.Popen([sys.executable, str(script)])

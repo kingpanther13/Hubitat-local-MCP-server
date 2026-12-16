@@ -935,8 +935,8 @@ jobs:
           E2E_DEFER_NATIVE_DELETES: '1'
           E2E_LANE: ${{ steps.gate.outputs.lane }}
           E2E_TESTS: ${{ steps.gate.outputs.tests }}
-        # exec: on cancel the runner signals only the step's own process. Under a plain bash child the
-        # suite missed the signal and kept writing while the cancelled-run purge ran.
+          PYTHONUNBUFFERED: '1'
+        # exec: a cancel must reach the suite (docs/agents/github-workflow.md).
         run: |
           if [ "$E2E_LANE" = "oneoff" ]; then
             # Maintainer one-off (workflow_dispatch tests=...): run only the named test(s). Gate already
@@ -964,6 +964,8 @@ jobs:
       - name: SDK conformance (official MCP Python SDK client)
         id: sdk_conformance
         if: steps.gate.outputs.available == 'true' && inputs.skip_install != 'true'
+        env:
+          PYTHONUNBUFFERED: '1'
         run: exec python tests/sdk_conformance_test.py
 
       # The install above landed THIS PR's app on the hub, so hub_update_package now
