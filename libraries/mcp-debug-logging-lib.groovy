@@ -957,8 +957,10 @@ private String _bugReportScrubSecrets(String text) {
         // the line end if left open. An object or a list ends at its matching bracket, two levels deep,
         // either kind nested in the other; one nested deeper or left open runs to the last closing
         // bracket of its opener's kind in the text, or to its end. Any other value runs to whitespace;
-        // prose may follow the key too, so on the next line such a value needs a digit.
-        String lockCodesKey = /(?i)${start}(lock[ _-]?codes\\*["']?[ \t]*[:=]\s*+)/
+        // prose may follow the key too, so on the next line, or under a key written as words, such a
+        // value needs a digit and is no list number ("1.").
+        String gap = /(?:[ \t]++|[_-])?/
+        String lockCodesKey = /(?i)${start}(lock${gap}codes\\*["']?[ \t]*[:=]\s*+)/
         out = out.replaceAll(/${lockCodesKey}((\\*)(["']))(?:(?!(?<!\\)\3\4)[^\n])*+((?<!\\)\3\4)?/, '$1$2<redacted>$5')
         // A quoted string inside is one unit, so a brace or bracket in a name does not end the value.
         // It may be in single quotes where it fills a key or a value, or in JSON escaped once or twice,
@@ -966,7 +968,7 @@ private String _bugReportScrubSecrets(String text) {
         String flat = /(?:(?<!\\)"[^"\\]*+(?:\\[\s\S][^"\\]*+)*+"|(?<!\\)\\"(?:\\{4}|\\{3}"|(?!\\")[^\n])*+\\"|\\{3}"(?:\\{8}|\\{7}"|(?!\\{3}")[^\n])*+\\{3}"|\\"(?:(?!\\")[^\n])*+\\"|\\"|(?<=[\[{:, ])'[^'\n]*+'(?=[ \t]*[,:\]}])|[^\[\]{}"])/
         String inner = /[\[{](?:${flat}|[\[{]${flat}*+[\]}])*+[\]}]/
         out = out.replaceAll(/${lockCodesKey}(?:[\[{](?:${flat}|${inner})*+[\]}]|\{(?:[^}]*+\})*+(?:(?<!\})[\s\S]*+)?|\[(?:[^\]]*+\])*+(?:(?<!\])[\s\S]*+)?)/, '$1<redacted>')
-        out = out.replaceAll(/(?i)${start}(lock_?codes\\*["']?[ \t]*[:=](?:[ \t]*|\s*+(?=\S{0,64}?\d)))${notFlag}(?![\[{"'\\]|<redacted>)\S++/, '$1<redacted>')
+        out = out.replaceAll(/(?i)${start}((?:lock_?codes\\*["']?[ \t]*[:=][ \t]*|lock${gap}codes\\*["']?[ \t]*[:=]\s*+(?!\d{1,9}[.)](?!\S))(?=\S{0,64}?\d)))${notFlag}(?![\[{"'\\]|<redacted>)\S++/, '$1<redacted>')
         // A device attribute is printed as a {name, dataType, value} row, so a lock code or PIN sits in
         // the value (or currentValue) of a row whose name says so, plain or escaped JSON, the name
         // before or after it, on one line or several. The run between them stays inside the row and is
@@ -975,8 +977,8 @@ private String _bugReportScrubSecrets(String text) {
         // a code key with any other head (statusCode, zipCode) does not. The words may be apart (lock
         // code, pin-code). The cost: a board pin (ledPin: 13) is hidden.
         String codeWords = "(?:lock|user|alarm|access|door|master|admin|guest|entry|security|keypad|arm|disarm|unlock|hsm)"
-        String codeKeys = /[a-z0-9]*?${codeWords}[ _-]?(?:codes?|pins?(?:_?codes?)?)|(?-i:[a-zA-Z][a-zA-Z0-9]*(?:Pin|(?<=[a-z0-9])PIN))(?:_?codes?|s)?/
-        String rowName = /(?:pins?(?:[ _-]?codes?)?|pass[ _-]?code|password|passwd|pwd|${codeKeys}|[a-z0-9][a-z0-9_]*_pins?)/
+        String codeKeys = /[a-z0-9]*?${codeWords}${gap}(?:codes?|pins?(?:_?codes?)?)|(?-i:[a-zA-Z][a-zA-Z0-9]*(?:Pin|(?<=[a-z0-9])PIN))(?:_?codes?|s)?/
+        String rowName = /(?:pins?(?:${gap}codes?)?|pass${gap}code|password|passwd|pwd|${codeKeys}|[a-z0-9][a-z0-9_]*_pins?)/
         String rowValue = /(?:(\2")(?:(?!(?<!\\)\2")[^\n])*+((?<!\\)\2")?|[^\s,}\]\\"]++)/
         out = out.replaceAll(/(?i)((?<!\\)(\\*)"name\2"[ \t]*:[ \t]*\2"${rowName}\2"(?:(?!\2"(?:current)?value\2"[ \t]*:)[^{}]){0,256}+\2"(?:current)?value\2"[ \t]*:[ \t]*)${rowValue}/, '$1$3<redacted>$4')
         out = out.replaceAll(/(?i)((?<!\\)(\\*)"(?:current)?value\2"[ \t]*:[ \t]*)(?!\2"<redacted>)${rowValue}(?=(?:(?!\2"name\2")[^{}]){0,256}+\2"name\2"[ \t]*:[ \t]*\2"${rowName}\2")/, '$1$3<redacted>$4')
@@ -1079,8 +1081,11 @@ private String _bugReportScrubSecrets(String text) {
         // marker or an inner dot (or runs 16+ characters), after `=` or a colon, under a plain or
         // compound key. A quoted one goes to its closing quote; an unquoted one crosses `#`, and a
         // comma or semicolon as above. The cost: a pin number in prose ("pin: 5") is hidden too;
-        // "pin: high" survives.
-        String pinKey = /${start}(pins?|pin[ _-]?codes?|pass[ _-]?code|${codeKeys})(\\?["']?[ \t]*[:=][ \t]*)/
+        // "pin: high" survives. On the next line only a number of three or more digits goes, or a list of
+        // them, so a list number, a date or a time there survives.
+        String pinName = /${start}(pins?|pin${gap}codes?|pass${gap}code|${codeKeys})/
+        out = out.replaceAll(/(?i)${pinName}(\\?["']?[ \t]*[:=][ \t]*[\r\n]\s*+)\d{3,}+(?:[,;]\d++)*+(?!\w|[.:\/-]\w)/, '$1$2<redacted>')
+        String pinKey = /${pinName}(\\?["']?[ \t]*[:=][ \t]*)/
         String quotedPin = /(?:(?!\3)(?:\\[^\r\n]|[^\\\r\n]))/
         out = out.replaceAll(/(?i)${pinKey}(\\?["'])(?!${flagWord}\3|<redacted>)(?=(?:(?!\3)(?:\\[^\r\n]|[^\\\r\n0-9+\/=_~]))*+[0-9+\/=_~])${quotedPin}*+\3/, '$1$2$3<redacted>$3')
         String pinValue = /[^\s"'&,;})\]\\]/

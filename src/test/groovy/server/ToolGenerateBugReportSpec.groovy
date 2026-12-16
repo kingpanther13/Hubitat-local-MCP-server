@@ -2319,6 +2319,12 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'lock code: unset',
             'lock codes: missing after a reboot',
             'lockCodes:\nnothing was returned',
+            'lock codes:\nnothing was returned',
+            'lock codes:\n1. Open the lock page',
+            'lockCodes:\n2) Reboot the hub',
+            'pin:\n1. Open the lock page',
+            'lock code:\n2026-12-15 08:00 jammed',
+            'status  code: 404',
             '{"countryCode":"44"}',
             '{"code": 404}',
             '{"command":"setLevel","parameters":[1,"50"]}',
@@ -2500,6 +2506,11 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'setCode [\\"1\\", \\"4837\\"]'            | '4837'               | 'setCode [\\"1\\", \\"<redacted>\\"]'
         // A code key written as words.
         'lock code: 4838 now'                      | '4838'               | 'lock code: <redacted> now'
+        'lock  code=4839 now'                      | '4839'               | 'lock  code=<redacted> now'
+        'user \t pin: 4840 now'                    | '4840'               | 'user \t pin: <redacted> now'
+        'pin  code: 4841 now'                      | '4841'               | 'pin  code: <redacted> now'
+        'lock code:\n  4842 now'                   | '4842'               | 'lock code:\n  <redacted> now'
+        'PIN:\r\n4843.'                            | '4843'               | '<redacted>.'
         'The front door code = 4839'               | '4839'               | 'The front door code = <redacted>'
         'pin code: 4840'                           | '4840'               | 'pin code: <redacted>'
         'alarm-code: 4841'                         | '4841'               | 'alarm-code: <redacted>'
@@ -2578,6 +2589,9 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'object on the next line' | 'lockCodes:\n{"1":{"name":"Front","code":"1234"}} tail'                                  | ['1234', 'Front']        | 'lockCodes:\n<redacted> tail'
         'string on the next line' | '"lockCodes":\r\n  "{\\"1\\":{\\"code\\":\\"1234\\"}}", "lock":"locked"'                | ['1234']                 | '  "<redacted>", "lock":"locked"'
         'value on the next line' | 'lockCodes:\n  1234,5678 tail'                                                           | ['1234', '5678']         | 'lockCodes:\n  <redacted> tail'
+        'value under a spaced key'    | 'lock codes:\n  1234,5678 tail'                              | ['1234', '5678']         | 'lock codes:\n  <redacted> tail'
+        'value under a hyphened key'  | 'lock-codes:\n  1234,5678 tail'                              | ['1234', '5678']         | 'lock-codes:\n  <redacted> tail'
+        'two spaces in the key'       | 'lock  codes: {"1":{"code":"1234"}} tail'                    | ['1234']                 | 'lock  codes: <redacted> tail'
         'key as words'   | 'lock codes: {"1":{"name":"Front","code":"1234"}} tail'                                           | ['1234', 'Front']        | 'lock codes: <redacted> tail'
         'code elsewhere' | 'lockCodes: {"1":{"code":"7890"}} and the reply {"code": 404}'                                         | ['7890']                 | 'lockCodes: <redacted> and the reply {"code": 404}'
     }
@@ -2745,6 +2759,9 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'setCode backslashes'         | '\\'                            | 'setCode(1,' + ('\\' * 10000) + 'x)'
         'lockCodes over lines'        | 'lockCodes:\n'                   | ''
         'spaced lock codes'           | 'lock codes:'                     | ''
+        'spaces in a lock code key'   | 'lock   '                         | ''
+        'one run of spaces'           | ' '                               | ''
+        'pins over lines'             | 'pin:\n'                          | ''
         'open quoted PINs'            | 'pin="a'                          | ''
         'query signatures'            | '?sig=a&auth='                    | ''
     }

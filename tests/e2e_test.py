@@ -15911,6 +15911,11 @@ def updated() {}
             'setCode(4, \\"fake35x9\\")\n'
             "lock code: fake36x9 next36\n"
             f'pin="{"a" * 65} fake37x9"\n'
+            # The same keys as words, with the value on the next line or two spaces in the key.
+            "lock codes:\n  fake38x9 next38\n"
+            "lock  code=fake39x9 next39\n"
+            "PIN:\n  4839201 next40\n"
+            "lock codes:\n1. next41\n"
             "https://h.example/y?auth=fakeLetters&mode=on\n"
             "statusCode: 404\n"
             '{\n  "name": "lockCodes",\n  "dataType": "JSON_OBJECT",\n  "value": "fake28Code"\n}\n'
@@ -16012,14 +16017,16 @@ def updated() {}
                          '"value":"<redacted>"}', "token=<redacted>#frag",
                          "lockCodes=<redacted> next21", "lockCodes: <redacted> next34",
                          "lockCodes:\n<redacted> next35", r'setCode(4, \"<redacted>\")',
-                         "lock code: <redacted> next36", 'pin="<redacted>"', "y?auth=<redacted>&mode=on", "rtsp://e2e:<redacted>@192.0.2.5/stream",
+                         "lock code: <redacted> next36", "lock codes:\n  <redacted> next38",
+                         "lock  code=<redacted> next39", "PIN:\n  <redacted> next40",
+                         'pin="<redacted>"', "y?auth=<redacted>&mode=on", "rtsp://e2e:<redacted>@192.0.2.5/stream",
                          "rtsp://e2e:<redacted>@cam/x", '{"userPin":"<redacted>"}', "alarmCode=<redacted>",
                          '"parameters":[1,"<redacted>","E2E guest"]', "setCode(2, <redacted>, E2E guest)",
                          r'"parameters":"[3,\"<redacted>\",\"E2E guest\"]"', "user=e2e&password=<redacted>'",
                          '{"userPIN":"<redacted>"} "passcode":"<redacted>"'):
             assert redacted in report, f"{redacted!r} missing from the report: {report!r}"
         for kept in ("/devices?key=status&limit=5", '{"signature":"none"}', "token: expired", "pin: high",
-                     "statusCode: 404", "if (token == null) next33"):
+                     "statusCode: 404", "if (token == null) next33", "lock codes:\n1. next41"):
             assert kept in report, f"{kept!r} was redacted as a credential: {report!r}"
 
         # A short quoted value after a prose key, an escaped-quote value after `=`, a header
@@ -16039,7 +16046,8 @@ def updated() {}
                        "fake16x", "fake17x", "fake18Code", "fake19x", "fake20Code", "fake21a", "fake21b",
                        "fake22", "fake23", "fake24x9", "fake25x9", "fake26x9", "fake27x9", "fake28Code",
                        "fake29x9", "fake30x9", "fake31x9", "fake32x9", "fake33x9",
-                       "fake34x9", "fake35x9", "fake36x9", "fake37x9", "fakeLetters"):
+                       "fake34x9", "fake35x9", "fake36x9", "fake37x9", "fakeLetters",
+                       "fake38x9", "fake39x9", "4839201"):
             assert leaked not in report, (
                 f"credential {leaked!r} survived into the private-mode report: {report!r}")
 
