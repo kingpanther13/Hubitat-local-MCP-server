@@ -5667,21 +5667,20 @@ def toolGenerateBugReport(args) {
         throw new IllegalArgumentException("title, expected and actual are required")
     }
     def issueType = _bugReportNormalizeIssueType(args.issueType)
-    def echo = { value -> _bugReportScrubSecrets(value?.toString()) }
     if (issueType == null) {
-        throw new IllegalArgumentException("issueType must be bug, enhancement or agent_behavior (got '${echo(args.issueType)}'). Leave it out for a bug report.")
+        throw new IllegalArgumentException("issueType must be bug, enhancement or agent_behavior. Leave it out for a bug report.")
     }
     def privacyMode = args.privacyMode == null ? "private" : args.privacyMode.toString().trim().toLowerCase()
     if (!(privacyMode in ["private", "public"])) {
-        throw new IllegalArgumentException("privacyMode must be 'private' or 'public' (got '${echo(args.privacyMode)}'). Leave it out for a private report.")
+        throw new IllegalArgumentException("privacyMode must be 'private' or 'public'. Leave it out for a private report.")
     }
     ["includeRawLogs", "includeUnrelatedRecentLogs"].each { String key ->
         if (args[key] != null && !(args[key] instanceof Boolean)) {
-            throw new IllegalArgumentException("${key} must be the JSON boolean true or false (got '${echo(args[key])}').")
+            throw new IllegalArgumentException("${key} must be the JSON boolean true or false.")
         }
     }
     if (args.logWindowSeconds != null && !_isWholeNumberIn(args.logWindowSeconds, 1L, Integer.MAX_VALUE)) {
-        throw new IllegalArgumentException("logWindowSeconds must be a positive whole number of seconds (got '${echo(args.logWindowSeconds)}'). Leave it out for 120.")
+        throw new IllegalArgumentException("logWindowSeconds must be a positive whole number of seconds. Leave it out for 120.")
     }
     def includeRawLogs = privacyMode == "private" && args.includeRawLogs != false
     def windowMs = ((args.logWindowSeconds == null ? 120 : args.logWindowSeconds) as Long) * 1000L
@@ -5934,7 +5933,7 @@ private String _bugReportProse(String text) {
             if (rest.startsWith("<!--")) return ["-->", "-->"]
             if (rest.startsWith("<?")) return [/\?>/, "?>"]
             if (rest.startsWith("<![CDATA[")) return [/\]\]>/, "]]>"]
-            if (rest =~ /^<![A-Za-z]/) return [">", ">"]
+            if (rest =~ /^<![A-Z]/) return [">", ">"]
             if (rest =~ /(?i)^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|section|source|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\s|\/?>|$)/) return ["", ""]
             !inParagraph && rest =~ /^<(?:\/[A-Za-z][A-Za-z0-9-]*+\s*+|[A-Za-z][A-Za-z0-9-]*+(?:\s++[A-Za-z_:][\w.:-]*+(?:\s*+=\s*+(?:[^\s"'=<>`]++|'[^']*+'|"[^"]*+"))?+)*+\s*+\/?)>\s*+$/ ? ["", ""] : null
         }
@@ -5977,8 +5976,9 @@ private String _bugReportProse(String text) {
             } else if (matched < cs.size()) {
                 html = null
                 String rest = line.substring(_mdSkipSpace(line, pos, col)[0])
-                if (paragraph && !blank && !htmlStart(rest, true) && !(rest =~ /^(?:>|`{3}|~{3}|#{1,6}(?:[ \t]|$)|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)|${rule})/)) return
+                if (paragraph && !blank && !htmlStart(rest, false) && !(rest =~ /^(?:>|`{3}|~{3}|#{1,6}(?:[ \t]|$)|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)|${rule})/)) return
                 containers = cs.take(matched)
+                paragraph = false
             }
             boolean fresh = false
             boolean interrupts = paragraph && matched == cs.size()
@@ -5992,19 +5992,18 @@ private String _bugReportProse(String text) {
                     pos = after[0]
                     col = after[1]
                 } else {
-                    String rest = line.substring(ws[0])
-                    if (ws[0] >= ruleFrom && rest =~ /^${rule}/) {
+                    if (ws[0] >= ruleFrom && line.substring(ws[0]) =~ /^${rule}/) {
                         paragraph = false
                         return
                     }
-                    String marker = rest.find(/^(?:[-*+]|\d{1,9}[.)])(?=[ \t]|$)/)
+                    String marker = line.substring(ws[0], Math.min(line.length(), ws[0] + 11)).find(/^(?:[-*+]|\d{1,9}[.)])(?=[ \t]|$)/)
                     if (marker == null) break
-                    if (interrupts && !fresh && (!rest.substring(marker.length()).trim() || marker.length() > 1 && !(marker ==~ /0*1[.)]/))) break
+                    if (interrupts && !fresh && (!line.substring(ws[0] + marker.length()).trim() || marker.length() > 1 && !(marker ==~ /0*1[.)]/))) break
                     int markerPos = ws[0] + marker.length()
                     int markerCol = ws[1] + marker.length()
                     List after = _mdSkipSpace(line, markerPos, markerCol)
                     if (after[0] >= line.length() || after[1] - markerCol > 4) after = _mdSkipSpace(line, markerPos, markerCol, markerCol + 1)
-                    containers << after[1]
+                    containers << Math.max(after[1] as int, markerCol + 1)
                     pos = after[0]
                     col = after[1]
                 }
@@ -6040,8 +6039,11 @@ private List _mdSkipSpace(String line, int pos, int col, int limit = Integer.MAX
     while (pos < line.length() && col < limit) {
         char ch = line.charAt(pos)
         if (ch == (' ' as char)) col++
-        else if (ch == ('\t' as char)) col = (col.intdiv(4) + 1) * 4
-        else break
+        else if (ch == ('\t' as char)) {
+            int stop = (col.intdiv(4) + 1) * 4
+            if (stop > limit) return [pos, limit]
+            col = stop
+        } else break
         pos++
     }
     return [pos, col]
