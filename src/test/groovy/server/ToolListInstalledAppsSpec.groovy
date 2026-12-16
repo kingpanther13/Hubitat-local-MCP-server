@@ -12,7 +12,7 @@ import support.ToolSpecBase
  * Covers: gate-throw, golden path flattening with parentId wiring and the
  * appTypeId pass-through (null when the hub omits it), the
  * includeHidden promotion logic, each filter value, invalid filter rejection,
- * empty and non-JSON response bodies.
+ * empty, non-JSON and wrong-shape response bodies.
  *
  * Each direct-call feature has a parallel "via dispatch" feature that fires
  * the same tool through {@code mcpDriver.callTool} so the production
@@ -663,6 +663,25 @@ class ToolListInstalledAppsSpec extends ToolSpecBase {
 
         where:
         useGateways << [true, false]
+    }
+
+    @spock.lang.Unroll
+    def "hub_list_apps scope=instances reports an answer without an app list as a failed read, not an empty list: #body"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/hub2/appsList') { params -> body }
+
+        when:
+        def response = mcpDriver.callTool('hub_list_apps', [scope: 'instances'])
+
+        then:
+        response.result.isError == true
+        [script.toolListInstalledApps([:]), mcpDriver.parseInner(response)].every {
+            it.success == false && it.error.contains('the answer had no app list') && it.note && !it.containsKey('apps')
+        }
+
+        where:
+        body << ['{}', '[]', '{"apps":null}', '{"unexpected":"shape"}']
     }
 
     def "cursor=null returns the full filtered list (backward compatible)"() {

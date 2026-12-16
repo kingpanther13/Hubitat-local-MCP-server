@@ -320,7 +320,7 @@ Call a gateway with no arguments to see full parameter schemas. Call with `tool=
 | `hub_list_apps` | List apps on the hub. `scope='types'` lists installed app types (code); `scope='instances'` enumerates all app instances (built-in + user) with parent/child tree, filterable by builtin/user/disabled/parents/children. |
 | `hub_list_drivers` | List all installed drivers on the hub |
 | `hub_get_source` | Get Groovy source code for an app, driver, or library (`type`: "app", "driver", "library"; `id`). Supports chunked reading via `offset`/`length`. |
-| `hub_list_libraries` | List all installed Groovy libraries (id, name, namespace, version, and the apps and drivers that use each) |
+| `hub_list_libraries` | List all installed Groovy libraries (id, name, namespace, version, last save time, and the apps and drivers that use each) |
 | `hub_list_bundles` | List installed code bundles — the Bundles page, distinct from Libraries Code (id, name, namespace, contents) |
 | `hub_list_backups` | List auto-created source code backups |
 | `hub_get_backup` | Get source from a backup |

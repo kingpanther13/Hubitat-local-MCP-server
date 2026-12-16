@@ -28,7 +28,7 @@ import support.ToolSpecBase
  * it through {@code mcpDriver.callTool} so the production
  * envelope path (JSON-RPC parse → tools/call → executeTool routing → error
  * mapping → response wrapping) is covered alongside the unit-level tool
- * internals. Dispatch features are @Unroll'd across useGateways true/false.
+ * internals. Most dispatch features are @Unroll'd across useGateways true/false.
  */
 class ToolAppsDriversSpec extends ToolSpecBase {
 
@@ -300,6 +300,7 @@ class ToolAppsDriversSpec extends ToolSpecBase {
 
         expect:
         script.toolListApps([scope: 'types', includeHidden: false, filter: null]).count == 3
+        mcpDriver.parseInner(mcpDriver.callTool('hub_list_apps', [scope: 'types', includeHidden: false])).count == 3
     }
 
     @spock.lang.Unroll
@@ -1275,9 +1276,9 @@ class ToolAppsDriversSpec extends ToolSpecBase {
 
     @spock.lang.Unroll
     def "hub_get_source #type chunks join back to the exact source"() {
-        given: 'a source in which every position differs from its neighbours'
+        given: 'numbered blocks ending in an emoji, and a length that puts every chunk boundary inside one'
         enableRead()
-        String source = (0..<15000).collect { String.format('%05d', it) }.join('')
+        String source = (0..<12500).collect { String.format('%04x', it) + '\uD83D\uDE00' }.join('')
         def record = [id: 456, name: 'Big', version: 3, source: source]
         hubGet.register(path) { params -> groovy.json.JsonOutput.toJson(type == 'library' ? [record] : record) }
         script.metaClass.uploadHubFile = { String name, byte[] content -> true }
@@ -1286,8 +1287,10 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         def joined = new StringBuilder()
         def offset = 0
         def reads = 0
+        def halves = 0
         while (offset != null && reads < 10) {
-            def r = script.toolGetSource([type: type, id: '456', offset: offset, length: 20001])
+            def r = script.toolGetSource([type: type, id: '456', offset: offset, length: 20003])
+            if (Character.isHighSurrogate(r.source.charAt(r.source.length() - 1))) halves++
             joined << r.source
             offset = r.nextOffset
             reads++
@@ -1295,6 +1298,7 @@ class ToolAppsDriversSpec extends ToolSpecBase {
 
         then:
         reads == 4
+        halves == 0
         joined.toString() == source
 
         where:

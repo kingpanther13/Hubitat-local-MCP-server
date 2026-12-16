@@ -21,11 +21,11 @@ import support.ToolSpecBase
  *   - hubInternalPostJson   -- purely dynamic helper, stubbed per-test on script.metaClass.
  *   - uploadHubFile / downloadHubFile -- purely dynamic, stubbed per-test on script.metaClass.
  *
- * Each direct-call feature has a parallel "via dispatch" feature that fires
+ * Most direct-call features have a parallel "via dispatch" feature that fires
  * the same tool through {@code mcpDriver.callTool} so the production
  * envelope path (JSON-RPC parse → tools/call → executeTool routing → error
  * mapping → response wrapping) is covered alongside the unit-level tool
- * internals. Dispatch features are @Unroll'd across useGateways true/false.
+ * internals. Most dispatch features are @Unroll'd across useGateways true/false.
  */
 class ToolLibraryCodeSpec extends ToolSpecBase {
 
@@ -1985,11 +1985,10 @@ def helperMethod() { return "ok" }
         useGateways << [true, false]
     }
 
-    // -------- libraryId integer validation (Finding #10) --------
+    // -------- library id validation --------
     //
     // Three tools refuse the same non-positive-integer ids: hub_get_source (its `id`),
     // hub_update_library (libraryId) and hub_delete_item.
-    // All three should reject the same bad-input cases identically.
 
     @spock.lang.Unroll
     def "hub_get_source library rejects invalid id: #description"() {

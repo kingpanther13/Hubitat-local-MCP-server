@@ -11,7 +11,7 @@ def toolListApps(args) {
     return toolListHubApps(args)
 }
 
-// Parsed JSON a code-list read returned. Throws with the reason when the hub answers nothing or not JSON.
+// Parsed JSON of a code list or a single code record. Throws with the reason when the hub answers nothing or not JSON.
 def _codeListJson(String path, Map query = null) {
     def text = hubInternalGet(path, query)
     if (!text) throw new RuntimeException("the hub returned an empty response")
@@ -82,7 +82,7 @@ def _appTypeEnrichment() {
             if (parsed.userAppTypes instanceof List) catalog += parsed.userAppTypes
             else notes << "community app types are still listed (from the code registry) but without their menu tab"
             if (parsed.systemAppTypes instanceof List) catalog += parsed.systemAppTypes
-            else notes << "built-in (system) app types are omitted this call"
+            else notes << "built-in app types are missing from this list, so retry before concluding that one is absent"
             if (notes) out.note = "/hub2/appsList did not return a usable list this call; " + notes.join("; ") + "."
             catalog.each { e ->
                 if (e instanceof Map) {
@@ -100,8 +100,8 @@ def _appTypeEnrichment() {
         }
     } catch (Exception e) {
         out.note = _appTypeEnrichmentNote(e.message)
-        mcpLog("warn", "hub-admin", "hub_list_apps could not enrich app types from /hub2/appsList: ${e.message}")
     }
+    if (out.note) mcpLog("warn", "hub-admin", "hub_list_apps: ${out.note}")
     return out
 }
 
@@ -771,9 +771,9 @@ private Map _appConfigSettingTypes(Integer appId, Map fetched = [:]) {
     return types
 }
 
-// hub_get_source: one reader for app, driver and library code. Apps and drivers use ajax/code: each read of
-// /<type>/list/single/data/<id> keeps memory on the hub (measured on a C-7: 2.4 MB per read of the server's
-// own code, so reading it whole in chunks would cost about 95 MB). Library code is read only there.
+// hub_get_source: one reader for app, driver and library code. Apps and drivers use ajax/code, because each read
+// of /<type>/list/single/data/<id> keeps about the source's size in hub memory (measured: resources/hub2-source/README.md).
+// Libraries are read from that record all the same: it is the only library source endpoint known.
 def toolGetSource(args) {
     // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     def run = {
@@ -830,8 +830,8 @@ def toolGetSource(args) {
             }
         }
 
-        // An emoji takes two of the UTF-16 units offsets count, and half of one is not valid text: a cut inside it
-        // moves one unit on, so it goes whole to the chunk it starts in.
+        // Most emoji are a surrogate pair, two of the UTF-16 units offsets count, and half a pair is not valid text:
+        // a cut inside one moves one unit on, so the pair goes whole to the chunk it starts in.
         def wholeAt = { int at ->
             if (at <= 0 || at >= totalLength) return at
             int before = (int) fullSource.charAt(at - 1), after = (int) fullSource.charAt(at)
@@ -2465,7 +2465,8 @@ def toolListInstalledApps(args) {
         } catch (Exception parseErr) {
             return [success: false, error: "Failed to parse /hub2/appsList response: ${parseErr.message}", note: "Hubitat firmware may have changed the endpoint format."]
         }
-        def apps = parsed?.apps ?: []
+        if (!(parsed instanceof Map) || !(parsed.apps instanceof List)) return _codeListFailure("hub_list_apps", "installed apps list", "the answer had no app list")
+        def apps = parsed.apps
 
         // Flatten tree to list with parentId.
         // If a parent is hidden and excluded from the output, its children are promoted to the

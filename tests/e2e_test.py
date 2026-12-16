@@ -13324,6 +13324,7 @@ def updated() {}
                 "args": {"type": "driver", "id": driver_id},
             })
             assert before.get("success") is True and before.get("version") is not None \
+                and before.get("type") == "driver" and before.get("id") == str(driver_id) \
                 and "DRIVER-LEG-MARKER-V1" in (before.get("source") or ""), \
                 f"could not read back the created driver code class: {before}"
             version_before = int(before["version"])
@@ -13651,7 +13652,7 @@ def updated() {}
         # `menu` value are layered on from /hub2/appsList. A live hub always ships built-in
         # app types (Rule Machine, Room Lighting, ...), so both halves are exercised here.
         result = self.client.call_tool(
-            "hub_read_apps_code", {"tool": "hub_list_apps", "args": {"scope": "types"}})
+            "hub_read_apps_code", {"tool": "hub_list_apps", "args": {"scope": "types", "includeHidden": False}})
         assert isinstance(result, dict), f"scope='types' did not return an object: {result!r}"
         apps = result.get("apps")
         assert isinstance(apps, list) and apps, f"scope='types' returned no app types: {result}"
@@ -15581,18 +15582,18 @@ def updated() {}
         types = self.client.call_tool("hub_read_apps_code", {"tool": "hub_list_apps", "args": {"scope": "types", "nameFilter": "MCP Rule"}})
         child = next((a for a in types.get("apps") or [] if a.get("name") == "MCP Rule"), None)
         assert child, f"the MCP Rule code class is not listed: {types.get('apps')}"
-        src = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_source", "args": {"type": "app", "id": str(child["id"])}})
-        assert src.get("chunkLength", 0) <= 30000 and src.get("hasMore") is True \
-            and src.get("totalLength", 0) > 30000, \
-            f"hub_get_source default chunk: {({k: src.get(k) for k in ('chunkLength', 'hasMore', 'totalLength')})}"
-        assert src.get("type") == "app" and src.get("id") == str(child["id"]) and src.get("name") == "MCP Rule" \
-            and src.get("version") is not None, \
-            f"hub_get_source shape: {({k: v for k, v in src.items() if k != 'source'})}"
         app_id = str(child["id"])
-        # Only the offset-0 read writes the File Manager copy, so an edit to it survives a later chunk read.
-        copy_name = src.get("sourceFile")
-        assert copy_name == f"mcp-source-app-{app_id}.groovy", f"offset-0 read of a long source named no saved copy: {copy_name!r}"
+        copy_name = f"mcp-source-app-{app_id}.groovy"
         try:
+            src = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_source", "args": {"type": "app", "id": app_id}})
+            assert src.get("chunkLength", 0) <= 30000 and src.get("hasMore") is True \
+                and src.get("totalLength", 0) > 30000, \
+                f"hub_get_source default chunk: {({k: src.get(k) for k in ('chunkLength', 'hasMore', 'totalLength')})}"
+            assert src.get("type") == "app" and src.get("id") == app_id and src.get("name") == "MCP Rule" \
+                and src.get("version") is not None, \
+                f"hub_get_source shape: {({k: v for k, v in src.items() if k != 'source'})}"
+            # Only the offset-0 read writes the File Manager copy, so an edit to it survives a later chunk read.
+            assert src.get("sourceFile") == copy_name, f"offset-0 read of a long source named no saved copy: {src.get('sourceFile')!r}"
             edited = "// E2E edited copy"
             wr = self.client.call_tool("hub_manage_files", {"tool": "hub_write_file", "args": {
                 "fileName": copy_name, "content": edited, "confirm": True}})
@@ -15617,9 +15618,10 @@ def updated() {}
                     print(f"    [WARN] could not delete {nm}: {exc}")
         # The hub does not share built-in code, and an ID it does not have is refused with the list tool to use.
         types = self.client.call_tool("hub_list_apps", {"scope": "types", "nameFilter": "Rule Machine"})
-        built_in = next(a for a in types.get("apps") or [] if a.get("isBuiltIn"))
+        built_in = next((a for a in types.get("apps") or [] if a.get("isBuiltIn")), None)
         drivers = self.client.call_tool("hub_list_drivers", {"include": "all", "nameFilter": "Virtual Switch"})
-        sys_driver = next(d for d in drivers.get("drivers") or [] if d.get("bucket") != "user")
+        sys_driver = next((d for d in drivers.get("drivers") or [] if d.get("bucket") != "user"), None)
+        assert built_in and sys_driver, f"no built-in app type or driver to read: {types.get('note')} {drivers.get('note')}"
         for args, expected, recovery in (
                 ({"type": "app", "id": str(built_in["id"])}, "built-in", "isBuiltIn=false"),
                 ({"type": "driver", "id": str(sys_driver["id"])}, "built-in", "hub_list_drivers"),
@@ -15632,6 +15634,7 @@ def updated() {}
         # Out-of-range chunk bounds are refused before the hub is read or any File Manager copy is written.
         for bad, needle in (({"length": -1}, "length must be an integer of at least 1"),
                             ({"length": 0}, "length must be an integer of at least 1"),
+                            ({"length": 2.5}, "length must be an integer of at least 1"),
                             ({"offset": -5}, "offset must be an integer of at least 0")):
             self._expect_tool_refusal("hub_get_source", {"type": "app", "id": app_id, **bad}, needle)
         past_end = self.client.call_tool("hub_get_source", {"type": "app", "id": app_id, "offset": src["totalLength"] + 10})
