@@ -220,7 +220,7 @@ private Map _vrbPostGraph(Integer appId, String storedName, String ruleJson) {
     ["validationErrors", "validationIssues", "revision", "referencedDeviceIds", "activationError", "storageError"].each { k ->
         if (resp[k] != null) out[k] = resp[k]
     }
-    if (!out.stored) out.error = (resp.storageError ?: resp.errorMessage ?: resp.message ?: "the hub did not store the rule").toString()
+    if (!out.stored) out.error = (resp.storageError ?: resp.errorMessage ?: resp.message ?: (out.validationErrors ? out.validationErrors.join('; ') : "the hub gave no reason")).toString()
     return out
 }
 
@@ -559,6 +559,12 @@ private Map _vrbEditGraph(Integer ruleId, Map d, String name, Map doc) {
                             "Rename refused: rule ${ruleId} has no stored document yet; nothing was written.",
                     note: "Send the new name together with a definition."]
         }
+        if (d.runtimeActive == true && d.validationErrors) {
+            // The hub checks the document again on every save, so re-sending this one would stop the rule.
+            return [success: false, ruleId: ruleId, name: d.name, version: "2.0", validationErrors: d.validationErrors,
+                    error: "Rename refused: rule ${ruleId} is active, but its stored document now has validation errors (${d.validationErrors.join('; ')}), so saving it again would stop the rule. Nothing was written.".toString(),
+                    note: "Send the new name together with a definition that fixes them."]
+        }
         ruleJson = _vrbStoredJson(d)
     }
     boolean paused = d.rulePaused == true
@@ -571,6 +577,7 @@ private Map _vrbEditGraph(Integer ruleId, Map d, String name, Map doc) {
         out.note = "Read the rule with hub_get_visual_rule(ruleId=${ruleId}) before retrying.".toString()
     } else if (verdict.stored == false) {
         out.name = d.name
+        out.remove("activated") // the refused document's, not the rule's
         out.error = "The hub did not store the rule: ${verdict.error}.".toString()
         out.note = "The rule's previous name and document are unchanged. See hub_get_tool_guide(section='visual_rule_reference')."
     } else if (verdict.activated == false && d.runtimeActive == true) {

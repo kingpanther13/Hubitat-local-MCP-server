@@ -413,6 +413,42 @@ class ToolVisualRule20Spec extends ToolSpecBase {
         result.previousDefinitionOmitted.contains('too large')
     }
 
+    def "a rename of an active rule whose stored document no longer validates is refused before any write"() {
+        given: 'its device was deleted after the rule was saved, so a re-save would stop the rule'
+        enableWrite()
+        registerRule(31, [name: 'Hall', rulePaused: false, ruleJson: json(graph()), runtimeGraph: [nodes: []],
+                          validationErrors: ["Node 't1' config.switches references missing device '59'"]])
+        stubPosts([])
+
+        when:
+        def result = script.toolSetVisualRule([ruleId: 31, name: 'Porch', confirm: true])
+
+        then:
+        result.success == false
+        result.name == 'Hall'
+        result.error.contains('Rename refused')
+        result.error.contains("missing device '59'")
+        result.note.contains('together with a definition')
+        posts.isEmpty()
+    }
+
+    def "an edit the hub refuses for its size gives the hub's reason and no activation state"() {
+        given:
+        enableWrite()
+        registerRule(31, [name: 'Hall', rulePaused: false, ruleJson: json(graph()), runtimeGraph: [nodes: []]])
+        stubPosts([[success: false, storedSuccessfully: false, activatedSuccessfully: false,
+                    validationErrors: ['Rule JSON must be at most 100000 UTF-8 bytes; received 101427']]])
+
+        when:
+        def result = script.toolSetVisualRule([ruleId: 31, definition: graph('turnOn'), confirm: true])
+
+        then:
+        result.success == false
+        result.error.contains('at most 100000 UTF-8 bytes')
+        !result.containsKey('activated')
+        posts.size() == 1
+    }
+
     def "a definition holding a redaction marker is refused before any write"() {
         given:
         enableWrite()

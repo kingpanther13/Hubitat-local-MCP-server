@@ -12270,7 +12270,36 @@ def updated() {}
             self.created_native_app_ids.append(leftover)
         assert leftover is None, f"a failed create left Visual Rule {leftover} behind"
 
-        # (d) hub_set_native_app refuses appType=visual_rule and points at hub_set_visual_rule.
+        # (d) The hub re-checks a document on every save, so a rename of an active rule whose device was
+        # deleted is refused unwritten: re-sending the stored document would stop the rule.
+        dev_label = f"{PREFIX}VrbGoneSwitch"
+        dev_id = self._create_virtual_switch_device(dev_label)
+        dni = self._last_created_dni
+        assert dev_id and dni, f"could not create {dev_label}"
+        self.created_device_dnis.append(dni)
+        orphan_name = f"{PREFIX}VrbGoneDevice"
+        orphan_id, _ = self._create_visual_rule(
+            orphan_name, self._vrb_definition("2.0", int(dev_id), "Turns off"), "hub_set_visual_rule create (device to delete)")
+        try:
+            dw = self._soft_write(
+                lambda: self.client.call_tool("hub_manage_virtual_device", {
+                    "action": "delete", "deviceNetworkId": dni, "confirm": True}),
+                lambda: not self._device_dni_present(dni, dev_label), "delete the rule's device")
+            assert not dw["relayDropped"] or dw["committed"], f"{dev_label} was not deleted"
+            self.created_device_dnis.remove(dni)
+            before = self._get_visual_rule(orphan_id)
+            assert before.get("activated") is True and before.get("validationErrors"), \
+                f"a deleted device must leave the rule active with validation errors: {before}"
+            refused = self.client.call_tool_failure("hub_manage_rule_machine", {
+                "tool": "hub_set_visual_rule",
+                "args": {"ruleId": int(orphan_id), "name": f"{orphan_name}Renamed", "confirm": True}})
+            assert "Rename refused" in str(refused.get("error")) and "missing device" in str(refused.get("error")), refused
+            after = self._get_visual_rule(orphan_id)
+            assert after.get("activated") is True and after.get("name") == orphan_name, f"a refused rename must change nothing: {after}"
+        finally:
+            self._delete_visual_rule(orphan_id)
+
+        # (e) hub_set_native_app refuses appType=visual_rule and points at hub_set_visual_rule.
         try:
             res = self.client.call_tool("hub_manage_native_rules_and_apps", {
                 "tool": "hub_set_native_app",
