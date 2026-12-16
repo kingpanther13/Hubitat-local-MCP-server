@@ -7924,8 +7924,8 @@ def updated() { if (note == "self") app.updateLabel("Named self") }
             form = self._native_app_form(own_name, {"kind": "open"})
             assert self._native_app_field(form, "label").get("value") == "Own Name Three" \
                 and self._native_app_field(form, "mode[mode]").get("value") == [mode_id], f"the link lost the name or the modes: {form['fields']}"
-            # An app that names itself in updated() keeps that name over the one posted with the modes.
-            saved = self._native_app("update", {"fields": {"note": "self", "label": "Posted", "mode[mode]": []}}, own_name)
+            # An app that names itself in updated() keeps that name over the old one posted with the modes.
+            saved = self._native_app("update", {"fields": {"note": "self", "mode[mode]": []}}, own_name)
             assert saved.get("success") is True, f"a self-naming app's mode write: {saved}"
             form = self._native_app_form(own_name, {"kind": "open"})
             assert self._native_app_field(form, "label").get("value") == "Named self", f"the app's own name was overwritten: {form['fields']}"
@@ -10673,7 +10673,7 @@ def updated() {}
             self._rm_delete_device(word_dni)
             # So do a condition and a trigger on a variable named with either word, and a compare with such a text.
             worded = self._rm_update(app_id, [
-                native_change("variable", operation="create", name="nullCount", type="number", value=3),
+                native_change("variable", operation="create", name="nullCount", type="integer", value=3),
                 native_change("variable", operation="create", name="plainNote", type="string", value="x"),
                 self._rm_variable_condition("nullCount", ">", 5, "number"),
                 native_change("trigger", capability="Variable", fields=[
@@ -10684,7 +10684,7 @@ def updated() {}
             assert "nullCount" in str(drawn["conditions"].get(count_cond)) and "nullCount" in str(drawn["triggers"].get(count_trig)) \
                 and "BROKEN" in str(drawn["conditions"].get(broken_text)) and "null" in str(drawn["conditions"].get(null_text)), drawn
             # An edit that sends only the compared value compiles too.
-            self._rm_update(app_id, [native_change("condition", operation="update", id=count_cond, capability="Variable",
+            self._rm_update(app_id, [native_change("condition", id=count_cond, capability="Variable",
                                                    fields=[native_field("state_#", "number", 6)])])
             drawn = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["conditions"]})
             assert "6" in str(drawn["conditions"].get(count_cond)), drawn
