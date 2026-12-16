@@ -327,6 +327,19 @@ private void _nmRefreshHealth(Long ruleId, Map baseline) {
     if (validated != (baseline.broken == true) || health.broken != validated) throw new IllegalStateException('Native row health was not restored after cancellation')
 }
 
+// Rule Machine's current text for one trigger, condition or action line, returned unchanged, markup included: names are
+// not escaped, so no pattern can tell a tag from a name. Rule Machine stores a line's text only when the line is edited,
+// so the stored text goes stale when a device is renamed. A trigger or condition whose device is gone is
+// drawn empty. Null when Rule Machine gives no text, as for a disabled rule.
+def _nmLineText(handle, kind, line) {
+    return { wrapped ->
+        def drawn = null
+        try { drawn = kind == 'action' ? handle.thisActionLabel(line) : handle.conditionLabelN(line, kind == 'trigger') }
+        catch (Exception unread) { return null }
+        drawn instanceof CharSequence ? drawn.toString() : null
+    }.call(null)
+}
+
 // Rule Machine sets state.broken when an action's label method, or a condition in its IF or wait expression, renders
 // nothing. A simple conditional action whose condition renders nothing only draws a **Broken Condition** status span,
 // so that span is checked too. The flag is cleared first so only this row can raise it, then restored. Returns null
