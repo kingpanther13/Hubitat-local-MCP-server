@@ -958,9 +958,11 @@ private String _bugReportScrubSecrets(String text) {
         // either kind nested in the other; one nested deeper or left open runs to the last closing
         // bracket of its opener's kind in the text, or to its end. Any other value runs to whitespace;
         // prose may follow the key too, so on the next line, or under a key written as words, such a
-        // value needs a digit and is no list number ("1.").
+        // value needs a digit and is no list number ("1."). Any other plural code name (userCodes, pins)
+        // is taken the same way where its value is quoted, an object or a list.
         String gap = /(?:[ \t]++|[_-])?/
-        String lockCodesKey = /(?i)${start}(lock${gap}codes\\*["']?[ \t]*[:=]\s*+)/
+        String codeWords = "(?:lock|user|alarm|access|door|master|admin|guest|entry|security|keypad|arm|disarm|unlock|hsm)"
+        String lockCodesKey = /(?i)${start}((?:[a-z0-9]*?${codeWords}${gap}(?:codes|pins|pin_?codes)|pass${gap}codes|pins|pin${gap}codes)\\*["']?[ \t]*[:=]\s*+)/
         out = out.replaceAll(/${lockCodesKey}((\\*)(["']))(?:(?!(?<!\\)\3\4)[^\n])*+((?<!\\)\3\4)?/, '$1$2<redacted>$5')
         // A quoted string inside is one unit, so a brace or bracket in a name does not end the value.
         // It may be in single quotes where it fills a key or a value, or in JSON escaped once or twice,
@@ -976,9 +978,8 @@ private String _bugReportScrubSecrets(String text) {
         // A compound PIN or code key (userPin, HSMPIN, master_pin, lockUserCode) names a credential too;
         // a code key with any other head (statusCode, zipCode) does not. The words may be apart (lock
         // code, pin-code). The cost: a board pin (ledPin: 13) is hidden.
-        String codeWords = "(?:lock|user|alarm|access|door|master|admin|guest|entry|security|keypad|arm|disarm|unlock|hsm)"
         String codeKeys = /[a-z0-9]*?${codeWords}${gap}(?:codes?|pins?(?:_?codes?)?)|(?-i:[a-zA-Z][a-zA-Z0-9]*(?:Pin|(?<=[a-z0-9])PIN))(?:_?codes?|s)?/
-        String rowName = /(?:pins?(?:${gap}codes?)?|pass${gap}code|password|passwd|pwd|${codeKeys}|[a-z0-9][a-z0-9_]*_pins?)/
+        String rowName = /(?:pins?(?:${gap}codes?)?|pass${gap}codes?|password|passwd|pwd|${codeKeys}|[a-z0-9][a-z0-9_]*_pins?)/
         String rowValue = /(?:(\2")(?:(?!(?<!\\)\2")[^\n])*+((?<!\\)\2")?|[^\s,}\]\\"]++)/
         out = out.replaceAll(/(?i)((?<!\\)(\\*)"name\2"[ \t]*:[ \t]*\2"${rowName}\2"(?:(?!\2"(?:current)?value\2"[ \t]*:)[^{}]){0,256}+\2"(?:current)?value\2"[ \t]*:[ \t]*)${rowValue}/, '$1$3<redacted>$4')
         out = out.replaceAll(/(?i)((?<!\\)(\\*)"(?:current)?value\2"[ \t]*:[ \t]*)(?!\2"<redacted>)${rowValue}(?=(?:(?!\2"name\2")[^{}]){0,256}+\2"name\2"[ \t]*:[ \t]*\2"${rowName}\2")/, '$1$3<redacted>$4')
@@ -1083,13 +1084,22 @@ private String _bugReportScrubSecrets(String text) {
         // comma or semicolon as above. The cost: a pin number in prose ("pin: 5") is hidden too;
         // "pin: high" survives. On the next line only a number of three or more digits goes, or a list of
         // them, so a list number, a date or a time there survives.
-        String pinName = /${start}(pins?|pin${gap}codes?|pass${gap}code|${codeKeys})/
+        String pinName = /${start}(pins?|pin${gap}codes?|pass${gap}codes?|${codeKeys})/
         out = out.replaceAll(/(?i)${pinName}(\\?["']?[ \t]*[:=][ \t]*[\r\n]\s*+)\d{3,}+(?:[,;]\d++)*+(?!\w|[.:\/-]\w)/, '$1$2<redacted>')
         String pinKey = /${pinName}(\\?["']?[ \t]*[:=][ \t]*)/
         String quotedPin = /(?:(?!\3)(?:\\[^\r\n]|[^\\\r\n]))/
         out = out.replaceAll(/(?i)${pinKey}(\\?["'])(?!${flagWord}\3|<redacted>)(?=(?:(?!\3)(?:\\[^\r\n]|[^\\\r\n0-9+\/=_~]))*+[0-9+\/=_~])${quotedPin}*+\3/, '$1$2$3<redacted>$3')
         String pinValue = /[^\s"'&,;})\]\\]/
         out = out.replaceAll(/(?i)${pinKey}(\\?["']?)${notFlag}(?!<redacted>)(?=${pinValue}{0,15}?(?:[0-9+\/=_~]|\.${pinValue})|${pinValue}{16})(?:${pinValue}|${sep})++/, '$1$2$3<redacted>')
+        // The rules above take one value, so the rest of a bare list goes here: after a plural name any
+        // run of numbers of three or more digits, on one line or one per line, with a bullet or a slot
+        // number before each; after a single name only numbers joined by a comma, a semicolon or "and".
+        String codeNumber = /\d{3,}+(?!\w|[.:\/-]\w)/
+        String codeMark = /(?:[-*+][ \t]++|\d{1,3}(?:[.)](?=[ \t])|[:=])[ \t]*+)/
+        String joiner = /[ \t]*+(?:(?:[,;&]|and\b)[ \t]*+)/
+        out = out.replaceAll(/${lockCodesKey}${codeMark}${codeNumber}/, '$1<redacted>')
+        out = out.replaceAll(/${lockCodesKey}<redacted>(?:${joiner}?+(?:\r?\n[ \t]*+)?+${codeMark}?+${codeNumber})++/, '$1<redacted>')
+        out = out.replaceAll(/(?i)${pinName}(\\?["']?[ \t]*[:=]\s*+<redacted>)(?:${joiner}(?:\r?\n[ \t]*+)?+${codeNumber})++/, '$1$2')
         // Keep the scheme word and whatever follows the credential (a closing quote, a URL). Two
         // passes: with a scheme word, then without one, so no replacement depends on an absent group.
         out = out.replaceAll(/(?i)((?:Proxy-)?Authorization:[ \t]*(?:Bearer|Basic|Digest|Token)[ \t]+)[^\s"']+/, '$1<redacted>')

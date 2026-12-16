@@ -2323,6 +2323,8 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'lock codes:\n1. Open the lock page',
             'lockCodes:\n2) Reboot the hub',
             'pin:\n1. Open the lock page',
+            'user codes: missing after a reboot',
+            'user codes:\n1. Open the lock page',
             'lock code:\n2026-12-15 08:00 jammed',
             'status  code: 404',
             '{"countryCode":"44"}',
@@ -2597,6 +2599,33 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
     }
 
     @Unroll
+    def "every code in a pasted list is redacted: #payload"() {
+        expect: 'the key, the words after the list and a number that is no code survive'
+        script._bugReportScrubSecrets(payload) == expected
+
+        where:
+        payload                                              | expected
+        'lock codes:\n  1234, 5678 tail'                     | 'lock codes:\n  <redacted> tail'
+        'lockCodes: 1234, 5678; 9012 tail'                   | 'lockCodes: <redacted> tail'
+        'lock codes: 1234 5678 and 9012 tail'                | 'lock codes: <redacted> tail'
+        'lock codes:\n1234\n5678\ntail'                      | 'lock codes:\n<redacted>\ntail'
+        'lock codes:\n- 1234\n- 5678\ntail'                  | 'lock codes:\n<redacted>\ntail'
+        'lock codes:\n1. 1234\n2. 5678\n3. Reboot'           | 'lock codes:\n<redacted>\n3. Reboot'
+        'lockCodes: 1: 1234, 2: 5678 tail'                   | 'lockCodes: <redacted> tail'
+        'user codes: 1=1234, 2=5678 tail'                    | 'user codes: <redacted> tail'
+        'pin:\n1234, 5678 tail'                              | 'pin:\n<redacted> tail'
+        'PIN: 1234, 5678 and 9012 tail'                      | 'PIN: <redacted> tail'
+        'pins: 1234 5678 tail'                               | 'pins: <redacted> tail'
+        'passcodes: 1234, 5678 tail'                         | 'passcodes: <redacted> tail'
+        '{"pins":["1234","5678"],"battery":90}'              | '{"pins":<redacted>,"battery":90}'
+        '{"userCodes":{"1":{"code":"1234"}},"battery":90}'   | '{"userCodes":<redacted>,"battery":90}'
+        'PIN: 1234 500 errors, then 404'                     | 'PIN: <redacted> 500 errors, then 404'
+        'PIN: 1234, 2026-12-15 08:00'                        | 'PIN: <redacted>, 2026-12-15 08:00'
+        'lock codes: 1234\n2026-12-15 08:00 jammed'          | 'lock codes: <redacted>\n2026-12-15 08:00 jammed'
+        'lock codes: 1234, then 404'                         | 'lock codes: <redacted> then 404'
+    }
+
+    @Unroll
     def "a lock code or PIN in a device attribute row is redacted (#label)"() {
         given: 'a pasted device read prints each attribute as a {name, dataType, value} row'
         sharedLocation.hub = new TestHub()
@@ -2762,6 +2791,10 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'spaces in a lock code key'   | 'lock   '                         | ''
         'one run of spaces'           | ' '                               | ''
         'pins over lines'             | 'pin:\n'                          | ''
+        'a list of lock codes'        | 'lock codes: 1234, '                | ''
+        'one long list of codes'      | '1234, '                            | 'lock codes: ' + ('1234, ' * 8000) + 'x'
+        'lock codes on their own lines' | '1. 1234\n'                       | 'lock codes:\n' + ('1. 1234\n' * 6000)
+        'pin lists'                   | 'pins:["a"],'                     | ''
         'open quoted PINs'            | 'pin="a'                          | ''
         'query signatures'            | '?sig=a&auth='                    | ''
     }
