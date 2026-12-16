@@ -2962,7 +2962,7 @@ def test_driver_lifecycle_uses_logical_write_helper_for_create():
                     raise et.McpToolError(tool, "Unknown hub_create_driver argument: codeAppId")
                 raise AssertionError("driver creation must use the logical write helper")
             if (name, tool) == ("hub_read_apps_code", "hub_get_source"):
-                return next(reads)
+                return {**next(reads), "type": arguments["args"]["type"], "id": str(arguments["args"]["id"])}
             if (name, tool) == ("hub_manage_code", "hub_update_driver"):
                 args = arguments["args"]
                 if "updates" in args:
