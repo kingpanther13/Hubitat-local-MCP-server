@@ -1251,7 +1251,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         given:
         backupStubs()
         script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null -> [success: true] }
-        script.metaClass.asynchttpGet = { String handler, Map params -> throw new RuntimeException('no async') }
+        script.metaClass.getHubSecurityCookie = { -> throw new RuntimeException('no async') }
 
         when:
         def r = script.toolCreateHubBackup([schedule: [hour: 3], networkBackup: [networkPath: '//n/b'], confirm: true])

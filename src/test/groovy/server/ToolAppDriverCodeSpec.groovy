@@ -3861,7 +3861,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         def inner = mcpDriver.parseInner(response)
         inner.success == false
         inner.error.contains('bad code')
-        inner.message.contains('Check the live source') && inner.message.contains('hub_get_backup')
+        inner.note.contains('Check the live source') && inner.note.contains('hub_get_backup')
         backupIndex.containsKey('driver_88')
 
         where:
