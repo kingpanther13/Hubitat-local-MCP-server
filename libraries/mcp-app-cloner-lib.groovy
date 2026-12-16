@@ -1,7 +1,7 @@
 library(name: "McpAppClonerLib", namespace: "mcp", author: "kingpanther13", description: "Native-app cloner tool implementations (hub_clone_native_app/hub_export_native_app/hub_import_native_app) plus the backup-restore primitive built on them for the MCP Rule Server; #include'd by the main app. Gateway entries and dispatch cases stay in the app; tool definitions, implementations, domain helpers, and per-tool metadata live here.")
 
 // Opens a temporary App Cloner and returns its id. Source 0 opens it as the Apps page's Restore or Import does.
-private Integer _appClonerOpen(Integer sourceAppId) {
+private Integer _appClonerOpen(Integer sourceAppId, Map leftover = null) {
     def answer = hubInternalGetRaw("/installedapp/sysAppApi/appCloner/app/${sourceAppId}")
     // The redirect holds an access token, so it never goes into a message.
     String target = answer?.location?.toString() ?: ''
@@ -20,7 +20,7 @@ private Integer _appClonerOpen(Integer sourceAppId) {
         }
         hubInternalGet(parts[0].toString(), query)
     } catch (Exception failed) {
-        _appClonerCleanup(clonerAppId)
+        _appClonerCleanup(clonerAppId, leftover)
         throw failed
     }
     clonerAppId
@@ -106,16 +106,17 @@ private Map _appClonerStart(String op, Map args) {
     def parentAppId = source.parentType == null ? null : apps.find { id, row -> row.parentId == null && row.type == source.parentType }?.key
     _requireUnprotectedAppMutation(parentAppId, "clone or import a child app under")
     Integer clonerAppId = null
+    Map leftover = [:]
     try {
-        clonerAppId = _appClonerOpen(importing ? 0 : source.id as Integer)
+        clonerAppId = _appClonerOpen(importing ? 0 : source.id as Integer, leftover)
         Map page = _nfContext(clonerAppId as Long, _nfPage(clonerAppId as Long))
         if (importing) _appClonerFill(clonerAppId, page, 'ruleUpload', source.json.toString())
         else _appClonerClick(clonerAppId, page, 'cloneRuleButton')
     } catch (Exception failed) {
-        // A refused value is thrown on, so nothing below would remove the cloner.
-        if (failed instanceof IllegalArgumentException) _appClonerCleanup(clonerAppId, null)
+        _appClonerCleanup(clonerAppId, leftover)
+        if (failed instanceof IllegalArgumentException && leftover.note) throw new IllegalArgumentException("${failed.message} ${leftover.note}".toString(), failed)
         Map refused = _appClonerRefused(op, failed)
-        _appClonerCleanup(clonerAppId, refused)
+        if (leftover.note) refused.note = "${refused.note} ${leftover.note}".toString()
         return refused
     }
     [phase: "commit", op: op, clonerAppId: clonerAppId, sourceAppId: source.id, sourceLabel: source.label, sourceType: source.type,
@@ -131,13 +132,14 @@ private Map _appClonerReadUpload(Map args) {
         catch (Exception e) { throw new IllegalArgumentException("Cannot read fromFile '${args.fromFile}': ${e.message}") }
     }
     if (!json) throw new IllegalArgumentException("jsonContent or fromFile is required")
-    if (_isRedactionMarker(json)) throw new IllegalArgumentException("${args?.jsonContent ? 'jsonContent' : 'fromFile'} contains a redaction marker in place of a hidden value, so the import would lose it. Export again with saveAs, and import that file with fromFile.")
+    String from = args?.jsonContent ? 'jsonContent' : 'fromFile'
+    if (_isRedactionMarker(json)) throw new IllegalArgumentException("${from} contains a redaction marker in place of a hidden value, so the import would lose it. Export again with saveAs, and import that file with fromFile.")
     def parsed
-    try { parsed = new groovy.json.JsonSlurper().parseText(json) }
-    catch (Exception e) { throw new IllegalArgumentException("jsonContent is not valid JSON: ${e.message}") }
+    try { parsed = new groovy.json.JsonSlurper().parseText(_appClonerPlainJson(json)) }
+    catch (Exception e) { throw new IllegalArgumentException("${from} is not valid JSON as the hub reads an export, where each backslash of a value is written as four: ${e.message}") }
     def replacements = (parsed instanceof Map) ? parsed.appReplacements : null
     if (!(replacements instanceof Map) || replacements.isEmpty()) {
-        throw new IllegalArgumentException("jsonContent does not contain an appReplacements map — not an appCloner export")
+        throw new IllegalArgumentException("${from} does not contain an appReplacements map — not an appCloner export")
     }
     // An export lists the child apps beside the app itself, whose parent is not in the file.
     String sourceId = (replacements.find { id, row -> !replacements.containsKey(row?.parentAppInstalledAppId?.toString() ?: '') }?.key ?: '').toString()
@@ -147,7 +149,7 @@ private Map _appClonerReadUpload(Map args) {
 }
 
 // The app this cloner created, its descendants, and the parent created with it; [unread: true] when the hub's app list
-// cannot be read. App ids only grow, so everything the cloner made has a higher id than the cloner.
+// cannot be read; [candidates: ids] of every app made since when no single one fits. App ids only grow, so everything the cloner made has a higher id than the cloner.
 private Map _appClonerFindNew(Map cp) {
     Map live = _collectLiveApps()
     if (live == null) return [unread: true]
@@ -158,7 +160,7 @@ private Map _appClonerFindNew(Map cp) {
     List family = [found[0]]
     // The tree lists a parent before its children.
     made.each { id, row -> if (family.contains(row.parentId)) family << id }
-    [newAppId: found[0], family: family, newParentAppId: made.containsKey(made.get(found[0]).parentId) ? made.get(found[0]).parentId : null]
+    [newAppId: found[0], name: _rmLabelName(made.get(found[0]).name), family: family, newParentAppId: made.containsKey(made.get(found[0]).parentId) ? made.get(found[0]).parentId : null]
 }
 
 // Creates the copy and finds it. An undiscovered copy is reported as a failure.
@@ -205,7 +207,7 @@ private Map _appClonerCommit(Map cp) {
         result.error = "App ${found.newAppId} was created, but the hub did not confirm the ${cp.op} finished: ${broken}".toString()
     }
     result.note = ((importing ? "Imported '${label ?: 'app'}' as new app ${found.newAppId}" : "Cloned app ${cp.sourceAppId} as new app ${found.newAppId}") +
-        (newName ? " (renamed to '${newName}')" : "") +
+        (newName ? " (renamed to '${found.name}')" : "") +
         (found.newParentAppId != null ? " under app ${found.newParentAppId}, which the hub created for it" : "") +
         (broken ? ". Check the new app before using it, and delete it before trying again." :
             ". Use hub_set_rule for RM rules and hub_set_native_app for other classic apps.")).toString()
@@ -263,16 +265,28 @@ def toolExportNativeApp(args) {
             }
         } catch (Exception fileErr) {
             mcpLogError("rm-native", "hub_export_native_app: saving '${saveAs}' failed", fileErr)
-            result.putAll([success: false, partial: true, error: "The export is in jsonContent, but it could not be saved as '${saveAs}': ${fileErr.message}".toString()])
+            boolean fits = _responseFitsSizeLimits(result, 0)
+            if (!fits) {
+                result.remove('jsonContent')
+                result.note = "Free space with hub_list_files and hub_delete_file, then export again with saveAs. ${leftover.note ?: ''}".toString().trim()
+            }
+            result.putAll([success: false, partial: fits, error: ((fits ? "The export is in jsonContent, but it" : "The export is too large to return here, and it") + " could not be saved as '${saveAs}': ${fileErr.message}").toString()])
         }
     }
     return result
 }
 
+// The hub doubles every backslash of its export and halves them again on import, so an export file keeps that form.
+// Only an escaped quote (4n+2 backslashes) must lose one for the file to parse; 4n end a value.
+private String _appClonerQuotes(String json) { json.replaceAll(/(?<!\\)((?:\\{4})*+)\\\\"/, '$1\\\\"') }
+
+// An export file as the plain JSON the hub reads from it on import.
+private String _appClonerPlainJson(String json) { json.replace('\\\\', '\\') }
+
 // Hubitat's App Cloner export of one app. Throws when the cloner renders none that parses. A cloner that could not be
 // removed is named in leftover.note.
 String _appClonerExportJson(Integer sourceAppId, Map leftover = null) {
-    Integer clonerAppId = _appClonerOpen(sourceAppId)
+    Integer clonerAppId = _appClonerOpen(sourceAppId, leftover)
     try {
         Map page = _appClonerClick(clonerAppId, _nfContext(clonerAppId as Long, _nfPage(clonerAppId as Long)), 'exportRuleButton')
         // When the app's label holds an apostrophe, the cloner asks for a download file name first. Rule Machine's
@@ -280,9 +294,7 @@ String _appClonerExportJson(Integer sourceAppId, Map leftover = null) {
         if (page.get('fields').containsKey('fileName')) page = _appClonerFill(clonerAppId, page, 'fileName', "mcp-export-${sourceAppId}".toString())
         String json = page.get('fields').values().find { it.type == 'download-text' }?.value?.toString()
         if (!json?.contains('appReplacements')) throw new IllegalStateException("Hubitat's App Cloner page carried no export JSON for app ${sourceAppId}".toString())
-        // The hub doubles every backslash of its export and halves them again on import, so the file keeps that form.
-        // Only an escaped quote (4n+2 backslashes) must lose one for the file to parse; 4n end a value.
-        json = json.replaceAll(/(?<!\\)((?:\\{4})*+)\\\\"/, '$1\\\\"')
+        json = _appClonerQuotes(json)
         try { new groovy.json.JsonSlurper().parseText(json) }
         catch (Exception bad) {
             throw new IllegalStateException("Hubitat's App Cloner wrote an export of app ${sourceAppId} that is not valid JSON: ${(bad.message ?: bad.toString()).take(200)}".toString())
@@ -460,7 +472,10 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     def label = snapshot?.appLabel ?: "rule ${savedId}"
     def imp
     try {
-        imp = toolImportNativeApp([jsonContent: snapshot.nativeExport, stageDisabled: true, confirm: true])
+        // An edit backup holds the rule's plain JSON, so it is put in the form of an export file first.
+        String export = snapshot.nativeExport.toString()
+        if (snapshot.captureFormat == 'native-rule-edit-v1') export = _appClonerQuotes(export.replace('\\', '\\\\'))
+        imp = toolImportNativeApp([jsonContent: export, stageDisabled: true, confirm: true])
     } catch (IllegalArgumentException refused) {
         // Refused before anything was created, such as a protected Rule Machine parent.
         imp = [success: false, error: refused.message]
@@ -861,14 +876,6 @@ private Map _rmRestoreNativeEdit(Map snapshot, String sourceBackupKey) {
     } finally { NATIVE_FORM_BUSY.remove(formKey) }
 }
 
-// The App Cloner export double-escapes control characters in state strings; statusJson does not.
-private void _rmUnescapeLegacyIndents(Map nativeState) {
-    if (nativeState.actions instanceof Map) nativeState.actions = nativeState.actions.collectEntries { key, action ->
-        [(key): action instanceof Map && action.indent instanceof String ? [:] + action + [indent: action.indent.replace('\\t', '\t')] : action]
-    }
-    if (nativeState.actLabelIndent instanceof String) nativeState.actLabelIndent = nativeState.actLabelIndent.replace('\\t', '\t')
-}
-
 private Map _rmLegacyNativeRecovery(Map snapshot) {
     def config = snapshot.configJson
     def status = snapshot.statusJson
@@ -907,11 +914,10 @@ private Map _rmLegacyNativeRecovery(Map snapshot) {
         parentAppInstalledAppId: app.parentAppId.toString(), appLabel: app.label instanceof String ? app.label : (originalLabel instanceof String ? originalLabel : snapshot.appLabel)]
     Map payload
     if (snapshot.nativeExport) {
-        payload = _rmDecodeRuleExport(id.toString().toInteger(), snapshot.nativeExport)
+        payload = _rmDecodeRuleExport(id.toString().toInteger(), _appClonerPlainJson(snapshot.nativeExport.toString()))
         def exported = payload.appReplacements.find { key, value -> key.toString() == id.toString() }.value
         if (exported.appTypeName != identity.appTypeName || exported.parentAppInstalledAppId.toString() != identity.parentAppInstalledAppId)
             throw new IllegalArgumentException('Legacy native export conflicts with saved rule identity')
-        _rmUnescapeLegacyIndents(payload.appData.find { key, value -> key.toString() == id.toString() }.value.state as Map)
     } else {
         payload = [appReplacements: [(id.toString()): identity], deviceReplacements: [:],
             appData: [(id.toString()): [state: savedState, appSettings: status.appSettings, subscriptions: subscriptions]]]

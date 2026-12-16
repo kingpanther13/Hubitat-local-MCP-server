@@ -114,6 +114,36 @@ class LegacyNativeRecoverySpec extends ToolSpecBase {
         state.actLabelIndent == '\t'
     }
 
+    def 'a legacy export gives back text with backslashes, tabs and quotes as the rule held it'() {
+        given: "the hub doubles every backslash of an export, and an escaped quote keeps one"
+        def text = 'C:\\dir\\ "q"\t\\"'
+        snapshot.nativeExport = script._appClonerQuotes(JsonOutput.toJson([
+            appReplacements: ['42': [appTypeNamespace: 'hubitat', appTypeName: 'Rule-5.1', parentAppInstalledAppId: '28']], deviceReplacements: [:],
+            appData: ['42': [state: [actions: ['1': [method: 'getLogMsg', text: text]], actionList: ['1']],
+                appSettings: [[name: 'logmsg.1', type: 'textarea', value: text]], subscriptions: []]]]).replace('\\', '\\\\'))
+        when:
+        def data = new JsonSlurper().parseText(script._rmLegacyNativeRecovery(snapshot).nativeExport).appData['42']
+        then:
+        data.appSettings[0].value == text
+        data.state.actions['1'].text == text
+    }
+
+    def 'an edit backup goes to the import in the form the hub reads'() {
+        given:
+        def text = 'C:\\dir\\ "q"\t\\"'
+        def sent = []
+        script.metaClass.toolImportNativeApp = { Map args -> sent << args.jsonContent; [success: false, error: 'stop here'] }
+        def edit = JsonOutput.toJson([appReplacements: [:], deviceReplacements: [:], appData: ['42': [appSettings: [[value: text]]]]])
+        when:
+        script._rmRestoreViaNativeImport([ruleId: 42, nativeExport: edit] + format, 42, false, 'x.json')
+        then:
+        new JsonSlurper().parseText(sent[0])
+        (sent[0] == edit) == format.isEmpty()
+        format.isEmpty() || new JsonSlurper().parseText(sent[0].replace('\\\\', '\\')).appData['42'].appSettings[0].value == text
+        where:
+        format << [[captureFormat: 'native-rule-edit-v1'], [:]]
+    }
+
     private static String legacyExport(Map actions) {
         JsonOutput.toJson([appReplacements: ['42': [appTypeNamespace: 'hubitat', appTypeName: 'Rule-5.1', parentAppInstalledAppId: '28']],
             deviceReplacements: [:],

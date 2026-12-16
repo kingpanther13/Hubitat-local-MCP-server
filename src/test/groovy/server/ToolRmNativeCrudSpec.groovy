@@ -1973,12 +1973,16 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         'x.json' | true
     }
 
-    def "an export too large for a response comes back as its saved file"() {
+    def "an export too large for a response comes back as its saved file, or as lost when the save fails"() {
         given:
         def cloner = fakeCloner()
         cloner.export = FakeAppCloner.exportOf(100, 'x' * 100000)
         def uploaded = [:]
-        script.metaClass.uploadHubFile = { String fn, byte[] bytes -> uploaded[fn] = new String(bytes, 'UTF-8') }
+        def lost = null
+        script.metaClass.uploadHubFile = { String fn, byte[] bytes ->
+            if (lost) throw lost
+            uploaded[fn] = new String(bytes, 'UTF-8')
+        }
 
         when:
         def result = script.toolExportNativeApp([appId: 100, saveAs: 'x.json'])
@@ -1991,6 +1995,18 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         result.contentLength == cloner.export.length()
         result.note.contains("only in 'x.json'")
         result.note.contains('fromFile')
+
+        when:
+        lost = new IOException('File Manager is full')
+        result = script.toolExportNativeApp([appId: 100, saveAs: 'x.json'])
+
+        then:
+        result.success == false
+        !result.partial
+        !result.containsKey('jsonContent')
+        !result.containsKey('savedAs')
+        result.error.contains('File Manager is full')
+        !(result.error + result.note).contains('jsonContent')
     }
 
     def "hub_export_native_app answers the file-name prompt a label with an apostrophe brings (a paused rule's has one)"() {

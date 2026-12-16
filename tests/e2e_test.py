@@ -8898,7 +8898,7 @@ def updated() {}
             self._rm_wait(lambda: all(states().get(c) is True for c in copies), what="staged copies disabled")
             assert states().get(str(source)) is False, "staging a copy disabled its source"
             # Each refusal names its cause and creates nothing, a temporary cloner included.
-            before = {str(row.get("id")) for row in self._installed_app_rows()}
+            before = {str(row.get("id")) for row in self._installed_app_rows(includeHidden=True)}
             missing = max(int(row) for row in before) + 100000
             for tool, args, expected in (
                     ("hub_clone_native_app", {"sourceAppId": source, "confirm": True}, "sourceAppId"),
@@ -8910,6 +8910,8 @@ def updated() {}
                     ("hub_export_native_app", {"appId": source, "saveAs": "sub/e2e.json"}, "subfolder"),
                     ("hub_import_native_app", {"parentHintAppId": source, "jsonContent": exported["jsonContent"],
                                                "confirm": True}, "parentHintAppId"),
+                    ("hub_import_native_app", {"jsonContent": exported["jsonContent"], "stageDisabled": "true", "confirm": True},
+                     "stageDisabled must be true or false"),
                     ("hub_import_native_app", {"jsonContent": "not json", "confirm": True}, "not valid JSON"),
                     ("hub_import_native_app", {"jsonContent": '{"a": 1}', "confirm": True}, "appReplacements"),
                     ("hub_import_native_app", {"jsonContent": '{"appReplacements": {"5": {"appLabel": '
@@ -8922,7 +8924,7 @@ def updated() {}
                     assert expected in str(exc), f"{tool} {args}: {exc}"
                 else:
                     raise AssertionError(f"{tool} {args} was not refused: {refused}")
-            assert {str(row.get("id")) for row in self._installed_app_rows()} == before, "a refused call left an app behind"
+            assert {str(row.get("id")) for row in self._installed_app_rows(includeHidden=True)} == before, "a refused call left an app behind"
         finally:
             for app in [source, *copies]:
                 self._delete_native(app)
@@ -10803,11 +10805,11 @@ def updated() {}
 
     # ---- actions backed by other built-in apps ----
 
-    def _installed_app_rows(self) -> list[dict]:
+    def _installed_app_rows(self, **args: Any) -> list[dict]:
         rows: list[dict] = []
         cursor: str | None = ""
         while cursor is not None:
-            page = self.client.call_tool("hub_list_apps", {"scope": "instances", "cursor": cursor})
+            page = self.client.call_tool("hub_list_apps", {"scope": "instances", "cursor": cursor, **args})
             assert isinstance(page.get("apps"), list), f"hub_list_apps(instances) failed: {page}"
             rows += [a for a in page["apps"] if isinstance(a, dict)]
             cursor = page.get("nextCursor")
@@ -11816,7 +11818,7 @@ def updated() {}
     @test("native_apps")
     def test_delete_native_app_state_only(self) -> None:
         # stateOnly empties an app's stored state and keeps the app and its settings; its backup puts the state back.
-        app_id, _ = self._rm_rule("StateOnly", [native_log("state only")])
+        app_id, _ = self._rm_rule("StateOnly", [native_log('state only\tC:\\dir\\ "q"')])
 
         def state_rows() -> int:
             return len(self.client.call_tool("hub_get_app_config", {
@@ -11827,6 +11829,7 @@ def updated() {}
             for args, expected in (
                     ({"stateOnly": True, "force": True, "confirm": True}, "cannot be combined with force"),
                     ({"stateOnly": "true", "confirm": True}, "stateOnly must be true or false"),
+                    ({"force": "true", "confirm": True}, "force must be true or false"),
                     ({"stateOnly": True}, "confirm")):
                 try:
                     refused = self.client.call_tool("hub_delete_native_app", {"appId": app_id, **args})
@@ -11846,6 +11849,7 @@ def updated() {}
                 self.created_native_app_ids.append(str(restored["ruleId"]))
                 app_id = restored["ruleId"]
             assert restored.get("success") is True and state_rows() >= before, restored
+            assert self._rm_settings(app_id) == settings, "the restore changed the rule's settings"
             self._assert_rule_healthy(app_id)
         finally:
             self._delete_native(app_id)

@@ -2746,7 +2746,7 @@ def toolDeleteNativeApp(args) {
                 appId: appId,
                 mode: "forcedelete",
                 backup: backup,
-                note: "App force-deleted. To restore, call hub_restore_backup with backupKey='${backup.backupKey}' (will recreate an empty app and apply saved settings).${_rmRetentionSuffix(backup)}"
+                note: "App force-deleted. To restore, call hub_restore_backup with backupKey='${backup.backupKey}' (the app comes back under a new id).${_rmRetentionSuffix(backup)}"
             ]
         } else {
             def resp = _rmSoftDeleteApp(appId)
@@ -2773,11 +2773,13 @@ def toolDeleteNativeApp(args) {
             ]
         }
     } catch (Exception e) {
+        mcpLogError("rm-native", "hub_delete_native_app failed for app ${appId}", e)
         return [
             success: false,
             appId: appId,
             error: e.message ?: e.toString(),
-            backup: backup
+            backup: backup,
+            note: "The app may or may not be deleted. Check hub_list_apps(scope='instances') before you retry."
         ]
     }
 }
@@ -3488,7 +3490,7 @@ def _toolDisplayMeta_partNativeRM() {
         hub_set_rule_private_boolean: [title: "Set Rule Private Boolean", summary: "Set the private boolean of one or more Rule Machine rules."],
         hub_get_rule: [title: "Get Rule", summary: "Read a rule's health, actions, conditions, triggers, settings and local variables."],
         hub_set_native_app: [title: "Set Native App", summary: "Create, update or drive the native forms of classic apps (Room Lighting, Thermostat Scheduler and Controller, user apps)."],
-        hub_delete_native_app: [title: "Delete Native App", summary: "Delete a classic native app (auto-snapshot first)."],
+        hub_delete_native_app: [title: "Delete Native App", summary: "Delete a classic native app, or clear only its stored state (auto-snapshot first)."],
         hub_set_app_disabled: [title: "Enable or Disable App", summary: "Enable or disable any installed app without deleting it (reversible)."]
     ]
 }

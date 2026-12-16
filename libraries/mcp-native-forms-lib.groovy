@@ -861,7 +861,8 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
 // for a child it created (with createdMismatch when that child is not the requested type under this
 // parent), navigation for an app link, posted when the page itself was posted, and the label repair
 // of a mode write (labelRestored or labelLost). plan.posted is set once the hub took the page post, so a caller
-// knows it even when the answer reports an error or the label repair throws.
+// knows it even when the answer reports an error or the label repair throws. plan.timeout, in seconds, replaces the
+// default for the page read after a button click.
 private Map _nfExecute(Long id, Map plan) {
     Map control = plan.control
     Map body = plan.body
