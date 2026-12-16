@@ -1996,24 +1996,16 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
                                           thenNodes: vrb.data.thenNodes ?: [],
                                           elseNodes: vrb.data.elseNodes ?: []]
             } else {
-                // Capture the document the read RESOLVED (the hub's own loader prefers the parsed
-                // graphDocument), not the raw bytes: a blank or {"nodes":[]} ruleJson beside a
-                // populated graphDocument would snapshot as unreadable or as an empty graph, and a
-                // restore would then replay the empty graph and verify zero against zero. The key
-                // keeps its name so existing backups still restore.
+                // The document the read resolved, not the raw ruleJson, which can be blank beside a
+                // populated graphDocument. The key keeps its name so existing backups still restore.
                 def doc = vrb.data.definition
-                // A rollback handle the reader ALREADY KNOWS is unreadable is worse than none: the
-                // file uploads, the manifest registers it, the delete envelope advertises it, and
-                // the restore that follows the delete answers "not parseable JSON" with the rule
-                // already gone. definitionParseError is exactly that knowledge, so refuse here --
-                // the caller gates its destructive op on this backup, and refusing the backup
-                // refuses the delete.
+                // Refused, because the caller deletes the rule on the strength of this backup.
                 if (doc == null && vrb.data.definitionParseError) {
                     throw new IllegalArgumentException(
                             "Cannot back up Visual Rule ${ruleId}: its stored graph document is unreadable " +
                             "(${vrb.data.definitionParseError}), so no restorable snapshot can be taken and " +
-                            "nothing was written. Inspect it with hub_get_visual_rule(ruleId=${ruleId}); a rule " +
-                            "whose document cannot be read can only be re-authored, not restored.")
+                            "nothing was written. Inspect it with hub_get_visual_rule(ruleId=${ruleId}); save " +
+                            "a valid definition with hub_set_visual_rule first, or delete the rule on the hub's Apps page.")
                 }
                 snapshot.vrbRuleJson = (doc instanceof Map && doc.nodes instanceof List && !doc.nodes.isEmpty()) ?
                         groovy.json.JsonOutput.toJson(doc) : vrb.data.ruleJson?.toString()
@@ -2741,7 +2733,7 @@ def toolDeleteNativeApp(args) {
         // A snapshot that could not be taken or verified (its settings unreadable, so a password could
         // not be told apart) is a runtime refusal: nothing was deleted, and the caller gets the reason.
         if (backupErr instanceof IllegalStateException) return [success: false, appId: appId, error: backupErr.message?.toString(),
-            note: "Nothing was deleted: the pre-delete snapshot could not be taken. Check that hub_get_app_config(appId=${appId}) and hub_list_backups answer, then retry.".toString()]
+            note: "Nothing was deleted: the pre-delete snapshot could not be taken. Check that hub_get_app_config(appId=${appId}), hub_list_backups and, for a Visual Rule, hub_get_visual_rule(ruleId=${appId}) answer, then retry.".toString()]
         throw backupErr
     }
 
@@ -3491,7 +3483,7 @@ def _toolDisplayMeta_partNativeRM() {
     // Human-facing title/summary per tool -- merged into the app's getToolDisplayMeta() aggregator.
     return [
         // Native Rule Machine + classic apps
-        hub_list_rules: [title: "List Rule Machine Rules", summary: "List the Rule Machine 5.x rules with their status."],
+        hub_list_rules: [title: "List Rules", summary: "List the Rule Machine 5.x rules and Visual Rules with their status."],
         hub_call_rule: [title: "Run or Control Rule", summary: "Run the actions of one or more rules, or stop, start, pause or resume them."],
         hub_set_rule_private_boolean: [title: "Set Rule Private Boolean", summary: "Set the private boolean of one or more Rule Machine rules."],
         hub_get_rule: [title: "Get Rule", summary: "Read a rule's health, actions, conditions, triggers, settings and local variables."],

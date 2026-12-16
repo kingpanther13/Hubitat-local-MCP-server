@@ -659,8 +659,8 @@ Live BAT with PR #408 at `21370b18` additionally confirmed that **both builder J
 `<span>(Paused)</span>` or `&amp;` survives verbatim in the raw response. Only the graph
 builder appends ` <span class='text-red'>(Paused)</span>` while paused. Remove that
 one appended span using the graph pause state; do not strip tags or decode entities
-from either builder's own name. The classic builder adds no decoration even when
-paused. This differs from HTML/config-page labels and exposed false save-verification
+from either builder's own name. The classic builder's JSON adds no decoration even when
+paused; the app list (`/hub2/appsList`) appends the span to a paused rule of either builder. This differs from HTML/config-page labels and exposed false save-verification
 failures that the earlier encoded-name test fixtures did not represent.
 
 The exact trailing ` <span class='text-red'>(Paused)</span>` is a native graph

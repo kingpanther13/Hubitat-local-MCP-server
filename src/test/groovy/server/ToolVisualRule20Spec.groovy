@@ -8,9 +8,9 @@ import support.ToolSpecBase
 
 /**
  * Spec for the Visual Rule Builder 2.0 save in hub_set_visual_rule (McpVisualRulesLib): one POST of
- * {name, ruleJson} per save, the result read from the hub's own answer with no read-back, a create the
- * hub would not activate deleted again, a running rule's broken edit restored, and a rename re-sending
- * the stored document.
+ * {name, ruleJson} per save, the result read from the hub's own answer with no read-back, a create that
+ * fails validation or is not stored deleted again, a working rule's broken edit restored, and a rename
+ * re-sending the stored document.
  *
  * The answer's keys (storedSuccessfully, activatedSuccessfully, validationErrors, validationIssues,
  * revision, referencedDeviceIds, activationError, storageError) follow the hub's VRB2 authoring guide
@@ -365,9 +365,69 @@ class ToolVisualRule20Spec extends ToolSpecBase {
         result.success == false
         result.restored == true
         result.validationErrors == ['bad type']
+        result.note.contains('still paused')
+        !result.note.contains('active again')
         posts.size() == 2
         posts[1].body.name == "Hall${PAUSED}"
         new JsonSlurper().parseText(posts[1].body.ruleJson) == graph()
+    }
+
+    def "a rename the hub does not activate is undone and blames no document the caller sent"() {
+        given:
+        enableWrite()
+        registerRule(31, [name: 'Hall', rulePaused: false, ruleJson: json(graph()), runtimeGraph: [nodes: []]])
+        stubPosts([[success: true, storedSuccessfully: true, activatedSuccessfully: false, activationError: 'scheduler busy'],
+                   [success: true, storedSuccessfully: true, activatedSuccessfully: true]])
+
+        when:
+        def result = script.toolSetVisualRule([ruleId: 31, name: 'Porch', confirm: true])
+
+        then:
+        result.success == false
+        result.restored == true
+        result.name == 'Hall'
+        result.error.contains('scheduler busy')
+        !result.error.contains('new document')
+        !result.note.contains('validationErrors')
+        !result.note.contains('Fix the document')
+        posts*.body.name == ['Porch', 'Hall']
+    }
+
+    def "a previous document too large for the response is left out and the edit's result kept"() {
+        given: 'quotes and backslashes, which the response escapes twice'
+        enableWrite()
+        def big = graph()
+        big.nodes[3].config.note = '"\\' * 20000
+        registerRule(31, [name: 'Hall', rulePaused: false, ruleJson: json(big), runtimeGraph: [nodes: []]])
+        stubPosts([[success: true, storedSuccessfully: true, activatedSuccessfully: false, validationErrors: ['bad type']],
+                   [success: true, storedSuccessfully: true, activatedSuccessfully: true]])
+
+        when:
+        def result = script.toolSetVisualRule([ruleId: 31, definition: graph('bogus'), confirm: true])
+
+        then:
+        result.ruleId == 31
+        result.restored == true
+        result.validationErrors == ['bad type']
+        !result.containsKey('previousDefinition')
+        result.previousDefinitionOmitted.contains('too large')
+    }
+
+    def "a definition holding a redaction marker is refused before any write"() {
+        given:
+        enableWrite()
+        registerRule(31, [name: 'Hall', rulePaused: false, ruleJson: json(graph())])
+        stubPosts([])
+        def masked = graph()
+        masked.nodes[3].config.notificationMessage = "http://hub/apps?access_token=${script._accessTokenRedactedMarker()}".toString()
+
+        when:
+        script.toolSetVisualRule([ruleId: 31, definition: masked, confirm: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('redaction marker')
+        posts.isEmpty()
     }
 
     def "a rule that was not running keeps the new document as an inactive draft"() {
@@ -395,12 +455,13 @@ class ToolVisualRule20Spec extends ToolSpecBase {
         stubPosts([[success: false, storedSuccessfully: false, storageError: 'too large']])
 
         when:
-        def result = script.toolSetVisualRule([ruleId: 31, definition: graph('turnOn'), confirm: true])
+        def result = script.toolSetVisualRule([ruleId: 31, name: 'Porch', definition: graph('turnOn'), confirm: true])
 
         then:
         result.success == false
         result.error.contains('too large')
         result.note.contains('unchanged')
+        result.name == 'Hall'
         posts.size() == 1
     }
 

@@ -1353,8 +1353,8 @@ def adminForceDeleteInstalledApp(args) {
     }
     // The 302 alone is NOT proof the delete committed: teardown fires these while the hub may be
     // recompiling the MCP app, a window where admin-endpoint writes are known to commit late or
-    // strand on this firmware. Verify gone-ness via /installedapp/json/<id> (the same
-    // existence read the server's VRB delete uses: {id,...} while installed, 404/empty once gone).
+    // strand on this firmware. Verify gone-ness via /installedapp/json/<id>
+    // ({id,...} while installed, 404/empty once gone).
     // Only a definite "absent" confirms; "still found" or an unreadable check reports success:false
     // so the caller keeps the id on its recovery list -- re-deleting a gone app is a harmless no-op.
     def check = hubGetStatus("/installedapp/json/${id}", [:])

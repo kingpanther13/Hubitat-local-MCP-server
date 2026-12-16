@@ -98,7 +98,7 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
         new JsonSlurper().parseText(new String(uploads[idx].bytes as byte[], 'UTF-8')) as Map
     }
 
-    /** hubInternalGetRaw stub: records every path (create page AND forcedelete), serves the builder HTML. */
+    /** hubInternalGetRaw stub: records every raw GET and answers it with html. */
     private void stubRawPage(String html) {
         def paths = rawPaths
         script.metaClass.hubInternalGetRaw = { String path, Map q = null, int t = 30, boolean r = false ->
@@ -391,6 +391,60 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
         'read throws'  | true  | { throw new RuntimeException('Read timed out') }
         'empty answer' | false | { '' }
         'no rule'      | false | { GRAPH_NOT_FOUND }
+    }
+
+    @Unroll
+    def "backup of a 1.0 rule whose builder answer is #why is refused, not taken as never saved"() {
+        given:
+        enableWrite()
+        stubUploads()
+        hubGet.register('/installedapp/configure/json/707') { params -> vrbChildConfigJson(707, 'Porch light') }
+        hubGet.register('/installedapp/statusJson/707') { params -> vrbStatusJson(707) }
+        hubGet.register('/installedapp/json/707') { params -> json([id: 707, name: 'Porch light', type: 'Visual Rule Builder 1.0']) }
+        hubGet.register('/app/ruleBuilder20Json/707') { params -> GRAPH_NOT_FOUND }
+        hubGet.register('/app/ruleBuilderJson/707') { params -> answer }
+        def deletes = []
+        hubGet.register('/installedapp/delete/707') { params -> deletes << 'soft'; '{"success":true}' }
+
+        when:
+        def result = script.toolDeleteNativeApp([appId: 707, confirm: true])
+        def read = script.toolGetVisualRule([ruleId: 707])
+
+        then:
+        result.success == false
+        result.error.contains('Visual Rule 707 could not be read')
+        result.note.contains('hub_get_visual_rule(ruleId=707)')
+        uploads.isEmpty()
+        deletes.isEmpty()
+
+        and: 'the read reports the failure too, not an empty rule'
+        read.success == false
+        read.error.contains('Could not read Visual Rule 707')
+
+        where:
+        why        | answer
+        'empty'    | ''
+        'not JSON' | '<html>Login</html>'
+    }
+
+    def "a 2.0 Visual Rule is deleted only after its document is in the snapshot"() {
+        given:
+        enableWrite()
+        stubUploads()
+        hubGet.register('/installedapp/configure/json/708') { params -> vrbChildConfigJson(708, 'Hall light', 'Visual Rule Builder 2.0') }
+        hubGet.register('/installedapp/statusJson/708') { params -> vrbStatusJson(708) }
+        hubGet.register('/app/ruleBuilder20Json/708') { params -> json([name: 'Hall light', rulePaused: false, ruleJson: json(graphDefinition())]) }
+        int uploadsAtDelete = -1
+        hubGet.register('/installedapp/delete/708') { params -> uploadsAtDelete = uploads.size(); '{"success":true}' }
+
+        when:
+        def result = script.toolDeleteNativeApp([appId: 708, confirm: true])
+
+        then:
+        result.success == true
+        result.backup.backupKey
+        uploadsAtDelete == 1
+        new JsonSlurper().parseText(parsedUpload().vrbRuleJson as String) == graphDefinition()
     }
 
     def "backup of a 1.0 rule that was never saved is marked empty, so it can still be deleted"() {
@@ -918,6 +972,84 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
         'unconfirmed, not landed' | '{}'                                     | false | false   | true   | 'still paused'
     }
 
+    @Unroll
+    def "a paused 2.0 rule recreated from its backup is paused again (#label)"() {
+        given:
+        def snapshot = vrbSnapshot(672, [appLabel: 'Hall light', vrbFormat: 'graph', vrbRulePaused: true, vrbRuleJson: json(graphDefinition())])
+        stubDownload(json(snapshot).getBytes('UTF-8'))
+        hubGet.register('/installedapp/configure/json/672') { params -> throw new RuntimeException('410 -- rule gone') }
+        hubGet.register('/installedapp/json/672') { params -> '{}' }
+        registerVrbParent()
+        stubCreateChild(673)
+        hubGet.register('/app/ruleBuilderPause/673/true') { params -> pauseAnswer() }
+        stubPostJson { path, body -> [success: true, storedSuccessfully: true, activatedSuccessfully: true] }
+
+        when:
+        def result = script._rmRestoreFromBackup([type: 'rm-rule', fileName: 'mcp-rm-backup-672-t.json'])
+
+        then: 'the restored rule is kept whatever the pause step answers'
+        hubGet.calls.any { it.path == '/app/ruleBuilderPause/673/true' }
+        rawPaths == [CREATE_2_0]
+        result.ruleId == 673
+        result.recreated == true
+        result.success == success
+        result.paused == success
+        success || (result.error.contains(fragment) && result.note.contains("hub_call_rule(action:'pause')"))
+
+        where:
+        label     | success | fragment              | pauseAnswer
+        'lands'   | true    | null                  | { '{"success":true}' }
+        'refused' | false   | 'nope'                | { '{"success":false,"message":"nope"}' }
+        'throws'  | false   | 'Read timed out'      | { throw new RuntimeException('Read timed out') }
+    }
+
+    @Unroll
+    def "an in-place 2.0 restore whose save #label says so and keeps the rule"() {
+        given:
+        def snapshot = vrbSnapshot(674, [appLabel: 'Hall light', vrbFormat: 'graph', vrbRulePaused: false, vrbRuleJson: json(graphDefinition())])
+        stubDownload(json(snapshot).getBytes('UTF-8'))
+        hubGet.register('/installedapp/configure/json/674') { params -> throw new RuntimeException('Vue child') }
+        hubGet.register('/installedapp/json/674') { params -> json([id: 674, name: 'r', type: 'Visual Rule Builder 2.0']) }
+        hubGet.register('/app/ruleBuilder20Json/674') { params -> json([name: 'Drifted', rulePaused: false, ruleJson: json(graphDefinition())]) }
+        stubRawPage('<html>should never be fetched</html>')
+        stubPostJson { path, body -> answer() }
+
+        when:
+        def result = script._rmRestoreFromBackup([type: 'rm-rule', fileName: 'mcp-rm-backup-674-t.json'])
+
+        then:
+        result.success == false
+        result.recreated == false
+        result.error.contains(fragment)
+        result.note.contains('hub_get_visual_rule(ruleId=674)')
+        rawPaths.isEmpty()
+
+        where:
+        label        | fragment                                                  | answer
+        'is refused' | 'did not store the restored document: disk full'          | { [success: false, storedSuccessfully: false, storageError: 'disk full'] }
+        'is lost'    | 'Whether the hub stored the restored document is unknown' | { throw new RuntimeException('Read timed out') }
+    }
+
+    def "an in-place 1.0 restore that comes back running instead of paused fails"() {
+        given:
+        def snapshot = vrbSnapshot(675, [appLabel: 'Porch', vrbFormat: 'classic', vrbRulePaused: true, vrbDefinition: classicDefinition()])
+        stubDownload(json(snapshot).getBytes('UTF-8'))
+        hubGet.register('/installedapp/configure/json/675') { params -> throw new RuntimeException('Vue child') }
+        hubGet.register('/installedapp/json/675') { params -> json([id: 675, name: 'r', type: 'Visual Rule Builder 1.0']) }
+        hubGet.register('/app/ruleBuilder20Json/675') { params -> GRAPH_NOT_FOUND }
+        hubGet.register('/app/ruleBuilderJson/675') { params -> json(classicDefinition() + [name: 'Porch', rulePaused: false]) }
+        stubRawPage('<html>should never be fetched</html>')
+        stubPostJson { path, body -> [success: true] }
+
+        when:
+        def result = script._rmRestoreFromBackup([type: 'rm-rule', fileName: 'mcp-rm-backup-675-t.json'])
+
+        then:
+        result.success == false
+        result.paused == false
+        result.error.contains('pause state')
+    }
+
     def "a recreated rule whose restore the hub does not store is deleted again"() {
         given:
         def snapshot = vrbSnapshot(680, [appLabel: 'Graph rule', vrbFormat: 'graph', vrbRulePaused: false, vrbRuleJson: json(graphDefinition())])
@@ -934,7 +1066,8 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.recreated == true
+        result.recreated == false
+        !result.containsKey('ruleId')
         result.error.contains('too large')
         result.note.contains('app 681) was deleted again')
         result.note.contains('Check hub_list_rules before retrying')
@@ -957,7 +1090,7 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.ruleId == 691
+        !result.containsKey('ruleId')
         result.error.contains('socket timeout')
         result.note.contains('app 691) still exists')
         result.note.contains('Check hub_list_rules before retrying')

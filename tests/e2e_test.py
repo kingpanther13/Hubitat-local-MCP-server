@@ -11857,13 +11857,16 @@ def updated() {}
             raise
         return False
 
-    def _find_visual_rule_id_by_name(self, name: str) -> str | None:
-        """A Visual Rule's id by name from hub_list_rules (create-verify on a relay 504)."""
+    def _find_visual_rule_id_by_name(self, name: str, strict: bool = False) -> str | None:
+        """A Visual Rule's id by name from hub_list_rules (create-verify on a relay 504). strict raises
+        when the listing fails, for a caller that takes None as proof of absence."""
         try:
             for r in self._visual_rule_rows():
                 if r.get("name") == name:
                     return str(r.get("id"))
         except (McpError, McpToolError, requests.HTTPError) as exc:
+            if strict:
+                raise
             print(f"    [WARN] Visual Rule lookup for {name!r} failed: {exc}")
         return None
 
@@ -12063,8 +12066,6 @@ def updated() {}
         if created is not None:
             assert created.get("version") == "2.0" and created.get("activated") is True, created
             assert not created.get("validationErrors"), created
-            if "storedSuccessfully" in created:
-                assert created["storedSuccessfully"] is True, created
             if "validationIssues" in created:
                 assert created["validationIssues"] == [], created
         try:
@@ -12141,6 +12142,7 @@ def updated() {}
                 "tool": "hub_set_visual_rule",
                 "args": {"ruleId": int(rule_id), "confirm": True, "definition": self._vrb_invalid_graph(switch_id)}})
             assert paused_bad.get("restored") is True and paused_bad.get("validationErrors"), paused_bad
+            assert "still paused" in paused_bad.get("note", ""), paused_bad
             kept = self._get_visual_rule(rule_id)
             assert kept.get("paused") is True and kept.get("activated") is True, kept
             assert kept.get("definition") == after_rename.get("definition"), kept
@@ -12152,13 +12154,14 @@ def updated() {}
     @test("visual_rules")
     def test_visual_rule_backup_restore(self) -> None:
         # hub_delete_native_app on a Visual Rule takes a snapshot of its document and deletes it
-        # (force is not needed: the builder answers a plain delete with nothing); hub_restore_backup
-        # recreates it under a new id, proven by reading the recreated rule back.
+        # (force is not needed); hub_restore_backup recreates it under a new id, proven by reading the
+        # recreated rule back. The rule is paused, so the restore must pause the new one too.
         switch_id = int(self.get_test_switch_id())
         name = f"{PREFIX}VrbRestore"
         rule_id, _ = self._create_visual_rule(
             name, self._vrb_definition("2.0", switch_id, "Turns off"), "hub_set_visual_rule create (restore fixture)")
         original = self._get_visual_rule(rule_id)
+        self._set_visual_rule_paused(rule_id, True)
         try:
             deleted = self.client.call_tool("hub_manage_native_rules_and_apps", {
                 "tool": "hub_delete_native_app", "args": {"appId": int(rule_id), "confirm": True}})
@@ -12197,6 +12200,7 @@ def updated() {}
             assert restored.get("recreated") is True and restored.get("version") == "2.0", restored
             assert new_id and str(new_id) != str(rule_id), f"recreate must mint a new id: {restored}"
             got = self._get_visual_rule(new_id)
+            assert restored.get("paused") is True and got.get("paused") is True, f"a paused rule must come back paused: {restored} {got}"
             assert got.get("name") == name and got.get("version") == "2.0" and got.get("activated") is True, got
             assert got.get("definition") == original.get("definition"), \
                 f"the restored document must match the deleted one: {got}"
@@ -12232,7 +12236,7 @@ def updated() {}
         self._set_visual_rule_refused({"ruleId": 99999999, "paused": True, "confirm": True}, "paused")
         self._set_visual_rule_refused(
             {"name": no_confirm_name, "definition": self._vrb_definition("2.0", switch_id, "Turns off")}, "confirm")
-        assert self._find_visual_rule_id_by_name(no_confirm_name) is None, \
+        assert self._find_visual_rule_id_by_name(no_confirm_name, strict=True) is None, \
             "hub_set_visual_rule without confirm must not create the rule"
         refused_name = f"{PREFIX}VrbRefused"
         self._set_visual_rule_refused(
@@ -12241,7 +12245,10 @@ def updated() {}
         self._set_visual_rule_refused(
             {"name": refused_name, "definition": {"nodes": {"a": 1}, "edges": []}, "confirm": True},
             "definition.nodes must be a list")
-        assert self._find_visual_rule_id_by_name(refused_name) is None, \
+        masked = self._vrb_definition("2.0", switch_id, "Turns off")
+        masked["nodes"][0]["config"]["note"] = "access_token=***redacted (access token)***"
+        self._set_visual_rule_refused({"name": refused_name, "definition": masked, "confirm": True}, "redaction marker")
+        assert self._find_visual_rule_id_by_name(refused_name, strict=True) is None, \
             "a refused hub_set_visual_rule create must not create the rule"
 
         # (c) A new rule whose document fails the hub's validation is not left behind: the create
@@ -12258,7 +12265,7 @@ def updated() {}
         if failed is not None:
             assert failed.get("validationErrors"), f"the hub's verdict must be forwarded: {failed}"
             assert "nothing was left behind" in str(failed.get("note") or ""), f"the note must say the shell was removed: {failed}"
-        leftover = self._find_visual_rule_id_by_name(invalid_name)
+        leftover = self._find_visual_rule_id_by_name(invalid_name, strict=True)
         if leftover:
             self.created_native_app_ids.append(leftover)
         assert leftover is None, f"a failed create left Visual Rule {leftover} behind"

@@ -624,6 +624,15 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         posts.isEmpty()
     }
 
+    @Unroll
+    def "a failed #tool call is logged under its rule's app id, so a report scoped by nativeAppId finds it"() {
+        expect:
+        script._toolLogDetails(tool, 'hub_manage_rule_machine', [tool: tool, args: [ruleId: 500]]).appId == '500'
+
+        where:
+        tool << ['hub_set_visual_rule', 'hub_get_visual_rule']
+    }
+
     // ==================== 1.0 save failures ====================
 
     def "a 1.0 edit whose POST throws fails and says to read the rule"() {
@@ -659,7 +668,27 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         where:
         label        | answer                                                | message
         'success'    | [success: false, message: 'Rule not found']           | 'Rule not found'
-        'not JSON'   | [_unparseable: true, message: 'non-JSON body']        | 'non-JSON body'
+    }
+
+    @Unroll
+    def "a 1.0 edit whose POST answer is not JSON is judged by the read-back: landed=#landed"() {
+        given:
+        enableWrite()
+        registerClassic(100, classicDefinition() + [name: 'Old', rulePaused: false])
+        stubPostJson { path, body ->
+            if (landed) registerClassic(100, classicDefinition() + [name: 'New', rulePaused: false])
+            [_unparseable: true, message: 'non-JSON body']
+        }
+
+        when:
+        def result = script.toolSetVisualRule([ruleId: 100, name: 'New', confirm: true])
+
+        then:
+        result.success == landed
+        landed || result.error.contains('reading the rule back')
+
+        where:
+        landed << [true, false]
     }
 
     def "a 1.0 edit whose new nodes did not land fails even when the counts match"() {
