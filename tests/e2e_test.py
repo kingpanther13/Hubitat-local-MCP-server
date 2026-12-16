@@ -6047,6 +6047,7 @@ class TestRunner:
         for bad_options, needle in (
             ({"showHsmTile": True}, "options: unknown key showHsmTile"),
             ({"showHSMTile": "yes"}, "options.showHSMTile must be true or false"),
+            ({"navigationSelection": ["Kitchen"]}, "options.navigationSelection must be dashboard ids"),
             ('{"showHSMTile": true}', "options must be an object"),
         ):
             self._expect_tool_refusal("hub_manage_dashboards", {
@@ -6056,6 +6057,18 @@ class TestRunner:
         after_bad_options = self._read_dashboard(dash_id)
         assert after_bad_options == before_bad_options, \
             f"a refused options update changed the dashboard: {before_bad_options} -> {after_bad_options}"
+        # A null PIN or localOnly keeps the stored one, and an id the hub does not have is named as dropped.
+        nulls = self.client.call_tool("hub_manage_dashboards", {
+            "tool": "hub_update_dashboard",
+            "args": {"dashboardId": dash_id, "name": dash_name, "deviceIds": upd_devices,
+                     "options": {**upd_options, "localOnly": None, "dashboardPin": None,
+                                 "navigationSelection": [dash_id, "99999999"]}}})
+        assert nulls.get("success") is True and "navigationSelection 99999999:" in str(nulls.get("warnings")), \
+            f"the update did not name the navigation id the hub dropped: {nulls}"
+        after_nulls = self._read_dashboard(dash_id)
+        assert after_nulls.get("localOnly") is True and after_nulls.get("dashboardPin") == got.get("dashboardPin"), \
+            f"a null localOnly or PIN changed the stored one: {after_nulls}"
+        assert after_nulls.get("navigationSelection") == dash_id, f"the navigation id did not take: {after_nulls}"
 
         # COPY (hub_create_dashboard with sourceId: copy-by-value into "<name> (copy)"). Recovery
         # takes only a dashboard that did not exist before the copy, never an earlier attempt's.
@@ -6083,6 +6096,8 @@ class TestRunner:
         assert copied.get("showEdit") is False and copied.get("showNavigation") is True, \
             f"the copy did not keep the source's showEdit/showNavigation: {copied}"
         assert copied.get("localOnly") is True, f"the copy lost the source's localOnly: {copied}"
+        # The hub's create drops navigationSelection; the follow-up update sets it.
+        assert copied.get("navigationSelection") == dash_id, f"the copy lost the source's navigation: {copied}"
 
         # DELETE the original (confirm-gated -- the suite ensured a recent backup at startup).
         # Verify absence by the SPECIFIC dash_id, not by name: a same-named clone created just
@@ -6318,6 +6333,10 @@ class TestRunner:
             "tool": "hub_update_dashboard",
             "args": {"dashboardId": dash_id, "name": f"{dash_name}_Typo", "setOptions": {"columns": 6}}},
             "setOptions: unknown key columns")
+        self._expect_tool_refusal("hub_manage_dashboards", {
+            "tool": "hub_update_dashboard",
+            "args": {"dashboardId": dash_id, "name": f"{dash_name}_Typo", "layout": {**layout_before_typo, "columns": 6}}},
+            "layout: unknown key columns")
         after_typo = self._read_dashboard(dash_id) or {}
         assert isinstance(after_typo.get("layout"), dict), \
             f"the layout read after the typo refusal was partial or had no layout: {after_typo}"
@@ -6325,6 +6344,11 @@ class TestRunner:
         assert after_typo.get("name") == dash_name, f"the refused update renamed the dashboard: {after_typo}"
         assert after_typo.get("deviceIds") == [str(switch_id)], \
             f"the refused update changed the authorized devices: {after_typo}"
+
+        # A layout field the hub answers with success and does not store is reported as a failure.
+        not_stored = self.client.call_tool_failure("hub_manage_dashboards", {"tool": "hub_update_dashboard", "args": {
+            "dashboardId": dash_id, "setOptions": {"tempScale": "C" if layout_before_typo.get("tempScale") == "F" else "F"}}})
+        assert "did not store tempScale" in str(not_stored.get("error")), f"the ignored field was not named: {not_stored}"
 
         self._overlapping_legacy_updates(dash_id)
         self._legacy_tile_editor_keys(dash_id)
