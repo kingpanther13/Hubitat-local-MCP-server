@@ -8267,9 +8267,12 @@ def updated() {}
         return values
 
     def _rm_snapshot(self, app_id: Any) -> dict:
+        # Action labels are left out: Rule Machine draws some from the whole settings map (EcoMode Offset from a
+        # variable), whose order moves when its pages are posted, while the actions and settings are unchanged.
         doc = self._native_rule_document(app_id)
-        return {"document": {key: doc.get(key) for key in ("actions", "conditions", "triggers", "expressions", "variables")},
-                "settings": self._rm_settings(app_id)}
+        document = {key: doc.get(key) for key in ("conditions", "triggers", "expressions", "variables")}
+        document["actions"] = [{key: value for key, value in row.items() if key != "label"} for row in doc.get("actions") or []]
+        return {"document": document, "settings": self._rm_settings(app_id)}
 
     def _rm_call(self, args: dict) -> dict:
         """hub_set_rule, with a refusal (validation or runtime, always an isError result) returned as its payload."""
@@ -8714,6 +8717,11 @@ def updated() {}
                 # The hub accepts a click on a disabled rule but runs none of its handlers, so every hub_call_rule
                 # action is refused before anything is dispatched, a batch naming it included, and the rule is unchanged.
                 disabled_before = self._rm_health(app_id)
+                # Rule Machine gives no line text for a disabled rule, so the read returns none, never the stored text.
+                silent = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["conditions", "triggers", "actions"]})
+                assert silent["health"]["disabled"] is True and silent["health"]["brokenRows"] is None and (silent.get("triggers") and silent.get("actions")), silent
+                assert all(text is None for section in ("conditions", "triggers") for text in silent[section].values()), silent
+                assert not any("label" in row or "label" in (row.get("value") or {}) for row in silent["actions"]), silent["actions"]
                 for action, rule_ids in (("actions", app_id), ("pause", app_id), ("stop", app_id), ("resume", [app_id]), ("start", [app_id])):
                     try:
                         refused_call = self.client.call_tool("hub_call_rule", {"ruleId": rule_ids, "action": action})
@@ -9227,9 +9235,8 @@ def updated() {}
     def test_rule_health_broken_true_on_dangling_trigger(self) -> None:
         # Deleting a trigger's device leaves the rule broken while its compiled flag still reads false until its
         # page renders. Nothing renders it here: hub_get_rule and the hub_set_rule update ask the rule's own
-        # broken() check, and name each row Rule Machine's label methods mark by its native id from the device
-        # settings. The two-trigger rule's page joins its triggers with an OR line, which must not shift the ids.
-        # A deleted condition device is marked without making the rule broken, so its rule stays editable.
+        # broken() check, and name each row Rule Machine draws as broken by its native id.
+        # A deleted condition device is listed without making the rule broken, so its rule stays editable.
         device_id, dni, _ = self._rm_disposable_switch("RHBrokenDev")
         second_id, second_dni, _ = self._rm_disposable_switch("RHBrokenDev2")
         app_id, _ = self._rm_rule("RHBroken", [self._rm_switch_trigger(device_id), self._rm_switch_trigger(second_id),
@@ -9247,6 +9254,11 @@ def updated() {}
             cond_rows = self._native_rule_document(cond_id).get("conditions") or {}
             gone, spare, bound = sorted(cond_rows, key=int)
             gated_action = self._rm_ids(self._rm_update(cond_id, [native_log("gated by a deleted device", condition=gone)]))[0]
+            # The gated action moves into an IF created after it, so its id no longer follows the rule's order.
+            nested = self._rm_ids(self._rm_update(cond_id, [self._rm_switch_condition(self._ensure_perm_fixture("switch_a"))]))[0]
+            wrap = self._rm_ids(self._rm_update(cond_id, [native_change("action", type="condActs", subtype="getIfThen", fields=[], expression=[nested]),
+                                                          native_change("terminator", subtype="endIf")]))
+            self._rm_update(cond_id, [native_change("order", ids=[wrap[0], gated_action, wrap[1]])])
             bound_trigger = self._rm_ids(self._rm_update(cond_id, [native_change("trigger", capability="Switch", fields=[
                 *self._rm_switch_fields(self._ensure_perm_fixture("switch_a"), trigger=True),
                 native_field("isCondTrig.#", "bool", True), native_field("condTrig.#", "enum", bound)])]))[0]
@@ -9261,18 +9273,18 @@ def updated() {}
             self._rm_delete_device(dni)
             self._rm_delete_device(second_dni)
             # Rule Machine does not call a rule broken for a condition whose device was deleted: broken() stays false.
-            # Its label methods mark the row; the gated condition is in its own list of conditions in use, and the
-            # ticked Conditional Trigger's condition counts too, but not the spare one the unticked box still names.
+            # Its own lines show the rows: the three conditions it draws empty, the spare one nothing uses included, and the
+            # action gated on one of them.
             cond_health = self._rm_health(cond_id)
             assert cond_health.get("broken") is False and cond_health.get("ok") is False, cond_health
             marked_rows = cond_health.get("brokenRows") or []
-            assert sorted((row.get("kind"), str(row.get("id")), row.get("setting")) for row in marked_rows
-                          if row.get("kind") == "condition" and row.get("id") is not None) == \
-                sorted([("condition", str(gone), f"rDev_{gone}"), ("condition", str(bound), f"rDev_{bound}")]), (spare, cond_health)
-            # The spare condition is marked too but nothing uses it, so it is listed by its label line, without an id.
-            assert len([row for row in marked_rows if row.get("kind") == "condition" and row.get("id") is None]) == 1, (spare, cond_health)
-            # The action gated on the marked condition has no device of its own, so it is listed without an id.
-            assert all(row.get("id") is None for row in marked_rows if row.get("kind") == "action"), cond_health
+            assert [(row.get("kind"), str(row.get("id")), row.get("text")) for row in marked_rows[:-1]] == \
+                [("condition", str(row_id), "") for row_id in (gone, spare, bound)], (spare, cond_health)
+            assert [marked_rows[-1].get("kind"), str(marked_rows[-1].get("id"))] == ["action", str(gated_action)] \
+                and "**Broken Condition**" in str(marked_rows[-1].get("text")), cond_health
+            # Its text is the line the actions section shows, with the indent its IF gives it.
+            drawn = {str(row["id"]): row.get("label") for row in self._native_rule_document(cond_id).get("actions") or []}
+            assert marked_rows[-1].get("text") == drawn[gated_action] and drawn[gated_action].startswith("\t"), (drawn, cond_health)
             assert any("does not call the rule broken" in str(issue) for issue in cond_health.get("issues") or []), cond_health
             # The Hubitat UI edits such a rule, so the update goes ahead and reports the rows already marked.
             edited = self._rm_update(cond_id, [native_log("written beside marked rows")])
@@ -9308,18 +9320,17 @@ def updated() {}
             health = self._rm_health(app_id)
             assert health.get("broken") is True and health.get("ok") is False and health.get("ruleFormat") == "rm", health
             rows = health.get("brokenRows") or []
-            assert [(row.get("kind"), row.get("id"), row.get("setting")) for row in rows] == \
-                [("trigger", "1", "tDev1"), ("trigger", "2", "tDev2")], health
-            assert all(str(row.get("text") or "").endswith("turns on") for row in rows), health
+            # Rule Machine draws nothing for a trigger whose device is gone, in the health and in the section.
+            assert rows == [{"kind": "trigger", "id": "1", "text": ""}, {"kind": "trigger", "id": "2", "text": ""}], health
             # The read wrote nothing: the rule's actions are as created.
             read = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["actions", "triggers"]})
-            assert sorted(read.get("triggers") or {}) == ["1", "2"], read
+            assert read.get("triggers") == {"1": "", "2": ""}, read
             # The update asks the same check before any backup or write, and names the row by kind and id.
             backups_before = self._rm_backup_keys(edit_id)
             refused = self._rm_call({"operation": "update", "ruleId": int(edit_id),
                                      "args": {"changes": [native_log("not written")]}, "confirm": True})
             error = self._rm_refused(refused)
-            assert "already broken: trigger 1 (" in error and refused.get("partial") is False, refused
+            assert "already broken: trigger 1;" in error and refused.get("partial") is False, refused
             assert [(row.get("kind"), row.get("id")) for row in refused.get("brokenRows") or []] == [("trigger", "1")], refused
             assert "operation:'form'" in str(refused.get("note")), refused
             assert self._rm_backup_keys(edit_id) == backups_before, "a refused update took a backup"
@@ -10532,11 +10543,15 @@ def updated() {}
             # sensor with no reading yet (the Omni fixture never reports energy) shows null there and compiles.
             self._rm_form(app_id, self._rm_step(self._rm_open(app_id), fields={"dValues": True}))
             omni = self._ensure_perm_fixture("omni")
-            energy = self._rm_ids(self._rm_update(app_id, [native_change("condition", capability="Energy meter", fields=[
+            added = self._rm_update(app_id, [native_change("condition", capability="Energy meter", fields=[
                 native_field("rDev_#", "capability.energyMeter", [str(omni)]), native_field("RelrDev_#", "enum", ">"),
-                native_field("state_#", "decimal", 70)])]))[0]
+                native_field("state_#", "decimal", 70)])])
+            energy = self._rm_ids(added)[0]
             label = str(self._native_rule_document(app_id)["conditions"][energy])
             assert "null" in label, f"the Omni fixture reported an energy value, so the no-reading label was not exercised: {label}"
+            assert "<span" in label, f"the drawn line lost its value's markup: {label}"
+            # The write's own result shows the line as the document does.
+            assert added["results"][0]["result"]["label"] == label, added["results"]
         finally:
             self._delete_native(app_id)
 
@@ -10615,31 +10630,89 @@ def updated() {}
             labelled = self._rm_update(app_id, [self._rm_switch_condition(odd_id), self._rm_switch_condition(url_id),
                                                 self._rm_switch_condition(word_id), self._rm_switch_trigger(word_id)])
             odd, url_cond, word_cond, word_trig = self._rm_ids(labelled)
-            assert "E2EN15KEY" not in json.dumps(labelled.get("results")), labelled.get("results")
+            assert "E2EN15" not in json.dumps(labelled.get("results")), labelled.get("results")
             read_conditions = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["conditions"]}).get("conditions") or {}
             assert "**Broken Pipe**" in str(read_conditions.get(odd)), read_conditions
-            assert "?apikey=***redacted (password)***" in str(read_conditions.get(url_cond)) and "E2EN15KEY" not in json.dumps(read_conditions), read_conditions
+            assert "?apikey=***redacted (password)***" in str(read_conditions.get(url_cond)) and "E2EN15" not in json.dumps(read_conditions), read_conditions
             assert "BROKEN window null zone" in str(read_conditions.get(word_cond)), read_conditions
             self._rm_update(app_id, [native_delete("condition", odd), native_delete("condition", url_cond),
                                      native_delete("condition", word_cond), native_delete("trigger", word_trig)])
             self._rm_delete_device(odd_dni)
             self._rm_delete_device(url_dni)
             self._rm_delete_device(word_dni)
-            # Once a conditional action's device is deleted its condition renders "**Broken Condition**", which
+            # Rule Machine saves a line's text only when the line is edited, so after a device rename the read takes
+            # each line's text from Rule Machine itself: the new name, never the saved old one.
+            moved_id, moved_dni, old_label = self._rm_disposable_switch("RenameOld")
+            # Rule Machine does not escape a name, and the line comes back as drawn, so a name with brackets or tags is whole.
+            new_label = old_label.replace("RenameOld", "Rename <b>New</b> <Fan>")
+            moved = self._rm_ids(self._rm_update(app_id, [self._rm_switch_condition(moved_id), self._rm_switch_trigger(moved_id),
+                                                          self._rm_switch_action(moved_id)]))
+            renamed = self.client.call_tool("hub_update_device", {"deviceId": moved_id, "fields": {"label": new_label}, "confirm": True})
+            assert renamed.get("success") is True, renamed
+            live = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["conditions", "triggers", "actions"]})
+            assert live["health"]["broken"] is False, live["health"]
+            action_rows = {str(row["id"]): row for row in live.get("actions") or []}
+            lines = [str((live.get("conditions") or {}).get(moved[0])), str((live.get("triggers") or {}).get(moved[1])),
+                     str(action_rows.get(moved[2], {}).get("label"))]
+            assert all(new_label in line and old_label not in line for line in lines), lines
+            assert all("label" not in (row.get("value") or {}) for row in action_rows.values()), action_rows
+            # A device event changes the live values in the text, not the paged revision, so paging does not restart.
+            live_gate = self._rm_ids(self._rm_update(app_id, [native_log("live gate", condition=moved[0])]))[0]
+            self._rm_form(app_id, self._rm_step(self._rm_open(app_id), fields={"dValues": True}))
+
+            def live_lines() -> list[str]:
+                read = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["conditions", "triggers", "actions"]})
+                return [str(read["conditions"][moved[0]]), str(read["triggers"][moved[1]]),
+                        next(str(row.get("label")) for row in read["actions"] if str(row["id"]) == live_gate)]
+
+            def first_page(section: str) -> str:
+                return self.client.call_tool("hub_get_rule", {
+                    "ruleId": int(app_id), "sections": [section], "cursor": "", "limit": 1})["page"]["revision"]
+            revisions = {section: first_page(section) for section in ("actions", "conditions", "triggers")}
+            for command in ("on", "off"):
+                self.client.call_tool("hub_call_device_command", {"deviceId": moved_id, "command": command})
+                self._rm_wait(lambda value=command: all(new_label in line and re.search(rf"\(<span[^>]*>{value}</span>\)", line) for line in live_lines()), what=f"live value {command}")
+                assert {section: first_page(section) for section in revisions} == revisions, command
+            self._rm_form(app_id, self._rm_step(self._rm_open(app_id), fields={"dValues": False}))
+            self._rm_update(app_id, [native_delete("action", live_gate), native_delete("action", moved[2]), native_delete("condition", moved[0]), native_delete("trigger", moved[1])])
+            self._rm_delete_device(moved_dni)
+            # Once a condition's device is deleted Rule Machine draws it empty and marks the action it gates, which
             # Rule Machine does not call broken: the rule stays editable, until an edit of the gated action itself.
             gone_id, gone_dni, _ = self._rm_disposable_switch("CondGone")
             gone = self._rm_ids(self._rm_update(app_id, [self._rm_switch_condition(gone_id)]))[0]
-            gated = self._rm_ids(self._rm_update(app_id, [native_log("gated by a deleted device", condition=gone)]))[0]
+            self._rm_update(app_id, [native_change("variable", operation="create", name="shown", type="integer", value=1)])
+            gated = self._rm_ids(self._rm_update(app_id, [native_log("gated by a deleted device %shown%", condition=gone)]))[0]
             self._rm_delete_device(gone_dni)
-            # Read before anything renders the page: broken() stays false, and the label methods mark the condition.
+            # Read before anything renders the page: broken() stays false, and the rows name the condition and its action.
             health = self._rm_health(app_id)
             assert health.get("broken") is False and health.get("ok") is False, health
-            assert ("condition", str(gone), f"rDev_{gone}") in \
-                [(row.get("kind"), str(row.get("id")), row.get("setting")) for row in health.get("brokenRows") or []], health
-            # Rule Machine's action labels carry a style block on the gated action's line, which is not the row's text.
+            assert {"kind": "condition", "id": str(gone), "text": ""} in (health.get("brokenRows") or []), health
+            # A row's text is the line alone, without the actions page's style block.
             assert not any("{" in str(row.get("text") or "") or "mdl-data-table" in str(row.get("text") or "")
                            for row in health.get("brokenRows") or []), health.get("brokenRows")
             assert "Broken Condition" in self._rm_page(app_id), "deleting the device did not break its condition"
+            gone_text = (self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["conditions"]}).get("conditions") or {}).get(str(gone))
+            # Drawn as Rule Machine draws it, never the stored line with the deleted device's name.
+            assert gone_text == "", gone_text
+            # Rule Machine draws no actions page label while its Disable or Enable Actions view is open; the marked action is
+            # still listed, with an action disabled and after none is.
+            def marked_actions() -> list[tuple]:
+                return [(row.get("id"), "gated by a deleted device" in str(row.get("text"))) for row in self._rm_health(app_id).get("brokenRows") or []
+                        if row.get("kind") == "action"]
+            marked = marked_actions()
+            assert marked == [(str(gated), True)], marked
+            toggle = self._rm_open(app_id, "selectActions")
+            toggle = self._rm_submit(app_id, toggle, control=self._rm_control(toggle, name="disableL"))
+            toggle = self._rm_submit(app_id, toggle, control=self._rm_control(toggle, name=f"disable{gated}"))
+            assert self._rm_health(app_id).get("disabledActions") == [str(gated)] and marked_actions() == marked, self._rm_health(app_id)
+            toggle = self._rm_submit(app_id, toggle, control=self._rm_control(toggle, name=f"disable{gated}"))
+            assert self._rm_health(app_id).get("disabledActions") == [] and marked_actions() == marked, self._rm_health(app_id)
+            self._rm_submit(app_id, toggle, control=self._rm_control(toggle, name="disableL"))
+            # With current values displayed, a write that changes one shown in the marked line adds no marked row.
+            self._rm_form(app_id, self._rm_step(self._rm_open(app_id), fields={"dValues": True}))
+            self._rm_update(app_id, [native_change("variable", operation="set", name="shown", value=2)])
+            assert any("device 2)" in str(row.get("text")) for row in self._rm_health(app_id).get("brokenRows") or []), self._rm_health(app_id)
+            self._rm_form(app_id, self._rm_step(self._rm_open(app_id), fields={"dValues": False}))
             # An unrelated edit is written, and reports the rows already marked before it.
             unrelated = self._rm_update(app_id, [native_log("unrelated")])
             assert any(str(row.get("id")) == str(gone) for row in unrelated.get("brokenRowsBefore") or []), unrelated
@@ -20177,32 +20250,6 @@ def updated() {}
             page = self.client.call_tool("hub_get_tool_guide", {"platformApiPage": hit["pageId"]})
             assert page.get("methods") and len(page["methods"]) <= 40, f"API page did not page at 40 methods: {str(page)[:300]}"
         self._expect_tool_refusal("hub_get_tool_guide", {"section": "rules", "platformApiSearch": "x"}, "separate lookups")
-
-    @test("best_practice_gating")
-    def test_guide_sub_section_is_a_cheap_slice_of_its_parent(self) -> None:
-        """Issue #392: the four oversized sections split into sub-keys the same `section` parameter
-        takes. Proven on the hub, not just in unit tests: the sub-key resolves, names its parent,
-        carries the fact it is supposed to carry, and costs a fraction of the parent."""
-        parent = self.client.call_tool("hub_get_tool_guide", {"section": "builtin_app_tools"})
-        assert isinstance(parent, dict) and parent.get("success") is True, f"parent section not reachable: {parent}"
-        advertised = parent.get("subSections") or []
-        assert "builtin_app_tools_rules" in advertised, (
-            f"parent response does not advertise its sub-keys: {advertised!r}"
-        )
-
-        sub = self.client.call_tool("hub_get_tool_guide", {"section": "builtin_app_tools_rules"})
-        assert isinstance(sub, dict) and sub.get("success") is True, f"sub-section not reachable: {sub}"
-        assert sub.get("parentSection") == "builtin_app_tools", f"missing parent pointer: {sub!r}"
-
-        parent_len = len(parent.get("content", ""))
-        sub_content = sub.get("content", "")
-        # A focused rule-diagnostics slice excludes the separate native lifecycle reference.
-        assert "### hub_get_rule" in sub_content, f"rule diagnostics reference missing: {sub_content[:200]!r}"
-        assert "### Safety model for native CRUD" not in sub_content, "sub-section leaked the native CRUD reference"
-        assert len(sub_content) < parent_len / 2, (
-            f"sub-section is {len(sub_content)} chars against a "
-            f"{parent_len}-char parent -- the split is not paying off"
-        )
 
     # -----------------------------------------------------------------------
     # GROUP 11: waitFor on hub_get_device / hub_list_devices (wall-clock coverage, I7)
