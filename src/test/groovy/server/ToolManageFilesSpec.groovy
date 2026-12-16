@@ -396,7 +396,7 @@ class ToolManageFilesSpec extends ToolSpecBase {
         result.nextOffset == 6
     }
 
-    def "hub_read_file never splits a character between chunks (offset #offset, length #length)"() {
+    def "hub_read_file never splits a surrogate pair between chunks (offset #offset, length #length)"() {
         given: 'the emoji is one character held as two UTF-16 units, at 3 and 4'
         script.metaClass.downloadHubFile = { String name -> 'abc\uD83D\uDE00de'.getBytes('UTF-8') }
 
@@ -779,7 +779,7 @@ class ToolManageFilesSpec extends ToolSpecBase {
         'hub_read_file'   | 'toolReadFile'   | 'webcore'
         'hub_write_file'  | 'toolWriteFile'  | 'webcore'
         'hub_delete_file' | 'toolDeleteFile' | 'webcore'
-        'hub_delete_file' | 'toolDeleteFile' | 'old_backup_20260419-100000'   // named as a backup, so deleted without a download
+        'hub_delete_file' | 'toolDeleteFile' | 'old_backup_20260419-100000'   // named as a backup, so found to be a folder from the listing, not a failed download
     }
 
     def "hub_write_file creates a new file when none exists"() {

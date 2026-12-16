@@ -6313,7 +6313,7 @@ class TestRunner:
             "args": {"dashboardId": dash_id, "name": f"{dash_name}_Typo", "deviceIds": [],
                      "addTiles": [{"template": "clock", "colum": 2, "row": 1}]}},
             "addTiles: unknown tile key colum")
-        # setOptions refuses a field the layout does not have; stored, it would be ignored by the dashboard.
+        # setOptions refuses a field neither in the layout nor saved by the hub's layout editor; the dashboard would ignore it.
         self._expect_tool_refusal("hub_manage_dashboards", {
             "tool": "hub_update_dashboard",
             "args": {"dashboardId": dash_id, "name": f"{dash_name}_Typo", "setOptions": {"columns": 6}}},
@@ -21475,9 +21475,9 @@ def updated() {}
         # COMPOUNDS across runs unless the backups are swept too -- unswept, the hub's file
         # list eventually outgrows the 99KB response guard and every no-cursor
         # hub_list_files degrades to a responseTooLarge envelope (the false-'absent'
-        # failure mode test_export_bundle hit). Two passes: originals first (each delete
-        # spawns a fresh backup), then re-list and sweep the _backup_<ts> files (deleting
-        # one spawns no backup-of-backup). Paginated listing keeps this sweep
+        # failure mode test_export_bundle hit). Three passes, re-listing before each: the
+        # _backup_<ts> files (deleting one spawns no backup-of-backup), the originals (each delete
+        # spawns a fresh backup), then the backups those deletes made. Paginated listing keeps this sweep
         # working no matter how crufty the hub already is.
         #
         # The harness's OWN artifacts compounded the same way: Layer 4 used to rewrite

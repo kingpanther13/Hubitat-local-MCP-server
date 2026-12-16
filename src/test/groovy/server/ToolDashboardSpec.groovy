@@ -57,7 +57,9 @@ class ToolDashboardSpec extends ToolSpecBase {
     // A legacy dashboard's design (tiles + grid + colors) as its layout endpoint returns it.
     // Serialized fresh on every stub call, so tests never mutate the shared fixture.
     private static final Map LEGACY_LAYOUT = [
-        name: 'Kitchen', cols: 6, rows: 4, bgColor: '#000000',
+        name: 'Kitchen', cols: 6, rows: 4, bgColor: '#000000', clockMode: true, cloudRefresh: 5, colWidth: '',
+        customColors: [], fontSize: '12', gridGap: 10, hsmPin: '', lanRefresh: 2, localization: null, modesPin: '',
+        noColors: false, readOnly: null, roundedCorners: 10, rowHeight: '', tempScale: 'F',
         tiles: [
             [id: 0, template: 'clock', col: 1, row: 1, colSpan: 1, rowSpan: 1],
             [id: 1, template: 'attribute', device: '16', col: 2, row: 1, colSpan: 1, rowSpan: 1]
@@ -2249,18 +2251,21 @@ class ToolDashboardSpec extends ToolSpecBase {
         registerLegacyLayout('700', LEGACY_LAYOUT)
         def posts = captureLayoutPosts()
 
+        and: 'the fields the layout editor saves that a new layout does not hold'
+        def editorOnly = [iconSize: '24', hideLabels: false, hideIconText: true, hideTextShadow: true, hideEvents: true,
+                          hide3dot: true, goBack: false, dateFormat: 'YYYY-MM-DD', background: '', customCSS: '.tile {}']
+
         when:
         def r = script.toolUpdateDashboard([dashboardId: '700', setOptions: [
-            cols: 10, bgColor: '#123456', iconSize: '24', hideLabels: false
-        ]])
+            cols: 10, bgColor: '#123456'
+        ] + editorOnly])
 
         then:
         r.success == true
         posts[0].body.cols == 10
         posts[0].body.bgColor == '#123456'
         posts[0].body.tiles*.id == [0, 1]
-        posts[0].body.iconSize == '24'
-        posts[0].body.hideLabels.is(false)
+        posts[0].body.subMap(editorOnly.keySet()) == editorOnly
     }
 
     def "update legacy: setOptions takes any field the layout holds and refuses any other key before every write (gateway=#gatewayMode)"() {
@@ -2305,12 +2310,14 @@ class ToolDashboardSpec extends ToolSpecBase {
         when: 'tiles must go through the tile ops, not setOptions'
         script.toolUpdateDashboard([dashboardId: '700', setOptions: [tiles: []]])
         then:
-        thrown(IllegalArgumentException)
+        def tilesError = thrown(IllegalArgumentException)
+        tilesError.message.contains('use addTiles / updateTiles / removeTileIds')
 
         when: 'the name is the app label, not a layout field'
         script.toolUpdateDashboard([dashboardId: '700', setOptions: [name: 'X']])
         then:
-        thrown(IllegalArgumentException)
+        def nameError = thrown(IllegalArgumentException)
+        nameError.message.contains('pass the top-level name arg')
     }
 
     // ---------- update legacy: write-failure + partial-degradation branches ----------

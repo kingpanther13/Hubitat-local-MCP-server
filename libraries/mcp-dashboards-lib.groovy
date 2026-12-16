@@ -941,7 +941,8 @@ private List _legacyTileKeys() {
             "globalVar", "linkName", "bgImage", "hideUnit", "refreshInterval"]
 }
 
-// The fields the hub's layout editor saves that a new dashboard's layout does not hold yet.
+// The fields the hub's layout editor saves that a new dashboard's layout does not hold yet. The hub returns no such
+// list; resources/hub2-source/README.md says where these come from.
 private List _legacyLayoutOptionalKeys() {
     return ["iconSize", "hideLabels", "hideIconText", "hideTextShadow", "hideEvents", "hide3dot", "goBack",
             "dateFormat", "background", "customCSS"]
@@ -1184,7 +1185,7 @@ private Map _buildDashboardConfigQuery(Map args, String deviceCsv) {
     return q
 }
 
-// An ignored options key or value would reset that setting to its default, so it is refused.
+// A misspelt key, if ignored, would change the real setting without an error.
 private Map _dashboardOptionsArg(options) {
     if (options == null) return [:]
     if (!(options instanceof Map)) throw new IllegalArgumentException("options must be an object of dashboard settings.")
