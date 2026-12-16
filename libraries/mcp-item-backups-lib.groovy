@@ -987,47 +987,50 @@ private Map _readHubBackupSchedule() {
     // the read OR a non-numeric frequency/time field fails -- so hub_list_backups can fold the schedule
     // into the hub-DB listing (and route the failure through its existing hubBackupErrors/partial path)
     // instead of failing the whole call.
-    def cur
-    try {
-        def raw = hubInternalGet("/hub2/backup/json")
-        def parsed = raw ? new groovy.json.JsonSlurper().parseText(raw) : null
-        if (!(parsed instanceof Map)) {
-            return [ok: false, error: "schedule: the hub did not return a readable backup schedule (/hub2/backup/json)"]
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        def cur
+        try {
+            def raw = hubInternalGet("/hub2/backup/json")
+            def parsed = raw ? new groovy.json.JsonSlurper().parseText(raw) : null
+            if (!(parsed instanceof Map)) {
+                return [ok: false, error: "schedule: the hub did not return a readable backup schedule (/hub2/backup/json)"]
+            }
+            cur = parsed
+        } catch (Exception e) {
+            mcpLogError("hub-admin", "could not read current backup schedule", e)
+            return [ok: false, error: "schedule: could not read the backup schedule (/hub2/backup/json): ${e.message}"]
         }
-        cur = parsed
-    } catch (Exception e) {
-        mcpLogError("hub-admin", "could not read current backup schedule", e)
-        return [ok: false, error: "schedule: could not read the backup schedule (/hub2/backup/json): ${e.message}"]
-    }
-    // Convert the numeric fields inside the error-handled path: a non-numeric value from the hub must
-    // surface as ok:false (-> hubBackupErrors/partial), never throw out and abort the whole listing.
-    try {
-        Integer localFreq = (cur.localBackupFrequency != null) ? (cur.localBackupFrequency as Integer) : null
-        Integer cloudFreq = (cur.cloudBackupFrequency != null) ? (cur.cloudBackupFrequency as Integer) : null
-        return [ok: true, schedule: [
-            localBackupFrequency: localFreq,
-            cloudBackupFrequency: cloudFreq,
-            hour: (cur.databaseCleanupTimeHour != null) ? (cur.databaseCleanupTimeHour as Integer) : null,
-            minute: (cur.databaseCleanupJobMinute != null) ? (cur.databaseCleanupJobMinute as Integer) : null,
-            localBackupEnabled: (localFreq != null) ? (localFreq > 0) : null,
-            cloudBackupEnabled: (cloudFreq != null) ? (cloudFreq > 0) : null,
-            hasCloudBackupEntitlements: cur.hasCloudBackupEntitlements,
-            hasCloudRestoreEntitlements: cur.hasCloudRestoreEntitlements,
-            // Full local backups: database + File Manager files + radio data.
-            hasFullLocalBackup: cur.hasFullLocalBackup,
-            fullLocalBackupSupported: cur.fullLocalBackupSupported,
-            fileManagerBackupExcludedCount: cur.fileManagerBackupExcludedCount,
-            lastCloudBackupMessage: cur.lastCloudBackupMessage,
-            lastNetworkBackupMessage: cur.lastNetworkBackupMessage,
-            zwaveJsEnabled: cur.zwaveJsEnabled,
-            zigbeeDisabled: cur.zigbeeDisabled,
-            zwaveDisabled: cur.zwaveDisabled,
-            note: "Frequencies are in DAYS (0=off). hour/minute is the daily backup time. The cloud-backup password is never returned. Change the schedule via hub_create_backup(schedule=...)."
-        ]]
-    } catch (Exception e) {
-        mcpLogError("hub-admin", "backup schedule has a non-numeric field", e)
-        return [ok: false, error: "schedule: the hub returned a non-numeric schedule field (/hub2/backup/json): ${e.message}"]
-    }
+        // Convert the numeric fields inside the error-handled path: a non-numeric value from the hub must
+        // surface as ok:false (-> hubBackupErrors/partial), never throw out and abort the whole listing.
+        try {
+            Integer localFreq = (cur.localBackupFrequency != null) ? (cur.localBackupFrequency as Integer) : null
+            Integer cloudFreq = (cur.cloudBackupFrequency != null) ? (cur.cloudBackupFrequency as Integer) : null
+            return [ok: true, schedule: [
+                localBackupFrequency: localFreq,
+                cloudBackupFrequency: cloudFreq,
+                hour: (cur.databaseCleanupTimeHour != null) ? (cur.databaseCleanupTimeHour as Integer) : null,
+                minute: (cur.databaseCleanupJobMinute != null) ? (cur.databaseCleanupJobMinute as Integer) : null,
+                localBackupEnabled: (localFreq != null) ? (localFreq > 0) : null,
+                cloudBackupEnabled: (cloudFreq != null) ? (cloudFreq > 0) : null,
+                hasCloudBackupEntitlements: cur.hasCloudBackupEntitlements,
+                hasCloudRestoreEntitlements: cur.hasCloudRestoreEntitlements,
+                // Full local backups: database + File Manager files + radio data.
+                hasFullLocalBackup: cur.hasFullLocalBackup,
+                fullLocalBackupSupported: cur.fullLocalBackupSupported,
+                fileManagerBackupExcludedCount: cur.fileManagerBackupExcludedCount,
+                lastCloudBackupMessage: cur.lastCloudBackupMessage,
+                lastNetworkBackupMessage: cur.lastNetworkBackupMessage,
+                zwaveJsEnabled: cur.zwaveJsEnabled,
+                zigbeeDisabled: cur.zigbeeDisabled,
+                zwaveDisabled: cur.zwaveDisabled,
+                note: "Frequencies are in DAYS (0=off). hour/minute is the daily backup time. The cloud-backup password is never returned. Change the schedule via hub_create_backup(schedule=...)."
+            ]]
+        } catch (Exception e) {
+            mcpLogError("hub-admin", "backup schedule has a non-numeric field", e)
+            return [ok: false, error: "schedule: the hub returned a non-numeric schedule field (/hub2/backup/json): ${e.message}"]
+        }
+    }.call(null)
 }
 
 // Network-share backup settings: GET /hub2/networkBackup/settings answers
