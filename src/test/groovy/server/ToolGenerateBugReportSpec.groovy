@@ -813,6 +813,8 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             '{"command":"setCode","parameters":[1,"4821","Guest"]}', 'setCode(1, 4821, Guest)',
             '{"parameters":["2","4823","Bob"],"command":"setCode"}',
             'lockCodes: {"1":{"name":"}}","code":"1234"}} tail', '{"value":"1358",\n "name":"pin"}',
+            '{"name":"pin","value":\n"1357"}', 'q=what?&password=P@ss#1&x=1', 'https://h/x?token=abc1#frag', '(token=abc1) next',
+            '{token=abc1}', '[password=abc1]', 'password=abc1. Next', 'password=<redacted>tail', '<a href=/x?token=abc1>go</a>',
         ]
     }
 
@@ -2527,6 +2529,15 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         '{"command":"setCode","parameters":"[1,\\"4831\\",\\"Guest\\"]"}' | '4831' | '{"command":"setCode","parameters":"[1,\\"<redacted>\\",\\"Guest\\"]"}'
         '{"parameters":"[1,\\"4832\\"]","command":"setCode"}' | '4832'    | '{"parameters":"[1,\\"<redacted>\\"]","command":"setCode"}'
         '{"command":"setCode","parameters":\n [1,"4833"]}' | '4833'       | ' [1,"<redacted>"]}'
+        // JSON may break the line on either side of a colon.
+        '{"command":\n"setCode","parameters"\n:[1,"4851"]}' | '4851'      | '[1,"<redacted>"]}'
+        '{"parameters":[1,"4852"],"command"\n:\n"setCode"}' | '4852'      | '[1,"<redacted>"]'
+        '{"name":"pin","value":\n"4853"}'         | '4853'               | '"value":\n"<redacted>"}'
+        '{"value"\n:\n"4854","name":\n"pin"}'     | '4854'               | '"value"\n:\n"<redacted>"'
+        '{"password":\n"fakeNl1"}'                | 'fakeNl1'            | '{"password":\n"<redacted>"}'
+        '{\\"clientSecret\\":\n\\"fakeNl2\\"}'    | 'fakeNl2'            | '\\"clientSecret\\":\n\\"<redacted>\\"'
+        '{"pinCode":\n"4855"}'                    | '4855'               | '{"pinCode":\n"<redacted>"}'
+        '{"lockCodes"\n:\n{"1":{"code":"4856"}}}' | '4856'               | '{"lockCodes"\n:\n<redacted>}'
         'setCode [1, 4834, Guest]'                 | '4834'               | 'setCode [1, <redacted>, Guest]'
         'setCode(1, 4822, Guest)'                  | '4822'               | 'setCode(1, <redacted>, Guest)'
         'lock.setCode(2,"4825","Bob")'             | '4825'               | 'lock.setCode(2,"<redacted>","Bob")'
@@ -2576,6 +2587,13 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         // A flag word with more value glued on still crosses the comma: it is one credential.
         'clientSecret=true,fakeGlued1'   | 'fakeGlued1' | 'clientSecret=<redacted>'
         'token=none;fakeGlued2'          | 'fakeGlued2' | 'token=<redacted>'
+        // A `?` inside an earlier form value starts no URL, so a later `#` is part of the password.
+        'q=what?&password=P@ss#fakeH1'   | 'fakeH1'   | 'q=what?&password=<redacted>'
+        'a=b&q=c/d?&password=P#fakeH2&x=1' | 'fakeH2' | '&password=<redacted>&x=1'
+        // Text that starts with the placeholder is still a value.
+        'password=<redacted>fakeTail1'   | 'fakeTail1' | 'password=<redacted>'
+        'password=<redacted>,fakeTail2'  | 'fakeTail2' | 'password=<redacted>'
+        'token=<redacted>,deviceId=5'    | '<redacted>,<' | 'token=<redacted>,deviceId=5'
     }
 
     @Unroll
@@ -2824,6 +2842,11 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'pin lists'                   | 'pins:["a"],'                     | ''
         'open quoted PINs'            | 'pin="a'                          | ''
         'query signatures'            | '?sig=a&auth='                    | ''
+        'placeholders'                | 'password=<redacted>'             | ''
+        'question marks'              | 'q=?'                             | ''
+        'keys before line breaks'     | '"password"\n'                    | ''
+        'one run of line breaks'      | '\n'                              | ''
+        'a key before line breaks'    | '\n'                              | '"password"' + ('\n' * 20000) + 'x'
     }
 
     @Unroll

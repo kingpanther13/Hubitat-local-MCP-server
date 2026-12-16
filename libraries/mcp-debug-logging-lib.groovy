@@ -998,8 +998,10 @@ private String _bugReportScrubSecrets(String text) {
         // value needs a digit and is no list number ("1."). Any other plural code name (userCodes, pins)
         // is taken the same way where its value is quoted, an object or a list.
         String gap = /(?:[ \t]++|[_-])?/
+        // JSON allows a line break on either side of the colon after a quoted key.
+        String colon = /\s*+:\s*+/
         String codeWords = "(?:lock|user|alarm|access|door|master|admin|guest|entry|security|keypad|arm|disarm|unlock|hsm)"
-        String lockCodesKey = /(?i)${start}((?:[a-z0-9]*?${codeWords}${gap}(?:codes|pins|pin_?codes)|pass${gap}codes|pins|pin${gap}codes)\\*["']?[ \t]*[:=]\s*+)/
+        String lockCodesKey = /(?i)${start}((?:[a-z0-9]*?${codeWords}${gap}(?:codes|pins|pin_?codes)|pass${gap}codes|pins|pin${gap}codes)(?:\\*["']${colon}|\\*["']?[ \t]*[:=]\s*+))/
         out = out.replaceAll(/${lockCodesKey}((\\*)(["']))(?:(?!(?<!\\)\3\4)[^\n])*+((?<!\\)\3\4)?/, '$1$2<redacted>$5')
         // A quoted string inside is one unit, so a brace or bracket in a name does not end the value.
         // It may be in single quotes where it fills a key or a value, or in JSON escaped once or twice,
@@ -1018,16 +1020,16 @@ private String _bugReportScrubSecrets(String text) {
         String codeKeys = /[a-z0-9]*?${codeWords}${gap}(?:codes?|pins?(?:_?codes?)?)|(?-i:[a-zA-Z][a-zA-Z0-9]*(?:Pin|(?<=[a-z0-9])PIN))(?:_?codes?|s)?/
         String rowName = /(?:pins?(?:${gap}codes?)?|pass${gap}codes?|password|passwd|pwd|${codeKeys}|[a-z0-9][a-z0-9_]*_pins?)/
         String rowValue = /(?:(\2")(?:(?!(?<!\\)\2")[^\n])*+((?<!\\)\2")?|[^\s,}\]\\"]++)/
-        out = out.replaceAll(/(?i)((?<!\\)(\\*)"name\2"[ \t]*:[ \t]*\2"${rowName}\2"(?:(?!\2"(?:current)?value\2"[ \t]*:)[^{}]){0,256}+\2"(?:current)?value\2"[ \t]*:[ \t]*)${rowValue}/, '$1$3<redacted>$4')
-        out = out.replaceAll(/(?i)((?<!\\)(\\*)"(?:current)?value\2"[ \t]*:[ \t]*)(?!\2"<redacted>)${rowValue}(?=(?:(?!\2"name\2")[^{}]){0,256}+\2"name\2"[ \t]*:[ \t]*\2"${rowName}\2")/, '$1$3<redacted>$4')
+        out = out.replaceAll(/(?i)((?<!\\)(\\*)"name\2"${colon}\2"${rowName}\2"(?:(?!\2"(?:current)?value\2"\s*+:)[^{}]){0,256}+\2"(?:current)?value\2"${colon})${rowValue}/, '$1$3<redacted>$4')
+        out = out.replaceAll(/(?i)((?<!\\)(\\*)"(?:current)?value\2"${colon})(?!\2"<redacted>)${rowValue}(?=(?:(?!\2"name\2")[^{}]){0,256}+\2"name\2"${colon}\2"${rowName}\2")/, '$1$3<redacted>$4')
         // A lock's setCode takes the code as its second argument, in a device command's parameters (a
         // list, or a string holding one; either side of the command name, the run between bounded) or
         // in a call or log line.
         String codeArg = /\[\s*+[^,\[\]{}()\n]{0,32}+,\s*+/
         String codeValue = /(\\*+["']?)(?!<redacted>)[^,\]\\"'\n]++/
-        String paramsLead = /"parameters\2"[ \t]*:\s*+(?:\\*+"[ \t]*+)?${codeArg}/
-        out = out.replaceAll(/(?i)((?<!\\)(\\*)"command\2"[ \t]*:[ \t]*\2"setCode\2"(?:(?!\2"parameters\2")[^{}]){0,256}+\2${paramsLead})${codeValue}/, '$1$3<redacted>')
-        out = out.replaceAll(/(?i)((?<!\\)(\\*)${paramsLead})${codeValue}(?=(?:(?!\2"command\2")[^{}]){0,256}+\2"command\2"[ \t]*:[ \t]*\2"setCode\2")/, '$1$3<redacted>')
+        String paramsLead = /"parameters\2"${colon}(?:\\*+"[ \t]*+)?${codeArg}/
+        out = out.replaceAll(/(?i)((?<!\\)(\\*)"command\2"${colon}\2"setCode\2"(?:(?!\2"parameters\2")[^{}]){0,256}+\2${paramsLead})${codeValue}/, '$1$3<redacted>')
+        out = out.replaceAll(/(?i)((?<!\\)(\\*)${paramsLead})${codeValue}(?=(?:(?!\2"command\2")[^{}]){0,256}+\2"command\2"${colon}\2"setCode\2")/, '$1$3<redacted>')
         out = out.replaceAll(/(?i)((?<![\w$])setCode[ \t]*:?[ \t]*(?:\(|(?=\[))(?:${codeArg}|[^,\[\]{}()\n]{0,32}+,\s*+)\\*+["']?)(?!<redacted>)(?:[^\s,()\[\]"'\\]|\\++(?!["']))++/, '$1<redacted>')
         // A comma or semicolon inside a value is crossed, unless a space, the end of the text or the
         // next field follows it, so the rest of an inline object survives.
@@ -1042,16 +1044,21 @@ private String _bugReportScrubSecrets(String text) {
         // generic key needs. In a URL query auth and the signature names take any value but a flag
         // (?auth=secretword); key still needs the shape, as ?key=status is an ordinary parameter.
         String v = /[^&\s"',;]/
-        String lead = /${notFlag}(?!\\["']|<redacted>)/
+        // Only a whole placeholder is skipped: a value that merely starts with one is still taken.
+        String lead = /${notFlag}(?!\\["']|<redacted>(?:(?![^&\s"'#])|[,;](?:(?!\S)|${nextField})))/
         String value = /(?:${v}|${sep})++/
         def scrubEquals = { String part ->
             part.replaceAll(/(?i)${start}(${pwKeys})=${lead}(?:${v}|[,;](?=\S))++/, '$1=<redacted>')
                 .replaceAll(/(?i)${start}(${named}|authorization|cookie)=${lead}${value}/, '$1=<redacted>')
                 .replaceAll(/(?i)${start}(signature|sig|auth|key)=${lead}(?=${v}{0,15}?(?:[0-9+\/=_~]|\.${v})|${v}{16})${value}/, '$1=<redacted>')
         }
-        out = scrubEquals(out.replaceAll(/\?[^\s"'#]++/) { String query ->
+        // A `?` after an earlier `=` may sit in a form value (q=why?&password=P@ss#1), so `#` ends nothing
+        // there. The cost: url=https://host/x?token=abc#frag loses #frag.
+        def scrubQuery = { String query ->
             scrubEquals(query).replaceAll(/(?i)${start}(signature|sig|auth)=${lead}${value}/, '$1=<redacted>')
-        })
+        }
+        out = out.replaceAll(/(?<![^\s"'])[^\s"'?=&]*+\?[^\s"'#]++/, scrubQuery)
+        out = scrubEquals(out.replaceAll(/\?[^\s"']++/, scrubQuery))
         // Escaped JSON ({\"clientSecret\":\"...\"}) gets its own pass: a quote inside such a value is
         // escaped twice (\\\"). The generic rule below pairs that doubled backslash as one escape and
         // takes the \" ending \\\" as the close, leaving the rest of the value behind. Here a doubled
@@ -1059,11 +1066,11 @@ private String _bugReportScrubSecrets(String text) {
         // truncated line) it runs to the line end, so the generic rule never sees it. A double-escaped
         // flag word survives, as in the quoted rule. The loop is possessive for the stack reason given
         // on the quoted rule.
-        out = out.replaceAll(/(?i)${start}((?:\\")?(?:${narrowKeys})\\"[ \t]*:[ \t]*\\")(?!${flagWord}\\")(?:\\\\(?:\\.|[^\\\r\n])|\\[^"\\\r\n]|[^\\"\r\n])*+(\\"|(?![^\r\n]))/, '$1<redacted>$2')
+        out = out.replaceAll(/(?i)${start}((?:\\")?(?:${narrowKeys})\\"${colon}\\")(?!${flagWord}\\")(?:\\\\(?:\\.|[^\\\r\n])|\\[^"\\\r\n]|[^\\"\r\n])*+(\\"|(?![^\r\n]))/, '$1<redacted>$2')
         // The quoted forms take the narrow keys after `=` or a colon. sig, auth and key are also
         // ordinary words (auth: 'failed', key = "deviceId", data-key="row1"), so they count only
         // written tight against `=` and not as the tail of a longer name.
-        String keyed = /(?:${start}\\?["']?(?:${narrowKeys})\\?["']?[ \t]*[:=][ \t]*|(?<![\w.-])\\?["']?(?:sig|auth|key)\\?["']?=)/
+        String keyed = /(?:${start}\\?["']?(?:${narrowKeys})(?:\\?["']${colon}|\\?["']?[ \t]*[:=][ \t]*)|(?<![\w.-])\\?["']?(?:sig|auth|key)\\?["']?=)/
         // A quoted value is a credential whatever it looks like, a quoted flag word (true, false, null,
         // none) aside. It runs to the MATCHING quote, steps over a backslash escape inside it, and takes
         // an escaped quote too, so clientSecret=\"...\" and "clientSecret": "..." are covered;
@@ -1122,10 +1129,10 @@ private String _bugReportScrubSecrets(String text) {
         // "pin: high" survives. On the next line only a number of three or more digits goes, or a list of
         // them, so a list number, a date or a time there survives.
         String pinName = /${start}(pins?|pin${gap}codes?|pass${gap}codes?|${codeKeys})/
-        out = out.replaceAll(/(?i)${pinName}(\\?["']?[ \t]*[:=][ \t]*[\r\n]\s*+)\d{3,}+(?:[,;]\d++)*+(?!\w|[.:\/-]\w)/, '$1$2<redacted>')
+        out = out.replaceAll(/(?i)${pinName}(\\?["']${colon}|\\?["']?[ \t]*[:=][ \t]*[\r\n]\s*+)\d{3,}+(?:[,;]\d++)*+(?!\w|[.:\/-]\w)/, '$1$2<redacted>')
         String pinKey = /${pinName}(\\?["']?[ \t]*[:=][ \t]*)/
         String quotedPin = /(?:(?!\3)(?:\\[^\r\n]|[^\\\r\n]))/
-        out = out.replaceAll(/(?i)${pinKey}(\\?["'])(?!${flagWord}\3|<redacted>)(?=(?:(?!\3)(?:\\[^\r\n]|[^\\\r\n0-9+\/=_~]))*+[0-9+\/=_~])${quotedPin}*+\3/, '$1$2$3<redacted>$3')
+        out = out.replaceAll(/(?i)${pinName}(\\?["']${colon}|\\?["']?[ \t]*[:=][ \t]*)(\\?["'])(?!${flagWord}\3|<redacted>)(?=(?:(?!\3)(?:\\[^\r\n]|[^\\\r\n0-9+\/=_~]))*+[0-9+\/=_~])${quotedPin}*+\3/, '$1$2$3<redacted>$3')
         String pinValue = /[^\s"'&,;})\]\\]/
         out = out.replaceAll(/(?i)${pinKey}(\\?["']?)${notFlag}(?!<redacted>)(?=${pinValue}{0,15}?(?:[0-9+\/=_~]|\.${pinValue})|${pinValue}{16})(?:${pinValue}|${sep})++/, '$1$2$3<redacted>')
         // The rules above take one value, so the rest of a bare list goes here: after a plural name any

@@ -16062,6 +16062,12 @@ def updated() {}
             "pin:\n4839204, 4839205 next43\n"
             "user codes:\n- 4839206\n- 4839207\nnext44\n"
             '{"pins":["4839208","4839209"],"next":45}\n'
+            # A line break after a JSON colon, a `?` in an earlier form value, and a literal placeholder.
+            '{"name":"pin","value":\n"4839210"} next46\n'
+            '{"command":\n"setCode","parameters":[1,"4839211"]} next47\n'
+            '{"password":\n"fake48x"} next48\n'
+            "q=what?&password=P@ss#fake49x next49\n"
+            "password=<redacted>fake50x next50\n"
             "https://h.example/y?auth=fakeLetters&mode=on\n"
             "statusCode: 404\n"
             '{\n  "name": "lockCodes",\n  "dataType": "JSON_OBJECT",\n  "value": "fake28Code"\n}\n'
@@ -16167,6 +16173,9 @@ def updated() {}
                          "lock  code=<redacted> next39", "PIN:\n  <redacted> next40",
                          "lock codes: <redacted> next42", "pin:\n<redacted> next43",
                          "user codes:\n<redacted>\nnext44", '{"pins":<redacted>,"next":45}',
+                         '"value":\n"<redacted>"} next46', '[1,"<redacted>"]} next47',
+                         '{"password":\n"<redacted>"} next48', "q=what?&password=<redacted> next49",
+                         "password=<redacted> next50",
                          'pin="<redacted>"', "y?auth=<redacted>&mode=on", "rtsp://e2e:<redacted>@192.0.2.5/stream",
                          "rtsp://e2e:<redacted>@cam/x", '{"userPin":"<redacted>"}', "alarmCode=<redacted>",
                          '"parameters":[1,"<redacted>","E2E guest"]', "setCode(2, <redacted>, E2E guest)",
@@ -16196,7 +16205,8 @@ def updated() {}
                        "fake29x9", "fake30x9", "fake31x9", "fake32x9", "fake33x9",
                        "fake34x9", "fake35x9", "fake36x9", "fake37x9", "fakeLetters",
                        "fake38x9", "fake39x9", "4839201", "4839202", "4839203", "4839204",
-                       "4839205", "4839206", "4839207", "4839208", "4839209"):
+                       "4839205", "4839206", "4839207", "4839208", "4839209",
+                       "4839210", "4839211", "fake48x", "fake49x", "fake50x"):
             assert leaked not in report, (
                 f"credential {leaked!r} survived into the private-mode report: {report!r}")
 
