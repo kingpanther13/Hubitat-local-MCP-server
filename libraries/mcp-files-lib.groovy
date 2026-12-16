@@ -219,24 +219,9 @@ def toolReadFile(args) {
         ]
     }
 
-    // Offsets count UTF-16 units and an emoji takes two. Half of one is not valid text, so a cut inside it moves one
-    // unit on. In a closure, whose own class carries the call sites: the server class may not grow.
-    Closure chunk = {
-        int total = content.length()
-        def (start, end) = [requestedOffset, (requestedOffset as long) + requestedLength].collect { at ->
-            int index = (int) Math.min(at as long, total as long)
-            if (index <= 0 || index >= total) return index
-            int before = (int) content.charAt(index - 1), after = (int) content.charAt(index)
-            before >= 0xD800 && before <= 0xDBFF && after >= 0xDC00 && after <= 0xDFFF ? index + 1 : index
-        }
-        boolean hasMore = end < total
-        Map result = [success: true, fileName: fileName, totalLength: total, offset: Math.max(start, requestedOffset), chunkLength: end - start,
-                      hasMore: hasMore, content: content.substring(start, end), directDownload: _filesDownloadUrl(fileName)]
-        if (hasMore) result += [nextOffset: end, remainingChars: total - end, hint: "Call again with offset: ${end} to get the next chunk."]
-        mcpLog("info", "file-manager", "Read file '${fileName}' (${total} chars total, returned offset ${start}..${end}${hasMore ? ', more available' : ''})")
-        result
-    }
-    return chunk()
+    Map chunk = _textChunk(content, "content", requestedOffset, requestedLength)
+    mcpLog("info", "file-manager", "Read file '${fileName}' (${chunk.totalLength} chars total, returned ${chunk.chunkLength} from offset ${chunk.offset}${chunk.hasMore ? ', more available' : ''})")
+    return [success: true, fileName: fileName, directDownload: _filesDownloadUrl(fileName)] + chunk
 }
 
 def toolWriteFile(args) {

@@ -13284,6 +13284,26 @@ def guideSectionBlocks(text) {
 def guidePageChars() { 90000 }
 // Default size of a chunked source, file or full-guide read, kept well under common client tool-result limits.
 def defaultReadChunkChars() { 30000 }
+
+// One chunk of a source or file read, its text under `key`. Offsets count UTF-16 units and most emoji take two; half of
+// one is not valid text, so a cut inside it moves one unit on. In a closure, whose own class carries the call sites:
+// the server class may not grow.
+Map _textChunk(String text, String key, int offset, int length) {
+    Closure chunk = {
+        int total = text.length()
+        def (start, end) = [offset, (offset as long) + length].collect { at ->
+            int index = (int) Math.min(at as long, total as long)
+            if (index <= 0 || index >= total) return index
+            int before = (int) text.charAt(index - 1), after = (int) text.charAt(index)
+            before >= 0xD800 && before <= 0xDBFF && after >= 0xDC00 && after <= 0xDFFF ? index + 1 : index
+        }
+        Map result = [totalLength: total, offset: Math.max(start, offset), chunkLength: end - start, hasMore: end < total]
+        result.put(key, text.substring(start, end))
+        if (end < total) result += [nextOffset: end, remainingChars: total - end, hint: "Call again with offset: ${end} to get the next chunk.".toString()]
+        result
+    }
+    return chunk()
+}
 def fullGuidePageChars() { defaultReadChunkChars() }
 
 // Page a guide payload so NO hub_get_tool_guide call can dead-end on the response-size guard: the

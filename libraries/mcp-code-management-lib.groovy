@@ -830,27 +830,12 @@ def toolGetSource(args) {
             }
         }
 
-        // Most emoji are a surrogate pair, two of the UTF-16 units offsets count, and half a pair is not valid text:
-        // a cut inside one moves one unit on, so the pair goes whole to the chunk it starts in.
-        def wholeAt = { int at ->
-            if (at <= 0 || at >= totalLength) return at
-            int before = (int) fullSource.charAt(at - 1), after = (int) fullSource.charAt(at)
-            return before >= 0xD800 && before <= 0xDBFF && after >= 0xDC00 && after <= 0xDFFF ? at + 1 : at
-        }
-        int startIndex = wholeAt(requestedOffset)
-        int endIndex = (requestedOffset < totalLength) ? wholeAt(Math.min(requestedOffset + requestedLength, totalLength)) : totalLength
-        String chunk = (startIndex < totalLength) ? fullSource.substring(startIndex, endIndex) : ""
-        boolean hasMore = endIndex < totalLength
-        mcpLog("info", "hub-admin", "Retrieved ${type} ID ${id} source: ${totalLength} chars total, returning offset ${startIndex}..${endIndex}${hasMore ? ' (more available)' : ''}")
+        Map chunk = _textChunk(fullSource, "source", requestedOffset, requestedLength)
+        mcpLog("info", "hub-admin", "Retrieved ${type} ID ${id} source: ${totalLength} chars total, returning ${chunk.chunkLength} from offset ${chunk.offset}${chunk.hasMore ? ' (more available)' : ''}")
 
-        def result = [success: true, type: type, id: id, version: rec.version, source: chunk, totalLength: totalLength, offset: startIndex, chunkLength: chunk.length(), hasMore: hasMore]
+        def result = [success: true, type: type, id: id, version: rec.version] + chunk
         if (rec.name) result.name = rec.name
         if (rec.namespace) result.namespace = rec.namespace
-        if (hasMore) {
-            result.nextOffset = endIndex
-            result.remainingChars = totalLength - endIndex
-            result.hint = "Call again with offset: ${endIndex} to get the next chunk.".toString()
-        }
         if (savedToFile) {
             result.sourceFile = savedToFile
             result.sourceFileHint = "Full source saved to File Manager. Use hub_update_${type} with sourceFile: '${savedToFile}' to update without cloud size limits. Only a read at offset 0 rewrites this file; later chunk reads leave it as it is.".toString()
