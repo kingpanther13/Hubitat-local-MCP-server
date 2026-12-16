@@ -1537,7 +1537,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
     }
 
     @Unroll
-    def "_bugReportProse closes a fence the field leaves open: #label"() {
+    def "_bugReportProse closes a fence or HTML block the field leaves open: #label"() {
         expect:
         script._bugReportProse(text) == expected
 
@@ -1592,6 +1592,35 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'item after a -- heading'    | 'Intro\n--\n2. item\n   ```\nout'       | 'Intro\n--\n2. item\n   ```\nout'
         '=== with no paragraph'      | '===\n2. item\n   ```\nout'             | '===\n2. item\n   ```\nout\n   ```'
         'nested bullets'             | '- - x\n    ```\n    y'                 | '- - x\n    ```\n    y\n    ```'
+        // A fence line inside an HTML block is text, so it gets no closer.
+        'fence in pre'               | '<pre>\n```\n</pre>'                   | '<pre>\n```\n</pre>'
+        'fence in a comment'         | '<!--\n```\n-->'                       | '<!--\n```\n-->'
+        'fence in a script'          | '<script>\n```\n</script>'             | '<script>\n```\n</script>'
+        'fence in a PHP tag'         | '<?php\n```\n?>'                       | '<?php\n```\n?>'
+        'fence in a declaration'     | '<!DOCTYPE\n```\n>'                    | '<!DOCTYPE\n```\n>'
+        'fence in CDATA'             | '<![CDATA[\n```\n]]>'                  | '<![CDATA[\n```\n]]>'
+        'fence in a block tag'       | '<details>\n```'                       | '<details>\n```'
+        'fence under a lone tag'     | '<redacted>\n```'                      | '<redacted>\n```'
+        'fence under a lone closing tag' | '</span>\n```'                         | '</span>\n```'
+        'fence in pre after text'    | 'text\n<pre>\n```\n</pre>'             | 'text\n<pre>\n```\n</pre>'
+        // The block ends at its own closer, at a blank line for a block tag, or with its container.
+        'fence after pre'            | '<pre>\na\n</pre>\n```'                | '<pre>\na\n</pre>\n```\n```'
+        'fence after one-line pre'   | '<pre>a</pre>\n```'                    | '<pre>a</pre>\n```\n```'
+        'fence after a block tag'    | '<details>\n\n```'                     | '<details>\n\n```\n```'
+        'fence after a quoted pre'   | '> <pre>\n```'                         | '> <pre>\n```\n```'
+        'quoted pre under text'      | 'text\n> a\n<pre>\n```\n</pre>'        | 'text\n> a\n<pre>\n```\n</pre>'
+        // These open no HTML block.
+        'lone tag mid-paragraph'     | 'text\n<redacted>\n```'                | 'text\n<redacted>\n```\n```'
+        'tag with text after it'     | '<redacted> x\n```'                    | '<redacted> x\n```\n```'
+        'pre as indented code'       | '    <pre>\n```'                       | '    <pre>\n```\n```'
+        // A comment or a raw-text tag left open would swallow the rest of the report too.
+        'open comment'               | '<!-- note'                            | '<!-- note\n-->'
+        'open pre'                   | '<pre class="x">\ncode'                | '<pre class="x">\ncode\n</pre>'
+        'open script'                | '<SCRIPT>\nx'                          | '<SCRIPT>\nx\n</SCRIPT>'
+        'open PHP tag'               | '<?php\nx'                             | '<?php\nx\n?>'
+        'open declaration'           | '<!DOCTYPE\nx'                         | '<!DOCTYPE\nx\n>'
+        'open CDATA'                 | '<![CDATA[\nx'                         | '<![CDATA[\nx\n]]>'
+        'open pre in an item'        | '- <pre>\n  x'                         | '- <pre>\n  x\n  </pre>'
     }
 
     @Unroll
@@ -1607,7 +1636,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         System.currentTimeMillis() - started < 5000
 
         where:
-        unit << ['- ', '> ', '- - ', '-\n', '2. ', '```\n']
+        unit << ['- ', '> ', '- - ', '-\n', '2. ', '```\n', '<a ', '<a b="', '<!--\n', '<pre>\n', '> <div>\n', ' a=']
     }
 
     def "an unclosed fence in a prose field leaves the rest of the report outside any code block"() {

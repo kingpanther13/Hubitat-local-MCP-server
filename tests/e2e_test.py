@@ -16092,7 +16092,10 @@ def updated() {}
         long_result = _report({
             "issueType": "bug",
             "title": "E2E long-paste probe",
-            "expected": "a long paste is scrubbed",
+            # A fence line inside an HTML block is text: a closer there would open a code block.
+            "expected": "a long paste is scrubbed\n<pre>\n```\n</pre>",
+            # An HTML comment left open would hide the rest of the report.
+            "stepsToReproduce": "<!-- note",
             # An underlined heading ends its paragraph, so "2." opens a list and its fence ends with it.
             "actual": "The call\n===\n2. failed\n   ```\nlast",
             # Agent-supplied fields reach the report, title, submit URL and result, so a
@@ -16121,6 +16124,10 @@ def updated() {}
             f"an unknown ruleId was not flattened and scrubbed: {long_report[-1500:]!r}")
         assert "2. failed\n   ```\nlast\n\n" in long_report, (
             f"a fence its list item already closed got a second closer: {long_report[:1500]!r}")
+        assert "<pre>\n```\n</pre>\n\n### Actual" in long_report, (
+            f"a fence line inside <pre> was given a closer: {long_report[:1500]!r}")
+        assert "### Steps to Reproduce\n<!-- note\n-->\n" in long_report, (
+            f"an open HTML comment was not closed: {long_report[:1500]!r}")
         assert long_result.get("failingTool") == "hub_set_rule token=<redacted>", (
             f"failingTool was not scrubbed: {long_result.get('failingTool')!r}")
 

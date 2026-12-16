@@ -473,6 +473,8 @@ private String _bugReportFence(String text) {
 // pasted code. A fence the field leaves open is closed at its end, or it would swallow the rest
 // of the report. Blockquotes and list items are tracked as GitHub reads them: a fence opened in
 // one closes only inside it, and a line that leaves it ends the fence there and may open another.
+// A fence line inside an HTML block is text. A comment or <pre> left open swallows the rest too, so
+// it is closed the same way.
 private String _bugReportProse(String text) {
     // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->
@@ -484,6 +486,21 @@ private String _bugReportProse(String text) {
         String open = null
         String openPrefix = ""
         boolean paragraph = false
+        // An open HTML block: the pattern that ends it and what closes it, both blank for a block that a
+        // blank line ends.
+        List html = null
+        // The HTML block a line opens, or null. A lone tag that is not a block tag cannot interrupt a paragraph.
+        def htmlStart = { String rest, boolean inParagraph ->
+            if (!rest.startsWith("<")) return null
+            String tag = rest.find(/(?i)^<(?:pre|script|style|textarea)(?=[\s>]|$)/)
+            if (tag) return [/(?i)<\/(?:pre|script|style|textarea)>/, "</" + tag.substring(1) + ">"]
+            if (rest.startsWith("<!--")) return ["-->", "-->"]
+            if (rest.startsWith("<?")) return [/\?>/, "?>"]
+            if (rest.startsWith("<![CDATA[")) return [/\]\]>/, "]]>"]
+            if (rest =~ /^<![A-Za-z]/) return [">", ">"]
+            if (rest =~ /(?i)^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|section|source|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=\s|\/?>|$)/) return ["", ""]
+            !inParagraph && rest =~ /^<(?:\/[A-Za-z][A-Za-z0-9-]*+\s*+|[A-Za-z][A-Za-z0-9-]*+(?:\s++[A-Za-z_:][\w.:-]*+(?:\s*+=\s*+(?:[^\s"'=<>`]++|'[^']*+'|"[^"]*+"))?+)*+\s*+\/?)>\s*+$/ ? ["", ""] : null
+        }
         // A horizontal rule (- - -, * * *) is not a list.
         String rule = /(?:(?:\*[ \t]*+){3,}+|(?:-[ \t]*+){3,}+|(?:_[ \t]*+){3,}+)$/
         normalized.split("\n", -1).each { String line ->
@@ -518,9 +535,14 @@ private String _bugReportProse(String text) {
                 open = null
                 containers = cs.take(matched)
                 paragraph = false
+            } else if (html != null && matched == cs.size()) {
+                String rest = line.substring(pos)
+                if (html[0] ? rest =~ html[0] : !rest.trim()) html = null
+                return
             } else if (matched < cs.size()) {
+                html = null
                 String rest = line.substring(_mdSkipSpace(line, pos, col)[0])
-                if (paragraph && !blank && !(rest =~ /^(?:>|`{3}|~{3}|#{1,6}(?:[ \t]|$)|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)|${rule})/)) return
+                if (paragraph && !blank && !htmlStart(rest, true) && !(rest =~ /^(?:>|`{3}|~{3}|#{1,6}(?:[ \t]|$)|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)|${rule})/)) return
                 containers = cs.take(matched)
             }
             boolean fresh = false
@@ -559,13 +581,21 @@ private String _bugReportProse(String text) {
             List ws = _mdSkipSpace(line, pos, col)
             boolean indentedCode = ws[1] - col > 3
             String rest = line.substring(ws[0])
+            // A closer keeps the opener's container (quote marks, a list marker as spaces).
+            def prefix = { line.substring(0, ws[0]).replaceAll(/[-*+]|\d{1,9}[.)]/) { String m -> " " * m.length() } }
+            html = indentedCode ? null : htmlStart(rest, paragraph && !fresh)
+            if (html != null) {
+                if (html[0] && rest =~ html[0]) html = null
+                openPrefix = prefix()
+                paragraph = false
+                return
+            }
             String run = indentedCode ? null : rest.find(/^(?:`{3,}+|~{3,}+)/)
             // A backtick fence's info string cannot hold a backtick; such a line opens nothing.
             if (run != null && !(run.startsWith("`") && rest.substring(run.length()).contains("`"))) {
                 open = run
                 fenceContainers = new ArrayList(containers)
-                // The closer keeps the opener's container (quote marks, a list marker as spaces).
-                openPrefix = line.substring(0, ws[0]).replaceAll(/[-*+]|\d{1,9}[.)]/) { String m -> " " * m.length() }
+                openPrefix = prefix()
                 paragraph = false
                 return
             }
@@ -573,7 +603,8 @@ private String _bugReportProse(String text) {
             paragraph = rest && (indentedCode ? paragraph && !fresh :
                 !(rest =~ /^#{1,6}(?:[ \t]|$)/) && !(paragraph && !fresh && rest =~ /^(?:=++|-++)[ \t]*+$/))
         }
-        return open == null ? normalized : normalized + "\n" + openPrefix + open
+        String closer = open ?: html?.getAt(1)
+        return closer ? normalized + "\n" + openPrefix + closer : normalized
     }.call(null)
 }
 
@@ -1096,9 +1127,9 @@ private String _bugReportScrubSecrets(String text) {
         // number before each; after a single name only numbers joined by a comma, a semicolon or "and".
         String codeNumber = /\d{3,}+(?!\w|[.:\/-]\w)/
         String codeMark = /(?:[-*+][ \t]++|\d{1,3}(?:[.)](?=[ \t])|[:=])[ \t]*+)/
-        String joiner = /[ \t]*+(?:(?:[,;&]|and\b)[ \t]*+)/
+        String joiner = /[ \t]*+(?:[,;&]|and\b)[ \t]*+/
         out = out.replaceAll(/${lockCodesKey}${codeMark}${codeNumber}/, '$1<redacted>')
-        out = out.replaceAll(/${lockCodesKey}<redacted>(?:${joiner}?+(?:\r?\n[ \t]*+)?+${codeMark}?+${codeNumber})++/, '$1<redacted>')
+        out = out.replaceAll(/${lockCodesKey}<redacted>(?:(?:${joiner}|[ \t]*+)(?:\r?\n[ \t]*+)?+${codeMark}?+${codeNumber})++/, '$1<redacted>')
         out = out.replaceAll(/(?i)${pinName}(\\?["']?[ \t]*[:=]\s*+<redacted>)(?:${joiner}(?:\r?\n[ \t]*+)?+${codeNumber})++/, '$1$2')
         // Keep the scheme word and whatever follows the credential (a closing quote, a URL). Two
         // passes: with a scheme word, then without one, so no replacement depends on an absent group.
