@@ -8101,10 +8101,11 @@ def updated() {}
             for tool, args in (("hub_clone_native_app", {"confirm": True}), ("hub_export_native_app", {})):
                 refused = self.client.call_tool_failure(tool, {"appId": rule_id, **args})
                 assert "through its Button Controller" in str(refused.get("error")), refused
-            # The hub writes an empty file for the built-in parent app, which is refused rather than returned.
+            # The built-in parent app has nothing to export: depending on the hub, its page offers no export or
+            # writes an empty file. Either way the call is refused.
             top = next(r["parentId"] for r in self._installed_app_rows() if str(r.get("id")) == str(controller_id))
             refused = self.client.call_tool_failure("hub_export_native_app", {"appId": top})
-            assert "exports nothing" in str(refused.get("error")), refused
+            assert str(refused.get("error")).startswith("The export failed") and "jsonContent" not in refused, refused
             # A Button Rule's cleared state comes back from its backup, under the same id.
             cleared = self.client.call_tool("hub_delete_native_app", {"appId": rule_id, "stateOnly": True, "confirm": True})
             assert cleared.get("success") is True and not self._native_rule_document(rule_id)["actions"], cleared
