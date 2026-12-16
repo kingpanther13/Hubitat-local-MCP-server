@@ -549,10 +549,10 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'issueType'                  | 'bogus'   | 'bug, enhancement or agent_behavior'
         'issueType'                  | 'garbage' | 'bug, enhancement or agent_behavior'
         'issueType'                  | ''        | 'bug, enhancement or agent_behavior'
-        'includeRawLogs'             | 'false'   | "the JSON boolean true or false (got 'false')."
-        'includeRawLogs'             | 'yes'     | "the JSON boolean true or false (got 'yes')."
-        'includeRawLogs'             | 0         | "the JSON boolean true or false (got '0')."
-        'includeUnrelatedRecentLogs' | 'true'    | "the JSON boolean true or false (got 'true')."
+        'includeRawLogs'             | 'false'   | "the JSON boolean true or false."
+        'includeRawLogs'             | 'yes'     | "the JSON boolean true or false."
+        'includeRawLogs'             | 0         | "the JSON boolean true or false."
+        'includeUnrelatedRecentLogs' | 'true'    | "the JSON boolean true or false."
         'logWindowSeconds'           | 'abc'     | 'positive whole number'
         'logWindowSeconds'           | '30'      | 'positive whole number'
         'logWindowSeconds'           | -5        | 'positive whole number'
@@ -563,34 +563,20 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
     }
 
     @Unroll
-    def "a refused #arg value is scrubbed before it is echoed into the message"() {
-        given: 'the dispatcher writes a refusal to the hub log'
+    def "a refusal does not repeat the bad #arg value"() {
+        given: 'the dispatcher writes a refusal to the hub log, and a bare password has no label to scrub by'
         sharedLocation.hub = new TestHub()
         seedLogs([])
 
         when:
-        script.toolGenerateBugReport(baseArgs([(arg): 'password=hunter2']))
+        script.toolGenerateBugReport(baseArgs([(arg): 'hunter2']))
 
         then:
         def e = thrown(IllegalArgumentException)
-        e.message.contains("(got 'password=<redacted>')")
         !e.message.contains('hunter2')
 
         where:
         arg << ['privacyMode', 'issueType', 'includeRawLogs', 'includeUnrelatedRecentLogs', 'logWindowSeconds']
-    }
-
-    def "an ordinary refused value stays visible in the message"() {
-        given:
-        sharedLocation.hub = new TestHub()
-        seedLogs([])
-
-        when:
-        script.toolGenerateBugReport(baseArgs([privacyMode: 'publik']))
-
-        then:
-        def e = thrown(IllegalArgumentException)
-        e.message.contains("(got 'publik')")
     }
 
     @Unroll
@@ -1592,6 +1578,13 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'item after a -- heading'    | 'Intro\n--\n2. item\n   ```\nout'       | 'Intro\n--\n2. item\n   ```\nout'
         '=== with no paragraph'      | '===\n2. item\n   ```\nout'             | '===\n2. item\n   ```\nout\n   ```'
         'nested bullets'             | '- - x\n    ```\n    y'                 | '- - x\n    ```\n    y\n    ```'
+        // A marker or an item takes only its own columns of a tab; the rest indents what follows.
+        'tab then code in a quote'   | '>\t  ```\n> x'                        | '>\t  ```\n> x'
+        'tab then fence in a quote'  | '>\t ```\n> x'                         | '>\t ```\n> x\n>\t ```'
+        'tab then code in an item'   | '-\t  ```\n\tx'                        | '-\t  ```\n\tx'
+        'two tabs after a bullet'    | '-\t\t```\n\tx'                        | '-\t\t```\n\tx'
+        'tabbed code under an item'  | '- a\n\n\t  ```\n\tx'                  | '- a\n\n\t  ```\n\tx'
+        'tabbed fence under an item' | '- a\n\n \t```\n\tx'                   | '- a\n\n \t```\n\tx\n \t```'
         // A fence line inside an HTML block is text, so it gets no closer.
         'fence in pre'               | '<pre>\n```\n</pre>'                   | '<pre>\n```\n</pre>'
         'fence in a comment'         | '<!--\n```\n-->'                       | '<!--\n```\n-->'
@@ -1613,6 +1606,11 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'lone tag mid-paragraph'     | 'text\n<redacted>\n```'                | 'text\n<redacted>\n```\n```'
         'tag with text after it'     | '<redacted> x\n```'                    | '<redacted> x\n```\n```'
         'pre as indented code'       | '    <pre>\n```'                       | '    <pre>\n```\n```'
+        'lowercase doctype'          | '<!doctype html\n```'                  | '<!doctype html\n```\n```'
+        'lone lowercase doctype'     | '<!doctype html'                       | '<!doctype html'
+        'tag on a lazy line'         | '> a\n<b>\n```'                        | '> a\n<b>\n```'
+        'tag then blank then fence'  | '> a\n<b>\n\n```'                      | '> a\n<b>\n\n```\n```'
+        'comment after an empty item' | '-\n <!--\nx'                          | '-\n <!--\nx\n -->'
         // A comment or a raw-text tag left open would swallow the rest of the report too.
         'open comment'               | '<!-- note'                            | '<!-- note\n-->'
         'open pre'                   | '<pre class="x">\ncode'                | '<pre class="x">\ncode\n</pre>'
@@ -2106,7 +2104,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         response.result.isError == true
         def inner = mcpDriver.parseInner(response)
         inner.success == false
-        inner.error.contains("privacyMode must be 'private' or 'public' (got 'publik')")
+        inner.error.contains("privacyMode must be 'private' or 'public'.")
         !inner.containsKey('report')
 
         where:

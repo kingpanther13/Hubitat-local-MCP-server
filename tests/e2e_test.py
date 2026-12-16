@@ -15960,14 +15960,15 @@ def updated() {}
             ({"logWindowSeconds": "abc"}, "logWindowSeconds must be a positive whole number"),
             ({"logWindowSeconds": -5}, "logWindowSeconds must be a positive whole number"),
             ({"issueType": "bogus"}, "issueType must be bug, enhancement or agent_behavior"),
-            # The refusal reaches the hub log, so a credential pasted into a bad value is scrubbed.
-            ({"issueType": "token=fakeEcho12345"}, "(got 'token=<redacted>')"),
-            ({"includeRawLogs": "false"}, "includeRawLogs must be the JSON boolean true or false (got 'false')"),
-            ({"includeRawLogs": 0}, "includeRawLogs must be the JSON boolean true or false (got '0')"),
+            ({"issueType": "fakeEcho12345"}, "issueType must be bug, enhancement or agent_behavior"),
+            ({"includeRawLogs": "false"}, "includeRawLogs must be the JSON boolean true or false"),
+            ({"includeRawLogs": 0}, "includeRawLogs must be the JSON boolean true or false"),
             ({"includeUnrelatedRecentLogs": "yes"},
-             "includeUnrelatedRecentLogs must be the JSON boolean true or false (got 'yes')"),
+             "includeUnrelatedRecentLogs must be the JSON boolean true or false"),
         ):
-            self._expect_tool_refusal("hub_report_issue", {**base, **bad}, needle)
+            refusal = self._expect_tool_refusal("hub_report_issue", {**base, **bad}, needle)
+            # The refusal reaches the hub log, so it must not repeat what was pasted into the argument.
+            assert "fakeEcho12345" not in refusal, f"the refusal repeats the bad value: {refusal}"
         # A pasted payload that carries its own bare ``` line -- the rendered block must open on a
         # LONGER backtick run, or the paste would close the block early.
         verbatim = 'hub_set_rule({"appId": 1}) ->\n```\nHTTP 500 Internal error\n```'
