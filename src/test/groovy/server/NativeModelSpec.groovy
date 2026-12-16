@@ -759,7 +759,7 @@ class NativeModelSpec extends ToolSpecBase {
     // The row step alone is covered above; this runs it through the whole update, as the review asked: preflight, the
     // health check's marked rows, the row step's rollback and the result the caller sees.
     def 'a whole update that edits an action kept on the marked condition is rolled back: the rule is unchanged and not partial'() {
-        given: "condition 2 is marked while its device picker still holds a device (a kept gate on a gone device is refused by the preflight before any write); action 1 is gated on it, and an edit that leaves condition out keeps that gate"
+        given: "action 1 is marked though condition 2, which gates it, is drawn (a kept gate on a condition drawn empty is refused by the preflight before any write), and an edit that leaves condition out keeps that gate"
         settingsMap.backupBeforeRuleEdits = false
         stateMap.lastBackupTimestamp = 1234567890000L
         nativeState.actions = ['1': [method: 'getLogMsg', cond: '2']]
@@ -784,9 +784,9 @@ class NativeModelSpec extends ToolSpecBase {
             buttons << name
             if (name == 'actionDone') nativeState.actions = ['1': [method: 'getLogMsg', cond: nativeState.doActN.tokenize('.')[1]]]
         }
-        // The health check's own path is covered by ToolRuleHealthSpec: here it reports the rule healthy with condition 2 marked.
+        // The health check's own path is covered by ToolRuleHealthSpec: here it reports the rule healthy with action 1 marked.
         script.metaClass._rmCheckRuleHealth = { Integer id, Map marked ->
-            marked.putAll([lock: [names: [], codes: []], rows: [[kind: 'condition', id: '2', setting: 'rDev_2']], marks: [trigger: 0, condition: 1, action: 1], inUse: ['2'], emptied: []])
+            marked.putAll([lock: [names: [], codes: []], rows: [[kind: 'action', id: '1', text: nativeRule.thisActionLabel('1')]], inUse: ['2'], emptied: []])
             [broken: false, disabledActions: [], brokenRows: marked.rows, checkErrors: []]
         }
         List posts = []
@@ -804,7 +804,7 @@ class NativeModelSpec extends ToolSpecBase {
         result.error.startsWith('Rule Machine marks this action broken or draws no label for it, so the change was rolled back.')
         result.results*.result*.rolledBack == [true]
         result.note.startsWith('No change was written.')
-        result.brokenRowsBefore == [[kind: 'condition', id: '2', setting: 'rDev_2']]
+        result.brokenRowsBefore*.subMap(['kind', 'id']) == [[kind: 'action', id: '1']]
         buttons.contains('actionCancel')
         posts.isEmpty()
 

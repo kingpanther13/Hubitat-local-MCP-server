@@ -161,7 +161,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
     def "brokenRows name each row Rule Machine draws as broken by its own native id, used or not, with its current text"() {
         given: "the live rule: two triggers, three conditions and six actions, one switch deleted; condition 4 is unused, action 1 is an IF on condition 3, action 4 is gated on it, action 10 is disabled"
         ruleBroken = true
-        lineTexts = ['trigger:2': '', 'condition:3': '', 'condition:4': ' ',
+        lineTexts = ['trigger:2': '', 'condition:3': '', 'condition:4': '',
                      'action:1': "IF (${marker('Condition')}<span class='text-hubitat-warning'> [FALSE]</span>) THEN\n".toString(),
                      'action:4': 'IF (' + marker('Condition') + ") Log: 'gated'\n",
                      'action:10': "\t<span class='text-hubitat-danger'><i>${marker('Action')}\n</i></span>".toString(),
@@ -174,9 +174,9 @@ class ToolRuleHealthSpec extends ToolSpecBase {
         when:
         def rows = script._rmCheckRuleHealth(100).brokenRows
 
-        then: "triggers, then conditions, then actions, each in id order"
-        rows == [[kind: 'trigger', id: '2', text: ''], [kind: 'condition', id: '3', text: ''], [kind: 'condition', id: '4', text: ' '],
-                 [kind: 'action', id: '1', text: lineTexts['action:1']], [kind: 'action', id: '4', text: lineTexts['action:4']], [kind: 'action', id: '10', text: lineTexts['action:10']]]
+        then: "triggers, then conditions, in id order, then actions in the rule's order, as Rule Machine draws an action's indent from the ones before it"
+        rows == [[kind: 'trigger', id: '2', text: ''], [kind: 'condition', id: '3', text: ''], [kind: 'condition', id: '4', text: ''],
+                 [kind: 'action', id: '10', text: lineTexts['action:10']], [kind: 'action', id: '1', text: lineTexts['action:1']], [kind: 'action', id: '4', text: lineTexts['action:4']]]
     }
 
     def "an emptied device picker whose line Rule Machine still draws, or that names a row the rule does not hold, is not a broken row"() {
@@ -329,7 +329,7 @@ class ToolRuleHealthSpec extends ToolSpecBase {
 
         then:
         h.brokenRows == null
-        h.checkErrors.contains("the rule's label methods failed (they gave no text, as for a disabled rule), so brokenRows was not listed".toString())
+        h.checkErrors.contains("the rule's label methods failed (trigger 1 gave no text, as in a disabled rule), so brokenRows was not listed".toString())
     }
 
     def "a condition only a ticked Conditional Trigger on a held trigger uses counts as in use, though inUseConds leaves it out"() {

@@ -1945,7 +1945,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
     }
 
     def 'a batch that gives a gone condition a device again may then name it in the Required Expression'() {
-        given: "condition 4's device picker lost its device"
+        given: "condition 4's device is gone"
         Map marked = [inUse: [], emptied: ['4']]
         def repair = [part: 'condition', value: [id: '4', capability: 'Switch', fields: [
             [name: 'rDev_#', type: 'capability.switch', value: ['789']], [name: 'state_#', type: 'enum', value: 'on']]]]
@@ -3187,7 +3187,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
     }
 
     def 'an unrelated edit succeeds while an action Rule Machine marked before the write stays marked, and typed text is no marker (#markup)'() {
-        given: 'action 1 is gated by condition 4, whose label Rule Machine can no longer draw'
+        given: 'action 1, gated by condition 4, carries the marker'
         nativeState.actions['1'] = [method: 'getLogMsg', cond: 4]
         nativeState.inUseConds = ['4']
         lineTexts['thisActionLabel:1'] = "IF (${markup}) Log: 'gated'".toString()

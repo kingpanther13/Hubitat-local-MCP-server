@@ -445,7 +445,7 @@ Rule Machine 5.1's own methods on the rule app (`getAppByAppId`-style handle), c
 
 | Method | Returns |
 |---|---|
-| `thisActionLabel(id)`, `conditionLabelN(id, trigger)` | One line's current text. `trigger` is `true` for a trigger, `false` for a condition. A condition or trigger whose device is gone draws as an empty string; an action that uses it, or whose own device is gone, carries a `**Broken …**` status span. |
+| `thisActionLabel(id)`, `conditionLabelN(id, trigger)` | One line's current text. `trigger` is `true` for a trigger, `false` for a condition. A condition or trigger whose device is gone draws as an empty string; an action that uses it, or whose own device or variable is gone, carries a `**Broken …**` status span. A condition or trigger on a deleted variable keeps its text, and one compared to a deleted device draws `null` for it; neither is marked. An action's indent follows the actions drawn before it. |
 | `triggerLabel()`, `conditionLabel()`, `actionLabelText()` | Every line of that kind, one per line; `''` when there are none. A row whose device is gone carries a `**Broken …**` status span. |
 | `actionLabel()` | The actions page's whole table. `null` while that page is left on its Disable or Enable Actions view, even once no action is disabled. |
 

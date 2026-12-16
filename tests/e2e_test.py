@@ -9164,6 +9164,11 @@ def updated() {}
             cond_rows = self._native_rule_document(cond_id).get("conditions") or {}
             gone, spare, bound = sorted(cond_rows, key=int)
             gated_action = self._rm_ids(self._rm_update(cond_id, [native_log("gated by a deleted device", condition=gone)]))[0]
+            # The gated action moves into an IF created after it, so its id no longer follows the rule's order.
+            nested = self._rm_ids(self._rm_update(cond_id, [self._rm_switch_condition(self._ensure_perm_fixture("switch_a"))]))[0]
+            wrap = self._rm_ids(self._rm_update(cond_id, [native_change("action", type="condActs", subtype="getIfThen", fields=[], expression=[nested]),
+                                                          native_change("terminator", subtype="endIf")]))
+            self._rm_update(cond_id, [native_change("order", ids=[wrap[0], gated_action, wrap[1]])])
             bound_trigger = self._rm_ids(self._rm_update(cond_id, [native_change("trigger", capability="Switch", fields=[
                 *self._rm_switch_fields(self._ensure_perm_fixture("switch_a"), trigger=True),
                 native_field("isCondTrig.#", "bool", True), native_field("condTrig.#", "enum", bound)])]))[0]
@@ -9187,6 +9192,9 @@ def updated() {}
                 [("condition", str(row_id), "") for row_id in (gone, spare, bound)], (spare, cond_health)
             assert [marked_rows[-1].get("kind"), str(marked_rows[-1].get("id"))] == ["action", str(gated_action)] \
                 and "**Broken Condition**" in str(marked_rows[-1].get("text")), cond_health
+            # Its text is the line the actions section shows, with the indent its IF gives it.
+            drawn = {str(row["id"]): row.get("label") for row in self._native_rule_document(cond_id).get("actions") or []}
+            assert marked_rows[-1].get("text") == drawn[gated_action] and drawn[gated_action].startswith("\t"), (drawn, cond_health)
             assert any("does not call the rule broken" in str(issue) for issue in cond_health.get("issues") or []), cond_health
             # The Hubitat UI edits such a rule, so the update goes ahead and reports the rows already marked.
             edited = self._rm_update(cond_id, [native_log("written beside marked rows")])

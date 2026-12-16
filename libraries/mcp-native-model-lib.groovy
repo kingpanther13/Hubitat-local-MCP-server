@@ -263,7 +263,7 @@ private void _nmRefreshHealth(Long ruleId, Map baseline) {
 
 // Rule Machine's current text for one trigger, condition or action line, returned unchanged, markup included: names are
 // not escaped, so no pattern can tell a tag from a name. Rule Machine stores a line's text only when the line is edited,
-// so the stored text goes stale when a device is renamed. A trigger or condition whose device or variable is gone is
+// so the stored text goes stale when a device is renamed. A trigger or condition whose device is gone is
 // drawn empty. Null when Rule Machine gives no text, as for a disabled rule.
 def _nmLineText(handle, kind, line) {
     return { wrapped ->
