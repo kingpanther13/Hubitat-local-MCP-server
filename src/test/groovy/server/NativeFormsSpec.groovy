@@ -1254,7 +1254,7 @@ class NativeFormsSpec extends ToolSpecBase {
         given:
         rulePageWithSecrets()
         model.configPage.error = 'For input string: "http://u:PW77@h.example/?token=Q123"'
-        script.metaClass._appConfigStoredSecrets = { Map settings, Map types, Map hidden, boolean ruleMachine -> throw new IllegalStateException('mask broke') }
+        script.metaClass._appStatusSecrets = { Integer id, Map fetched, Map hidden, Map known -> throw new IllegalStateException('mask broke') }
         List records = []
         script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
         when:
@@ -1297,6 +1297,30 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         entry.extra.stackTrace.size() <= 2000
         !entry.extra.stackTrace.contains('R18S')
+    }
+
+    // Live: a form page quoting a password another page declares printed it in clear.
+    @spock.lang.Unroll
+    def "a form masks a password another page declares (#label)"() {
+        given:
+        settingsMap.redactCredentials = hide
+        model.settings.broker = 'OFFPAGE77'
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'login OFFPAGE77']
+        model.configPage.sections[0].input << [element: 'input', name: 'mirror', type: 'text', options: ['1', '2'], defaultValue: 'OFFPAGE77']
+        statusRows(rows)
+        when:
+        def result = open()
+        then:
+        result.success
+        result.messages.contains("login ${shown}".toString())
+        result.fields.find { it.name == 'mirror' }.value == shown
+        result.containsKey('pageTextNote') == noted
+        calls*.path.count('/installedapp/statusJson/42') == reads
+        where:
+        label                  | hide  | rows                                                          | shown                       | noted | reads
+        'typed by App Status'  | true  | [[name: 'broker', type: 'password', value: 'OFFPAGE77']]      | '***redacted (password)***' | false | 1
+        'App Status unread'    | true  | null                                                          | 'OFFPAGE77'                 | true  | 1
+        'Hide is off'          | false | [[name: 'broker', type: 'password', value: 'OFFPAGE77']]      | 'OFFPAGE77'                 | false | 0
     }
 
     // App Status as the hub lists it: each setting with its type and stored value.
@@ -1578,7 +1602,8 @@ class NativeFormsSpec extends ToolSpecBase {
         def result = submit([:], 'reload||', 'next')
         then:
         result.success
-        calls*.path == ['/installedapp/btn', '/installedapp/configure/json/42/main/edit/next']
+        // The new page types none of the stored settings, so App Status is read for the secrets its text may print.
+        calls*.path == ['/installedapp/btn', '/installedapp/configure/json/42/main/edit/next', '/installedapp/statusJson/42']
     }
 
     def 'HTTP 200 with native configPage error is not successful navigation'() {
