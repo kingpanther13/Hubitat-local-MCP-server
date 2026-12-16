@@ -79,8 +79,8 @@ class NativeModelSpec extends ToolSpecBase {
 
     private Map authorForm(List descriptors) {
         List selectors = [
-            [name: 'rCapab_4', type: 'enum', multiple: false, options: ['Switch'], submitOnChange: true],
-            [name: 'tCapab4', type: 'enum', multiple: false, options: ['Switch'], submitOnChange: true],
+            [name: 'rCapab_4', type: 'enum', multiple: false, options: ['Switch', 'Variable'], submitOnChange: true],
+            [name: 'tCapab4', type: 'enum', multiple: false, options: ['Switch', 'Variable'], submitOnChange: true],
             [name: 'actType.1', type: 'enum', multiple: false, options: ['messageActs', 'delayActs', 'modeActs'], submitOnChange: true],
             [name: 'actSubType.1', type: 'enum', multiple: false, options: ['getLogMsg', 'getWaitEvents', 'getSetVariable'], submitOnChange: true]
         ]
@@ -440,6 +440,43 @@ class NativeModelSpec extends ToolSpecBase {
         'trigger'   | 'Annulled null zone'   | 'Annulled null zone turns on'        | true
         'condition' | 'Lamp'                 | 'null is on'                         | false
         'trigger'   | 'Lamp'                 | 'Lamp turns null'                    | false
+    }
+
+    // Live: a condition and a trigger on a variable named nullCount, and a compare with the text null or BROKEN, were
+    // refused although their labels were right.
+    @spock.lang.Unroll
+    def 'a #kind naming #variable and comparing with #value compiles=#compiles when its label reads #label'() {
+        given:
+        List inputs = [[name: kind == 'trigger' ? 'xVar4' : 'xVar_4', type: 'enum', multiple: false, options: [nullCount: 'nullCount', BROKENlamp: 'BROKENlamp', plain: 'plain', '7': 'The null rule']],
+                       [name: kind == 'trigger' ? 'tstate4' : 'state_4', type: 'text', multiple: false]]
+        nativeRule.appButtonHandler = { String name -> }
+        nativeRule.selectConditions = { Map params ->
+            if (nativeState.hasAll == true) nativeState.capabsfalse.put('4', label)
+            authorForm(inputs)
+        }
+        nativeRule.selectTriggers = { ->
+            if (nativeState.hasAll == true) nativeState.capabstrue = ['4': label]
+            authorForm(inputs)
+        }
+        when:
+        def result = script._nmUpsertCondition(42L, kind == 'trigger', [capability: 'Variable', fields: [
+            [name: kind == 'trigger' ? 'xVar#' : 'xVar_#', type: 'enum', value: variable],
+            [name: kind == 'trigger' ? 'tstate#' : 'state_#', type: 'text', value: value]]])
+        then:
+        result.success == compiles
+        compiles || result.error == 'Native row did not compile a valid label'
+        where:
+        kind        | variable     | value    | label                             | compiles
+        'condition' | 'nullCount'  | '5'      | 'Variable nullCount is > 5'       | true
+        'trigger'   | 'nullCount'  | '5'      | 'Variable nullCount becomes > 5'  | true
+        'condition' | 'BROKENlamp' | '5'      | 'Variable BROKENlamp is > 5'      | true
+        'condition' | 'plain'      | 'null'   | "Variable plain is = 'null'"      | true
+        'condition' | 'plain'      | 'BROKEN' | "Variable plain is = 'BROKEN'"    | true
+        'condition' | 'nullCount'  | 'null'   | "Variable nullCount is = 'null'"  | true
+        'condition' | '7'          | '5'      | 'The null rule is > 5'            | true
+        'condition' | 'nullCount'  | '5'      | 'Variable nullCount is > null'    | false
+        'condition' | 'plain'      | 'null'   | "Variable null is = 'null'"       | false
+        'condition' | 'nullCount'  | '5'      | 'Variable nullCount *BROKEN*'     | false
     }
 
     @spock.lang.Unroll
@@ -993,6 +1030,61 @@ class NativeModelSpec extends ToolSpecBase {
         nativeState.actions.keySet() == ['2'] as Set
         settings.keySet() == ['unknownOtherField'] as Set
         nativeState.keep == [unknown: true]
+    }
+
+    private void actionTwoBesideConditionalTriggerTwo() {
+        nativeState.actions = ['1': [method: 'getLogMsg'], '2': [method: 'getLogMsg']]
+        nativeState.actionList = ['1', '2']
+        nativeState.capabstrue = ['2': 'Switch A turns on - ONLY IF(Switch B is on)']
+        settings.put('logmsg.2', [type: 'text', value: 'owned'])
+        settings.put('isCondTrig.2', [type: 'bool', value: 'true'])
+        settings.put('condTrig.2', [type: 'enum', value: '1'])
+        nativeRule.selectActions = { Map params ->
+            nativeState.actions.remove(nativeState.delAct)
+            nativeState.actionList.remove(nativeState.delAct)
+            settings.keySet().findAll { it.endsWith('.2') }.each { settings.remove(it) }
+            nativeState.remove('delAct')
+        }
+    }
+
+    // Live: Rule Machine's delete of action 2 removes trigger 2's isCondTrig.2 and condTrig.2, so the trigger fired
+    // with its condition false.
+    def 'deleting an action keeps the condition of the Conditional Trigger with the same number'() {
+        given:
+        actionTwoBesideConditionalTriggerTwo()
+        when:
+        def result = script._nmDeleteRow(42L, 'action', '2')
+        then:
+        result.success && result.settingsVerified && !result.containsKey('error')
+        result.removedSettings == ['logmsg.2']
+        settings['isCondTrig.2'].value == 'true'
+        settings['condTrig.2'].value == '1'
+        !settings.containsKey('logmsg.2')
+    }
+
+    def 'an action delete that cannot put the trigger condition back is partial and names the trigger'() {
+        given:
+        actionTwoBesideConditionalTriggerTwo()
+        script.metaClass._nrWriteSettings = { Long id, List rows ->
+            rows.findAll { it.name != 'condTrig.2' }.each { settings.put(it.name, [type: it.type, value: it.value]) }
+            [success: true]
+        }
+        when:
+        def result = script._nmDeleteRow(42L, 'action', '2')
+        then:
+        !result.success && result.partial && result.deleted
+        result.error.startsWith('Deleting action 2 also removed the condition of trigger 2')
+    }
+
+    def 'deleting an action clears condition settings no trigger holds any more'() {
+        given:
+        actionTwoBesideConditionalTriggerTwo()
+        nativeState.capabstrue = [:]
+        when:
+        def result = script._nmDeleteRow(42L, 'action', '2')
+        then:
+        result.success
+        !settings.keySet().any { it.endsWith('.2') }
     }
 
     def 'deleting after a log edit accepts native derived quick on a surviving action'() {

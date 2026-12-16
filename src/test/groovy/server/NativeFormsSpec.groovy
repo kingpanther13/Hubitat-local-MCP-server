@@ -1036,6 +1036,34 @@ class NativeFormsSpec extends ToolSpecBase {
         result.fields.find { it.name == 'count' }.value == 7
     }
 
+    // Live: an app page with its own label and mode fields lost its name on a mode write, and nothing said so.
+    def 'a page that declares its own name and mode fields gets the same label check and repair: #outcome'() {
+        given:
+        model.modeMap = ['1': 'Day']
+        model.app.label = 'Porch'
+        model.configPage.sections[0].input.addAll([[element: 'label', name: 'label', type: 'text', title: 'Name'], [element: 'mode', title: 'Modes']])
+        assert open().success
+        calls.clear()
+        answers.each { replies << renderedWithLabel(it, 5) }
+        when:
+        def result = submit(supplied)
+        def posts = calls.findAll { it.path == '/installedapp/update/json' }*.body
+        then:
+        result.success == (outcome != 'lost')
+        result.labelRestored == (outcome == 'restored' ? true : null)
+        result.fieldsNotLanded == (outcome == 'lost' ? ['label'] : null)
+        posts.size() == answers.size()
+        posts[0]['mode[mode]'] == '["1"]'
+        posts*.label.unique() == [posted]
+        posts.drop(1).every { body -> !body.keySet().any { it.startsWith('mode[mode]') } }
+        where:
+        outcome    | supplied                                    | posted  | answers
+        'kept'     | ['mode[mode]': ['1']]                       | 'Porch' | ['Porch']
+        'restored' | ['mode[mode]': ['1']]                       | 'Porch' | ['My App', 'Porch']
+        'restored' | [label: 'Back porch', 'mode[mode]': ['1']]  | 'Back porch' | ['My App', 'Back porch']
+        'lost'     | ['mode[mode]': ['1']]                       | 'Porch' | ['My App', 'My App', 'My App']
+    }
+
     def 'a mode write whose answer renders the posted label posts nothing more'() {
         given:
         model.defaultFields = true
@@ -2434,7 +2462,7 @@ class NativeFormsSpec extends ToolSpecBase {
         kept.fields.keySet() == context.fields.keySet()
         context.fields.every { name, field ->
             Map back = kept.fields[name]
-            ['multiple', 'required', 'supported', 'device', 'disabled', 'present', 'appField', 'hubDefault'].every { (back[it] == true) == (field[it] == true) } &&
+            ['multiple', 'required', 'supported', 'device', 'disabled', 'present', 'appField'].every { (back[it] == true) == (field[it] == true) } &&
                 ['name', 'type', 'capability', 'ignore', 'range', 'min', 'max', 'step', 'pattern', 'sidecars', 'navProblem'].every { back[it] == field[it] } &&
                 back.containsKey('defaultValue') == field.containsKey('defaultValue') && back.defaultValue == field.defaultValue &&
                 back.optionKeys == field.options?.collect { it.value }
