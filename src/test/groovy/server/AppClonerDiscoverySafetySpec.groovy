@@ -171,21 +171,22 @@ class AppClonerDiscoverySafetySpec extends ToolSpecBase {
         [era, works] << [['legacy', 'modern'], [true, false]].combinations()
     }
 
-    def "a temporary cloner that cannot be removed is named in the result"() {
+    @Unroll
+    def "a temporary cloner that cannot be removed is named in the #era #operation result"() {
         given:
         cloner.deleteFails = true
         cloner.export = FakeAppCloner.exportOf(100, 'Source Rule')
         cloner.hiddenButtons = hidden
 
         when:
-        Map result = operation == 'export' ? script.toolExportNativeApp([appId: 100]) : start('legacy', operation, argsFor(operation))
+        Map result = operation == 'export' ? script.toolExportNativeApp([appId: 100]) : finish(era, operation, argsFor(operation))
 
         then:
         result.success == hidden.isEmpty()
         result.note.contains("hub_delete_native_app(appId=${FakeAppCloner.CLONER}, force=true)")
 
         where:
-        [operation, hidden] << [['clone', 'import', 'export'], [[], ['importNow', 'exportRuleButton']]].combinations()
+        [era, operation, hidden] << [['legacy', 'modern'], ['clone', 'import', 'export'], [[], ['importNow', 'exportRuleButton']]].combinations()
     }
 
     def "a copy waits minutes for the hub, an ordinary button does not"() {

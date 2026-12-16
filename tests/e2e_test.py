@@ -8101,6 +8101,17 @@ def updated() {}
             for tool, args in (("hub_clone_native_app", {"confirm": True}), ("hub_export_native_app", {})):
                 refused = self.client.call_tool_failure(tool, {"appId": rule_id, **args})
                 assert "through its Button Controller" in str(refused.get("error")), refused
+            # The hub writes an empty file for the built-in parent app, which is refused rather than returned.
+            top = next(r["parentId"] for r in self._installed_app_rows() if str(r.get("id")) == str(controller_id))
+            refused = self.client.call_tool_failure("hub_export_native_app", {"appId": top})
+            assert "exports nothing" in str(refused.get("error")), refused
+            # A Button Rule's cleared state comes back from its backup, under the same id.
+            cleared = self.client.call_tool("hub_delete_native_app", {"appId": rule_id, "stateOnly": True, "confirm": True})
+            assert cleared.get("success") is True and not self._native_rule_document(rule_id)["actions"], cleared
+            restored = self.client.call_tool("hub_restore_backup", {
+                "scope": "source", "backupKey": cleared["backup"]["backupKey"], "confirm": True})
+            assert restored.get("success") is True and str(restored.get("ruleId")) == str(rule_id), restored
+            assert len(self._native_rule_document(rule_id)["actions"]) == 1, restored
             # The controller itself copies with its Button Rule, and staging disables both.
             copied = self._write_once("hub_manage_native_rules_and_apps", "hub_clone_native_app",
                 {"appId": int(controller_id), "stageDisabled": True, "confirm": True}, "button controller clone")

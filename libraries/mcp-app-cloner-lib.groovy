@@ -255,6 +255,8 @@ def toolExportNativeApp(args) {
     // The response hides access tokens after this returns, and an import refuses the marker.
     if (_redactsAccessTokens() && _isRedactionMarker(_redactAccessTokens(json)))
         result.note = "jsonContent has an access token hidden, so it cannot be imported. ${saveAs ? 'Pass the saved file to hub_import_native_app as fromFile' : 'Export again with saveAs, then import that file with fromFile'}. ${leftover.note ?: ''}".toString().trim()
+    if (!saveAs && !_responseFitsSizeLimits(result, 0))
+        result.note = "The export is too large to return here. Export again with saveAs, then import that file with fromFile. ${leftover.note ?: ''}".toString().trim()
     if (saveAs) {
         try {
             uploadHubFile(saveAs, json.getBytes("UTF-8"))
@@ -298,10 +300,13 @@ String _appClonerExportJson(Integer sourceAppId, Map leftover = null) {
         String json = page.get('fields').values().find { it.type == 'download-text' }?.value?.toString()
         if (!json?.contains('appReplacements')) throw new IllegalStateException("Hubitat's App Cloner page carried no export JSON for app ${sourceAppId}".toString())
         json = _appClonerQuotes(json)
-        try { new groovy.json.JsonSlurper().parseText(json) }
+        def parsed
+        try { parsed = new groovy.json.JsonSlurper().parseText(json) }
         catch (Exception bad) {
             throw new IllegalStateException("Hubitat's App Cloner wrote an export of app ${sourceAppId} that is not valid JSON: ${(bad.message ?: bad.toString()).take(200)}".toString())
         }
+        // A built-in parent such as Button Controllers exports as an empty file.
+        if (!parsed?.appReplacements) throw new IllegalStateException("Hubitat exports nothing for app ${sourceAppId}. If it is a parent app, export its child apps instead".toString())
         return json
     } finally {
         _appClonerCleanup(clonerAppId, leftover)

@@ -2007,6 +2007,13 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         !result.containsKey('savedAs')
         result.error.contains('File Manager is full')
         !(result.error + result.note).contains('jsonContent')
+
+        when:
+        result = script.toolExportNativeApp([appId: 100])
+
+        then:
+        result.note.contains('too large')
+        result.note.contains('saveAs')
     }
 
     def "hub_export_native_app answers the file-name prompt a label with an apostrophe brings (a paused rule's has one)"() {
@@ -2081,6 +2088,21 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         true  | [:]                || 'Export again with saveAs'
         true  | [saveAs: 'x.json'] || 'Pass the saved file'
         false | [:]                || 'Pass jsonContent'
+    }
+
+    def "hub_export_native_app fails on the empty file the hub writes for a built-in parent app"() {
+        given:
+        def cloner = fakeCloner()
+        cloner.export = '{"deviceReplacements":{},"appReplacements":{},"appData":{}}'
+
+        when:
+        def result = script.toolExportNativeApp([appId: 100])
+
+        then:
+        result.success == false
+        result.error.contains('exports nothing for app 100')
+        !result.containsKey('jsonContent')
+        cloner.deleted == [4242]
     }
 
     def "hub_export_native_app fails on a file that is not JSON"() {
