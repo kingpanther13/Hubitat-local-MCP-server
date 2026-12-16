@@ -15175,6 +15175,9 @@ def updated() {}
                 raise AssertionError("hub_set_hsm succeeded on a hub without HSM")
         else:
             assert "lastAlertError" not in hsm and "lastAlert" in hsm, f"HSM alert history not read: {hsm}"
+            if hsm["lastAlert"] is not None:
+                assert {"value", "date", "description"} <= set(hsm["lastAlert"]), f"lastAlert keys: {hsm}"
+                assert "<" not in (hsm["lastAlert"]["description"] or ""), f"lastAlert description still has markup: {hsm}"
             same = {"disarmed": "disarm", "allDisarmed": "disarm", "armedAway": "armAway", "armingAway": "armAway",
                     "armedHome": "armHome", "armingHome": "armHome",
                     "armedNight": "armNight", "armingNight": "armNight"}.get(hsm.get("status"))
@@ -15693,7 +15696,7 @@ def updated() {}
         mode_name = f"{PREFIX}Mode"
         renamed = f"{PREFIX}Mode2"
         renamed2 = f"{PREFIX}Mode3"
-        settable_managers = {"builtIn", "legacy", "app"}
+        settable_managers = {"builtIn", "legacy", "app", "none"}
 
         def _mode_call(name: str, args: dict, label: str) -> Any:
             try:
@@ -15795,6 +15798,12 @@ def updated() {}
             target_mgr = original_mgr if original_mgr in settable_managers else "builtIn"
             conds = (_mode_call("hub_list_modes", {}, "read conditions").get("modeManager") or {}).get("easyConditions")
             assert isinstance(conds, dict), f"the stored conditions could not be read, so they could not be restored: {conds!r}"
+            _time.sleep(STEP)
+            off = _mode_call("hub_set_mode_manager", {"manager": "none"}, "select no Mode Manager")
+            assert off.get("success") is True and off.get("manager") == "none", f"selecting none failed: {off}"
+            _time.sleep(STEP)
+            off_block = _mode_call("hub_list_modes", {}, "read back none").get("modeManager") or {}
+            assert off_block.get("selected") == "none", f"the hub does not show none after selecting it: {off_block}"
             _time.sleep(STEP)
             both = _mode_call("hub_set_mode_manager",
                               {"manager": target_mgr, "conditions": {**conds, created_id: []}},

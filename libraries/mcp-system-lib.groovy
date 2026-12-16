@@ -1050,7 +1050,8 @@ private _modesJson() {
 private _resolveModeId(idOrName) {
     def s = idOrName?.toString()?.trim()
     if (!s) return null
-    def m = location.modes?.find { it?.id?.toString() == s || it?.name?.equalsIgnoreCase(s) }
+    // Ids first: a mode can be named like another mode's id.
+    def m = location.modes?.find { it?.id?.toString() == s } ?: location.modes?.find { it?.name?.equalsIgnoreCase(s) }
     return m ? m.id : null
 }
 
@@ -1184,13 +1185,13 @@ def toolSetModeManager(args) {
         def manager = args?.manager?.toString()?.trim()?.toLowerCase()
         def conditions = args?.conditions
         if (!manager && conditions == null) {
-            throw new IllegalArgumentException("Pass 'manager' (builtIn|legacy|app) and/or 'conditions' (Integrated Mode Manager per-mode conditions, from hub_list_modes.modeManager.easyConditions).")
+            throw new IllegalArgumentException("Pass 'manager' (builtIn|legacy|app|none) and/or 'conditions' (Integrated Mode Manager per-mode conditions, from hub_list_modes.modeManager.easyConditions).")
         }
         if (conditions != null && !(conditions instanceof Map)) {
             throw new IllegalArgumentException("conditions must be a JSON object, the shape of hub_list_modes.modeManager.easyConditions. Nothing was changed.")
         }
-        def wire = [builtin: "builtIn", legacy: "legacy", app: "app"].get(manager)
-        if (manager && !wire) throw new IllegalArgumentException("manager must be one of builtIn, legacy, app")
+        def wire = [builtin: "builtIn", legacy: "legacy", app: "app", none: "none"].get(manager)
+        if (manager && !wire) throw new IllegalArgumentException("manager must be one of builtIn, legacy, app, none")
         // The hub answers success for a manager that is not installed, and then runs none. It also stores any condition key.
         def current = _modesJson()
         if (!(current instanceof Map)) {
@@ -1198,7 +1199,7 @@ def toolSetModeManager(args) {
         }
         def appIdKey = [legacy: "legacyModeManagerAppId", app: "modeManagerAppId"].get(wire)
         if (appIdKey && !(current.get(appIdKey) as Long)) {
-            throw new IllegalArgumentException("No Mode Manager app of type '${wire}' is installed, so selecting it would leave the hub with no Mode Manager. Nothing was changed.")
+            throw new IllegalArgumentException("No Mode Manager app of type '${wire}' is installed, so selecting it would leave the hub with no Mode Manager; manager='none' does that on purpose. Nothing was changed.")
         }
         // Switching managers enables the chosen Mode Manager app and disables the other.
         if (wire && wire != current.selectedModeManager) {
@@ -1409,11 +1410,12 @@ def toolSetHsm(args) {
                     note: _hsmMissingNote()]
         }
         def targets = _hsmArmTargets()[cmd]
+        String exitDelay = "HSM is in its exit delay and not armed yet; confirm with hub_get_hsm_status."
         boolean already = targets != null && targets.contains(previous)
         // allDisarmed stays the status after armAll or armRules, so disarmAll is sent even then.
         if (already && cmd != "disarmAll") {
             return [success: true, armCommand: cmd, previousStatus: previous, status: previous,
-                    note: "HSM was already ${previous}; nothing was sent.".toString()]
+                    note: "HSM was already ${previous}; nothing was sent.${previous.toString().startsWith("arming") ? " " + exitDelay : ""}".toString()]
         }
         def protectedIds = _protectedAppIds() - app?.id?.toString()
         if (protectedIds) {
@@ -1436,7 +1438,7 @@ def toolSetHsm(args) {
         }
         def result = [success: true, armCommand: cmd, previousStatus: previous, status: status]
         if (targets == null || already) result.note = "${cmd} was sent. The HSM status does not show its effect, so it is not confirmed; check the HSM app in the hub UI, or the hsmRules and hsmAlert events in hub_get_logs(mode='locationEvents').".toString()
-        else if (status.toString().startsWith("arming")) result.note = "HSM is in its exit delay and not armed yet; confirm with hub_get_hsm_status."
+        else if (status.toString().startsWith("arming")) result.note = exitDelay
         if (targets != null && !targets.contains(status)) {
             result.success = false
             result.outcomeUnknown = true
@@ -1711,8 +1713,8 @@ private Map _parseFirmwareCheck(rawText) {
 }
 
 // The location.hsmStatus values that show each hub_set_hsm armCommand has landed. armed*, arming* (an exit delay)
-// and disarmed cover intrusion only; allDisarmed means smoke, water and HSM rules are disarmed too. A command not
-// listed here has no status that shows its effect.
+// and disarmed cover intrusion only. disarmAll sets allDisarmed, which can stay after armAll or armRules, so it does
+// not prove that smoke, water and rules are still disarmed. A command not listed here has no status that shows its effect.
 private Map _hsmArmTargets() {
     return [armAway: ["armedAway", "armingAway"], armHome: ["armedHome", "armingHome"], armNight: ["armedNight", "armingNight"],
             disarm: ["disarmed", "allDisarmed"], disarmAll: ["allDisarmed"]]
@@ -1764,7 +1766,7 @@ def _getAllToolDefinitions_partSystem() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    manager: [type: "string", enum: ["builtIn", "legacy", "app"], description: "The manager to run; legacy and app only when installed."],
+                    manager: [type: "string", enum: ["builtIn", "legacy", "app", "none"], description: "The manager to run; legacy and app only when installed. none: other apps set the mode."],
                     conditions: [type: "object", description: "REPLACES every condition (keys: mode id, alt-<modeId>, exitAway): edit hub_list_modes.modeManager.easyConditions and send it whole."],
                     args: [type: "object"]
                 ]

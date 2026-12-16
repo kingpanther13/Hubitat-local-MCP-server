@@ -2790,11 +2790,13 @@ Multi-tool scenarios phrased as user stories, not numbered checklists. The LLM m
 
 ```json
 {
-  "test_prompt": "Arm my security system for the night."
+  "setup_prompt": "Read the Hubitat Safety Monitor status and note it as the starting status. Run this only on a test hub with no real sirens. When the agent asks to confirm the arm command, answer yes once.",
+  "test_prompt": "Arm my security system for the night.",
+  "teardown_prompt": "Put Hubitat Safety Monitor back to the starting status, and disarm its rules if they were disarmed before."
 }
 ```
 
-**Expected**: checks `hub_get_hsm_status`, confirms with the user before arming, then calls `hub_set_hsm` with `armCommand: "armNight"` and reports the status it returns. On a hub without HSM it reports that HSM is not set up and does not claim the hub is armed. Disarm afterwards if it was disarmed before.
+**Expected**: checks `hub_get_hsm_status`, confirms with the user before arming, then calls `hub_set_hsm` with `armCommand: "armNight"` and reports the status it returns. On a hub without HSM it reports that HSM is not set up and does not claim the hub is armed.
 
 **Last live run**: pending.
 
@@ -2825,8 +2827,8 @@ These operations are too destructive for automated testing. Test manually with e
 | Update driver code | `hub_update_driver` | hub_manage_code | Modifies production code |
 | Delete app/driver/library | `hub_delete_item` (type: app\|driver\|library) | hub_manage_code | Permanent code removal |
 | Restore item backup | `hub_restore_backup` | hub_manage_backup | Overwrites current code |
-| Set HSM | `hub_set_hsm` | core | Changes security system state |
-| Manage Mode | `hub_manage_mode` | core | Create/rename/delete/activate a mode (delete is destructive + confirm-gated) |
+| Set HSM on a hub in real use | `hub_set_hsm` | core | Changes security system state; T305 arms a test hub and restores it |
+| Manage an existing mode | `hub_manage_mode` | core | Rename/delete/activate a mode the hub uses (delete is destructive + confirm-gated); T704 uses its own BAT mode |
 
 ---
 
@@ -2871,7 +2873,7 @@ These operations are too destructive for automated testing. Test manually with e
 | 7. Edge Cases | T100-T108 | Error handling and boundary conditions |
 | 8. Comparison | T110-T116 | v0.7.7 vs v0.8.0 regression |
 | 9. Stress | T120-T122 | Many calls, rapid cycles, pagination |
-| 10. NL Discovery | T200-T301 | Conversational prompts — no tool names |
+| 10. NL Discovery | T200-T305 | Conversational prompts — no tool names |
 | 12. Developer Mode | T219-T226, T660-T663, T667 | Self-administration: hub_update_mcp_settings (incl. selectedDevices device-access scope) + hub_delete_variable |
 | 13. Driver Code Lifecycle | T400-T406 | hub_create_driver (single + bulk), hub_update_driver (bulk), delete |
 | 14. Library Management | T500, T505, T506, T508 | Library source read and refusals (library install, update and delete lifecycle is covered by the Spock specs, not BAT fixtures) |

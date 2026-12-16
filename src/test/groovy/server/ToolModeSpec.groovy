@@ -298,6 +298,7 @@ class ToolModeSpec extends ToolSpecBase {
         result.activeMode == 'Away'
         result.activeModeId == '3'
         result.error.contains("'Away' is active")
+        result.note.contains('changed the mode straight back')
         !result.containsKey('newMode')
     }
 
@@ -330,6 +331,31 @@ class ToolModeSpec extends ToolSpecBase {
         then:
         result.success == true
         result.newMode == 'Night'
+    }
+
+    def "hub_manage_mode activate confirms a change whose reply was not JSON"() {
+        given:
+        enableWrite()
+        seedModes()
+        stubActivate { '2' }
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> [_unparseable: true, message: 'non-JSON body'] }
+
+        expect:
+        script.toolManageMode([action: 'activate', mode: 'Night']).success == true
+    }
+
+    def "hub_manage_mode activate takes an id before another mode named like that id"() {
+        given:
+        enableWrite()
+        sharedLocation.modes = [[id: 1, name: '3'], [id: 3, name: 'Away']]
+        def sent = stubActivate { '3' }
+
+        when:
+        def result = script.toolManageMode([action: 'activate', mode: '3'])
+
+        then:
+        sent.body == '{"modeId":3}'
+        result.newMode == 'Away'
     }
 
     def "hub_manage_mode activate of the active mode sends nothing"() {
@@ -538,7 +564,7 @@ class ToolModeSpec extends ToolSpecBase {
 
         then:
         def error = thrown(IllegalArgumentException)
-        error.message == 'manager must be one of builtIn, legacy, app'
+        error.message == 'manager must be one of builtIn, legacy, app, none'
         hubGet.calls.empty
 
         where:
@@ -950,6 +976,36 @@ class ToolModeSpec extends ToolSpecBase {
         label                                            | manager   | protectedId
         'reselecting the active manager, app protected'  | 'builtIn' | '24'
         'switching managers, an unrelated app protected' | 'app'     | '40'
+        'turning the Mode Manager off'                   | 'none'    | '40'
+    }
+
+    def "hub_set_mode_manager writes conditions alone while a Mode Manager app is protected"() {
+        given:
+        enableWrite()
+        seedManagers()
+        atomicStateMap.protectedAppsPolicy = [ids: ['24']]
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> [success: true] }
+
+        expect:
+        script.toolSetModeManager([conditions: ['1': []]]).conditionsUpdated == true
+    }
+
+    def "hub_set_mode_manager does not write the conditions when the switch may not have landed"() {
+        given:
+        enableWrite()
+        seedManagers()
+        hubGet.register('/modes/setModeManager/app') { params -> throw new RuntimeException('Read timed out') }
+        def posted = false
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> posted = true; [success: true] }
+
+        when:
+        def result = script.toolSetModeManager([manager: 'app', conditions: ['1': []]])
+
+        then:
+        result.success == false
+        result.outcomeUnknown == true
+        result.note.contains('the conditions were not applied')
+        !posted
     }
 
     def "hub_set_mode_manager changes nothing when the mode list cannot be read"() {
@@ -1218,6 +1274,7 @@ class ToolModeSpec extends ToolSpecBase {
         result.success == true
         result.status == status
         result.note.contains('nothing was sent')
+        result.note.contains('not armed yet') == status.startsWith('arming')
 
         where:
         cmd        | status
