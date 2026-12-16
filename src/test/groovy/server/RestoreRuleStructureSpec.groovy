@@ -721,7 +721,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         label                          | exists | redacted       | cause                                                                                | deletes | partial | kept | next
         'the rule is gone'             | false  | ['valToken.1'] | ' The backup does not hold the value of valToken.1, which can be why.'               | []      | true    | 200  | 'lets its triggers run, set valToken.1 (a setting'
         'the rule still exists'        | true   | ['valToken.1'] | ' The backup does not hold the value of valToken.1, which can be why.'               | [200]   | null    | null | 'rule 100 was not changed. Pass preserveRuleId:true'
-        'nothing was left out'         | false  | null           | ''                                                                                   | [200]   | null    | null | "read it with hub_read_file(fileName='f.json')"
+        'nothing was left out'         | false  | null           | ''                                                                                   | [200]   | null    | null | 'The copy was deleted.'
     }
 
     def "the copy is recorded on the backup before the old rule is deleted"() {
