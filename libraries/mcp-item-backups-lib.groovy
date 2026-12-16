@@ -886,7 +886,7 @@ def backupResponseSink(response, data) {
 }
 
 // POST /hub2/updateBackupSchedule {localBackupFrequency,cloudBackupFrequency,hour,minute,cloudBackupPassword}.
-// Returns [success:true, schedule:<echo>] or [success:false, error, note, outcome?]. Called by toolCreateHubBackup.
+// Returns [success:true] or [success:false, error, note, outcome?]. Called by toolCreateHubBackup.
 private _setHubBackupSchedule(Map schedule) {
     // READ-MERGE from GET /hub2/backup/json so omitted fields keep their current value -- the
     // POST is wholesale-shaped (it carries localBackupFrequency/cloudBackupFrequency/hour/minute),
@@ -908,26 +908,24 @@ private _setHubBackupSchedule(Map schedule) {
     }
     def localFreq = schedule.containsKey("localBackupFrequency") ? _scheduleInt(schedule.localBackupFrequency) : cur.localBackupFrequency
     def cloudFreq = schedule.containsKey("cloudBackupFrequency") ? _scheduleInt(schedule.cloudBackupFrequency) : cur.cloudBackupFrequency
-    // The cloud backup PASSWORD is the one field /hub2/backup/json does NOT expose (it reads back
-    // null), so we cannot read-merge it. If cloud backup would be on after this change and the caller
-    // gave no password, REFUSE -- the write would blank it and silently break cloud backups. Turning
-    // cloud backup off (cloudBackupFrequency=0) needs none.
-    int cloudAfter = ((cloudFreq ?: 0) as Integer)
-    if (cloudAfter > 0 && !schedule.cloudBackupPassword?.trim()) {
+    // The save replaces the stored cloud password, so send back the one the hub returned, as its own
+    // page does. With none to send while cloud backup stays on, refuse rather than blank it.
+    String password = schedule.cloudBackupPassword?.trim() ? schedule.cloudBackupPassword : (cur.backupPassword ?: "")
+    if (((cloudFreq ?: 0) as Integer) > 0 && !password) {
         return [success: false, error: "Cloud backup is enabled but cloudBackupPassword was not provided.",
-                note: "Nothing was changed. Changing the schedule replaces the cloud-backup password, which the hub does not expose for read-back. Pass cloudBackupPassword (the current cloud-backup encryption password) to keep cloud backups working, or pass cloudBackupFrequency=0 to turn cloud backup off."]
+                note: "Nothing was changed. The hub returned no stored cloud-backup password to keep, and saving without one would blank it. Pass cloudBackupPassword (the current cloud-backup encryption password), or cloudBackupFrequency=0 to turn cloud backup off."]
     }
     def body = [
         localBackupFrequency: localFreq,
         cloudBackupFrequency: cloudFreq,
         hour: hour,
         minute: minute,
-        cloudBackupPassword: schedule.cloudBackupPassword ?: ""
+        cloudBackupPassword: password
     ]
     try {
         def parsed = hubInternalPostJson("/hub2/updateBackupSchedule", groovy.json.JsonOutput.toJson(body))
         if (parsed instanceof Map && parsed.success == true) {
-            return [success: true, schedule: body]
+            return [success: true]
         }
         if (parsed instanceof Map && !parsed._unparseable) return [success: false, error: parsed.message ?: parsed.error ?: "hub reported failure", note: "Nothing was changed."]
         return [success: false, outcome: "unknown", error: "the hub's answer was not readable",
@@ -985,8 +983,7 @@ private Map _readHubBackupSchedule() {
     // Read the current automatic-backup schedule from GET /hub2/backup/json -- the same source
     // _setHubBackupSchedule read-merges before a write. Field names differ from the write endpoint
     // (read = databaseCleanupTimeHour/databaseCleanupJobMinute; write = hour/minute). The cloud-backup
-    // password (backupPassword) is deliberately NEVER returned -- it is a secret (the endpoint returns
-    // it as null anyway). Returns [ok:true, schedule:[...]] on success, or [ok:false, error:...] when
+    // password (backupPassword) is deliberately NEVER returned -- it is a secret. Returns [ok:true, schedule:[...]] on success, or [ok:false, error:...] when
     // the read OR a non-numeric frequency/time field fails -- so hub_list_backups can fold the schedule
     // into the hub-DB listing (and route the failure through its existing hubBackupErrors/partial path)
     // instead of failing the whole call.
@@ -1552,7 +1549,7 @@ A transport drop can lose the response while the hub still commits this write; v
                     mock: [type: "boolean", description: "Developer Mode only: stamp the 24h gate record; no real backup (test envs)."],
                     mockEpoch: [type: "integer", description: "Developer Mode only, with mock=true: epoch-millis to stamp instead of now (test envs)."],
                     cloud: [type: "boolean", description: "Back up to the Hubitat cloud now (cloud backup subscription); send alone with confirm. Does not count as the recent backup destructive tools need."],
-                    schedule: [type: "object", description: "Optional: set the automatic-backup schedule; omitted fields keep their value.[[FLAT_TRIM]] While cloud backup is on, pass cloudBackupPassword or cloudBackupFrequency=0.[[/FLAT_TRIM]]", properties: [
+                    schedule: [type: "object", description: "Optional: set the automatic-backup schedule; omitted fields keep their value.[[FLAT_TRIM]] A stored cloud password is kept when the hub returns it; otherwise, with cloud backup on, pass cloudBackupPassword.[[/FLAT_TRIM]]", properties: [
                         hour: [type: "integer", description: "[[FLAT_TRIM]]0-23[[/FLAT_TRIM]]"],
                         minute: [type: "integer", description: "[[FLAT_TRIM]]0-59[[/FLAT_TRIM]]"],
                         localBackupFrequency: [type: "integer", enum: [0, 1, 2, 3, 5, 7, 14, 21, 28], description: "[[FLAT_TRIM]]Days; 0=off[[/FLAT_TRIM]]"],

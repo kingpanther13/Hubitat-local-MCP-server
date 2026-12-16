@@ -1190,6 +1190,42 @@ class ToolBackupSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
+    def "a schedule change sends the right cloud password: #label"() {
+        given:
+        hubGet.register('/hub2/backup/json') { params ->
+            groovy.json.JsonOutput.toJson([localBackupFrequency: 1, cloudBackupFrequency: cloudNow, databaseCleanupTimeHour: 3, databaseCleanupJobMinute: 0, backupPassword: stored])
+        }
+
+        when:
+        def r = script.toolCreateHubBackup([schedule: change, scheduleOnly: true])
+
+        then:
+        r.success == true
+        posted.body.cloudBackupFrequency == cloudSent
+        posted.body.cloudBackupPassword == sent
+        !r.toString().contains('s3cret')
+
+        where:
+        label                                 | cloudNow | stored    | change                                                 || cloudSent | sent
+        'cloud on, stored password kept'      | 7        | 's3cret'  | [hour: 4]                                              || 7         | 's3cret'
+        'cloud off, stored password kept'     | 0        | 's3cret'  | [hour: 4]                                              || 0         | 's3cret'
+        'a blank one does not replace it'     | 7        | 's3cret'  | [hour: 4, cloudBackupPassword: ' ']                    || 7         | 's3cret'
+        'turning cloud on with the stored one'| 0        | 's3cret'  | [cloudBackupFrequency: 7]                              || 7         | 's3cret'
+        'turning cloud on with a new one'     | 0        | null      | [cloudBackupFrequency: 7, cloudBackupPassword: 'new']  || 7         | 'new'
+        'a new one replaces the stored one'   | 7        | 's3cret'  | [cloudBackupPassword: 'new']                           || 7         | 'new'
+    }
+
+    def "turning cloud backup on with no password given or stored is refused"() {
+        when:
+        def r = script.toolCreateHubBackup([schedule: [cloudBackupFrequency: 7], scheduleOnly: true])
+
+        then:
+        r.success == false
+        r.error.contains('cloudBackupPassword was not provided')
+        posted.isEmpty()
+    }
+
+    @spock.lang.Unroll
     def "a schedule with cloud backup enabled and cloudBackupPassword #label is refused (won't blank the password)"() {
         given:
         enableWrite()
