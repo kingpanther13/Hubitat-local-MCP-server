@@ -479,6 +479,41 @@ class NativeModelSpec extends ToolSpecBase {
         'condition' | 'nullCount'  | '5'      | 'Variable nullCount *BROKEN*'     | false
     }
 
+    // Live: changing only the compared number of a condition on nullCount was refused, as the name was not among the
+    // fields sent.
+    @spock.lang.Unroll
+    def 'an edit of only the compared value of a #kind on nullCount compiles=#compiles when its label reads #label'() {
+        given:
+        String variable = kind == 'trigger' ? 'xVar4' : 'xVar_4'
+        String compared = kind == 'trigger' ? 'tstate4' : 'state_4'
+        settings.put(variable, [type: 'enum', value: 'nullCount'])
+        settings.put(compared, [type: 'number', value: 5])
+        settings.put('logmsg.4', [type: 'text', value: 'null'])
+        nativeState.ndx = 5
+        nativeState[kind == 'trigger' ? 'capabstrue' : 'capabsfalse'] = ['4': 'Variable nullCount is > 5']
+        List inputs = [[name: variable, type: 'enum', multiple: false, options: [nullCount: 'nullCount']], [name: compared, type: 'number', multiple: false]]
+        nativeRule.appButtonHandler = { String name -> }
+        nativeRule.selectConditions = { Map params ->
+            if (nativeState.hasAll == true) nativeState.capabsfalse = ['4': label]
+            authorForm(inputs)
+        }
+        nativeRule.selectTriggers = { ->
+            if (nativeState.hasAll == true) nativeState.capabstrue = ['4': label]
+            authorForm(inputs)
+        }
+        when:
+        def result = script._nmUpsertCondition(42L, kind == 'trigger', [id: '4', capability: 'Variable', fields: [
+            [name: kind == 'trigger' ? 'tstate#' : 'state_#', type: 'number', value: 6]]])
+        then:
+        result.success == compiles
+        where:
+        kind        | label                          | compiles
+        'condition' | 'Variable nullCount is > 6'    | true
+        'trigger'   | 'Variable nullCount is > 6'    | true
+        'condition' | 'Variable nullCount is > null' | false
+        'trigger'   | 'Variable nullCount is > null' | false
+    }
+
     @spock.lang.Unroll
     def 'a refused row id names the range it takes (allowZero=#allowZero)'() {
         when:

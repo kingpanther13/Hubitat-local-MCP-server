@@ -366,12 +366,17 @@ private Map _nmRejectAction(Long ruleId, String id, Map baseline, Map savedSetti
 
 // A row's compiled label without the null and BROKEN its own fields put there, longest text first: each field's value,
 // the text of the option it picks (from page, where the fields were written) and the labels of the devices it selects
-// (from the rule's stored settings). Each text goes once, so a null Rule Machine printed beside one is still seen.
+// (from the rule's stored settings). An edit may send only some fields, so the row's stored ones count too: those the
+// page shows. Each text goes once, so a null Rule Machine printed beside one is still seen.
 private String _nmWithoutOwnTexts(Long ruleId, List fields, Object page, String label) {
     return { wrapped ->
         Map inventory = _nmSettingsInventory(ruleId), inputs = [:]
         _nmCollectInputs(page, inputs)
-        List own = fields.collectMany { field ->
+        List stored = inventory.findAll { name, setting -> inputs.containsKey(name) && !fields.any { it.name == name } }.collect { name, setting ->
+            boolean several = setting.value instanceof String && setting.value.startsWith('[') && inputs.get(name).multiple
+            [name: name, value: several ? new groovy.json.JsonSlurper().parseText(setting.value) : setting.value]
+        }
+        List own = (fields + stored).collectMany { field ->
             List values = (field.value instanceof List ? field.value : [field.value])*.toString()
             def devices = inventory.get(field.name)?.deviceList
             if (devices instanceof Map) return devices.values()*.toString()

@@ -926,8 +926,9 @@ private Map _nfRelabel(Long id, Map plan, Map answer) {
         app = reply.app instanceof Map ? reply.app : _nfPage(id).app
         shown = _nfLabelText(field, app?.trueLabel ?: app?.label)
     }
-    // A Done the hub accepted answered with a location; the repair's page must not replace that answer.
-    Map current = answer.location != null ? [:] : (rendered ? [model: rendered] : (answer.configPage instanceof Map ? [model: answer + [app: app]] : [:]))
+    // A Done the hub accepted answered with a location, and a Next or a link with the page it leads to; the repair's
+    // page, which is the one posted, must not replace either answer.
+    Map current = answer.location != null ? [:] : (rendered && (!(answer.configPage instanceof Map) || rendered.configPage.name == answer.configPage.name) ? [model: rendered] : (answer.configPage instanceof Map ? [model: answer + [app: app]] : [:]))
     (shown == wanted ? [labelRestored: true] : [labelLost: [posted: wanted, shown: shown]]) + current
 }
 

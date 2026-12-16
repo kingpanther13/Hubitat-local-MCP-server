@@ -1064,6 +1064,30 @@ class NativeFormsSpec extends ToolSpecBase {
         'lost'     | ['mode[mode]': ['1']]                       | 'Porch' | ['My App', 'My App', 'My App']
     }
 
+    // The repair posts the page the caller left, so its answer is that page again.
+    def 'a label repair after a mode write with a link returns the page the link leads to'() {
+        given:
+        model.modeMap = ['1': 'Day']
+        model.app.label = 'Porch'
+        model.configPage.sections[0].input.addAll([[element: 'label', name: 'label', type: 'text', title: 'Name'], [element: 'mode', title: 'Modes']])
+        String link = open().controls.find { it.kind == 'href' }.controlId
+        Map next = new groovy.json.JsonSlurper().parseText(renderedWithLabel('My App', 5).data) as Map
+        next.configPage.name = 'next'
+        replies << [status: 200, data: JsonOutput.toJson(next)]
+        replies << renderedWithLabel('Porch', 6)
+        when:
+        def result = submit(['mode[mode]': ['1']], link)
+        then:
+        result.success && result.labelRestored
+        result.page.name == 'next'
+        when: 'the next step goes on from that page with the label and version the repair left'
+        calls.clear()
+        def onward = submit([count: 3], null, 'next')
+        then:
+        onward.success
+        calls.find { it.path == '/installedapp/update/json' }.body.version == '6'
+    }
+
     def 'a mode write whose answer renders the posted label posts nothing more'() {
         given:
         model.defaultFields = true
