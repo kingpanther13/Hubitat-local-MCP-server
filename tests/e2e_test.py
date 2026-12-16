@@ -7581,6 +7581,7 @@ def pagePw() {
             input "doorLedPin", "text", title: "Door LED pin", required: false
             input "lockErrorCode", "text", title: "Lock error code", required: false
             input "note", "text", title: "Note", required: false
+            input "mirror", "text", title: "Mirror", options: ["1", "2"], required: false
             input "p2", "password", title: "Second password", required: false
             input "p3", "password", title: "Short password", required: false
             input "temperatureSensor", "text", title: "Sensor", required: false
@@ -7717,6 +7718,14 @@ def updated() {}
             root_text = json.dumps(root_config)
             assert "toggle: ***redacted (password)***" in root_text and "broker: ***redacted (password)***" in root_text \
                 and broker not in root_text and "pageTextNote" not in root_config, f"the page printed another page's secret: {root_config}"
+            # A text input can carry options; its value is still free text, so a password it repeats is masked.
+            mirrored = self._native_app("update", {"fields": {"mirror": broker}}, instance_id)
+            assert mirrored.get("success") is True, f"storing the mirror failed: {mirrored}"
+            for where, payload in (("hub_get_app_config", self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance_id}})),
+                                   ("the form", self._native_app_form(instance_id, {"kind": "open", "page": "pagePw"}))):
+                assert "mirror" in json.dumps(payload) and broker not in json.dumps(payload), f"{where} printed a password in an input with options: {payload}"
+            # Cleared, so the backup check below finds no copy of it.
+            self._native_app("update", {"fields": {"mirror": ""}}, instance_id)
             # A URL parameter is judged by the credential-name test settings use: key= reads as stored, token= masked.
             url_token = "E2E-URLTOK-607"
             noted = self._native_app("update", {"fields": {"note2": f"http://h.invalid/?key=APPKEY607&token={url_token}"}, "page": "pageMore"}, instance_id)
@@ -9073,7 +9082,7 @@ def updated() {}
             vt_read = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": []})
             vt_row = next((row for row in vt_read.get("localVariables") or [] if row.get("name") == "valToken.1"), None)
             assert vt_row == {"name": "valToken.1", "type": "string", "value": None, "redacted": True}, vt_read
-            vt_page = self.client.call_tool("hub_get_app_config", {"appId": str(app_id)})
+            vt_page = self.client.call_tool("hub_get_app_config", {"appId": str(app_id), "includeStatus": True})
             vt_form = self._rm_open(app_id, "selectActions")
             assert "E2E_VT_LOCAL" not in json.dumps([vt_page, vt_form]), "the valToken.1 local leaked through a page or form"
             # A URL in a local's value has its secret query value masked as the same URL in settings is, in hub_get_rule's
@@ -11306,6 +11315,8 @@ def updated() {}
         finally:
             if copies:
                 back = self.client.call_tool("hub_write_file", {"fileName": file_name, "content": original, "confirm": True})
+                if back.get("success") is not True:
+                    print(f"  WARNING: the original backup {file_name} was not put back: {back}")
                 copies.append(back.get("backupFile"))
             for name in filter(None, copies):
                 self.client.call_tool_result("hub_delete_file", {"fileName": name, "confirm": True})

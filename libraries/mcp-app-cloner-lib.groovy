@@ -949,9 +949,9 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     // The copy replaces the old rule only once it matches the backup: same triggers and actions, not broken.
     String mismatch = _rmNativeCopyMismatch(newId, snapshot)
     if (mismatch) {
-        // A setting the backup left out is the likely cause; with no original to fall back on, the copy is kept to be completed.
+        // A setting the backup left out can leave the copy broken; with no original to fall back on, it is kept to be completed.
         String leftOut = _rmRedactedSettings(snapshot).join(', ')
-        boolean keep = leftOut && !exists
+        boolean keep = leftOut && !exists && mismatch.endsWith('broken')
         def dropped = false
         if (!keep) try { dropped = toolDeleteNativeApp([appId: newId, force: true, confirm: true])?.success == true } catch (Exception dropExc) {
             mcpLog("warn", "rm-native", "Restore of app ${savedId}: deleting the mismatched copy ${newId} threw (${dropExc.message})")
@@ -1059,12 +1059,12 @@ void _rmRecordNativeRestore(String backupKey, Integer newId, boolean keepDisable
     }
 }
 
-// The live typed settings without the password rows a snapshot never stored.
+// The live typed settings without the secret rows a snapshot never stored.
 private List _rmUnredactedSettings(Long id, List redacted) {
     _rmNativeCurrentSettings(id).findAll { !(it.name in redacted) }
 }
 
-// Password-typed settings a snapshot left out; empty for snapshots taken before redaction.
+// The secret settings a snapshot left out (an older one also lists valToken.<n>); empty for one taken before redaction.
 private List _rmRedactedSettings(Map snapshot) {
     snapshot?.redactedSettings instanceof List ? snapshot.redactedSettings.collect { it.toString() } : []
 }

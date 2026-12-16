@@ -130,7 +130,7 @@ java {
 
 test {
     useJUnitPlatform()
-    // Specs load these at run time.
+    // Specs load these at run time; undeclared, a library edit leaves tests up to date.
     inputs.files(fileTree(projectDir) { include '*.groovy', 'libraries/*.groovy' })
     // Keep specs single-threaded. RMUtilsMock and NetworkUtilsMock inject static
     // metaclass methods on hubitat.helper.RMUtils / .NetworkUtils — concurrent

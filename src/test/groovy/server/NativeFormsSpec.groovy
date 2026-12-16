@@ -1142,7 +1142,7 @@ class NativeFormsSpec extends ToolSpecBase {
         model.configPage.sections[0].input << [element: 'paragraph', description: 'Edit value of valToken.1: VTLOCAL55']
         model.configPage.sections[0].input << [element: 'paragraph', description: 'Edit value of hookUrl: http://x/h?token=SECRET9&x=1']
         model.configPage.sections[0].input << [element: 'paragraph', description: 'Edit value of accessToken: TOKVAL1234']
-        model.configPage.sections[0].input << [element: 'input', name: 'varV', type: 'textarea', title: 'Value of apiKey', defaultValue: 'SECRETVAL77']
+        model.configPage.sections[0].input << [element: 'input', name: 'varV', type: 'textarea', title: 'Value of apiKey', defaultValue: 'SECRETVAL77', options: ['true', 'false']]
         model.configPage.sections[0].input << [element: 'input', name: 'noteV', type: 'textarea', defaultValue: 'plain-note']
     }
 

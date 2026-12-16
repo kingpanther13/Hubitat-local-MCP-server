@@ -138,7 +138,7 @@ tasks.named('compileTestGroovy') { dependsOn importSpecs }
 
 test {
     useJUnitPlatform()
-    // Specs load these at run time.
+    // Specs load these at run time; undeclared, a library edit leaves tests up to date.
     inputs.files(fileTree(repoRoot) { include '*.groovy', 'libraries/*.groovy' })
     // The sandbox loads `new File('hubitat-mcp-server.groovy')` / rule.groovy by RELATIVE path, so
     // the forked test JVM must run from the repo root, not this isolated project dir.

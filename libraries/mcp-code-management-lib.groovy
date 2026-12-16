@@ -668,7 +668,7 @@ def toolGetAppConfig(args) {
         Map lock = _ruleLockParams(parsed.settings instanceof Map ? parsed.settings : [:])
         result.page = _ruleSecretsMasked(result.page, lock)
         if (result.controls != null) result.controls = _ruleSecretsMasked(result.controls, lock)
-        // includeSettings and includeStatus share one App Status read.
+        // One App Status read serves includeSettings, includeStatus, the page-text check and a page error.
         Map fetched = [:]
         int settingsCount = (parsed.settings instanceof Map) ? parsed.settings.size() : 0
         result.settingsKeyCount = settingsCount
@@ -725,7 +725,7 @@ def toolGetAppConfig(args) {
         // only when it holds free text: an off-page lock-code device picker holds device ids.
         Map pageTypes = pageInputTypes + (formFields ?: [:]).findAll { k, f -> f?.type }.collectEntries { k, f -> [(k): f.type] } + passwordInputNames.collectEntries { [(it): 'password'] }
         if (parsed.settings instanceof Map) {
-            boolean offPage = _redactsCredentials() && parsed.settings.any { k, v -> !pageTypes.containsKey(k?.toString()) && (v instanceof CharSequence || v instanceof Number) && !_appConfigEmptyValue(v) }
+            boolean offPage = _redactsCredentials() && parsed.settings.any { k, v -> !pageTypes.containsKey(k?.toString()) && v instanceof CharSequence && !_appConfigEmptyValue(v) }
             Map statusTypes = offPage ? _appConfigSettingTypes(appIdStr as Integer, fetched) : [:]
             if (statusTypes == null) result.pageTextNote = "The types of settings on this app's other pages could not be read from /installedapp/statusJson/${appIdStr}, so the page text was checked for them by name only: a password under an ordinary name can show, and a toggle's true or false can read as hidden. Retry for a full check.".toString()
             Map types = (statusTypes ?: [:]) + pageTypes
@@ -750,8 +750,8 @@ def toolGetAppConfig(args) {
         // App Status types every setting, so once read it settles what the page could not.
         if (result.configPageError) result.putAll(_appConfigErrorMasked(appIdStr as Integer, result.configPageError, parsed.settings instanceof Map ? parsed.settings : [:], fetched, hidden))
         else if (fetched.status instanceof Map) _appStatusSecrets(appIdStr as Integer, fetched, hidden, parsed.settings)
-        // Everything but the parts already masked: the page, and the controls whose titles carry the same tables.
-        if (hidden) result.putAll(_appConfigDisplayMasked(result.findAll { k, v -> !(k in ['settings', 'appState']) }, [names: [], codes: [], texts: hidden], null))
+        // Everything but the parts already masked and the server's own notes, whose words a hidden value can equal.
+        if (hidden) result.putAll(_appConfigDisplayMasked(result.findAll { k, v -> !(k in ['settings', 'appState', 'settingsNote', 'settingsRedactionNote', 'pageTextNote', 'note']) }, [names: [], codes: [], texts: hidden], null))
 
         return result
     }.call(null)
@@ -771,13 +771,12 @@ private Object _appConfigDisplayMasked(Object node, Map mask, String key, boolea
     node instanceof CharSequence ? _ruleSecretsMasked(node, mask) : node
 }
 
-// An input whose value is one of its choices (an option key, device ids, mode ids), sent back as it stands. Every
-// form field carries an options key, so only a non-empty one counts.
+// An input whose value is one of its choices (an option key, device ids, mode ids), sent back as it stands. The type
+// decides: a text or number input can carry options too, and its value is free text.
 // A toggle counts: its value is only true or false, never a secret, though a secret elsewhere can hold the same word.
 boolean _appConfigChoiceInput(Map field) {
     String type = field.type?.toString()
-    def options = field.options
-    ((options instanceof Collection || options instanceof Map) && !options.isEmpty()) || _nrIsDeviceType(type) || type in ['mode', 'bool'] || field.selected != null
+    type in ['enum', 'mode', 'menu', 'bool'] || _nrIsDeviceType(type) || field.selected != null
 }
 
 // The text values (minLength characters or more) that masking replaced, each -> its marker: raw beside its masked copy,

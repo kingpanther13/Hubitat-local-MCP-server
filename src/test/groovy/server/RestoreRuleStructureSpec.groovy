@@ -696,7 +696,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
     @spock.lang.Unroll
     def "a mismatched copy of a backup that left a setting out names the setting (#label)"() {
         given:
-        def rec = nativeStubs(mismatch: "app 200 reads as broken")
+        def rec = nativeStubs(mismatch: mismatch)
         if (!exists) {
             hubGet.register('/installedapp/configure/json/100') { params -> throw new RuntimeException("404") }
             hubGet.register('/hub2/appsList') { params -> '{"apps":[{"data":{"id":21,"type":"Rule Machine","installed":true},"children":[{"data":{"id":300,"type":"Rule-5.1","installed":true},"children":[]}]}]}' }
@@ -709,7 +709,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
 
         then:
         out.success == false
-        out.error == "The App Cloner copy of the backup does not match it: app 200 reads as broken." + cause
+        out.error == "The App Cloner copy of the backup does not match it: ${mismatch}." + cause
         rec.deletes == deletes
         rec.enables.isEmpty()
         rec.recorded.isEmpty()
@@ -718,10 +718,11 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.note.contains(next)
 
         where:
-        label                          | exists | redacted       | cause                                                                                | deletes | partial | kept | next
-        'the rule is gone'             | false  | ['valToken.1'] | ' The backup does not hold the value of valToken.1, which can be why.'               | []      | true    | 200  | 'lets its triggers run, set valToken.1 (a setting'
-        'the rule still exists'        | true   | ['valToken.1'] | ' The backup does not hold the value of valToken.1, which can be why.'               | [200]   | null    | null | 'rule 100 was not changed. Pass preserveRuleId:true'
-        'nothing was left out'         | false  | null           | ''                                                                                   | [200]   | null    | null | 'The copy was deleted.'
+        label                          | mismatch                  | exists | redacted       | cause                                                                                | deletes | partial | kept | next
+        'the rule is gone'             | 'app 200 reads as broken' | false  | ['valToken.1'] | ' The backup does not hold the value of valToken.1, which can be why.'               | []      | true    | 200  | 'lets its triggers run, set valToken.1 (a setting'
+        'the rule still exists'        | 'app 200 reads as broken' | true   | ['valToken.1'] | ' The backup does not hold the value of valToken.1, which can be why.'               | [200]   | null    | null | 'rule 100 was not changed. Pass preserveRuleId:true'
+        'nothing was left out'         | 'app 200 reads as broken' | false  | null           | ''                                                                                   | [200]   | null    | null | 'The copy was deleted.'
+        'the copy is not broken'       | 'triggers [] vs [1]'      | false  | ['valToken.1'] | ' The backup does not hold the value of valToken.1, which can be why.'               | [200]   | null    | null | 'The copy was deleted.'
     }
 
     def "the copy is recorded on the backup before the old rule is deleted"() {
