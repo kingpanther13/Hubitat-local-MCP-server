@@ -19,11 +19,15 @@ class NativeDocumentsSpec extends ToolSpecBase {
     Map lifecycle
     Map typedSettings
     List statusSettings
-    Map labels
+    // Rule Machine's per-line text, by 'conditionLabelN:<id>:<trigger>' or 'thisActionLabel:<id>' ('' for a condition or trigger
+    // whose device is gone); any other line draws as its own key. labelCalls holds each call made.
+    Map lineTexts
+    List labelCalls
 
     void setup() {
         statusSettings = []
-        labels = [:]
+        lineTexts = [:]
+        labelCalls = []
         events = []
         renders = []
         pageBody = null
@@ -47,8 +51,13 @@ class NativeDocumentsSpec extends ToolSpecBase {
             def child = new NativeDocumentChild(events, lifecycle, nativeState.allLocalVars, typedSettings)
             // The rule's own broken() check, which health reads in place of the compiled flag.
             child.brokenCheck = { -> spec.broken }
-            child.labelText = { String kind -> def text = spec.labels.get(kind); (text instanceof Closure ? text() : text) ?: '' }
             child.stateOf = { -> spec.nativeState }
+            child.lineText = { String method, List args ->
+                spec.labelCalls << ([method] + args)
+                String line = ([method] + args).join(':')
+                def text = spec.lineTexts.getOrDefault(line, line)
+                text instanceof Closure ? text() : text
+            }
             child
         }
         script.metaClass._nrState = { Long id -> [:] + nativeState }
@@ -84,6 +93,8 @@ class NativeDocumentsSpec extends ToolSpecBase {
     def 'paged native reads concatenate complete ordered actions maps and typed settings without persistence'() {
         given:
         nativeState.capabsfalse = ['9': 'nine', '2': 'two', '10': 'ten']
+        lineTexts = ['conditionLabelN:9:false': 'nine', 'conditionLabelN:2:false': 'two', 'conditionLabelN:10:false': 'ten',
+                     'thisActionLabel:3': 'Log: three', 'thisActionLabel:1': 'Log: one']
         // The mapped transport probes header support before dispatching a tool.
         script.jsonRpcResult(0, [:])
         def beforeAtomic = [:] + atomicStateMap
@@ -172,6 +183,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         given:
         String text = ('\u263a"\\\n' * 90)
         nativeState.capabsfalse = ['1': text, '2': text, '3': text]
+        ['1', '2', '3'].each { lineTexts['conditionLabelN:' + it + ':false'] = text }
         def unpaged = script.toolGetRuleDocument([ruleId: 42, sections: ['conditions']])
         script.metaClass._responseSizeLimitBytes = { -> 5000 }
         List pages = []
@@ -187,7 +199,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         JsonOutput.toJson(unpaged).getBytes('UTF-8').length < 5000 - 1024
         JsonOutput.toJson(script.jsonRpcResult(0, [content: [[type: 'text', text: JsonOutput.toJson(unpaged)]]])).getBytes('UTF-8').length > 5000 - 1024
         pages.size() > 1
-        pages.collectEntries { it.conditions } == nativeState.capabsfalse
+        pages.collectEntries { it.conditions } == ['1': text, '2': text, '3': text]
         pages.collectMany { it.conditions.keySet().toList() } == ['1', '2', '3']
         pages.every { result ->
             JsonOutput.toJson(script.jsonRpcResult(0, [content: [[type: 'text', text: JsonOutput.toJson(result)]]])).getBytes('UTF-8').length <= 5000 - 1024
@@ -198,7 +210,8 @@ class NativeDocumentsSpec extends ToolSpecBase {
 
     def 'one oversized native row fails the read with its health, without mutation or truncation'() {
         given:
-        nativeState.capabsfalse = ['1': '\u263a"\\' * 2000]
+        nativeState.capabsfalse = ['1': 'old text']
+        lineTexts['conditionLabelN:1:false'] = '\u263a"\\' * 2000
         script.metaClass._responseSizeLimitBytes = { -> 5000 }
         def before = JsonOutput.toJson(nativeState)
         when:
@@ -478,7 +491,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         !result.note.contains('Nothing was changed')
     }
 
-    // Rule Machine's broken-row marker, as its label methods and page draw it.
+    // Rule Machine's broken-row marker, as its action lines and page draw it.
     private static String marker(String kind) { "<span class='text-hubitat-danger'>**Broken ${kind}**</span>".toString() }
 
     // Pre-write refusals run with pre-edit backups on, so a check moved below the backup fails here.
@@ -1026,11 +1039,8 @@ class NativeDocumentsSpec extends ToolSpecBase {
         given: "two triggers whose devices were deleted; the compiled flag still reads false, the rule's own check true"
         def backups = backupsOn()
         broken = true
-        labels.trigger = marker('Trigger')
+        lineTexts = ['conditionLabelN:5:true': '', 'conditionLabelN:6:true': '']
         nativeState.capabstrue = ['5': 'Porch switch turns on', '6': 'Hall switch turns on']
-        statusSettings = [[name: 'tDev5', type: 'capability.switch', value: null, deviceIdsForDeviceList: [], deviceList: null],
-                          [name: 'tDev6', type: 'capability.switch', value: null, deviceIdsForDeviceList: [], deviceList: null],
-                          [name: 'reltDevice6', type: 'capability.switch', value: null, deviceIdsForDeviceList: [], deviceList: null]]
         hubGet.register('/app/ruleBuilderJson/42') { q -> JsonOutput.toJson(nativeState + [broken: false] + lifecycle) }
         when:
         def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
@@ -1038,31 +1048,13 @@ class NativeDocumentsSpec extends ToolSpecBase {
         !result.success
         !result.partial
         result.broken
-        result.brokenRows == [[kind: 'trigger', id: '5', setting: 'tDev5', text: 'Porch switch turns on'],
-                              [kind: 'trigger', id: '6', setting: 'reltDevice6', text: 'Hall switch turns on'],
-                              [kind: 'trigger', id: '6', setting: 'tDev6', text: 'Hall switch turns on']]
-        result.error == "Rule 42 is already broken: trigger 5 ('Porch switch turns on'); trigger 6 ('Hall switch turns on'); no change was written."
+        result.brokenRows == [[kind: 'trigger', id: '5', text: ''], [kind: 'trigger', id: '6', text: '']]
+        result.error == 'Rule 42 is already broken: trigger 5; trigger 6; no change was written.'
         result.note.contains("operation:'form'")
         backups.isEmpty()
         events.empty
         renders.isEmpty()
         nativeState.actionList == ['3', '1']
-    }
-
-    def 'brokenRowsBefore lists a marked condition only a ticked Conditional Trigger uses, which inUseConds leaves out'() {
-        given: "trigger 5's ticked Conditional Trigger uses condition 4, whose device is gone; Rule Machine's list is empty"
-        nativeState.inUseConds = []
-        labels.condition = marker('Condition')
-        List rows = [[name: 'isCondTrig.5', type: 'bool', value: true, deviceIdsForDeviceList: [], deviceList: null],
-                     [name: 'condTrig.5', type: 'enum', value: '4', deviceIdsForDeviceList: [], deviceList: null],
-                     [name: 'rDev_4', type: 'capability.switch', value: null, deviceIdsForDeviceList: [], deviceList: null]]
-        statusSettings = rows
-        hubGet.register('/installedapp/settings/42') { q -> JsonOutput.toJson([settings: rows]) }
-        when:
-        def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
-        then:
-        result.success == true
-        result.brokenRowsBefore == [[kind: 'condition', id: '4', setting: 'rDev_4', text: 'Switch is on']]
     }
 
     def 'deleting a trigger does not free a condition the Required Expression still uses: the batch is refused before any backup or write'() {
@@ -1155,67 +1147,63 @@ class NativeDocumentsSpec extends ToolSpecBase {
     }
 
     def 'a rule whose page marks a condition (its device deleted) is updated, reporting the rows marked before the write'() {
-        given: "Rule Machine's broken() says false; the condition and the action it gates carry the marker, as the Hubitat UI shows them"
+        given: "Rule Machine's broken() says false; the condition draws empty and the action it gates carries the marker"
         def backups = backupsOn()
-        labels.putAll(condition: marker('Condition'), action: 'IF (' + marker('Condition') + ") Log: 'gated'")
+        lineTexts = ['conditionLabelN:4:false': '', 'thisActionLabel:3': 'IF (' + marker('Condition') + ") Log: 'gated'"]
         nativeState.inUseConds = ['4']
         nativeState.actions = ['3': [method: 'getLogMsg', cond: '4'], '1': [method: 'getLogMsg']]
-        Map picker = [name: 'rDev_4', type: 'capability.switch', value: null, deviceIdsForDeviceList: [], deviceList: null]
-        statusSettings = [picker]
-        hubGet.register('/installedapp/settings/42') { q -> JsonOutput.toJson([settings: [picker]]) }
         when:
         def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
         then:
         result.success == true
         result.broken == false
-        result.brokenRowsBefore == [[kind: 'condition', id: '4', setting: 'rDev_4', text: 'Switch is on'], [kind: 'action', id: null, text: "IF (**Broken Condition**) Log: 'gated'"]]
+        result.brokenRowsBefore == [[kind: 'condition', id: '4', text: ''], [kind: 'action', id: '3', text: 'IF (' + marker('Condition') + ") Log: 'gated'"]]
         backups == [42]
         events.contains('action')
     }
 
-    def 'an update that adds a row Rule Machine newly marks fails after the write, naming the kind and its marks'() {
-        given: "the condition is already marked; the write gates one more action on it, so the action labels carry one more marker"
+    def 'an update that adds a row Rule Machine newly marks fails after the write, naming the row'() {
+        given: "action 3 is already gated on gone condition 4; the write leaves action 1 gated on it too"
         def backups = backupsOn()
-        labels.putAll(condition: marker('Condition'), action: { -> events.contains('action') ? marker('Condition') + marker('Condition') : marker('Condition') })
+        String gated = 'IF (' + marker('Condition') + ") Log: 'gated'"
+        lineTexts = ['conditionLabelN:4:false': '', 'thisActionLabel:3': gated, 'thisActionLabel:1': { -> events.contains('action') ? gated : "Log: 'free'" }]
         nativeState.inUseConds = ['4']
         when:
         def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
         then:
         !result.success
         result.partial
-        result.error.contains('The write adds rows Rule Machine marks broken: action (2 marked, 1 before)')
-        result.brokenRowsBefore == [[kind: 'condition', id: null, text: '**Broken Condition**'], [kind: 'action', id: null, text: '**Broken Condition**']]
+        result.error == 'The write adds rows Rule Machine marks broken: action 1'
+        result.brokenRowsBefore == [[kind: 'condition', id: '4', text: ''], [kind: 'action', id: '3', text: gated]]
+        result.note.startsWith('Every change was written, but a check after the write failed, so Done was not pressed. Do not send the changes again')
         backups == [42]
         !events.any { it instanceof Map && it.path == '/installedapp/update/json' }
     }
 
-    def 'a row newly marked within a kind is named by its id even when the kind keeps its marker count'() {
-        given: "before the write condition 4's picker is empty; after it, condition 4 is repaired and condition 2's device is gone"
+    def 'a write that repairs one marked row and breaks another of the same kind fails, naming the new one'() {
+        given:
         nativeState.capabsfalse = ['4': 'Switch is on', '2': 'Lamp is on']
-        nativeState.inUseConds = ['2', '4']
-        labels.condition = marker('Condition')
-        Closure picker = { String id -> [name: "rDev_${id}".toString(), type: 'capability.switch', value: null, deviceIdsForDeviceList: [], deviceList: null] }
-        hubGet.register('/installedapp/settings/42') { q -> JsonOutput.toJson([settings: [events.contains('action') ? picker('2') : picker('4')]]) }
+        lineTexts = ['conditionLabelN:4:false': { -> events.contains('action') ? 'Switch is on' : '' }, 'conditionLabelN:2:false': { -> events.contains('action') ? '' : 'Lamp is on' }]
         when:
         def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
         then:
         !result.success
-        result.error.contains('The write adds rows Rule Machine marks broken: condition 2')
+        result.error == 'The write adds rows Rule Machine marks broken: condition 2'
     }
 
     def 'a create whose rule Rule Machine marks fails, since a new rule has no marked rows before it'() {
         given:
-        labels.action = marker('Action')
+        lineTexts['thisActionLabel:3'] = marker('Action')
         when:
         def result = script.toolCreateRuleDocument([parentId: 28, name: 'Marked', changes: [logChange()], confirm: true])
         then:
         !result.success
         result.partial
-        result.error.contains('The write adds rows Rule Machine marks broken: action (1 marked, 0 before)')
+        result.error.contains('The write adds rows Rule Machine marks broken: action 3')
     }
 
     def 'an update whose status page carries no appSettings is refused before its backup and any write, as settings that went unread'() {
-        given: "the status page answers without an appSettings list, so condition 4's picker was never read"
+        given: "the status page answers without an appSettings list, so the conditions in use are unknown"
         def backups = backupsOn()
         nativeState.actions = ['3': [method: 'getLogMsg', cond: '4'], '1': [method: 'getLogMsg']]
         hubGet.register('/installedapp/statusJson/42') { q -> JsonOutput.toJson([eventSubscriptions: [[name: 'switch']], scheduledJobs: [],
@@ -1234,50 +1222,16 @@ class NativeDocumentsSpec extends ToolSpecBase {
     }
 
     def 'the document read reports a condition Rule Machine marks without calling the rule broken'() {
-        given: "condition 4 is in Rule Machine's list of conditions in use, and its labels mark it"
-        labels.condition = marker('Condition')
-        nativeState.inUseConds = ['4']
-        statusSettings = [[name: 'rDev_4', type: 'capability.switch', value: null, deviceIdsForDeviceList: [], deviceList: null]]
+        given:
+        lineTexts['conditionLabelN:4:false'] = ''
         when:
         def health = script.toolGetRuleDocument([ruleId: 42, sections: []]).health
         then:
         health.broken == false
         health.ok == false
-        health.brokenRows == [[kind: 'condition', id: '4', setting: 'rDev_4', text: 'Switch is on']]
+        health.brokenRows == [[kind: 'condition', id: '4', text: '']]
         health.issues == ["Rule Machine marks 1 row(s) on the rule's page (brokenRows) but does not call the rule broken; an update that marks no new row is allowed."]
         renders.isEmpty()
-    }
-
-    @spock.lang.Unroll
-    def 'an empty picker on a row that is not in use is not broken (#label)'() {
-        given: "the Required Expression is off, so condition 4 is in use only when an action references it; another row of the same kind is marked, so the label check passes and only the in-use check leaves this one out"
-        nativeState.actions = ['3': [method: 'getLogMsg'], '1': [method: 'getLogMsg'], '8': [method: 'getLogMsg', cond: '4']]
-        nativeState.capabsfalse = ['4': 'Switch is on', '2': 'two']
-        nativeState.inUseConds = ['2']
-        labels.put(kind, marker(kind.capitalize()))
-        statusSettings = [setting, used].collect { [name: it, type: 'capability.switch', value: null, deviceIdsForDeviceList: [], deviceList: null] }
-        when:
-        def health = script.toolGetRuleDocument([ruleId: 42, sections: []]).health
-        then:
-        health.brokenRows == [marked]
-        health.broken == false
-        where:
-        label                                              | kind        | setting         | used            | marked
-        'a condition no action or expression uses'         | 'condition' | 'rDev_4'        | 'rDev_2'        | [kind: 'condition', id: '2', setting: 'rDev_2', text: 'two']
-        'a trigger picker for a row not yet added'         | 'trigger'   | 'tDev9'         | 'tDev5'         | [kind: 'trigger', id: '5', setting: 'tDev5', text: 'Switch changed']
-        'an action row outside the action list'            | 'action'    | 'onOffSwitch.8' | 'onOffSwitch.3' | [kind: 'action', id: '3', setting: 'onOffSwitch.3']
-    }
-
-    def 'a condition Rule Machine lists as in use is found from its emptied picker, a null device list reading as no devices'() {
-        given:
-        labels.condition = marker('Condition')
-        nativeState.inUseConds = [4]
-        statusSettings = [[name: 'rDev_4', type: 'capability.switch', value: null, deviceIdsForDeviceList: null, deviceList: null]]
-        when:
-        def health = script.toolGetRuleDocument([ruleId: 42, sections: []]).health
-        then:
-        health.broken == false
-        health.brokenRows == [[kind: 'condition', id: '4', setting: 'rDev_4', text: 'Switch is on']]
     }
 
     def 'an update whose compiled state cannot be read is refused before its backup and any write, though its broken check answers'() {
@@ -1649,6 +1603,9 @@ class NativeDocumentsSpec extends ToolSpecBase {
         nativeState.capabstrue = ['5': 'cam http://192.0.2.1/?token=N15TRIG changed']
         nativeState.actions = ['3': [method: 'getLogMsg', text: 'Lock: setCode(1, 482913, Guest)'], '1': [method: 'getHTTPGet', url: 'http://h/x?sig=N15ACT']]
         nativeState.eval = ['0': ['4'], '7': ['http://h/?key=N15EXPR']]
+        // Rule Machine's live line text prints the same secrets.
+        lineTexts = ['conditionLabelN:4:false': 'cam http://192.0.2.1/?apikey=N15KEY is on', 'conditionLabelN:5:true': 'cam http://192.0.2.1/?token=N15TRIG changed',
+                     'thisActionLabel:3': 'Lock: setCode(1, 482913, Guest)', 'thisActionLabel:1': 'GET http://h/x?sig=N15ACT']
         // The lock-code parameters come from the health's status read, which carries the settings.
         statusSettings = [[name: 'cCmd.3', type: 'enum', value: 'setCode', deviceIdsForDeviceList: [], deviceList: null],
                           [name: 'cpVal2.3', type: 'text', value: '482913', deviceIdsForDeviceList: [], deviceList: null]]
@@ -1658,6 +1615,9 @@ class NativeDocumentsSpec extends ToolSpecBase {
         then:
         ['N15KEY', 'N15TRIG', 'N15ACT', 'N15EXPR', '482913'].every { text.contains(it) == !redact }
         document.conditions['4'] == (redact ? 'cam http://192.0.2.1/?apikey=***redacted (password)*** is on' : 'cam http://192.0.2.1/?apikey=N15KEY is on')
+        document.actions*.label.every { it instanceof String }
+        document.actions[0].label.contains('482913') == !redact
+        document.actions[1].label.contains('N15ACT') == !redact
         where:
         redact << [true, false]
     }
@@ -1668,6 +1628,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         settingsMap.enableRead = true
         settingsMap.useGateways = useGateways
         nativeState.capabsfalse = ['4': 'cam http://192.0.2.1/?apikey=N15KEY is on']
+        lineTexts = ['conditionLabelN:4:false': 'cam http://192.0.2.1/?apikey=N15KEY is on']
         when:
         def response = useGateways ? mcpDriver.callTool('hub_read_rules', [tool: 'hub_get_rule', args: [ruleId: 42, sections: ['conditions']]]) :
             mcpDriver.callTool('hub_get_rule', [ruleId: 42, sections: ['conditions']])
@@ -1732,6 +1693,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
     def 'a #what read masks its rows from the reads it already makes (#gets settings reads)'() {
         given:
         nativeState.capabsfalse = ['4': 'cam http://192.0.2.1/?apikey=N15KEY is on']
+        lineTexts = ['conditionLabelN:4:false': 'cam http://192.0.2.1/?apikey=N15KEY is on']
         when:
         def document = script.toolGetRuleDocument(args)
         then:
@@ -1757,6 +1719,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
             [name: 'cpVal2.3', type: 'text', multiple: false, value: '482913']]]) }
         nativeState.capabsfalse = ['4': 'cam http://192.0.2.1/?apikey=N15KEY is on']
         nativeState.actions = ['3': [method: 'getDefinedAction', text: 'Lock: setCode(1, 482913, Guest)'], '1': [method: 'getLogMsg']]
+        lineTexts = ['conditionLabelN:4:false': 'cam http://192.0.2.1/?apikey=N15KEY is on', 'thisActionLabel:3': 'Lock: setCode(1, 482913, Guest)']
         when:
         def document = script.toolGetRuleDocument([ruleId: 42, localVariables: true] + (sections ? [sections: sections] : [:]))
         String text = JsonOutput.toJson(document)
@@ -1804,6 +1767,14 @@ class NativeDocumentsSpec extends ToolSpecBase {
         result.results == [[part: 'variable', success: true]]
         result.resultsNote.contains('variable pass failed')
         backups == [42]
+    }
+
+    def 'a condition or trigger label in the per-change results comes back as Rule Machine drew it, as in the document'() {
+        expect:
+        script._ndMaskResults([results: [[part: 'condition', result: [success: true, label: "Temp <5> A(<span class='text-color'>72</span>) is < 70.0"]],
+                                         [part: 'action', result: [success: true, id: '4']], [part: 'order', result: null]]], [names: [], codes: []]) ==
+            [results: [[part: 'condition', result: [success: true, label: "Temp <5> A(<span class='text-color'>72</span>) is < 70.0"]],
+                       [part: 'action', result: [success: true, id: '4']], [part: 'order', result: null]]]
     }
 
     // A native restore rebuilds with no changes and no before-health, so it has no per-change results and no lock.
@@ -1937,10 +1908,10 @@ class NativeDocumentsSpec extends ToolSpecBase {
     }
 
     def 'an expression or Required Expression naming a condition whose device is gone is refused before the backup (#part)'() {
-        given: "condition 4's device picker lost its device; no label marks it yet, since nothing uses it"
+        given: "condition 4's device is gone, so Rule Machine draws it empty"
         def backups = backupsOn()
         nativeState.inUseConds = []
-        statusSettings = [[name: 'rDev_4', type: 'capability.switch', value: null, deviceIdsForDeviceList: [], deviceList: null]]
+        lineTexts['conditionLabelN:4:false'] = ''
         when:
         def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [change]])
         then:
@@ -1956,11 +1927,10 @@ class NativeDocumentsSpec extends ToolSpecBase {
     }
 
     def 'an action naming a condition whose device is gone is refused before the backup, so an earlier variable never lands (#label)'() {
-        given: "condition 4's device picker lost its device; unless inUse, no label marks it yet, since nothing uses it"
+        given: "condition 4's device is gone, so Rule Machine draws it empty, used or not"
         def backups = backupsOn()
         nativeState.inUseConds = inUse
-        if (inUse) labels.condition = marker('Condition')
-        statusSettings = [[name: 'rDev_4', type: 'capability.switch', value: null, deviceIdsForDeviceList: [], deviceList: null]]
+        lineTexts['conditionLabelN:4:false'] = ''
         when:
         def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [
             [part: 'variable', value: [operation: 'create', name: 'v17a', type: 'integer', value: 1]]] + batch])
@@ -1981,13 +1951,12 @@ class NativeDocumentsSpec extends ToolSpecBase {
     // Live: [create a local, edit action 1 without a condition key] on an action gated on a condition whose device was
     // deleted wrote the local, rolled the action back and reported partial:true.
     def 'an action edit that keeps its gate on a gone condition is refused before the backup, so an earlier variable never lands (#label)'() {
-        given: "action 3 is gated on condition 4, whose device picker lost its device"
+        given: "action 3 is gated on condition 4, whose device is gone"
         def backups = backupsOn()
         nativeState.inUseConds = ['4']
-        labels.condition = marker('Condition')
         nativeState.actions = ['3': gated, '1': [method: 'getLogMsg']]
         nativeState.capabsfalse = ['4': 'Switch is on', '2': 'two']
-        statusSettings = [[name: 'rDev_4', type: 'capability.switch', value: null, deviceIdsForDeviceList: [], deviceList: null]]
+        lineTexts['conditionLabelN:4:false'] = ''
         when:
         def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [
             [part: 'variable', value: [operation: 'create', name: 'lvB', type: 'integer', value: 1]], edit]])
@@ -2036,7 +2005,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
     }
 
     def 'a batch that gives a gone condition a device again may then name it in the Required Expression'() {
-        given: "condition 4's device picker lost its device"
+        given: "condition 4's device is gone"
         Map marked = [inUse: [], emptied: ['4']]
         def repair = [part: 'condition', value: [id: '4', capability: 'Switch', fields: [
             [name: 'rDev_#', type: 'capability.switch', value: ['789']], [name: 'state_#', type: 'enum', value: 'on']]]]
@@ -2062,12 +2031,10 @@ class NativeDocumentsSpec extends ToolSpecBase {
     }
 
     def 'a repair whose device does not take fails at the condition, before the Required Expression that names it is sent'() {
-        given: "condition 4's device picker lost its device, and the condition write reports success but leaves it empty"
+        given: "condition 4's device is gone, and the condition write reports success but leaves it so"
         backupsOn()
         nativeState.inUseConds = []
-        Map picker = [name: 'rDev_4', type: 'capability.switch', value: null, deviceIdsForDeviceList: [], deviceList: null]
-        statusSettings = [picker]
-        hubGet.register('/installedapp/settings/42') { q -> JsonOutput.toJson([settings: [picker]]) }
+        lineTexts['conditionLabelN:4:false'] = ''
         script.metaClass._nmUpsertCondition = { Long id, boolean trigger, Map value -> events << 'condition'; [success: true, id: '4', partial: false] }
         script.metaClass._nmSetRequired = { Long id, List tokens -> events << 'required'; [success: true] }
         def repair = [part: 'condition', value: [id: '4', capability: 'Switch', fields: [
@@ -2126,7 +2093,6 @@ class NativeDocumentsSpec extends ToolSpecBase {
         script.metaClass._nrHandle = { Long id ->
             def child = new NativeDocumentChild(events, lifecycle, nativeState.allLocalVars, typedSettings)
             child.brokenCheck = { -> spec.events.any { it instanceof Map && it.path == '/installedapp/update/json' } }
-            child.labelText = { String kind -> '' }
             child.stateOf = { -> spec.nativeState }
             child
         }
@@ -2336,52 +2302,183 @@ class NativeDocumentsSpec extends ToolSpecBase {
         !events.contains('pausRule') && !events.contains('stopRule')
     }
 
-    def 'repairing one id-less marked row and adding another of the same kind is caught by its text'() {
-        given: "one action gated on a marked condition before the write, a different one after it"
-        labels.action = { -> 'IF (' + marker('Condition') + (events.contains('action') ? ") Log: 'second'" : ") Log: 'first'") }
-        nativeState.inUseConds = ['4']
-        when:
-        def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
-        then:
-        !result.success
-        result.partial
-        result.error.contains("The write adds rows Rule Machine marks broken: action ('IF (**Broken Condition**) Log: 'second'')")
-        result.brokenRowsBefore == [[kind: 'action', id: null, text: "IF (**Broken Condition**) Log: 'first'"]]
-        result.note.startsWith('Every change was written, but a check after the write failed, so Done was not pressed. Do not send the changes again')
-    }
-
-    def 'moving an action off a marked condition keeps that condition marked without an id, which is not a new row'() {
-        given: "before the write the action is gated on marked condition 4; after it nothing uses 4 (Rule Machine's list is rebuilt by the labels)"
-        labels.condition = { -> if (events.contains('action')) nativeState.inUseConds = []; marker('Condition') }
-        labels.action = { -> events.contains('action') ? "Log: 'moved'" : 'IF (' + marker('Condition') + ") Log: 'gated'" }
-        nativeState.inUseConds = ['4']
-        nativeState.actions = ['3': [method: 'getLogMsg', cond: '4'], '1': [method: 'getLogMsg']]
-        Map picker = [name: 'rDev_4', type: 'capability.switch', value: null, deviceIdsForDeviceList: [], deviceList: null]
-        statusSettings = [picker]
-        hubGet.register('/installedapp/settings/42') { q -> JsonOutput.toJson([settings: [picker]]) }
+    def 'a marked row whose live value changes during the write is not a new row'() {
+        given: "live: Rule Machine draws a condition's current result in a span of its own"
+        lineTexts['thisActionLabel:3'] = { -> 'IF (' + marker('Condition') + "<span class='text-hubitat-warning'> ${events.contains('action') ? 'TRUE' : 'FALSE'}</span>) Log: 'gated'\n" }
         when:
         def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
         then:
         result.success == true
-        result.brokenRowsBefore == [[kind: 'condition', id: '4', setting: 'rDev_4', text: 'Switch is on'], [kind: 'action', id: null, text: "IF (**Broken Condition**) Log: 'gated'"]]
     }
 
-    def 'an update reads the rule labels once before its write and runs no second health check for its read-back'() {
+    def 'an update that marks an action while another is disabled fails after the write'() {
+        given:
+        nativeState.disabledActions = ['3']
+        lineTexts = ['thisActionLabel:3': "<span class='text-hubitat-danger'><i>Log: 'off'\n</i></span>",
+                     'thisActionLabel:1': { -> events.contains('action') ? 'IF (' + marker('Condition') + ") Log: 'gated'\n" : "Log: 'gated'\n" }]
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
+        then:
+        !result.success
+        result.error.contains('The write adds rows Rule Machine marks broken: action 1')
+    }
+
+    def 'moving an action off a marked condition leaves that condition marked, which is not a new row'() {
+        given: "before the write the action is gated on marked condition 4; after it nothing uses 4"
+        lineTexts = ['conditionLabelN:4:false': '', 'thisActionLabel:3': { -> events.contains('action') ? "Log: 'moved'" : 'IF (' + marker('Condition') + ") Log: 'gated'" }]
+        nativeState.inUseConds = ['4']
+        nativeState.actions = ['3': [method: 'getLogMsg', cond: '4'], '1': [method: 'getLogMsg']]
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
+        then:
+        result.success == true
+        result.brokenRowsBefore == [[kind: 'condition', id: '4', text: ''], [kind: 'action', id: '3', text: 'IF (' + marker('Condition') + ") Log: 'gated'"]]
+    }
+
+    def 'an update checks each rule line once before its write and runs no second health check for its read-back'() {
         given:
         int labelReads = 0
         def spec = this
         script.metaClass._nrHandle = { Long id ->
             def child = new NativeDocumentChild(events, lifecycle, nativeState.allLocalVars, typedSettings)
-            child.labelText = { String kind -> if (kind == 'trigger') labelReads++; '' }
+            child.lineText = { String method, List args -> if (args == ['5', true]) labelReads++; 'drawn' }
             child.stateOf = { -> spec.nativeState }
             child
         }
         when:
         def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange(), [part: 'delete', value: [part: 'condition', id: '4']]], confirm: true])
-        then: 'one read for the health check before the write (the batch check reuses it), one for the check after it'
+        then: 'one read for the health check before the write (the batch check reuses it), one for the check after it and one for the returned document'
         result.success == true
-        labelReads == 2
+        labelReads == 3
         !result.document.containsKey('health')
+    }
+
+    // Rule Machine saves a line's text only when the line is edited, so after a device rename the saved strings are stale.
+    private void staleRule() {
+        nativeState.actions = ['3': [method: 'getLogMsg', indent: 0], '1': [method: 'getLogMsg', indent: 1, label: 'Log: Old name']]
+        nativeState.capabsfalse = ['4': 'Old name is on']
+        nativeState.capabstrue = ['5': 'Old name turns on']
+        lineTexts = ['conditionLabelN:4:false': 'New name is on', 'conditionLabelN:5:true': 'New name turns on',
+                     'thisActionLabel:3': 'On: New name', 'thisActionLabel:1': "\tLog: 'New name'"]
+    }
+
+    def 'a read takes each line text from Rule Machine, not the saved strings'() {
+        given:
+        staleRule()
+        when:
+        def document = script.toolGetRuleDocument([ruleId: 42, sections: ['actions', 'conditions', 'triggers']])
+        then:
+        document.conditions == ['4': 'New name is on']
+        document.triggers == ['5': 'New name turns on']
+        document.actions == [[id: '3', label: 'On: New name', value: [method: 'getLogMsg', indent: 0]],
+                             [id: '1', label: "\tLog: 'New name'", value: [method: 'getLogMsg', indent: 1]]]
+        nativeState.actions['1'].label == 'Log: Old name'
+        labelCalls.findAll { it[0] == 'conditionLabelN' } as Set == [['conditionLabelN', '4', false], ['conditionLabelN', '5', true]] as Set
+        labelCalls.findAll { it[0] == 'thisActionLabel' }.takeRight(2) == [['thisActionLabel', '3'], ['thisActionLabel', '1']]
+    }
+
+    def 'a page of the actions labels every action in order, and keeps the nesting tab Rule Machine draws'() {
+        given:
+        staleRule()
+        when:
+        def page = script.toolGetRuleDocument([ruleId: 42, sections: ['actions'], cursor: '1', limit: 1])
+        then:
+        page.actions == [[id: '1', label: "\tLog: 'New name'", value: [method: 'getLogMsg', indent: 1]]]
+        labelCalls.takeRight(2) == [['thisActionLabel', '3'], ['thisActionLabel', '1']]
+    }
+
+    def 'each line comes back as Rule Machine draws it: markup, nesting tab, line break, a name that holds tags, and nothing for a gone device'() {
+        given: 'the live shape of a disabled action: a danger span around an italic line that ends in a line break'
+        staleRule()
+        lineTexts['thisActionLabel:3'] = "<span class='text-hubitat-danger'><i>Off: New name\n</i></span>"
+        lineTexts['thisActionLabel:1'] = "\t<span class='text-hubitat-danger'><i>Log: 'New name'\n</i></span>"
+        lineTexts['conditionLabelN:4:false'] = "Fan <b>Office</b> <Den>(<span class='text-color'>on</span>) is < 70 "
+        lineTexts['conditionLabelN:5:true'] = ''
+        when:
+        def document = script.toolGetRuleDocument([ruleId: 42, sections: ['actions', 'conditions', 'triggers']])
+        then:
+        document.actions*.label == [lineTexts['thisActionLabel:3'], lineTexts['thisActionLabel:1']]
+        document.conditions == ['4': lineTexts['conditionLabelN:4:false']]
+        document.triggers == ['5': lineTexts['conditionLabelN:5:true']]
+    }
+
+    @spock.lang.Unroll
+    def 'a line Rule Machine gives no text for (#drawn) returns no text, never the stored one'() {
+        given:
+        staleRule()
+        ['conditionLabelN:4:false', 'conditionLabelN:5:true', 'thisActionLabel:3', 'thisActionLabel:1'].each {
+            lineTexts[it] = drawn == 'a failure' ? { -> throw new IllegalStateException('disabled') } : null
+        }
+        when:
+        def document = script.toolGetRuleDocument([ruleId: 42, sections: ['actions', 'conditions', 'triggers']])
+        then:
+        document.success == null
+        document.conditions == ['4': null]
+        document.triggers == ['5': null]
+        document.actions == [[id: '3', value: [method: 'getLogMsg', indent: 0]], [id: '1', value: [method: 'getLogMsg', indent: 1]]]
+        !JsonOutput.toJson(document).contains('Old name')
+        where:
+        drawn << ['null', 'a failure']
+    }
+
+    @spock.lang.Unroll
+    def 'a paged revision of #section survives a device event or rename, and changes when the stored rows do'() {
+        given:
+        staleRule()
+        Map read = [ruleId: 42, sections: [section], cursor: '', limit: 1]
+        when:
+        String first = script.toolGetRuleDocument(read).page.revision
+        lineTexts.keySet().toList().each { lineTexts[it] = 'IF (Newer name(on) is on(T) [TRUE]) THEN' }
+        String afterEvent = script.toolGetRuleDocument(read).page.revision
+        edit.call(nativeState)
+        String afterEdit = script.toolGetRuleDocument(read).page.revision
+        then:
+        first ==~ /[0-9a-f]{64}/
+        afterEvent == first
+        afterEdit != first
+        where:
+        section      | edit
+        'actions'    | { state -> state.actionList = state.actionList.reverse() }
+        'conditions' | { state -> state.capabsfalse = ['4': 'Old name is off'] }
+        'triggers'   | { state -> state.capabstrue = ['5': 'Old name turns on', '6': 'Other turns on'] }
+    }
+
+    def 'a settings-only read draws each line once, for its health'() {
+        when:
+        def document = script.toolGetRuleDocument([ruleId: 42, sections: ['settings']])
+        then:
+        document.settings*.name as Set == ['count', 'flag'] as Set
+        labelCalls.size() == 4 && labelCalls.unique(false).size() == 4
+    }
+
+    def 'a Button Rule read takes its trigger text from Rule Machine, where the saved text is blank'() {
+        given:
+        script.metaClass.getAppByAppId = { Long id -> [id: 42L, parentAppId: 28L, appType: [namespace: 'hubitat', name: 'Button Rule-5.1'], installed: true] }
+        nativeState = [buttonRule: true, isButtonRule: true, trigDevs: ['7'], capabstrue: ['1': ' '], actionList: [], actions: [:]]
+        def spec = this
+        script.metaClass._nrHandle = { Long id ->
+            def child = new NativeDocumentButtonChild(events, lifecycle, nativeState, typedSettings)
+            child.lineText = { String method, List args -> spec.labelCalls << ([method] + args); method == 'conditionLabelN' && args == ['1', true] ? 'Btn button 1 pushed' : null }
+            child
+        }
+        when:
+        def document = script.toolGetRuleDocument([ruleId: 42, sections: ['triggers']])
+        then:
+        document.triggers == ['1': 'Btn button 1 pushed']
+        nativeState.capabstrue == ['1': ' ']
+    }
+
+    def 'a write returns its document with Rule Machine line text'() {
+        given:
+        staleRule()
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
+        then:
+        result.success == true
+        result.document.conditions == ['4': 'New name is on']
+        result.document.triggers == ['5': 'New name turns on']
+        result.document.actions*.label == ['On: New name', "\tLog: 'New name'"]
+        !result.document.actions[1].value.containsKey('label')
     }
 
     def 'a broken health result does not fail the document read'() {
@@ -3150,15 +3247,15 @@ class NativeDocumentsSpec extends ToolSpecBase {
     }
 
     def 'an unrelated edit succeeds while an action Rule Machine marked before the write stays marked, and typed text is no marker (#markup)'() {
-        given: 'action 1 is gated by condition 4, whose label Rule Machine can no longer draw'
+        given: 'action 1, gated by condition 4, carries the marker'
         nativeState.actions['1'] = [method: 'getLogMsg', cond: 4]
         nativeState.inUseConds = ['4']
-        labels.action = "IF (${markup}) Log: 'gated'".toString()
+        lineTexts['thisActionLabel:1'] = "IF (${markup}) Log: 'gated'".toString()
         when:
         def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
         then:
         result.success == true
-        result.brokenRowsBefore == (marked ? [[kind: 'action', id: null, text: "IF (**Broken Condition**) Log: 'gated'"]] : null)
+        result.brokenRowsBefore == (marked ? [[kind: 'action', id: '1', text: lineTexts['thisActionLabel:1']]] : null)
         where:
         markup                                                        | marked
         "<span class='text-hubitat-danger'>**Broken Condition**</span>" | true
@@ -3442,13 +3539,13 @@ class NativeDocumentChild {
     Map typedSettings
     NativeDocumentChild(List events, Map lifecycle, Map locals = [:], Map typedSettings = [:]) { this.events = events; this.lifecycle = lifecycle; this.locals = locals; this.typedSettings = typedSettings }
     Closure brokenCheck = { -> false }
-    // Rule Machine's own label methods (the text its page shows, markers included) and its state, where its label
-    // code keeps inUseConds.
-    Closure labelText = { String kind -> '' }
+    // Rule Machine's own state, where its label code keeps inUseConds.
     Closure stateOf = { -> [:] }
-    Object triggerLabel() { labelText('trigger') }
-    Object conditionLabel() { labelText('condition') }
-    Object actionLabel() { labelText('action') }
+    Object actionLabel() { null }
+    // The per-line label methods the rule's editor calls: conditionLabelN(id, true) draws a trigger, (id, false) a condition.
+    Closure lineText = { String method, List args -> "${method} ${args[0]}".toString() }
+    Object conditionLabelN(Object id, Object trigger) { lineText('conditionLabelN', [id, trigger]) }
+    Object thisActionLabel(Object id) { lineText('thisActionLabel', [id]) }
     Object getState() { stateOf() }
     Object getSetting(String name) { typedSettings.get(name) }
     String getSettingType(String name) { typedSettings.containsKey(name) ? 'enum' : null }
