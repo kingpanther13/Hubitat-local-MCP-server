@@ -6348,7 +6348,7 @@ class TestRunner:
         # A layout field the hub answers with success and does not store is reported as a failure.
         not_stored = self.client.call_tool_failure("hub_manage_dashboards", {"tool": "hub_update_dashboard", "args": {
             "dashboardId": dash_id, "setOptions": {"tempScale": "C" if layout_before_typo.get("tempScale") == "F" else "F"}}})
-        assert "did not store tempScale" in str(not_stored.get("error")), f"the ignored field was not named: {not_stored}"
+        assert "its own value for tempScale" in str(not_stored.get("error")), f"the ignored field was not named: {not_stored}"
 
         self._overlapping_legacy_updates(dash_id)
         self._legacy_tile_editor_keys(dash_id)

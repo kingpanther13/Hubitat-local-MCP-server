@@ -412,7 +412,7 @@ private Map _applyEasyCreateIgnoredSettings(Map created, Map q) {
         }
     }
     if (failure == null) return _warnDroppedNavigation(created + (off ? [offAfterCreate: off] : [:]), q.navigationSelection)
-    def warnings = (created.warnings ?: []) + ["The dashboard was created, but ${ignored.join(' and ')} did not take effect: the hub's create ignores ${ignored.size() == 1 ? 'it' : 'them'}, and the follow-up update that sets ${ignored.size() == 1 ? 'it' : 'them'} failed (${failure}). Set ${ignored.size() == 1 ? 'it' : 'them'} with hub_update_dashboard."]
+    def warnings = (created.warnings ?: []) + ["The dashboard was created, but ${ignored.join(' and ')} may not have taken effect: the hub's create ignores ${ignored.size() == 1 ? 'it' : 'them'}, and the follow-up update that sets ${ignored.size() == 1 ? 'it' : 'them'} failed (${failure}). Set ${ignored.size() == 1 ? 'it' : 'them'} with hub_update_dashboard."]
     return created + [warnings: warnings]
 }
 
@@ -658,11 +658,13 @@ private Map _copyLegacyDashboard(String sourceId, Map src, String name) {
     def newId = created.id.toString()
     def status = _dashboardStatus(newId)
     String saveError
+    List notStored = []
     if (status?.legacy == true && status.accessToken) {
         try {
             def post = _legacyLayoutPost(newId, status.accessToken, new LinkedHashMap(src.layout as Map))
             if (!post.sent) saveError = "Could not mint a dashboard requestToken (the dashboard page render failed), so the layout was not saved."
             else if (post.saved == null) saveError = "the layout endpoint did not echo a saved layout (outcome unconfirmed)"
+            else notStored = _layoutFieldsNotStored(src.layout as Map, post.saved as Map)
         } catch (Exception e) { saveError = e.message }
     } else {
         saveError = "the new dashboard's access token was unreadable"
@@ -670,13 +672,15 @@ private Map _copyLegacyDashboard(String sourceId, Map src, String name) {
     if (saveError) {
         return [success: false, id: newId, sourceId: sourceId, type: "legacy",
                 error: "Copy ${newId} was created but its layout could not be written: ${saveError}",
-                note: "Re-apply with hub_update_dashboard(dashboardId=${newId}, layout=<the layout from hub_get_dashboard(dashboardId=${sourceId})>)."]
+                note: "Re-apply with hub_update_dashboard(dashboardId=${newId}, layout=<the layout from hub_get_dashboard(dashboardId=${sourceId})>). ${_notStoredHelp()}"]
     }
     def out = [success: true, id: newId, sourceId: sourceId, type: "legacy",
                message: "Copied legacy dashboard ${sourceId} with its devices and layout into a new dashboard (${newId})."]
     if (created.name) out.name = created.name
     // A copy that landed with caveats (e.g. device authorization didn't take) must say so.
-    if (created.warnings) out.warnings = created.warnings
+    def warnings = (created.warnings ?: []) as List
+    if (notStored) warnings << "The copy did not take ${notStored.join(', ')} from the source. ${_notStoredHelp()}".toString()
+    if (warnings) out.warnings = warnings
     return out
 }
 
@@ -806,6 +810,7 @@ private Map _updateLegacyDashboard(String id, Map status, Map args) {
             newLayout = new LinkedHashMap(args.layout as Map)
             // A wholesale save can repair a layout that cannot be read, so it goes ahead unchecked then.
             if (current != null) _requireKnownKeys(newLayout, "layout", "key", _legacyLayoutKeys(current))
+            else warnings << "The current layout could not be read, so the keys of the layout sent were not checked."
         } else {
             if (current == null) {
                 return failed("Could not read the current layout to apply the edits. Nothing was changed.", "Retry; if it persists, check hub connectivity." + _lanAccessHint(status))
@@ -857,21 +862,37 @@ private Map _updateLegacyDashboard(String id, Map status, Map args) {
         }
         Map saved = post.saved
         if (saved == null) return failed("The layout endpoint did not echo a saved layout; outcome unconfirmed.", "Verify with hub_get_dashboard." + wholeLayout + _lanAccessHint(status))
-        // The hub keeps some layout fields as app settings: it ignores them here and still answers with success.
-        def sent = (hasWholesale ? newLayout : (args.setOptions ?: [:])).findAll { k, v -> !(k in ["tiles", "name"]) && v?.toString() != _appConfigRedactedMarker() }
-        def ignored = sent.findAll { k, v -> saved.get(k) != v && saved.get(k)?.toString() != v?.toString() }.keySet()
-        if (ignored) {
-            return failed("The hub did not store ${ignored.join(', ')}: a layout save cannot change ${ignored.size() == 1 ? 'it' : 'them'}. The rest of this update was applied.",
-                "Set ${ignored.size() == 1 ? 'it' : 'them'} on the dashboard's app page in the hub UI, or leave ${ignored.size() == 1 ? 'it' : 'them'} as hub_get_dashboard returns.")
-        }
         // One entry per op, in the order they are applied within the single save.
         applied.addAll(hasWholesale ? ["layout"] : ["removeTileIds", "updateTiles", "addTiles", "setOptions"].findAll { it in granular })
         out.tileCount = saved.tiles.size()
         out.layout = saved
+        def notStored = _layoutFieldsNotStored(hasWholesale ? newLayout : (args.setOptions ?: [:]), saved)
+        if (notStored) {
+            out.success = false
+            out.error = "The hub kept its own value for ${notStored.join(', ')}. The rest of this update was applied."
+            out.note = _notStoredHelp()
+        }
+        if (hasWholesale && !hasName && newLayout.name != null && newLayout.name?.toString() != saved.name?.toString()) {
+            warnings << "layout.name was ignored: the dashboard name is its app label; pass the top-level name arg to change it."
+        }
     }
     out.applied = applied
     if (warnings) out.warnings = warnings
     return out
+}
+
+// The hub keeps some layout fields elsewhere: a layout save ignores them and still answers with success, echoing
+// its own values. A masked PIN counts as stored when the dashboard has one.
+private List _layoutFieldsNotStored(Map sent, Map saved) {
+    return sent.findAll { k, v ->
+        if (k in ["tiles", "name"]) return false
+        def kept = saved.get(k)
+        return v?.toString() == _appConfigRedactedMarker() ? !kept : (kept != v && kept?.toString() != v?.toString())
+    }.keySet() as List
+}
+
+private String _notStoredHelp() {
+    return "The PINs, lanRefresh and readOnly are set on the dashboard's app page in the hub UI, and tempScale follows the hub's temperature scale. For any other field, the hub did not accept the value."
 }
 
 // Apply the granular ops to a copy of the current layout: removals, then updates, then adds, then

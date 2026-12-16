@@ -2388,13 +2388,16 @@ class ToolDashboardSpec extends ToolSpecBase {
 
         then:
         r.success == false
-        r.error.contains('did not store tempScale:')
+        r.error == 'The hub kept its own value for tempScale. The rest of this update was applied.'
         r.note.contains("the dashboard's app page")
+        r.applied == applied
+        r.layout.cols == 5
+        r.warnings == warnings
 
         where:
-        label        | edit
-        'setOptions' | [setOptions: [tempScale: 'C', cols: 5]]
-        'layout'     | [layout: LEGACY_LAYOUT + [tempScale: 'C', cols: 5]]
+        label        | edit                                                                                      | applied                     | warnings
+        'setOptions' | [setOptions: [tempScale: 'C', cols: 5], removeTileIds: [99]]                              | ['removeTileIds', 'setOptions'] | ['removeTileIds: no tile with id 99 (already removed?); skipped.']
+        'layout'     | [layout: LEGACY_LAYOUT + [tempScale: 'C', cols: 5]]                                       | ['layout']                  | null
     }
 
     def "update legacy: a layout sent back with its PINs masked is saved as a success"() {
@@ -2418,6 +2421,42 @@ class ToolDashboardSpec extends ToolSpecBase {
         read.layout.modesPin == '***redacted (password)***'
         r.success == true
         r.layout.modesPin == '***redacted (password)***'
+    }
+
+    def "update legacy: a masked PIN sent to a dashboard that has none is named, and a changed layout.name is warned about"() {
+        given: 'the hub keeps its own PIN fields and stamps the app label as the name'
+        enableWrite()
+        registerLegacyStatus('700')
+        registerLegacyLayout('700', LEGACY_LAYOUT)
+        script.metaClass.hubInternalPostJson = { String p, String body, int t = 420, boolean r = false, Map q = null ->
+            new JsonSlurper().parseText(body) + [hsmPin: '', name: 'Kitchen']
+        }
+
+        when:
+        def r = script.toolUpdateDashboard([dashboardId: '700', layout: LEGACY_LAYOUT + [hsmPin: '***redacted (password)***', name: 'Downstairs']])
+
+        then:
+        r.success == false
+        r.error.contains('its own value for hsmPin.')
+        r.warnings.size() == 1
+        r.warnings[0].startsWith('layout.name was ignored')
+    }
+
+    def "update legacy: a wholesale layout over one that cannot be read is saved, with a warning that its keys were not checked"() {
+        given:
+        enableWrite()
+        registerLegacyStatus('700')
+        registerLegacyMint('700')
+        hubGet.register('/apps/api/700/dashboard/700/layout') { params -> '' }
+        def posts = captureLayoutPosts()
+
+        when:
+        def r = script.toolUpdateDashboard([dashboardId: '700', layout: LEGACY_LAYOUT + [columns: 6]])
+
+        then:
+        r.success == true
+        posts.size() == 1
+        r.warnings == ['The current layout could not be read, so the keys of the layout sent were not checked.']
     }
 
     def "update legacy: a wholesale layout refuses an unknown key before any write"() {
@@ -2851,14 +2890,18 @@ class ToolDashboardSpec extends ToolSpecBase {
             JsonOutput.toJson([legacyRow(700, 'Studio', [deviceIds: [16, 4]])])
         }
         registerLegacyStatus('700', [label: 'Studio', deviceIds: [16, 4]])
-        registerLegacyLayout('700', LEGACY_LAYOUT)
+        registerLegacyLayout('700', LEGACY_LAYOUT + [hsmPin: 'b59c67bf196a4758191e42f76670ceba', lanRefresh: 7])
         registerLegacyParent(21)
         stubCreateChild('880')
         captureFormPosts()
         // the copy probes legacy:true with its own token + mint page so the source layout can be saved into it
         registerLegacyStatus('880', [accessToken: 'tok-880', label: 'Studio (copy)'])
         registerLegacyMint('880')
-        def posts = captureLayoutPosts()
+        def posts = []
+        script.metaClass.hubInternalPostJson = { String p, String body, int t = 420, boolean r = false, Map q = null ->
+            posts << [body: new JsonSlurper().parseText(body), query: q]
+            return posts[-1].body + LEGACY_LAYOUT.subMap(['hsmPin', 'lanRefresh'])
+        }
 
         when:
         def r = script.toolCreateDashboard([sourceId: '700'])
@@ -2869,6 +2912,10 @@ class ToolDashboardSpec extends ToolSpecBase {
         r.id == '880'
         r.type == 'legacy'
         r.message.toLowerCase().contains('copied')
+
+        and: 'the fields the hub keeps elsewhere did not follow, and the result names them'
+        r.warnings.size() == 1
+        r.warnings[0].startsWith('The copy did not take hsmPin, lanRefresh from the source.')
 
         and: "the source's layout was posted to the new dashboard, authorized by the copy's own token"
         posts.size() == 1
@@ -3614,7 +3661,7 @@ class ToolDashboardSpec extends ToolSpecBase {
         r.id == '777'
         !r.containsKey('offAfterCreate')
         r.warnings.size() == 1
-        r.warnings[0].startsWith('The dashboard was created, but showEdit did not take effect')
+        r.warnings[0].startsWith('The dashboard was created, but showEdit may not have taken effect')
         !r.warnings[0].contains('showNavigation')
         r.warnings[0].contains('hub_update_dashboard')
 
