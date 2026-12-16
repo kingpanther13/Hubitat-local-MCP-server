@@ -12,6 +12,7 @@ import http.client
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -421,9 +422,9 @@ def fetch_published(url, *, attempts=30, interval=10):
         time.sleep(interval)
 
 
-def endpoints():
+def endpoints(transport=None):
     cache = Path(os.environ["RUNNER_TEMP"], "watchdog-v3-1-endpoint") if os.environ.get("RUNNER_TEMP") else None
-    transport = Transport()
+    transport = transport or Transport()
     mcp = os.environ["MCP_URL"]
     return transport, resolve_v3_url(transport, mcp, os.environ["WATCHDOG_URL"], cache), mcp
 
@@ -519,27 +520,70 @@ def purge_fixtures(transport, v3, *, interval=15, attempts=60):
     raise HubError("The fixture purge did not report a finished sweep in time")
 
 
+TEST_PROCESS_RE = r"tests/(e2e|sdk_conformance)_test\.py"
+
+
+def _test_pids():
+    found = subprocess.run(["pgrep", "-f", TEST_PROCESS_RE], capture_output=True, text=True, check=False)
+    if found.returncode not in (0, 1):  # 1: no match
+        raise OSError(f"pgrep exited {found.returncode}")
+    return [int(pid) for pid in found.stdout.split() if int(pid) != os.getpid()]
+
+
+def stop_test_processes(*, interrupt_s=15, terminate_s=5):
+    """Stop a test run the cancel left running before the purge starts, so it creates nothing the
+    purge has already passed over. A step that does not exec its suite leaves one: the runner signals
+    only the step's own process. SIGINT first, so the suite's own cleanup runs; then SIGTERM, then
+    SIGKILL."""
+    if not _test_pids():
+        log("No test process was left running after the cancel.")
+        return
+    for sig, wait_s in ((signal.SIGINT, interrupt_s), (signal.SIGTERM, terminate_s), (signal.SIGKILL, 0)):
+        pids = _test_pids()
+        if not pids:
+            return
+        log(f"Stopping {len(pids)} test process(es) still running after the cancel ({sig.name}).")
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        until = time.monotonic() + wait_s
+        while _test_pids() and time.monotonic() < until:
+            time.sleep(0.5)
+    if _test_pids():
+        log("::warning::A test process survived SIGKILL; it may still write while the purge runs.")
+
+
+def cancelled_teardown():
+    """Best effort, never fails: the next run's prepare step releases anything left. Calls stop 110 s
+    after this starts. With the sleeps that still fits the step's 3-minute timeout, and leaves the
+    lease release its share of the five minutes GitHub gives a cancelled job."""
+    transport = Transport(timeout=20)
+    transport.deadline = time.monotonic() + 110
+    try:
+        stop_test_processes()
+    except OSError as error:
+        log(f"::warning::Could not stop the test processes the cancel left running: {error}")
+    try:
+        transport, v3, _mcp = endpoints(transport)
+        clear_hold(transport, v3, interval=5, attempts=3,
+                   settle=lambda t, url: wait_until_settled(t, url, interval=5, attempts=4))
+        if purge_fixtures(transport, v3, interval=5, attempts=4).get("success") is not True:
+            log("::warning::The purge reported failures; the fixtures were left for the next run.")
+    except (HubError, ToolError, Unreadable) as error:
+        log(f"::warning::The hold or the fixtures were left for the next run: {error}")
+    except (OSError, ValueError, KeyError):
+        log("::warning::The watchdog did not answer; the hold and the fixtures were left for the next run.")
+
+
 def command_teardown(args):
     """Release the run's hold and purge its fixtures. The PR's package stays installed: the next
     run installs over it, and install-main restores main on demand."""
-    transport, v3, _mcp = endpoints()
     if args.cancelled:
-        # GitHub ends a cancelled job after about five minutes and the lease release still has to
-        # fit, so be quick and leave anything unfinished to the next run's prepare step.
-        transport.timeout = 20
-        # Calls stop at 110 s; with the sleeps below the worst case stays under the step's 3-minute
-        # timeout, so the warning always prints.
-        transport.deadline = time.monotonic() + 110
-        try:
-            clear_hold(transport, v3, interval=5, attempts=3,
-                       settle=lambda t, url: wait_until_settled(t, url, interval=5, attempts=4))
-            if purge_fixtures(transport, v3, interval=5, attempts=4).get("success") is not True:
-                log("::warning::The purge reported failures; the fixtures were left for the next run.")
-        except (HubError, ToolError, Unreadable) as error:
-            log(f"::warning::The hold or the fixtures were left for the next run: {error}")
-        except OSError:
-            log("::warning::The watchdog did not answer; the hold and the fixtures were left for the next run.")
+        cancelled_teardown()
         return
+    transport, v3, _mcp = endpoints()
     clear_hold(transport, v3)
     purged = purge_fixtures(transport, v3)
     if purged.get("success") is not True:
