@@ -2062,6 +2062,27 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         new groovy.json.JsonSlurper().parseText(result.jsonContent.replace('\\\\', '\\')).appData['100'].appSettings*.value == values
     }
 
+    def "an export whose access token the reply hides says to import the saved file"() {
+        given:
+        def cloner = fakeCloner()
+        settingsMap.redactAccessTokens = hide
+        cloner.export = FakeAppCloner.exportOf(100, 'http://x/?access_token=abc')
+        script.metaClass.uploadHubFile = { String fn, byte[] bytes -> }
+
+        when:
+        def result = script.toolExportNativeApp([appId: 100] + args)
+
+        then:
+        result.success == true
+        result.note.contains(expected)
+
+        where:
+        hide  | args               || expected
+        true  | [:]                || 'Export again with saveAs'
+        true  | [saveAs: 'x.json'] || 'Pass the saved file'
+        false | [:]                || 'Pass jsonContent'
+    }
+
     def "hub_export_native_app fails on a file that is not JSON"() {
         given:
         def cloner = fakeCloner()
@@ -2117,15 +2138,15 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         def result = script.toolDeleteNativeApp([appId: 100, stateOnly: true, confirm: true])
 
         then:
-        result.note.contains('brings the state back') == restores
-        result.note.contains('settings only') == !restores
+        result.note.contains(restores)
 
         where:
-        namespace | type              || restores
-        'hubitat' | 'Rule-5.1'        || true
-        'hubitat' | 'Button Rule-5.1' || true
-        'hubitat' | 'Notifier'        || false
-        'someone' | 'Rule-5.1'        || false
+        namespace | type                  || restores
+        'hubitat' | 'Rule-5.1'            || 'brings the state back'
+        'hubitat' | 'Button Rule-5.1'     || 'brings the state back'
+        'hubitat' | 'Visual Rule Builder' || "brings the rule's definition back"
+        'hubitat' | 'Notifier'            || 'settings only'
+        'someone' | 'Rule-5.1'            || 'settings only'
     }
 
     def "stateOnly clears nothing when its backup fails"() {

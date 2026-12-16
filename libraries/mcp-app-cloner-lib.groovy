@@ -252,6 +252,9 @@ def toolExportNativeApp(args) {
     }
     Map result = [success: true, sourceAppId: appId, sourceLabel: source.label?.toString() ?: "app-${appId}".toString(),
                   contentLength: json.length(), jsonContent: json, note: "Pass jsonContent to hub_import_native_app to create the app again. ${leftover.note ?: ''}".toString().trim()]
+    // The response hides access tokens after this returns, and an import refuses the marker.
+    if (_redactsAccessTokens() && _isRedactionMarker(_redactAccessTokens(json)))
+        result.note = "jsonContent has an access token hidden, so it cannot be imported. ${saveAs ? 'Pass the saved file to hub_import_native_app as fromFile' : 'Export again with saveAs, then import that file with fromFile'}. ${leftover.note ?: ''}".toString().trim()
     if (saveAs) {
         try {
             uploadHubFile(saveAs, json.getBytes("UTF-8"))
@@ -789,7 +792,7 @@ private Map _rmRestoreNativeEdit(Map snapshot, String sourceBackupKey) {
     if (target.disabled == true) throw new IllegalArgumentException('Enable the native rule before restoring its configuration')
     Map expectedState = data.state as Map
     if (_ndStructuralIssues(expectedState, data.appSettings.any { it.name == 'useST' && it.value?.toString() == 'true' }) ||
-        _nmValidateStructure(id, expectedState).success != true) throw new IllegalArgumentException('Recovery contains an unfinished native rule model')
+        _nmValidateStructure(id, expectedState).success != true) throw new IllegalArgumentException('Recovery contains an unfinished native rule model. Pass preserveRuleId=false to bring the rule back under a new id')
     List plan = _rmNativeSettingPlan(data.appSettings)
     List redacted = _rmRedactedSettings(snapshot)
     def deviceIds = payload.deviceReplacements.keySet().collect { it.toString() }

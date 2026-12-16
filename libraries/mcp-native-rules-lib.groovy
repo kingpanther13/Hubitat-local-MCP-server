@@ -71,7 +71,7 @@ Requires Write master + confirm=true + recent hub backup.""",
                 properties: [
                     appId: [type: "integer", description: "Installed-app ID."],
                     force: [type: "boolean", description: "true = bypass child/device safety checks and force-delete. Default false."],
-                    stateOnly: [type: "boolean", description: "true = keep the app and its settings and clear only its stored state. A Rule Machine rule loses its triggers and actions until its backup is restored; for any app but a Rule Machine 5.1 rule or Button Rule the cleared state CANNOT be restored."],
+                    stateOnly: [type: "boolean", description: "true = keep the app and its settings and clear only its stored state. A Rule Machine rule loses its triggers and actions until its backup is restored; for any app but a Rule Machine 5.1 rule, Button Rule or Visual Rule the cleared state CANNOT be restored."],
                     confirm: [type: "boolean", description: "Must be true."]
                 ],
                 required: ["appId", "confirm"]
@@ -2735,7 +2735,8 @@ def toolDeleteNativeApp(args) {
             }
             return [success: true, appId: appId, mode: "clearState", backup: backup,
                 note: "The app's stored state was cleared; the app and its settings were kept. " + (_rmIsEditableRuleType(appType?.namespace, appType?.name) ?
-                    "hub_restore_backup with backup.backupKey brings the state back." :
+                    "hub_restore_backup with backup.backupKey brings the state back. If it refuses a rule with an unfinished block, preserveRuleId=false brings the rule back under a new id." :
+                    _rmIsVisualRuleType(appType?.namespace, appType?.name) ? "hub_restore_backup with backup.backupKey brings the rule's definition back." :
                     "A restore of this app puts back its settings only, not the cleared state; the backup file keeps a copy of that state to read.")]
         }
         if (force) {

@@ -8847,8 +8847,9 @@ def updated() {}
         # Clone and import can stage the copy disabled; the source stays enabled. Text with quotes and backslashes
         # survives the export and import. An unnamed clone of a paused rule keeps the source's name, with one (Paused) tag.
         # An export too large for a response comes back as its saved file, which imports again.
-        message = 'say "hi"\tC:\\dir\\'
-        source, _ = self._rm_rule("StageSrc", [native_log(message)])
+        # The note does not offer an export whose access token the response hides for import.
+        message = 'http://h.invalid/?access_token=E2EEXPTK say "hi"\tC:\\dir\\'
+        source, _ = self._rm_rule("Stage\\Src", [native_log(message)])
         large_file = f"{PREFIX}large_export_{_run_artifact_suffix()}.json"
         copies = []
 
@@ -8875,6 +8876,13 @@ def updated() {}
                 self.created_native_app_ids.append(copies[-1])
             assert imported.get("success") is True and copies[-1] in map(str, imported.get("stagedDisabled", [])), imported
             assert self._rm_settings(copies[-1])["logmsg.1"]["value"] == message, "the imported rule's text changed"
+            assert "Stage\\Src" in imported["originalLabel"], imported
+            try:
+                self._mcp_settings({"redactAccessTokens": True})
+                masked = self.client.call_tool("hub_export_native_app", {"appId": source})
+            finally:
+                self._mcp_settings({"redactAccessTokens": False})
+            assert "E2EEXPTK" not in json.dumps(masked) and "cannot be imported" in masked.get("note", ""), masked
             # Every quote is escaped again at each layer of the response, so this stays a small request.
             large = json.loads(exported["jsonContent"])
             row = next(r for r in large["appData"][str(source)]["appSettings"] if r["name"] == "logmsg.1")
