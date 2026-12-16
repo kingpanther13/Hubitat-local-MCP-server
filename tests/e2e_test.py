@@ -11293,14 +11293,14 @@ def updated() {}
                 self.created_native_app_ids.append(str(copy_id))
             assert refused.get("partial") is True and copy_id and name in str(refused.get("error")) \
                 and "hub_set_app_disabled(disabled=false)" in str(refused.get("note")), refused
-            enabled = self.client.call_tool("hub_set_app_disabled", {"appId": copy_id, "disabled": False, "confirm": True})
+            enabled = self.client.call_tool("hub_set_app_disabled", {"appId": copy_id, "disabled": False})
             assert enabled.get("success") is True, enabled
             action = name.split(".")[1]
-            names = self._ensure_perm_variables("sv_string", "sv_str_src")
-            self._rm_update(copy_id, [native_change("action", id=action, type="modeActs", subtype="getSetVariable", fields=[
-                native_field("xVarV.#", "enum", names["sv_string"]), native_field("valStringOp.#", "enum", "Token"),
-                native_field("uVar2.#", "bool", True), native_field("xVar2.#", "enum", names["sv_str_src"]),
-                native_field("valDelim.#", "text", ","), native_field("valToken.#", "number", 2)])])
+            form = self._rm_open(copy_id, "selectActions")
+            form = self._rm_submit(copy_id, form, control=self._rm_control(form, controlId=f"{action}.0.false||doAct"))
+            form = self._rm_submit(copy_id, form, control=self._rm_control(form, kind="href", page="doActPage"))
+            form = self._rm_submit(copy_id, form, {name: 2})
+            self._rm_submit(copy_id, form, control=self._rm_control(form, controlId="actionDone||"))
             self._rm_assert_stored(self._rm_values(copy_id), action, {"valStringOp": "Token", "valToken": 2})
             assert self._native_rule_document(copy_id)["health"]["broken"] is False
         finally:
