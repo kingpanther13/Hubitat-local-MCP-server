@@ -3216,6 +3216,22 @@ class ToolManageLogsSpec extends ToolSpecBase {
         result.error == "The hub still lists 1 of this app's jobs."
     }
 
+    def "hub_delete_logs succeeds when only a job scheduled after the delete is listed, as the guide says"() {
+        given:
+        def deleted = new java.util.concurrent.atomic.AtomicBoolean(false)
+        hubGet.register('/logs/json') { params -> jobsPage(deleted.get() ? ['app40Once.new'] : ['app40Recur.a']) }
+        hubGet.register('/hub/advanced/deleteAppJobs/40') { params -> deleted.set(true); 'done, please reboot hub' }
+
+        when:
+        def result = script.toolDeleteLogs([mode: 'scheduledJobs', appId: 40, confirm: true])
+
+        then:
+        result.success == true
+        result.deletedJobIds == ['app40Recur.a']
+        result.remainingJobIds == []
+        script.guideSubSectionLookup('performance_diagnostics').content.contains('Both cover only the jobs listed before the delete')
+    }
+
     def "hub_delete_logs reads the jobs before the delete from a cached Logs page only while it is under 5 s old (#ageMs ms)"() {
         given:
         def deleted = new java.util.concurrent.atomic.AtomicBoolean(false)
