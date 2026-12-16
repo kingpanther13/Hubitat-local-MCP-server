@@ -877,7 +877,7 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
         hubGet.register('/installedapp/configure/json/664') { params -> throw new RuntimeException('Vue child') }
         hubGet.register('/installedapp/json/664') { params -> json([id: 664, name: 'r', type: 'Visual Rule Builder 1.0', disabled: false, user: false]) }
         hubGet.register('/app/ruleBuilder20Json/664') { params -> GRAPH_NOT_FOUND }
-        hubGet.register('/app/ruleBuilderJson/664') { params -> '' }
+        hubGet.register('/app/ruleBuilderJson/664') { params -> '{}' }
         registerVrbParent()
         stubCreateChild(665)
         stubPostJson()
