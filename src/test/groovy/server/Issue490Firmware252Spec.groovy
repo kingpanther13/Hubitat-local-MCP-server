@@ -1288,7 +1288,8 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         ex.message.contains('Unknown networkBackup field')
     }
 
-    def "cloudDownload copies a cloud backup into File Manager without creating a backup"() {
+    @Unroll
+    def "cloudDownload copies a cloud backup with #label into File Manager without creating a backup"() {
         given:
         backupStubs()
         hubGet.register('/hub2/cloudBackups') { p -> '{"backups":[{"path":"cloud/abc.lzf","fileSize":"7 MB"}]}' }
@@ -1297,13 +1298,18 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         script.metaClass.uploadHubFile = { String name, byte[] bytes -> seen.name = name }
 
         when:
-        def r = script.toolCreateHubBackup([cloudDownload: [path: 'cloud/abc.lzf', cloudBackupPassword: 'pw'], confirm: true])
+        def r = script.toolCreateHubBackup([cloudDownload: [path: 'cloud/abc.lzf'] + password, confirm: true])
 
         then:
         r.success == true
-        seen.req == [m: 'POST', path: '/hub2/downloadCloudDatabaseBackup', form: [fileName: 'cloud/abc.lzf', password: 'pw']]
+        seen.req == [m: 'POST', path: '/hub2/downloadCloudDatabaseBackup', form: [fileName: 'cloud/abc.lzf', password: sent]]
         seen.name ==~ /cloud-backup-database-\d{8}-\d{6}\.lzf/
         !hubGet.calls.any { it.path == '/hub2/localBackups' }
+
+        where:
+        label         | password                     || sent
+        'a password'  | [cloudBackupPassword: 'pw']  || 'pw'
+        'no password' | [:]                          || ''
     }
 
     def "cloudDownload refuses to save a reply that is not a backup"() {

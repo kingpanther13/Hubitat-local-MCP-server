@@ -2851,8 +2851,8 @@ class TestRunner:
                                   "schedule must be an object with at least one of")
         self._expect_tool_refusal("hub_create_backup", {"schedule": {"localBackupFrequency": 4}, "scheduleOnly": True},
                                   "schedule.localBackupFrequency must be one of")
-        self._expect_tool_refusal("hub_create_backup", {"cloudDownload": {"path": "p"}},
-                                  "cloudDownload needs {path, cloudBackupPassword")
+        self._expect_tool_refusal("hub_create_backup", {"cloudDownload": {"part": "files"}},
+                                  "cloudDownload needs a path")
         self._expect_tool_refusal("hub_create_backup", {"cloudDownload": {
             "path": "p", "cloudBackupPassword": "x", "part": "zwave"}}, "cloudDownload.part must be 'database' or 'files'")
         self._expect_tool_refusal("hub_create_backup", {"cloudDownload": "p"}, "cloudDownload must be an object")

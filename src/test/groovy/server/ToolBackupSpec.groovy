@@ -393,7 +393,6 @@ class ToolBackupSpec extends ToolSpecBase {
         then:
         resp.result.isError == true
         resp.result.content[0].text.contains('Unknown schedule field(s): hourr')
-        !resp.result.content[0].text.contains('cloudBackupPassword was not provided')
         posted.isEmpty()
     }
 
@@ -419,8 +418,7 @@ class ToolBackupSpec extends ToolSpecBase {
 
         where:
         label               | spec                                                  | extra                                      | expected
-        'a missing path'    | [cloudBackupPassword: 'pw']                           | [:]                                        | 'cloudDownload needs {path, cloudBackupPassword'
-        'a missing password' | [path: 'cloud/abc.lzf']                              | [:]                                        | 'cloudDownload needs {path, cloudBackupPassword'
+        'a missing path'    | [cloudBackupPassword: 'pw']                           | [:]                                        | 'cloudDownload needs a path'
         'a bad part'        | [path: 'p', cloudBackupPassword: 'pw', part: 'zwave'] | [:]                                        | "cloudDownload.part must be 'database' or 'files'"
         'a non-object'      | 'cloud/abc.lzf'                                       | [:]                                        | 'cloudDownload must be an object'
         'with mock'         | [path: 'p', cloudBackupPassword: 'pw']                | [mock: true]                               | 'cloudDownload runs on its own; send mock'
@@ -874,15 +872,20 @@ class ToolBackupSpec extends ToolSpecBase {
         thrown(IllegalArgumentException)
     }
 
-    def "scope=hub_cloud requires cloudBackupPassword"() {
+    def "scope=hub_cloud without a password sends an empty one, and a refusal names the password"() {
         given:
         enableWrite()
+        def q = [:]
+        hubGet.register('/hub2/restoreCloudBackup') { params -> q.putAll(params ?: [:]); '{"success":false,"message":"Wrong password"}' }
 
         when:
-        script.toolRestoreItemBackup([scope: 'hub_cloud', path: 'cloud/abc.lzf', confirm: true])
+        def r = script.toolRestoreItemBackup([scope: 'hub_cloud', path: 'cloud/abc.lzf', confirm: true])
 
         then:
-        thrown(IllegalArgumentException)
+        q.restorePassword == ''
+        r.success == false
+        r.error == 'Wrong password'
+        r.note.contains('cloudBackupPassword if the backup has one')
     }
 
     def "scope=hub_cloud with path + password succeeds (sends fileName + restorePassword)"() {
@@ -1212,41 +1215,9 @@ class ToolBackupSpec extends ToolSpecBase {
         'a blank one does not replace it'     | 7        | 's3cret'  | [hour: 4, cloudBackupPassword: ' ']                    || 7         | 's3cret'
         'turning cloud on with the stored one'| 0        | 's3cret'  | [cloudBackupFrequency: 7]                              || 7         | 's3cret'
         'turning cloud on with a new one'     | 0        | null      | [cloudBackupFrequency: 7, cloudBackupPassword: 'new']  || 7         | 'new'
+        'none set, cloud stays on'            | 7        | null      | [hour: 4]                                              || 7         | ''
+        'none set, turning cloud on'          | 0        | null      | [cloudBackupFrequency: 7]                              || 7         | ''
         'a new one replaces the stored one'   | 7        | 's3cret'  | [cloudBackupPassword: 'new']                           || 7         | 'new'
-    }
-
-    def "turning cloud backup on with no password given or stored is refused"() {
-        when:
-        def r = script.toolCreateHubBackup([schedule: [cloudBackupFrequency: 7], scheduleOnly: true])
-
-        then:
-        r.success == false
-        r.error.contains('cloudBackupPassword was not provided')
-        posted.isEmpty()
-    }
-
-    @spock.lang.Unroll
-    def "a schedule with cloud backup enabled and cloudBackupPassword #label is refused (won't blank the password)"() {
-        given:
-        enableWrite()
-        hubGet.register('/hub2/backup/json') { params -> '{"localBackupFrequency":1,"cloudBackupFrequency":7,"databaseCleanupTimeHour":3,"databaseCleanupJobMinute":0,"backupPassword":null}' }
-
-        when:
-        def r = script.toolCreateHubBackup([confirm: true, schedule: [hour: 4, minute: 0] + password])
-
-        then:
-        r.success == false
-        r.error.contains('cloudBackupPassword was not provided')
-        r.note.contains('Nothing was changed')
-        r.note.contains('cloudBackupFrequency=0')
-        posted.isEmpty()
-
-        where:
-        label     | password
-        'missing' | [:]
-        'null'    | [cloudBackupPassword: null]
-        'empty'   | [cloudBackupPassword: '']
-        'blank'   | [cloudBackupPassword: '  ']
     }
 
     def "a create that never confirms returns success:false and does NOT stamp the destructive-confirm gate"() {

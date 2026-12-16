@@ -908,13 +908,9 @@ private _setHubBackupSchedule(Map schedule) {
     }
     def localFreq = schedule.containsKey("localBackupFrequency") ? _scheduleInt(schedule.localBackupFrequency) : cur.localBackupFrequency
     def cloudFreq = schedule.containsKey("cloudBackupFrequency") ? _scheduleInt(schedule.cloudBackupFrequency) : cur.cloudBackupFrequency
-    // The save replaces the stored cloud password, so send back the one the hub returned, as its own
-    // page does. With none to send while cloud backup stays on, refuse rather than blank it.
+    // The save replaces the stored cloud password, so without a new one send back the one the hub returned,
+    // as its own page does. Null means none is set, which the hub allows: the password is optional.
     String password = schedule.cloudBackupPassword?.trim() ? schedule.cloudBackupPassword : (cur.backupPassword ?: "")
-    if (((cloudFreq ?: 0) as Integer) > 0 && !password) {
-        return [success: false, error: "Cloud backup is enabled but cloudBackupPassword was not provided.",
-                note: "Nothing was changed. The hub returned no stored cloud-backup password to keep, and saving without one would blank it. Pass cloudBackupPassword (the current cloud-backup encryption password), or cloudBackupFrequency=0 to turn cloud backup off."]
-    }
     def body = [
         localBackupFrequency: localFreq,
         cloudBackupFrequency: cloudFreq,
@@ -970,11 +966,11 @@ private void _validateScheduleArgs(spec) {
 
 private void _validateCloudDownloadArgs(spec) {
     def known = ["path", "cloudBackupPassword", "part"]
-    if (!(spec instanceof Map)) throw new IllegalArgumentException("cloudDownload must be an object: {path, cloudBackupPassword, part?}.")
+    if (!(spec instanceof Map)) throw new IllegalArgumentException("cloudDownload must be an object: {path, cloudBackupPassword?, part?}.")
     def unknown = spec.keySet().findAll { !(it in known) }
     if (unknown) throw new IllegalArgumentException("Unknown cloudDownload field(s): ${unknown.join(', ')}. Valid: ${known.join(', ')}.")
-    if (!spec.path || !spec.cloudBackupPassword) {
-        throw new IllegalArgumentException("cloudDownload needs {path, cloudBackupPassword, part?}: path from hub_list_backups(scope='hub_cloud'), part 'database' (default) or 'files'.")
+    if (!spec.path) {
+        throw new IllegalArgumentException("cloudDownload needs a path from hub_list_backups(scope='hub_cloud'); cloudBackupPassword and part ('database' or 'files') are optional.")
     }
     if (spec.part != null && !(spec.part.toString() in ["database", "files"])) throw new IllegalArgumentException("cloudDownload.part must be 'database' or 'files'.")
 }
@@ -1151,7 +1147,7 @@ private Map _downloadCloudBackup(Map spec) {
     }
     try {
         def got = hubInternalBytes("POST", (part == "files") ? "/hub2/downloadCloudFilesBackup" : "/hub2/downloadCloudDatabaseBackup", null,
-                                   [fileName: spec.path.toString(), password: spec.cloudBackupPassword.toString()])
+                                   [fileName: spec.path.toString(), password: (spec.cloudBackupPassword ?: "").toString()])
         byte[] bytes = got.bytes
         if (!bytes || bytes.length == 0) {
             return [success: false, cloudDownload: true, error: "The hub returned no backup for that cloud path${got.error ? ': ' + got.error : '.'}",
@@ -1392,12 +1388,11 @@ private _restoreHubBackup(String location, Map args) {
         query = [fileName: args.fileName.toString()]
     } else {
         if (!args.path) throw new IllegalArgumentException("scope=hub_cloud restore requires path (the cloud backup's `path` from hub_list_backups scope=hub_cloud)")
-        if (!args.cloudBackupPassword) throw new IllegalArgumentException("scope=hub_cloud restore requires cloudBackupPassword (the encryption password set on the cloud backup)")
         if (args.fullRestore != null) throw new IllegalArgumentException("fullRestore does not apply to scope=hub_cloud: a cloud restore brings back the database only.")
         path = "/hub2/restoreCloudBackup"
         query = [
             fileName: args.path.toString(),                       // the cloud backup id is its `path`
-            restorePassword: args.cloudBackupPassword.toString(),
+            restorePassword: (args.cloudBackupPassword ?: "").toString(),  // optional: not every cloud backup has one
             restoreZb: false, restoreZw: false, restoreFiles: false, deleteExistingFiles: false,
             suppressZWaveFirmwareMismatchHubNewer: false,
             t: now()
@@ -1418,7 +1413,7 @@ private _restoreHubBackup(String location, Map args) {
     }
     return [success: false, type: "hub-db", location: location,
             error: parsed.message ?: parsed.error ?: "hub reported failure",
-            note: "Nothing was restored. Verify the backup exists with hub_list_backups."]
+            note: "Nothing was restored. Verify the backup exists with hub_list_backups${location == 'hub_cloud' ? ', and cloudBackupPassword if the backup has one' : ''}."]
 }
 
 def toolDeleteHubBackup(args) {
@@ -1552,7 +1547,7 @@ A transport drop can lose the response while the hub still commits this write; v
                     mock: [type: "boolean", description: "Developer Mode only: stamp the 24h gate record; no real backup (test envs)."],
                     mockEpoch: [type: "integer", description: "Developer Mode only, with mock=true: epoch-millis to stamp instead of now (test envs)."],
                     cloud: [type: "boolean", description: "Back up to the Hubitat cloud now (cloud backup subscription); send alone with confirm. Does not count as the recent backup destructive tools need."],
-                    schedule: [type: "object", description: "Optional: set the automatic-backup schedule; omitted fields keep their value.[[FLAT_TRIM]] A stored cloud password is kept when the hub returns it; otherwise, with cloud backup on, pass cloudBackupPassword.[[/FLAT_TRIM]]", properties: [
+                    schedule: [type: "object", description: "Optional: set the automatic-backup schedule; omitted fields keep their value.[[FLAT_TRIM]] Without cloudBackupPassword the stored one is kept.[[/FLAT_TRIM]]", properties: [
                         hour: [type: "integer", description: "[[FLAT_TRIM]]0-23[[/FLAT_TRIM]]"],
                         minute: [type: "integer", description: "[[FLAT_TRIM]]0-59[[/FLAT_TRIM]]"],
                         localBackupFrequency: [type: "integer", enum: [0, 1, 2, 3, 5, 7, 14, 21, 28], description: "[[FLAT_TRIM]]Days; 0=off[[/FLAT_TRIM]]"],
@@ -1563,7 +1558,7 @@ A transport drop can lose the response while the hub still commits this write; v
                     full: [type: "boolean", description: "[[FLAT_TRIM]]Full local backup (Full Local Backup subscription).[[/FLAT_TRIM]]"],
                     networkBackup: [type: "object", description: "[[FLAT_TRIM]]Network-share backup: {enabled?, networkPath?, username?, password?}.[[/FLAT_TRIM]]"],
                     testNetworkBackup: [type: "boolean", description: "[[FLAT_TRIM]]Test the network share.[[/FLAT_TRIM]]"],
-                    cloudDownload: [type: "object", description: "[[FLAT_TRIM]]{path, cloudBackupPassword, part? (database|files)}; send alone.[[/FLAT_TRIM]]"],
+                    cloudDownload: [type: "object", description: "[[FLAT_TRIM]]{path, cloudBackupPassword?, part? (database|files)}; send alone.[[/FLAT_TRIM]]"],
                     args: [type: "object"]
                 ]
             ]
@@ -1608,7 +1603,7 @@ A transport drop can lose the response while the hub still commits this write; v
         ],
         [
             name: "hub_restore_backup",
-            description: """⚠️ Restore a backup — tell the user first; hub-DB scopes REBOOT the hub.[[FLAT_TRIM]] scope=source (default): an app/driver/library/rule by backupKey, or an edited rule snapshot by sourceFile. scope=hub_local/hub_cloud: the WHOLE hub DB (hub_local→fileName; hub_cloud→path+cloudBackupPassword); fullRestore picks radios/files for a full backup. scope=hub_uploaded: upload a backup from backupUrl, then restore (open-world). See hub_get_tool_guide(section='backup').[[/FLAT_TRIM]] Write master + confirm.
+            description: """⚠️ Restore a backup — tell the user first; hub-DB scopes REBOOT the hub.[[FLAT_TRIM]] scope=source (default): an app/driver/library/rule by backupKey, or an edited rule snapshot by sourceFile. scope=hub_local/hub_cloud: the WHOLE hub DB (hub_local→fileName; hub_cloud→path, +cloudBackupPassword if set); fullRestore picks radios/files for a full backup. scope=hub_uploaded: upload a backup from backupUrl, then restore (open-world). See hub_get_tool_guide(section='backup').[[/FLAT_TRIM]] Write master + confirm.
 A transport drop can lose the response while the hub still commits this write; verify current hub state before retrying.[[FLAT_TRIM]] See hub_get_tool_guide(section='slow_ops').[[/FLAT_TRIM]]
 """,
             inputSchema: [
@@ -1619,7 +1614,7 @@ A transport drop can lose the response while the hub still commits this write; v
                     sourceFile: [type: "string", description: "scope=source: unindexed File Manager JSON copy of a complete native-rule-edit-v1 snapshot, restored to its existing original rule. Not with backupKey."],
                     fileName: [type: "string", description: "scope=hub_local: backup name from hub_list_backups."],
                     path: [type: "string", description: "scope=hub_cloud: `path` from hub_list_backups."],
-                    cloudBackupPassword: [type: "string", description: "scope=hub_cloud: cloud backup encryption password."],
+                    cloudBackupPassword: [type: "string", description: "scope=hub_cloud: the backup's password, if one was set."],
                     backupUrl: [type: "string", description: "scope=hub_uploaded: http(s) URL of the .lzf or full .tar.gz."],
                     fullRestore: [type: "object", description: "[[FLAT_TRIM]]Full backups: {restoreZigbee?, restoreZwave?, restoreFiles?, deleteExistingFiles?, allowZwaveFirmwareMismatch?} (default false).[[/FLAT_TRIM]]"],
                     preserveRuleId: [type: "boolean", description: "Keep the rule id (default true).[[FLAT_TRIM]] true: restore an RM/native app backup in place; complete rule snapshots, including complete older formats, replay native state and settings. Incomplete older snapshots use compatibility settings replay. false: restore a Rule Machine backupKey that carries an App Cloner export as an exact copy with a NEW id, deleting the old rule once the copy matches the backup. When the original rule no longer exists the snapshot is recreated under a NEW id even with true. sourceFile requires true or omitted.[[/FLAT_TRIM]]"],
