@@ -649,6 +649,45 @@ class ToolDashboardSpec extends ToolSpecBase {
         'hub_update_dashboard' | [dashboardId: '412', name: 'Den', deviceIds: ['12'], showModeTile: true, dashboardPin: '1']
     }
 
+    def "#tool refuses options #options before any write (gateway=#gatewayMode)"() {
+        given:
+        enableWrite()
+        settingsMap.useGateways = gatewayMode
+
+        when:
+        def result = callDashboard(gatewayMode, 'hub_manage_dashboards', tool, target + [name: 'Den', deviceIds: ['12'], options: options])
+
+        then:
+        result.result.isError == true
+        resultText(result).contains(message)
+        !hubGet.calls.any { it.path in ['/dashboard/create', '/dashboard/update'] }
+
+        where:
+        [[tool, target], [options, message], gatewayMode] << [
+            [['hub_create_dashboard', [:]], ['hub_update_dashboard', [dashboardId: '412']]],
+            [[[showHsmTile: true, theme: 'dark'], 'options: unknown key showHsmTile. Allowed keys: showModeTile, showClockTile, showCalendarTile, showHSMTile'],
+             [[metaClass: [:], name: 'x'], 'options: unknown keys metaClass, name'],
+             ['{"showHSMTile":true}', 'options must be an object'],
+             [[showHSMTile: 'yes'], "options.showHSMTile must be true or false (got 'yes')"],
+             [[localOnly: 1], "options.localOnly must be true or false (got '1')"]],
+            [true, false]
+        ].combinations()
+    }
+
+    def "a toggle sent as the text true or false, or null, is accepted"() {
+        given:
+        enableWrite()
+
+        when:
+        script.toolCreateDashboard([name: 'New Dash', deviceIds: ['12'], options: [showHSMTile: 'True', showClockTile: 'false', showModeTile: null]])
+
+        then:
+        def call = hubGet.calls.find { it.path == '/dashboard/create' }
+        call.params.showHSMTile == 'true'
+        call.params.showClockTile == 'false'
+        call.params.showModeTile == 'false'
+    }
+
     def "create defaults theme to legacy, omitted tile toggles to false, and omitted showEdit/showNavigation to the hub's on"() {
         given:
         enableWrite()
@@ -2212,7 +2251,7 @@ class ToolDashboardSpec extends ToolSpecBase {
 
         when:
         def r = script.toolUpdateDashboard([dashboardId: '700', setOptions: [
-            cols: 10, bgColor: '#123456', fields: false, metaClass: [Fields: [getClass: [0, null]]]
+            cols: 10, bgColor: '#123456', iconSize: '24', hideLabels: false
         ]])
 
         then:
@@ -2220,8 +2259,41 @@ class ToolDashboardSpec extends ToolSpecBase {
         posts[0].body.cols == 10
         posts[0].body.bgColor == '#123456'
         posts[0].body.tiles*.id == [0, 1]
-        posts[0].body.get('fields').is(false)
-        posts[0].body.get('metaClass') == [Fields: [getClass: [0, null]]]
+        posts[0].body.iconSize == '24'
+        posts[0].body.hideLabels.is(false)
+    }
+
+    def "update legacy: setOptions takes any field the layout holds and refuses any other key before every write (gateway=#gatewayMode)"() {
+        given:
+        enableWrite()
+        registerLegacyStatus('700')
+        registerLegacyLayout('700', LEGACY_LAYOUT + [futureField: 1])
+        def posts = captureLayoutPosts()
+        settingsMap.useGateways = gatewayMode
+
+        when:
+        def bad = callDashboard(gatewayMode, 'hub_manage_dashboards', 'hub_update_dashboard',
+            [dashboardId: '700', name: 'Renamed', setOptions: [(key): 6, rows: 5]])
+
+        then:
+        bad.result.isError == true
+        resultText(bad).contains("setOptions: unknown key ${key}. Allowed keys: ".toString())
+        resultText(bad).contains('cols')
+        resultText(bad).contains('iconSize')
+        posts.isEmpty()
+        hubGet.calls.every { it.path.startsWith('/installedapp/statusJson/') || it.path.startsWith('/apps/api/') }
+
+        when:
+        def ok = script.toolUpdateDashboard([dashboardId: '700', setOptions: [futureField: 2]])
+
+        then:
+        ok.success == true
+        posts[0].body.futureField == 2
+
+        where:
+        key         | gatewayMode
+        'columns'   | true
+        'metaClass' | false
     }
 
     def "update legacy: setOptions rejects the tiles and name keys"() {

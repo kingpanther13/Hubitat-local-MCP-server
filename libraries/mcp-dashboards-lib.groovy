@@ -602,7 +602,7 @@ private Map _copyDashboard(Map args) {
     }
     _requireDashboardDevicesSelected(src.deviceIds, "a copy of dashboard ${sourceId}", "authorize")
     def opts = [:]
-    (_dashboardTileKeys() + ["theme", "navigationSelection", "dashboardPin", "hsmPin", "localOnly"]).each { k ->
+    _dashboardOptionKeys().each { k ->
         if (src.containsKey(k)) opts.put(k, src.get(k))
     }
     def created = _createDashboard([name: name, deviceIds: src.deviceIds, options: opts])
@@ -714,7 +714,7 @@ private Map _updateDashboardLocked(String updateId, Map args) {
     // passing that back keeps the stored PIN.
     String pinMarker = _appConfigRedactedMarker()
     args = [:] + args
-    def opts = (args.options instanceof Map) ? args.options.findAll { k, v -> !(k in ["dashboardPin", "hsmPin"] && v?.toString() == pinMarker) } : [:]
+    def opts = _dashboardOptionsArg(args.options).findAll { k, v -> !(k in ["dashboardPin", "hsmPin"] && v?.toString() == pinMarker) }
     def kept = ["dashboardPin", "hsmPin", "localOnly"].findAll { k -> !opts.containsKey(k) }
     boolean selectionGate = _mcpAuthorizedIds(getChildDevices() ?: []) != null
     def cur = (kept || selectionGate) ? _dashboardConfigFromApp(updateId) : null
@@ -923,12 +923,11 @@ private Map _applyLegacyLayoutOps(Map current, Map args, Map status, List warnin
         if (!(args.setOptions instanceof Map)) {
             throw new IllegalArgumentException("setOptions must be an object of top-level layout fields (e.g. cols, rows, bgColor, iconSize, fontSize, gridGap, roundedCorners).")
         }
-        args.setOptions.each { k, v ->
-            def key = k?.toString()
-            if (key == "tiles") throw new IllegalArgumentException("setOptions cannot replace tiles; use addTiles / updateTiles / removeTileIds (or a wholesale layout).")
-            if (key == "name") throw new IllegalArgumentException("The dashboard name is its app label; pass the top-level name arg, not setOptions.name.")
-            layout.put(key, v)
-        }
+        if (args.setOptions.containsKey("tiles")) throw new IllegalArgumentException("setOptions cannot replace tiles; use addTiles / updateTiles / removeTileIds (or a wholesale layout).")
+        if (args.setOptions.containsKey("name")) throw new IllegalArgumentException("The dashboard name is its app label; pass the top-level name arg, not setOptions.name.")
+        def editable = ((current.keySet() as List) + _legacyLayoutOptionalKeys()).unique() - ["tiles", "name"]
+        _requireKnownKeys(args.setOptions, "setOptions", "key", editable)
+        layout.putAll(args.setOptions)
     }
     layout.tiles = tiles
     return layout
@@ -942,11 +941,20 @@ private List _legacyTileKeys() {
             "globalVar", "linkName", "bgImage", "hideUnit", "refreshInterval"]
 }
 
+// The fields the hub's layout editor saves that a new dashboard's layout does not hold yet.
+private List _legacyLayoutOptionalKeys() {
+    return ["iconSize", "hideLabels", "hideIconText", "hideTextShadow", "hideEvents", "hide3dot", "goBack",
+            "dateFormat", "background", "customCSS"]
+}
+
 private void _requireKnownTileKeys(Map spec, String op) {
-    def allowed = _legacyTileKeys()
+    _requireKnownKeys(spec, op, "tile key", _legacyTileKeys())
+}
+
+private void _requireKnownKeys(Map spec, String op, String what, List allowed) {
     def unknown = spec.keySet().collect { it?.toString() }.findAll { !(it in allowed) }
     if (unknown) {
-        throw new IllegalArgumentException("${op}: unknown tile key${unknown.size() == 1 ? '' : 's'} ${unknown.join(', ')}. Allowed keys: ${allowed.join(', ')}.")
+        throw new IllegalArgumentException("${op}: unknown ${what}${unknown.size() == 1 ? '' : 's'} ${unknown.join(', ')}. Allowed keys: ${allowed.join(', ')}.")
     }
 }
 
@@ -1063,6 +1071,10 @@ private List _dashboardTileKeys() {
     return ["showModeTile", "showClockTile", "showCalendarTile", "showHSMTile", "showEdit", "showNavigation", "showTutorial"]
 }
 
+private List _dashboardOptionKeys() {
+    return _dashboardTileKeys() + ["theme", "navigationSelection", "dashboardPin", "hsmPin", "localOnly"]
+}
+
 // Normalize one /dashboard/all record (or a create/update echo) into the public shape. Fields are
 // copied by name, so the record's accessToken never reaches a result.
 private Map _summarizeDashboard(Map raw) {
@@ -1150,13 +1162,13 @@ private _dashboardPublic(result) {
 // off; theme empty == legacy; localOnly is sent only when given. Every config value comes from the
 // `options` object; name and deviceIds are the only top-level args.
 private Map _buildDashboardConfigQuery(Map args, String deviceCsv) {
-    def opts = (args.options instanceof Map) ? args.options : [:]
+    def opts = _dashboardOptionsArg(args.options)
     def opt = { String k -> opts.get(k) }
     def q = [name: args.name.toString(), deviceIds: deviceCsv]
     _dashboardTileKeys().each { k ->
         def v = opt(k)
         if (v == null && k in ["showEdit", "showNavigation"]) v = true
-        q.put(k, (v == true || v?.toString()?.toLowerCase() == "true") ? "true" : "false")
+        q.put(k, _dashboardToggle(k, v))
     }
     ["dashboardPin", "hsmPin"].each { k ->
         def v = opt(k)
@@ -1166,10 +1178,24 @@ private Map _buildDashboardConfigQuery(Map args, String deviceCsv) {
         q.put(k, v != null ? v.toString() : "")
     }
     def localOnly = opt("localOnly")
-    if (localOnly != null) q.localOnly = (localOnly == true || localOnly.toString().toLowerCase() == "true") ? "true" : "false"
+    if (localOnly != null) q.localOnly = _dashboardToggle("localOnly", localOnly)
     q.navigationSelection = _dashboardNavSelectionCsv(opt("navigationSelection"))
     q.theme = _dashboardTheme(opt("theme"))
     return q
+}
+
+// An ignored options key or value would reset that setting to its default, so it is refused.
+private Map _dashboardOptionsArg(options) {
+    if (options == null) return [:]
+    if (!(options instanceof Map)) throw new IllegalArgumentException("options must be an object of dashboard settings.")
+    _requireKnownKeys(options, "options", "key", _dashboardOptionKeys())
+    return options
+}
+
+private String _dashboardToggle(String key, value) {
+    def v = value == null ? "false" : value.toString().toLowerCase()
+    if (!(v in ["true", "false"])) throw new IllegalArgumentException("options.${key} must be true or false (got '${value}').")
+    return v
 }
 
 // navigationSelection: a CSV of dashboard navigation indices. The hub PERSISTS + returns it as a

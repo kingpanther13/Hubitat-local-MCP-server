@@ -5903,8 +5903,13 @@ class TestRunner:
             "tool": "hub_create_dashboard",
             "args": {"name": dash_name, "deviceIds": [str(switch_id)], "version": "2.0"}},
             "Unknown hub_create_dashboard argument: version")
+        # So is a misspelt options key: ignored, it would leave the real setting at its default.
+        self._expect_tool_refusal("hub_manage_dashboards", {
+            "tool": "hub_create_dashboard",
+            "args": {"name": dash_name, "deviceIds": [str(switch_id)], "options": {"showClocktile": True}}},
+            "options: unknown key showClocktile")
         assert self._dashboard_ids() == ids_before_create, \
-            "hub_create_dashboard(version=...) was refused but a dashboard was created anyway"
+            "a refused hub_create_dashboard created a dashboard anyway"
 
         # CREATE. showEdit is off, which the hub's create ignores, so the tool follows with an update
         # that turns it off; the omitted showNavigation takes the hub's default (on). The id comes from
@@ -6035,8 +6040,22 @@ class TestRunner:
             "tool": "hub_update_dashboard",
             "args": {"id": dash_id, "name": f"{dash_name} Bare", "deviceIds": upd_devices}},
             "Unknown hub_update_dashboard argument: id")
-        assert (self._read_dashboard(dash_id) or {}).get("name") == dash_name, \
-            "hub_update_dashboard(id=...) was refused but the dashboard was renamed anyway"
+        # An options key, value or shape the tool would ignore turns real settings off, so it is refused.
+        before_bad_options = self._read_dashboard(dash_id)
+        assert isinstance(before_bad_options, dict) and before_bad_options.get("name") == dash_name, \
+            f"hub_update_dashboard(id=...) was refused but the dashboard was renamed anyway: {before_bad_options}"
+        for bad_options, needle in (
+            ({"showHsmTile": True}, "options: unknown key showHsmTile"),
+            ({"showHSMTile": "yes"}, "options.showHSMTile must be true or false"),
+            ('{"showHSMTile": true}', "options must be an object"),
+        ):
+            self._expect_tool_refusal("hub_manage_dashboards", {
+                "tool": "hub_update_dashboard",
+                "args": {"dashboardId": dash_id, "name": f"{dash_name} Bad", "deviceIds": upd_devices,
+                         "options": bad_options}}, needle)
+        after_bad_options = self._read_dashboard(dash_id)
+        assert after_bad_options == before_bad_options, \
+            f"a refused options update changed the dashboard: {before_bad_options} -> {after_bad_options}"
 
         # COPY (hub_create_dashboard with sourceId: copy-by-value into "<name> (copy)"). Recovery
         # takes only a dashboard that did not exist before the copy, never an earlier attempt's.
@@ -6261,7 +6280,7 @@ class TestRunner:
                 "tool": "hub_update_dashboard",
                 "args": {"dashboardId": dash_id,
                          "addTiles": [{"template": "clock", "col": 1, "row": 1}],
-                         "setOptions": {"bgColor": "#222222", "cols": 4}}}),
+                         "setOptions": {"bgColor": "#222222", "cols": 4, "iconSize": "24"}}}),
             lambda: bool(((self._read_dashboard(dash_id) or {}).get("layout") or {}).get("tiles")),
             "update legacy dashboard (addTiles + setOptions)",
         )
@@ -6281,6 +6300,8 @@ class TestRunner:
         assert any((t or {}).get("template") == "clock" for t in (rlayout.get("tiles") or [])), \
             f"clock tile not present after addTiles: {rlayout}"
         assert rlayout.get("bgColor") == "#222222", f"bgColor option didn't take: {rlayout}"
+        # iconSize is a field a new layout does not hold until it is set.
+        assert "iconSize" not in layout and rlayout.get("iconSize") == "24", f"iconSize option didn't take: {rlayout}"
 
         # An addTiles key outside the tile fields is refused, named, before the save -- and before the
         # rename and the device write sent in the same call.
@@ -6292,10 +6313,15 @@ class TestRunner:
             "args": {"dashboardId": dash_id, "name": f"{dash_name}_Typo", "deviceIds": [],
                      "addTiles": [{"template": "clock", "colum": 2, "row": 1}]}},
             "addTiles: unknown tile key colum")
+        # setOptions refuses a field the layout does not have; stored, it would be ignored by the dashboard.
+        self._expect_tool_refusal("hub_manage_dashboards", {
+            "tool": "hub_update_dashboard",
+            "args": {"dashboardId": dash_id, "name": f"{dash_name}_Typo", "setOptions": {"columns": 6}}},
+            "setOptions: unknown key columns")
         after_typo = self._read_dashboard(dash_id) or {}
         assert isinstance(after_typo.get("layout"), dict), \
             f"the layout read after the typo refusal was partial or had no layout: {after_typo}"
-        assert after_typo.get("layout") == layout_before_typo, f"the refused addTiles changed the layout: {after_typo}"
+        assert after_typo.get("layout") == layout_before_typo, f"a refused update changed the layout: {after_typo}"
         assert after_typo.get("name") == dash_name, f"the refused update renamed the dashboard: {after_typo}"
         assert after_typo.get("deviceIds") == [str(switch_id)], \
             f"the refused update changed the authorized devices: {after_typo}"
