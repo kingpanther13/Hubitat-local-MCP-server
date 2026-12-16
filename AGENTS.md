@@ -35,7 +35,7 @@ Run the ones your change touches before pushing, or rely on the matching CI lane
 - Use `atomicState` for state that concurrent executions share and `state` for UI values and counters. Compare device IDs as strings.
 - Comment only where the reason is not obvious from the code, and keep the comment shorter than the code it explains.
 - Issue and PR numbers may appear in code comments, tests and repo docs. They never appear in text the server sends to a client, because the reader cannot follow them.
-- The parse lane fails a compiled class over 64,000 constant-pool entries or a method over 60,000 bytes. The parent app is close to the class limit, so new code goes into a library method.
+- Libraries compile into the parent app's class, which the parse lane holds at its baseline size: a change that adds code to either frees as many entries as it adds ([docs/testing.md](docs/testing.md#additive-hub-closer-lanes)).
 - A tool that reads or changes a device calls `_requireDeviceToolAccess`. Sandbox lint fails without it.
 - Before working out a hub endpoint, payload or app data model by hand, read `resources/hub2-source/README.md`: it catalogues the hub's own UI code and an endpoint inventory found nowhere else. Add what you learn to it.
 
@@ -44,7 +44,7 @@ Run the ones your change touches before pushing, or rely on the matching CI lane
 - Read from the hub instead of hand-writing. Accepted types, option lists, control and button catalogs and thresholds come from what the hub returns. Hand-written data that can go stale is allowed only when the hub returns nothing usable, and the PR says why. Instructions in the tool guide are fine; hand-written schemas and catalogs are not.
 - A tool does its own job. A caller should not need a second tool to get a schema or to read what a result left out. Workflows that really need several tools are fine.
 - Several clients may connect, each with its own token and permissions, but only one client making calls at a time is supported. Do not write code for two clients calling at once, and do not treat a problem that needs that as a defect.
-- One client may send reads in parallel. Writes are sent one at a time: say so in the tool description and guide. Do not add locks, retries or read-backs to protect a write from another writer, in the hub UI or elsewhere.
+- A client makes its tool calls one at a time: say so in the guide. Parallel calls are not officially supported and not blocked, and a result that is wrong only because two calls overlapped is not a defect (`hub_get_info` failing during a long write is one). A tool may read and write in one call. Do not add locks, retries or read-backs for overlapping calls or for another writer, in the hub UI or elsewhere.
 - A result that claims success for a write that did not land is a bug. Refuse the call, or read from the hub what it accepts.
 - A write that changes another app refuses when that app is on the Protected apps list, and no `force` argument overrides it.
 - Measure a size budget the way the client receives the response: the whole envelope with escaping counted. An optional extra (history, details) never costs the main value.
