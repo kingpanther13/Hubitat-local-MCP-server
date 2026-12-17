@@ -1338,9 +1338,28 @@ class NativeModelSpec extends ToolSpecBase {
         when:
         def result = script._nmDeleteRow(42L, 'action', '2')
         then:
-        !result.success && result.partial && result.deleted
+        !result.success && result.partial && result.deleted && !result.settingsVerified
         result.error.startsWith('Deleting action 2 also removed the condition of trigger 2')
         result.error.contains('it could not be put back: condTrig.2 was refused (condTrig.2). Trigger 2 may now fire')
+    }
+
+    def 'a settings read that fails after an action delete reports the delete and the trigger condition (read #failing)'() {
+        given:
+        actionTwoBesideConditionalTriggerTwo()
+        int reads = 0
+        def served = script.metaClass.getMetaMethod('hubInternalGet', [String, Map] as Class[])
+        script.metaClass.hubInternalGet = { String path, Map query = null ->
+            if (path.startsWith('/installedapp/settings/') && ++reads == failing) throw new IllegalStateException('Hub timed out')
+            served.invoke(delegate, path, query)
+        }
+        when:
+        def result = script._nmDeleteRow(42L, 'action', '2')
+        then:
+        !result.success && result.partial && result.deleted && !result.settingsVerified
+        result.error.startsWith('Deleting action 2 also removed the condition of trigger 2')
+        result.error.contains('Hub timed out (isCondTrig.2, condTrig.2)')
+        where:
+        failing << [2, 3, 4]
     }
 
     def 'deleting an action clears condition settings no trigger holds any more'() {

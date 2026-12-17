@@ -2698,19 +2698,43 @@ class NativeFormsSpec extends ToolSpecBase {
         model.configPage.sections[0].input << [element: 'input', name: 'luxOff', type: 'number', defaultValue: 100]
         assert open().success
         replies.addAll(answers)
+        statusReads.addAll((1..stale).collect { [id: 42, version: 4, label: 'Old'] })
         when:
         def result = submit(['mode[mode]': ['1']])
         then:
         !result.success
-        result.partial == true
+        // A failed label repair still returns the saved page, with the unchecked name as its error.
+        result.partial == (stale ? null : true)
+        !stale || (result.fieldsNotLanded == ['label'] && result.error.startsWith("The app's name could not be checked after its mode write"))
         result.defaultsPosted == posted
+        calls.count { it.body?.label == 'G' && !it.body?.containsKey('mode[mode]') } == (stale ? 1 : 0)
         where:
-        label                                  | posted     | answers
-        'its answer reports an app error'      | ['luxOff'] | [[status: 200, data: JsonOutput.toJson([status: 'success', errorMessage: 'Rule is busy'])]]
-        'the label repair after it fails'      | ['luxOff'] | [[status: 200, data: JsonOutput.toJson([app: [id: 42, version: 4, label: 'Old']])], [status: 500, data: '']]
-        'the hub rejects the request'          | null       | [[status: 200, data: JsonOutput.toJson([status: 'failure'])]]
-        'the answer is unreadable'             | null       | [[status: 200, data: '<html>login</html>']]
-        'the post fails'                       | null       | [[status: 500, data: '']]
+        label                                  | posted     | stale | answers
+        'its answer reports an app error'      | ['luxOff'] | 0     | [[status: 200, data: JsonOutput.toJson([status: 'success', errorMessage: 'Rule is busy'])]]
+        'the label repair after it fails'      | ['luxOff'] | 3     | [[status: 200, data: JsonOutput.toJson([app: [id: 42, version: 4, label: 'G'], configPage: [name: 'edit', sections: []]])], [status: 500, data: '']]
+        'the hub rejects the request'          | null       | 0     | [[status: 200, data: JsonOutput.toJson([status: 'failure'])]]
+        'the answer is unreadable'             | null       | 0     | [[status: 200, data: '<html>login</html>']]
+        'the post fails'                       | null       | 0     | [[status: 500, data: '']]
+    }
+
+    def 'a Done submitted with a mode write is still sent when the label cannot be read back'() {
+        given:
+        model.defaultFields = true
+        model.modeMap = ['1': 'Day']
+        model.app.label = 'G'
+        assert open().success
+        def served = script.metaClass.getMetaMethod('hubInternalGet', [String, Map, int, boolean] as Class[])
+        script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30, boolean retry = false ->
+            if (path == '/installedapp/statusJson/42') throw new IllegalStateException('Hub timed out')
+            served.invoke(delegate, path, query, timeout, retry)
+        }
+        when:
+        def result = submit(['mode[mode]': ['1'], label: 'New'], '_action_update|Done|')
+        then:
+        calls.count { it.path == '/installedapp/update/json' && it.body?.containsKey('mode[mode]') } == 1
+        calls.findAll { it.path == '/installedapp/update/json' }.last().body._action_update == 'Done'
+        !result.success && result.fieldsNotLanded == ['label']
+        result.error.contains("could not be checked after its mode write (Hub timed out)")
     }
 
     def 'a kept page is stored compactly and restored as the page it was read from'() {

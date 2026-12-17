@@ -776,13 +776,18 @@ String _nmKeepBinding(Long ruleId, List binding, Map settingsBefore) {
     if (!binding) return null
     // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->
-        Map left = _nmSettingsInventory(ruleId)
-        List lost = binding.findAll { !left.containsKey(it) }
-        Map written = lost ? _nrWriteSettings(ruleId, lost.collect { [name: it, type: settingsBefore.get(it).type, value: settingsBefore.get(it).value] }) : [success: true]
-        Map back = _nmSettingsInventory(ruleId)
-        List wrong = binding.findAll { back.get(it) != settingsBefore.get(it) }
-        if (!wrong) return null
-        String why = "${written.error ?: written.reason ?: 'it read back changed or missing'} (${wrong.join(', ')})".toString()
+        String why
+        try {
+            Map left = _nmSettingsInventory(ruleId)
+            List lost = binding.findAll { !left.containsKey(it) }
+            Map written = lost ? _nrWriteSettings(ruleId, lost.collect { [name: it, type: settingsBefore.get(it).type, value: settingsBefore.get(it).value] }) : [success: true]
+            Map back = _nmSettingsInventory(ruleId)
+            List wrong = binding.findAll { back.get(it) != settingsBefore.get(it) }
+            if (!wrong) return null
+            why = "${written.error ?: written.reason ?: 'it read back changed or missing'} (${wrong.join(', ')})".toString()
+        } catch (Exception failed) {
+            why = "${failed.message ?: failed} (${binding.join(', ')})".toString()
+        }
         mcpLog('warn', 'rm-native', "Rule ${ruleId}: the settings an action delete removed from a trigger with the same number were not put back: ${why}")
         why
     }.call(null)
@@ -820,7 +825,12 @@ Map _nmDeleteRow(Long ruleId, String part, Object rowId) {
         }
         Map after = _nrState(ruleId)
         String unbound = _nmKeepBinding(ruleId, binding, settingsBefore)
-        Map settingsAfter = _nmSettingsInventory(ruleId)
+        // A failed read after the delete is reported with the delete it follows, which a retry could not repeat.
+        Map settingsAfter = null
+        try { settingsAfter = _nmSettingsInventory(ruleId) }
+        catch (Exception unread) { unbound = unbound ?: (binding ? "${unread.message ?: unread} (${binding.join(', ')})".toString() : null) }
+        boolean settingsRead = settingsAfter != null
+        settingsAfter = settingsAfter ?: [:]
         Map remaining = after.get(collection) instanceof Map ? after.get(collection) : [:]
         boolean deleted = !remaining.keySet().any { it.toString() == id }
         Map expectedRows = rows.findAll { key, value -> key.toString() != id }
@@ -834,10 +844,10 @@ Map _nmDeleteRow(Long ruleId, String part, Object rowId) {
         boolean preserved = rowPayloads.call(remaining) == rowPayloads.call(expectedRows)
         List expectedOrder = part == 'action' ? oldOrder.findAll { it != id } : oldOrder
         boolean ordered = (after.actionList instanceof List ? after.actionList.collect { it.toString() } : []) == expectedOrder
-        boolean cleaned = requiredRemoved.every { !settingsAfter.containsKey(it) }
+        boolean cleaned = settingsRead && requiredRemoved.every { !settingsAfter.containsKey(it) }
         boolean callbackConsumed = after.get(part == 'action' ? 'delAct' : 'deleteCon') == null
-        List removedNames = settingsBefore.keySet().findAll { !settingsAfter.containsKey(it) }.toList()
-        boolean settingsPreserved = settingsAfter.every { name, setting -> settingsBefore.containsKey(name) && settingsBefore.get(name) == setting }
+        List removedNames = settingsRead ? settingsBefore.keySet().findAll { !settingsAfter.containsKey(it) }.toList() : []
+        boolean settingsPreserved = settingsRead && settingsAfter.every { name, setting -> settingsBefore.containsKey(name) && settingsBefore.get(name) == setting }
         boolean referencesPreserved
         if (part == 'action') {
             List expressions = ['0'] + expectedRows.values().findAll { it instanceof Map && it.rule != null }.collect { it.rule.toString() }
@@ -852,7 +862,7 @@ Map _nmDeleteRow(Long ruleId, String part, Object rowId) {
         }
         boolean verified = deleted && preserved && ordered && cleaned && settingsPreserved && callbackConsumed && referencesPreserved && !unbound
         [success: verified, partial: !verified, deleted: deleted, part: part, id: id,
-         settingsVerified: cleaned && settingsPreserved, rowsPreserved: preserved, referencesPreserved: referencesPreserved, callbackConsumed: callbackConsumed, removedSettings: removedNames, remainingSettingCount: settingsAfter.size(), verificationNeeded: !verified] +
+         settingsVerified: cleaned && settingsPreserved && !unbound, rowsPreserved: preserved, referencesPreserved: referencesPreserved, callbackConsumed: callbackConsumed, removedSettings: removedNames, remainingSettingCount: settingsAfter.size(), verificationNeeded: !verified] +
             (!unbound ? [:] : [error: "Deleting action ${id} also removed the condition of trigger ${id}, which has the same number, and it could not be put back: ${unbound}. Trigger ${id} may now fire whether or not its condition is true: edit it with its isCondTrig.# and condTrig.# fields to set the condition again.".toString()])
     }.call(null)
 }

@@ -1668,7 +1668,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'not landing' | false
     }
 
-    def 'an update whose label repair fails after the post still reports the defaults that post sent'() {
+    def 'an update whose label check fails after the post still reports the defaults that post sent'() {
         given:
         existing(75L, 'Group-2.1')
         Map opts = [defaultFields: true, modeMap: ['1': 'Day', '2': 'Night'], label: 'G']
@@ -1678,11 +1678,12 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         when:
         def result = update(75L, [fields: ['mode[mode]': ['1']]])
 
-        then:
+        then: 'the update still finishes, and its error says the name could not be checked'
         !result.success
-        result.partial == true
-        result.error.contains('relay 504')
-        posts.size() == 1
+        'label' in result.fieldsNotLanded
+        result.error.contains("The app's name could not be checked after its mode write (relay 504)")
+        posts.size() == 2
+        posts[1].body._action_update == 'Done'
         posts[0].body['settings[count]'] == '5'
         result.defaultsPosted == ['count']
     }

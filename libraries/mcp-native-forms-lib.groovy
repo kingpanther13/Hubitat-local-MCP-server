@@ -953,9 +953,18 @@ private String _nfLabelText(Map field, Object value) {
 // writes), while a label posted alone lands. So the stored label is read back, and the label is posted
 // again on its own, at most twice. The answer to the post is no proof: it shows the label posted (live).
 // statusJson runs none of the app's page code, which can reset a wizard.
+// A failed read or repair is reported as an unchecked label, so the Done, Next or link that follows is still sent.
 private Map _nfRelabel(Long id, Map plan, Map answer) {
+    String wanted = _nfLabelText(plan.relabel.field, plan.relabel.value)
+    try { return _nfRelabelChecked(id, plan, answer, wanted) }
+    catch (Exception unchecked) {
+        mcpLog('warn', 'rm-native', "App ${id}: the label could not be checked after a mode write: ${unchecked.message ?: unchecked}")
+        return [labelLost: [posted: wanted, unchecked: (unchecked.message ?: unchecked.toString())]]
+    }
+}
+
+private Map _nfRelabelChecked(Long id, Map plan, Map answer, String wanted) {
     Map field = plan.relabel.field
-    String wanted = _nfLabelText(field, plan.relabel.value)
     Map app = _nfStoredApp(id)
     String shown = _nfLabelText(field, app?.trueLabel ?: app?.label)
     if (shown == wanted) return [:]
@@ -982,6 +991,7 @@ private Map _nfStoredApp(Long id) {
 private String _nfLabelRestoredNote() { "The hub's mode write put back an older label, so the label was posted again on its own." }
 
 private String _nfLabelLostError(Map lost) {
+    if (lost.unchecked) return "The app's name could not be checked after its mode write (${lost.unchecked}): read the app and set its label again if it is not '${lost.posted}'.".toString()
     "The hub's mode write put back the label '${lost.shown}', and posting '${lost.posted}' again on its own did not change it.".toString()
 }
 
