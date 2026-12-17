@@ -1232,7 +1232,7 @@ def toolDeleteLogs(args) {
         return [success: true, mode: mode] + cleared
     }
     if (mode != "scheduledJobs") {
-        if (args.confirm != true) throw new IllegalArgumentException("mode='${mode}' needs confirm=true: it cannot be undone.${mode == 'past' ? ' The hub then writes no new past-log rows until it reboots, and the MCP log, rebuilt from the past log, loses its older entries at the next app update or hub restart; hub_reboot(confirm=true, purgeLogs=true) clears them and keeps logging.' : ''}")
+        if (args.confirm != true) throw new IllegalArgumentException("mode='${mode}' needs confirm=true: it cannot be undone.${mode == 'past' ? ' The hub then writes no new past-log rows until it reboots, and the MCP log, rebuilt from the past log, loses its older entries at its next read if it has not been read since the last app update or hub restart, otherwise at the next app update or hub restart; hub_reboot(confirm=true, purgeLogs=true) clears them and keeps logging.' : ''}")
         return _deleteHubLogData(mode)
     }
     if (owners.size() > 1) throw new IllegalArgumentException("Pass one of jobId, appId or deviceId, not ${owners.join(' and ')}")
@@ -1395,7 +1395,8 @@ private Map _logsJsonOwnerJobIds(String prefix, Map window) {
 }
 
 // mode='past' empties the past log, after which the hub writes no new rows to it until it reboots (the MCP
-// log is rebuilt from that log after an app update or reboot, so it loses its older entries then);
+// log loses its older entries the next time it is rebuilt from that log, which is its first read after an app
+// update or reboot);
 // mode='deviceRuntimeStats' zeroes every Device Stats row's total and count, keeping the rows.
 private Map _deleteHubLogData(String mode) {
     boolean past = mode == "past"
@@ -1427,7 +1428,7 @@ private Map _deleteHubLogData(String mode) {
     mcpLog("warn", "monitoring", "hub_delete_logs mode=${mode}: ${reply}")
     if (!past) return [success: true, mode: mode, reply: reply]
     return [success: true, mode: mode, reply: reply,
-            note: "The hub writes no new past-log rows until it reboots: hub_reboot(confirm=true). The MCP log keeps its current entries only until this app is updated or the hub restarts: it is then rebuilt from the past log, so entries from before that point are lost."]
+            note: "The hub writes no new past-log rows until it reboots: hub_reboot(confirm=true). The MCP log loses its entries from before the delete the next time it is rebuilt from the past log: at its next read if it has not been read since the last app update or hub restart, otherwise at the next app update or hub restart."]
 }
 
 // The timeout for a hub request made t0 into a call: on a request with a time budget, what is left
@@ -3354,7 +3355,7 @@ def _getAllToolDefinitions_partDiagnostics() {
         ],
         [
             name: "hub_delete_logs",
-            description: """Clear the MCP app's own log (mcp), delete the hub's past logs (past), delete one scheduled job (jobId) or every job of one app or device (appId, deviceId) (scheduledJobs), or reset app or device runtime statistics (appRuntimeStats, deviceRuntimeStats). Every mode but mcp needs confirm=true and cannot be undone. After past the hub writes no new past-log rows until it reboots, and the MCP log, which is rebuilt from the past log, loses its older entries at the next app update or hub restart[[FLAT_TRIM]]; hub_reboot(confirm=true, purgeLogs=true) clears them and keeps logging. A scheduled-job delete removes only the timers; their app or device schedules them again only if its own code does. Deleting an app's or device's jobs reads the jobs list before (at most ~5 s old) and after and returns deletedJobIds and remainingJobIds (a job that runs or is scheduled between that read and the delete can be miscounted); an owner with no listed jobs is refused before any request. The app runtime-statistics reset zeroes every app's App Stats busy time -- the hub's per-app load limiter compares this app's busy time plus that of the app or device it calls (its own a second time when it calls itself) against uptime x its threshold, refusing an app's calls with "generates excessive hub load" once over -- and returns this app's row before and after.[[/FLAT_TRIM]] See hub_get_tool_guide(section='performance_diagnostics').""",
+            description: """Clear the MCP app's own log (mcp), delete the hub's past logs (past), delete one scheduled job (jobId) or every job of one app or device (appId, deviceId) (scheduledJobs), or reset app or device runtime statistics (appRuntimeStats, deviceRuntimeStats). Every mode but mcp needs confirm=true and cannot be undone. After past the hub writes no new past-log rows until it reboots, and the MCP log, which is rebuilt from the past log, loses its older entries at its next read if it has not been read since the last app update or hub restart, otherwise at the next app update or hub restart[[FLAT_TRIM]]; hub_reboot(confirm=true, purgeLogs=true) clears them and keeps logging. A scheduled-job delete removes only the timers; their app or device schedules them again only if its own code does. Deleting an app's or device's jobs reads the jobs list before (at most ~5 s old) and after and returns deletedJobIds and remainingJobIds (a job that runs or is scheduled between that read and the delete can be miscounted); an owner with no listed jobs is refused before any request. The app runtime-statistics reset zeroes every app's App Stats busy time -- the hub's per-app load limiter compares this app's busy time plus that of the app or device it calls (its own a second time when it calls itself) against uptime x its threshold, refusing an app's calls with "generates excessive hub load" once over -- and returns this app's row before and after.[[/FLAT_TRIM]] See hub_get_tool_guide(section='performance_diagnostics').""",
             inputSchema: [
                 type: "object",
                 properties: [

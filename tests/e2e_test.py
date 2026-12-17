@@ -17987,7 +17987,7 @@ def updated() {}
         assert mark, f"the past-log rows carry no time: {before[:3]}"
         deleted = self.client.call_tool("hub_manage_logs", {"tool": "hub_delete_logs", "args": {"mode": "past", "confirm": True}})
         assert deleted.get("success") is True and str(deleted.get("reply", "")).startswith("done"), f"past delete: {deleted}"
-        # The MCP log is rebuilt from the past log after an app update or reboot, so the note warns of that loss.
+        # The MCP log is rebuilt from the past log at its first read after an app update or reboot, so the note warns of that loss.
         assert "rebuilt from the past log" in str(deleted.get("note")), f"past delete note: {deleted.get('note')}"
         stale = [r for r in self._read_past_logs() if (r.get("time") or "") <= mark]
         assert not stale, f"past-log rows dated at or before {mark} survived the delete: {stale[:5]}"
