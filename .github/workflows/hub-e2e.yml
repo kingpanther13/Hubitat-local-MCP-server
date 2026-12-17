@@ -463,9 +463,14 @@ jobs:
             ${{ runner.temp }}/watchdog-before.json
           if-no-files-found: error
       - name: Download preserved source before deployment
+        # An artifact uploaded seconds earlier can still answer 404; retry before giving up.
         run: |
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
-            --name "$BACKUP_ARTIFACT" --dir "$RUNNER_TEMP/watchdog-maintenance-verified"
+          for attempt in 1 2 3 4 5; do
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+              --name "$BACKUP_ARTIFACT" --dir "$RUNNER_TEMP/watchdog-maintenance-verified" && exit 0
+            sleep 10
+          done
+          exit 1
       - name: Update watchdog and verify Developer Mode bootstrap
         run: bash .github/scripts/watchdog_maintenance.sh deploy
       - name: Release test hub lease
