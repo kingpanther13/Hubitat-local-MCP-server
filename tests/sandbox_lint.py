@@ -584,7 +584,7 @@ PERSISTED_STATE_INVENTORY = {
         "clientTokens", "nextClientTokenId", "retiredTokenHashes", "clientAccessEditing", "clientTokenNotice",
     },
     "atomicState": {
-        "mrtrRequests", "packageDeployInFlight", "lastSelfDeploy", "reportErrors",
+        "packageDeployInFlight", "lastSelfDeploy", "reportErrors",
         "hubSecurityCookie", "hubSecurityCookieExpiry",
         "debugLogGeneration", "parentAppIds", "inUseHubVars", "variableHistory",
         "hubVarsAppId", "predClearPending", "protectedAppsPolicy",

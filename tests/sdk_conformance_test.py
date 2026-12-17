@@ -77,11 +77,13 @@ from sdk_conformance_helpers import (  # noqa: E402  (import guard above supplie
     cleanup_preserving_primary,
     discover_rule_machine_parent,
     extract_bps_acknowledgment_key,
+    failure_shows_limiter,
     find_exact_fixture_id_with_settle,
     lane_mrtr_changes,
     read_native_document_sections,
     summarize_modern_posts,
     summarize_mrtr_proof,
+    wait_for_running_writes,
 )
 
 # HTTP timeouts for the client this file constructs. 90s on the request leg covers a
@@ -498,17 +500,17 @@ class ModernMrtrScenario:
         except Exception as first_error:
             # The proof runs right after the full e2e suite, whose accumulated load can
             # trip the hub's per-app limiter: every write then errors (and relay legs can
-            # 504) regardless of protocol conformance. Recover exactly the way the suite
-            # does -- one runtime-statistics reset through the watchdog -- and re-prove
-            # once on a fresh fixture. A deterministic nonconformance fails attempt 2
-            # identically, so nothing real is masked; without reset infrastructure, fail as-is.
+            # 504) regardless of protocol conformance. When the failure shows that, recover
+            # exactly the way the suite does -- one runtime-statistics reset through the
+            # watchdog -- and re-prove once on a fresh fixture. Any other failure (a round
+            # limit, a wrong result) is reported as it is.
             detail = _failure_detail(first_error, self.config["safe_endpoint"])
             reset = self.config.get(CAPACITY_RECOVERY_CONFIG_KEY)
-            if reset is None:
+            if reset is None or not failure_shows_limiter(detail):
                 raise
             print(f"         [CAPACITY] MRTR proof attempt 1 failed: {detail}")
             reset_ok = await anyio.to_thread.run_sync(
-                reset, "SDK MRTR proof attempt 1 failed; clearing a suspected limiter block",
+                reset, "SDK MRTR proof attempt 1 hit the per-app load limiter",
             )
             if not reset_ok:
                 raise
@@ -656,6 +658,14 @@ class ModernMrtrScenario:
             primary_error = exc
             raise
         finally:
+            if primary_error is not None and fixture_id is not None:
+                # A client that gave up (a round limit, a lost leg) leaves the write applying on
+                # the hub; deleting the rule under it would fail the write for a reason of our own.
+                async def _recent_writes() -> list[dict[str, Any]]:
+                    info = _tool_payload(await client.call_tool("hub_get_info", {}), "recentWrites read")
+                    return info.get("recentWrites") or []
+                if not await wait_for_running_writes(_recent_writes, "hub_set_rule", anyio.sleep):
+                    print("         [WARN] the proof's write was still running after 180 s; cleaning up anyway")
             cleanup_error = await cleanup_preserving_primary(
                 lambda: self._cleanup_fixture(
                     client, fixture_name, fixture_id, bps_keys["hub_delete_native_app"],
