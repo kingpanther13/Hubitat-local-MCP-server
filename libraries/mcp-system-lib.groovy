@@ -1063,7 +1063,7 @@ private _modeDelete(modeId, String name) {
     }
     def err = (parsed instanceof Map) ? (parsed.message ?: parsed.error) : null
     return [success: false, action: "delete", error: err ?: "/modes/jsonDelete did not report success", response: raw?.take(300),
-            note: _modeRefused(parsed) ? "A mode that is current or referenced by Mode Manager/rules may be undeletable; also check the Hub Security credentials. Nothing was deleted."
+            note: _modeRefused(parsed) ? "Verify the mode name/id and Hub Security credentials; read current modes with hub_list_modes. Nothing was deleted."
                 : "The delete may or may not have landed: read the modes with hub_list_modes before trying again."]
 }
 

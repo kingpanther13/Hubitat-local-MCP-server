@@ -15931,7 +15931,7 @@ def updated() {}
                     _mode_call("hub_set_mode_manager", {"manager": original_mgr}, "restore manager")
                 except Exception as exc:
                     print(f"  [WARN] mode cleanup: restore Mode Manager '{original_mgr}' failed: {exc}")
-            # restore the original mode (a current mode is undeletable), then sweep any leftover BAT mode
+            # restore the original mode (the hub deletes a current mode too, and picks another by itself), then sweep any leftover BAT mode
             if original_mode:
                 try:
                     _mode_call("hub_manage_mode", {"action": "activate", "mode": original_mode}, "restore active mode (finally)")
