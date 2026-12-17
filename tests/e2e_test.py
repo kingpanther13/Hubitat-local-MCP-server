@@ -1873,6 +1873,8 @@ class TestRunner:
         "test_rule_health_ui_shaped_else_endif_rows",
         "test_set_rule_waitevents_on_offset_action_slot",
         "test_set_rule_action_mutations",
+        # Its refused controller edit must report the backup it took.
+        "test_button_rule_create_via_controller",
     })
 
     def _rule_edit_backups(self, on: bool) -> None:
