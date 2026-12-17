@@ -531,8 +531,8 @@ The two are complements, not duplicates: the schema leg covers shapes the SDK's 
 Two details worth knowing before you edit it:
 
 - **The eras use different schemas on purpose.** The modern `ListToolsResult` *requires* `resultType`, which a legacy result must never carry. Cross-validating an era against the other schema is a test bug, not a finding.
-- **The `ping` regression needs a strict view.** `McpSchemaValidator.legacyStrictErrors` forces `additionalProperties: false` onto one named definition, reproducing the MCP TypeScript SDK's `EmptyResultSchema` (`ResultSchema.strict()`) — whose unknown-key rejection is what makes a stray `resultType` on a legacy `ping` a client-side protocol error. Published draft-07 can't express that: its `Result` carries `additionalProperties: {}` and accepts anything. That feature carries `MCP-Protocol-Version: 2025-11-25`, because the clients #365 actually broke are header-bearing — a negotiated 2025-11-25 client sends the header on every POST.
-- **Three features are negative controls; keep all three.** A validator wired up wrongly reports "no violations" for everything, so each schema needs one doctored-real-payload control of its own: the legacy `InitializeResult` with a required field removed, the modern `-32022` rejection with `error.data.supported` removed (that one alone exercises the `$defs` key, the `#/$defs/` ref prefix, the 2020-12 dialect, and `allOf` + nested-`$ref` resolution), and the strict `EmptyResult` view catching a stamped `resultType`.
+- **The `ping` regression needs a strict view.** `McpSchemaValidator.legacyStrictErrors` forces `additionalProperties: false` onto one named definition, reproducing the MCP TypeScript SDK's `EmptyResultSchema` (`ResultSchema.strict()`) — whose unknown-key rejection is what makes a stray `resultType` on a legacy `ping` a client-side protocol error. The published schema can't express that: its `Result` carries `additionalProperties: {}` and accepts anything. That feature carries `MCP-Protocol-Version: 2025-11-25`, because the clients #365 actually broke are header-bearing — a negotiated 2025-11-25 client sends the header on every POST.
+- **Three features are negative controls; keep all three.** A validator wired up wrongly reports "no violations" for everything, so each schema needs one doctored-real-payload control of its own: the legacy `InitializeResult` with a required field removed, the modern `-32022` rejection with `error.data.supported` removed (it exercises `allOf` + nested-`$ref` resolution), and the strict `EmptyResult` view catching a stamped `resultType`.
 - **Vacuity guards are load-bearing.** Both schemas permit `tools: []` and `content: []`, so a catalog-size / content-block assertion sits next to every `errors == []` — otherwise an empty payload validates and proves nothing.
 
 ```bash
@@ -601,15 +601,13 @@ after an uncertain outcome; arbitrary-duration completion is not supported.
 
 | Boundary | Established contract |
 |---|---|
-| Warm cache | Normal coordination reads use the write-through cache; the scheduler also consults exact terminal evidence. |
-| Cache-only invalidation | Reloads durable state but retains other statics. The synthetic stale-record tests prove defensive claim/generation matching, not a live disable/enable recovery path. |
+| Warm records | Records live in class memory; the scheduler also consults exact terminal evidence. |
 | `updated()` | Keeps MRTR state and terminal replay; the boundary test stubs unrelated `initialize()` work. |
-| Loss of class statics | Tests model loss of cache, evidence, leases, work items and live markers while retaining durable records. A terminal can replay; a claimed generation without a worker is not stolen and eventually expires. This does not establish Hubitat's disable/enable semantics. |
-| Fresh installation on a retained class | With empty durable state, `installed()` invalidates the old cache. Old continuation IDs and late queued callbacks cannot resurrect the prior installation's requests. |
+| Loss of class statics | A code reload drops every record, so a held `requestState` is refused as expired and the write is never repeated; its outcome is in the MCP write log. A copy an earlier version stored in `atomicState` is removed, never rejoined. |
+| Fresh installation on a retained class | `installed()` drops the old records. Old continuation IDs and late queued callbacks cannot resurrect the prior installation's requests. |
 
-A record lives in memory until its `requestState` is handed to a client; only then does a write's
-record reach `atomicState` (read records never do), so a call that finishes in its first request
-leaves nothing durable and a class reload drops it. Idle active records have a three-minute TTL.
+MRTR records live in the app class's memory only, never in `atomicState`: no tool call needs to
+survive a hub restart or code reload. Idle active records have a three-minute TTL.
 Executing MRTR claims retain protection beyond it;
 a hard-killed worker can leave a live marker stranded until class reload. Write terminal records
 have a ten-minute TTL but may be evicted earlier under record pressure. These are finite replay

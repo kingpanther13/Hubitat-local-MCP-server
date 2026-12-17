@@ -306,6 +306,40 @@ class McpWireSchemaConformanceSpec extends ToolSpecBase {
         McpSchemaValidator.modernErrors('HeaderMismatchError', response) == []
     }
 
+    def "a modern request missing its _meta conforms to InvalidParamsError in a JSONRPCErrorResponse"() {
+        given:
+        mcpDriver.autoMeta = false
+
+        when:
+        def response = dispatch(
+            [jsonrpc: '2.0', id: 11, method: 'tools/list', params: [:]],
+            ['MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/list'])
+
+        then:
+        mcpDriver.lastRenderArgs.status == 400
+        response.error.code == -32602
+
+        and: 'InvalidParamsError types the error object; the envelope is a JSONRPCErrorResponse'
+        McpSchemaValidator.modernErrors('InvalidParamsError', response.error) == []
+        McpSchemaValidator.modernErrors('JSONRPCErrorResponse', response) == []
+    }
+
+    def "a request with no version header conforms to HeaderMismatchError and names the supported versions"() {
+        given:
+        mcpDriver.headers.clear()
+
+        when:
+        def response = dispatch([jsonrpc: '2.0', id: 12, method: 'tools/list', params: [:]])
+
+        then:
+        mcpDriver.lastRenderArgs.status == 400
+        response.error.code == -32020
+        response.error.data.supported == script.supportedProtocolVersions()
+
+        and:
+        McpSchemaValidator.modernErrors('HeaderMismatchError', response) == []
+    }
+
     def "a modern unknown method rejection conforms to the 2026-07-28 error envelope and MethodNotFoundError"() {
         // A modern unknown method answers 404, and the -32601 BODY is what distinguishes it
         // from a legacy HTTP+SSE server's 404. The modern schema models MethodNotFoundError as the

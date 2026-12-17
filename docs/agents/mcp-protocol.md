@@ -26,18 +26,19 @@ Read this before changing the transport, request validation, protocol negotiatio
 ## Continuation (modern)
 
 - Every modern `tools/call` goes through `handleToolsCall`, for every tool, with no eligibility list. A new tool gets continuation without registering anywhere.
+- `_budgetAwareTools()` is not a continuation list: it names the leaves whose own code pauses on the request clock (`__reqT0`), the only ones that receive it. A leaf missing from it still continues through its record; it just pauses on its own clock.
 - A call runs in its own request and answers in one round trip. `InputRequiredResult` with `requestState` comes back only when work is still running at the request's time budget, when a leaf paused with work left (a remainder list or a checkpoint), or when a read's background fetch is still pending.
-- Whether a call reads or writes comes from the read-only classification and the actual arguments (`_isActualWriteCall`). A write holds an in-memory record from its first slice: the write cap, duplicate rejoin and `recentWrites` all read it. A record reaches `atomicState` only when its `requestState` is handed out (`_mrtrPromote`); read records never do. Measured on a C-7, persisting every record and running every call in the background cost about 200 ms and one extra app execution per call, so neither is the default.
+- Whether a call reads or writes comes from the read-only classification and the actual arguments (`_isActualWriteCall`). A write holds an in-memory record from its first slice: the write cap, duplicate rejoin and `recentWrites` all read it. Records live in the app class's memory only, never in `atomicState`: no tool call needs to survive a hub restart or code reload, and a reload makes a held `requestState` expire (`-32602`) rather than rejoin a dead record. Measured on a C-7, running every call in the background cost about 200 ms and one extra app execution per call, so it is not the default.
 - `_mrtrBackgroundTools()` lists the tools that run in the background (snapshot store for reads, detached worker for writes) because one step they cannot pause inside can outlast the relay. It chooses how a call runs, not whether it continues.
 - A leaf that pauses describes its remainder in its result; `_mrtrContinuation` turns that into the next slice's arguments and `_mrtrAggregateTerminal` merges the slices. A failed rule run is never re-queued: it may have run.
-- A modern request never gets legacy continuation text ("re-send", "re-issue", `in_progress` with a remainder), also when a capacity limit, the slice cap or an error ends the operation: those end in a terminal result that reports what ran.
+- A modern request never gets a mid-operation remainder or `in_progress` asking the model to send the rest: the server continues it. When a capacity limit, the slice cap, a lost record or an error ends the operation, the terminal result reports what ran and names what did not, so the model can decide whether to send a new call for only that part.
 - Exceptions, which run in their request with no continuation: operations that reboot the hub, restart its radio stack or recompile or delete this server (a hub database restore, `hub_reboot`, `hub_shutdown`, firmware updates, a self-update, an app code restore or delete that targets this server). `hub_update_package` keeps its own background deploy record.
 
 ## Legacy compatibility is frozen
 
 - 2025-11-25 calls run through `handleToolsCallLegacy`. They never receive `resultType`, `input_required` or `requestState`; a `requestState` from a legacy client is refused.
 - A few long legacy calls hand back their unfinished part for the model to send again (`in_progress`, `installsRemaining`, `remainingCommands`, `remainingRuleIds`). Most legacy calls have no such recovery: a call that outruns the relay loses its response.
-- No new legacy continuation coverage or features. A legacy fix is made only for a reported bug that affects a user who cannot or will not move to a 2026-07-28 client. See AGENTS.md § MCP protocol eras.
+- No new legacy continuation coverage or features. A legacy fix is made only for a reported bug that affects a user who cannot or will not move to a 2026-07-28 client.
 
 ## Result envelope
 
@@ -54,7 +55,7 @@ Read this before changing the transport, request validation, protocol negotiatio
 
 - A present `Origin` is checked against identities the server knows for itself: the hub's LAN address, the Hubitat cloud host, loopback, and the additional origins setting. It is not compared with the request's own `Host`: in a DNS rebinding attack both name the attacker's domain, so that comparison passes the attacker.
 - A mismatch is refused with HTTP 403 in both eras, as both revisions require. An absent `Origin` passes. Probed on a C-7: the LAN endpoint and the cloud relay both hand the client's `Origin` through unchanged, and the relay adds none when the client sends none.
-- The e2e suite sends no `Origin`, so the test hub's reachability never depends on this code. The cases are covered in `HandleMcpRequestDispatchSpec`.
+- The e2e suite sends one foreign `Origin` to prove the 403 and none otherwise, so the test hub's reachability never depends on this code. The other cases are covered in `HandleMcpRequestDispatchSpec`.
 
 ## Reading headers on the hub
 

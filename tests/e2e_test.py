@@ -4438,7 +4438,10 @@ class TestRunner:
                                       device_update_args(device_id, patch), f"{profile['path']} configuration edit")
             assert result.get("success") is True, f"Configuration edit failed: {result}"
             assert not result.get("errors"), f"Configuration edit reported success with rejected fields: {result}"
-            assert result.get("mrtr", {}).get("continued") is True, f"Device update bypassed MRTR: {result}"
+            # A fast update finishes in its first request and carries no continuation block;
+            # a continued one reports how it continued.
+            assert "mrtr" not in result or result["mrtr"].get("continued") is True, \
+                f"Device update reported a malformed continuation block: {result}"
             # Read back as requested: changed, or already that value before the save.
             changed = {row.get("property") for row in result.get("changes", [])} | set(result.get("unchanged", []))
             pane_fields = {"retryEnabled", "showOnHome", "defaultCurrentState"} & patch.keys()
@@ -5227,6 +5230,19 @@ class TestRunner:
         assert create_rounds == 0, (
             "a fast virtual-device create should complete in its first request, saw "
             f"{create_rounds} continuation round(s)")
+        # A modern write that finished in one request is still on record for a client that lost
+        # the response: in recentWrites, and as a started/finished pair in the write log.
+        info = self.client.call_tool("hub_get_info", {})
+        rows = [r for r in info.get("recentWrites") or [] if r.get("tool") == "hub_manage_virtual_device"]
+        assert rows and rows[0].get("status") == "finished", f"recentWrites lacks the finished create: {rows}"
+        logs = self.client.call_tool("hub_get_logs", {"mode": "mcp", "component": "write", "limit": 100})
+        records = [e.get("details") or {} for e in logs.get("entries", [])
+                   if (e.get("details") or {}).get("tool") == "hub_manage_virtual_device"]
+        finished = [d for d in records if d.get("phase") == "finished" and d.get("transport") == "modern"]
+        assert finished and finished[-1].get("outcome") == "completed", \
+            f"the modern create left no completed write record: {records}"
+        assert any(d.get("phase") == "started" and d.get("writeId") == finished[-1].get("writeId") for d in records), \
+            f"the finished modern write record has no started record with the same writeId: {records}"
 
     def _native_device_command(self, args: dict) -> dict:
         result = self.client.call_tool("hub_call_device_command", args)
@@ -11977,6 +11993,53 @@ def updated() {}
             self._assert_rule_healthy(app_id)
         finally:
             self._delete_native(app_id)
+        self._mrtr_device_batch_continues()
+
+    def _mrtr_device_batch_continues(self) -> None:
+        """A device-command batch slower than one request continues by itself and sends each entry once.
+
+        A throwaway driver pauses 2.5 s per command, so four commands outrun one cloud request: the
+        batch pauses with its untried tail and continues through requestState. On a transport with
+        no request budget it runs in one request; the outcome is the same either way.
+        """
+        name = "MCP E2E Slow Switch"
+        driver = self.client.call_tool("hub_manage_code", {"tool": "hub_create_driver", "args": {"confirm": True, "source":
+            f'metadata {{ definition(name: "{name}", namespace: "mcptest", author: "ci") {{ capability "Switch" }} }}\n'
+            'def on() { pauseExecution(2500); sendEvent(name: "switch", value: "on") }\n'
+            'def off() { pauseExecution(2500); sendEvent(name: "switch", value: "off") }\n'}})
+        assert driver.get("driverId"), f"creating the slow driver failed: {driver}"
+        dni = ""
+        try:
+            made = self.client.call_tool("hub_manage_virtual_device", {
+                "action": "create", "customDriver": {"namespace": "mcptest", "name": name},
+                "deviceLabel": f"{PREFIX}SlowSwitch", "confirm": True}).get("device") or {}
+            dni = str(made.get("deviceNetworkId") or "")
+            assert made.get("id") and dni, f"could not create the slow device: {made}"
+            commands = [{"deviceId": str(made["id"]), "command": c} for c in ("on", "off", "on", "off")]
+            result = self.client.call_tool("hub_call_device_command", {"commands": commands})
+            rounds = self.client._last_continuation_rounds
+            print(f"    device batch continuation: rounds={rounds} mrtr={result.get('mrtr')}")
+            assert result.get("success") is True and result.get("sentCount") == 4, f"the slow batch did not send all four: {result}"
+            assert [r.get("command") for r in result.get("results") or []] == ["on", "off", "on", "off"], result
+            assert "remainingCommands" not in result and "stoppedEarly" not in result, \
+                f"a modern batch must never hand its remainder back: {result}"
+            if "cloud.hubitat.com" in self.client.hub_url:
+                assert rounds >= 1 and (result.get("mrtr") or {}).get("continued") is True, \
+                    f"a 10 s batch over the relay should have continued: rounds={rounds} {result}"
+        finally:
+            # Best effort: a failed delete is reported, not raised, so it never replaces the result.
+            cleanup = [("hub_manage_code", {"tool": "hub_delete_item", "args": {
+                "type": "driver", "itemId": driver["driverId"], "confirm": True}})]
+            if dni:
+                cleanup.insert(0, ("hub_manage_virtual_device", {"action": "delete", "deviceNetworkId": dni, "confirm": True}))
+            for tool, args in cleanup:
+                try:
+                    res = self.client.call_tool_result(tool, args)
+                except (McpError, requests.RequestException) as exc:
+                    print(f"  [WARN] slow-switch fixture cleanup: {tool} failed: {exc}")
+                    continue
+                if isinstance(res, dict) and res.get("success") is False:
+                    print(f"  [WARN] slow-switch fixture cleanup: {tool} failed: {res.get('error')}")
 
 
     # ---- tests that keep their OWN rule (create/delete/lifecycle contracts) ----
@@ -17996,7 +18059,7 @@ def updated() {}
         The suite runs with the cap OFF (main() pins maxConcurrentWrites=0), so this is the
         ONLY place it is exercised live. Cap 1 + one slow bulk variable create saturates it,
         and the second write must be refused BEFORE dispatch -- the refusal is what proves
-        the lease was taken, since nothing else on the wire reports an in-flight write.
+        the slot was held, since nothing else on the wire reports an in-flight write.
         Probes start after a head start and then fire every 0.1 s, each from its own client
         instance, so one slow relay round trip cannot leave the holder's window unprobed. A probe
         refused by another probe (the refusal names hub_set_variable) is ignored; only a refusal
@@ -18157,9 +18220,9 @@ def updated() {}
             active = refusal.get("active") or []
             assert [a.get("tool") for a in active] == ["hub_create_variable"], \
                 f"refusal did not name the in-flight tool: {refusal}"
-            # transport is stamped from the request era, so this also proves the refused call
-            # was accounted to the modern transport the suite speaks -- not to a default.
-            assert active[0].get("transport") == "modern", f"refusal transport mismatch: {refusal}"
+            # A modern write holds its slot through its continuation record, so this also proves
+            # the holder was accounted to the modern path the suite speaks, not a legacy lease.
+            assert active[0].get("transport") == "mrtr", f"refusal transport mismatch: {refusal}"
             assert isinstance(active[0].get("startedAt"), int), \
                 f"refusal did not carry the in-flight write's start time: {refusal}"
             assert "maxConcurrentWrites" in (refusal.get("note") or ""), \
@@ -18341,8 +18404,10 @@ def updated() {}
             except McpToolError as exc:
                 assert f"is not enabled for client '{label}'" in str(exc), str(exc)
 
-            bearer = requests.post(client.endpoint, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
-                                   headers={"Authorization": f"Bearer {token}"}, timeout=30)
+            bearer = requests.post(client.endpoint, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list",
+                                                          "params": _with_modern_meta({})},
+                                   headers={"Authorization": f"Bearer {token}", "MCP-Protocol-Version": MODERN_PROTOCOL_VERSION,
+                                            "Mcp-Method": "tools/list"}, timeout=30)
             assert bearer.status_code == 200, f"Bearer client token: HTTP {bearer.status_code}"
             assert {tool["name"] for tool in bearer.json()["result"]["tools"]} == names
 
@@ -20593,10 +20658,17 @@ def updated() {}
         assert "wrapper" in client, f"every identity must carry a wrapper verdict: {client!r}"
         assert client["wrapper"] is False, \
             f"the probe name is not a stdio-to-HTTP bridge and must not be flagged: {client!r}"
-        # Identity is read from the request in hand and nothing is kept, so an ordinary call
-        # that declares no clientInfo names nobody -- it cannot inherit the probe's name, and
-        # there is no history for it to fall back on either.
-        info2 = self.client.call_tool("hub_get_info", {})
+        # Identity is read from the request in hand and nothing is kept, so a call that declares
+        # no clientInfo (it is only a SHOULD) names nobody -- it cannot inherit the probe's name,
+        # and there is no history for it to fall back on either.
+        resp2 = self.client.raw_request({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "hub_get_info", "arguments": {}, "_meta": {
+                "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSION,
+                "io.modelcontextprotocol/clientCapabilities": {}}},
+        }, meta=False)
+        assert resp2.status_code == 200, f"a request without clientInfo must be served: {resp2.text[:300]!r}"
+        info2 = json.loads(resp2.json()["result"]["content"][0]["text"])
         client2 = (info2.get("mcpClient") or {}).get("client") or {}
         assert client2.get("name") is None, \
             f"a request without clientInfo must name nobody: {client2!r}"
@@ -20925,7 +20997,7 @@ def updated() {}
         resp = self.client.session.post(
             self.client.endpoint,
             headers={"Authorization": f"Bearer {self.client.access_token}", **modern_headers},
-            json={"jsonrpc": "2.0", "id": 1, "method": "server/discover"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": _with_modern_meta({})},
             timeout=60,
         )
         assert resp.status_code == 200, \
@@ -20941,7 +21013,7 @@ def updated() {}
             self.client.endpoint,
             headers={"Authorization": "Bearer 00000000-dead-beef-0000-000000000000",
                      **modern_headers},
-            json={"jsonrpc": "2.0", "id": 2, "method": "server/discover"},
+            json={"jsonrpc": "2.0", "id": 2, "method": "server/discover", "params": _with_modern_meta({})},
             timeout=60,
         )
         assert bad.status_code != 200, \
@@ -21170,8 +21242,7 @@ def updated() {}
         takes. The lease brackets executeTool in a try/finally and is classified from the
         LEAF tool (hence the gateway envelope here, which is what a real gateway-mode
         client sends), so a mis-classification or a lease that is never released surfaces
-        here as a refused, failed, or hung write. Every write a shipping client makes
-        today goes down this path -- the modern MRTR dispatcher never runs for them.
+        here as a refused, failed, or hung write.
         """
         legacy = LegacyEraClient(self.client, verbose=self.verbose)
         init = legacy.initialize(LEGACY_PROTOCOL_VERSION)
@@ -22485,6 +22556,16 @@ def main() -> None:
     assert _cap_res.get("success") is True, \
         f"could not disable the global write cap for the run: {_cap_res}"
     print("Write cap: maxConcurrentWrites=0 for the suite (the cap test sets and restores its own)\n")
+
+    # A LAN transport has no time budget by default, so a hub reached over the LAN would run every
+    # call in one request and never continue, while the relay lanes pace at 6 s. Pin the LAN budget
+    # to the relay's for the run so a LAN run continues the same way and its per-leg limits hold.
+    # The cloud transport ignores it. Left set at the end, like the cap above.
+    _budget_res = client.call_tool("hub_manage_mcp", {
+        "tool": "hub_update_mcp_settings",
+        "args": {"settings": {"lanBudgetMs": 6000}, "confirm": True}})
+    assert _budget_res.get("success") is True, f"could not pin the LAN time budget for the run: {_budget_res}"
+    print("LAN time budget: lanBudgetMs=6000 for the suite (matches the cloud relay's)\n")
 
     # Credential masking ON (its default) for the run, so a run that stopped inside the one test that
     # turns it off cannot fail the next run's masking assertions.

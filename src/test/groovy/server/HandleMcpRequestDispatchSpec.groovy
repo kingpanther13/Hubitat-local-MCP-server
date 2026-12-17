@@ -1565,6 +1565,20 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         response.every { it.error == null }
     }
 
+    def "a legacy batch body with a message declaring a modern _meta version is refused with -32020"() {
+        given:
+        mcpDriver.pushBody([[jsonrpc: '2.0', id: 15, method: 'tools/list', params: [:]],
+                            [jsonrpc: '2.0', id: 16, method: 'tools/list',
+                             params: ['_meta': ['io.modelcontextprotocol/protocolVersion': '2026-07-28']]]])
+
+        when:
+        script.handleMcpRequest()
+
+        then:
+        mcpDriver.lastRenderArgs.status == 400
+        mcpDriver.parseResponseJson().error.code == -32020
+    }
+
     def "a legacy-versioned request whose non-modern _meta version disagrees with the header is NOT cross-checked"() {
         // The per-request _meta protocol version is a 2026-07-28 construct. On a legacy
         // revision a non-modern value has nothing to reconcile, so the disagreement is ignored
@@ -1922,6 +1936,10 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         'clientCapabilities'    | 'tools/list' | ['_meta': ['io.modelcontextprotocol/protocolVersion': '2026-07-28']]                                        | 'clientCapabilities'
         'protocolVersion'       | 'ping'       | ['_meta': ['io.modelcontextprotocol/clientCapabilities': [:]]]                                              | 'protocolVersion'
         'it on a continuation'  | 'tools/call' | [name: 'hub_get_info', arguments: [:], requestState: 'mrtr-00000000-0000-0000-0000-000000000000']          | 'clientCapabilities'
+        'a numeric version'     | 'tools/list' | ['_meta': ['io.modelcontextprotocol/protocolVersion': 20260728, 'io.modelcontextprotocol/clientCapabilities': [:]]] | 'protocolVersion'
+        'string capabilities'   | 'tools/list' | ['_meta': ['io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': 'none']] | 'clientCapabilities'
+        'list capabilities'     | 'tools/list' | ['_meta': ['io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': []]] | 'clientCapabilities'
+        'null capabilities'     | 'tools/list' | ['_meta': ['io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': null]] | 'clientCapabilities'
     }
 
     def "an empty clientCapabilities object is a valid declaration and clientInfo is optional"() {
@@ -2296,6 +2314,26 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         response.jsonrpc == '2.0'
         response.id == null
         response.error.message.contains('Origin')
+        response.error.message.contains('Extra Origin hostnames')
+    }
+
+    def "an opaque Origin (#origin) is rejected without advice to allow a host it does not have"() {
+        given:
+        settingsMap.additionalAllowedOrigins = 'null, file'
+        mcpDriver.pushHeaders(['Origin': origin])
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 401, method: 'tools/list', params: [:]])
+
+        when:
+        script.handleMcpRequest()
+
+        then:
+        mcpDriver.lastRenderArgs.status == 403
+        def message = mcpDriver.parseResponseJson().error.message as String
+        message.contains('names no host')
+        !message.contains('Extra Origin hostnames')
+
+        where:
+        origin << ['null', 'file://']
     }
 
     @spock.lang.Unroll

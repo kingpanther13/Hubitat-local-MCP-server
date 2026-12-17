@@ -14,7 +14,7 @@ import java.util.concurrent.ConcurrentHashMap
  * {@code server.McpWireSchemaConformanceSpec}. Provenance and refresh: that folder's README.
  *
  * Why a wrapper document is spliced per type: the MCP schemas have NO root schema. Each file is
- * {@code $schema} + {@code $defs} (draft-07 revisions used {@code definitions}); every type is
+ * {@code $schema} + {@code $defs}; every type is
  * reachable only as a named entry. So {@link #schemaFor} builds
  *
  * <pre>{ "$schema": …, "$ref": "#/$defs/InitializeResult", "$defs": { … } }</pre>
@@ -81,7 +81,7 @@ class McpSchemaValidator {
         if (cached != null) return cached
 
         Map doc = document(schemaPath)
-        String defsKey = doc.containsKey('$defs') ? '$defs' : 'definitions'
+        String defsKey = '$defs'
         Map defs = doc[defsKey] as Map
         if (!defs.containsKey(typeName)) {
             throw new IllegalArgumentException(
@@ -128,7 +128,6 @@ class McpSchemaValidator {
     }
 
     private static SpecificationVersion dialectFor(String declared, String schemaPath) {
-        if (declared?.contains('draft-07')) return SpecificationVersion.DRAFT_7
         if (declared?.contains('2020-12')) return SpecificationVersion.DRAFT_2020_12
         throw new IllegalStateException(
             "${schemaPath} declares \$schema '${declared}', which this validator has no dialect " +
