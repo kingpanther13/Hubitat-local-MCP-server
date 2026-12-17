@@ -3470,6 +3470,17 @@ class TestRunner:
         status = result.get("status") or {}
         for key in ("zwaveJs", "zwaveLocalBackup", "zwaveFirmwareBatch"):
             assert key in status, f"includeStatus is missing the {key} poller: {sorted(status)}"
+        # The legacy-stack reads (failedNodes, backgroundRssi) follow the stack the hub runs.
+        zw_data = result.get("zwaveData")
+        if isinstance(zw_data, dict) and isinstance(zw_data.get("zwaveJS"), bool):
+            if zw_data["zwaveJS"]:
+                assert "failedNodes" not in status and "backgroundRssi" not in status, \
+                    f"Z-Wave JS must not carry the legacy-stack reads: {sorted(status)}"
+                # Refused before any request on Z-Wave JS, so nothing reaches the radio.
+                self._expect_tool_refusal("hub_call_zwave", {"action": "failed_node_check"},
+                                          "needs the legacy Z-Wave stack")
+            elif zw_data.get("enabled") is True:
+                assert "failedNodes" in status, f"the legacy stack's includeStatus is missing failedNodes: {sorted(status)}"
         if "error" in topo and _zwave_radio_offline(result):
             assert _radio_unavailable_error(topo["error"]), \
                 f"offline Z-Wave radio's route fetch failed with something other than unavailable: {topo['error']}"
@@ -3491,6 +3502,23 @@ class TestRunner:
         assert "wifiCredentials" in result, f"radio='matter' did not attach wifiCredentials: {sorted(result)}"
         assert '"password"' not in json.dumps(result.get("wifiCredentials")), "Matter Wi-Fi read leaked a password field"
         self._expect_tool_refusal("hub_call_matter", {"action": "cancel_pair"}, "cancel_pair requires nodeId")
+        # reinstall and unpair change the radio, so both refuse before any hub call without confirm.
+        self._expect_tool_refusal("hub_call_matter", {"action": "reinstall"}, "SAFETY CHECK FAILED")
+        self._expect_tool_refusal("hub_call_matter", {"action": "unpair", "deviceId": "999999"}, "SAFETY CHECK FAILED")
+        self._expect_tool_refusal("hub_call_matter", {"action": "unpair", "confirm": True}, "unpair requires deviceId")
+        # A virtual switch is no Matter device: unpair checks the hub's Matter list (or finds Matter off)
+        # and refuses before the unpair request. The suite holds a recent backup, so confirm passes.
+        switch_id = self._ensure_perm_fixture("switch_a")
+        try:
+            unpaired = self.client.call_tool("hub_call_matter", {"action": "unpair", "deviceId": switch_id, "confirm": True})
+        except McpToolError as exc:
+            text = str(exc)
+            assert "nothing was unpaired" in text and (
+                f"Device {switch_id} is not a Matter device on this hub" in text
+                or "Matter is disabled on this hub" in text), \
+                f"unpair of a non-Matter device refused for the wrong reason: {text[:400]}"
+        else:
+            raise AssertionError(f"unpair of non-Matter device {switch_id} must be refused, got: {str(unpaired)[:400]}")
         source = result.get("source")
         assert source in ("hub_api", "hub_api_raw", "sdk_only"), \
             f"radio='matter' did not set a recognized source (fold path didn't fire?): {result}"
@@ -3504,6 +3532,34 @@ class TestRunner:
             # No Matter radio on this hub -- the note must steer toward the C-8 / C-8 Pro requirement.
             assert "matter" in str(result.get("note", "")).lower(), \
                 f"sdk_only fallback missing an actionable Matter note: {result}"
+        # radio='thread' reads the hub's own Thread page, which answers even on a hub without a
+        # Thread radio (enabled:false there).
+        thread = self.client.call_tool("hub_get_radio_details", {"radio": "thread"})
+        assert isinstance(thread, dict), f"hub_get_radio_details radio='thread' did not return an object: {thread}"
+        thread_data = thread.get("threadData")
+        assert isinstance(thread_data, dict) and isinstance(thread_data.get("enabled"), bool), \
+            f"radio='thread' did not return threadData with a boolean enabled: {str(thread)[:400]}"
+        # hub_call_thread refusals that fire before any hub call, so nothing on the Thread page changes.
+        self._expect_tool_refusal("hub_call_thread", {"action": "set_channel"}, "set_channel requires channel")
+        self._expect_tool_refusal("hub_call_thread", {"action": "set_channel", "channel": "abc"},
+                                  "channel must be a whole number")
+        self._expect_tool_refusal("hub_call_thread", {"action": "network_join"}, "network_join requires ipAddress")
+        self._expect_tool_refusal("hub_call_thread", {"action": "disable"}, "SAFETY CHECK FAILED")
+        self._expect_tool_refusal("hub_call_thread", {"action": "network_detach"}, "SAFETY CHECK FAILED")
+        self._expect_tool_refusal("hub_call_thread", {"action": "scan"}, "Unknown action 'scan'")
+        # With Thread off the hub itself refuses the channel change, so nothing is written.
+        if thread_data.get("enabled") is False:
+            self._expect_tool_refusal("hub_call_thread", {"action": "set_channel", "channel": 15},
+                                      "The hub refused set_channel")
+        # Stopping a border-router discovery changes no Thread setting.
+        stopped = self.client.call_tool("hub_call_thread", {"action": "stop_discovery"})
+        assert isinstance(stopped, dict) and stopped.get("success") is True and stopped.get("running") is False, \
+            f"stop_discovery did not report a stopped discovery: {str(stopped)[:300]}"
+        self._expect_tool_refusal("hub_call_matter", {"action": "scan"}, "reinstall, unpair")
+        self._expect_tool_refusal("hub_get_radio_details", {"radio": "bluetooth"},
+                                  "radio must be 'zwave', 'zigbee', 'matter', or 'thread'")
+        self._expect_tool_refusal("hub_get_radio_details", {"radio": "thread", "nodeId": "1"},
+                                  "nodeId applies to radio 'zwave' or 'matter'")
 
     def _client_source(self) -> str | None:
         """The transport the hub saw this suite's requests arrive over: 'cloud' or 'local'."""
@@ -3694,7 +3750,8 @@ class TestRunner:
         # exists and routes. The radio write tools must appear in the disclosure.
         listing = self.client.call_tool("hub_manage_radio", {})
         text = json.dumps(listing) if not isinstance(listing, str) else listing
-        for sub in ("hub_set_zwave", "hub_call_zwave", "hub_set_zigbee", "hub_call_zigbee", "hub_call_matter"):
+        for sub in ("hub_set_zwave", "hub_call_zwave", "hub_set_zigbee", "hub_call_zigbee", "hub_call_matter",
+                    "hub_call_thread"):
             assert sub in text, f"hub_manage_radio catalog missing sub-tool {sub}: {text[:400]}"
 
     # ---- hub_manage_radio WRITE ops (#257 radio surface) ----
@@ -3752,6 +3809,13 @@ class TestRunner:
         # No confirm on the stack switch and cc_command: if their shape check regressed, the confirm
         # gate still refuses. local_backup_keys has no confirm gate; its key check alone refuses it.
         self._expect_tool_refusal("hub_set_zwave", {"zwaveJs": True, "region": "US"}, "send it on its own call")
+        # Sent without confirm: if the type check regressed, the coerced "true" would read as false and
+        # stop at the confirm gate. enabled=False with region is safe for the same reason: the enabled branch
+        # runs first and returns, so a regression reaches the confirm gate, never the region write.
+        refusal = self._expect_tool_refusal("hub_set_zwave", {"enabled": "true"},
+                                            "enabled must be a boolean (true or false), got: true")
+        assert "SAFETY CHECK" not in refusal, f"the type check must come before the confirm gate: {refusal[:300]}"
+        self._expect_tool_refusal("hub_set_zwave", {"enabled": False, "region": "US"}, "One operation per call; got [")
         self._expect_tool_refusal("hub_call_zwave", {"action": "cc_command", "nodeId": "abc",
                                                      "cc": {"commandClass": 37, "methodName": "get"}},
                                   "decimal Z-Wave node number")
@@ -3800,12 +3864,120 @@ class TestRunner:
         assert self._resilient_radio_write(
             "hub_call_zwave", {"action": "repair_cancel"}, "hub_call_zwave(repair_cancel)")
 
+    def _first_round(self, leaf: str, args: dict, request_state: str | None = None) -> dict:
+        """One tools/call round with no automatic continuation, routed like call_tool."""
+        self.client._ensure_catalog_maps()
+        gateway = self.client._route_for(leaf)
+        params: dict[str, Any] = {"name": gateway, "arguments": {"tool": leaf, "args": args}} if gateway \
+            else {"name": leaf, "arguments": args}
+        if request_state:
+            params["requestState"] = request_state
+        return self.client._send("tools/call", params)
+
+    @staticmethod
+    def _round_text(result: dict) -> str:
+        return next((row.get("text", "") for row in result.get("content", []) if row.get("type") == "text"), "")
+
+    # The server keeps eight read requestState records; the background-read snapshot pool also has eight.
+    READ_RECORD_POOL: ClassVar[int] = 8
+
+    def _assert_scan_refused_with_read_pool_full(self) -> None:
+        # With every read requestState record held open, a channel scan is refused before it
+        # starts. Pings to unroutable addresses stay pending past the first response; each held
+        # read is then continued to its end so no record is left active for later tests. The scan
+        # itself fills the record pool: a ninth ping could instead meet the separate snapshot pool
+        # (finished reads leave it only 30 s later) and be refused for that reason.
+        held: list[tuple[dict, str]] = []
+        pool_full = False
+        try:
+            # A few spare pings: one answered inside its first response holds no record.
+            for i in range(self.READ_RECORD_POOL + 4):
+                if len(held) == self.READ_RECORD_POOL:
+                    break
+                args = {"pingHosts": [f"10.255.255.{i + 1}"], "pingCount": 5}
+                res = self._first_round("hub_get_device_health", args)
+                text = self._round_text(res)
+                if res.get("resultType") == "input_required":
+                    held.append((args, res["requestState"]))
+                elif "request_state_capacity" in text:
+                    # A record another test left active filled the pool early.
+                    pool_full = True
+                    break
+                else:
+                    assert not res.get("isError"), f"ping read {i + 1} failed: {text[:400]}"
+                    if not held:
+                        print("    read pool leg: this transport answers reads in one response; no record to hold")
+                        return
+            assert pool_full or len(held) == self.READ_RECORD_POOL, \
+                f"read pool never filled: {len(held)} of {self.READ_RECORD_POOL} reads held"
+            started = time.monotonic()
+            scan = self._first_round("hub_get_radio_details", {"radio": "zigbee", "includeChannelScan": True})
+            text = self._round_text(scan)
+            print(f"    read pool leg: {len(held)} reads held, scan refused in {time.monotonic() - started:.1f}s")
+            assert scan.get("isError") is True and not scan.get("requestState"), scan
+            assert "request_state_capacity" in text and "no channel scan was started" in text, text[:400]
+        finally:
+            for args, state in held:
+                try:
+                    for _ in range(40):
+                        res = self._first_round("hub_get_device_health", args, state)
+                        if res.get("resultType") != "input_required":
+                            break
+                        state = res["requestState"]
+                        time.sleep(0.25)
+                except Exception as exc:  # one lost record must not stop the rest or mask the test result
+                    print(f"    read pool leg: could not finish held read {args['pingHosts'][0]}: {exc}")
+
     @test("diagnostics")
     def test_call_zigbee_rebuild_network(self) -> None:
+        # One live channel scan, sent BEFORE the rebuild: a rebuild in progress keeps the radio busy
+        # with no way to tell when it ends, which could fail the scan or the Zigbee details read.
+        # The client follows requestState, so the scan ends as its rows, slow_read_timeout once the
+        # continuation runs out, or -- only on a hub without an online Zigbee radio -- a failed-scan map.
+        plain = self.client.call_tool("hub_get_radio_details", {"radio": "zigbee", "includeStatus": True})
+        had_details = isinstance(plain, dict) and isinstance(plain.get("zigbeeData"), dict)
+        zigbee_status = ((plain.get("status") or {}).get("zigbee") if isinstance(plain, dict) else None) or {}
+        radio_online = had_details and plain["zigbeeData"].get("enabled") is True \
+            and isinstance(zigbee_status, dict) and zigbee_status.get("networkState") == "ONLINE"
+        try:
+            result = self.client.call_tool("hub_get_radio_details", {"radio": "zigbee", "includeChannelScan": True})
+        except McpToolError as exc:
+            assert "slow_read_timeout" in str(exc) and "wait a minute" in str(exc), f"channel scan failed: {exc}"
+            result = None
+        if result is not None:
+            scan = result.get("channelScan") if isinstance(result, dict) else None
+            row_keys = {"allowingJoin", "channel", "extendedPanId", "lastHopLqi", "lastHopRssi",
+                        "nwkUpdateId", "panId", "stackProfile"}
+            rows_ok = isinstance(scan, list) and all(isinstance(row, dict) and set(row) == row_keys for row in scan)
+            failed_ok = not radio_online and isinstance(scan, dict) and "error" in scan and "note" in scan
+            assert rows_ok or failed_ok, \
+                f"unexpected channelScan (Zigbee radio online={radio_online}): {str(scan)[:400]}"
+            if radio_online:
+                # An online radio scans every 2.4 GHz Zigbee channel; one with no network heard is still a row.
+                channels = {row["channel"] for row in scan}
+                assert channels == set(range(11, 27)), \
+                    f"an online Zigbee radio's scan must cover channels 11-26, got: {sorted(channels, key=str)}"
+            assert not had_details or isinstance(result.get("zigbeeData"), dict), \
+                f"the scan read dropped zigbeeData: {str(result)[:400]}"
+        self._assert_scan_refused_with_read_pool_full()
+        # The legacy-era cloud refusal of a channel scan lives in test_legacy_read_carries_no_result_type.
         # hub_call_zigbee(rebuild_network): non-idempotent mesh rebuild. Safe to trigger on a
         # no-device hub (nothing to disrupt). Resilient to a Zigbee-less hub / relay 5xx.
         assert self._resilient_radio_write(
             "hub_call_zigbee", {"action": "rebuild_network"}, "hub_call_zigbee(rebuild_network)")
+        # channel_scan was removed (it only fetched the scan page); the scan runs through
+        # hub_get_radio_details(includeChannelScan=true), above.
+        # clear_trust_center_keys changes radio security: without confirm it is refused, so this
+        # leg clears nothing on the test hub.
+        self._expect_tool_refusal("hub_call_zigbee", {"action": "clear_trust_center_keys"}, "SAFETY CHECK FAILED")
+        refusal = self._expect_tool_refusal("hub_call_zigbee", {"action": "channel_scan"},
+                                            "Unknown action 'channel_scan'")
+        assert "hub_get_radio_details(includeChannelScan=true)" in refusal, \
+            f"channel_scan refusal does not point at the replacement: {refusal[:300]}"
+        # A non-boolean includeChannelScan is refused before any hub call. 0 is falsy, so a
+        # regression that dropped the check would read it as no scan, never start one.
+        self._expect_tool_refusal("hub_get_radio_details", {"radio": "zigbee", "includeChannelScan": 0},
+                                  "includeChannelScan must be a boolean (true or false), got: 0")
 
     @test("diagnostics")
     def test_radio_details_matter_node_status(self) -> None:
@@ -3862,16 +4034,61 @@ class TestRunner:
         # device's keep-alive setting. Positive endpoint routing is covered in Spock.
         # The refusal itself is asserted (not just that the dispatch fired): with bypass ON the
         # gate passes and the native identity read must refuse; with bypass OFF the gate refuses.
-        # Bad shapes are refused before the device check and any radio call. enabled=True rides the
-        # combined call, so a regression that ran the enable branch would leave the radio as found.
+        # Bad shapes are refused before the device check and any radio call. enabled=False rides the
+        # combined call without confirm, so a regression that ran the disable branch stops at the
+        # confirm gate and leaves the radio as found.
         refusal = self._expect_tool_refusal(
             "hub_set_zigbee", {"pingDevice": {"deviceId": "0", "enabled": False, "device_id": "0"}},
             "Unknown pingDevice field(s): device_id")
         assert "Valid: deviceId, enabled" in refusal, f"pingDevice old-name refusal does not list the valid keys: {refusal[:300]}"
         self._expect_tool_refusal("hub_set_zigbee", {"pingDevice": {"deviceId": "0", "enabled": "true"}},
                                   "pingDevice.enabled must be a boolean")
-        self._expect_tool_refusal("hub_set_zigbee", {"enabled": True, "pingDevice": {"deviceId": "0", "enabled": False}},
-                                  "send it on its own call, not with pingDevice")
+        self._expect_tool_refusal("hub_set_zigbee", {"enabled": False, "pingDevice": {"deviceId": "0", "enabled": False}},
+                                  "One operation per call; got [")
+        self._expect_tool_refusal("hub_set_zigbee", {"rebuildOnReboot": True, "pingDevice": {"deviceId": "0", "enabled": False}},
+                                  "One operation per call; got [")
+        # A non-boolean is refused before any hub call. enabled is sent without confirm, so a
+        # regression that read "true" as false stops at the confirm gate instead of disabling the radio.
+        # rebuildOnReboot and pingInactive share this check. The settings write reads any string as
+        # false, so a refusal that failed would turn a setting off: each leg sends both settings, and
+        # if it is not refused it restores the values it read first, then fails.
+        try:
+            details = self.client.call_tool("hub_get_radio_details", {"radio": "zigbee"})
+        except McpToolError:
+            details = None
+        except (McpError, requests.HTTPError) as exc:
+            if not any(code in str(exc) for code in ("502", "503", "504")):
+                raise
+            details = None
+        zigbee = details.get("zigbeeData") if isinstance(details, dict) else None
+        zigbee = zigbee if isinstance(zigbee, dict) else {}
+        current = {"rebuildOnReboot": zigbee.get("rebuildNetworkOnReboot"),
+                   "pingInactive": zigbee.get("inactiveDevicePingEnabled")}
+        if all(isinstance(value, bool) for value in current.values()):
+            for name in current:
+                sent = str(current[name]).lower()
+                try:
+                    self._expect_tool_refusal("hub_set_zigbee", {**current, name: sent},
+                                              f"{name} must be a boolean (true or false), got: {sent}")
+                except Exception:
+                    try:
+                        self.client.call_tool("hub_set_zigbee", dict(current))
+                    except Exception as restore_error:
+                        print(f"    hub_set_zigbee: restoring {current} failed: {restore_error}")
+                    raise
+        elif details is None:
+            # The settings read failed, so the values a failed refusal would overwrite are unknown:
+            # skip the legs that could write rather than write without a restore.
+            print("    hub_set_zigbee: settings read failed; skipping the rebuildOnReboot/pingInactive type-check legs")
+        else:
+            # A hub that does not expose both settings gets single-key legs: the type check fires
+            # before any hub read, and such a hub has no settings to change.
+            for name in current:
+                self._expect_tool_refusal("hub_set_zigbee", {name: "true"},
+                                          f"{name} must be a boolean (true or false), got: true")
+        refusal = self._expect_tool_refusal("hub_set_zigbee", {"enabled": "true"},
+                                            "enabled must be a boolean (true or false), got: true")
+        assert "SAFETY CHECK" not in refusal, f"the type check must come before the confirm gate: {refusal[:300]}"
         args = {"pingDevice": {"deviceId": "0", "enabled": False}}
         try:
             result = self.client.call_tool("hub_set_zigbee", args)
@@ -3916,6 +4133,9 @@ class TestRunner:
         # A batch firmware run without its target nodes is refused before anything is flashed.
         self._expect_tool_refusal("hub_call_destructive_ops", {"target": "zwave", "action": "device_firmware_batch_start",
                                                                "nodeId": "4", "confirm": True}, "batch.nodeIds")
+        # The Thread network reset is refused by the same gate before anything is erased.
+        self._expect_tool_refusal("hub_call_destructive_ops", {"target": "thread", "action": "reset", "confirm": False},
+                                  "SAFETY CHECK FAILED")
 
     @test("native_apps")
     def test_set_native_app_guide_meta_call_via_gateway(self) -> None:
@@ -20845,6 +21065,17 @@ def updated() {}
         info = json.loads(text)
         assert isinstance(info, dict) and "platformUpdate" in info and "safeMode" in info, \
             f"legacy hub_get_info payload is not the hub-info shape: {sorted(info) if isinstance(info, dict) else type(info)}"
+        # A legacy client over the cloud relay cannot receive a 20-second Zigbee channel scan, so the
+        # read is refused before any scan starts. On a LAN endpoint the same call would scan inline.
+        if "cloud.hubitat.com" in self.client.hub_url:
+            try:
+                legacy.call_tool("hub_get_radio_details", {"radio": "zigbee", "includeChannelScan": True})
+                raise AssertionError("a legacy cloud channel scan must be refused")
+            except McpToolError as exc:
+                expectation = _tool_validation_log_expectation(exc.content_text)
+                if expectation is not None:
+                    self.client._expected_validation_logs.append(expectation)
+                assert "cannot be answered over the cloud by this client" in str(exc), f"wrong refusal: {exc}"
 
     @test("legacy_protocol")
     def test_legacy_unfiltered_device_list_pages_within_the_budget(self) -> None:

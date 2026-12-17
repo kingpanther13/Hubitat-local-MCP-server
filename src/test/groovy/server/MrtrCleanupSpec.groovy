@@ -14,9 +14,10 @@ class MrtrCleanupSpec extends ToolSpecBase {
     private static class FailingState extends LinkedHashMap {
         int writes
         int failWrite
+        int failFirst
         Closure afterWrite
         Object put(Object key, Object value) {
-            if (key == 'mrtrRequests' && ++writes == failWrite) {
+            if (key == 'mrtrRequests' && (++writes == failWrite || writes <= failFirst)) {
                 throw new IllegalStateException('injected MRTR persistence failure')
             }
             def previous = super.put(key, value)
@@ -445,6 +446,49 @@ class MrtrCleanupSpec extends ToolSpecBase {
         jobs().last()[0] == 60
         errors.any { it.entry.message.contains('rescheduling') }
         !errors.any { it.entry.message.contains('Expiry sweep failed') }
+    }
+
+    // A channel scan that answers inline drops its reserved record; a failed removal must not replace the answer.
+    def 'a reserved scan record whose removal fails once is removed on the second try'() {
+        given:
+        def (peer, backing) = failingPeer(['mrtr-scan': [status: 'active', leafTool: 'hub_get_radio_details',
+            outerTool: 'hub_get_radio_details', expiresAt: 1234567890000L + 180000L, updatedAt: 1L]], 1)
+
+        when:
+        peer._mrtrDiscardReserved('mrtr-scan')
+
+        then:
+        noExceptionThrown()
+        backing.@writes == 2
+        backing.mrtrRequests.isEmpty()
+    }
+
+    def 'a reserved scan record that cannot be removed is left to expire instead of throwing'() {
+        given:
+        long expiry = 1234567890000L + 180000L
+        def (peer, backing) = failingPeer(['mrtr-scan': [status: 'active', leafTool: 'hub_get_radio_details',
+            outerTool: 'hub_get_radio_details', expiresAt: expiry, updatedAt: 1L]], 0)
+        backing.@failFirst = 2
+        if (logFails) peer.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null ->
+            throw new IllegalStateException('injected log failure')
+        }
+
+        when:
+        peer._mrtrDiscardReserved('mrtr-scan')
+
+        then:
+        noExceptionThrown()
+        backing.@writes == 2
+        backing.mrtrRequests['mrtr-scan'].expiresAt == expiry
+
+        when: 'storage answers again'
+        peer._mrtrDiscardReserved('mrtr-scan')
+
+        then:
+        backing.mrtrRequests.isEmpty()
+
+        where:
+        logFails << [false, true]
     }
 
     def 'background persistence failure requeues a bounded retry and later removes expired records'() {
