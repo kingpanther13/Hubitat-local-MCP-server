@@ -662,12 +662,6 @@ private Map _rmRunActionsButton(Integer ruleId) {
     return done
 }
 
-// Pause and resume share one toggle, the rule's pausRule button.
-private Map _rmTogglePaused(Integer ruleId, String action) {
-    return _rmToggleButton(ruleId, action, "paused", "pausRule", action == "pause",
-        action == "pause" ? "pausRule button -> state.paused=true" : "pausRule button -> state.paused=false")
-}
-
 private Map _rmToggleButton(Integer ruleId, String action, String flag, String button, boolean target, String clicked) {
     // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->

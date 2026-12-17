@@ -502,7 +502,7 @@ Map _appClonerExportJson(Integer sourceAppId) {
             def reason = refreshResp?.data == null ?
                 "the cloner response body was empty/unreadable (status ${refreshResp?.status})" :
                 "its page carried no export JSON (looked for configPage.sections[].input[].filecontent), so the cloner wire format may have changed. " +
-                    "hub_clone_native_app copies the app without an export"
+                    "to copy an app that still exists, hub_clone_native_app needs no export"
             throw new IllegalStateException("appCloner export fired but ${reason} (cloner ${clonerAppId})")
         }
         return [json: jsonContent, clonerAppId: clonerAppId]
@@ -869,7 +869,7 @@ Map _rmPriorNativeCopy(Map entry, Integer savedId, boolean exists, String fileNa
             "This backup was already restored as app ${priorCopy}, but whether that app is enabled could not be read.").toString()
         out.note = "Nothing was created. Check app ${priorCopy} with hub_list_apps(scope='instances') and enable it with hub_set_app_disabled(disabled=false) if it is disabled.${stopLater}".toString()
     } else if (keepStopped && _rmIsAppDisabled(priorCopy) != true && !_rmIsStopped(priorCopy)) {
-        // The earlier run did not stop the copy, or it was started or enabled since.
+        // The earlier run did not stop the copy, it was started or enabled since, or its state cannot be read.
         out.success = false
         out.partial = true
         out.error = "This backup was already restored as app ${priorCopy}. The rule was stopped when it was backed up, but app ${priorCopy} is not confirmed stopped.".toString()
@@ -1034,7 +1034,8 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     }
     // A disabled rule cannot be stopped, so the note says to do it later.
     boolean stopFailed = false
-    if (wasStopped && !stayDisabled && !reenableFailed) {
+    boolean copyDisabled = stayDisabled || reenableFailed.any { it.toString() == newId.toString() }
+    if (wasStopped && !copyDisabled) {
         def stop
         try { stop = _rmToggleStopped(newId, "stop") } catch (Exception stopExc) { stop = [success: false, error: stopExc.message ?: stopExc.toString()] }
         if (stop?.success != true) {
@@ -1052,7 +1053,7 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
         (reenableFailed ? " Re-enable app(s) ${reenableFailed} with hub_set_app_disabled(disabled=false)." : "") +
         (liveDisabled ? " Rule ${savedId} was disabled, so app ${newId} is left disabled too." : "") +
         (stopFailed ? " App ${newId} is enabled and may be running: stop it now with hub_call_rule(action='stop')." : "") +
-        (stayDisabled || reenableFailed ? stopLater : "")).toString()
+        (copyDisabled ? stopLater : "")).toString()
     _rmReportPasswords(out, snapshot, newId)
     return out
 }
@@ -1695,27 +1696,29 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
         } else if (reOutcome?.requiredExpressionRestored == true) {
             out.note = "${out.note} Required Expression confirmed to match the backup.".toString()
         }
-        // A replay does not write the stopped state, and a recreated rule runs.
-        if (isRm && _rmSnapshotStopped(snapshot)) {
-            def stop
-            try { stop = _rmToggleStopped(ruleId as Integer, "stop") } catch (Exception stopExc) { stop = [success: false, error: stopExc.message ?: stopExc.toString()] }
-            if (stop?.success != true) {
-                mcpLog("warn", "rm-native", "Restore of rule ${savedId}: stopping rule ${ruleId} failed (${stop?.error})")
+        // A replay does not write the run state: a recreated rule runs, and one restored in place keeps its current state.
+        if (isRm) {
+            [stop: "stopped", pause: "paused"].each { String action, String flag ->
+                if (!_rmSnapshotFlag(snapshot, flag)) return
+                def r
+                try { r = action == "stop" ? _rmToggleStopped(ruleId as Integer, action) : _rmTogglePaused(ruleId as Integer, action) } catch (Exception e) { r = [success: false, error: e.message ?: e.toString()] }
+                if (r?.success == true) return
+                mcpLog("warn", "rm-native", "Restore of rule ${savedId}: could not ${action} rule ${ruleId} (${r?.error})")
                 out.success = false
                 out.partial = true
-                out.error = [out.error, "The rule was stopped when it was backed up, and rule ${ruleId} could not be stopped: ${stop?.error}"].findAll { it }.join(" ").toString()
-                out.note = "${out.note} Rule ${ruleId} is enabled and may be running: stop it now with hub_call_rule(action='stop').".toString()
+                out.error = [out.error, "The rule was ${flag} when it was backed up, and rule ${ruleId} could not be ${flag}: ${r?.error}"].findAll { it }.join(" ").toString()
+                out.note = "${out.note} Rule ${ruleId} may be running: ${action} it now with hub_call_rule(action='${action}').".toString()
             }
         }
         return out
     }.call(null)
 }
 
-// Whether the backed-up rule was stopped, from the App Status state its snapshot holds.
-private boolean _rmSnapshotStopped(Map snapshot) {
+// Whether a flag (stopped, paused) was set on the backed-up rule, from the App Status state its snapshot holds.
+private boolean _rmSnapshotFlag(Map snapshot, String name) {
     def appState = snapshot?.statusJson?.appState
-    def stopped = appState instanceof Map ? appState.stopped : (appState instanceof List ? appState.find { it instanceof Map && it.name == 'stopped' }?.value : null)
-    return _appStateFlag(stopped) == true
+    def v = appState instanceof Map ? appState.get(name) : (appState instanceof List ? appState.find { it instanceof Map && it.name == name }?.value : null)
+    return _appStateFlag(v) == true
 }
 
 // Empty every non-button setting the app has that the backup does not, through the same update

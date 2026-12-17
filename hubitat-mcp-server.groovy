@@ -10694,14 +10694,18 @@ Map _rmToggleStopped(Integer ruleId, String action) {
         action == "stop" ? "stopRule button -> state.stopped=true" : "stopRule button -> state.stopped=false (initialize)")
 }
 
+// Pause and resume share one toggle, the rule's pausRule button.
+Map _rmTogglePaused(Integer ruleId, String action) {
+    return _rmToggleButton(ruleId, action, "paused", "pausRule", action == "pause",
+        action == "pause" ? "pausRule button -> state.paused=true" : "pausRule button -> state.paused=false")
+}
+
 // Tri-state disabled status for restore and the disabled-app guard: null means unverified.
 Boolean _rmIsAppDisabled(Integer appId) {
     String why
-    // Two attempts. A caller that gets null PROCEEDS (a blip must not block edits on a healthy
-    // hub), so an unreadable first attempt is the one case where the gate silently stops
-    // protecting: on a rule that really is disabled, RM then no-ops the write and the caller
-    // reports success having changed nothing. One cheap retry closes the transient-blip window
-    // without turning a hiccup into a refusal.
+    // Two attempts, since each caller decides what null means: the edit guard proceeds (a blip must
+    // not block edits on a healthy hub, though RM then no-ops a write to a disabled rule), and a
+    // restore retry refuses. One cheap retry closes the transient-blip window.
     for (int attempt = 0; attempt < 2; attempt++) {
         if (attempt > 0) { try { pauseExecution(250) } catch (Exception ignore) { } }
         why = null
@@ -10718,7 +10722,7 @@ Boolean _rmIsAppDisabled(Integer appId) {
             why = "read failed (${e.message})"
         }
     }
-    mcpLog("warn", "rm-native", "_rmIsAppDisabled(${appId}): ${why} on two attempts -- disabled state UNKNOWN, proceeding")
+    mcpLog("warn", "rm-native", "_rmIsAppDisabled(${appId}): ${why} on two attempts -- disabled state UNKNOWN")
     return null
 }
 

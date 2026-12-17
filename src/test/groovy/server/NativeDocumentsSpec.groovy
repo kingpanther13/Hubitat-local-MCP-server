@@ -2490,6 +2490,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         scheduled << [true, false]
     }
 
+    // The Switch row is deliberate: a device trigger with no subscription is left to Rule Machine's broken() verdict.
     def "a rule whose triggers register no subscription or job still writes: Rule Machine's own verdict decides (#capabilities)"() {
         given:
         nativeState.capabstrue = [:]

@@ -1842,6 +1842,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         completedInner.success == true
         completedInner.newAppId == 700
         posts.any { it.body['settings[newName42]'] == 'Source Rule' }
+        completedInner.note.startsWith("Imported 'Source Rule' as new app 700.")
         completedInner.originalSourceId == 42
         completedInner.mrtr.rounds == 2
         uploads.size() == 1

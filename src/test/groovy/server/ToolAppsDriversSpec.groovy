@@ -4,7 +4,8 @@ import support.HubHttpException
 import support.ToolSpecBase
 
 /**
- * Spec for the hub_read_apps_code gateway tools; hub_get_source lives in libraries/mcp-code-management-lib.groovy:
+ * Spec for the hub_read_apps_code gateway tools: the list and source tools live in libraries/mcp-code-management-lib.groovy,
+ * the backup tools in libraries/mcp-item-backups-lib.groovy:
  *
  * - toolListHubApps       -> hub_list_apps
  * - toolListHubDrivers    -> hub_list_drivers

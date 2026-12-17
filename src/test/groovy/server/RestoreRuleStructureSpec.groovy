@@ -511,6 +511,25 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         "old rule not deleted" | true   | false    | false   | true        | false       | null           || []                    | false   | "later"
     }
 
+    def "a stopped rule's copy is still stopped when only a child app fails to re-enable"() {
+        given:
+        def rec = nativeStubs(importResult: [success: true, newAppId: 200, stagedDisabled: [200, 201]])
+        def order = []
+        script.metaClass.toolSetAppDisabled = { Map a -> order << "enable" + a.appId; [success: a.appId != 201] }
+        script.metaClass._rmToggleStopped = { Integer id, String action -> order << action + id; [success: true] }
+        def snapshot = nativeSnapshot(
+            nativeExport: groovy.json.JsonOutput.toJson([deviceReplacements: [:], appReplacements: ["100": [appLabel: "r"]], appData: ["100": [state: [stopped: true]]]]))
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], snapshot, false)
+
+        then:
+        order == ["enable200", "enable201", "stop200"]
+        out.partial == true
+        out.note.contains("Re-enable app(s) [201]")
+        !out.note.contains("once app 200 is enabled")
+    }
+
     def "an app that was disabled at backup time comes back disabled"() {
         given:
         def rec = nativeStubs()
@@ -972,15 +991,17 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "a settings replay of a rule stopped at backup time stops the rule again (#scenario)"() {
+    def "a settings replay of a rule stopped or paused at backup time puts that state back (#scenario)"() {
         given: "the export names a deleted device, so the restore replays settings"
         def rec = nativeStubs(deviceGone: true)
-        def stops = []
-        script.metaClass._rmToggleStopped = { Integer id, String action ->
-            stops << action + id
-            if (stopError == "threw") throw new IllegalStateException("threw")
-            stopError ? [success: false, error: stopError] : [success: true]
+        def toggles = []
+        def toggle = { Integer id, String action ->
+            toggles << action + id
+            if (toggleError == "threw") throw new IllegalStateException("threw")
+            toggleError ? [success: false, error: toggleError] : [success: true]
         }
+        script.metaClass._rmToggleStopped = toggle
+        script.metaClass._rmTogglePaused = toggle
         def snapshot = nativeSnapshot(statusJson: [appSettings: [[name: "tstate1", type: "enum"]], appState: appState])
 
         when:
@@ -989,20 +1010,29 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         then:
         out.restoredVia == "settingsReplay"
         rec.replays.size() == 1
-        stops == (stopped ? ["stop100"] : [])
-        out.success == !stopError
-        out.partial == (stopError ? true : null)
-        !stopError || out.error.contains("The rule was stopped when it was backed up, and rule 100 could not be stopped: ${stopError}")
-        out.note.contains("Rule 100 is enabled and may be running: stop it now with hub_call_rule(action='stop').") == (stopError != null)
+        toggles == expected
+        out.success == !(toggleError && expected)
+        out.partial == (toggleError && expected ? true : null)
+        expected.every { String t ->
+            String action = t - "100", flag = action == "stop" ? "stopped" : "paused"
+            !toggleError || (out.error.contains("The rule was ${flag} when it was backed up, and rule 100 could not be ${flag}: ${toggleError}") &&
+                out.note.contains("Rule 100 may be running: ${action} it now with hub_call_rule(action='${action}')."))
+        }
+        toggleError || !out.note.contains("may be running")
 
         where:
-        scenario          | appState                            | stopError      || stopped
-        "stopped"         | [[name: "stopped", value: true]]    | null           || true
-        "stopped as text" | [stopped: "true"]                   | null           || true
-        "running"         | [[name: "stopped", value: false]]   | null           || false
-        "never stopped"   | []                                  | null           || false
-        "stop failed"     | [[name: "stopped", value: true]]    | "click failed" || true
-        "stop threw"      | [[name: "stopped", value: true]]    | "threw"        || true
+        scenario             | appState                                                          | toggleError    || expected
+        "stopped"            | [[name: "stopped", value: true]]                                  | null           || ["stop100"]
+        "stopped as text"    | [stopped: "true"]                                                 | null           || ["stop100"]
+        "paused"             | [[name: "paused", value: true], [name: "stopped", value: false]]  | null           || ["pause100"]
+        "paused as text"     | [paused: "true"]                                                  | null           || ["pause100"]
+        "stopped and paused" | [stopped: true, paused: true]                                     | null           || ["stop100", "pause100"]
+        "running"            | [[name: "stopped", value: false], [name: "paused", value: false]] | null           || []
+        "never stopped"      | []                                                                | null           || []
+        "running, toggle off"| []                                                                | "click failed" || []
+        "stop failed"        | [[name: "stopped", value: true]]                                  | "click failed" || ["stop100"]
+        "stop threw"         | [[name: "stopped", value: true]]                                  | "threw"        || ["stop100"]
+        "pause failed"       | [[name: "paused", value: true]]                                   | "click failed" || ["pause100"]
     }
 
     def "a restore from a backup without an App Cloner export says why the exact copy was not used"() {

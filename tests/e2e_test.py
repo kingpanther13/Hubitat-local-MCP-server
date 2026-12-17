@@ -9744,11 +9744,12 @@ def updated() {}
     def test_set_rule_trigger_mutations(self) -> None:
         # Edit a trigger in place, refuse an unknown id, delete and re-add in one batch, stop a batch
         # at its first invalid trigger, and bind a Conditional Trigger to a condition. A rule whose only triggers
-        # register no subscription or job (End Point URLs, Private Boolean) still creates and updates.
+        # register no subscription or job (End Point URLs, Private Boolean, Rule paused) still creates and updates.
         for label, triggers in (("EndPoints", [native_change("trigger", capability=capability, fields=[])
                                                for capability in ("Local End Point", "Cloud End Point")]),
                                 ("PBTrigger", [native_change("trigger", capability="Private Boolean",
-                                                             fields=[native_field("tstate#", "enum", "true")])])):
+                                                             fields=[native_field("tstate#", "enum", "true")])]),
+                                ("RPTrigger", [native_change("trigger", capability="Rule paused", fields=[])])):
             unsubscribed, _ = self._rm_rule(label, triggers)
             try:
                 self._rm_update(unsubscribed, [native_log("no subscription")])
@@ -11260,28 +11261,29 @@ def updated() {}
         finally:
             self._delete_native(app_id)
         # A deleted rule whose trigger device is gone too comes back by settings replay, which says why the exact
-        # copy was not used; the rule was stopped when it was backed up, so the recreated rule is stopped.
-        trigger, trigger_dni, _ = self._rm_disposable_switch("RestoreStopped")
-        stopped_id, _ = self._rm_rule("RestoreStoppedRule", [self._rm_switch_trigger(trigger), native_log("stopped restore")])
-        recreated = None
-        try:
-            stopped = self.client.call_tool("hub_call_rule", {"ruleId": stopped_id, "action": "stop"})
-            assert stopped.get("success") is True, stopped
-            self._rm_wait(lambda: self._rm_health(stopped_id).get("stopped") is True, what="stopped before the delete")
-            deleted = self.client.call_tool("hub_delete_native_app", {"appId": stopped_id, "force": True, "confirm": True})
-            assert deleted.get("success") is True, deleted
-            self._untrack_native_app(stopped_id)
-            self._rm_delete_device(trigger_dni)
-            restored = self.client.call_tool_result("hub_restore_backup", {
-                "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True})
-            recreated = restored.get("ruleId")
-            if recreated:
-                self.created_native_app_ids.append(str(recreated))
-            assert restored.get("restoredVia") == "settingsReplay" and restored.get("nativeImportSkipped"), restored
-            assert "stop it now" not in restored.get("note", ""), restored
-            assert self._rm_health(recreated).get("stopped") is True, "the replayed copy of a stopped rule runs"
-        finally:
-            self._delete_native(recreated or stopped_id)
+        # copy was not used; the rule was stopped or paused when it was backed up, so the recreated rule is too.
+        for action, flag in (("stop", "stopped"), ("pause", "paused")):
+            trigger, trigger_dni, _ = self._rm_disposable_switch(f"Restore{flag}")
+            rule_id, _ = self._rm_rule(f"Restore{flag}Rule", [self._rm_switch_trigger(trigger), native_log(f"{flag} restore")])
+            recreated = None
+            try:
+                toggled = self.client.call_tool("hub_call_rule", {"ruleId": rule_id, "action": action})
+                assert toggled.get("success") is True, toggled
+                self._rm_wait(lambda rid=rule_id, f=flag: self._rm_health(rid).get(f) is True, what=f"{flag} before the delete")
+                deleted = self.client.call_tool("hub_delete_native_app", {"appId": rule_id, "force": True, "confirm": True})
+                assert deleted.get("success") is True, deleted
+                self._untrack_native_app(rule_id)
+                self._rm_delete_device(trigger_dni)
+                restored = self.client.call_tool_result("hub_restore_backup", {
+                    "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True})
+                recreated = restored.get("ruleId")
+                if recreated:
+                    self.created_native_app_ids.append(str(recreated))
+                assert restored.get("restoredVia") == "settingsReplay" and restored.get("nativeImportSkipped"), restored
+                assert f"{action} it now" not in restored.get("note", ""), restored
+                assert self._rm_health(recreated).get(flag) is True, f"the replayed copy of a {flag} rule runs"
+            finally:
+                self._delete_native(recreated or rule_id)
 
     @test("native_apps")
     def test_rm_rule_restore_brings_back_a_removed_trigger(self) -> None:
