@@ -11279,7 +11279,9 @@ def updated() {}
     def _rm_check_restore_without_token_position(self, key: str) -> None:
         """A deleted rule's backup without its valToken, as older versions wrote it: the failed restore names the setting
         and keeps the copy, and following its note repairs the copy. The backup file is put back afterwards."""
-        file_name, original = self._rm_recovery_file(key)
+        # A pre-delete backup carries no captureFormat, so _rm_recovery_file does not fit it.
+        file_name = self.client.call_tool("hub_get_backup", {"backupKey": key})["fileName"]
+        original = self._rm_read_file(file_name)
         older = json.loads(original)
         export = json.loads(older["nativeExport"])
         rows = [r for d in export["appData"].values() for r in d["appSettings"]] + older["statusJson"]["appSettings"]
@@ -11321,7 +11323,8 @@ def updated() {}
             for name in filter(None, copies):
                 self.client.call_tool_result("hub_delete_file", {"fileName": name, "confirm": True})
             if copy_id:
-                self._delete_native(copy_id)
+                # Inline: the caller restores the same backup next and counts the rules.
+                self._delete_native(copy_id, inline=True)
 
     @test("native_apps")
     def test_rm_rule_restore_of_a_deleted_rule_uses_the_exact_copy(self) -> None:
