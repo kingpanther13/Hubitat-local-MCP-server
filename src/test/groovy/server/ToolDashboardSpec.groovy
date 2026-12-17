@@ -2388,7 +2388,7 @@ class ToolDashboardSpec extends ToolSpecBase {
 
         then:
         r.success == false
-        r.error == 'The hub kept its own value for tempScale. The rest of this update was applied.'
+        r.error == 'The hub kept its own value for tempScale. Everything else in this update was applied.'
         r.note.contains("the dashboard's app page")
         r.applied == applied
         r.layout.cols == 5

@@ -6349,6 +6349,8 @@ class TestRunner:
         not_stored = self.client.call_tool_failure("hub_manage_dashboards", {"tool": "hub_update_dashboard", "args": {
             "dashboardId": dash_id, "setOptions": {"tempScale": "C" if layout_before_typo.get("tempScale") == "F" else "F"}}})
         assert "its own value for tempScale" in str(not_stored.get("error")), f"the ignored field was not named: {not_stored}"
+        assert not_stored.get("applied") == ["setOptions"] and isinstance(not_stored.get("layout"), dict), \
+            f"the ignored-field failure left out what was applied: {not_stored}"
 
         self._overlapping_legacy_updates(dash_id)
         self._legacy_tile_editor_keys(dash_id)
@@ -6365,6 +6367,15 @@ class TestRunner:
         assert isinstance(layout_after, dict), \
             f"the layout read after the partial-layout refusal was partial or had no layout: {layout_after!r}"
         assert layout_after == layout_before, f"the refused partial layout changed the layout: {layout_after}"
+
+        # The whole layout as read saves back unchanged; its name is the app label, so a different one is only warned about.
+        whole = self.client.call_tool("hub_manage_dashboards", {"tool": "hub_update_dashboard", "args": {
+            "dashboardId": dash_id, "layout": {**layout_before, "name": f"{dash_name}_Other"}}})
+        assert whole.get("success") is True and whole.get("applied") == ["layout"], f"saving the layout as read failed: {whole}"
+        assert "layout.name was ignored" in str(whole.get("warnings")), f"the ignored layout.name was not warned about: {whole}"
+        after_whole = self._read_dashboard(dash_id) or {}
+        assert after_whole.get("name") == dash_name and after_whole.get("layout") == layout_before, \
+            f"saving the layout as read changed the dashboard: {after_whole}"
 
         # The listed legacy entry carries no Easy-only fields.
         listed = self.client.call_tool("hub_read_dashboards", {"tool": "hub_list_dashboards", "args": {}})

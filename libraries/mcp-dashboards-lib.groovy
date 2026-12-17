@@ -673,7 +673,7 @@ private Map _copyLegacyDashboard(String sourceId, Map src, String name) {
     if (saveError) {
         return [success: false, id: newId, sourceId: sourceId, type: "legacy",
                 error: "Copy ${newId} was created but its layout could not be written: ${saveError}",
-                note: "Re-apply with hub_update_dashboard(dashboardId=${newId}, layout=<the layout from hub_get_dashboard(dashboardId=${sourceId})>). ${_notStoredHelp()}"]
+                note: "Re-apply with hub_update_dashboard(dashboardId=${newId}, layout=<the layout from hub_get_dashboard(dashboardId=${sourceId})>). It names any field the copy cannot take, such as the PINs."]
     }
     def out = [success: true, id: newId, sourceId: sourceId, type: "legacy",
                message: "Copied legacy dashboard ${sourceId} with its devices and layout into a new dashboard (${newId})."]
@@ -870,7 +870,7 @@ private Map _updateLegacyDashboard(String id, Map status, Map args) {
         def notStored = _layoutFieldsNotStored(hasWholesale ? newLayout : (args.setOptions ?: [:]), saved)
         if (notStored) {
             out.success = false
-            out.error = "The hub kept its own value for ${notStored.join(', ')}. The rest of this update was applied."
+            out.error = "The hub kept its own value for ${notStored.join(', ')}. Everything else in this update was applied."
             out.note = _notStoredHelp()
         }
         if (hasWholesale && !hasName && newLayout.name != null && newLayout.name?.toString() != saved.name?.toString()) {
