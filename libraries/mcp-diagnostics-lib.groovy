@@ -538,11 +538,12 @@ private Map _hubReadSnapshot(Map query, Map args, Map deviceRead) {
             // Retention outlasts those HTTP deadlines; it is not a worker cancellation timer: a worker
             // that publishes after a sweep finds no slot with its fetchId and drops the result.
             long pendingTtl = value.work?.tool in ["hub_get_device_health", "hub_get_radio_details"] ? 240000L : 90000L
-            // held: a finished channel scan nobody has read yet lasts as long as the requestState that fetches it.
-            long ttl = value.pending == true ? pendingTtl : value.held == true ? _mrtrActiveTtlMs() : 30000L
+            // held: a finished channel scan nobody has read yet lasts as long as the requestState that fetches it,
+            // plus 5 s for a continuation claimed just before that expiry to reach its snapshot.
+            long ttl = value.pending == true ? pendingTtl : value.held == true ? _mrtrActiveTtlMs() + 5000L : 30000L
             // Readers protect normal TTL expiry. A leaked counter must not reserve
             // one of the eight slots forever: recover after ten minutes in this
-            // phase. Worker completion resets at, preserving the full replay TTL;
+            // phase. Worker completion (for a held scan, its first reader) resets at, preserving the full replay TTL;
             // fetchId fencing prevents an expired worker publishing into a new slot.
             long age = now() - (value.at as Long)
             age >= 600000L || (age >= ttl && ((value.readers ?: 0) as Integer) == 0)
@@ -624,6 +625,8 @@ private Map _observeHubReadSnapshot(String key, String fetchId, Map job, Map arg
             remaining = Math.min(remainingBudget, Math.max(0L, deadline - now()))
             if (remaining <= 0L) {
                 snapshot.replayProtected = true
+                // This answer restarts the requestState's 3 minutes, so a scan's snapshot restarts with it.
+                if (snapshot.work?.tool == "hub_get_radio_details") snapshot.at = now()
                 return [state: "pending"]
             }
         }
@@ -683,11 +686,12 @@ def _runNativeLogFetchBody(Map job = [:]) {
     }
     boolean kept = false
     synchronized (NATIVE_LOG_SNAPSHOTS) {
-        if (NATIVE_LOG_SNAPSHOTS[job.key]?.fetchId == job.fetchId) {
-            NATIVE_LOG_SNAPSHOTS.put(job.key, result + [at: now(), fetchId: job.fetchId, pending: false,
-                replayProtected: NATIVE_LOG_SNAPSHOTS[job.key].replayProtected == true,
-                held: work?.tool == "hub_get_radio_details" && NATIVE_LOG_SNAPSHOTS[job.key].replayProtected == true,
-                readers: NATIVE_LOG_SNAPSHOTS[job.key].readers ?: 0])
+        Map pending = NATIVE_LOG_SNAPSHOTS[job.key] as Map
+        if (pending?.fetchId == job.fetchId) {
+            boolean held = work?.tool == "hub_get_radio_details" && pending.replayProtected == true
+            // A held scan keeps the time of its last pending answer, which is when its requestState's 3 minutes began.
+            NATIVE_LOG_SNAPSHOTS.put(job.key, result + [at: held ? pending.at : now(), fetchId: job.fetchId, pending: false,
+                replayProtected: pending.replayProtected == true, held: held, readers: pending.readers ?: 0])
             kept = true
         }
     }

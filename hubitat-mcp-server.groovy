@@ -4395,15 +4395,20 @@ def _mrtrReserve(outerTool, leafTool, Map binding, String readSnapshotId = null)
 }
 
 // Drops a read record reserved ahead of a channel scan whose read then answered inline (or threw).
+// A failed removal must not replace that answer: the unused record expires on its own in 3 minutes.
 private void _mrtrDiscardReserved(String stateId) {
     if (!stateId) return
-    synchronized (WRITE_RESERVATION_LOCK) {
-        def stored = _writeStateMapLocked("mrtrRequests")
-        if (!stored.containsKey(stateId)) return
-        def kept = [:]
-        kept.putAll(stored)
-        kept.remove(stateId)
-        _mrtrSetLocked(kept)
+    try {
+        synchronized (WRITE_RESERVATION_LOCK) {
+            def stored = _writeStateMapLocked("mrtrRequests")
+            if (!stored.containsKey(stateId)) return
+            def kept = [:]
+            kept.putAll(stored)
+            kept.remove(stateId)
+            _mrtrSetLocked(kept)
+        }
+    } catch (Exception e) {
+        mcpLog("warn", "server", "Could not drop an unused channel-scan requestState (${e.class.simpleName}); it expires in 3 minutes.")
     }
 }
 

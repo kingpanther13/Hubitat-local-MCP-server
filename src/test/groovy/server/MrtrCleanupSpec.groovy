@@ -447,6 +447,28 @@ class MrtrCleanupSpec extends ToolSpecBase {
         !errors.any { it.entry.message.contains('Expiry sweep failed') }
     }
 
+    // A channel scan that answers inline drops its reserved record; a failed removal must not replace the answer.
+    def 'a reserved scan record that cannot be removed is left to expire instead of throwing'() {
+        given:
+        long expiry = 1234567890000L + 180000L
+        def (peer, backing) = failingPeer(['mrtr-scan': [status: 'active', leafTool: 'hub_get_radio_details',
+            outerTool: 'hub_get_radio_details', expiresAt: expiry, updatedAt: 1L]], 1)
+
+        when:
+        peer._mrtrDiscardReserved('mrtr-scan')
+
+        then:
+        noExceptionThrown()
+        backing.@writes == 1
+        backing.mrtrRequests['mrtr-scan'].expiresAt == expiry
+
+        when: 'storage answers again'
+        peer._mrtrDiscardReserved('mrtr-scan')
+
+        then:
+        backing.mrtrRequests.isEmpty()
+    }
+
     def 'background persistence failure requeues a bounded retry and later removes expired records'() {
         given:
         long at = script.now()

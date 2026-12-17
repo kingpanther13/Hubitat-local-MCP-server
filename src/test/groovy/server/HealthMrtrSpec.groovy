@@ -666,7 +666,7 @@ class HealthMrtrSpec extends ToolSpecBase {
         finish(queued)
 
         when:
-        clock.addAndGet(script._mrtrActiveTtlMs() + 1L)
+        clock.addAndGet(script._mrtrActiveTtlMs() + 5000L)
         def late = scan(token)
         scan()
 
@@ -674,6 +674,48 @@ class HealthMrtrSpec extends ToolSpecBase {
         late.error.message == 'Invalid params: Invalid or expired requestState'
         !snapshots.containsKey(key)
         snapshots.size() == 1
+    }
+
+    // The snapshot follows its requestState, not the scan's completion, so abandoned scans cannot fill the eight slots.
+    def 'a channel scan that finishes late frees its slot when its requestState expires'() {
+        given:
+        Map snapshots = scriptStaticField('NATIVE_LOG_SNAPSHOTS') as Map
+        scan()
+        List queued = runInMillisCalls[0]
+        long answeredAt = clock.get()
+        clock.set(answeredAt + 100000L)
+        finish(queued)
+
+        when:
+        clock.set(answeredAt + script._mrtrActiveTtlMs() + 5000L)
+        scan()
+
+        then:
+        !snapshots.containsKey(queued[2].data.key)
+        snapshots.size() == 1
+    }
+
+    // Each continuation that finds the scan running restarts the 3 minutes, for the snapshot as for the requestState.
+    def 'a channel scan still running past 240 s is returned to a client that continued it in time'() {
+        given:
+        String token = scan().result.requestState
+        List queued = runInMillisCalls[0]
+        long startedAt = clock.get()
+
+        when:
+        clock.set(startedAt + 170000L)
+        def first = scan(token)
+        clock.set(startedAt + 340000L)
+        def second = scan(token)
+        finish(queued)
+        def complete = scan(token)
+
+        then:
+        [first, second].every { it.result.resultType == 'input_required' }
+        complete.result.resultType == 'complete'
+        complete.result.isError != true
+        mcpDriver.parseInner(complete).channelScan*.channel == [11, 15]
+        hubGet.calls*.path.count(SCAN_PATH) == 1
     }
 
     def 'replaying a finished channel scan returns the same rows without a new scan, and is refused once its snapshot expires'() {
