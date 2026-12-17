@@ -4,7 +4,7 @@
  * A native MCP (Model Context Protocol) server that runs directly on Hubitat
  * with a built-in custom rule engine for creating automations via Claude.
  *
- * Version: 5.4.5 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
+ * Version: 5.4.8 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
  *
  * Installation:
  * 1. Go to Hubitat > Apps Code > New App
@@ -6619,7 +6619,7 @@ private Map _hubReadSnapshot(Map query, Map args, Map deviceRead) {
                 throw new IllegalArgumentException("Device access changed during this read; start a fresh call.")
             }
             if (!(current instanceof Map) && deviceRead.fresh != true) {
-                throw new IllegalArgumentException("Device read snapshot expired or was lost; start a fresh call.")
+                throw new IllegalArgumentException("Background read snapshot expired or was lost; start a fresh call.")
             }
         }
         if (!(NATIVE_LOG_SNAPSHOTS[key] instanceof Map) && NATIVE_LOG_SNAPSHOTS.size() >= 8) {
@@ -6718,8 +6718,7 @@ def _runNativeLogFetchBody(Map job = [:]) {
             int bytes = text.getBytes("UTF-8").length
             int limit = _responseSizeLimitBytes()
             boolean fits = bytes <= limit
-            if (!fits) text = groovy.json.JsonOutput.toJson(
-                _responseTooLargeEnvelope(work.tool.toString(), bytes, limit))
+            if (!fits) text = groovy.json.JsonOutput.toJson(_responseTooLargeEnvelope(work.tool.toString(), bytes, limit, payload))
             result = [text: text, scope: work.scope, keys: fits && payload instanceof Map ? payload.keySet().collect { it.toString() } : null]
         } else {
             result = [text: hubInternalGet("/logs/past/json", job.query as Map, 30)]
@@ -9010,6 +9009,31 @@ def _toolDisplayMeta_partDiagnostics() {
         hub_delete_captured_state: [title: "Delete Captured State", summary: "Delete one or all captured device state snapshots."]
     ]
 }
+def _responseTooLargeEnvelope(String toolName, int actualBytes, int limitBytes, result, rpcId = 0) {
+    return { wrapped ->
+        Map envelope = [responseTooLarge: true, truncated: true, estimatedBytes: actualBytes, sizeLimitBytes: limitBytes, tool: _externalToolName(toolName)]
+        String suggestion = _responseTooLargeSuggestion(toolName)
+        if (!(result instanceof Map)) return envelope + [suggestion: suggestion]
+        Map cut = result as Map
+        ["success", "partial"].each { if (cut.get(it) instanceof Boolean) envelope.put(it, cut.get(it)) }
+        ["createdCount", "sentCount", "failedCount"].each { if (cut.get(it) instanceof Number) envelope.put(it, cut.get(it)) }
+        ["isError", "rejoined", "stoppedEarly", "outcomeUnknown"].each { if (cut.get(it) == true) envelope.put(it, true) }
+        Map reason = [:]
+        ["status", "error", "message", "note", "stateError"].each { if (cut.get(it) instanceof CharSequence) reason.put(it, cut.get(it).toString()) }
+        ["errors", "failedDeviceIds", "remainingCommands"].each { if (cut.get(it) instanceof List) reason.put(it, cut.get(it)) }
+        if (cut.waitFor instanceof Map) reason.waitFor = cut.waitFor.findAll { groovy.json.JsonOutput.toJson(it.value).length() <= 1000 }
+        while (reason && !_responseFitsSizeLimits(envelope + reason + [suggestion: suggestion], rpcId)) {
+            if (reason.remove("errors") != null) envelope.errorCount = (cut.errors as List).size()
+            else reason.remove(reason.max { it.value.toString().length() }.key)
+        }
+        return envelope + reason + [suggestion: suggestion]
+    }.call(null)
+}
+private boolean _responseFitsSizeLimits(Map content, rpcId) {
+    String wire = groovy.json.JsonOutput.toJson(jsonRpcResult(rpcId, [content: [[type: "text", text: groovy.json.JsonOutput.toJson(content)]], isError: true]))
+    return wire.getBytes("UTF-8").length <= _responseSizeLimitBytes() &&
+        groovy.json.JsonOutput.toJson(wire).getBytes("UTF-8").length <= _relayMessageLimitBytes()
+}
 def _getHub2HubData() {
     try {
         def raw = hubInternalGet("/hub2/hubData")
@@ -9480,136 +9504,84 @@ private _validateCoordinate(String key, Map args, Number lo, Number hi) {
     args.put(key, v)
     return v
 }
-private List _meshList(v) {
-    return (v instanceof List) ? v : []
-}
 private List _meshRefreshIntervals() {
     return [0, 120, 300, 3600]
 }
-private Map _meshLegFailure(List applied, String whatFailed, detail, String recoveryNote) {
-    def msg = (detail instanceof Throwable) ? detail.message : detail?.toString()
-    return [success: false,
-            error: "${whatFailed}: ${msg}",
-            applied: applied,
-            note: (applied ? "Already applied: ${applied.join(', ')}. " : "") + recoveryNote]
+private String _meshFollowUp(List applied) {
+    String note = ""
+    if ("enabled" in applied) {
+        note += " Enabling/disabling Hub Mesh requires a hub REBOOT to take effect " +
+                "(hub_reboot in hub_manage_destructive_ops) -- the tool itself does not reboot."
+    }
+    if ("alwaysFetchOnFullRefresh" in applied) {
+        note += " hub_get_hub_mesh cannot show alwaysFetchOnFullRefresh; the hub's own reply confirmed it."
+    }
+    if ("regenerateToken" in applied) {
+        note += " This hub's mesh token changed: every peer that stored the old one must be given the new one " +
+                "(read it with hub_get_hub_mesh(includeToken=true), store it on each peer with hub_update_hub_mesh(peerHubId, peerToken))."
+    }
+    return note
 }
 def toolGetHubMesh(args = null) {
     args = args ?: [:]
     if (args.containsKey("includeToken") && !(args.includeToken instanceof Boolean)) {
         throw new IllegalArgumentException("includeToken must be a boolean (true or false), got: ${args.includeToken}")
     }
-    boolean includeToken = (args.includeToken == true)
-    String raw
-    try {
-        raw = hubInternalGet("/hub2/hubMeshJson")
-    } catch (Exception e) {
-        mcpLog("warn", "server", "hub_get_hub_mesh /hub2/hubMeshJson request failed: ${e.message}")
+    List why = []
+    Map parsed = _meshJson(why)
+    if (parsed == null) {
         return [success: false,
-                error: "Could not read Hub Mesh config (/hub2/hubMeshJson): ${e.message}",
-                note: "The hub firmware may predate Hub Mesh, or the endpoint was unreachable. " +
-                      "Verify the hub responds and that this is a Hub Mesh-capable firmware; " +
-                      "Z-Wave/Zigbee radio mesh is a different feature (hub_get_radio_details)."]
+                error: "Could not read the Hub Mesh config from the hub (/hub2/hubMeshJson): ${why.join()}.".toString(),
+                note: "Retry shortly; the hub may be busy or restarting. Hub Mesh is hub-to-hub sharing, " +
+                      "not the Z-Wave/Zigbee radio mesh (that is hub_get_radio_details)."]
     }
-    if (!raw?.trim()) {
-        mcpLog("warn", "server", "hub_get_hub_mesh: /hub2/hubMeshJson returned an empty body")
-        return [success: false,
-                error: "The /hub2/hubMeshJson response was empty.",
-                note: "The endpoint returned no data -- the hub may be busy or mid-reboot; retry shortly. " +
-                      "Z-Wave/Zigbee radio mesh is a different feature (hub_get_radio_details)."]
+    def result = [success: true]
+    parsed.each { k, v ->
+        if (!(k in ["hubMeshToken", "privateDevices", "localHubVariables"])) result.put(k, v)
     }
-    def parsed
-    try {
-        parsed = new groovy.json.JsonSlurper().parseText(raw)
-    } catch (Exception e) {
-        mcpLog("warn", "server", "hub_get_hub_mesh: /hub2/hubMeshJson body did not parse as JSON: ${e.message}")
-        return [success: false,
-                error: "The /hub2/hubMeshJson response did not parse as JSON: ${e.message}",
-                note: "The hub returned a non-JSON body (unexpected -- a transient error or a changed " +
-                      "response shape); retry, and if it persists the response shape may have changed. " +
-                      "Z-Wave/Zigbee radio mesh is a different feature (hub_get_radio_details)."]
+    if (args.cursor != null) {
+        def paged = result.keySet().findAll { it =~ /^(shared|localLinked|availableLinked)/ && result.get(it) instanceof List }
+        int total = paged.collect { result.get(it).size() }.max() ?: 0
+        int start = _parseListCursor(args.cursor, total, "hub_get_hub_mesh")
+        paged.each { result.put(it, result.get(it).drop(start).take(50)) }
+        if (start + 50 < total) result.nextCursor = (start + 50).toString()
     }
-    if (!(parsed instanceof Map)) {
-        mcpLog("warn", "server", "hub_get_hub_mesh: /hub2/hubMeshJson parsed to a non-object shape")
-        return [success: false,
-                error: "Unexpected /hub2/hubMeshJson response; it parsed as JSON but not as an object.",
-                note: "The endpoint returned an unrecognized shape (a JSON array or scalar). " +
-                      "Z-Wave/Zigbee radio mesh is a different feature (hub_get_radio_details)."]
+    result.modeHubId = parsed.modeHubId ?: "none"
+    result.privateDeviceCount = (parsed.privateDevices ?: []).size()
+    result.localHubVariableCount = (parsed.localHubVariables ?: []).size()
+    if (args.includeToken == true) result.hubMeshToken = parsed.hubMeshToken
+    if (parsed.hubMeshEnabled == false) {
+        result.note = "Hub Mesh is DISABLED on this hub. Enable it with hub_update_hub_mesh(enabled=true), " +
+                      "then reboot the hub (hub_reboot) for the change to take effect."
     }
-    def enabled = (parsed.hubMeshEnabled instanceof Boolean) ? parsed.hubMeshEnabled : null
-    def interval = (parsed.fullRefreshInterval instanceof Number) ? parsed.fullRefreshInterval : null
-    String modeHubId = parsed.modeHubId ? parsed.modeHubId.toString() : "none"
-    def privateDevices = _meshList(parsed.privateDevices)
-    def localHubVariables = _meshList(parsed.localHubVariables)
-    def listSections = [hubList: 'peers',
-                        sharedDevices: 'sharedDevices',
-                        localLinkedDevices: 'localLinkedDevices',
-                        availableLinkedDevices: 'availableLinkedDevices',
-                        sharedHubVariables: 'sharedHubVariables',
-                        localLinkedHubVariables: 'localLinkedHubVariables',
-                        availableLinkedHubVariables: 'availableLinkedHubVariables',
-                        privateDevices: 'privateDeviceCount',
-                        localHubVariables: 'localHubVariableCount']
-    def misShapedLists = listSections.findAll { k, v -> parsed.containsKey(k) && !(parsed.get(k) instanceof List) }.values()
-    def result = [
-        success: true,
-        hubMeshEnabled: enabled,
-        fullRefreshInterval: interval,
-        modeHubId: modeHubId,
-        peers: _meshList(parsed.hubList),
-        sharedDevices: _meshList(parsed.sharedDevices),
-        localLinkedDevices: _meshList(parsed.localLinkedDevices),
-        availableLinkedDevices: _meshList(parsed.availableLinkedDevices),
-        sharedHubVariables: _meshList(parsed.sharedHubVariables),
-        localLinkedHubVariables: _meshList(parsed.localLinkedHubVariables),
-        availableLinkedHubVariables: _meshList(parsed.availableLinkedHubVariables),
-        privateDeviceCount: privateDevices.size(),
-        localHubVariableCount: localHubVariables.size()
-    ]
-    String note = "privateDeviceCount/localHubVariableCount are counts only: use hub_list_devices " +
-                  "for the full device inventory and hub_list_variables for hub variables."
-    if (enabled == false) {
-        note = "Hub Mesh is DISABLED on this hub. Enable it with hub_update_hub_mesh(enabled=true), " +
-               "then reboot the hub (hub_reboot) for the change to take effect. " + note
-    }
-    def unreadable = []
-    if (enabled == null) unreadable << "hubMeshEnabled"
-    if (interval == null) unreadable << "fullRefreshInterval"
-    if (unreadable) {
-        note += " Reported null by this firmware (unreadable, not confirmed): ${unreadable.join(', ')}."
-    }
-    if (misShapedLists) {
-        note += " Reported an unexpected shape (read as empty): ${misShapedLists.join(', ')}."
-    }
-    if (includeToken) {
-        result.hubMeshToken = parsed.hubMeshToken?.toString()
-        if (result.hubMeshToken == null) {
-            note += " includeToken was set but the hub reported no mesh token (hubMeshToken is null)."
-        }
-    }
-    result.note = note
     return result
 }
 def toolUpdateHubMesh(args) {
     args = args ?: [:]
-    def settable = ["enabled", "fullRefreshInterval", "modeHubId", "peerHubId", "peerToken"]
+    def settable = ["enabled", "fullRefreshInterval", "modeHubId", "peerHubId", "peerToken", "alwaysFetchOnFullRefresh",
+                    "refreshNow", "reconnect", "regenerateToken", "migrateLinkedDevices"]
     if (!settable.any { args.containsKey(it) }) {
         throw new IllegalArgumentException(
             "Provide at least one field to change: ${settable.join(', ')}. All are optional; pass only what changes. " +
             "Read the current config with hub_get_hub_mesh.")
     }
-    if (args.containsKey("enabled") && !(args.enabled instanceof Boolean)) {
-        throw new IllegalArgumentException("enabled must be a boolean (true or false), got: ${args.enabled}")
+    ["enabled", "alwaysFetchOnFullRefresh", "confirm"].each { k ->
+        if (args.containsKey(k) && !(args.get(k) instanceof Boolean)) {
+            throw new IllegalArgumentException("${k} must be a boolean (true or false), got: ${args.get(k)}")
+        }
+    }
+    ["refreshNow", "reconnect", "regenerateToken"].each { k ->
+        if (args.containsKey(k) && args.get(k) != true) {
+            throw new IllegalArgumentException(args.get(k) == false ?
+                "${k}=false does nothing; omit it, or pass true to run it." :
+                "${k} must be true when given, got: ${args.get(k)}")
+        }
     }
     Integer interval = null
     if (args.containsKey("fullRefreshInterval")) {
         def raw = args.fullRefreshInterval
         if (raw instanceof Number) {
-            if (raw != raw.intValue()) {
-                throw new IllegalArgumentException(
-                    "fullRefreshInterval must be one of ${_meshRefreshIntervals().join(', ')} seconds " +
-                    "(0 = never full-sync), got: ${raw}")
-            }
-            interval = raw.intValue()
+            if (raw == raw.intValue()) interval = raw.intValue()
         } else if (raw != null) {
             def s = raw.toString().trim()
             if (s.isInteger()) interval = s.toInteger()
@@ -9631,90 +9603,139 @@ def toolUpdateHubMesh(args) {
     String peerToken = args.peerToken?.toString()?.trim()
     if (hasPeerId && (!peerHubId || !peerToken)) {
         throw new IllegalArgumentException(
-            "peerHubId and peerToken must both be non-empty. Read peer hub ids from hub_get_hub_mesh peers[].hubId.")
+            "peerHubId and peerToken must both be non-empty. Read peer hub ids from hub_get_hub_mesh hubList[].hubId.")
     }
     String modeHubId = args.modeHubId?.toString()?.trim()
     if (args.containsKey("modeHubId") && !modeHubId) {
         throw new IllegalArgumentException(
-            "modeHubId must be a peer hubId from hub_get_hub_mesh peers[].hubId, or 'none' to go back to local modes.")
+            "modeHubId must be a peer hubId from hub_get_hub_mesh hubList[].hubId, or 'none' to go back to local modes.")
     }
-    def applied = []
-    if (args.containsKey("enabled")) {
-        boolean on = (args.enabled == true)
-        try {
-            hubInternalGet(on ? "/hub/advanced/enableHubMesh" : "/hub/advanced/disableHubMesh")
-            applied << "enabled"
-        } catch (Exception e) {
-            mcpLogError("hub-admin", "hub_update_hub_mesh enable/disable failed", e)
-            return _meshLegFailure(applied, "Failed to ${on ? 'enable' : 'disable'} Hub Mesh", e,
-                    "Nothing else was attempted. Read the current state with hub_get_hub_mesh.")
+    Map migrate = null
+    if (args.containsKey("migrateLinkedDevices")) {
+        def m = args.migrateLinkedDevices
+        if (!(m instanceof Map)) {
+            throw new IllegalArgumentException(
+                "migrateLinkedDevices must be an object {sourceHubId, targetHubId}, got: ${m}")
         }
+        def unknown = m.keySet().collect { it.toString() } - ["sourceHubId", "targetHubId"]
+        if (unknown) {
+            throw new IllegalArgumentException(
+                "migrateLinkedDevices has unknown key(s): ${unknown.join(', ')}. Accepted keys: sourceHubId, targetHubId.")
+        }
+        ["sourceHubId", "targetHubId"].each { k ->
+            if (!(m.get(k) instanceof String) || !m.get(k).trim()) {
+                throw new IllegalArgumentException(
+                    "migrateLinkedDevices.${k} must be a non-empty string: an id from hub_get_hub_mesh " +
+                    "${k == 'sourceHubId' ? 'migrationSourceHubs' : 'migrationDestinationHubs'}[].id.")
+            }
+        }
+        migrate = [sourceHub: m.sourceHubId.trim(), targetHub: m.targetHubId.trim()]
+    }
+    if (args.regenerateToken || migrate) requireDestructiveConfirm(args.confirm)
+    boolean followPeer = modeHubId && modeHubId != "none"
+    def peerRow = null
+    Map mesh = null
+    if (followPeer || hasPeerId || migrate || args.refreshNow || args.reconnect || args.regenerateToken) {
+        List why = []
+        mesh = _meshJson(why)
+        if (mesh == null) {
+            return [success: false, applied: [],
+                    error: "Could not read the hub's Hub Mesh data to check the request (${why.join()}); nothing was changed.".toString(),
+                    note: "Retry shortly; the hub may be busy or restarting."]
+        }
+        if ((args.refreshNow || args.reconnect) && mesh.hubMeshEnabled == false) {
+            throw new IllegalArgumentException("refreshNow and reconnect cannot run while Hub Mesh is off. Nothing was changed. " +
+                "Turn it on with enabled=true on its own, reboot the hub, then retry.")
+        }
+        def known = { String field, String id, String listKey, String idKey ->
+            def row = mesh.get(listKey).find { it.get(idKey)?.toString() == id }
+            if (row) return row
+            throw new IllegalArgumentException("${field} '${id}' is not in this hub's ${listKey}. Nothing was changed. " +
+                "Known ids: ${mesh.get(listKey).collect { it.get(idKey) }.join(', ') ?: 'none'}. See hub_get_hub_mesh.")
+        }
+        if (followPeer) known("modeHubId", modeHubId, "hubList", "hubId")
+        if (hasPeerId) peerRow = known("peerHubId", peerHubId, "hubList", "hubId")
+        if (migrate) {
+            known("sourceHubId", migrate.sourceHub, "migrationSourceHubs", "id")
+            known("targetHubId", migrate.targetHub, "migrationDestinationHubs", "id")
+        }
+    }
+    def steps = []
+    if (args.containsKey("enabled")) {
+        steps << [key: "enabled", what: "${args.enabled ? 'enable' : 'disable'} Hub Mesh",
+                  path: args.enabled ? "/hub/advanced/enableHubMesh" : "/hub/advanced/disableHubMesh",
+                  hint: "If it did change, it needs a hub reboot (hub_reboot) to take effect."]
     }
     if (interval != null) {
-        try {
-            hubInternalGet("/device/setHubMeshFullRefreshInterval/${interval}")
-            applied << "fullRefreshInterval"
-        } catch (Exception e) {
-            mcpLogError("hub-admin", "hub_update_hub_mesh full-refresh interval failed", e)
-            return _meshLegFailure(applied, "Failed to set the Hub Mesh full-refresh interval", e,
-                    "The interval was not changed. Read the current state with hub_get_hub_mesh.")
-        }
+        steps << [key: "fullRefreshInterval", what: "set the Hub Mesh full-refresh interval",
+                  path: "/device/setHubMeshFullRefreshInterval/${interval}"]
     }
-    if (args.containsKey("modeHubId")) {
-        try {
-            hubInternalGet("/device/followModes/${java.net.URLEncoder.encode(modeHubId, 'UTF-8')}")
-            applied << "modeHubId"
-        } catch (Exception e) {
-            mcpLogError("hub-admin", "hub_update_hub_mesh followModes failed", e)
-            return _meshLegFailure(applied, "Failed to set the mode-following hub", e,
-                    "Mode following was not changed. Valid values are a peer hubId from " +
-                    "hub_get_hub_mesh peers[].hubId, or 'none'.")
-        }
+    if (args.containsKey("alwaysFetchOnFullRefresh")) {
+        String verb = args.alwaysFetchOnFullRefresh ? "enable" : "disable"
+        steps << [key: "alwaysFetchOnFullRefresh", what: "${verb} always fetch on full refresh",
+                  hint: "hub_get_hub_mesh cannot show alwaysFetchOnFullRefresh: send the same value again to settle it.",
+                  run: {
+            def res = hubInternalGet("/hub/advanced/${verb}HubMeshAlwaysFetchOnFullRefresh")
+            return res?.toString()?.trim() == "${verb}d".toString() ? null : "unexpected hub reply: ${res}".toString()
+        }]
+    }
+    if (modeHubId) {
+        steps << [key: "modeHubId", what: "set the mode-following hub",
+                  path: "/device/followModes/${modeHubId}"]
     }
     if (hasPeerId) {
-        def hubIdValue = peerHubId.isLong() ? peerHubId.toLong() : peerHubId
-        def postResult
+        steps << [key: "peerToken", what: "store the peer hub's mesh token",
+                  hint: "The store is unconfirmed: check that peer's hub_get_hub_mesh hubList[].warning, and that " +
+                        "the token came from that peer's own hub_get_hub_mesh(includeToken=true).",
+                  run: {
+            def res = hubInternalPostJson("/device/setHubMeshToken", groovy.json.JsonOutput.toJson(
+                [hubId: peerRow.hubId, token: peerToken]))
+            if (res == [:]) return null
+            String got = res == null ? 'empty' : res instanceof Map && res._unparseable ? 'not JSON' : res.toString()
+            return "the hub did not confirm the store (response: ${got})".toString()
+        }]
+    }
+    if (args.refreshNow) steps << [key: "refreshNow", what: "start a Hub Mesh full sync", path: "/device/hubMeshFullRefreshNow"]
+    if (args.reconnect) steps << [key: "reconnect", what: "reconnect the Hub Mesh links", path: "/device/hubMeshReconnect"]
+    if (migrate) {
+        steps << [key: "migrateLinkedDevices", what: "migrate the linked devices",
+                  run: { hubInternalGet("/device/migrateAllLinkedDevices", migrate)?.toString()?.trim() }]
+    }
+    if (args.regenerateToken) {
+        steps << [key: "regenerateToken", what: "regenerate this hub's mesh token",
+                  hint: "If the token did change, every peer holding the old one has lost access: compare with hub_get_hub_mesh(includeToken=true).",
+                  run: {
+            hubInternalGet("/device/generateHubMeshToken")
+            def token = _meshJson()?.hubMeshToken
+            if (!token) return "the hub answered, but the token could not be read back"
+            return token == mesh.hubMeshToken ? "the hub answered, but the token did not change" : null
+        }]
+    }
+    def applied = []
+    for (step in steps) {
+        String problem = null
+        Exception thrown = null
         try {
-            postResult = hubInternalPostJson("/device/setHubMeshToken",
-                groovy.json.JsonOutput.toJson([hubId: hubIdValue, token: peerToken]))
+            if (step.run) problem = step.run.call()
+            else hubInternalGet(step.path.toString())
         } catch (Exception e) {
-            mcpLogError("hub-admin", "hub_update_hub_mesh setHubMeshToken failed", e)
-            return _meshLegFailure(applied, "Failed to store the peer hub's mesh token", e,
-                    "The peer token was not stored. Verify peerHubId against hub_get_hub_mesh peers[].hubId.")
+            thrown = e
+            problem = _hubErrorMessage(e)
         }
-        if (postResult == null) {
-            mcpLogError("hub-admin", "hub_update_hub_mesh setHubMeshToken returned no body (dropped/unknown commit)", null)
-            return _meshLegFailure(applied, "Failed to store the peer hub's mesh token",
-                    "the hub returned no response body (dropped connection); whether the token was stored is unknown",
-                    "The response was empty, so the store is unconfirmed. Read hub_get_hub_mesh peers[] to see whether the peer's warning cleared before retrying.")
+        if (problem) {
+            String error = "Failed to ${step.what}: ${problem.take(300)}"
+            mcpLogError("hub-admin", "hub_update_hub_mesh: ${error}", thrown)
+            return [success: false, error: error, applied: applied,
+                    note: (applied ? "Already applied: ${applied.join(', ')}. " : "") +
+                          (thrown && !_hubRefused(thrown) ? "This step is unconfirmed: a timeout can fire after the hub made the change. " : "") +
+                          "Later steps were not attempted. Read the current state with hub_get_hub_mesh before retrying." +
+                          (step.hint ? " ${step.hint}" : "") + _meshFollowUp(applied)]
         }
-        if (postResult instanceof Map && postResult._unparseable == true) {
-            mcpLogError("hub-admin", "hub_update_hub_mesh setHubMeshToken returned a non-JSON body (unconfirmed commit)", null)
-            return _meshLegFailure(applied, "Failed to store the peer hub's mesh token",
-                    "the hub returned a non-JSON response; whether the token was stored is unknown",
-                    "The hub returned an unexpected (non-JSON) body, so the store is unconfirmed. Read hub_get_hub_mesh peers[] to see whether the peer's warning cleared before retrying, and verify peerHubId against peers[].hubId.")
-        }
-        if (postResult instanceof Map && postResult.success == false) {
-            mcpLogError("hub-admin", "hub_update_hub_mesh setHubMeshToken was rejected by the hub (success:false)", null)
-            return _meshLegFailure(applied, "Failed to store the peer hub's mesh token",
-                    "the hub rejected the request (success:false)",
-                    "The hub rejected the token store. Verify peerHubId against hub_get_hub_mesh peers[].hubId and that the token was read from that PEER via its own hub_get_hub_mesh(includeToken=true).")
-        }
-        if (!(postResult instanceof Map)) {
-            mcpLogError("hub-admin", "hub_update_hub_mesh setHubMeshToken returned an unexpected JSON shape (not a Map)", null)
-            return _meshLegFailure(applied, "Failed to store the peer hub's mesh token",
-                    "the hub returned an unexpected JSON response shape; whether the token was stored is unknown",
-                    "The response was not the expected object shape, so the store is unconfirmed. Read hub_get_hub_mesh peers[] to see whether the peer's warning cleared before retrying.")
-        }
-        applied << "peerToken"
+        applied << step.key
     }
-    String note = "Each entry in `applied` was sent to the hub (accepted with a 2xx), not confirmed as " +
-                  "changed -- read back the current values with hub_get_hub_mesh."
-    if (args.containsKey("enabled")) {
-        note += " Enabling/disabling Hub Mesh requires a hub REBOOT to take effect " +
-                "(hub_reboot in hub_manage_destructive_ops) -- the tool itself does not reboot."
-    }
-    return [success: true, applied: applied, note: note]
+    return [success: true, applied: applied,
+            note: "The hub accepted each entry in `applied`, which does not prove a setting changed: " +
+                  "read the current values back with hub_get_hub_mesh." + _meshFollowUp(applied)]
 }
 def toolGetModes() {
     def currentMode = location.mode
@@ -9793,12 +9814,13 @@ private _modePost(String path, Map body) {
 private _modeWrite(String op, Map body, String name, Object id = null) {
     def parsed = null
     try { parsed = op == "create" ? _modePost("/modes/jsonCreate", body) : _modePost("/modes/jsonUpdate", body) }
-    catch (Exception e) {
-        mcpLogError("modes", "${op} mode '${name}' failed", e)
-        parsed = [message: "Mode ${op} failed: ${e.message}"]
-    }
+    catch (Exception e) { parsed = _modeThrown(op, name, e) }
     if (!_modeRefused(parsed)) _nfForgetAllApps(name, 'mode', id)
     return _modeWriteResult(op, parsed)
+}
+private Map _modeThrown(String op, String name, Exception e) {
+    mcpLogError("modes", "${op} mode '${name}' failed", e)
+    return [message: "Mode ${op} failed: ${_hubErrorMessage(e)}"] + (_hubRefused(e) ? [success: false] : [:])
 }
 private boolean _modeRefused(parsed) { parsed instanceof Map && parsed.success == false }
 private _modeWriteResult(String op, parsed) {
@@ -9811,25 +9833,21 @@ private _modeWriteResult(String op, parsed) {
                 : "The ${op} may or may not have landed: read the modes with hub_list_modes before trying again."]
 }
 private _modeDelete(modeId, String name) {
+    def raw = null
     def parsed = null
     try {
-        def raw = hubInternalGet("/modes/jsonDelete/${java.net.URLEncoder.encode(modeId.toString(), 'UTF-8')}")
+        raw = hubInternalGet("/modes/jsonDelete/${java.net.URLEncoder.encode(modeId.toString(), 'UTF-8')}")
         try { parsed = raw ? new groovy.json.JsonSlurper().parseText(raw) : null } catch (Exception ignore) { }
-        if (parsed instanceof Map && parsed.success == true) {
-            return [success: true, action: "delete", deletedModeId: modeId.toString(),
-                    note: "Read the updated mode list with hub_list_modes."]
-        }
-        def err = (parsed instanceof Map) ? (parsed.message ?: parsed.error) : null
-        return [success: false, action: "delete", error: err ?: "/modes/jsonDelete did not report success", response: raw?.take(300),
-                note: _modeRefused(parsed) ? "A mode that is current or referenced by Mode Manager/rules may be undeletable. Nothing was deleted."
-                    : "The delete may or may not have landed: read the modes with hub_list_modes before trying again."]
-    } catch (Exception e) {
-        mcpLogError("modes", "delete mode ${modeId} failed", e)
-        return [success: false, action: "delete", error: "Mode delete failed: ${e.message}",
-                note: "The delete may or may not have landed: read the modes with hub_list_modes before trying again."]
-    } finally {
-        if (!_modeRefused(parsed)) _nfForgetAllApps(name, 'mode', modeId)
+    } catch (Exception e) { parsed = _modeThrown("delete", name, e) }
+    if (!_modeRefused(parsed)) _nfForgetAllApps(name, 'mode', modeId)
+    if (parsed instanceof Map && parsed.success == true) {
+        return [success: true, action: "delete", deletedModeId: modeId.toString(),
+                note: "Read the updated mode list with hub_list_modes."]
     }
+    def err = (parsed instanceof Map) ? (parsed.message ?: parsed.error) : null
+    return [success: false, action: "delete", error: err ?: "/modes/jsonDelete did not report success", response: raw?.take(300),
+            note: _modeRefused(parsed) ? "Verify the mode name/id and Hub Security credentials; read current modes with hub_list_modes. Nothing was deleted."
+                : "The delete may or may not have landed: read the modes with hub_list_modes before trying again."]
 }
 private _modeActivate(String modeName) {
     if (!modeName) throw new IllegalArgumentException("mode (the mode name to activate) is required")
@@ -10219,7 +10237,7 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_manage_mode",
-            description: """⚠️ Create, rename, delete, or activate a hub location mode. A create, rename or delete sent to the hub (even one whose reply is lost, but not one the hub refuses) drops every kept hub_set_rule / hub_set_native_app form page, so reopen a form in progress afterwards.""",
+            description: """⚠️ Create, rename, delete, or activate a hub location mode. A create, rename or delete sent to the hub[[FLAT_TRIM]] (even one whose reply is lost, but not one the hub refuses)[[/FLAT_TRIM]] drops every kept hub_set_rule / hub_set_native_app form page, so reopen a form in progress afterwards.""",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -10227,7 +10245,7 @@ def _getAllToolDefinitions_partSystem() {
                     name: [type: "string", description: "New mode name (create), or the new name (rename)."],
                     mode: [type: "string", description: "Target for rename/delete/activate: id or name (from hub_list_modes)."],
                     icon: [type: "string", description: "OPTIONAL icon for create/rename, e.g. fa-moon."],
-                    confirm: [type: "boolean", description: "REQUIRED for action=delete: true + a backup <24h (hub_create_backup). Confirms a backup <24h + that breaking mode references is intended."],
+                    confirm: [type: "boolean", description: "REQUIRED for action=delete: true + a backup <24h (hub_create_backup).[[FLAT_TRIM]] Confirms that breaking mode references is intended.[[/FLAT_TRIM]]"],
                     args: [type: "object"]
                 ],
                 required: ["action"]
@@ -10240,7 +10258,7 @@ def _getAllToolDefinitions_partSystem() {
                 type: "object",
                 properties: [
                     manager: [type: "string", enum: ["builtIn", "legacy", "app"], description: "Which Mode Manager to activate."],
-                    conditions: [type: "object", description: "OPTIONAL per-mode conditions keyed by mode id; REPLACES the whole set, so read-modify-write from hub_list_modes. See hub_get_tool_guide(section='hub_admin_write_system')."],
+                    conditions: [type: "object", description: "OPTIONAL per-mode conditions keyed by mode id; REPLACES the whole set, so read-modify-write from hub_list_modes.[[FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]"],
                     args: [type: "object"]
                 ]
             ]
@@ -10294,25 +10312,32 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_get_hub_mesh",
-            description: """Read Hub Mesh config: enabled state, peer hubs, shared/linked devices + variables (hub-to-hub sharing, NOT the Z-Wave/Zigbee radio mesh).[[FLAT_TRIM]] Radio topology is hub_get_radio_details. Peers auto-discover on the LAN (no "add peer" op). Unshared devices and local hub variables come back as counts only (privateDeviceCount / localHubVariableCount — hub_list_devices / hub_list_variables carry the full lists); modeHubId 'none' = local modes. Full field reference: hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]""",
+            description: """Read Hub Mesh config: enabled state, peer hubs (hubList), shared/linked devices + variables (hub-to-hub sharing, NOT the Z-Wave/Zigbee radio mesh).[[FLAT_TRIM]] Radio topology is hub_get_radio_details. Keys are the hub's own. Unshared devices and local hub variables come back as counts only (privateDeviceCount / localHubVariableCount; hub_list_devices / hub_list_variables carry the lists); modeHubId 'none' = local modes. Field reference: hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
-                    includeToken: [type: "boolean", description: "Also return this hub's mesh token (a credential; off by default).[[FLAT_TRIM]] A peer hub needs it to reach THIS hub when THIS hub has UI login security.[[/FLAT_TRIM]]"]
+                    includeToken: [type: "boolean", description: "Also return this hub's mesh token (a credential; off by default).[[FLAT_TRIM]] A peer hub needs it to reach THIS hub when THIS hub has UI login security.[[/FLAT_TRIM]]"],
+                    cursor: [type: "string", description: "\"\" first, then nextCursor[[FLAT_TRIM]]: pages the shared/linked lists, 50 rows of each. Omit for all[[/FLAT_TRIM]]."]
                 ]
             ]
         ],
         [
             name: "hub_update_hub_mesh",
-            description: """Change Hub Mesh settings (hub-to-hub sharing, NOT the Z-Wave/Zigbee radios). All optional — pass only what changes. ⚠️ An `enabled` change needs a hub REBOOT (hub_reboot) to take effect.[[FLAT_TRIM]] The tool never reboots on its own. Applied fields are echoed in `applied`. Peers auto-discover on the LAN (no "add peer" write); per-DEVICE sharing is hub_update_device (meshEnabled; meshFullSync there is a LINKED-device sync flag, not a share). Read current config + valid peer hubIds via hub_get_hub_mesh; full write model in hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]""",
+            description: """Change Hub Mesh settings or run its maintenance actions (hub-to-hub sharing, NOT the Z-Wave/Zigbee radios). ⚠️ An `enabled` change needs a hub REBOOT (hub_reboot).[[FLAT_TRIM]] The tool never reboots. All parameters are optional; pass only what changes. Applied fields are echoed in `applied`. Peers auto-discover on the LAN; per-DEVICE sharing is hub_update_device (meshEnabled). Read ids via hub_get_hub_mesh; full write model in hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
-                    enabled: [type: "boolean", description: "Hub Mesh on/off. ⚠️ Needs a hub reboot to take effect."],
+                    enabled: [type: "boolean", description: "Hub Mesh on/off."],
                     fullRefreshInterval: [type: "integer", enum: _meshRefreshIntervals(), description: "Full-sync interval in seconds; 0 = never."],
-                    modeHubId: [type: "string", description: "Peer hubId whose modes to follow, or 'none' for local modes.[[FLAT_TRIM]] From hub_get_hub_mesh peers[].hubId.[[/FLAT_TRIM]]"],
-                    peerHubId: [type: "string", description: "Peer hubId whose mesh token is stored here; send with peerToken.[[FLAT_TRIM]] A UUID (or legacy numeric id) from hub_get_hub_mesh peers[].hubId.[[/FLAT_TRIM]]"],
-                    peerToken: [type: "string", description: "That peer's mesh token; send with peerHubId.[[FLAT_TRIM]] Read it on the peer via hub_get_hub_mesh(includeToken=true); needed when the peer has UI login security.[[/FLAT_TRIM]]"]
+                    alwaysFetchOnFullRefresh: [type: "boolean", description: "Undocumented hub switch.[[FLAT_TRIM]] Cannot be read back.[[/FLAT_TRIM]]"],
+                    modeHubId: [type: "string", description: "Peer hubId whose modes to follow, or 'none' for local modes.[[FLAT_TRIM]] From hub_get_hub_mesh hubList[].hubId.[[/FLAT_TRIM]]"],
+                    peerHubId: [type: "string", description: "Peer hubId that peerToken belongs to.[[FLAT_TRIM]] From hub_get_hub_mesh hubList[].hubId.[[/FLAT_TRIM]]"],
+                    peerToken: [type: "string", description: "That peer's mesh token, stored here; needs peerHubId.[[FLAT_TRIM]] Read it on the peer via hub_get_hub_mesh(includeToken=true); needed when the peer has UI login security.[[/FLAT_TRIM]]"],
+                    refreshNow: [type: "boolean", description: "true: full sync now."],
+                    reconnect: [type: "boolean", description: "true: reconnect (links drop briefly)."],
+                    regenerateToken: [type: "boolean", description: "true: new token here; peers with the old one lose access."],
+                    migrateLinkedDevices: [type: "object", description: "{sourceHubId, targetHubId}: ⚠️ repoint ALL linked devices to another hub, only after restoring the source's backup there.[[FLAT_TRIM]] Ids from hub_get_hub_mesh migrationSourceHubs[].id / migrationDestinationHubs[].id.[[/FLAT_TRIM]]"],
+                    confirm: [type: "boolean", description: "true + a backup <24h, for regenerateToken or migrateLinkedDevices."]
                 ]
             ]
         ],
@@ -10368,8 +10393,7 @@ def _readOnlyToolNames_partSystem() {
 }
 def _idempotentWriteToolNames_partSystem() {
     return [
-        "hub_set_hsm", "hub_set_mode_manager",
-        "hub_update_hub_mesh"
+        "hub_set_hsm", "hub_set_mode_manager"
     ]
 }
 def _openWorldToolNames_partSystem() {
@@ -10387,7 +10411,7 @@ def _toolDisplayMeta_partSystem() {
         hub_set_hsm: [title: "Set HSM Arm Mode", summary: "Arm or disarm Hubitat Safety Monitor."],
         hub_set_system_settings: [title: "Set System Settings", summary: "Set hub name, time zone, location, zip, temperature scale, dark mode, network config, or dismiss a hub alert."],
         hub_get_hub_mesh: [title: "Get Hub Mesh", summary: "Read Hub Mesh config: enabled state, peer hubs, shared and linked devices/variables, sync interval."],
-        hub_update_hub_mesh: [title: "Update Hub Mesh", summary: "Enable/disable Hub Mesh, set the sync interval, follow a peer's modes, or store a peer's mesh token."],
+        hub_update_hub_mesh: [title: "Update Hub Mesh", summary: "Change Hub Mesh settings and peer tokens, or sync, reconnect, regenerate the token or migrate linked devices."],
         hub_update_firmware: [title: "Update Hub Firmware", summary: "Install the hub's pending platform/firmware update (downloads, installs, and reboots the hub)."],
         hub_reboot: [title: "Reboot Hub", summary: "Reboot the hub (1-3 minutes of downtime)."],
         hub_shutdown: [title: "Shut Down Hub", summary: "Power the hub off; a physical restart is required afterwards."]
@@ -11229,7 +11253,8 @@ private Map _lookupDevicePreference(Map model, name) {
     return model?.entries?.find { it.name == name?.toString() }
 }
 private boolean _devicePreferenceIsSecret(Map entry) {
-    return _redactsCredentials() && (entry?.type?.toString() == 'password' || _deviceConfigurationSecretKey(entry?.name))
+    String type = entry?.type?.toString()
+    return _redactsCredentials() && type != 'bool' && (type == 'password' || _deviceConfigurationSecretKey(entry?.name))
 }
 private boolean _deviceConfigurationSecretKey(key) {
     String normalized = key?.toString()?.toLowerCase()?.replaceAll(/[^a-z0-9]/, '') ?: ''
@@ -11248,21 +11273,20 @@ private _deviceConfigurationPublicValue(value, key = '') {
     if (value instanceof List) return value.collect { _deviceConfigurationPublicValue(it) }
     if (value instanceof CharSequence) {
         String text = value.toString()
-        return text.indexOf('=') < 0 && text.indexOf('@') < 0 ? value : _ruleSecretsMasked(text, [names: [], codes: [], nameTestOnly: true])
+        return text.indexOf('=') < 0 && text.indexOf('@') < 0 ? value : _ruleSecretsMasked(text, [names: [], codes: []])
     }
     return value
 }
 private String _deviceMaskedNote() { 'secret parts masked' }
-private boolean _deviceShownMasked(shown, raw) {
-    shown != raw || (_redactsAccessTokens() && _redactAccessTokens(shown) != shown)
-}
+private _deviceRendered(shown) { _redactsAccessTokens() ? _redactAccessTokens(shown) : shown }
 private _deviceFieldPublicValue(value, key) {
     key in ['name', 'label'] ? value : _deviceConfigurationPublicValue(value, key)
 }
 private String _deviceShownJson(value, key, boolean deviceField = true) {
-    def shown = deviceField ? _deviceFieldPublicValue(value, key) : _deviceConfigurationPublicValue(value, key)
+    def shown = _deviceRendered(deviceField ? _deviceFieldPublicValue(value, key) : _deviceConfigurationPublicValue(value, key))
     String text = groovy.json.JsonOutput.toJson(shown)
-    _deviceShownMasked(shown, value) ? "${text} (${_deviceMaskedNote()})".toString() : text
+    if (text.length() > _deviceEditEchoLimit()) text = "a different value of ${_deviceEditLength(shown)} characters"
+    shown != value ? "${text} (${_deviceMaskedNote()})".toString() : text
 }
 private Map getZwaveManufacturers() {
     return [
@@ -13066,11 +13090,7 @@ private Map _applyDeviceEdit(deviceId, Map fj, Map fields, Map send, Map prefere
             for (item in wanted) {
                 if (actual instanceof Map && actual.get(item.key)?.toString() == item.value) {
                     if (d.data instanceof Map && d.data.get(item.key)?.toString() == item.value) unchanged << "dataValue.${item.key}".toString()
-                    else {
-                        def change = [property: "dataValue.${item.key}", newValue: _deviceConfigurationPublicValue(item.value, item.key)]
-                        if (_deviceShownMasked(change.newValue, item.value)) change.note = _deviceMaskedNote()
-                        changes << change
-                    }
+                    else changes << _deviceEditValues([property: "dataValue.${item.key}"], [newValue: item.value], item.key, false)
                 }
                 else errors << [property: "dataValue.${item.key}", error: "Saved, but the data value reads back as ${_deviceShownJson(actual.get(item.key), item.key, false)}; inspect device data before retrying."]
             }
@@ -13083,11 +13103,8 @@ private Map _applyDeviceEdit(deviceId, Map fj, Map fields, Map send, Map prefere
         if (matches && (keepLink || _deviceEditReadable(name, fj) && _deviceEditValuesMatch(name, wanted, _deviceEditCurrentValue(name, fj)))) {
             unchanged << name
         } else if (matches) {
-            def before = _deviceEditCurrentValue(name, fj)
-            def shown = name == 'room' ? (wanted ?: 'none') : wanted
-            def change = [property: name, oldValue: _deviceFieldPublicValue(before, name), newValue: _deviceFieldPublicValue(shown, name)]
-            if (_deviceShownMasked(change.oldValue, before) || _deviceShownMasked(change.newValue, shown)) change.note = _deviceMaskedNote()
-            changes << change
+            changes << _deviceEditValues([property: name], [oldValue: _deviceEditCurrentValue(name, fj),
+                        newValue: name == 'room' ? (wanted ?: 'none') : wanted], name)
         } else {
             def assistantError = specs[name].save == 'assistants' ?
                 assistantResults?.get(name.replace('Enabled', ''))?.reason : null
@@ -13117,6 +13134,20 @@ private Map _applyDeviceEdit(deviceId, Map fj, Map fields, Map send, Map prefere
     }
     return result
 }
+private Map _deviceEditValues(Map entry, Map values, name, boolean deviceField = true) {
+    boolean masked = false
+    values.each { key, value ->
+        def shown = _deviceRendered(deviceField ? _deviceFieldPublicValue(value, name) : _deviceConfigurationPublicValue(value, name))
+        masked = masked || shown != value
+        if (groovy.json.JsonOutput.toJson(shown).length() <= _deviceEditEchoLimit()) entry.put(key, shown)
+        else if (shown instanceof Map && shown.containsKey("value")) entry.put(key, shown.findAll { it.key != "value" } + [valueLength: _deviceEditLength(shown.value)])
+        else entry.put("${key}Length".toString(), _deviceEditLength(shown))
+    }
+    if (masked) entry.note = _deviceMaskedNote()
+    return entry
+}
+private int _deviceEditLength(value) { value instanceof CharSequence ? value.length() : groovy.json.JsonOutput.toJson(value).length() }
+private int _deviceEditEchoLimit() { 1000 }
 private boolean _deviceEditReadable(String name, Map fj) {
     Map d = fj.device
     switch (name) {
@@ -13213,38 +13244,42 @@ private boolean _devicePreferenceUnchanged(Map model, String name, Map setting) 
     return entry.multiple != true || setting.clear == true || entry.rawValue == groovy.json.JsonOutput.toJson(setting.value)
 }
 private void _verifyDevicePreferenceWrite(String name, Map setting, List changes, List errors, Map model) {
-    def entry = model == null ? null : _lookupDevicePreference(model, name)
-    if (model?.writeSafe != true || entry == null || entry.valueStatus in ["unknown", "invalid"]) {
-        errors << [property: "preference.${name}", stage: "verify", status: entry?.valueStatus == "invalid" ? "invalid" : "unavailable", error: "Saved, but the preference could not be read back to confirm it."]
-        return
-    }
-    if (_devicePreferenceMatches(model, name, setting)) {
-        def change = [property: "preference.${name}", newValue: _devicePreferenceIsSecret(entry) ? [type: entry.type, value: _appConfigRedactedMarker()] : _deviceConfigurationPublicValue(setting)]
-        if (_deviceShownMasked(change.newValue, setting)) change.note = _deviceMaskedNote()
-        changes << change
-    } else {
-        errors << [property: "preference.${name}", stage: "verify", status: "mismatch", error: "Saved, but the preference reads back as a different value. Inspect the device configuration before retrying."]
-    }
+    ({ wrapped ->
+        def entry = model == null ? null : _lookupDevicePreference(model, name)
+        if (model?.writeSafe != true || entry == null || entry.valueStatus in ["unknown", "invalid"]) {
+            errors << [property: "preference.${name}", stage: "verify", status: entry?.valueStatus == "invalid" ? "invalid" : "unavailable", error: "Saved, but the preference could not be read back to confirm it."]
+            return
+        }
+        if (_devicePreferenceMatches(model, name, setting)) {
+            def change = _devicePreferenceIsSecret(entry) ? [property: "preference.${name}", newValue: [type: entry.type, value: _appConfigRedactedMarker()], note: _deviceMaskedNote()] :
+                _deviceEditValues([property: "preference.${name}"], [newValue: setting], '', false)
+            changes << change
+        } else {
+            errors << [property: "preference.${name}", stage: "verify", status: "mismatch", error: "Saved, but the preference reads back as a different value. Inspect the device configuration before retrying."]
+        }
+    }).call(null)
 }
 private void _applyNativeDeviceDataValues(deviceId, Map values, List changes, List errors, boolean verify = true) {
-    for (item in values) {
-        try {
-            def payload = [id: _prefSaveDeviceId(deviceId), method: 'updateDataValue',
-                           args: [[type: 'STRING', value: item.key], [type: 'STRING', value: item.value]]]
-            def result = hubInternalPostJson('/device/runmethod', groovy.json.JsonOutput.toJson(payload))
-            if (!(result instanceof Map) || result.success != true) {
-                errors << [property: "dataValue.${item.key}", error: 'Native data-value update was not accepted; inspect device data before retrying.']
+    ({ wrapped ->
+        for (item in values) {
+            try {
+                def payload = [id: _prefSaveDeviceId(deviceId), method: 'updateDataValue',
+                               args: [[type: 'STRING', value: item.key], [type: 'STRING', value: item.value]]]
+                def result = hubInternalPostJson('/device/runmethod', groovy.json.JsonOutput.toJson(payload))
+                if (!(result instanceof Map) || result.success != true) {
+                    errors << [property: "dataValue.${item.key}", error: 'Native data-value update was not accepted; inspect device data before retrying.']
+                }
+            } catch (Exception ignored) {
+                errors << [property: "dataValue.${item.key}", error: 'Native data-value update failed; inspect device data before retrying.']
             }
-        } catch (Exception ignored) {
-            errors << [property: "dataValue.${item.key}", error: 'Native data-value update failed; inspect device data before retrying.']
         }
-    }
-    if (!verify || errors) return
-    def data = _fetchDeviceFullJson(deviceId)?.device?.data
-    for (item in values) {
-        if (data instanceof Map && data.get(item.key)?.toString() == item.value) changes << [property: "dataValue.${item.key}", newValue: item.value]
-        else errors << [property: "dataValue.${item.key}", error: 'Native update accepted but the data value could not be confirmed; inspect device data before retrying.']
-    }
+        if (!verify || errors) return
+        def data = _fetchDeviceFullJson(deviceId)?.device?.data
+        for (item in values) {
+            if (data instanceof Map && data.get(item.key)?.toString() == item.value) changes << _deviceEditValues([property: "dataValue.${item.key}"], [newValue: item.value], item.key, false)
+            else errors << [property: "dataValue.${item.key}", error: 'Native update accepted but the data value could not be confirmed; inspect device data before retrying.']
+        }
+    }).call(null)
 }
 private void _requireCompleteDeviceFormSource(Map full, deviceId) {
     def d = full.device
@@ -13466,25 +13501,8 @@ private Map _createLinkedMeshDevice(String meshHubId, String meshDeviceId) {
         if (linked == true && (newId != null || before == null)) break
         if (attempt < 2) pauseExecution(500)
     }
-    if (linked == false) {
-        mcpLogError("device", "hub_create_device Hub Mesh link did not take (hub ${meshHubId}, device ${meshDeviceId}): source still in availableLinkedDevices with linkedLocally=false", null)
-        return [success: false, isError: true,
-                error: "Linking the shared device (hub ${meshHubId}, device ${meshDeviceId}) did not take: ${linkThrew != null ? "the hub call errored (${linkThrew}) and" : 'the hub accepted the request but'} the device is still unlinked (availableLinkedDevices shows linkedLocally=false).",
-                note: "This is usually transient: Hub Mesh takes time to re-establish a peer connection after that peer " +
-                      "reboots or updates, and a link briefly no-ops during that window before clearing itself. Wait a bit " +
-                      "and retry. Check the peer in hub_get_hub_mesh peers[] (offline=false, warning=null). If it persists, " +
-                      "confirm this hub holds the peer's mesh token: get it from the peer's OWN hub_get_hub_mesh(includeToken=true) " +
-                      "and store it with hub_update_hub_mesh(peerHubId, peerToken)."]
-    }
-    if (linked == null && linkThrew != null) {
-        return [success: false, isError: true,
-                error: "Hub call errored linking the shared device (hub ${meshHubId}, device ${meshDeviceId}): ${linkThrew}",
-                note: "The link MAY have applied (a read timeout can fire after the hub commits) -- verify with " +
-                      "hub_get_hub_mesh before retrying. If it did not take, this is usually transient: Hub Mesh takes " +
-                      "time to re-establish a peer connection after that peer reboots or updates. If it persists, confirm " +
-                      "the peer in hub_get_hub_mesh peers[] (offline=false, warning=null) and that this hub holds its mesh " +
-                      "token (store it with hub_update_hub_mesh(peerHubId, peerToken), read from the peer's OWN " +
-                      "hub_get_hub_mesh(includeToken=true))."]
+    if (linked == false || (linked == null && linkThrew != null)) {
+        return _meshLinkFailure("device", "the shared device (hub ${meshHubId}, device ${meshDeviceId})", "availableLinkedDevices", linked, linkThrew)
     }
     def warnings = []
     if (linked == null) {
@@ -14700,6 +14718,9 @@ private String _hubVarsRefusedNote() {
 private Map _hubVarsPostFailure(String tool, Exception e) {
     return _hubVarsNativeFailure(tool, e.message ?: e.class.simpleName, false, _hubVarsRefused(e))
 }
+private Map _hubVarsLookupFailure(String tool, String name, Exception e) {
+    return _hubVarsNativeFailure(tool, "could not read whether '${name}' is a hub variable: ${e.message ?: e.class.simpleName}", true)
+}
 private String _hubVarsModelError(Exception e) {
     return "Could not read the Hub Variables model: ${e.message ?: e.class.simpleName}"
 }
@@ -14726,8 +14747,7 @@ private Exception _hubVarsWithTypeHint(Exception e, String name, String type) {
     return new IllegalStateException("${e.message} ${hint}".toString(), e.cause)
 }
 private boolean _hubVarsRefused(Exception e) {
-    Integer status = _hubVarsStatus(e)
-    return status != null && status >= 400 && status < 500
+    return e.cause instanceof Exception && _hubRefused((Exception) e.cause)
 }
 private Integer _hubVarsStatus(Exception e) {
     return (e.cause instanceof Exception) ? _httpStatusOf((Exception) e.cause) : null
@@ -14867,25 +14887,8 @@ private Map _createLinkedMeshVariable(String meshHubId, String meshName) {
         if (attempt < 2) pauseExecution(500)
     }
     if (linked != false || linkThrew != null) _nfForgetAllApps(matchedLocalRow?.name?.toString() ?: meshName)
-    if (linked == false) {
-        mcpLogError("variables", "hub_create_variable Hub Mesh link did not take (hub ${meshHubId}, variable ${meshName}): source still in availableLinkedHubVariables with linkedLocally=false", null)
-        return [success: false, isError: true,
-                error: "Linking the shared variable (hub ${meshHubId}, name ${meshName}) did not take: ${linkThrew != null ? "the hub call errored (${linkThrew}) and" : 'the hub accepted the request but'} the variable is still unlinked (availableLinkedHubVariables shows linkedLocally=false).",
-                note: "This is usually transient: Hub Mesh takes time to re-establish a peer connection after that peer " +
-                      "reboots or updates, and a link briefly no-ops during that window before clearing itself. Wait a bit " +
-                      "and retry. Check the peer in hub_get_hub_mesh peers[] (offline=false, warning=null). If it persists, " +
-                      "confirm this hub holds the peer's mesh token: get it from the peer's OWN hub_get_hub_mesh(includeToken=true) " +
-                      "and store it with hub_update_hub_mesh(peerHubId, peerToken)."]
-    }
-    if (linked == null && linkThrew != null) {
-        return [success: false, isError: true,
-                error: "Hub call errored linking the shared variable (hub ${meshHubId}, name ${meshName}): ${linkThrew}",
-                note: "The link MAY have applied (a read timeout can fire after the hub commits) -- verify with " +
-                      "hub_get_hub_mesh before retrying. If it did not take, this is usually transient: Hub Mesh takes " +
-                      "time to re-establish a peer connection after that peer reboots or updates. If it persists, confirm " +
-                      "the peer in hub_get_hub_mesh peers[] (offline=false, warning=null) and that this hub holds its mesh " +
-                      "token (store it with hub_update_hub_mesh(peerHubId, peerToken), read from the peer's OWN " +
-                      "hub_get_hub_mesh(includeToken=true))."]
+    if (linked == false || (linked == null && linkThrew != null)) {
+        return _meshLinkFailure("variables", "the shared variable (hub ${meshHubId}, name ${meshName})", "availableLinkedHubVariables", linked, linkThrew)
     }
     def warnings = []
     if (linked == null) {
@@ -14907,55 +14910,61 @@ private Map _createLinkedMeshVariable(String meshHubId, String meshName) {
     ]
 }
 private Map _createVariablesBulk(variables) {
-    if (!(variables instanceof List) || variables.isEmpty()) {
-        throw new IllegalArgumentException("variables must be a non-empty array of {name, type, value} objects.")
-    }
-    def results = []
-    int createdCount = 0
-    int failedCount = 0
-    variables.eachWithIndex { item, idx ->
-        def itemName = (item instanceof Map) ? item.name?.toString()?.trim() : null
-        try {
-            if (!(item instanceof Map)) {
-                throw new IllegalArgumentException("variables[${idx}] must be an object with name, type, and value.")
-            }
-            def unknown = item.keySet().findAll { !(it in ["name", "type", "value"]) }
-            if (unknown) {
-                throw new IllegalArgumentException("variables[${idx}] has unknown key(s): ${unknown.join(', ')}. Each item takes name, type and value.")
-            }
-            _validateHubVarName(itemName)
-            def itemType = _validateHubVarType(item.type?.toString())
-            _validateInitialValue(itemName, itemType, item.value)
-            def existing = null
-            try { existing = getGlobalVar(itemName) } catch (Exception e) {
-                mcpLog("debug", "hub-vars", "hub_create_variable bulk: getGlobalVar('${itemName}') threw ${e.class.simpleName}: ${e.message}")
-            }
-            if (existing != null) {
-                throw new IllegalArgumentException(
-                    "Hub variable '${itemName}' already exists (type=${existing.type}). Use hub_set_variable to change the value, or pick a different name.")
-            }
-            def created = _createOneVariable(itemName, itemType, item.value)
-            results << [name: itemName, success: true, type: created.type, value: created.value]
-            createdCount++
-        } catch (Exception e) {
-            def rawName = (item instanceof Map) ? item.name : null
-            Map failed = [name: (itemName ?: rawName ?: "variables[${idx}]"), success: false, error: e.message ?: e.toString()]
-            mcpLog("warn", "hub-vars", "hub_create_variable bulk: '${failed.name}' failed: ${failed.error}")
-            if (!(e instanceof IllegalArgumentException)) {
-                failed.note = _hubVarsRefused(e) ? _hubVarsRefusedNote() : _hubVarsUnknownOutcomeNote()
-            }
-            results << failed
-            failedCount++
+    return { wrapped ->
+        if (!(variables instanceof List) || variables.isEmpty()) {
+            throw new IllegalArgumentException("variables must be a non-empty array of {name, type, value} objects.")
         }
-    }
-    Map result = [
-        success: failedCount == 0,
-        results: results,
-        createdCount: createdCount,
-        failedCount: failedCount
-    ]
-    if (failedCount) result.isError = true
-    return result
+        def results = []
+        int createdCount = 0
+        int failedCount = 0
+        variables.eachWithIndex { item, idx ->
+            def itemName = (item instanceof Map) ? item.name?.toString()?.trim() : null
+            try {
+                if (!(item instanceof Map)) {
+                    throw new IllegalArgumentException("variables[${idx}] must be an object with name, type, and value.")
+                }
+                def unknown = item.keySet().findAll { !(it in ["name", "type", "value"]) }
+                if (unknown) {
+                    throw new IllegalArgumentException("variables[${idx}] has unknown key(s): ${unknown.join(', ')}. Each item takes name, type and value.")
+                }
+                _validateHubVarName(itemName)
+                def itemType = _validateHubVarType(item.type?.toString())
+                _validateInitialValue(itemName, itemType, item.value)
+                def existing = null
+                try { existing = getGlobalVar(itemName) } catch (Exception e) {
+                    mcpLog("debug", "hub-vars", "hub_create_variable bulk: getGlobalVar('${itemName}') threw ${e.class.simpleName}: ${e.message}")
+                }
+                if (existing != null) {
+                    throw new IllegalArgumentException(
+                        "Hub variable '${itemName}' already exists (type=${existing.type}). Use hub_set_variable to change the value, or pick a different name.")
+                }
+                def created = _createOneVariable(itemName, itemType, item.value)
+                results << [name: itemName, success: true, type: created.type, value: created.value]
+                createdCount++
+            } catch (Exception e) {
+                def rawName = (item instanceof Map) ? item.name : null
+                Map failed = [name: (itemName ?: rawName ?: "variables[${idx}]"), success: false, error: e.message ?: e.toString()]
+                mcpLog("warn", "hub-vars", "hub_create_variable bulk: '${failed.name}' failed: ${failed.error}")
+                if (!(e instanceof IllegalArgumentException)) {
+                    failed.note = _hubVarsRefused(e) ? _hubVarsRefusedNote() : _hubVarsUnknownOutcomeNote()
+                }
+                results << failed
+                failedCount++
+            }
+        }
+        Map result = [
+            success: failedCount == 0,
+            results: results,
+            createdCount: createdCount,
+            failedCount: failedCount
+        ]
+        if (failedCount) {
+            result.isError = true
+            if (createdCount) result.partial = true
+            result.error = "${failedCount} of ${results.size()} variables failed: ${results.findAll { !it.success }*.name.join(', ')}. Check each with hub_get_variable before retrying it${createdCount ? '; do not resend the ones that were created' : ''}.".toString()
+        }
+        return result
+    }.call(null)
 }
 private void _validateInitialValue(String name, String type, value) {
     if (value == null) {
@@ -15072,7 +15081,7 @@ def toolCreateConnector(args) {
         def requestedType = args.connectorType?.toString()?.trim()
         def existing
         try { existing = getGlobalVar(name) }
-        catch (Exception e) { existing = null }
+        catch (Exception e) { return _hubVarsLookupFailure("hub_create_connector", name, e) }
         if (existing == null) {
             throw new IllegalArgumentException("Hub variable '${name}' does not exist. Create it first with hub_create_variable.")
         }
@@ -15144,7 +15153,7 @@ def toolRemoveConnector(args) {
     boolean force = args?.force == true
     def existing
     try { existing = getGlobalVar(name) }
-    catch (Exception e) { existing = null }
+    catch (Exception e) { return _hubVarsLookupFailure("hub_delete_connector", name, e) }
     if (existing == null) {
         throw new IllegalArgumentException("Hub variable '${name}' does not exist.")
     }
@@ -15264,10 +15273,7 @@ private Map _renameHubVariable(String name, newName, boolean force) {
     if (newName.toString() == name) throw new IllegalArgumentException("newName is the variable's current name; nothing to rename.")
     def hv
     try { hv = getGlobalVar(name) } catch (Exception e) {
-        mcpLog("warn", "hub-vars", "hub_set_variable: getGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
-        return [success: false, isError: true, name: name,
-                error: "hub_set_variable: could not read whether '${name}' is a hub variable: ${e.message ?: e.class.simpleName}",
-                note: "Nothing was changed; retry. See hub_get_tool_guide(section='variables')."]
+        return _hubVarsLookupFailure("hub_set_variable", name, e) + [name: name]
     }
     if (hv == null) throw new IllegalArgumentException("newName renames hub variables only; '${name}' is not a hub variable.")
     String target = newName.toString()
@@ -15603,9 +15609,7 @@ def toolDeleteHubVariable(args) {
     def force = args?.force == true
     def hubVar = null
     try { hubVar = getGlobalVar(varName) }
-    catch (Exception e) {
-        mcpLog("debug", "hub-vars", "hub_delete_variable: getGlobalVar('${varName}') threw ${e.class.simpleName}: ${e.message}")
-    }
+    catch (Exception e) { return _hubVarsLookupFailure("hub_delete_variable", varName, e) }
     def isHubVar = (hubVar != null)
     def isRuleVar = state.ruleVariables?.containsKey(varName) ?: false
     if (!isHubVar && !isRuleVar) {
@@ -15779,7 +15783,7 @@ def _getAllToolDefinitions_partVariables() {
         ],
         [
             name: "hub_set_variable",
-            description: "Set an existing variable's value[[FLAT_TRIM]], add to a Number/Decimal hub variable with increment, or rename a hub variable with newName[[/FLAT_TRIM]]. For hub variables, the hub checks the value against the variable's type and refuses it, changing nothing, when it does not fit.[[FLAT_TRIM]] A DateTime keeps its kind: date-and-time takes 2026-02-04T14:00, date-only 2026-02-04, time-only 14:00 (hub-local; {date,time} and the stored form from hub_get_variable also work). A name that is not a hub variable falls back to the rule_engine namespace. Creating new hub variables requires hub_create_variable. meshShared shares/unshares a HUB variable over Hub Mesh (rule-only vars rejected); provide value, meshShared, or both; increment and newName each run alone — see hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
+            description: "Set an existing variable's value[[FLAT_TRIM]], add to a Number/Decimal hub variable with increment, or rename a hub variable with newName[[/FLAT_TRIM]].[[FLAT_TRIM]] For hub variables, the hub checks the value against the variable's type and refuses it, changing nothing, when it does not fit. A DateTime keeps its kind: date-and-time takes 2026-02-04T14:00, date-only 2026-02-04, time-only 14:00 (hub-local; {date,time} and the stored form from hub_get_variable also work). A name that is not a hub variable falls back to the rule_engine namespace. Creating new hub variables requires hub_create_variable. meshShared shares/unshares a HUB variable over Hub Mesh (rule-only vars rejected); provide value, meshShared, or both; increment and newName each run alone — see hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -15799,9 +15803,9 @@ def _getAllToolDefinitions_partVariables() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    name: [type: "string", description: "New variable name, e.g. \"vacationMode\".[[FLAT_TRIM]] Omit when using variables or the Hub Mesh link form.[[/FLAT_TRIM]]"],
+                    name: [type: "string", description: "New variable name[[FLAT_TRIM]], e.g. \"vacationMode\". Omit when using variables or the Hub Mesh link form.[[/FLAT_TRIM]]"],
                     type: [type: "string", enum: ["Number", "Decimal", "String", "Boolean", "DateTime"], description: "Variable type.[[FLAT_TRIM]] Omit when using variables.[[/FLAT_TRIM]]"],
-                    value: [description: "Initial value: text, a number, or true/false that fits the type; not a JSON object or array.[[FLAT_TRIM]] DateTime is hub-local: 2026-02-04T14:00 makes a date-and-time variable, 2026-02-04 a date-only one, 14:00 a time-only one; {date,time} takes either or both and no other key. Offsets are ignored and seconds dropped. Omit when using variables.[[/FLAT_TRIM]]"],
+                    value: [description: "Initial value that fits the type: text, a number, or true/false; not a JSON object or array.[[FLAT_TRIM]] DateTime is hub-local: 2026-02-04T14:00 makes a date-and-time variable, 2026-02-04 a date-only one, 14:00 a time-only one; {date,time} takes either or both and no other key. Offsets are ignored and seconds dropped. Omit when using variables.[[/FLAT_TRIM]]"],
                     meshSourceHubId: [type: "string", description: "Hub Mesh: peer hubId.[[FLAT_TRIM]] From hub_get_hub_mesh availableLinkedHubVariables[]; send with meshSourceName, not name/type/value.[[/FLAT_TRIM]]"],
                     meshSourceName: [type: "string", description: "Hub Mesh: peer variable name.[[FLAT_TRIM]] From the same availableLinkedHubVariables[] row.[[/FLAT_TRIM]]"],
                     variables: [type: "array", description: "Bulk form: several variables in one call.", items: [
@@ -15809,24 +15813,24 @@ def _getAllToolDefinitions_partVariables() {
                         properties: [
                             name: [type: "string", description: "New variable name"],
                             type: [type: "string", enum: ["Number", "Decimal", "String", "Boolean", "DateTime"], description: "Variable type"],
-                            value: [description: "Initial value: text, a number, or true/false that fits the type"]
+                            value: [description: "Initial value[[FLAT_TRIM]]: text, a number, or true/false that fits the type[[/FLAT_TRIM]]"]
                         ],
                         required: ["name", "type", "value"]
                     ]],
-                    confirm: [type: "boolean", description: "REQUIRED: must be true to perform the creation"]
+                    confirm: [type: "boolean", description: "REQUIRED: must be true"]
                 ],
                 required: ["confirm"]
             ]
         ],
         [
             name: "hub_delete_variable",
-            description: "Permanently delete a variable (DESTRUCTIVE — no undo). Auto-detects whether the target is a hub variable (also deletes its connector device when one exists, and a rule_engine variable of the same name) or a rule_engine variable. Gated on the Write master + confirm=true + a recent backup.[[FLAT_TRIM]]\n\n**Reference safety:** for a hub variable the tool first reads the hub's own in-use registry (what Settings > Hub Variables shows in orange, covering Rule Machine and other registering apps) and refuses when it is in use or when the registry cannot be read. It also scans this server's child rules for the name, quoted or as a %name% substitution. Apps that never register use, such as webCoRE pistons, are not covered (see `coverageNote`). To proceed anyway, pass `force=true` after acknowledging the breakage; `brokenConsumers` then lists the affected child rules.\n\nA hub variable delete that may have landed drops every kept hub_set_rule or hub_set_native_app form page, so reopen a form in progress once this call returns (see Native Rule Forms in hub_get_tool_guide section='set_rule_reference').\n\nIf the transport drops, verify whether the variable still exists before retrying.[[/FLAT_TRIM]]",
+            description: "Permanently delete a variable (DESTRUCTIVE — no undo). Auto-detects whether the target is a hub variable (also deletes its connector device when one exists, and a rule_engine variable of the same name) or a rule_engine variable.[[FLAT_TRIM]] Gated on the Write master + confirm=true + a recent backup.\n\n**Reference safety:** for a hub variable the tool first reads the hub's own in-use registry (what Settings > Hub Variables shows in orange, covering Rule Machine and other registering apps) and refuses when it is in use or when the registry cannot be read. It also scans this server's child rules for the name, quoted or as a %name% substitution. Apps that never register use, such as webCoRE pistons, are not covered (see `coverageNote`). To proceed anyway, pass `force=true` after acknowledging the breakage; `brokenConsumers` then lists the affected child rules.\n\nA hub variable delete that may have landed drops every kept hub_set_rule or hub_set_native_app form page, so reopen a form in progress once this call returns (see Native Rule Forms in hub_get_tool_guide section='set_rule_reference').\n\nIf the transport drops, verify whether the variable still exists before retrying.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
                     name: [type: "string", description: "Variable name to delete"],
-                    confirm: [type: "boolean", description: "REQUIRED: must be true to confirm the deletion"],
-                    force: [type: "boolean", description: "OPTIONAL: must be true to proceed when the hub reports the variable in use, the in-use registry cannot be read, or a child rule references it. Without force, the tool refuses and says why."],
+                    confirm: [type: "boolean", description: "REQUIRED: true, with a backup <24h"],
+                    force: [type: "boolean", description: "true: delete even when the variable is in use or that cannot be checked.[[FLAT_TRIM]] Without it the tool refuses when the hub reports the variable in use, the in-use registry cannot be read, or a child rule references it.[[/FLAT_TRIM]]"],
                 ],
                 required: ["name", "confirm"]
             ]
@@ -15850,8 +15854,8 @@ def _getAllToolDefinitions_partVariables() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    name: [type: "string", description: "Hub-variable name whose connector device to remove, e.g. \"vacationMode\""],
-                    confirm: [type: "boolean", description: "REQUIRED: must be true to perform the deletion"],
+                    name: [type: "string", description: "Hub-variable name"],
+                    confirm: [type: "boolean", description: "REQUIRED: must be true"],
                     force: [type: "boolean", description: "Delete even if apps use it.[[FLAT_TRIM]] Needed when the hub lists apps using the connector or cannot say whether any do; affected apps return in brokenConsumers.[[/FLAT_TRIM]]"]
                 ],
                 required: ["name", "confirm"]
@@ -17054,6 +17058,7 @@ def toolGetAppConfig(args) {
             formError = "${unexpected.class.simpleName}: ${unexpected.message}".toString()
         }
         def passwordInputNames = [] as Set
+        Map pageInputTypes = [:]
         def sections = []
         def pageHrefs = []
         for (s in parsed.configPage.sections) {
@@ -17069,6 +17074,7 @@ def toolGetAppConfig(args) {
                 if (element == 'input' && b.name && b.type != 'button') {
                     if (!seen.add(b.name.toString())) continue
                     if (b.type == 'password') passwordInputNames << b.name.toString()
+                    if (b.type) pageInputTypes.put(b.name.toString(), b.type.toString())
                     section.inputs << _appConfigInput(b, formFields?.get(b.name.toString()), parsed.settings)
                 } else if (element in ['label', 'mode']) {
                     Map appField = formFields?.get(element == 'mode' ? 'mode[mode]' : 'label')
@@ -17144,7 +17150,7 @@ def toolGetAppConfig(args) {
                 Map settingTypes = _appConfigSettingTypes(appIdStr as Integer, fetched)
                 List untyped = settingTypes == null ? [] : rawSettings.findAll { k, v ->
                     String key = k?.toString()
-                    !passwordInputNames.contains(key) && !settingTypes.containsKey(key) && !_appConfigEmptyValue(v) && !(v instanceof Boolean) && !_appConfigSecretName(key)
+                    !passwordInputNames.contains(key) && !settingTypes.containsKey(key) && !_appConfigEmptyValue(v) && !(v instanceof Boolean) && (isRmRule || !_appConfigSecretName(key))
                 }.keySet().collect { it.toString() }
                 if (settingTypes == null) {
                     result.settingsNote = "Raw settings withheld: the app's setting types could not be read from /installedapp/statusJson/${appIdStr}, so password values could not be identified for redaction. Retry; the config page above is unaffected.".toString()
@@ -17157,10 +17163,10 @@ def toolGetAppConfig(args) {
                     rawSettings.each { k, v ->
                         String key = k?.toString()
                         String type = passwordInputNames.contains(key) ? "password" : settingTypes.get(key)
-                        redacted.put(k, _appConfigIsSecretSetting(key, type, v) ? redactedPw : v)
+                        redacted.put(k, _appConfigIsSecretSetting(key, type, v, isRmRule) ? redactedPw : v)
                     }
                     result.settings = _ruleSecretsMasked(redacted, lock)
-                    result.settingsRedactionNote = "Secret values read ${redactedPw}: every setting the hub types as a password, on any page of the app, plus free-text settings whose names look like credentials (password, passwd, pwd, psw, pass, passphrase, passcode, secret, token, API/access/private key, credential, psk, cookie, session, bearer, a PIN, or a code named for a lock, user, alarm, keypad, installer or similar), the value of a URL query parameter named like one or by a short URL name (key, auth, sig, signature, pin; an HTTP action's apikey= or token=), the password in a URL's user:password@, and every parameter of a lock-code custom action (setCode), here and in the page text. Other free-text values are not recognised. OAuth accessToken settings follow the Hide access tokens setting instead. Empty values are shown as-is. Turn off Hide passwords and credentials in the MCP app's settings to read them.".toString()
+                    result.settingsRedactionNote = "Secret values read ${redactedPw}: every setting the hub types as a password, on any page of the app, plus free-text settings whose names look like credentials (not in a Rule Machine rule or Button Rule, whose setting names come from the app: password, passwd, pwd, psw, pass, passphrase, passcode, secret, token, API/access/private key, credential, psk, cookie, session, bearer, a PIN, or a code named for a lock, user, alarm, keypad, installer or similar), the value of a URL query parameter named like one (an HTTP action's apikey= or token=; key= or sig= is shown), the password in a URL's user:password@, and every parameter of a lock-code custom action (setCode), here and in the page text. Other free-text values are not recognised, so masking is best effort; harmless page text equal to a hidden value is hidden too. OAuth accessToken settings follow the Hide access tokens setting instead. Empty values are shown as-is. Turn off Hide passwords and credentials in the MCP app's settings to read them.".toString()
                 }
             }
         } else if (settingsCount > 0) {
@@ -17174,8 +17180,11 @@ def toolGetAppConfig(args) {
         Map hidden = [:]
         boolean maskTokens = _redactsAccessTokens()
         _appConfigMaskedLeaves(parsed.settings, result.settings, hidden)
-        Map pageTypes = (formFields ?: [:]).collectEntries { k, f -> [(k): f.type] } + passwordInputNames.collectEntries { [(it): 'password'] }
-        if (parsed.settings instanceof Map) _appConfigStoredSecrets(parsed.settings.findAll { k, v -> pageTypes.containsKey(k?.toString()) || v instanceof CharSequence }, pageTypes, hidden)
+        Map pageTypes = pageInputTypes + (formFields ?: [:]).findAll { k, f -> f?.type }.collectEntries { k, f -> [(k): f.type] } + passwordInputNames.collectEntries { [(it): 'password'] }
+        if (parsed.settings instanceof Map) {
+            String unchecked = _appConfigPageSecrets(appIdStr as Integer, parsed.settings, pageTypes, fetched, hidden, isRmRule)
+            if (unchecked) result.pageTextNote = unchecked
+        }
         if (maskTokens && parsed.settings instanceof Map) _appConfigMaskedLeaves(parsed.settings, _redactAccessTokens(parsed.settings), hidden)
         def rawState = fetched.status instanceof Map ? fetched.status.appState : null
         Map rawRows = rawState instanceof Map ? rawState : (rawState instanceof List ? rawState.findAll { it instanceof Map }.collectEntries { [(it.name?.toString()): it.value] } : [:])
@@ -17189,7 +17198,7 @@ def toolGetAppConfig(args) {
         }
         if (result.configPageError) result.putAll(_appConfigErrorMasked(appIdStr as Integer, result.configPageError, parsed.settings instanceof Map ? parsed.settings : [:], fetched, hidden))
         else if (fetched.status instanceof Map) _appStatusSecrets(appIdStr as Integer, fetched, hidden, parsed.settings)
-        if (hidden) result.putAll(_appConfigDisplayMasked(result.findAll { k, v -> !(k in ['settings', 'appState']) }, [names: [], codes: [], texts: hidden], null))
+        if (hidden) result.putAll(_appConfigDisplayMasked(result.findAll { k, v -> !(k in ['settings', 'appState', 'settingsNote', 'settingsRedactionNote', 'pageTextNote', 'note']) }, [names: [], codes: [], texts: hidden], null))
         return result
     }.call(null)
 }
@@ -17204,8 +17213,7 @@ private Object _appConfigDisplayMasked(Object node, Map mask, String key, boolea
 }
 boolean _appConfigChoiceInput(Map field) {
     String type = field.type?.toString()
-    def options = field.options
-    ((options instanceof Collection || options instanceof Map) && !options.isEmpty()) || _nrIsDeviceType(type) || type == 'mode' || field.selected != null
+    type in ['enum', 'mode', 'menu', 'bool'] || _nrIsDeviceType(type) || field.selected != null
 }
 private void _appConfigMaskedLeaves(Object raw, Object masked, Map out, int minLength = 4) {
     if (raw == null || masked == null) return
@@ -17217,9 +17225,19 @@ private void _appConfigMaskedLeaves(Object raw, Object masked, Map out, int minL
     } else if (raw instanceof Map && masked instanceof Map) masked.each { k, v -> _appConfigMaskedLeaves(raw.get(k), v, out, minLength) }
     else if (raw instanceof List && masked instanceof List && raw.size() == masked.size()) for (i in 0..<raw.size()) _appConfigMaskedLeaves(raw.get(i), masked.get(i), out, minLength)
 }
-void _appConfigStoredSecrets(Map stored, Map types, Map hidden) {
+String _appConfigPageSecrets(Integer appId, Map stored, Map types, Map fetched, Map hidden, boolean ruleMachine) {
+    Closure body = { wrapped ->
+        boolean offPage = _redactsCredentials() && stored.any { k, v -> !types.containsKey(k?.toString()) && v instanceof CharSequence && !_appConfigEmptyValue(v) }
+        Map statusTypes = offPage ? _appConfigSettingTypes(appId, fetched) : [:]
+        Map known = (statusTypes ?: [:]) + types
+        _appConfigStoredSecrets(stored.findAll { k, v -> known.containsKey(k?.toString()) || v instanceof CharSequence }, known, hidden, ruleMachine)
+        statusTypes != null ? null : "The types of settings on this app's other pages could not be read from /installedapp/statusJson/${appId}, so a password among them can show in the page text, and a toggle's true or false can read as hidden. Retry for a full check."
+    }
+    body.call(null)
+}
+void _appConfigStoredSecrets(Map stored, Map types, Map hidden, boolean ruleMachine = false) {
     if (!_redactsCredentials()) return
-    stored?.each { k, v -> if (_appConfigIsSecretSetting(k?.toString(), types.get(k?.toString()), v)) _appConfigMaskedLeaves(v, _appConfigRedactedMarker(), hidden, 1) }
+    stored?.each { k, v -> if (_appConfigIsSecretSetting(k?.toString(), types.get(k?.toString()), v, ruleMachine)) _appConfigMaskedLeaves(v, _appConfigRedactedMarker(), hidden, 1) }
 }
 String _appStatusSecrets(Integer appId, Map fetched, Map hidden, Map known = null) {
     if (!_redactsCredentials()) return null
@@ -17231,8 +17249,9 @@ String _appStatusSecrets(Integer appId, Map fetched, Map hidden, Map known = nul
     def rows = fetched.status instanceof Map ? fetched.status.appSettings : null
     if (!(rows instanceof List)) return 'its App Status page carried no settings'
     rows = rows.findAll { it instanceof Map && it.name != null }
+    def type = fetched.status.installedApp?.appType
     _appConfigStoredSecrets(rows.collectEntries { [(it.name.toString()): it.value != null ? it.value : known?.get(it.name.toString())] },
-        rows.collectEntries { [(it.name.toString()): it.type?.toString()] }, hidden)
+        rows.collectEntries { [(it.name.toString()): it.type?.toString()] }, hidden, _rmIsRuleAppType(type?.namespace, type?.name))
     null
 }
 private Map _appConfigErrorMasked(Integer appId, Object error, Map known, Map fetched, Map hidden, boolean rule = false) {
@@ -17254,7 +17273,7 @@ private void _appConfigAttachStatus(Map result, Integer appId, Object fetched = 
         if (status.appStateMissing) result.appStateMissing = true
         List redaction = []
         if (callerClient != null) redaction << "This client's token always reads credential-named appState values, URL secrets inside appState strings and access tokens as redacted, whatever the MCP app's settings say."
-        else if (_redactsCredentials()) redaction << "appState values whose names look like credentials, at any depth, read ${_appConfigRedactedMarker()}, as settings do, and so does a secret-named URL query value or a URL's user:password@ password inside any appState string (every appState row carrying a marker has redacted: true; do not write its value back); turn off Hide passwords and credentials in the MCP app's settings to read them.".toString()
+        else if (_redactsCredentials()) redaction << "appState values whose names look like credentials, at any depth, read ${_appConfigRedactedMarker()}, as settings do, and so does a credential-named URL query value or a URL's user:password@ password inside any appState string (every appState row carrying a marker has redacted: true; do not write its value back); turn off Hide passwords and credentials in the MCP app's settings to read them.".toString()
         List held = callerClient == null ? status.appState.findAll { it.name?.toString() in ['accessToken', 'clientTokens'] }*.name*.toString() : []
         if (held && _redactsAccessTokens()) redaction << "The app's access tokens read as redacted (Hide access tokens is on)."
         else if (held) {
@@ -17322,17 +17341,17 @@ private Map _appConfigInput(Map element, Map field, Object storedSettings) {
     return input
 }
 private Map _appConfigSettingTypes(Integer appId, Map fetched = [:]) {
-    def status
-    try {
-        status = _rmFetchStatusJson(appId)
-        fetched.status = status
-    } catch (Exception e) {
-        fetched.statusError = e
-        mcpLog("warn", "hub-admin", "hub_get_app_config: statusJson read for app ${appId} failed (${e.message}); raw settings withheld")
-        return null
+    if (fetched.status == null && fetched.statusError == null) {
+        try { fetched.status = _rmFetchStatusJson(appId) }
+        catch (Exception e) {
+            fetched.statusError = e
+            mcpLog("warn", "hub-admin", "App Status read for app ${appId} failed (${e.message}); setting types unread")
+        }
     }
+    if (fetched.statusError != null) return null
+    def status = fetched.status
     if (!(status?.appSettings instanceof List)) {
-        mcpLog("warn", "hub-admin", "hub_get_app_config: statusJson for app ${appId} carried no appSettings list; raw settings withheld")
+        mcpLog("warn", "hub-admin", "App Status for app ${appId} carried no appSettings list; setting types unread")
         return null
     }
     Map types = [:]
@@ -19023,7 +19042,7 @@ A transport drop can lose the response while the hub still commits this write; v
                     appId: [type: "string", description: "Installed-app ID (decimal). From hub_list_apps (scope='instances'), hub_list_rules, or the numeric id in the Hubitat UI URL (/installedapp/configure/<id>)."],
                     pageName: [type: "string", description: "The page to read instead of the default page: a page.hrefs[].page name from a page of this app already read."],
                     includeSettings: [type: "boolean", description: "Include the raw app-internal settings key-value map (default false). Set true only for power-user inspection.", default: false],
-                    includeStatus: [type: "boolean", description: "Also return the app's App Status lists: appState (the app's stored state as [{name, value}], credential-named values redacted), eventSubscriptions and scheduledJobs, whose map data is masked by key name and string data shown as stored, a secret URL query value masked (default false). Works with summary=true. Lists too large for one response come back cut, with statusTruncated=true.", default: false],
+                    includeStatus: [type: "boolean", description: "Also return the app's App Status lists: appState (the app's stored state as [{name, value}], credential-named values redacted), eventSubscriptions and scheduledJobs, whose map data is masked by key name and string data shown as stored, a credential-named URL query value masked (default false). Works with summary=true. Lists too large for one response come back cut, with statusTruncated=true.", default: false],
                     summary: [type: "boolean", description: "Fast identity-only read: returns the thin app record (id, name, type, disabled, user) and the type's namespace, no config page; pageName/includeSettings ignored.", default: false]
                 ],
                 required: ["appId"]
@@ -21130,16 +21149,16 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     }
     String mismatch = _rmNativeCopyMismatch(newId, snapshot)
     if (mismatch) {
-        def dropped
-        try { dropped = toolDeleteNativeApp([appId: newId, force: true, confirm: true])?.success == true } catch (Exception dropExc) {
+        String leftOut = _rmRedactedSettings(snapshot).join(', ')
+        boolean keep = leftOut && !exists && mismatch.endsWith('broken')
+        def dropped = false
+        if (!keep) try { dropped = toolDeleteNativeApp([appId: newId, force: true, confirm: true])?.success == true } catch (Exception dropExc) {
             mcpLog("warn", "rm-native", "Restore of app ${savedId}: deleting the mismatched copy ${newId} threw (${dropExc.message})")
-            dropped = false
         }
         def failed = [success: false, type: "rm-rule", ruleId: savedId, originalRuleId: savedId, restoredVia: "nativeImport", backupFile: fileName,
-                      error: "The App Cloner copy of the backup does not match it: ${mismatch}.".toString(),
-                      note: ((dropped ? "The copy was deleted" : "The copy is app ${newId}, left disabled; delete it with hub_delete_native_app") +
-                          (exists ? ", and rule ${savedId} was not changed." : ".") +
-                          (exists ? " Pass preserveRuleId:true to restore by settings replay instead." : "")).toString()]
+                      error: "The App Cloner copy of the backup does not match it: ${mismatch}.${leftOut ? " The backup does not hold the value of ${leftOut}, which can be why." : ''}".toString(),
+                      note: (keep ? "The copy is app ${newId}, left disabled. To complete it, enable it with hub_set_app_disabled(disabled=false), which also lets its triggers run, set ${leftOut} (a setting's number is its action's id) with hub_set_rule(operation:'form') from page selectActions or in the Hubitat UI (operation:'update' refuses a broken rule), then check its health with hub_get_rule. Do not retry the restore, which would create another copy." : (dropped ? "The copy was deleted" : "The copy is app ${newId}, left disabled; delete it with hub_delete_native_app") +
+                          (exists ? ", and rule ${savedId} was not changed. Pass preserveRuleId:true to restore by settings replay instead." : ".")).toString()]
         if (!dropped) { failed.partial = true; failed.importedAppId = newId }
         return failed
     }
@@ -23599,9 +23618,11 @@ Map _rmBackupRuleSnapshot(Integer ruleId, String reason, boolean requireNativeEx
 }
 private Set _rmRedactSnapshotPasswords(Map config, Map status, Map hidden = [:]) {
     Set names = [] as Set
+    def type = config?.app?.appType instanceof Map ? config.app.appType : status?.installedApp?.appType
+    boolean rm = _rmIsRuleAppType(type?.namespace, type?.name)
     String marker = _appConfigRedactedMarker()
     if (status?.appSettings instanceof List) status.appSettings.each { row ->
-        if (row instanceof Map && row.name && (row.type?.toString() == 'password' || _appConfigIsSecretSetting(row.name, row.type, row.value))) {
+        if (row instanceof Map && row.name && (row.type?.toString() == 'password' || _appConfigIsSecretSetting(row.name, row.type, row.value, rm))) {
             names << row.name.toString()
             _appConfigMaskedLeaves(row.value, marker, hidden, 1)
             row.value = null
@@ -23610,7 +23631,7 @@ private Set _rmRedactSnapshotPasswords(Map config, Map status, Map hidden = [:])
     (config?.configPage?.sections ?: []).each { section ->
         (section instanceof Map && section.input instanceof List ? section.input : []).each { input ->
             if (input instanceof Map && input.name && (input.type?.toString() == 'password' || input.name.toString() in names ||
-                    _appConfigIsSecretSetting(input.name, input.type, input.value != null ? input.value : input.defaultValue))) {
+                    _appConfigIsSecretSetting(input.name, input.type, input.value != null ? input.value : input.defaultValue, rm))) {
                 names << input.name.toString()
                 ['value', 'defaultValue'].each { key -> if (input.containsKey(key)) { _appConfigMaskedLeaves(input.get(key), marker, hidden, 1); input.put(key, null) } }
             }
@@ -23640,7 +23661,7 @@ private String _rmRedactExportSecrets(String nativeExport, Set names) {
     boolean changed = false
     ((payload instanceof Map && payload.appData instanceof Map) ? payload.appData.values() : []).each { data ->
         (data instanceof Map && data.appSettings instanceof List ? data.appSettings : []).each { row ->
-            if (row instanceof Map && row.name && (row.type?.toString() == 'password' || _appConfigIsSecretSetting(row.name.toString(), row.type?.toString(), row.value))) {
+            if (row instanceof Map && row.name && row.type?.toString() == 'password') {
                 names << row.name.toString()
                 if (row.value != null) { row.value = null; changed = true }
             }
@@ -25230,8 +25251,9 @@ private void _nrValidateInput(Map field, Object value, boolean allowClear = fals
     if (values.any { !(it instanceof String || it instanceof Number || it instanceof Boolean) }) throw new IllegalArgumentException("Scalar values are required for ${field.name}")
     if (field.required && (!values || values.any { it.toString() == '' })) throw new IllegalArgumentException("Required field: ${field.name}")
     boolean device = _nrIsDeviceType(field.type)
-    List options = device ? _nrDeviceChoices(field).collect { it.id.toString() } : (field.containsKey('optionKeys') ? field.optionKeys : _nrChoiceKeys(field.options))
-    if ((device || field.type in ['enum', 'mode', 'menu']) && options == null) throw new IllegalArgumentException("Native choices are unavailable for ${field.name}")
+    boolean choice = field.type in ['enum', 'mode', 'menu']
+    List options = device ? _nrDeviceChoices(field).collect { it.id.toString() } : (!choice ? null : (field.containsKey('optionKeys') ? field.optionKeys : _nrChoiceKeys(field.options)))
+    if ((device || choice) && options == null) throw new IllegalArgumentException("Native choices are unavailable for ${field.name}")
     if (options != null && values.any { !(allowClear && it.toString() == '') && !(it.toString() in options) }) throw new IllegalArgumentException("Invalid native choice for ${field.name}")
     _nrValidateScalar(field, value, allowClear)
     boolean clearing = allowClear && value.toString() == ''
@@ -25487,6 +25509,14 @@ private void _nmRefreshHealth(Long ruleId, Map baseline) {
     def health = raw instanceof Map ? raw : new groovy.json.JsonSlurper().parseText(raw?.toString() ?: '{}')
     if (!(health instanceof Map) || !(health.broken instanceof Boolean)) throw new IllegalStateException('Native row health could not be verified after cancellation')
     if (validated != (baseline.broken == true) || health.broken != validated) throw new IllegalStateException('Native row health was not restored after cancellation')
+}
+def _nmLineText(handle, kind, line) {
+    return { wrapped ->
+        def drawn = null
+        try { drawn = kind == 'action' ? handle.thisActionLabel(line) : handle.conditionLabelN(line, kind == 'trigger') }
+        catch (Exception unread) { return null }
+        drawn instanceof CharSequence ? drawn.toString() : null
+    }.call(null)
 }
 private String _nmActionLabel(Long ruleId, String id) {
     Map before = _nrState(ruleId)
@@ -25970,14 +26000,14 @@ private Boolean _ndNativeFlag(Map health, String name) {
     if (!health.containsKey(name)) return false
     _appStateFlag(health.get(name))
 }
-private List _ndSettings(Long id, Map out = null) {
+private List _ndSettings(Long id, Map out = null, boolean ruleMachine = false) {
     def response = _ndJson(hubInternalGet("/installedapp/settings/${id}"))
     if (!(response instanceof Map) || !(response.settings instanceof List)) throw new IllegalStateException('Native settings are unavailable')
     if (response.settings.any { !(it instanceof Map) || !(it.name instanceof String) }) throw new IllegalStateException('Unexpected native setting row')
     Map lock = _ruleLockParams(response.settings.collectEntries { [(it.name): it.value] })
     if (out != null) out.lock = lock
     response.settings.collect { row ->
-        boolean secret = _redactsCredentials() && (row.type == 'password' || _appConfigIsSecretSetting(row.name, row.type, row.value) || row.name in lock.names)
+        boolean secret = _redactsCredentials() && (row.type == 'password' || _appConfigIsSecretSetting(row.name, row.type, row.value, ruleMachine) || row.name in lock.names)
         def setting = [name: row.name, type: row.type, multiple: row.multiple, value: secret ? null : _ruleSecretsMasked(row.value, lock), deviceIds: row.deviceList instanceof Map ? row.deviceList.keySet().collect { it.toString() }.sort() : null]
         if (!secret && _redactsAccessTokens() && row.name ==~ /(?i)access_?token/ && row.value instanceof CharSequence) setting.value = _accessTokenRedactedMarker()
         else if (!secret && _redactsAccessTokens() && setting.value instanceof CharSequence) setting.value = _redactAccessTokens(setting.value)
@@ -26098,15 +26128,22 @@ Map toolGetRuleDocument(Map args, Object health = null, Map lock = null) {
                     note: "Nothing was read past this point; retry with the same cursor. See hub_get_tool_guide(section='builtin_app_tools_rules')."]
             }
         }
-        if ('actions' in sections) document.actions = (nativeState.actionList instanceof List ? nativeState.actionList : []).collect { actionId ->
-            [id: actionId.toString(), value: nativeState.actions instanceof Map ? _nmEntry(nativeState.actions, actionId.toString()) : null]
+        Closure body = { wrapped ->
+            def handle = _nrHandle(id)
+            if ('actions' in sections) document.actions = (nativeState.actionList instanceof List ? nativeState.actionList : []).collect { actionId ->
+                def entry = nativeState.actions instanceof Map ? _nmEntry(nativeState.actions, actionId.toString()) : null
+                String label = _nmLineText(handle, 'action', actionId.toString())
+                [id: actionId.toString()] + (label == null ? [:] : [label: label]) + [value: entry instanceof Map ? entry.findAll { name, value -> name != 'label' } : entry]
+            }
+            [conditions: ['condition', nativeState?.capabsfalse], triggers: ['trigger', nativeState?.capabstrue]].each { section, source ->
+                if (section in sections) document.put(section, (source[1] instanceof Map ? source[1] : [:]).collectEntries { line, text -> [(line): _nmLineText(handle, source[0], line.toString())] })
+            }
+            if ('expressions' in sections) document.expressions = nativeState.eval instanceof Map ? nativeState.eval : [:]
         }
-        if ('conditions' in sections) document.conditions = nativeState.capabsfalse instanceof Map ? nativeState.capabsfalse : [:]
-        if ('triggers' in sections) document.triggers = nativeState.capabstrue instanceof Map ? nativeState.capabstrue : [:]
-        if ('expressions' in sections) document.expressions = nativeState.eval instanceof Map ? nativeState.eval : [:]
+        body.call(null)
         Map settingsRead = [:]
         if ('settings' in sections) {
-            try { document.settings = _ndSettings(id, settingsRead) }
+            try { document.settings = _ndSettings(id, settingsRead, true) }
             catch (Exception settingsFailure) {
                 String why = (settingsFailure.message ?: settingsFailure.toString()).toString()
                 return [success: false, health: document.health, ruleId: id, settings: null, settingsError: why, error: "Rule ${id} could not be read: ${why}".toString(),
@@ -26146,8 +26183,10 @@ Map toolGetRuleDocument(Map args, Object health = null, Map lock = null) {
             int total = rows.size()
             int start = _parseListCursor(cursor, total, toolName)
             int end = Math.min(start + limit.toInteger(), total)
+            def stored = section == 'actions' ? complete.collect { row -> row.findAll { name, value -> name != 'label' } } :
+                section in ['conditions', 'triggers'] ? _ruleSecretsMasked(nativeState.get(section == 'triggers' ? 'capabstrue' : 'capabsfalse') ?: [:], [names: [], codes: []]) : complete
             document.page = [offset: start, limit: limit, total: total,
-                revision: _mrtrSha256(groovy.json.JsonOutput.toJson(_mrtrCanonicalArgs(complete)))]
+                revision: _mrtrSha256(groovy.json.JsonOutput.toJson(_mrtrCanonicalArgs(stored)))]
             while (true) {
                 List selected = rows.subList(start, end)
                 document.put(section, complete instanceof Map ? selected.collectEntries { entry -> [(entry.key): entry.value] } : selected)
@@ -26426,7 +26465,7 @@ private void _ndPreflight(Long id, List changes, Map marked = null) {
 }
 private Map _ndMarkedNow(Long id) {
     Map state = _nrState(id)
-    List settings = _nmSettingsInventory(id).collect { name, row -> [name: name, type: row.type?.toString(), value: row.value, deviceIds: row.deviceList instanceof Map ? row.deviceList.keySet().toList() : []] }
+    List settings = _nmSettingsInventory(id).collect { name, row -> [name: name, value: row.value] }
     _rmMarkedRows(_nrHandle(id), state, settings)
 }
 private Map _ndApply(Long id, List changes, boolean created, Map before = null) {
@@ -26481,17 +26520,8 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
         Map renderedState = _nrState(id) + (health instanceof Map ? health : [:])
         def structuralIssues = _ndStructuralIssues(renderedState, _nrHandle(id).getSetting('useST') == true)
         structuralIssues.addAll(_nmValidateStructure(id, renderedState).structuralIssues ?: [])
-        Map marks = before ?: (created ? [rows: [], marks: [:]] : null)
-        List added = []
-        if (marks != null) {
-            Map after = _ndMarkedNow(id)
-            added = after.rows.findAll { row -> row.id != null && !marks.rows.any { it.kind == row.kind && it.id == row.id } }.collect { "${it.kind} ${it.id}".toString() }
-            List grown = []
-            after.marks.each { kind, count -> if (count > (marks.marks.get(kind) ?: 0)) { grown << kind; added << "${kind} (${count} marked, ${marks.marks.get(kind) ?: 0} before)".toString() } }
-            List was = marks.rows.findAll { it.id == null }.collect { "${it.kind} ('${it.text}')".toString() }
-            List lost = marks.rows.findAll { row -> row.id != null && !after.rows.any { it.kind == row.kind && it.id == row.id } }*.kind
-            after.rows.findAll { it.id == null && !(it.kind in grown) }.each { row -> String key = "${row.kind} ('${row.text}')".toString(); if (!was.remove(key) && !lost.remove(row.kind)) added << key }
-        }
+        List marked = before != null ? before.rows : (created ? [] : null)
+        List added = marked == null ? [] : _ndMarkedNow(id).rows.findAll { row -> !marked.any { it.kind == row.kind && it.id == row.id } }.collect { "${it.kind} ${it.id}".toString() }
         if (added) structuralIssues << "The write adds rows Rule Machine marks broken: ${added.join('; ')}".toString()
         if (structuralIssues) throw new IllegalStateException(structuralIssues.join('; '))
         def flag = _nrHandle(id).broken()
@@ -26821,9 +26851,9 @@ String _ndGuide() {
 
 Call hub_set_rule without operation for help, or choose a write operation without confirm to inspect its schema without changing the rule. Top-level ruleId identifies the target; args cannot override it or confirm. When mandatory guide acknowledgment is enabled, pass its key as top-level bestPracticeKey alongside operation, ruleId, args and confirm.
 
-Read hub_set_rule(operation:"read",ruleId,args:{sections:[...]}) before editing an existing native rule; hub_get_rule returns the same document from the read-only tools, with the local variables as a localVariables list in place of the variables section. A read does not open the rule's page: it returns health, the same report hub_get_rule returns (broken from the rule's own check, brokenRows for the rows its page marks, paused, stopped, privateBoolean, structuralIssues; see builtin_app_tools_rules). The sections come from native state and typed settings. Sections: actions, conditions, triggers, expressions, variables, settings. variables and settings mask secrets as hub_get_rule does; every row that carries a marker has redacted:true, and its value must never be written back. Action IDs and order are native IDs, preserved for in-place edits; omitted parts and unknown settings remain native-owned.
+Read hub_set_rule(operation:"read",ruleId,args:{sections:[...]}) before editing an existing native rule; hub_get_rule returns the same document from the read-only tools, with the local variables as a localVariables list in place of the variables section. A read does not open the rule's page: it returns health, the same report hub_get_rule returns (broken from the rule's own check, brokenRows for the rows its page marks, paused, stopped, privateBoolean, structuralIssues; see builtin_app_tools_rules). The sections come from native state and typed settings, except each action, condition and trigger line's text, which is Rule Machine's current text as it draws it, markup included (a <span> around a marker, live value or result, <i> in a disabled action's line; names are not escaped, so a <...> can also be part of a name): an action row is {id, label, value} and conditions and triggers map each ID to its text. Rule Machine draws a condition or trigger whose device is gone as an empty line, so it reads "" (health.brokenRows names it by id), and such an action's label carries its marker: **Broken Action**, or **Broken Condition** for a gate, IF or wait on such a condition. Rule Machine gives no line text for a disabled rule (health.disabled): its conditions and triggers then map to null and its actions have no label. With Display current values on, the text also carries live device values. Sections: actions, conditions, triggers, expressions, variables, settings. variables and settings mask secrets as hub_get_rule does; every row that carries a marker has redacted:true, and its value must never be written back. Action IDs and order are native IDs, preserved for in-place edits; omitted parts and unknown settings remain native-owned.
 
-For large rules, read one section with args:{sections:["settings"],cursor:"",limit:50}. Paging requires exactly one section; limit is 1..100 (default 50). The section keeps its usual map or list shape. Pass the returned top-level nextCursor into args.cursor until nextCursor is null. page returns offset, limit, total and revision, a hash of the complete section; restart if revision changes. Pages may contain fewer than limit rows to fit the response size cap; a row too large to send beside the health alone returns success:false with the health, never truncated. Actions retain native order, settings sort by name, and map sections sort by string key. Omit cursor and limit for an unpaged read; one too large for the response cap returns health and the parts that fit whole, pages the first part that does not (pagedSection, nextCursor) and lists the other parts that do not fit in omittedSections.
+For large rules, read one section with args:{sections:["settings"],cursor:"",limit:50}. Paging requires exactly one section; limit is 1..100 (default 50). The section keeps its usual map or list shape. Pass the returned top-level nextCursor into args.cursor until nextCursor is null. page returns offset, limit, total and revision, a hash of the complete section; restart if revision changes. For actions, conditions and triggers it covers the rows Rule Machine stores, not the line text, so a device event or rename does not change it; neither does an edit of an action's settings alone. Pages may contain fewer than limit rows to fit the response size cap; a row too large to send beside the health alone returns success:false with the health, never truncated. Actions retain native order, settings sort by name, and map sections sort by string key. Omit cursor and limit for an unpaged read; one too large for the response cap returns health and the parts that fit whole, pages the first part that does not (pagedSection, nextCursor) and lists the other parts that do not fit in omittedSections.
 
 Writes require confirm=true and a recent hub backup. Automatic pre-edit recovery is enabled by default: an update captures one recovery point for its whole changes batch, and a rule form captures one before its first render and reuses it through that workflow. Recovery metadata is returned as backup, including after partial failure; capture failure stops the requested edit. Rule Machine parent creation/navigation has no existing child configuration to recover; opening the child starts its own protected workflow. hub_set_rule(operation:"update",ruleId,args:{changes:[...]},confirm:true) applies changes in order. hub_set_rule(operation:"create",args:{parentId,name,changes:[...]},confirm:true) creates a Rule-5.1 child under native Rule Machine; parentId is the installed Rule Machine app's id, which hub_list_apps(scope:"instances") lists. A failed creation can leave a native child: inspect returned ruleId and parent before retrying. A partial update can leave preceding changes committed; inspect before resubmitting. An update first reads the same health and, before any backup or write, refuses a rule that is already broken (its own broken() check), naming each marked row by kind and native id (trigger 2), or a rule whose broken flag, compiled state or marked rows cannot be read, with checkErrors saying why: repair broken rows with operation:"form" or in the Hubitat UI. A rule whose page marks rows without being broken (a condition whose device was deleted) is updated: brokenRowsBefore lists the rows marked before the write, and the write fails only if it adds a newly marked row, so it can also repair them. An expression or action that names a condition whose device is gone, or an action edit that keeps its simple condition on one (sent without condition), is refused before any backup. An action change whose action comes back marked or with no label is refused and rolled back, even when it was marked before: its results entry reads {part:"action",result:{success:false,rolledBack:true}}. An action left gated on a marked condition turns the rule's own broken() check true, so move the action to another condition, or repair or delete that condition, first. If that rollback does not verify (result.rolledBack:false in that entry, and the update reads partial:true), read the rule and repair it, or restore the pre-edit backup if one was returned. After a check that follows the writes fails, every change is on the rule: do not send them again, read the rule and repair it or restore the backup.
 
@@ -26844,13 +26874,13 @@ Typed fields use exact native names containing # for the allocated ID, for examp
 
 Example changes: [{part:"action",value:{type:"messageActs",subtype:"getLogMsg",fields:[{name:"logmsg.#",type:"textarea",value:"Document action"}]}}]. Writes render the native trigger/action/main pages, check health, submit native Done, and read subscriptions plus a fresh document (without health: the write's own checks stand for it); a document too large to send with the result is left out (documentOmitted:true), so read it by section, and a receipt still too large keeps each change's part and success and counts the subscriptions and jobs (trimmed says so). These pages can mutate native state; a document read renders none of them.
 
-A read and a write's per-change results mask secrets as hub_get_rule does (a secret URL parameter, a lock code; no redacted flag on the sections; lockCodesNote and <section>Error as there). When a write's per-change results cannot be masked, each keeps only its part and success and resultsNote says why; the write's verdict and backup stand, so read the rule with hub_get_rule for its rows. A field or variable value that contains a marker from such a read, whole or inside a URL, is refused before anything is written: send the real value, or leave the field or variable out to keep the stored one.
+A read and a write's per-change results mask secrets as hub_get_rule does (a credential-named URL parameter, a lock code; no redacted flag on the sections; lockCodesNote and <section>Error as there). When a write's per-change results cannot be masked, each keeps only its part and success and resultsNote says why; the write's verdict and backup stand, so read the rule with hub_get_rule for its rows. A field or variable value that contains a marker from such a read, whole or inside a URL, is refused before anything is written: send the real value, or leave the field or variable out to keep the stored one.
 
 ## Native Rule Forms
 
 hub_set_rule(operation:"form",ruleId,args:{steps:[{kind:"open"}]},confirm:true) operates an enabled Rule-5.1 or Button Rule-5.1 rule, or its Rule Machine parent; hub_set_native_app(operation:"form",appId,...) runs the same steps, with the same keys, on any other classic app. Read action variants, input names and option values from the returned forms instead of guessing them. Even open renders execute app code and can change state or cause side effects. An open's optional page names a registered native page, and from names the page that links to it, so a sub-page opened directly offers its Done back to that parent. Follow returned controls for page parameters and breadcrumbs. A create_child control creates the parent's native child type, returns createdAppId and closes the parent context; open the child separately to configure it. Apps are deleted with hub_delete_native_app.
 
-Submit with {kind:"submit",expectPage:"last returned page",fields:{"native field name":value},activate:"returned controlId"}; without activate it saves the fields and refreshes the page. Control IDs tell apart native buttons that share a name, such as editing and deleting the same variable. Form results mask the page much as hub_get_app_config does. With Hide passwords and credentials on (the default), password-typed fields and fields whose names look like credentials (API keys, tokens, passwords, PINs, lock codes) read the same marker, and so do, in field values, option and device labels, control titles, messages, unsupported entries and a failed step's error, a secret-named URL parameter, a URL's user:password@ password, a lock-code action's parameters, a rule's credential-named local variable values and the stored value of a password or credential-named field on the page wherever else the page prints it; with it off they read as stored, except for a per-client token. Unlike hub_get_app_config, a form does not search the page text for settings that are not on the page or for App Status values other than a rule's locals. Access tokens, an accessToken local's value included, follow Hide access tokens. A field whose value carries a marker has redacted:true. When a rule's local variables cannot be read the form still returns, and localVariablesError says their values are not masked in the page text. A field value that contains a marker, whole or inside a URL, is refused: send the real value, or omit the field to keep the stored one. A page with both a next page and a done page renders its Done as the _action_done control, which the hub answers by saving the page and rendering that same page again. An app without pages also shows the hub's default fields, label (the app's name) and mode[mode] (a list of mode IDs from its options), and a page's own label and mode elements are the same two fields; the hub does not always keep the label posted with mode[mode], so after such a submit the label is checked and posted again on its own when the hub put back an older one (labelRestored). Native enum keys, device IDs, booleans and single/multiple cardinality are checked before the request. A file-text input takes the file's text, not a path. Each submit posts the supplied settings and, as the browser does, the shown default of every other input with no stored value; a password's default is never posted, and page code can still change its own settings. args.optionsFor:["field name"] expands a device field's choices on the final returned page and, on a compact page, keeps any named field's whole option list. args.controlsFor:["controlId"] keeps each named control whole (its full title, kind and flags) in a reply shortened to fit the response limit.
+Submit with {kind:"submit",expectPage:"last returned page",fields:{"native field name":value},activate:"returned controlId"}; without activate it saves the fields and refreshes the page. Control IDs tell apart native buttons that share a name, such as editing and deleting the same variable. Form results mask the page much as hub_get_app_config does. With Hide passwords and credentials on (the default), password-typed fields and, outside a Rule Machine rule or Button Rule, text or number fields whose names look like credentials (API keys, tokens, passwords, PINs, lock codes) read the same marker (a toggle or picker reads as stored), and so do, in field values (not a choice field's option keys, which are sent back as they are), option and device labels, control titles, messages, unsupported entries and a failed step's error, a credential-named URL parameter, a URL's user:password@ password, a lock-code action's parameters, a rule's credential-named local variable values and the stored value of any such field, on this page or another of the app's pages, wherever else the page prints it (a value under four characters only where it stands as a whole word, and a local's value that short not at all); with it off they read as stored, except for a per-client token. Unlike hub_get_app_config, a form does not search the page text for App Status values other than a rule's locals. Access tokens, an accessToken local's value included, follow Hide access tokens. A field whose value carries a marker has redacted:true. When a rule's local variables cannot be read the form still returns, and localVariablesError says their values are not masked in the page text. A field value that contains a marker, whole or inside a URL, is refused: send the real value, or omit the field to keep the stored one. A page with both a next page and a done page renders its Done as the _action_done control, which the hub answers by saving the page and rendering that same page again. An app without pages also shows the hub's default fields, label (the app's name) and mode[mode] (a list of mode IDs from its options), and a page's own label and mode elements are the same two fields; the hub does not always keep the label posted with mode[mode], so after such a submit the label is checked and posted again on its own when the hub put back an older one (labelRestored). Native enum keys, device IDs, booleans and single/multiple cardinality are checked before the request. A file-text input takes the file's text, not a path. Each submit posts the supplied settings and, as the browser does, the shown default of every other input with no stored value; a password's default is never posted, and page code can still change its own settings. args.optionsFor:["field name"] expands a device field's choices on the final returned page and, on a compact page, keeps any named field's whole option list. args.controlsFor:["controlId"] keeps each named control whole (its full title, kind and flags) in a reply shortened to fit the response limit.
 
 A batch holds 1 through 16 steps, each using the form the step before it returned, so dependent fields require another submit after they appear. A button handler runs before its step's fields are saved, as in the browser: submit the fields it needs in an earlier step. A button without submitOnChange reloads and needs a separate field submission.
 
@@ -26998,7 +27028,12 @@ private void _nfHtml(String html, Map controls, List unsupported) {
 private void _nfControl(Map controls, Map control) {
     String key = [control.name, control.value ?: '', control.stateAttribute ?: ''].collect { _nfEncode(it) }.join('|')
     control.controlId = key
-    if (controls.containsKey(key) && controls[key] != control) throw new IllegalStateException('Native form contains ambiguous controls')
+    Map known = controls[key]
+    if (known != null && control.kind == 'button' && known.kind == 'button' && known.findAll { it.key != 'title' } == control.findAll { it.key != 'title' }) {
+        if (control.title && !" / ${known.title} / ".contains(" / ${control.title} / ")) known.title = [known.title, control.title].findAll().join(' / ')
+        return
+    }
+    if (known != null && known != control) throw new IllegalStateException('Native form contains ambiguous controls')
     controls.put(key, control)
 }
 private Object _nfAppValue(Map model, boolean mode) {
@@ -27055,7 +27090,7 @@ private void _nfWalk(Object node, Map fields, Map controls, List messages, List 
                     checks.put(name, [type: type, range: field.range, pattern: node.pattern])
                     storedValue.put(name, current)
                     List problems = _uiNavigationViolations(checks, storedValue)
-                    if (problems) field.navProblem = _appConfigIsSecretSetting(name, type, current) ? 'the stored value fails the page check' : problems[0].problem.toString().take(200)
+                    if (problems) field.navProblem = _appConfigIsSecretSetting(name, type, current, _nfRuleMachine(model)) ? 'the stored value fails the page check' : problems[0].problem.toString().take(200)
                 }
                 field.options = _nfOptions(type == 'mode' ? model.modeMap : node.options)
                 if (device) {
@@ -27088,7 +27123,12 @@ private void _nfWalk(Object node, Map fields, Map controls, List messages, List 
     }
     body.call(null)
 }
+private boolean _nfRuleMachine(Map model) {
+    def type = model?.app?.appType instanceof Map ? model.app.appType : [:]
+    [type.name, model?.app?.name].any { _rmIsRuleAppType(type.namespace, it) }
+}
 private Map _nfContext(Long id, Map model, String from = null) {
+    Closure body = { wrapped ->
     if (model.app?.id?.toString() != id.toString() || !(model.configPage instanceof Map)) throw new IllegalStateException('Native response does not identify the requested app and classic form')
     Map page = model.configPage
     Map fields = [:], controls = [:]
@@ -27115,8 +27155,10 @@ private Map _nfContext(Long id, Map model, String from = null) {
     if (model.cancelButton != null) envelope._cancellable = model.cancelButton
     if (model.paramsForPage instanceof Map) envelope.paramsForPage = _nfEncode(groovy.json.JsonOutput.toJson(model.paramsForPage))
     Map context = [appId: id, page: [name: page.name ?: '', title: _nfText(page.title)], fields: fields, controls: controls, messages: messages.unique(),
-                   unsupported: unsupported.unique(), envelope: envelope, expires: now() + 300000L]
+                   unsupported: unsupported.unique(), envelope: envelope, expires: now() + 300000L, ruleMachine: _nfRuleMachine(model)]
     context
+    }
+    body.call(null)
 }
 private String _nfReloadPath(Long id, Map context) {
     def crumbs = new groovy.json.JsonSlurper().parseText(java.net.URLDecoder.decode(context.envelope.pageBreadcrumbs.toString(), 'UTF-8'))
@@ -27237,7 +27279,7 @@ private Map _nfPublic(Map context, List optionsFor) {
         ['device', 'ignore', 'capability', 'present', 'defaultValue', 'appField', 'sidecars', 'hubDefault', 'navProblem'].each { result.remove(it) }
         if (field.type == 'password' && _redactsCredentials()) result.redacted = true
         else if (field.name ==~ /(?i)access_?token/ && result.value instanceof CharSequence && result.value && _redactsAccessTokens()) { result.value = _accessTokenRedactedMarker(); result.redacted = true }
-        else if (_appConfigMasksSetting(field.name, field.type, result.value)) { result.value = _appConfigRedactedMarker(); result.redacted = true }
+        else if (_appConfigMasksSetting(field.name, field.type, result.value, context.ruleMachine == true)) { result.value = _appConfigRedactedMarker(); result.redacted = true }
         if (field.device && field.name in optionsFor) result.options = _nfDevices(field)
         if (field.device) result.optionsAvailable = true
         result
@@ -27256,8 +27298,9 @@ void _nfLocalSecrets(Long id, Map hidden) {
     }
 }
 private Map _nfPageMask(Long id, def nativeApp, Map lock, Map context, Map stored = null) {
-    Map hidden = [:]
+    Map hidden = [:], fetched = [:]
     String unread = null
+    boolean rm = context?.containsKey('ruleMachine') ? context.ruleMachine == true : _rmIsRuleAppType(nativeApp?.appType?.namespace, nativeApp?.appType?.name)
     if (_rmIsEditableRuleType(nativeApp?.appType?.namespace, nativeApp?.appType?.name)) {
         try { _nfLocalSecrets(id, hidden) }
         catch (Exception failure) {
@@ -27267,14 +27310,14 @@ private Map _nfPageMask(Long id, def nativeApp, Map lock, Map context, Map store
     }
     Map fields = context?.get('fields') instanceof Map ? context.get('fields') : [:]
     fields.values().each { Map field ->
-        if (_appConfigMasksSetting(field.name, field.type, field.value)) _appConfigMaskedLeaves(field.value, _appConfigRedactedMarker(), hidden, 1)
+        if (_appConfigMasksSetting(field.name, field.type, field.value, rm)) _appConfigMaskedLeaves(field.value, _appConfigRedactedMarker(), hidden, 1)
     }
-    _appConfigStoredSecrets(stored?.findAll { k, v -> fields.containsKey(k?.toString()) }, fields.collectEntries { k, f -> [(k): f.type] }, hidden)
-    [mask: (lock ?: [names: [], codes: []]) + [texts: hidden], unread: unread]
+    String unchecked = stored == null ? null : _appConfigPageSecrets(id as Integer, stored, fields.collectEntries { k, f -> [(k): f.type] }, fetched, hidden, rm)
+    [mask: (lock ?: [names: [], codes: []]) + [texts: hidden], unread: unread, unchecked: unchecked, fetched: fetched]
 }
-Map _nfFailureMask(Long id, Map mask, Map known = null) {
+Map _nfFailureMask(Long id, Map mask, Map known = null, Map fetched = [:]) {
     Map hidden = [:] + (mask.texts ?: [:])
-    String unread = _appStatusSecrets(id as Integer, [:], hidden, known)
+    String unread = _appStatusSecrets(id as Integer, fetched, hidden, known)
     if (unread) mcpLog('warn', 'rm-native', "app ${id}: stored secrets could not be checked against a failure's text (${unread})")
     [mask: mask + [texts: hidden], unread: unread]
 }
@@ -27282,28 +27325,31 @@ String _nfUncheckedNote(String unread) {
     "Stored secrets could not be checked against this error text (App Status unreadable: ${unread}), so only URL secrets and lock codes are masked in it; retry for a fully masked error.".toString()
 }
 Map _nfFailureLogged(Long id, String what, Throwable failure, Map lock = null, boolean locals = false, boolean always = false) {
-    String error
-    Map mask = null
-    String unread = null
-    try {
-        Map hidden = [:]
-        if (id != null && locals) {
-            try { _nfLocalSecrets(id, hidden) }
-            catch (Exception unreadLocals) { mcpLog('warn', 'rm-native', "app ${id}: local variables unreadable (${unreadLocals.message}); the failure's text not checked for them") }
+    Closure body = { wrapped ->
+        String error
+        Map mask = null
+        String unread = null
+        try {
+            Map hidden = [:]
+            if (id != null && locals) {
+                try { _nfLocalSecrets(id, hidden) }
+                catch (Exception unreadLocals) { mcpLog('warn', 'rm-native', "app ${id}: local variables unreadable (${unreadLocals.message}); the failure's text not checked for them") }
+            }
+            mask = (lock ?: [names: [], codes: []]) + [texts: hidden]
+            if (id != null && (always || failure.message?.contains('Native form reported an error'))) {
+                Map checked = _nfFailureMask(id, mask)
+                mask = checked.mask
+                unread = checked.unread
+            }
+            error = failure.message == null ? null : _ruleSecretsMasked(failure.message.toString(), mask)
+        } catch (Exception unmasked) {
+            mask = null
+            error = "The operation failed, and its error text could not be masked (${unmasked.class.name}), so it is left out.".toString()
         }
-        mask = (lock ?: [names: [], codes: []]) + [texts: hidden]
-        if (id != null && (always || failure.message?.contains('Native form reported an error'))) {
-            Map checked = _nfFailureMask(id, mask)
-            mask = checked.mask
-            unread = checked.unread
-        }
-        error = failure.message == null ? null : _ruleSecretsMasked(failure.message.toString(), mask)
-    } catch (Exception unmasked) {
-        mask = null
-        error = "The operation failed, and its error text could not be masked (${unmasked.class.name}), so it is left out.".toString()
+        _nfLogFailure("${what}: ${error}".toString(), failure, mask)
+        [error: error] + (unread ? [unchecked: _nfUncheckedNote(unread)] : [:])
     }
-    _nfLogFailure("${what}: ${error}".toString(), failure, mask)
-    [error: error] + (unread ? [unchecked: _nfUncheckedNote(unread)] : [:])
+    body.call(null)
 }
 void _nfLogFailure(String message, Throwable failure, Map mask) {
     String stack
@@ -27326,6 +27372,7 @@ private String _nfFrames(Throwable failure) {
 private Map _nfMaskPage(Map pub, Map pageMask) {
     Map mask = pageMask.mask
     if (pageMask.unread) pub.localVariablesError = "The rule's local variables could not be read (${pageMask.unread}), so a credential-named local's value is not masked where the page prints it.".toString()
+    if (pageMask.unchecked) pub.pageTextNote = pageMask.unchecked
     Closure scrub = { Map row, List keys -> row + _ruleSecretsMasked(row.findAll { k, v -> k in keys || k == 'name' }, mask).findAll { k, v -> k != 'name' } }
     pub.put('fields', pub.get('fields').collect { Map field ->
         Map out = scrub(field, _appConfigChoiceInput(field) ? ['title', 'description'] : ['title', 'description', 'value'])
@@ -27723,9 +27770,10 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
         String unread = null
         Map mask = null
         try {
-            mask = _nfPageMask(id, nativeApp, pageLock, context, pageSettings).mask
+            Map pageMask = _nfPageMask(id, nativeApp, pageLock, context, pageSettings)
+            mask = pageMask.mask
             if (failure.message?.contains('Native form reported an error')) {
-                Map checked = _nfFailureMask(id, mask, pageSettings)
+                Map checked = _nfFailureMask(id, mask, pageSettings, pageMask.fetched)
                 mask = checked.mask
                 unread = checked.unread
             }
@@ -28423,7 +28471,7 @@ def advancedOverridesPage() {
         }
         section("Passwords and credentials in responses") {
             input "redactCredentials", "bool", title: "Hide passwords and credentials in MCP responses",
-                  description: "ON (default): password settings, and app, device and rule values whose names look like credentials (apiKey, brokerPassword, lockCode, alarmPin), read back hidden; the setting is still listed and can still be written. OFF: they are returned as stored. Per-client tokens always see them hidden. File Manager backups leave out password and credential-named settings either way.",
+                  description: "ON (default): password settings, and app and device values and a rule's local variables whose names look like credentials (apiKey, brokerPassword, lockCode, alarmPin), read back hidden. This is best effort: a secret under an ordinary name is not recognised, and a harmless value that matches a hidden one can be hidden too. A hidden setting is still listed and can still be written. OFF: they are returned as stored. Per-client tokens always see them hidden. File Manager backups leave out passwords and, except in a Rule Machine rule or Button Rule, credential-named text or number settings either way.",
                   defaultValue: true
         }
         section("Native app edit backups") {
@@ -31603,7 +31651,7 @@ private def _renderToolResult(id, toolName, reactiveToolName, args, result, bool
             details: _toolLogDetails(reactiveToolName, toolName, args, [bytes: wireBytes, limit: responseSizeLimit])
         ])
         String tooLarge = groovy.json.JsonOutput.toJson(
-            _responseTooLargeEnvelope(reactiveToolName as String, wireBytes, responseSizeLimit))
+            _responseTooLargeEnvelope(reactiveToolName as String, wireBytes, responseSizeLimit, rendered, id))
         def body = [content: [[type: "text", text: tooLarge]]]
         if (envelopeBody.isError == true) body.isError = true
         return jsonRpcResult(id, body)
@@ -31618,15 +31666,15 @@ private boolean _isRedactionMarker(value) {
     if (value instanceof Collection) return value.any { _isRedactionMarker(it) }
     value instanceof CharSequence && (value.toString().contains(_appConfigRedactedMarker()) || value.toString().contains(_accessTokenRedactedMarker()))
 }
-private boolean _appConfigMasksSetting(name, type, value) { _redactsCredentials() && _appConfigIsSecretSetting(name, type, value) }
-private boolean _appConfigIsSecretSetting(name, type, value) {
+private boolean _appConfigMasksSetting(name, type, value, boolean ruleMachine = false) { _redactsCredentials() && _appConfigIsSecretSetting(name, type, value, ruleMachine) }
+private boolean _appConfigIsSecretSetting(name, type, value, boolean ruleMachine = false) {
     if (_appConfigEmptyValue(value)) return false
     String t = type?.toString()
     if (t == "password") return true
     if (value instanceof Boolean) return false
     if (t && (t in ["bool", "boolean", "enum", "mode", "time", "date", "button", "href", "hub", "icon", "color"] ||
               t.startsWith("capability") || t.startsWith("device"))) return false
-    return _appConfigSecretName(name)
+    return !ruleMachine && _appConfigSecretName(name)
 }
 private boolean _appConfigEmptyValue(value) {
     if (value == null) return true
@@ -31719,16 +31767,6 @@ def _resumableBudgetExceeded(Long requestT0) {
     }
     return _timeBudgetExceeded(requestT0)
 }
-def _responseTooLargeEnvelope(String toolName, int actualBytes, int limitBytes) {
-    return [
-        responseTooLarge: true,
-        truncated: true,
-        estimatedBytes: actualBytes,
-        sizeLimitBytes: limitBytes,
-        tool: _externalToolName(toolName),
-        suggestion: _responseTooLargeSuggestion(toolName)
-    ]
-}
 def _responseTooLargeSuggestion(String toolName) {
     switch (toolName) {
         case "hub_list_devices":
@@ -31761,8 +31799,11 @@ def _responseTooLargeSuggestion(String toolName) {
         case "hub_get_rule":
             return "For a Rule Machine rule or Button Rule, page one section at a time, localVariables included: sections:['localVariables'], cursor:'', limit:20, then follow nextCursor; a smaller limit returns fewer rows per page, and health returns with every page. A Basic Rule's settings come back whole: read them with hub_get_app_config(appId, includeSettings: true)."
         case "hub_get_hub_mesh":
-            return "This tool has no filters or pagination -- the payload is driven by the shared/linked device and hub-variable lists on a large multi-hub mesh. Read the full device inventory via hub_list_devices (which does paginate) instead; note includeToken is off by default and does not affect size."
+            return "Page the shared/linked lists with cursor='' then nextCursor (50 rows of each list per page)."
         default:
+            if (!getReadOnlyToolNames().contains(toolName) && !getGatewayConfig().containsKey(toolName)) {
+                return "If this call changed the hub, it already ran before its result was measured: success, partial and status, when present, are its outcome (status in_progress: it is still running). Read the target back with the matching hub_get_* or hub_list_* tool to see what landed, instead of repeating the write."
+            }
             mcpLog("info", "server", "responseTooLarge for tool ${toolName} hit the generic suggestion branch -- consider adding a specific case", null, [details: [tool: toolName]])
             return "Narrow your query (filters, smaller limit, or projection of fields) or pass cursor if this tool supports pagination."
     }
@@ -32154,7 +32195,7 @@ def getGatewayConfig() {
                     hub_get_device: "Inspect one device. Args: deviceId, mode? (summary/configuration/details), sections? (details mode), fields? (configuration/details field selector), cursor? (continue one oversized scalar), dependentsCursor? (page relationships.appsUsing), waitFor? (summary mode: block until an attribute matches). Configuration mode discovers editable fields, saved preferences, driver identity, and read status before an update.",
                     hub_list_device_events: "Recent device events, a time-windowed history (hoursBack, max 168), an absolute bookmark (since -- events after an exact timestamp; round-trip a returned date) with an optional end (until), per-app events (appId), or location and hub events (mode/HSM/hub-variable, reboots/low memory; omit deviceId/appId). Args: deviceId?, appId?, hoursBack?, since?, until?, attribute?, limit?",
                     hub_get_compatible_devices: "Search Hubitat's compatible-device catalog (brands/models + pairing/exclude/factory-reset instructions). Args: query?, brand?, protocol?, deviceType?, includeInstructions?, cursor?",
-                    hub_get_hub_mesh: "Read Hub Mesh (hub-to-hub device/variable sharing on the LAN): enabled state, peer hubs, shared/linked devices + hub variables, sync interval, mode-following hub. Args: includeToken?"
+                    hub_get_hub_mesh: "Read Hub Mesh (hub-to-hub device/variable sharing on the LAN) as the hub reports it: enabled state, peer hubs (hubList), shared/linked devices + hub variables, sync interval, mode-following hub. Args: includeToken?, cursor?"
                 ],
                 searchHints: [
                     hub_list_devices: "show all devices switches lights sensors locks state inventory enumerate context summary snapshot overview house whats on right now changed since room stale disabled virtual owned deviceIds wait until poll verify confirm batch multiple devices any all converge across",
@@ -32212,8 +32253,8 @@ def getGatewayConfig() {
                     hub_list_devices: "List devices with current states from the hub's Devices page; format='context' = plain-text house snapshot. Args: scope?, format?, labelFilter?, capabilityFilter?, roomFilter?, disabled?, staleHours?, changedSince?, stateFilter?, attributeNames?, fields?, limit?, cursor?, deviceIds?, waitFor? (needs deviceIds, max 20: block until an attribute matches, mode any/all)",
                     hub_get_device: "Inspect one device. Args: deviceId, mode? (summary/configuration/details), sections? (details mode), fields? (configuration/details field selector), cursor? (continue one oversized scalar), dependentsCursor? (page relationships.appsUsing), waitFor? (summary mode: block until an attribute matches). Configuration mode discovers editable fields and preference definitions/current values before an update.",
                     hub_list_device_events: "Recent device events, a time-windowed history, an absolute bookmark (since) with an optional end (until), per-app events (appId), or location and hub events (reboots, low memory). Args: deviceId?, appId?, hoursBack?, since?, until?, attribute?, limit?",
-                    hub_get_hub_mesh: "Read Hub Mesh (hub-to-hub device/variable sharing on the LAN): enabled state, peer hubs, shared/linked devices + hub variables, sync interval, mode-following hub. Args: includeToken?",
-                    hub_update_hub_mesh: "Change Hub Mesh settings (enable/disable needs a hub reboot; per-device sharing is hub_update_device fields.meshEnabled). Args: enabled?, fullRefreshInterval? (0/120/300/3600), modeHubId? ('none'=local modes), peerHubId?+peerToken?"
+                    hub_get_hub_mesh: "Read Hub Mesh (hub-to-hub device/variable sharing on the LAN) as the hub reports it: enabled state, peer hubs (hubList), shared/linked devices + hub variables, sync interval, mode-following hub. Args: includeToken?, cursor?",
+                    hub_update_hub_mesh: "Change Hub Mesh settings or run its maintenance actions (enable/disable needs a hub reboot; per-device sharing is hub_update_device fields.meshEnabled). Args: enabled?, fullRefreshInterval? (0/120/300/3600), alwaysFetchOnFullRefresh?, modeHubId? ('none'=local modes), peerHubId?+peerToken?, refreshNow?, reconnect?, regenerateToken? + confirm, migrateLinkedDevices? {sourceHubId, targetHubId} + confirm"
                 ],
                 searchHints: [
                     hub_call_device_command: "send command control turn on off set level dim lock unlock device run batch multiple several devices mixed commands ad hoc one call",
@@ -32225,7 +32266,7 @@ def getGatewayConfig() {
                     hub_get_device: "device detail capabilities attributes commands info inspect one configuration editable fields preferences driver identity saved settings read attribute value wait until poll threshold sensor verify state changed inclusion compare numeric range debounce stable which apps use device dependents in use by appsUsing references before delete",
                     hub_list_device_events: "device history events timeline recent location mode hsm variable activity hub reboot restart low memory lowMemory startup app rule automation emitted since bookmark timestamp after new events change watch why caused produced by triggered button command source provenance",
                     hub_get_hub_mesh: "hub mesh share devices between hubs link remote second hub peer hubs multi hub connect two hubs mesh token follow modes another hub sync interval linked device shared variable hub to hub",
-                    hub_update_hub_mesh: "enable disable hub mesh share devices between hubs link remote second hub peer hubs multi hub connect two hubs mesh token follow modes another hub sync interval full refresh linked device hub to hub"
+                    hub_update_hub_mesh: "enable disable hub mesh share devices between hubs link remote second hub peer hubs multi hub connect two hubs mesh token regenerate token reconnect sync now follow modes another hub sync interval full refresh migrate linked devices replace hub hub to hub"
                 ]
             ],
             hub_manage_rule_machine: [
@@ -33616,6 +33657,10 @@ private Integer _httpStatusOf(Exception e) {
     try { resp = e.response } catch (Exception ignore) { resp = null }
     try { return resp?.status as Integer } catch (Exception ignore) { return null }
 }
+private boolean _hubRefused(Exception e) {
+    Integer status = _httpStatusOf(e)
+    return status != null && status >= 400 && status < 500
+}
 private String _hubErrorMessage(Exception e) {
     def message = null
     try {
@@ -33739,16 +33784,34 @@ private void _hubRtLog(String method, String path, long elapsedMs, String outcom
 def hubInternalGet(String path, Map query = null, int timeout = 30, boolean isRetry = false) {
     _hubRequest('GET', path, [query: query, timeout: timeout, returnShape: 'text', isRetry: isRetry])
 }
-private Map _meshJson() {
-    try {
-        def raw = hubInternalGet("/hub2/hubMeshJson")
-        if (!raw?.trim()) return null
-        def parsed = new groovy.json.JsonSlurper().parseText(raw)
-        return (parsed instanceof Map) ? parsed : null
-    } catch (Exception e) {
-        mcpLog("warn", "server", "Could not read Hub Mesh JSON (/hub2/hubMeshJson): ${e.message}")
+private Map _meshJson(List why = null) {
+    def read = {
+        String problem
+        try {
+            def raw = hubInternalGet("/hub2/hubMeshJson")
+            def parsed = raw?.trim() ? new groovy.json.JsonSlurper().parseText(raw) : null
+            if (parsed instanceof Map) return parsed
+            problem = raw?.trim() ? "the answer is not a JSON object" : "empty answer"
+        } catch (Exception e) {
+            problem = (e.message ?: e.toString()).take(300)
+        }
+        mcpLog("warn", "server", "Could not read Hub Mesh JSON (/hub2/hubMeshJson): ${problem}")
+        why?.add(problem)
         return null
     }
+    return read()
+}
+private Map _meshLinkFailure(String component, String what, String listKey, Boolean linked, String threw) {
+    String error = threw ?
+        "Hub call errored linking ${what}: ${threw}${linked == false ? "; ${listKey} still shows linkedLocally=false" : ''}" :
+        "Linking ${what} did not take: the hub accepted the request but ${listKey} still shows linkedLocally=false."
+    if (!threw) mcpLogError(component, error)
+    return [success: false, error: error,
+            note: (threw ? "The link MAY have applied (a read timeout can fire after the hub commits); verify with hub_get_hub_mesh before retrying. " : "") +
+                  "This is usually transient: Hub Mesh takes time to re-establish a peer connection after that peer reboots or updates. " +
+                  "Wait a bit and retry. If it persists, check the peer in hub_get_hub_mesh hubList[] (offline=false, warning=null) and that " +
+                  "this hub holds its mesh token: read it from the peer's OWN hub_get_hub_mesh(includeToken=true) and store it here with " +
+                  "hub_update_hub_mesh(peerHubId, peerToken)."]
 }
 def hubInternalGetInSession(String path, Map query, String sessionCookie, int timeout = 30) {
     _hubRequest('GET', path, [query: query, timeout: timeout, returnShape: 'text', cookie: sessionCookie])
@@ -35198,6 +35261,7 @@ Map _appStatusRead(Integer appId, Object fetched = null) {
     boolean settingsMalformed = !(status.appSettings instanceof List)
     sections.appSettings = settingsMalformed ? null : status.appSettings
     boolean maskTokens = _redactsAccessTokens()
+    boolean rm = _rmIsRuleAppType(status.installedApp?.appType?.namespace, status.installedApp?.appType?.name)
     [appStateMissing: rawState == null, appSettingsMalformed: settingsMalformed, appState: appState.findAll { it instanceof Map }.collect { row ->
         String key = row.name?.toString()
         def value = _appStateMasked(key, row.value)
@@ -35206,19 +35270,17 @@ Map _appStatusRead(Integer appId, Object fetched = null) {
         masked == row.value ? [name: row.name, value: masked] : [name: row.name, value: masked, redacted: true]
      }] + _appStatusLists(sections.eventSubscriptions, sections.scheduledJobs) + [
      appSettings: (sections.appSettings ?: []).findAll { it instanceof Map }.collect { row ->
-        def ids = row.deviceIdsForDeviceList instanceof List ? row.deviceIdsForDeviceList : []
-        if (!ids && row.deviceList instanceof Map) ids = row.deviceList.keySet().toList()
-        [name: row.name?.toString(), type: row.type?.toString(), value: _appStateMasked(row.name?.toString(), row.value, row.type?.toString()), deviceIds: ids.collect { it.toString() }]
+        [name: row.name?.toString(), type: row.type?.toString(), value: _appStateMasked(row.name?.toString(), row.value, row.type?.toString(), null, rm)]
      },
      installedApp: [label: status.installedApp?.label?.toString(), disabled: status.installedApp?.disabled,
                     typeName: status.installedApp?.appType?.name?.toString(), namespace: status.installedApp?.appType?.namespace?.toString()]]
 }
-private Object _appStateMasked(String name, Object value, String type = null, String parent = null) {
-    boolean secret = _appConfigMasksSetting(name, type, value) || (parent != null && _appConfigMasksSetting("${parent} ${name}".toString(), type, value))
+private Object _appStateMasked(String name, Object value, String type = null, String parent = null, boolean ruleMachine = false) {
+    boolean secret = _appConfigMasksSetting(name, type, value, ruleMachine) || (parent != null && _appConfigMasksSetting("${parent} ${name}".toString(), type, value))
     if (secret) return _appConfigRedactedMarker()
     String row = value instanceof Map && value.name instanceof CharSequence && value.containsKey('value') ? value.name.toString() : null
     if (value instanceof Map) return value.collectEntries { k, v -> [(k): k == 'value' && row != null ? _appStateMasked(row, v) : _appStateMasked(k?.toString(), v, null, name)] }
-    if (value instanceof List) return value.collect { item -> _appStateMasked(name, item, null, parent) }
+    if (value instanceof List) return value.collect { item -> _appStateMasked(name, item, null, parent, ruleMachine) }
     value
 }
 private Map _appStatusLists(Object subscriptions, Object jobs) {
@@ -35253,8 +35315,7 @@ private Object _ruleSecretsMasked(Object value, Map lock) {
             int pos = 0
             while (pos < text.length() && pair.find(pos)) {
                 String name = pair.group(2)
-                boolean secret = !(name ==~ /(?i)access_?token/) && (_appConfigSecretName(name) ||
-                    (lock.nameTestOnly != true && name ==~ /(?i)(?:[\w.\-]*[_.\-])?(?:api_?key|key|token|secret|pass|passwd|password|pwd|auth|sig|signature|pin)/))
+                boolean secret = _appConfigSecretName(name)
                 int from = pair.start(3)
                 String already = secret ? [marker, tokenMarker].find { m -> text.startsWith(m, from) && (from + m.length() == text.length() || "&\t\n\r \"'<>#".indexOf((int) text.charAt(from + m.length())) >= 0) } : null
                 int end = !secret ? pair.end() : already ? from + already.length() : text.length()
@@ -35466,13 +35527,17 @@ boolean _rmIsEditableRuleType(namespace, name) {
 }
 Map _rmMarkedRows(handle, Map compiled, List settings) {
     return { wrapped ->
-    String marker = /<span\b[^>]*>\s*\*\*Broken [^*]+\*\*\s*<\/span>/
-    Map labels = [trigger: handle.triggerLabel(), condition: handle.conditionLabel(), action: handle.actionLabel()].collectEntries { kind, text ->
-        [(kind): text?.toString()?.replaceAll(/(?is)<(style|script)\b[^>]*>.*?<\/\1\s*>/, '')] }
-    Map marks = labels.collectEntries { kind, text -> [(kind): text == null ? 0 : text.toString().findAll(marker).size()] }
+    handle.actionLabel()
     Map lock = _ruleLockParams(settings.collectEntries { [(it.name?.toString()): it.value] })
-    Map lines = labels.collectEntries { kind, text ->
-        [(kind): text == null ? [] : text.toString().split(/(?i)<br\s*\/?>|\n|<\/?(?:table|thead|tbody|tr|th|td|div|p|li)\b[^>]*>/).findAll { it =~ marker }.collect { _ruleSecretsMasked(it.replaceAll(/<[^>]+>/, '').trim(), lock) }]
+    def rows = []
+    [trigger: compiled.capabstrue, condition: compiled.capabsfalse, action: compiled.actionList].each { kind, held ->
+        (held instanceof Map ? held.keySet().sort { it.toString().toInteger() } : (held ?: [])).each { row ->
+            String id = row.toString()
+            def text = kind == 'action' ? handle.thisActionLabel(id) : handle.conditionLabelN(id, kind == 'trigger')
+            if (text == null) throw new IllegalStateException("${kind} ${id} gave no text, as in a disabled rule".toString())
+            boolean marked = kind == 'action' ? (text.toString() =~ /<span\b[^>]*>\s*\*\*Broken [^*]+\*\*\s*<\/span>/).find() : !text.toString().trim()
+            if (marked) rows << [kind: kind, id: id, text: _ruleSecretsMasked(text.toString(), lock)]
+        }
     }
     def state = handle.getState()
     List inUse = state instanceof Map && state.inUseConds != null ? state.inUseConds.toString().findAll(/\d+/) : []
@@ -35487,38 +35552,7 @@ Map _rmMarkedRows(handle, Map compiled, List settings) {
         if (binds) binds = settings.any { it.name == 'isCondTrig.' + triggerId && it.value?.toString() == 'true' }
         if (binds) inUse << setting.value.toString()
     }
-    def rows = []
-    List emptied = []
-    settings.each { setting ->
-        if (!setting.type?.startsWith('capability') || setting.deviceIds) return
-        String kind = null
-        String id = null
-        ['action': /^.+\.(\d+)$/, 'condition': /^(?:rDev|relDevice)_(\d+)$/, 'trigger': /^(?:tDev|reltDevice)(\d+)$/].find { k, pattern ->
-            def match = setting.name =~ pattern
-            if (match.matches()) { kind = k; id = match.group(1) }
-            kind != null
-        }
-        if (kind == 'condition') emptied << id
-        if (kind == null || !marks.get(kind)) return
-        def stored = [trigger: compiled.capabstrue, condition: compiled.capabsfalse, action: compiled.actions].get(kind)
-        def held = kind == 'condition' ? inUse : (kind == 'action' ? compiled.actionList : (stored instanceof Map ? stored.keySet() : null))
-        if (!(id in (held ?: [])*.toString())) return
-        Map row = [kind: kind, id: id, setting: setting.name]
-        def text = stored instanceof Map ? _nmEntry(stored, id) : null
-        if (text instanceof String) row.text = _ruleSecretsMasked(text, lock)
-        rows << row
-    }
-    rows = rows.unique()
-    lines.each { kind, found ->
-        List known = rows.findAll { it.kind == kind && it.text }*.text
-        List free = found.findAll { line -> !known.any { line.contains(it) } }
-        int extra = found.size() - rows.count { it.kind == kind }
-        if (extra <= 0 && marks.get(kind) && !rows.any { it.kind == kind }) extra = 1
-        for (i in 0..<Math.max(extra, 0)) rows << [kind: kind, id: null, text: i < free.size() ? free[i] : null]
-    }
-    def kinds = ['trigger', 'condition', 'action']
-    [rows: rows.sort { a, b -> kinds.indexOf(a.kind) <=> kinds.indexOf(b.kind) ?: (a.id ?: '0').toInteger() <=> (b.id ?: '0').toInteger() ?: a.setting <=> b.setting ?: a.text <=> b.text },
-     marks: marks, inUse: inUse, emptied: emptied]
+    [rows: rows, inUse: inUse, emptied: rows.findAll { it.kind == 'condition' }*.id]
     }.call(null)
 }
 private List _rmDisabledRowIds(Map compiled, String key, List checkErrors) {
@@ -35884,7 +35918,7 @@ private Map _rmForceDeleteApp(Integer appId) {
     return resp
 }
 def currentVersion() {
-    return "5.4.5"
+    return "5.4.8"
 }
 def hubBpsGuideKey(String section, Long atMs = null) {
     long bucket = ((atMs != null ? atMs : now()) as long).intdiv(3600000L)
@@ -36373,7 +36407,7 @@ Create, rename, delete, or activate a hub location mode — the full mode-manage
 
 **Actions:** `create` | `rename` | `delete` | `activate` a location mode.
 
-- **delete** is irreversible and breaks any app/rule referencing that mode, so it requires `confirm=true` + a recent backup. The `confirm` flag (must be `true` for `action=delete`) confirms a backup <24h AND that breaking those mode references is intended.
+- **delete** is irreversible and breaks any app/rule referencing that mode, so it requires `confirm=true` + a recent backup. The `confirm` flag (must be `true` for `action=delete`) confirms a backup <24h AND that breaking those mode references is intended. The hub also deletes the mode it is currently in and then moves to another one, so activate the mode you want first.
 - **create / rename / activate** do NOT require confirm.
 - **icon** (OPTIONAL, for create/rename) — a Font Awesome name, e.g. `fa-moon`, `fa-sun`.
 - A create, rename or delete the hub does not refuse drops every caller's kept `hub_set_rule` or `hub_set_native_app` form page of every app (a mode selector on any page lists the modes): reopen a form in progress once the call returns.
@@ -36463,27 +36497,35 @@ A setting the page shows only while another is on (`hubToolNumber` under `enable
 
 ### hub_get_hub_mesh
 
-Reads `/hub2/hubMeshJson` — Hub Mesh is Hubitat's hub-to-hub DEVICE/VARIABLE sharing between hubs on the same LAN, NOT the Z-Wave/Zigbee radio mesh (that is `hub_get_radio_details`). Fields returned:
+Reads `/hub2/hubMeshJson` — Hub Mesh is Hubitat's hub-to-hub DEVICE/VARIABLE sharing between hubs on the same LAN, NOT the Z-Wave/Zigbee radio mesh (that is `hub_get_radio_details`). Every key comes back as the hub names it, except the token and the two counts below. Main keys:
 
-- `hubMeshEnabled` (boolean; null when the firmware did not report it), `fullRefreshInterval` (seconds: 0 = never, 120, 300, 3600).
-- `peers` — the auto-discovered peer hubs, as the hub reports them (`name`, `ipAddress`, `hubId`, plus `warning` when the hub flags one, e.g. a missing mesh token).
-- `modeHubId` — the peer whose location modes this hub follows; `'none'` = this hub uses its own local modes. Round-trips straight into `hub_update_hub_mesh(modeHubId)`.
-- `sharedDevices` (this hub's devices shared INTO the mesh: id, name, childCount), `localLinkedDevices` (remote devices linked ONTO this hub: id, name, childCount, appsUsing), `availableLinkedDevices` (remote shared devices not yet linked here: hubId, hubName, deviceId, deviceDisplayName), and the hub-variable analogues `sharedHubVariables` / `localLinkedHubVariables` / `availableLinkedHubVariables`.
-- `privateDeviceCount` / `localHubVariableCount` — COUNTS only: the unshared-device list can be hundreds of entries and local variables duplicate `hub_list_variables`; read the full lists there.
-- `hubMeshToken` — this hub's own mesh auth token, returned ONLY with `includeToken: true` (it is a credential, needed by peers when this hub has UI login security).
+- `hubMeshEnabled`, `fullRefreshInterval` (seconds: 0 = never, 120, 300, 3600).
+- `hubList` — the auto-discovered peer hubs: `hubId` (a UUID), `name`, `ipAddress`, `active`, `offline`, `lastActive`, `deviceIds`, `hubVarNames`, and `warning` when the hub flags one (e.g. a missing mesh token).
+- `modeHubId` — the peer whose location modes this hub follows; `'none'` = this hub's own local modes. Round-trips into `hub_update_hub_mesh(modeHubId)`.
+- `sharedDevices` (this hub's devices shared INTO the mesh), `localLinkedDevices` (peer devices linked ONTO this hub), `availableLinkedDevices` (peer shared devices: `hubId`, `hubName`, `deviceId`, `deviceDisplayName`, `linkedLocally`), and the hub-variable analogues `sharedHubVariables` / `localLinkedHubVariables` / `availableLinkedHubVariables`.
+- `migrationSourceHubs` / `migrationDestinationHubs` — the `{id, name}` choices for `hub_update_hub_mesh(migrateLinkedDevices)`.
+- `privateDeviceCount` / `localHubVariableCount` replace the hub's `privateDevices` / `localHubVariables` lists, which can run to hundreds of rows; read the full lists with `hub_list_devices` / `hub_list_variables`.
+- `hubMeshToken` — this hub's own mesh auth token, returned ONLY with `includeToken: true` (a credential; a peer needs it when this hub has UI login security).
 
-On firmware without Hub Mesh the call returns the structured `success:false` error instead of throwing.
+`cursor` pages the six shared/linked lists together, 50 rows of each per page: pass `""` first, then each `nextCursor`. The settings and hub lists come back on every page. Omit it to get everything.
+
+When the hub cannot be read the call returns `success:false`; retry shortly.
 
 ### hub_update_hub_mesh
 
-PATCH-like write over Hub Mesh's hub-level settings; every parameter optional, validation fires before any hub call, and each applied field is echoed in `applied` (a mid-way leg failure returns `success:false` with `applied` carrying what already committed). Legs, in apply order:
+PATCH-like write over Hub Mesh's hub-level settings and maintenance actions. Every parameter is optional; validation fires before any change, and each applied field is echoed in `applied` (a mid-way failure returns `success:false` with `applied` carrying what already committed). Legs, in apply order:
 
 - `enabled` → `/hub/advanced/enableHubMesh|disableHubMesh`. ⚠️ Takes effect only after a hub REBOOT (`hub_reboot`); the tool never reboots on its own.
-- `fullRefreshInterval` → `/device/setHubMeshFullRefreshInterval/<s>`; only 0 (never), 120, 300, or 3600 — the values the hub's own picker offers.
-- `modeHubId` → `/device/followModes/<hubId|none>`; a peer `hubId` from `hub_get_hub_mesh` `peers[]`, or `'none'` for local modes.
-- `peerHubId` + `peerToken` (TOGETHER) → `POST /device/setHubMeshToken`; stores that peer's mesh token here, needed when the peer has UI login security. Read the token on the PEER via its own `hub_get_hub_mesh(includeToken=true)`. An all-digits `peerHubId` is sent as a JSON number, matching the hub UI's wire format.
+- `fullRefreshInterval` → `/device/setHubMeshFullRefreshInterval/<s>`; only 0 (never), 120, 300, or 3600, the values the hub's own picker offers.
+- `alwaysFetchOnFullRefresh` → `/hub/advanced/enableHubMeshAlwaysFetchOnFullRefresh|disableHubMeshAlwaysFetchOnFullRefresh`: the hub's "always fetch on full refresh" switch, which is on no hub page and which Hubitat does not document. The hub confirms the change in its reply, but nothing reports the current value, so `hub_get_hub_mesh` cannot show it.
+- `modeHubId` → `/device/followModes/<hubId|none>`; a peer `hubId` from `hub_get_hub_mesh` `hubList[]` (any other id is refused), or `'none'` for local modes.
+- `peerHubId` + `peerToken` (TOGETHER) → `POST /device/setHubMeshToken`; stores that peer's mesh token here (`peerHubId` must be in `hubList[]`), needed when the peer has UI login security. Read the token on the PEER via its own `hub_get_hub_mesh(includeToken=true)`. Any answer other than the hub's plain confirmation is a failure with the store unconfirmed: check that peer's `hubList[].warning` before retrying.
+- `refreshNow: true` → `/device/hubMeshFullRefreshNow`: start a full sync now.
+- `reconnect: true` → `/device/hubMeshReconnect`: reconnect the mesh links; current connections drop briefly.
+- `migrateLinkedDevices: {sourceHubId, targetHubId}` (needs `confirm: true` and a hub backup under 24 hours old) → `/device/migrateAllLinkedDevices`: repoints every device linked from the source hub to the target hub, including devices not selected in the MCP app. ⚠️ Use it only after restoring the source hub's backup onto the target hub, which is what the hub's own page says; a target without those devices would leave the links pointing at nothing it has. Ids come from `hub_get_hub_mesh` `migrationSourceHubs[].id` / `migrationDestinationHubs[].id`; an id missing from those lists is refused before any change, because the hub itself answers success for a hub it does not know. The hub's own error text comes back as `success:false`.
+- `regenerateToken: true` (needs `confirm: true` and a hub backup under 24 hours old) → `/device/generateHubMeshToken`: a new token for THIS hub, read back to confirm that it changed. Every peer that stored the old token loses access until it is given the new one: read it with `hub_get_hub_mesh(includeToken=true)` and store it on each peer with that peer's `hub_update_hub_mesh(peerHubId, peerToken)`.
 
-Peer hubs are auto-discovered on the LAN — there is no "add peer" write; enabling mesh on both hubs is what makes them peers. Per-DEVICE sharing is `hub_update_device` (`fields.meshEnabled`), not this tool; `fields.meshFullSync` there applies to a LINKED device (with Hub Mesh refresh enabled), keeping the local proxy synced on the periodic refresh.
+`refreshNow`, `reconnect` and `regenerateToken` take only `true`; omit them otherwise. `refreshNow` and `reconnect` are refused while Hub Mesh is off, because the hub answers ok to both even then. Writes are sent one at a time. Peer hubs are auto-discovered on the LAN; there is no "add peer" write, and enabling mesh on both hubs is what makes them peers. Per-DEVICE sharing is `hub_update_device` (`fields.meshEnabled`), not this tool; `fields.meshFullSync` there applies to a LINKED device (with Hub Mesh refresh enabled), keeping the local proxy synced on the periodic refresh.
 
 ### Per-device and per-variable Hub Mesh linking & sharing
 
@@ -36496,7 +36538,7 @@ The hub-LEVEL settings above are `hub_update_hub_mesh`; the per-entity share/lin
 - **Link a variable** a peer shares: `hub_create_variable(meshSourceHubId, meshSourceName, confirm=true)` — pair from `hub_get_hub_mesh` `availableLinkedHubVariables[]`. The variable references are in `hub_get_tool_guide(section='variables')`.
 - **Unlink a variable**: `hub_delete_variable(name, confirm=true)` on the local mirror (its DECORATED `"<var> on <peer>"` name) — removes only the local copy, peer untouched; needs `force=true` when a real local app uses it OR when that use can't be confirmed (`inUseByApps` true or unreadable), not when `inUseByApps` is confirmed false. Teardown order: unlink on the linking hub(s) first, THEN unshare on the owner (unsharing first strands the mirrors). Full reference in `hub_get_tool_guide(section='variables')`.
 
-The `createLinked` GET returns 200 with an empty body even when nothing links, so the link tools read mesh state back: a confirmed non-link (the source still shows `linkedLocally:false` in `hub_get_hub_mesh`) returns a FAILURE, not a soft warning; only an unreadable mesh list warns. A no-op is usually transient — the mesh takes time to re-establish a peer connection after that peer reboots/updates and briefly no-ops during that window, then clears — so wait and retry. If it persists, confirm the peer is online in `hub_get_hub_mesh` `peers[]` (`offline:false`, `warning:null`) and that this hub holds its mesh token (store it with `hub_update_hub_mesh(peerHubId, peerToken)`, read from the peer's OWN `hub_get_hub_mesh(includeToken=true)`).
+The `createLinked` GET returns 200 with an empty body even when nothing links, so the link tools read mesh state back: a confirmed non-link (the source still shows `linkedLocally:false` in `hub_get_hub_mesh`) returns a FAILURE, not a soft warning; only an unreadable mesh list warns. A no-op is usually transient — the mesh takes time to re-establish a peer connection after that peer reboots/updates and briefly no-ops during that window, then clears — so wait and retry. If it persists, confirm the peer is online in `hub_get_hub_mesh` `hubList[]` (`offline:false`, `warning:null`) and that this hub holds its mesh token (store it with `hub_update_hub_mesh(peerHubId, peerToken)`, read from the peer's OWN `hub_get_hub_mesh(includeToken=true)`).
 
 ### hub_update_package
 
@@ -36582,14 +36624,14 @@ MCP-managed virtual devices:
 
 Call `hub_get_device(deviceId=..., mode="configuration")` before an update. `editableFields` has one entry per `fields` name: its `name`, `type`, `minimum`/`maximum` for integers, `options` (or an `optionsReference` lookup, which may be paged: follow its `nextCursor`, or narrow it with `nameFilter` where the tool takes one) where the page offers choices, the current `value`, `writable` with a `reason` when this device does not offer it, and `requiresConfirmation` when it needs confirm=true. An unset field and one saved as null both read `value: null`. `preferences` lists the driver's declared preferences with type, options, range, default and saved value; `valueStatus` tells `stored` from `unset`, and a driver default does not prove the setting was saved. `deviceInfo` carries the driver identity; `preferenceRead` and `deviceInfoRead` give each read's status. Use `mode="details"` with optional `sections` for wider inspection.
 
-Details mode does not inline event or log history; it points to the read tools for them. With Hide passwords and credentials on (the default), password preferences and credential-named values read `***redacted (password)***`. So do a URL query, matrix (`;`) or fragment (`#`) parameter whose name looks like a credential as a setting name would (a bare `key` or a hardware pin such as `led_pin` does not) and the password in a URL's `user:password@` part (one holding a raw `/` cannot be told from the path and is not masked), inside any value; a URL's `access_token=` or `accessToken=` follows Hide access tokens instead. This holds in every mode, in device, app and location event rows, in hub_list_devices states, notes and the context summary, in `waitFor.finalValue`, and in hub_update_device's results. A device's name and label are not values: they are shown as stored everywhere, hub_update_device's `device` field included. A hub_update_device change or read-back error that shows a masked value, a whole credential-named one included, says `secret parts masked`. hub_update_device refuses a field, data value or preference that contains a redaction marker (either marker). Missing or unrecognized native data is reported as partial or unavailable. It never proves the device has no settings. `driverSource` gives a ready hub_get_source call when a user driver resolves to exactly one driver. Otherwise it gives the hub_list_drivers lookup and the reason. Built-in driver source is not available. Driver source can show more declarations, but it never shows the device's saved preference values. Every mode is read-only (it is also in hub_read_devices), and device authorization still applies.
+Details mode does not inline event or log history; it points to the read tools for them. With Hide passwords and credentials on (the default), password preferences and credential-named values read `***redacted (password)***` (a toggle preference reads as stored). So do a URL query, matrix (`;`) or fragment (`#`) parameter whose name looks like a credential as a setting name would (a bare `key` or a hardware pin such as `led_pin` does not) and the password in a URL's `user:password@` part (one holding a raw `/` cannot be told from the path and is not masked), inside any value; a URL's `access_token=` or `accessToken=` follows Hide access tokens instead. This holds in every mode, in device, app and location event rows, in hub_list_devices states, notes and the context summary, in `waitFor.finalValue`, and in hub_update_device's results. A device's name and label are not values: they are shown as stored everywhere, hub_update_device's `device` field included. A hub_update_device change or read-back error that shows a masked value, a whole credential-named one included, says `secret parts masked`. hub_update_device refuses a field, data value or preference that contains a redaction marker (either marker). Missing or unrecognized native data is reported as partial or unavailable. It never proves the device has no settings. `driverSource` gives a ready hub_get_source call when a user driver resolves to exactly one driver. Otherwise it gives the hub_list_drivers lookup and the reason. Built-in driver source is not available. Driver source can show more declarations, but it never shows the device's saved preference values. Every mode is read-only (it is also in hub_read_devices), and device authorization still applies.
 
 For smaller expanded reads, pass `fields=[]` to discover `availableFields`, then select exact names. Configuration selection applies to preference names, editable property names and device-info keys. Details selection applies to section keys; attributes also accepts an individual attribute name. Commands and jobs use the row indices returned by `availableFields`, so duplicate or unnamed rows remain selectable. Omitting `fields` retains the full selected sections.
 Examples: `fields=["txtEnable"]` in configuration mode, or `sections=["state"], fields=["lastRefresh"]` in details mode.
 
 If even one selected value exceeds the response budget, the tool returns `contentFormat="json-fragment"`, a `content` string (`contentText` for ChatGPT) and `nextCursor`. Repeat the same read with that cursor, concatenate the fragments in order, then parse the joined JSON. Pages retain the original redacted snapshot despite later telemetry changes. Continue within five minutes with the same device, mode, sections and fields. Expiry, eviction or a server reload requires restarting without cursor. At most eight snapshots and 2,097,152 characters of serialized JSON are retained in memory; select fewer fields if the budget is exceeded. Device authorization is checked on every page.
 
-`hub_update_device(deviceId, fields={...}, preferences={...}, confirm?)` saves the way the device page does, one save per page section, then reads the device back once and reports each field in `changes`, `unchanged` (it already had the requested value) or `errors`. Put `bestPracticeKey` beside them when mandatory best-practice acknowledgment is enabled. The whole request is checked before anything is written; a field the device does not offer (configuration reports `writable:false` with a `reason`) is refused.
+`hub_update_device(deviceId, fields={...}, preferences={...}, confirm?)` saves the way the device page does, one save per page section, then reads the device back once and reports each field in `changes`, `unchanged` (it already had the requested value) or `errors`. A value whose JSON passes 1,000 characters is reported by length instead of echoed: `newValueLength` / `oldValueLength`, or `valueLength` inside a preference's `newValue`. With `note: secret parts masked`, that is the masked text's length, not the length sent. A request with many values can still be too large to answer (see Response-size guard in `performance`): `changes` is then left out, so read the device back. Put `bestPracticeKey` beside them when mandatory best-practice acknowledgment is enabled. The whole request is checked before anything is written; a field the device does not offer (configuration reports `writable:false` with a `reason`) is refused.
 
 - **Device Info save** (one request for all of these): `label`, `name`, `deviceNetworkId`, `room` (text matches a name, else an id; a number is an id; `""` clears), `tags` (replaces the set; `[]` clears), `notes`, `defaultIcon` (`""` clears), `maxEvents`/`maxStates` (1-2000), `spammyThreshold` (100-2000), `deviceTypeId`, `zigbeeId`, `dashboardIds` (the legacy Hubitat Dashboards that list this device; replaces the set; an Easy Dashboard picks its devices with `hub_update_dashboard` `deviceIds`), `meshEnabled`, `meshFullSync`. The hub rebuilds the device from this save, so every current value is sent with the change.
 - **Preferences save** (one request): `preferences`, `showOnHome`, `defaultCurrentState` (`""` selects None), `retryEnabled`. It runs the driver's `updated()`, as the page's Save Preferences does; settings that are not named keep their values.
@@ -36604,7 +36646,7 @@ If even one selected value exceeds the response budget, the tool returns `conten
 Hub Mesh shares devices between Hubitat hubs on the same LAN (not the Z-Wave/Zigbee radio mesh). Three device operations, split across tools:
 
 - **Share / unshare** one of THIS hub's devices into the mesh: `hub_update_device(deviceId, fields={meshEnabled: true|false}, confirm=true)`. No dedicated tool — it is a device property. (`meshFullSync` is NOT a share flag: it applies to a LINKED device, below.)
-- **Link** a device a PEER hub shares onto this hub: `hub_create_device(meshSourceHubId, meshSourceDeviceId, confirm=true)` — the pair comes from `hub_get_hub_mesh` `availableLinkedDevices[]` (`hubId` + `deviceId`). The result carries the new local `deviceId` (resolved by a `localLinkedDevices` diff). On that resulting linked device, `hub_update_device(fields={meshFullSync: true}, confirm=true)` (requires Hub Mesh refresh enabled) keeps the local proxy synced on the periodic refresh. Linking a device already linked here returns `success` with `alreadyLinked:true` (no fresh link is issued). The `createLinked` GET returns 200 with an empty body even when nothing actually links, so the tool reads mesh state back and keys on the source: if the device links (it drops out of `availableLinkedDevices[]` or its row flips `linkedLocally:true`) you get `success` with the new id; if it stays present with `linkedLocally:false` (a confirmed silent no-op) you get a `success:false` FAILURE, NOT a soft warning; only an unreadable mesh list is a warn-not-fail. A no-op is usually transient — Hub Mesh takes time to re-establish a peer connection after that peer reboots or updates and a link briefly no-ops during that window before clearing itself — so wait and retry. If it persists, confirm the peer is online in `hub_get_hub_mesh` `peers[]` (`offline:false`, `warning:null`) and that this hub holds its mesh token (store it with `hub_update_hub_mesh(peerHubId, peerToken)`, read from the peer's OWN `hub_get_hub_mesh(includeToken=true)`).
+- **Link** a device a PEER hub shares onto this hub: `hub_create_device(meshSourceHubId, meshSourceDeviceId, confirm=true)` — the pair comes from `hub_get_hub_mesh` `availableLinkedDevices[]` (`hubId` + `deviceId`). The result carries the new local `deviceId` (resolved by a `localLinkedDevices` diff). On that resulting linked device, `hub_update_device(fields={meshFullSync: true}, confirm=true)` (requires Hub Mesh refresh enabled) keeps the local proxy synced on the periodic refresh. Linking a device already linked here returns `success` with `alreadyLinked:true` (no fresh link is issued). The `createLinked` GET returns 200 with an empty body even when nothing actually links, so the tool reads mesh state back and keys on the source: if the device links (it drops out of `availableLinkedDevices[]` or its row flips `linkedLocally:true`) you get `success` with the new id; if it stays present with `linkedLocally:false` (a confirmed silent no-op) you get a `success:false` FAILURE, NOT a soft warning; only an unreadable mesh list is a warn-not-fail. A no-op is usually transient — Hub Mesh takes time to re-establish a peer connection after that peer reboots or updates and a link briefly no-ops during that window before clearing itself — so wait and retry. If it persists, confirm the peer is online in `hub_get_hub_mesh` `hubList[]` (`offline:false`, `warning:null`) and that this hub holds its mesh token (store it with `hub_update_hub_mesh(peerHubId, peerToken)`, read from the peer's OWN `hub_get_hub_mesh(includeToken=true)`).
 - **Unlink** a linked device: `hub_delete_device(deviceId, confirm=true)`. This removes ONLY the local proxy; the source device on the peer hub is untouched. The tool warns when the linked device is in use by local apps (`appsUsing`), which will break.
 
 Read the current mesh state (shared/linked/available lists, per-device `appsUsing`) with `hub_get_hub_mesh`; the hub-level mesh settings are in `hub_update_hub_mesh`.
@@ -36744,7 +36786,7 @@ Duplicates an existing MCP custom-engine rule into a new, independent rule with 
 ### Rule Backups (Automatic)
 - With `backupBeforeRuleEdits` enabled (default), hub_set_rule takes one fresh snapshot before an update batch and one before a native rule form workflow. Subsequent submissions in that workflow reuse its snapshot. Snapshot failure prevents the edit. Creating a new rule or navigating its parent does not have a previous child rule to restore.
 - hub_set_native_app updates and form workflows on other classic apps take one baseline snapshot first while `backupBeforeRuleEdits` is on, reused for the same app for one hour unless `backupEveryRuleWrite` is on, which takes a fresh snapshot before every edit. Its creates take none; a button_rule create takes one of its Button Controller.
-- Password-typed and credential-named settings are not stored in pre-write snapshots, whatever Hide passwords and credentials says: the snapshot lists them in `redactedSettings`, and their values read `***redacted (password)***` where the stored configure page's titles, descriptions, paragraphs, text and links print them, and in another app's stored state, event subscriptions and scheduled jobs. Restore replays settings, so a non-secret setting whose value repeats a password keeps it; a Rule Machine or Button Rule's state and its App Cloner export (whose secret settings are still nulled) are not text-masked. This masking is best effort: it does not cover an app that prints, stores or defaults its own password in other places. A restore leaves a live password unchanged (`passwordsKept`); an app recreated by restore needs them re-entered in the native UI (`passwordsToReenter`); when the restored app's settings cannot be read to confirm them, they are listed in `passwordsUnverified`.
+- Password-typed settings and credential-named text or number settings are not stored in pre-write snapshots, whatever Hide passwords and credentials says: the snapshot lists them in `redactedSettings`, and their values read `***redacted (password)***` where the stored configure page's titles, descriptions, paragraphs, text and links print them, and in another app's stored state, event subscriptions and scheduled jobs (a value under four characters only where it stands as a whole word). A Rule Machine rule's or Button Rule's setting names come from the app, so only a password type leaves one out; an older snapshot that lists `valToken.<n>` (a Token action's position) in `redactedSettings` does not hold it, so restoring a deleted rule with that action returns `success: false` and keeps the copy (`importedAppId`), disabled, for the position to be set again with hub_set_rule(operation:'form'). Restore replays settings, so a non-secret setting whose value repeats a password keeps it; a Rule Machine or Button Rule's state and its App Cloner export (whose secret settings are still nulled) are not text-masked. This masking is best effort: it does not cover an app that prints, stores or defaults its own password in other places. A restore leaves a live password unchanged (`passwordsKept`); an app recreated by restore needs them re-entered in the native UI (`passwordsToReenter`); when the restored app's settings cannot be read to confirm them, they are listed in `passwordsUnverified`.
 - hub_delete_custom_rule auto-backs up to File Manager as mcp_rule_backup_<name>_<timestamp>.json
 - Restore via: hub_read_file → hub_import_custom_rule
 - Skip backup: set testRule=true when creating/updating
@@ -36812,7 +36854,7 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 **hub_call_device_command with `commands` -- the biggest single win on a multi-device intent:**
 - The per-call ROUND TRIP dominates, not the hub actuating the device. Measured on a live hub over LAN: one command ~1.0s end to end, six separate commands ~4.4s (~0.73s each).
 - So collapse them: the same six Z-Wave switches as one `commands` batch measured ~1.5s -- and a batch of 1, 2 or 4 devices is FLAT at ~0.95s, which is the signature of the round trip being the entire cost. Reach for it whenever an intent touches more than one device ("turn off the kitchen lights", "close all the shades").
-- Firing the separate calls in parallel does NOT help -- the hub serialises them anyway (see "Make tool calls sequentially" below).
+- Firing the separate calls in parallel does NOT help -- the hub serialises them anyway, and tool calls go one at a time (see `slow_ops`).
 - It does not make the devices move simultaneously; the hub still actuates one at a time. For a directly-attached device that costs almost nothing, but a device behind a bridge carries real per-device time that batching cannot remove: six Bond-bridged shades batched came back at ~2.75s, against ~5.0s sent separately (six Z-Wave switches batch at ~1.5s).
 - Entries are independent, so mixed devices and mixed commands go in one batch. Max 20. A partly-failed batch reports failedDeviceIds plus partial:true -- re-send only those ids; the rest already actuated.
 - The batch result always carries `count` (entries attempted), `sentCount`, `failedCount` and a per-entry `results[]`. Any failure adds `failedDeviceIds`, `error` and `note`. A result with `success: false` (a failed entry or an early stop) is sent with `isError: true`. An entry's `deviceId` may be a string or an integer.
@@ -36824,7 +36866,7 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 **hub_list_devices:**
 - One read of the hub's Devices page serves every filter, summary, ids and context call; only `format='detailed'` (or `fields` naming `attributes`/`commands`) reads each listed device, so page those with `limit` 20-30.
 - count is the number returned on this page; total is the matching count before paging; unfilteredTotal, when present, is the scope's count before filters.
-- Filter on the hub (labelFilter, capabilityFilter, roomFilter, stateFilter, disabled, staleHours, changedSince) instead of fetching everything. Make tool calls sequentially.
+- Filter on the hub (labelFilter, capabilityFilter, roomFilter, stateFilter, disabled, staleHours, changedSince) instead of fetching everything. Make tool calls one at a time (see `slow_ops`).
 
 **hub_list_device_events:**
 - Default: most-recent events for a device (deviceId + limit)
@@ -36836,7 +36878,7 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 
 - Use the attribute filter to reduce data volume
 
-**Response-size guard.** Every tool result is measured before sending. A result over 99,000 bytes, on the LAN and through the cloud relay alike (the relay drops larger responses), or one whose JSON, escaped once more as the relay carries it, would pass 128,000 bytes (every backslash and quote counts twice), has its content replaced with `{responseTooLarge: true, truncated: true, estimatedBytes, sizeLimitBytes, tool, suggestion}`. The call itself still succeeds. On gateway calls, `tool` names the actual sub-tool. `suggestion` names the knob to narrow with (filters, limit, fields, `saveAs`, or `cursor`). Re-issue a narrower call; do not repeat the same one.
+**Response-size guard.** Every tool result is measured before sending. A result over 99,000 bytes, on the LAN and through the cloud relay alike (the relay drops larger responses), or one whose JSON, escaped once more as the relay carries it, would pass 128,000 bytes (every backslash and quote counts twice), has its content replaced with `{responseTooLarge: true, truncated: true, estimatedBytes, sizeLimitBytes, tool, suggestion}`, plus the cut result's outcome, when it had one: `success`, `partial`, `rejoined`, `status`, `error`, `message`, `note`, `stateError`, `errors`, the batch fields `createdCount`, `sentCount`, `failedCount`, `failedDeviceIds`, `stoppedEarly` and `remainingCommands`, and a command's `waitFor` and `outcomeUnknown`. When those would themselves pass the limit, `errors` becomes an `errorCount` first, then the longest remaining one is dropped until the envelope fits. The envelope carries `isError: true` only when the cut result was a failure. On gateway calls, `tool` names the actual sub-tool. For a read, `suggestion` names the knob to narrow with (filters, limit, fields, `saveAs`, or `cursor`): re-issue a narrower call; do not repeat the same one. A write has already run when its result is measured: `success`, `partial` and `status`, when present, are its outcome (`in_progress` means it is still running), so read the target back with the matching read tool instead of repeating the write.
 
 **Cursor pagination.** List tools that take `cursor` return the whole list when it is omitted, subject to the guard. These always return one page: `hub_list_backups` (scope=source), with `hasMore: true` and `nextCursor` when more backups follow; `hub_list_drivers(include='all')`, whose full catalog is too large for one response; and `hub_list_devices` in `format='context'` when `limit` is unset. Pass `cursor: ""` for the first page, then pass each returned `nextCursor` until it is absent. A malformed or out-of-range cursor is rejected as a validation error. Page sizes:
 - 25: `hub_list_hpm_packages`.
@@ -36988,8 +37030,8 @@ A single tool can also be switched off under **Advanced: Per-tool Overrides**. A
   - `pageNote` appears when the hub rendered another page than `pageName`: the app reaches that page only through its link, so open it in a form workflow.
   - Each input carries the fields hub_set_native_app(operation='form') returns; a device picker adds `selected`, its devices with labels. `unsupported` lists page parts a form cannot drive, such as a community app's create button. When the page cannot be modelled, `formError` says why: inputs carry no values and there are no controls.
   - `appType.namespace` and `appType.name` name the type; `appType.system` and `appType.menu` are the fields hub_list_apps(scope='types') gives for every type at once.
-  - `includeSettings=true` adds the raw settings map: 500-1000 app-encoded keys on large apps (Room Lighting stores per-device scene levels as `dm~<deviceId>~<scene>`). Secrets read `***redacted (password)***`: every setting the hub types as a password, on any page, and free-text settings with credential-shaped names (password, pass, psw, secret, token, API key, credential, cookie, session, bearer, PIN, lock or alarm code, ...). A secret-named URL query parameter (an HTTP action's `apikey=` or `token=`), the password in a URL's `user:password@` (one holding a raw `/` cannot be told from the path and is not masked) and every parameter of a lock-code custom action (setCode, whose parameters carry the PIN) read the marker too, in the settings and in the page's inputs, links and text (matrix `;` and fragment `#` parameters too); other free-text values are not recognised. OAuth accessToken settings follow the Hide access tokens setting. Page inputs read as in the form tools: a password input carries no value and `redacted: true`; a credential-named input reads the marker. A value masked in `settings`, `appState` or a rule's local variables, and, even without `includeSettings`, the stored value of a secret input on this page or of a credential-named text setting (of every secret setting App Status types when the page errors, `configPageError` included; when App Status cannot be read, `configPageErrorNote` says only URL secrets and lock codes are masked there), is masked wherever the page's display text (link URLs included) prints it too, never in an id or control id, a name, a type, a page name, or the value of an input with options, a device picker or a mode input, which are sent back as they are. A secret setting's value of 1-3 characters masks every standalone occurrence of it in display text (a PIN "13" masks "13" in titles), but not inside a longer word; a shorter `appState` or local-variable value is not searched for. With Hide passwords and credentials turned off in the MCP app's settings they read as stored. When the setting types cannot be read the map is withheld and `settingsNote` says why.
-  - `includeStatus=true` adds the app's App Status lists, for any app and also with `summary=true`: `appState` (the app's stored state as `[{name, value}]`; a community app's working data, a webCoRE piston's definition, logs and trace), `eventSubscriptions` and `scheduledJobs`. With Hide passwords and credentials on, a value whose name looks like a credential (a session cookie included) reads `***redacted (password)***`, also inside nested maps and lists, where a key is judged on its own and after its parent's name (a bare `code` under `lockCodes`) and a `{name, value}` row by its name; in `eventSubscriptions` and `scheduledJobs` map data is masked by key name the same way, while string data (a hub stores `subscriptionData` as a string such as `"3"`) is shown as the hub stores it, except that a secret-named URL query value or a URL's `user:password@` password in it is masked, as in any `appState` string; every `appState` row that carries a marker (by its name, an access token or a URL secret, nested values included) has `redacted: true`, and its value must not be written back; `statusRedactionNote` says so. Access tokens (an `accessToken` entry, each per-client token in `clientTokens`) read `***redacted (access token)***` whenever Hide access tokens is on, and always for a per-client token; `statusRedactionNote` also says whether an app's stored token is shown; for a per-client token it says both are always hidden. A status page that carried no app state reads `appState: []` with `appStateMissing: true`, unlike an app whose state is empty. When the lists would push the response past the size cap (a webCoRE piston's state can), `appState` lists names only with its values omitted, `statusTruncated` is true and `statusTruncatedNote` says what was cut; if that is still too large, `eventSubscriptions` and `scheduledJobs` are cut too, with `eventSubscriptionsTotal` / `scheduledJobsTotal` giving their full counts, and as a last resort `appState` is left out with `appStateTotal` giving its count. When the status page cannot be read the three lists are omitted and `statusNote` says why. hub_get_rule counts a rule's subscriptions and jobs from the same read.
+  - `includeSettings=true` adds the raw settings map: 500-1000 app-encoded keys on large apps (Room Lighting stores per-device scene levels as `dm~<deviceId>~<scene>`). Secrets read `***redacted (password)***`: every setting the hub types as a password, on any page, and free-text settings with credential-shaped names (password, pass, psw, secret, token, API key, credential, cookie, session, bearer, PIN, lock or alarm code, ...). A URL query parameter whose name looks like a credential by the same test (an HTTP action's `apikey=` or `token=`; `key=` or `sig=` reads as stored), the password in a URL's `user:password@` (one holding a raw `/` cannot be told from the path and is not masked) and every parameter of a lock-code custom action (setCode, whose parameters carry the PIN) read the marker too, in the settings and in the page's inputs, links and text (matrix `;` and fragment `#` parameters too); other free-text values are not recognised. OAuth accessToken settings follow the Hide access tokens setting. Page inputs read as in the form tools: a password input carries no value and `redacted: true`; a credential-named text or number input reads the marker, while a toggle or picker reads as stored. A value masked in `settings`, `appState` or a rule's local variables, and, even without `includeSettings`, the stored value of every secret setting, on any of the app's pages (when App Status cannot be read, `pageTextNote`, here and in a form result, says a password another page declares can show, and `configPageErrorNote` that only URL secrets and lock codes are masked in `configPageError`), is masked wherever the page's display text (link URLs included) prints it too, never in an id or control id, a name, a type, a page name, or the value of an input with options, a device picker or a mode input, which are sent back as they are. A secret setting's value of 1-3 characters masks every standalone occurrence of it in display text (a PIN "13" masks "13" in titles), but not inside a longer word; a shorter `appState` or local-variable value is not searched for. Masking is best effort: a secret under an ordinary name can be missed, and harmless text equal to a masked value is masked with it. A credential-named toggle is not a secret and reads as stored, and neither is a Rule Machine rule's or Button Rule's setting by its name, which comes from the app (its password-typed settings, lock-code parameters, URL secrets and credential-named local variables stay masked); another app's credential-named text setting holding `true` or `false` stays masked. With Hide passwords and credentials turned off in the MCP app's settings, secrets read as stored too. When the setting types cannot be read the map is withheld and `settingsNote` says why.
+  - `includeStatus=true` adds the app's App Status lists, for any app and also with `summary=true`: `appState` (the app's stored state as `[{name, value}]`; a community app's working data, a webCoRE piston's definition, logs and trace), `eventSubscriptions` and `scheduledJobs`. With Hide passwords and credentials on, a value whose name looks like a credential (a session cookie included) reads `***redacted (password)***`, also inside nested maps and lists, where a key is judged on its own and after its parent's name (a bare `code` under `lockCodes`) and a `{name, value}` row by its name; in `eventSubscriptions` and `scheduledJobs` map data is masked by key name the same way, while string data (a hub stores `subscriptionData` as a string such as `"3"`) is shown as the hub stores it, except that a credential-named URL query value or a URL's `user:password@` password in it is masked, as in any `appState` string; every `appState` row that carries a marker (by its name, an access token or a URL secret, nested values included) has `redacted: true`, and its value must not be written back; `statusRedactionNote` says so. Access tokens (an `accessToken` entry, each per-client token in `clientTokens`) read `***redacted (access token)***` whenever Hide access tokens is on, and always for a per-client token; `statusRedactionNote` also says whether an app's stored token is shown; for a per-client token it says both are always hidden. A status page that carried no app state reads `appState: []` with `appStateMissing: true`, unlike an app whose state is empty. When the lists would push the response past the size cap (a webCoRE piston's state can), `appState` lists names only with its values omitted, `statusTruncated` is true and `statusTruncatedNote` says what was cut; if that is still too large, `eventSubscriptions` and `scheduledJobs` are cut too, with `eventSubscriptionsTotal` / `scheduledJobsTotal` giving their full counts, and as a last resort `appState` is left out with `appStateTotal` giving its count. When the status page cannot be read the three lists are omitted and `statusNote` says why. hub_get_rule counts a rule's subscriptions and jobs from the same read.
   - A type='mode' input's `value` is its stored setting. Day Lights uses ten of them for per-mode levels, gated by `useModeOverrides`; most apps use one as an "only during these modes" restriction.
   - **Mode gating in the built-in apps.** The hub has no "modes in use by" list, so read each app; resolve mode IDs with hub_list_modes.
     - **Notifier** — `modes` (mode ids) on `moreOptions`; restricts.
@@ -37085,7 +37127,7 @@ Every action on a Rule Machine rule clicks the rule's own page button (`runActio
 
 ### hub_get_rule
 
-`hub_get_rule(ruleId, sections?, cursor?, limit?)` reads one Rule Machine rule, Button Rule or Basic Rule. It returns `health` (first), `ruleId`, `localVariables` and, for a Rule Machine 5.1 rule or Button Rule, the document hub_set_rule(operation='read') returns: `actions`, `conditions`, `triggers`, `expressions` and `settings`, all by default, or the ones named in `sections`; `sections: []` returns the health and local variables alone. Page one section, `localVariables` included, with `cursor` ("" first, then each `nextCursor`) and `limit` (1-100, default 50), exactly as the hub_set_rule read does (see set_rule_reference); a page of another section leaves `localVariables` out. A read over the response size cap returns `health`, then the parts that fit whole; the first that does not fit is paged (`pagedSection`, `page`, `nextCursor`: continue with `sections: [<pagedSection>]` and that cursor), the rest are listed in `omittedSections` (read each with `sections: [<name>]`, `cursor: ""`); a single row too large to send beside the health returns `success:false` with the health. A Basic Rule returns `health`, `localVariables: null` and its `settings` (the same `[{name, type, multiple, value, deviceIds}]` rows; whole, so `cursor` and `limit` are refused). Requested settings that cannot be read return `success:false` with `error`, `settingsError` and the health, for every rule type. With Hide passwords and credentials on, `settings` masks credential-named and password-typed values (`value: null`, `redacted: true`), every parameter of a lock-code custom action (setCode, whose parameters carry the PIN) the same way, and a secret-named URL query, matrix (`;`) or fragment (`#`) parameter or a URL's `user:password@` password inside a value (a password holding a raw `/` is not masked); other free-text values are not recognised. Every `settings` or `localVariables` row carrying a marker has `redacted: true`; hub_set_rule, hub_set_native_app and the form tools refuse a value that contains one. The `actions`, `conditions`, `triggers` and `expressions` sections, and a write's per-change results, are masked the same way but carry no `redacted` flag, except a variable change's `variable`, which reads like a `localVariables` row. If the rule's settings went unread, every standalone number of 4+ digits in `actions` is masked (`lockCodesNote`). A section whose masking fails reads null with `<section>Error`; read it again. A paged `localVariables` read that fails returns `success:false` with the `cursor` to retry. Any other app returns `health`, `localVariables: null` and a `note`: a Visual Rule's definition is read with hub_get_visual_rule, any other app's configuration and App Status with hub_get_app_config(includeStatus: true).
+`hub_get_rule(ruleId, sections?, cursor?, limit?)` reads one Rule Machine rule, Button Rule or Basic Rule. It returns `health` (first), `ruleId`, `localVariables` and, for a Rule Machine 5.1 rule or Button Rule, the document hub_set_rule(operation='read') returns: `actions`, `conditions`, `triggers`, `expressions` and `settings`, all by default, or the ones named in `sections`; `sections: []` returns the health and local variables alone. An `actions` row's `label`, and the text `conditions` and `triggers` map each ID to, is Rule Machine's current text for the line, as its editor shows it; a condition or trigger whose device is gone reads `""`, such an action's line carries Rule Machine's marker (`**Broken Action**` or `**Broken Condition**`), and a disabled rule's lines have no text (see set_rule_reference). Page one section, `localVariables` included, with `cursor` ("" first, then each `nextCursor`) and `limit` (1-100, default 50), exactly as the hub_set_rule read does (see set_rule_reference); a page of another section leaves `localVariables` out. A read over the response size cap returns `health`, then the parts that fit whole; the first that does not fit is paged (`pagedSection`, `page`, `nextCursor`: continue with `sections: [<pagedSection>]` and that cursor), the rest are listed in `omittedSections` (read each with `sections: [<name>]`, `cursor: ""`); a single row too large to send beside the health returns `success:false` with the health. A Basic Rule returns `health`, `localVariables: null` and its `settings` (the same `[{name, type, multiple, value, deviceIds}]` rows; whole, so `cursor` and `limit` are refused). Requested settings that cannot be read return `success:false` with `error`, `settingsError` and the health, for every rule type. With Hide passwords and credentials on, `settings` masks password-typed values and, in a Basic Rule, credential-named ones other than a toggle (`value: null`, `redacted: true`; one holding `true` or `false` stays masked), every parameter of a lock-code custom action (setCode, whose parameters carry the PIN) the same way, and a URL query, matrix (`;`) or fragment (`#`) parameter whose name looks like a credential (the same name test; `key=` or `sig=` reads as stored) or a URL's `user:password@` password inside a value (a password holding a raw `/` is not masked); other free-text values are not recognised, so masking is best effort. Every `settings` or `localVariables` row carrying a marker has `redacted: true`; hub_set_rule, hub_set_native_app and the form tools refuse a value that contains one. The `actions`, `conditions`, `triggers` and `expressions` sections, and a write's per-change results, are masked the same way but carry no `redacted` flag, except a variable change's `variable`, which reads like a `localVariables` row. If the rule's settings went unread, every standalone number of 4+ digits in `actions` is masked (`lockCodesNote`). A section whose masking fails reads null with `<section>Error`; read it again. A paged `localVariables` read that fails returns `success:false` with the `cursor` to retry. Any other app returns `health`, `localVariables: null` and a `note`: a Visual Rule's definition is read with hub_get_visual_rule, any other app's configuration and App Status with hub_get_app_config(includeStatus: true).
 
 - `localVariables`: `[{name, type, value}]`, the rule's own list, including a value the running rule just set. `type` is Rule Machine's token (integer, bigdecimal, string, boolean, datetime), the value a hub_set_rule variable change takes. Values are masked as in `settings` (a credential-named variable reads `value: null`); an `accessToken` variable and a URL's `access_token=` or `accessToken=` follow Hide access tokens. Each such row has `redacted: true`. Hub globals are read with hub_list_variables.
 - If the local variables alone cannot be read, `localVariables` is null and `localVariablesError` says why; the health and the requested sections still return.
@@ -37095,14 +37137,14 @@ Every action on a Rule Machine rule clicks the rule's own page button (`runActio
 `health` has the same shape here, in hub_set_rule's read and in the update pre-check:
 
 - `ruleFormat` says what was inspected: `rm` (any Rule Machine rule or Button Rule) / `vrb-graph` / `vrb-classic` / `basic-rule` / `button-controller` / `classic-app`.
-- **Rule Machine**: `broken` comes from the rule's own broken() check alone (a Rule Machine 5.1 rule or Button Rule; an older rule type reports its stored flag): the check behind the `*BROKEN*` name the Automations list shows once the rule's page is opened, so a rule whose trigger device was deleted reads broken without anyone opening it. `brokenRows` (`[{kind: trigger|action|condition, id, setting, text?}]`, Rule Machine 5.1 rules and Button Rules; `[]` for other types) lists the rows Rule Machine's own label methods mark (`**Broken Condition**` and the like), read without opening the page. A marked row does not make the rule broken: Rule Machine marks a condition whose device was deleted without calling the rule broken, so such a rule reads `broken:false`, `ok:false` and an issue naming the marked rows. The marker gives the row's kind; `id` is its native id, the one hub_set_rule changes and operation:'form' use (trigger 2 is `tDev2`), found from the device setting that lost its device (`setting`); `text` is the trigger's or condition's stored description. A marked condition with an emptied device setting is listed by its id while Rule Machine lists it as in use; one nothing uses (for example after an action moved off it) can still be marked and is then listed with `id: null`. A marked row with no emptied device setting (a deleted variable, or an action gated on a marked condition) is listed as `{kind, id: null, text}`, one for each such line its label marks, `text` being that line; a secret-named URL query parameter and a lock code (setCode) parameter in any `text` read as the redaction marker while Hide passwords and credentials is on. `brokenRows` is null when it was not listed because the rule's compiled state, settings or label methods went unread; checkErrors says which. `disabledActions` and `disabledTriggers` (native ids of rows switched off; `[]` when none), `structuralIssues` (the IF/Repeat block and expression check hub_set_rule runs) and `privateBoolean`.
+- **Rule Machine**: `broken` comes from the rule's own broken() check alone (a Rule Machine 5.1 rule or Button Rule; an older rule type reports its stored flag): the check behind the `*BROKEN*` name the Automations list shows once the rule's page is opened, so a rule whose trigger device was deleted reads broken before then. `brokenRows` (`[{kind: trigger|condition|action, id, text}]`, Rule Machine 5.1 rules and Button Rules; `[]` for other types) lists the rows Rule Machine draws as broken: a trigger or condition it draws empty (its device is gone), whether or not anything uses it, and an action whose line carries a `**Broken Action**` or `**Broken Condition**` marker, one gated on such a condition included. Rule Machine marks a condition whose device was deleted without calling the rule broken, so such a rule reads `broken:false`, `ok:false` and an issue naming the marked rows. `id` is the row's native id, the one hub_set_rule changes and operation:'form' use (trigger 2 is `tDev2`); `text` is its current text as Rule Machine draws it, markup included (`""` for a trigger or condition); a credential-named URL query parameter and a lock code (setCode) parameter in it read as the redaction marker while Hide passwords and credentials is on. `brokenRows` is null when it was not listed because the rule's compiled state, settings or label methods went unread (as on a disabled rule); checkErrors says which. `disabledActions` and `disabledTriggers` (native ids of rows switched off; `[]` when none), `structuralIssues` (the IF/Repeat block and expression check hub_set_rule runs) and `privateBoolean`.
 - **Visual Rules Builder**: the engine's own verdict, a graph rule's `validationErrors` (broken when non-empty), and its pause state from its builder, with the rule's own name as `label`.
 - **Other apps** (Basic Rule, Button Controller, Room Lighting, user and community apps): label, red-X flag and the state flags below; `broken` is null.
-- `paused`, `stopped` and `privateBoolean` come from the app's state on its App Status page. A Rule Machine rule with no `paused` or `stopped` entry reads `false`, and so does a Basic Rule with no `paused` entry; for an app whose state has no flag, or when the status page cannot be read, the name's "(Paused)" or "(Stopped)" decoration is used. `privateBoolean` has no such fallback. An entry stored as neither true nor false reads null with a `checkErrors` entry; neither the compiled state nor the name's decoration replaces it. `label` has the decoration removed. `disabled` is the red-X flag.
+- `paused`, `stopped` and `privateBoolean` come from the app's state on its App Status page. A Rule Machine rule with no `paused` or `stopped` entry reads `false`, and so does a Basic Rule with no `paused` entry; for an app whose state has no flag, or when the status page cannot be read, the name's "(Paused)" or "(Stopped)" decoration is used. `privateBoolean` has no such fallback. An entry stored as neither true nor false reads null with a `checkErrors` entry. `label` has the decoration removed. `disabled` is the red-X flag.
 - `eventSubscriptionCount` and `scheduledJobCount` count the app's live subscriptions and scheduled jobs from the same read; the lists themselves come from hub_get_app_config(includeStatus=true).
 - A value the hub does not return reads null.
 
-`ok:true` means everything was read and nothing is wrong. `ok:false` with `unreadable:false` means `issues` names a problem or `checkErrors` names a read that failed, leaving part of the rule unchecked; `unreadable:true` means nothing could be read, which is not evidence of breakage. A `checkErrors` entry is not evidence about the rule either. A Rule Machine rule whose `broken` could not be read always has a `checkErrors` entry, so `broken:null` never reads `ok:true`; hub_set_rule(operation='update') refuses a rule with `broken:null`, whose compiled state went unread (`disabledActions:null`), or whose marked rows went unread (`brokenRows:null`), before any backup or write. A structural issue is expected while a block is built across several calls; finish it with a hub_set_rule(operation='update') terminator change, and compare with hub_get_rule(sections=['actions']) before considering a restore. hub_set_rule(operation='update') refuses a rule that is already broken, before any backup or write; one with marked rows that is not broken can be updated (see set_rule_reference).
+`ok:true` means everything was read and nothing is wrong. `ok:false` with `unreadable:false` means `issues` names a problem or `checkErrors` names a read that failed, leaving part of the rule unchecked; `unreadable:true` means nothing could be read, which is not evidence of breakage. A `checkErrors` entry is not evidence about the rule either. A Rule Machine rule whose `broken` could not be read always has a `checkErrors` entry, so `broken:null` never reads `ok:true`. A structural issue is expected while a block is built across several calls; finish it with a hub_set_rule(operation='update') terminator change, and compare with hub_get_rule(sections=['actions']) before considering a restore. hub_set_rule(operation='update') refuses, before any backup or write, a rule that is already broken or whose `broken`, compiled state (`disabledActions:null`) or marked rows (`brokenRows:null`) went unread; one with marked rows that is not broken can be updated (see set_rule_reference).
 
 ### hub_delete_native_app
 
@@ -37280,7 +37322,7 @@ The hub reports which apps use the connector device. Without `force=true` the to
 Hub Mesh shares hub variables between Hubitat hubs on the same LAN (not the Z-Wave/Zigbee radio mesh). Two variable operations, folded into the existing tools:
 
 - **Share / unshare** one of THIS hub's variables into the mesh: `hub_set_variable(name, meshShared=true|false)`. `meshShared` may stand alone or accompany a `value` write. It applies only to HUB variables — a rule_engine-only name is rejected. The result reports `meshShared` and `meshShareConfirmed` (null when the `sharedHubVariables` read-back is unavailable).
-- **Link** a variable a PEER hub shares onto this hub: `hub_create_variable(meshSourceHubId, meshSourceName, confirm=true)` — the pair comes from `hub_get_hub_mesh` `availableLinkedHubVariables[]` (`hubId` + `name`), and is mutually exclusive with the create forms (`name`/`type`/`value` or `variables`). The `createLinkedHubVar` GET returns 200 with an empty body even when nothing links, so the tool reads mesh state back and keys on the source: if the variable links (its name appears in `localLinkedHubVariables[]`, or its `availableLinkedHubVariables[]` row flips `linkedLocally:true`) you get `success`; if it stays present with `linkedLocally:false` (a confirmed silent no-op) you get a `success:false` FAILURE, NOT a soft warning; only an unreadable mesh list is a warn-not-fail. A no-op is usually transient — Hub Mesh takes time to re-establish a peer connection after that peer reboots or updates and a link briefly no-ops during that window before clearing itself — so wait and retry. If it persists, confirm the peer is online in `hub_get_hub_mesh` `peers[]` (`offline:false`, `warning:null`) and that this hub holds its mesh token (store it with `hub_update_hub_mesh(peerHubId, peerToken)`, read from the peer's OWN `hub_get_hub_mesh(includeToken=true)`).
+- **Link** a variable a PEER hub shares onto this hub: `hub_create_variable(meshSourceHubId, meshSourceName, confirm=true)` — the pair comes from `hub_get_hub_mesh` `availableLinkedHubVariables[]` (`hubId` + `name`), and is mutually exclusive with the create forms (`name`/`type`/`value` or `variables`). The `createLinkedHubVar` GET returns 200 with an empty body even when nothing links, so the tool reads mesh state back and keys on the source: if the variable links (its name appears in `localLinkedHubVariables[]`, or its `availableLinkedHubVariables[]` row flips `linkedLocally:true`) you get `success`; if it stays present with `linkedLocally:false` (a confirmed silent no-op) you get a `success:false` FAILURE, NOT a soft warning; only an unreadable mesh list is a warn-not-fail. A no-op is usually transient — Hub Mesh takes time to re-establish a peer connection after that peer reboots or updates and a link briefly no-ops during that window before clearing itself — so wait and retry. If it persists, confirm the peer is online in `hub_get_hub_mesh` `hubList[]` (`offline:false`, `warning:null`) and that this hub holds its mesh token (store it with `hub_update_hub_mesh(peerHubId, peerToken)`, read from the peer's OWN `hub_get_hub_mesh(includeToken=true)`).
 - **Unlink** a variable a peer shares (remove this hub's local mirror): `hub_delete_variable(name, confirm=true)` on the LOCAL mirror. The mirror shows up as an ordinary local hub variable whose display name is DECORATED (`"<sourceVar> on <peerName>"`) — pass that decorated name. Unlinking removes only THIS hub's local copy; the peer's source variable is untouched. It needs `force=true` when a real local app uses the mirror (the mesh row's `inUseByApps` is `true`) OR when that use can't be confirmed (the row is missing / `inUseByApps` unreadable); only a clean unlink (`inUseByApps:false`) does NOT require force, even though the hub's generic in-use registry always marks a mirror in-use (that registration is the mesh link itself, not a consumer). A successful unlink returns `unlinked:true`.
 - **Teardown ORDER matters.** To fully undo a shared→linked variable, unlink on the linking hub(s) FIRST (`hub_delete_variable` there), THEN unshare on the owner (`hub_set_variable(name, meshShared=false)`). Unsharing first silently STRANDS the mirrors: the owner hub cannot see or notify who linked its variable, so each linking hub keeps a stale local copy (last value, no orphan flag) that consuming apps keep reading. The unshare result carries a caution to this effect.
 
@@ -37426,7 +37468,7 @@ Devices become unassigned (not deleted); the result reports `devicesUnassigned`.
 
 The cloud relay can end a request while the hub keeps working; a modern client continues the call by itself. Each slow-operation response (`in_progress`, `continuation_limit`, `too_many_writes_in_flight`, `slow_read_timeout`) says what to do next.
 
-- Make writes one at a time and split a large Rule Machine change batch; parallel writes are refused once the hub's write cap is full.
+- Make tool calls one at a time: wait for each call to return or fail before sending the next. Parallel calls are not supported: a read that overlaps a write may fail or describe the hub from before the change, and parallel writes are refused once the hub's write cap is full. A call that returned `in_progress` has returned: continuing it, or reading `hub_get_info` to check on it, is the next call. Split a large Rule Machine change batch.
 - The hub's per-app load limiter refuses an app's calls ("generates excessive hub load") once this app's busy time plus that of the app or device it calls (its own a second time when it calls itself) passes uptime x the hub's threshold. The server watches its own busy time and resets the hub's app runtime statistics before that point. When a call is refused anyway and the automatic reset is on, the statistics are reset and, once the reset answers, a refused read or retry-safe write is repeated once unless half the request's time budget is spent; any other write is not repeated, because it may have run some steps first -- check its target before calling it again. A device command the limiter drops can still report success, so the early reset is what protects device commands; read the device back to confirm. The reset clears the Logs > App Stats tab for every app, not only this one, and restarts every app's limiter count; Device Stats are not touched. The guard watches only this app's own total, so a busy app or device it calls can still trip the limiter first. The automatic reset can be turned off under Advanced settings ("Reset the hub's app runtime statistics automatically", default on) and only runs while the Write master is on. To reset the statistics by hand, use hub_delete_logs(mode='appRuntimeStats', confirm=true); it returns this app's App Stats row before and after.
 - A write that fails with no result body, or whose response is lost, may still be running on the hub or may already have finished. Wait about 15 seconds. A continuation write from a 2026-07-28 client shows in `recentWrites` in `hub_get_info`, and an identical repeat while it is still active joins it instead of running it twice. Every other write leaves started and finished records in `hub_get_logs(mode="mcp", component="write")`, each carrying the JSON-RPC id you sent and the outcome (completed, failed, partial, accepted or unknown). A missing record does not prove the write never ran: read the target before repeating it, because repeating a finished write performs it again.
 '''
