@@ -9748,7 +9748,7 @@ def updated() {}
         for label, triggers in (("EndPoints", [native_change("trigger", capability=capability, fields=[])
                                                for capability in ("Local End Point", "Cloud End Point")]),
                                 ("PBTrigger", [native_change("trigger", capability="Private Boolean",
-                                                             fields=[native_field("state_#", "enum", "true")])])):
+                                                             fields=[native_field("tstate#", "enum", "true")])])):
             unsubscribed, _ = self._rm_rule(label, triggers)
             try:
                 self._rm_update(unsubscribed, [native_log("no subscription")])

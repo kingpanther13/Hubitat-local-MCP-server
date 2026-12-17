@@ -2156,6 +2156,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         result.newAppId == 700
         result.originalSourceId == 42
         result.originalLabel == label
+        result.note.startsWith("Imported '${origLabel ?: label}' as new app 700.")
 
         and: "JSON staged via settings[ruleUpload] (urlencoded, NOT multipart) — exactly ONCE (a second pass is harmful per inline comment)"
         def stages = posts.findAll { it.path == "/installedapp/update/json" && it.body?.containsKey("settings[ruleUpload]") && it.body["settings[ruleUpload]"] == importJson }
