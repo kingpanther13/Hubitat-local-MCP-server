@@ -124,6 +124,38 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         flags == [[3, true], [2, true]]
     }
 
+    @spock.lang.Unroll
+    def "removing an extra action keeps the condition of the Conditional Trigger with the same number (written back: #lands)"() {
+        given: "Rule Machine's delete of action 2 drops trigger 2's condition settings (live)"
+        Map stored = ['isCondTrig.2': [name: 'isCondTrig.2', type: 'bool', value: 'true', multiple: false], 'condTrig.2': [name: 'condTrig.2', type: 'enum', value: '1', multiple: false]]
+        hubGet.register('/installedapp/settings/100') { params -> groovy.json.JsonOutput.toJson([settings: stored.values()]) }
+        script.metaClass._rmDeleteAction = { Integer appId, Integer idx, boolean skip -> if (idx == 2) stored.clear(); [success: true] }
+        List written = []
+        script.metaClass._nrWriteSettings = { Long id, List rows ->
+            written.addAll(rows*.name)
+            if (!lands) return [success: false, error: 'setting rejected']
+            rows.each { stored.put(it.name, [name: it.name, type: it.type, value: it.value, multiple: false]) }
+            [success: true]
+        }
+        script.metaClass._rmOrderedActionIndices = { Integer appId -> [1, 2, 3] }
+        hubGet.register('/installedapp/statusJson/100') { params -> '{"appSettings":[],"appState":[]}' }
+        Map triggers = ['2': 'Switch A turns on']
+        def snap = snapshotState(actionList: ["1"], capabstrue: triggers)
+        liveStates([[actionList: ["1", "2", "3"], capabstrue: triggers], [actionList: ["1"], capabstrue: triggers]])
+
+        when:
+        def out = script._rmReconcileRuleStructure(100, snap)
+
+        then: "action 3 shares no trigger's number, so nothing is written for it"
+        written == ['isCondTrig.2', 'condTrig.2']
+        out.removedActions == ["3", "2"]
+        out.structureRestored == lands
+        lands || out.structureError.contains("removing action 2 also removed the condition of trigger 2, which has the same number, and it could not be put back: setting rejected (isCondTrig.2, condTrig.2)")
+
+        where:
+        lands << [true, false]
+    }
+
     def "a balanced set removed part way names the open block"() {
         given: "rows 2 (IF) and 3 (END-IF) are extra, and the IF's delete fails after the END-IF went"
         script.metaClass._rmDeleteAction = { Integer appId, Integer idx, boolean skip ->

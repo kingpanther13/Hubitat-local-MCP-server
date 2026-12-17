@@ -126,6 +126,29 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
         ['0': ['4', 'AND']] | false
     }
 
+    @spock.lang.Unroll
+    def 'a backup with #what is refused before anything is written'() {
+        given:
+        Map payload = new JsonSlurper().parseText(snapshot.nativeExport) as Map
+        change.call(payload.appData['42'].state)
+        snapshot.nativeExport = JsonOutput.toJson(payload)
+
+        when:
+        restore()
+
+        then:
+        def refusal = thrown(IllegalArgumentException)
+        refusal.message.contains('unfinished native rule model')
+        refusal.message.contains(named)
+        events.isEmpty()
+
+        where:
+        what                             | named                 | change
+        "an IF's expression half built"  | 'Native expression 8' | { Map state ->
+            state.actions = ['1': [method: 'getIfThen', rule: '8'], '2': [method: 'getEndIf']]; state.actionList = ['1', '2']; state.eval['8'] = ['4', 'AND'] }
+        'a repeat block left open'       | 'A repeat block remains open' | { Map state -> state.inRepeat = true }
+    }
+
     def 'a blank time setting is restored through the settings page, which the hub accepts empty'() {
         given:
         Map payload = new JsonSlurper().parseText(snapshot.nativeExport) as Map

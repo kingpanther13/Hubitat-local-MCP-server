@@ -4219,7 +4219,7 @@ class TestRunner:
                     lock_id, "setCode", {1: ("number", 1), 2: ("string", "739182"), 3: ("string", "Guest")}, ("Lock", "capability.lock"))])
                 try:
                     action = str(rule["actions"][0]["id"])
-                    form = self._rm_action_editor(rule_id, action)
+                    form = self._rm_open_action(rule_id, action)
                     labels = [o["label"] for o in next(f for f in form["fields"] if f["name"] == "editParam")["options"]]
                     assert labels == ["1", "***redacted (password)***", "Guest"], labels
                     page = self.client.call_tool("hub_get_app_config", {"appId": str(rule_id), "pageName": "doActPage"})
@@ -4233,10 +4233,19 @@ class TestRunner:
                     changed = self._rm_update(rule_id, [native_change("action", id=action, type="modeActs", subtype="getDefinedAction",
                                                                       fields=[native_field("cCmd.#", "enum", "deleteCode")])])
                     page = self.client.call_tool("hub_get_app_config", {"appId": str(rule_id), "pageName": "selectActions", "includeSettings": True})
-                    form = self._rm_action_editor(rule_id, action)
+                    form = self._rm_open_action(rule_id, action)
                     assert "deleteCode(1" in json.dumps(page), page
                     text = json.dumps([changed, page, form, self.client.call_tool("hub_get_rule", {"ruleId": rule_id})])
                     assert "739182" not in text and "826419" not in text, "a lock code was shown after its command changed"
+                    # With the code replaced by a short one, only the editor's text still holds it.
+                    form = self._rm_submit(rule_id, form, fields={"editParam": "2"})
+                    form = self._rm_submit(rule_id, form, fields={"cpVal2." + action: "12"})
+                    page = self.client.call_tool("hub_get_app_config", {"appId": str(rule_id), "pageName": "doActPage"})
+                    text = json.dumps([form, page])
+                    assert "deleteCode(" in text, text
+                    assert "739182" not in text and "826419" not in text, "a replaced lock code was shown"
+                    form = self._rm_submit(rule_id, form, fields={"editParam": "2"})
+                    form = self._rm_submit(rule_id, form, fields={"cpVal2." + action: "826419"})
                     # The code stays hidden when the action is moved to a keypad.
                     form = self._rm_submit(rule_id, form, fields={"myCapab." + action: "SecurityKeypad"})
                     page = self.client.call_tool("hub_get_app_config", {"appId": str(rule_id), "pageName": "selectActions", "includeSettings": True})
@@ -4246,7 +4255,7 @@ class TestRunner:
                     assert "739182" not in text and "826419" not in text, "a lock code was shown on a keypad action"
                     # The editor lists the parameters once more after one is deleted, the deleted code included.
                     self._rm_update(rule_id, [self._rm_custom_action(lock_id, "setCode", {}, ("Lock", "capability.lock"), id=action)])
-                    form = self._rm_submit(rule_id, self._rm_action_editor(rule_id, action), fields={"delParam": "2"})
+                    form = self._rm_submit(rule_id, self._rm_open_action(rule_id, action), fields={"delParam": "2"})
                     assert "826419" not in json.dumps(form) and "739182" not in json.dumps(form), "a deleted lock code was shown"
                 finally:
                     self._delete_native(rule_id)
@@ -8174,6 +8183,9 @@ def updated() {}
                                                   "buttonNumber": 99, "event": "pushed"}, refused=True)
             assert not refused.get("partial") and "backup" in refused, \
                 f"a button number the picker does not offer should be refused with its backup: {refused}"
+            # With "Back up on every rule write" off, a baseline of the last hour is reused under its own reason.
+            assert refused["backup"].get("appId") == int(controller_id) and f"app {controller_id} " in refused["backup"]["rollbackScope"] and \
+                (refused["backup"].get("baselineReused") or refused["backup"]["reason"] == "pre-native-create"), refused["backup"]
             assert "not 99" in str(refused.get("error")) and "left unchanged" in str(refused.get("error")), refused
             assert _snake_case_keys(refused) == [], f"refused-create result keys must be camelCase: {refused}"
             ctrl_form = self._native_app_form(controller_id, {"kind": "open"})
@@ -8383,12 +8395,6 @@ def updated() {}
         names = [row["name"] for row in form["fields"] if row["name"].startswith("actType.")]
         assert len(names) == 1, form
         return form, names[0].split(".", 1)[1]
-
-    def _rm_action_editor(self, app_id: Any, action_id: Any) -> dict:
-        """Open a saved action in the native editor."""
-        form = self._rm_open(app_id, "selectActions")
-        form = self._rm_submit(app_id, form, control=self._rm_control(form, controlId=f"{action_id}.0.false||doAct"))
-        return self._rm_submit(app_id, form, control=self._rm_control(form, kind="href", page="doActPage"))
 
     @staticmethod
     def _rm_custom_action(device: Any, command: str, parameters: dict[int, tuple[str, Any]],
@@ -9788,17 +9794,9 @@ def updated() {}
             assert now.count("off") == states.count("off") + 1 and now.count("on") == states.count("on") and "purple" not in now, now
             assert "trigger-stop-skipped" not in after.values()
             bound = self._rm_ids(self._rm_update(app_id, [self._rm_switch_condition(switch, "off")]))[0]
-            conditional = self._rm_update(app_id, [native_change("trigger", capability="Switch", fields=[
-                *self._rm_switch_fields(switch, trigger=True), native_field("isCondTrig.#", "bool", True),
-                native_field("condTrig.#", "enum", bound)])])
-            number = self._rm_ids(conditional)[0]
-            assert str(self._rm_values(app_id)["condTrig." + number]) == bound
             # Rule Machine's action delete removes every setting ending in the action's number, and with it the condition
             # of the trigger that has the same number; the server writes the condition back.
-            last = max(int(row["id"]) for row in conditional["document"]["actions"])
-            assert last < int(number), f"the trigger's number should still be free for an action: {number}, {last}"
-            self._rm_update(app_id, [native_log(f"numbered {n}") for n in range(last + 1, int(number) + 1)])
-            assert "logmsg." + number in self._rm_values(app_id), f"no action got the trigger's number {number}"
+            number, _ = self._rm_numbered_alike(app_id, switch, bound)
             gone = self._rm_update(app_id, [native_delete("action", number)])["results"][0]["result"]
             assert gone.get("success") is True and not [n for n in gone["removedSettings"] if "ondTrig" in n], gone
             values = self._rm_values(app_id)
@@ -9806,6 +9804,19 @@ def updated() {}
                 and str(values["isCondTrig." + number]).lower() == "true", values
         finally:
             self._delete_native(app_id)
+
+    def _rm_numbered_alike(self, app_id: Any, switch: Any, bound: str) -> tuple[str, dict]:
+        """Adds a trigger with a condition, then actions until one has its number; returns it and that write."""
+        conditional = self._rm_update(app_id, [native_change("trigger", capability="Switch", fields=[
+            *self._rm_switch_fields(switch, trigger=True), native_field("isCondTrig.#", "bool", True),
+            native_field("condTrig.#", "enum", bound)])])
+        number = self._rm_ids(conditional)[0]
+        assert str(self._rm_values(app_id)["condTrig." + number]) == bound
+        last = max(int(row["id"]) for row in conditional["document"]["actions"])
+        assert last < int(number), f"the trigger's number should still be free for an action: {number}, {last}"
+        added = self._rm_update(app_id, [native_log(f"numbered {n}") for n in range(last + 1, int(number) + 1)])
+        assert "logmsg." + number in self._rm_values(app_id), f"no action got the trigger's number {number}"
+        return number, added
 
     def _rm_stop(self, app_id: Any, changes: list[dict], kept: list[str], absent: list[str]) -> str:
         """A batch stopped at a failed change: the prefix landed, the rest did not run."""
@@ -9890,7 +9901,7 @@ def updated() {}
             page = self._rm_page(app_id, "selectActions")
             assert "on(12, 3, 9)" in page and "setLevel(20, 2)" in page, page
             # Deleting a parameter is done in the editor.
-            form = self._rm_submit(app_id, self._rm_action_editor(app_id, customs[0]), fields={"delParam": "2"})
+            form = self._rm_submit(app_id, self._rm_open_action(app_id, customs[0]), fields={"delParam": "2"})
             form = self._rm_submit(app_id, form)
             self._rm_submit(app_id, form, control=self._rm_control(form, name="actionDone"))
             page = self._rm_page(app_id, "selectActions")
@@ -9902,10 +9913,10 @@ def updated() {}
             assert "setLevel(33)" in page, page
             customs += bare
             # An editor left open, here on a parameter being added, does not block a new action or an edit.
-            form = self._rm_action_editor(app_id, customs[1])
+            form = self._rm_open_action(app_id, customs[1])
             self._rm_submit(app_id, form, control=self._rm_control(form, name="moreParams"))
             customs += self._rm_ids(self._rm_update(app_id, [self._rm_custom_action(dimmer, "setLevel", {1: ("number", 40)})]))
-            form = self._rm_action_editor(app_id, customs[1])
+            form = self._rm_open_action(app_id, customs[1])
             if control := next((c for c in form["controls"] if c["name"] == "moreParams"), None):
                 self._rm_submit(app_id, form, control=control)
             self._rm_update(app_id, [self._rm_custom_action(dimmer, "setLevel", {1: ("number", 21)}, id=customs[1])])
@@ -9977,7 +9988,7 @@ def updated() {}
             values = self._rm_values(app_id)
             assert values["logmsg." + index] == "drive-complete" and values["tDev" + slot] == [str(switch2)], values
             # A saved action opens, though Rule Machine draws Cancel and Done as two buttons of one name.
-            form = self._rm_action_editor(app_id, index)
+            form = self._rm_open_action(app_id, index)
             done = self._rm_control(form, name="actionDone")
             assert done["title"] == "Cancel editing Action / Done editing Action", done
             form = self._rm_submit(app_id, form, fields={"logmsg." + index: "drive-edited"})
@@ -10574,7 +10585,8 @@ def updated() {}
             half = self._rm_snapshot(app_id)
             assert half["document"]["expressions"]["0"] == [changed, "AND"], half["document"]["expressions"]
             half_health = self._rm_health(app_id)
-            assert half_health["ok"] is False and "part:'required'" in str(half_health["issues"]), half_health
+            assert half_health["ok"] is False and any("Native expression 0" in i for i in half_health["structuralIssues"]) and \
+                "part:'required'" in str(half_health["issues"]), half_health
             half_error = self._rm_refuse(app_id, [native_log("BAT_E2E half-built expression")])
             assert "Required Expression is unfinished" in half_error and "part:'required'" in half_error, half_error
             assert self._rm_snapshot(app_id) == half, "a refused update changed the rule"
@@ -11385,6 +11397,20 @@ def updated() {}
             pickers = [v for k, v in values.items() if k.startswith("onOffSwitch.")]
             assert pickers == [[str(switch)]], pickers
             assert doc["health"]["broken"] is False
+            # An old backup is restored by its settings, and the actions added since are removed. The condition of a trigger
+            # that has the number of one of them stays.
+            bound = str(next(iter(doc["conditions"])))
+            number, added = self._rm_numbered_alike(app_id, switch, bound)
+            file_name, original = self._rm_recovery_file(added["backup"]["backupKey"])
+            old = {k: v for k, v in json.loads(original).items() if k not in ("captureFormat", "nativeExport")}
+            old["statusJson"] = {k: v for k, v in old["statusJson"].items() if k not in ("eventSubscriptions", "appSubscriptions")}
+            assert self.client.call_tool("hub_write_file", {"fileName": file_name, "content": json.dumps(old), "confirm": True}).get("success") is True
+            restored = self._rm_restore(added["backup"]["backupKey"])
+            assert restored.get("success") is True and restored.get("restoredVia") == "settingsReplay" \
+                and number in restored.get("removedActions", []), restored
+            values = self._rm_values(app_id)
+            assert "logmsg." + number not in values and str(values.get("condTrig." + number)) == bound \
+                and str(values.get("isCondTrig." + number)).lower() == "true", values
         finally:
             self._delete_native(app_id)
 

@@ -57,7 +57,7 @@ class NativeFormsSpec extends ToolSpecBase {
         }
         script.metaClass.hubInternalPostFormRaw = { String path, String encoded, int timeout = 420, boolean retry = false ->
             calls << [path: path, body: decodeForm(encoded)]
-            if (!replies.empty) return replies.remove(0)
+            if (!replies.empty) { def reply = replies.remove(0); return reply instanceof Closure ? reply.call() : reply }
             [status: 200, data: JsonOutput.toJson(path == '/installedapp/btn' ? [status: 'success'] : model)]
         }
     }
@@ -1144,18 +1144,48 @@ class NativeFormsSpec extends ToolSpecBase {
         'lost'     | ['My App', 'My App', 'My App'] | false
     }
 
-    def 'a link that fails after a lost label still reports the label'() {
+    @Unroll
+    def 'a link that fails after a lost label still reports the label: #error'() {
         given:
         ownNameFields()
         String link = open().controls.find { it.kind == 'href' }.controlId
         labelStored('Porch', ['My App', 'My App', 'My App'])
-        replies << [status: 200, data: JsonOutput.toJson([status: 'error'])]
+        replies << failure
         when:
         def result = submit(['mode[mode]': ['1']], link)
         then:
         !result.success
-        result.error.contains('Native form rejected the request')
+        result.error.contains(error)
         result.error.contains("put back the label 'My App'")
+        where:
+        error                              | failure
+        'Native form rejected the request' | [status: 200, data: JsonOutput.toJson([status: 'error'])]
+        'Read timed out'                   | { -> throw new SocketTimeoutException('Read timed out') }
+    }
+
+    @Unroll
+    def 'a step that fails after an earlier mode write keeps its label outcome: #outcome'() {
+        given:
+        model.defaultFields = true
+        model.modeMap = ['1': 'Day']
+        model.app.label = 'Porch'
+        assert open().success
+        labelStored('Porch', stored)
+        when:
+        def result = script.toolCallAppForm([appId: 42, steps: [
+            [kind: 'submit', expectPage: 'edit', fields: ['mode[mode]': ['1']]], [kind: 'submit', expectPage: 'elsewhere']], confirm: true])
+        then:
+        !result.success
+        result.completed.size() == 1
+        result.error.startsWith('expectPage does not match the last returned native page')
+        result.error.contains("put back the label 'Old porch'") == (outcome == 'lost')
+        result.fieldsNotLanded == (outcome == 'lost' ? ['label'] : null)
+        result.labelRestored == (outcome == 'restored' ? true : null)
+        (result.note?.contains('the label was posted again on its own') == true) == (outcome == 'restored')
+        where:
+        outcome    | stored
+        'lost'     | ['Old porch', 'Old porch', 'Old porch']
+        'restored' | ['Old porch', 'Porch']
     }
 
     def 'a mode write sent with Cancel is one post with no label check'() {
@@ -1165,9 +1195,11 @@ class NativeFormsSpec extends ToolSpecBase {
         String cancel = open().controls.find { it.value == 'Cancel' || it.controlId.contains('Cancel') }.controlId
         calls.clear()
         when:
-        submit(['mode[mode]': ['1']], cancel)
+        def result = submit(['mode[mode]': ['1']], cancel)
         then:
+        result.success
         calls*.path == ['/installedapp/update/json']
+        calls[0].body.find { it.key.startsWith('_action_') }?.value == 'Cancel'
     }
 
     def 'a mode write whose label the hub stored posts nothing more'() {
@@ -1572,6 +1604,34 @@ class NativeFormsSpec extends ToolSpecBase {
         result.fields.find { it.name == 'editParam' }.options == [[value: '1', label: '1'], [value: '2', label: '***redacted (password)***']]
         result.messages.contains("setCode(1, '***redacted (password)***', 'Guest') on Front door")
         result.messages.contains("Parameters: 1, '***redacted (password)***', 'Guest'")
+    }
+
+    @spock.lang.Unroll
+    def 'a lock action on #command hides a code its settings no longer hold'() {
+        given:
+        model.settings['myCapab.3'] = 'Lock'
+        model.settings['cCmd.3'] = command
+        model.settings['cpVal2.3'] = '12'
+        model.configPage.sections[0].input << [element: 'paragraph', description: "${shown}(3, '735102') on Front door".toString()]
+        model.configPage.sections[0].input << [element: 'paragraph', description: "Parameters: 3, '735102'"]
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'setColorTemperature(2700) on Lamp']
+        expect:
+        open().messages.containsAll(["${shown}(3, '***redacted (password)***') on Front door".toString(), "Parameters: 3, '***redacted (password)***'", 'setColorTemperature(2700) on Lamp'])
+        where:
+        command      | shown
+        'deleteCode' | 'deleteCode'
+        'lock'       | 'lock'
+        'lock'       | 'deleteCode'
+    }
+
+    def 'the Parameters line of an action that is on no lock stays readable'() {
+        given:
+        model.settings['myCapab.3'] = 'SwitchLevel'
+        model.settings['cCmd.3'] = 'setColorTemperature'
+        model.settings['cpVal1.3'] = '2700'
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'Parameters: 2700']
+        expect:
+        open().messages.contains('Parameters: 2700')
     }
 
     def 'with Hide passwords and credentials off, a stored password reads as stored'() {

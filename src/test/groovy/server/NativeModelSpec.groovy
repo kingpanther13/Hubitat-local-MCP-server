@@ -476,6 +476,7 @@ class NativeModelSpec extends ToolSpecBase {
         'condition' | '7'          | '5'      | 'The null rule is > 5'            | true
         'condition' | 'nullCount'  | '5'      | 'Variable nullCount is > null'    | false
         'condition' | 'plain'      | 'null'   | "Variable null is = 'null'"       | false
+        'condition' | 'nullCount'  | 'null'   | "Variable nullCount is null = 'null'" | false
         'condition' | 'nullCount'  | '5'      | 'Variable nullCount *BROKEN*'     | false
     }
 
@@ -1302,13 +1303,14 @@ class NativeModelSpec extends ToolSpecBase {
         actionTwoBesideConditionalTriggerTwo()
         script.metaClass._nrWriteSettings = { Long id, List rows ->
             rows.findAll { it.name != 'condTrig.2' }.each { settings.put(it.name, [type: it.type, value: it.value]) }
-            [success: true]
+            [success: false, error: 'condTrig.2 was refused']
         }
         when:
         def result = script._nmDeleteRow(42L, 'action', '2')
         then:
         !result.success && result.partial && result.deleted
         result.error.startsWith('Deleting action 2 also removed the condition of trigger 2')
+        result.error.contains('it could not be put back: condTrig.2 was refused (condTrig.2). Trigger 2 may now fire')
     }
 
     def 'deleting an action clears condition settings no trigger holds any more'() {

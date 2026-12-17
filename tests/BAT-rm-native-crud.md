@@ -47,7 +47,7 @@ Same rule as [BAT-v2.md](./BAT-v2.md): the `test_prompt` fed to the sub-agent un
 
 Every test that creates or modifies a rule must assert, before tearing down. Individual tests refer to these invariants by number:
 
-1. **[INV-1]** `hub_read_apps_code.hub_get_app_config(appId=<ruleId>)` returns no top-level `configPageError` key, which is where the tool reports the hub's page error (UI renders cleanly; guards the line-1958 `.size()` render-crash class from Phase 1).
+1. **[INV-1]** `hub_read_apps_code.hub_get_app_config(appId=<ruleId>)` returns no top-level `configPageError` key, which is where the tool reports the hub's page error (UI renders cleanly).
 2. **[INV-2]** `statusJson.eventSubscriptions.length > 0` when the rule has at least one non-HTTP trigger. Exceptions where INV-2 does NOT apply: triggerless rules, HTTP-only triggered rules (Local/Cloud End Point), time-only triggered rules where `eventSubscriptions` may be empty but `scheduledJobs` is populated instead.
 3. **[INV-3]** For every multi-device capability setting touched (trigger-side OR action-side), `statusJson.appSettings[<name>].multiple == true`. This is the flag-poisoning regression guard — applies to `tDev<N>` trigger inputs, multi-device action inputs (`Capture Devices`, `Restore Devices`, `Refresh devices`, etc.), multi-device Wait-for-Events slots, and any other `multiple=true` capability input.
 4. **[INV-4]** No stale `state.editCond` (absent or null in appState).

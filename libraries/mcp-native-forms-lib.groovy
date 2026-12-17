@@ -857,12 +857,14 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
             if (problems) throw new IllegalArgumentException("Fix native fields before navigating: ${problems.collect { "${it.name}: ${it.problem}" }.join('; ')}")
         }
     }
+    // Cancel posts no label check: the caller gives the page's changes up.
     Map relabel = body.containsKey('mode[mode]') && body.containsKey('label') && control?.value != 'Cancel' ? [field: label, value: body.label] : null
     [body: body, control: control, reload: reloadPath, defaults: defaults, rejected: rejected, envelope: context.envelope, relabel: relabel]
     }.call(null)
 }
 
-// Performs a prepared submit as the browser does. Returns the hub's answer as model, plus createdId
+// Performs a prepared submit as the browser does, except that a mode write with a Done, Next or link is posted as two
+// requests (below). Returns the hub's answer as model, plus createdId
 // for a child it created (with createdMismatch when that child is not the requested type under this
 // parent), navigation for an app link, posted when the page itself was posted, and the label repair
 // of a mode write (labelRestored or labelLost). plan.posted is set once the hub took the page post, so a caller
@@ -899,9 +901,10 @@ private Map _nfExecute(Long id, Map plan) {
             if (saved.model.app?.containsKey('version')) body.version = saved.model.app.version
             Map pressed
             try { pressed = _nfExecute(id, plan + [body: body, relabel: null]) }
-            catch (IllegalStateException failed) {
+            catch (Exception failed) {
+                // A timeout or HTTP error loses the label report as a refused page does.
                 if (!saved.labelLost) throw failed
-                throw new IllegalStateException("${failed.message} ${_nfLabelLostError(saved.labelLost)}".toString())
+                throw new IllegalStateException("${failed.message ?: failed} ${_nfLabelLostError(saved.labelLost)}".toString(), failed)
             }
             return saved.findAll { k, v -> k in ['labelRestored', 'labelLost'] } + pressed
         }
@@ -1088,8 +1091,12 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
             error = "The form failed, and its error text could not be masked (${unmasked.class.name}), so it is left out.".toString()
         }
         _nfLogFailure("${toolName} form failed for app ${id}: ${error}".toString(), failure, mask)
+        // What an earlier step did to the label, kept beside the failure's own error and note.
+        Map labelled = _nfLabelReport(labelOutcome)
+        String note = ([unread ? _nfUncheckedNote(unread) : null, labelled.note] - null).join(' ')
+        if (labelled.error) labelled.error = ([error, labelled.error] - null).join(' ')
         _nfFitPageless([success: false, (idKey): id, partial: attempted, completed: completed, error: error,
-         reopenRequired: attempted || reopen, remainingSteps: args.steps.size() - completed.size()] + (unread ? [note: _nfUncheckedNote(unread)] : [:]) + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (backup == null ? [:] : [backup: backup]) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page, closed: true] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]), idKey)
+         reopenRequired: attempted || reopen, remainingSteps: args.steps.size() - completed.size()] + labelled + (note ? [note: note] : [:]) + _nfDefaultsReport(defaultsPosted, defaultsNotPosted) + (backup == null ? [:] : [backup: backup]) + (navigation ? [navigatedAppId: navigation.appId, navigatedPage: navigation.page, closed: true] : [:]) + (createdId == null ? [:] : [createdAppId: createdId]), idKey)
     } finally { _nfRelease(id) }
     }.call(null)
 }

@@ -10570,7 +10570,8 @@ private Map _appStatusLists(Object subscriptions, Object jobs) {
 // settings, and repeats them in its page text. A lock-code command (setCode) carries the PIN among its parameters
 // (cpVal<n>.<action>, found by the action's cCmd.<action>), so all of them are masked by name, and one of four digits
 // or more, a PIN, is masked in page text and labels too. A lock or keypad action keeps its PIN when its command is
-// changed, so a parameter of four digits or more is masked on any of them. settings: the app's setting name -> value.
+// changed, so a parameter of four digits or more is masked on any of them. commands: the command of each such action,
+// whose printed parameters can hold a PIN the settings no longer do. settings: the app's setting name -> value.
 private Map _ruleLockParams(Map settings) {
     // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->
@@ -10581,7 +10582,8 @@ private Map _ruleLockParams(Map settings) {
             String action = k.toString() ==~ /cpVal\d+\.\d+/ ? k.toString().replaceFirst(/.*\./, '') : null
             action && (action in codeActions || (action in lockActions && v?.toString() ==~ /\d{4,}/))
         }.collect { k, v -> k.toString() }
-        [names: names, codes: names.collect { settings.get(it)?.toString() }.findAll { it ==~ /\d{4,}/ }]
+        [names: names, codes: names.collect { settings.get(it)?.toString() }.findAll { it ==~ /\d{4,}/ },
+         commands: (codeActions + lockActions).collect { (settings.get('cCmd.' + it) ?: 'setCode').toString() }.unique()]
     }.call(null)
 }
 
@@ -10655,9 +10657,12 @@ private Object _ruleSecretsMasked(Object value, Map lock) {
             }
             text = out.append(text.substring(pos)).toString().replace(held, marker)
         }
-        // A setCode(...) text, and the editor's Parameters line, can print a PIN the settings no longer hold, so any number of
-        // four or more digits in them is masked. Before the codes below, whose marker holds a ')'.
-        if (credentials) text = text.replaceAll(lock.names ? /(?:setCode\(|Parameters:)[^)]*/ : /setCode\([^)]*/) { it.replaceAll(/(?<![\w.])\d{4,}(?![\w.])/, marker) }
+        // A setCode(...) text can print a PIN the settings no longer hold, so any number of four or more digits in it is
+        // masked. In a rule with a lock action so is one in that action's command, in any command named for a code (the
+        // text keeps the old command until the action is saved) and in the editor's Parameters line. Before the codes
+        // below, whose marker holds a ')'.
+        String printed = lock.commands ? '(?:\\w*Code\\w*\\(|Parameters:' + lock.commands.collect { '|\\b' + java.util.regex.Pattern.quote(it) + '\\(' }.join('') + ')[^)]*' : 'setCode\\([^)]*'
+        if (credentials) text = text.replaceAll(printed) { it.replaceAll(/(?<![\w.])\d{4,}(?![\w.])/, marker) }
         // In page text, where a PIN sits among other words, and as a whole label (Rule Machine's Edit parameter list).
         if (credentials && (key == 'label' || text =~ /\s/)) lock.codes.each { code -> text = text.replaceAll('(?<![\\w.])' + java.util.regex.Pattern.quote(code) + '(?![\\w.])', marker) }
         // Values masked elsewhere in the same response, which a page can print run together with other text. One under
@@ -12886,7 +12891,7 @@ Every action on a Rule Machine rule clicks the rule's own page button (`runActio
 - `eventSubscriptionCount` and `scheduledJobCount` count the app's live subscriptions and scheduled jobs from the same read; the lists themselves come from hub_get_app_config(includeStatus=true).
 - A value the hub does not return reads null.
 
-`ok:true` means everything was read and nothing is wrong. `ok:false` with `unreadable:false` means `issues` names a problem or `checkErrors` names a read that failed, leaving part of the rule unchecked; `unreadable:true` means nothing could be read, which is not evidence of breakage. A `checkErrors` entry is not evidence about the rule either. A Rule Machine rule whose `broken` could not be read always has a `checkErrors` entry, so `broken:null` never reads `ok:true`. `requiredExpressionNote` appears when Required Expression is on but empty: Rule Machine then runs the rule ungated, which is no issue. A structural issue is expected while a block is built across several calls; finish it with a hub_set_rule(operation='update') terminator change, and compare with hub_get_rule(sections=['actions']) before considering a restore. hub_set_rule(operation='update') refuses, before any backup or write, a rule that is already broken or whose `broken`, compiled state (`disabledActions:null`) or marked rows (`brokenRows:null`) went unread; one with marked rows that is not broken can be updated (see set_rule_reference).
+`ok:true` means everything was read and nothing is wrong. `ok:false` with `unreadable:false` means `issues` names a problem or `checkErrors` names a read that failed, leaving part of the rule unchecked; `unreadable:true` means nothing could be read, which is not evidence of breakage. A `checkErrors` entry is not evidence about the rule either. A Rule Machine rule whose `broken` could not be read always has a `checkErrors` entry, so `broken:null` never reads `ok:true`. `requiredExpressionNote` appears when Required Expression is on but empty: Rule Machine then runs the rule ungated, which is no issue. A structural issue is expected while a block is built across several calls; finish it with a hub_set_rule(operation='update') terminator change, and compare with hub_get_rule(sections=['actions']) before considering a restore. hub_set_rule(operation='update') refuses, before any backup or write, a rule that is already broken or whose `broken`, compiled state (`disabledActions:null`) or marked rows (`brokenRows:null`) went unread, and one with an unfinished expression unless the same update rewrites it first; one with marked rows that is not broken can be updated (see set_rule_reference).
 
 ### hub_delete_native_app
 

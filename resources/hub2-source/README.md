@@ -169,7 +169,8 @@ Supporting files:
   `labelRestored`. It reads `/installedapp/statusJson/<id>` (`installedApp.label`,
   `trueLabel`, `version`): the page that answers the post shows the label posted,
   not the one stored, and `/installedapp/configure/json/<id>` runs the first
-  page's code again. A Done, Next or link follows as its own post.
+  page's code again. A Done, Next or link follows as its own post;
+  a Cancel is one post, with no check.
 - **No `image` element.** Apps have no `image()` method (a page calling it errors
   with "No signature of method ... image()"); main.js draws images only as an
   `href`'s `image:` option.

@@ -2074,11 +2074,23 @@ private Map _rmWriteRuleSnapshotLocked(Integer ruleId, String reason, Map snapsh
     ]
     _publishUploadedItemBackup(backupKey, entry, protectedKey)
 
-    mcpLog("info", "rm-native", "Backed up rule ${ruleId} (${reason}) to ${fileName} (${jsonBytes.length} bytes)")
-    return [backupKey: backupKey,
+    boolean rule = snapshot.appType in ['rule_machine', 'button_rule', 'visual_rule']
+    mcpLog("info", "rm-native", "Backed up ${rule ? 'rule' : 'app'} ${ruleId} (${reason}) to ${fileName} (${jsonBytes.length} bytes)")
+    Map reply = [backupKey: backupKey,
             baselineReused: false,
             rollbackScope: "Restoring this baseline returns rule ${ruleId} to its state at ${formatTimestamp(snapshot.timestamp as Long)}."] +
         entry + [retentionNote: _itemBackupRetentionNote()]
+    return rule ? reply : _rmAppBackup(reply, ruleId)
+}
+
+// A backup reply for an app that is not a rule: appId and app wording. The stored entry and the type the reply echoes
+// keep the rm-rule key and type that listing, restore, retention and reuse go by.
+private Map _rmAppBackup(Map backup, Integer appId) {
+    String at = formatTimestamp(backup.timestamp as Long)
+    Map named = backup + [appId: appId, rollbackScope: (backup.baselineReused ? "Restoring this baseline reverts every edit to app ${appId} since ${at}." :
+        "Restoring this baseline returns app ${appId} to its state at ${at}.").toString()]
+    named.remove('ruleId')
+    named
 }
 
 // Soft delete via /installedapp/delete/<id>. Refuses if the app has
@@ -2290,6 +2302,7 @@ Map _rmReconcileRuleStructure(Integer appId, Map snapshot) {
 
     def removed = [triggers: [], actions: [], conditions: []]
     def failures = []
+    List unbound = []
     (trigs(live) - trigs(snap)).each { idx ->
         try { _rmRemoveTrigger(appId, idx as Integer); removed.triggers << idx }
         catch (Exception e) { failures << "trigger ${idx} (${e.message})".toString() }
@@ -2316,8 +2329,20 @@ Map _rmReconcileRuleStructure(Integer appId, Map snapshot) {
     }
     boolean actionDeleteFailed = false
     extraActs.reverse().each { idx ->
-        try { _rmDeleteAction(appId, idx as Integer, setBalanced); removed.actions << idx }
-        catch (Exception e) { failures << "action ${idx} (${e.message})".toString(); actionDeleteFailed = true }
+        Map held = [:]
+        List binding = []
+        try {
+            if (idx in trigs(live) && !(idx in removed.triggers)) {
+                held = _nmSettingsInventory(appId as Long)
+                binding = _nmTriggerBinding(live.capabstrue, held, idx)
+            }
+            _rmDeleteAction(appId, idx as Integer, setBalanced)
+            removed.actions << idx
+        } catch (Exception e) { failures << "action ${idx} (${e.message})".toString(); actionDeleteFailed = true }
+        // Also after a delete that did not verify: Rule Machine may have dropped the settings all the same.
+        String lost
+        try { lost = _nmKeepBinding(appId as Long, binding, held) } catch (Exception e) { lost = e.message ?: e.toString() }
+        if (lost) unbound << "removing action ${idx} also removed the condition of trigger ${idx}, which has the same number, and it could not be put back: ${lost}".toString()
     }
     // Rows removed as a balanced set without the per-row check: a set left half done can leave an open block.
     def blockIssues = []
@@ -2391,6 +2416,7 @@ Map _rmReconcileRuleStructure(Integer appId, Map snapshot) {
         out.actionOrder = [live: acts(after), backup: wantOrder]
         problems << "the actions run in the order ${acts(after)}, not the backup's ${wantOrder}${orderError ? ' (' + orderError + ')' : ''}".toString()
     }
+    problems.addAll(unbound)
     if (blockIssues) {
         out.structuralIssues = blockIssues
         problems << "removing the extra rows stopped part way, leaving the rule's blocks unbalanced: ${blockIssues.join('; ')} -- inspect and repair them in the native editor or with supported native document changes".toString()
@@ -2881,19 +2907,10 @@ private boolean _rmReusableBackupFileMatches(Map entry, Integer ruleId) {
 }
 
 
-// An app's File Manager baseline. The reply names it as an app (appId, rollbackScope); the stored entry and the type the
-// reply echoes keep the rm-rule key and type that listing, restore, retention and reuse go by. A reused baseline keeps
-// the reason it was first taken under.
+// An app's File Manager baseline. A reused one keeps the reason it was first taken under.
 Map _rmBackupBeforeEdit(Integer appId, String reason, String activePage = null) {
-    // A local closure, so its calls are counted in their own class and not in the size-limited server class.
-    Closure named = { Map reused ->
-        Map backup = reused ?: _rmBackupRuleSnapshot(appId, reason, false, null, activePage)
-        String at = formatTimestamp(backup.timestamp as Long)
-        backup.remove('ruleId')
-        backup + [appId: appId, rollbackScope: reused ? "Restoring this baseline reverts every edit to app ${appId} since ${at}.".toString() :
-            "Restoring this baseline returns app ${appId} to its state at ${at}.".toString()]
-    }
-    named(_withBackupLock("app ${appId} baseline (${reason})") { _rmBackupBeforeEditLocked(appId, reason) })
+    Map reused = _withBackupLock("app ${appId} baseline (${reason})") { _rmBackupBeforeEditLocked(appId, reason) }
+    _rmAppBackup(reused ?: _rmBackupRuleSnapshot(appId, reason, false, null, activePage), appId)
 }
 
 

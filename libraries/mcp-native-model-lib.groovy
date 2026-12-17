@@ -436,13 +436,11 @@ private Map _nmRejectAction(Long ruleId, String id, Map baseline, Map savedSetti
 // (from the rule's stored settings). An edit may send only some fields, so the row's stored ones count too: those the
 // page shows. Each text goes once, so a null Rule Machine printed beside one is still seen.
 private String _nmWithoutOwnTexts(Long ruleId, List fields, Object page, String label) {
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->
         Map inventory = _nmSettingsInventory(ruleId), inputs = [:]
         _nmCollectInputs(page, inputs)
-        List stored = inventory.findAll { name, setting -> inputs.containsKey(name) && !fields.any { it.name == name } }.collect { name, setting ->
-            boolean several = setting.value instanceof String && setting.value.startsWith('[') && inputs.get(name).multiple
-            [name: name, value: several ? new groovy.json.JsonSlurper().parseText(setting.value) : setting.value]
-        }
+        List stored = inventory.findAll { name, setting -> inputs.containsKey(name) && !fields.any { it.name == name } }.collect { name, setting -> [name: name, value: setting.value] }
         List own = (fields + stored).collectMany { field ->
             List values = (field.value instanceof List ? field.value : [field.value])*.toString()
             def devices = inventory.get(field.name)?.deviceList
@@ -767,7 +765,31 @@ List _nmNamedConditions(Map state, boolean required) {
     named
 }
 
+// Rule Machine's action delete, its own button included, removes every setting ending in the action's number, and so the
+// condition of a Conditional Trigger with that number (live). These are the settings to write back once the action is gone.
+List _nmTriggerBinding(Object triggers, Map settings, String id) {
+    triggers instanceof Map && _nmEntry(triggers, id) ? ["isCondTrig.${id}".toString(), "condTrig.${id}".toString()].findAll { settings.get(it)?.value != null } : []
+}
+
+// Writes back the binding settings an action delete removed. Returns why they are not back as they were, else null.
+String _nmKeepBinding(Long ruleId, List binding, Map settingsBefore) {
+    if (!binding) return null
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        Map left = _nmSettingsInventory(ruleId)
+        List lost = binding.findAll { !left.containsKey(it) }
+        Map written = lost ? _nrWriteSettings(ruleId, lost.collect { [name: it, type: settingsBefore.get(it).type, value: settingsBefore.get(it).value] }) : [success: true]
+        Map back = _nmSettingsInventory(ruleId)
+        List wrong = binding.findAll { back.get(it) != settingsBefore.get(it) }
+        if (!wrong) return null
+        String why = "${written.error ?: written.reason ?: 'it read back changed or missing'} (${wrong.join(', ')})".toString()
+        mcpLog('warn', 'rm-native', "Rule ${ruleId}: the settings an action delete removed from a trigger with the same number were not put back: ${why}")
+        why
+    }.call(null)
+}
+
 Map _nmDeleteRow(Long ruleId, String part, Object rowId) {
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->
         if (!(part in ['action', 'condition', 'trigger'])) throw new IllegalArgumentException('Unsupported native row collection')
         String id = _nmId(rowId)
@@ -785,10 +807,7 @@ Map _nmDeleteRow(Long ruleId, String part, Object rowId) {
         // inUseConds leaves out a condition only a Conditional Trigger uses, and deleting it leaves that trigger naming a
         // condition that no longer exists, unmarked. So a ticked Conditional Trigger on a held trigger keeps it in use.
         if (part == 'condition' && _nmCondTrigUses(settingsBefore, before.capabstrue, id)) throw new IllegalArgumentException('Referenced trigger conditions must be detached before deletion')
-        // Rule Machine's action delete, its own button included, removes every setting ending in the action's number, and so
-        // the condition of a Conditional Trigger with that number (live). These are written back once the action is gone.
-        List binding = part == 'action' && before.capabstrue instanceof Map && _nmEntry(before.capabstrue, id) ?
-            ["isCondTrig.${id}".toString(), "condTrig.${id}".toString()].findAll { settingsBefore.get(it)?.value != null } : []
+        List binding = part == 'action' ? _nmTriggerBinding(before.capabstrue, settingsBefore, id) : []
         List requiredRemoved = part == 'action' ? settingsBefore.keySet().findAll { it.endsWith(".${id}".toString()) && !(it in binding) }.toList() :
             [part == 'trigger' ? "tCapab${id}".toString() : "rCapab_${id}".toString()]
         if (part == 'action') {
@@ -800,13 +819,8 @@ Map _nmDeleteRow(Long ruleId, String part, Object rowId) {
             else _nrHandle(ruleId).selectConditions([pred: false])
         }
         Map after = _nrState(ruleId)
+        String unbound = _nmKeepBinding(ruleId, binding, settingsBefore)
         Map settingsAfter = _nmSettingsInventory(ruleId)
-        List unbound = binding.findAll { !settingsAfter.containsKey(it) }
-        if (unbound) {
-            _nrWriteSettings(ruleId, unbound.collect { [name: it, type: settingsBefore.get(it).type, value: settingsBefore.get(it).value] })
-            settingsAfter = _nmSettingsInventory(ruleId)
-        }
-        boolean bindingKept = binding.every { settingsAfter.get(it) == settingsBefore.get(it) }
         Map remaining = after.get(collection) instanceof Map ? after.get(collection) : [:]
         boolean deleted = !remaining.keySet().any { it.toString() == id }
         Map expectedRows = rows.findAll { key, value -> key.toString() != id }
@@ -835,10 +849,10 @@ Map _nmDeleteRow(Long ruleId, String part, Object rowId) {
                 after.predCapabs*.toString() == before.predCapabs*.toString().findAll { it != id })
             referencesPreserved = bound && ['eval', 'actions', part == 'trigger' ? 'capabsfalse' : 'capabstrue'].every { after.get(it) == before.get(it) }
         }
-        boolean verified = deleted && preserved && ordered && cleaned && settingsPreserved && callbackConsumed && referencesPreserved && bindingKept
+        boolean verified = deleted && preserved && ordered && cleaned && settingsPreserved && callbackConsumed && referencesPreserved && !unbound
         [success: verified, partial: !verified, deleted: deleted, part: part, id: id,
          settingsVerified: cleaned && settingsPreserved, rowsPreserved: preserved, referencesPreserved: referencesPreserved, callbackConsumed: callbackConsumed, removedSettings: removedNames, remainingSettingCount: settingsAfter.size(), verificationNeeded: !verified] +
-            (bindingKept ? [:] : [error: "Deleting action ${id} also removed the condition of trigger ${id}, which has the same number, and writing it back did not verify. Trigger ${id} may now fire whether or not its condition is true: edit it with its isCondTrig.# and condTrig.# fields to set the condition again.".toString()])
+            (!unbound ? [:] : [error: "Deleting action ${id} also removed the condition of trigger ${id}, which has the same number, and it could not be put back: ${unbound}. Trigger ${id} may now fire whether or not its condition is true: edit it with its isCondTrig.# and condTrig.# fields to set the condition again.".toString()])
     }.call(null)
 }
 

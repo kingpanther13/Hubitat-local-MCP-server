@@ -638,6 +638,38 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         snapshot.appLabel == 'to-delete'
     }
 
+    @spock.lang.Unroll
+    def "a delete's backup of a #typeName names it as #noun"() {
+        given:
+        enableWrite()
+        hubGet.register('/installedapp/configure/json/200') { params ->
+            Map page = new JsonSlurper().parseText(ruleConfigJson(200, "to-delete"))
+            page.app.name = typeName
+            page.app.appType.name = typeName
+            JsonOutput.toJson(page)
+        }
+        hubGet.register('/installedapp/statusJson/200') { params -> statusJson(200) }
+        script.metaClass.uploadHubFile = { String fn, byte[] b -> }
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> [status: 302, location: "/installedapps", data: ""] }
+
+        when:
+        def backup = script.toolDeleteNativeApp([appId: 200, force: true, confirm: true]).backup
+
+        then: "the stored key and type stay rm-rule, which restore and listing go by"
+        backup.backupKey.startsWith('rm-rule_200_') && backup.type == 'rm-rule'
+        backup.rollbackScope.startsWith("Restoring this baseline returns ${noun} 200 to its state at ")
+        (backup.ruleId == 200) == (noun == 'rule')
+        (backup.appId == 200) == (noun == 'app')
+        backupIndex.values().find { it.type == 'rm-rule' }.ruleId == 200
+
+        where:
+        typeName          | noun
+        'Rule-5.1'        | 'rule'
+        'Button Rule-5.1' | 'rule'
+        'Group-2.1'       | 'app'
+        'Some User App'   | 'app'
+    }
+
     def "delete_rm_rule reports a structured refusal when the pre-delete snapshot cannot be taken"() {
         given:
         enableWrite()

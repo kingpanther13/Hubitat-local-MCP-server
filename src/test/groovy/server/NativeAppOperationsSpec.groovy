@@ -922,7 +922,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
     private static Map addButton(boolean disabled = false) { input('true', 'button', [title: 'Add Button', state: 'addBut', submitOnChange: true] + (disabled ? [disabled: true] : [:])) }
 
-    private static Map setButton(String name) { input(name, 'button', [title: "Create Button Rule for ${name}".toString(), state: 'setBut', submitOnChange: true]) }
+    private static Map setButton(String name, boolean disabled = false) { input(name, 'button', [title: "Create Button Rule for ${name}".toString(), state: 'setBut', submitOnChange: true] + (disabled ? [disabled: true] : [:])) }
 
     private void controller(String typeName = 'Button Controller-5.1') {
         apps[60L] = [id: 60L, appType: [namespace: 'hubitat', name: typeName], disabled: false]
@@ -1079,6 +1079,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'event already has one'   | 'Button Controller-5.1' | [setButton('1 held'), addButton()]   | 'offers no rule to create for pushed'
         'no button device yet'    | 'Button Controller-5.1' | []                                  | 'renders no Add Button control'
         'Add Button disabled'     | 'Button Controller-5.1' | [addButton(true)]                   | 'The native control is disabled'
+        'create button disabled'  | 'Button Controller-5.1' | [setButton('1 pushed', true), addButton()] | 'The native control is disabled'
         'not a Button Controller' | 'Rule-5.1'              | [addButton()]                       | 'is not an installed Button Controller'
     }
 
@@ -1680,6 +1681,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         !result.success
         result.partial == true
+        result.error.contains('relay 504')
         posts.size() == 1
         posts[0].body['settings[count]'] == '5'
         result.defaultsPosted == ['count']
