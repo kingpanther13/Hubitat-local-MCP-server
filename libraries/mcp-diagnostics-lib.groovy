@@ -485,7 +485,7 @@ private Map _hubReadSnapshot(Map query, Map args, Map deviceRead) {
                 throw new IllegalArgumentException("Device access changed during this read; start a fresh call.")
             }
             if (!(current instanceof Map) && deviceRead.fresh != true) {
-                throw new IllegalArgumentException("Device read snapshot expired or was lost; start a fresh call.")
+                throw new IllegalArgumentException("Background read snapshot expired or was lost; start a fresh call.")
             }
         }
         // Returning a continuation reserves its snapshot through terminal replay.
@@ -591,8 +591,7 @@ def _runNativeLogFetchBody(Map job = [:]) {
             int bytes = text.getBytes("UTF-8").length
             int limit = _responseSizeLimitBytes()
             boolean fits = bytes <= limit
-            if (!fits) text = groovy.json.JsonOutput.toJson(
-                _responseTooLargeEnvelope(work.tool.toString(), bytes, limit))
+            if (!fits) text = groovy.json.JsonOutput.toJson(_responseTooLargeEnvelope(work.tool.toString(), bytes, limit, payload))
             // The hub's JSON parser sorts keys, so the leaf's top-level order (hub_get_rule's health first) is kept beside the text.
             result = [text: text, scope: work.scope, keys: fits && payload instanceof Map ? payload.keySet().collect { it.toString() } : null]
         } else {
@@ -3617,4 +3616,39 @@ def _toolDisplayMeta_partDiagnostics() {
         hub_list_captured_states: [title: "List Captured States", summary: "List saved device state snapshots."],
         hub_delete_captured_state: [title: "Delete Captured State", summary: "Delete one or all captured device state snapshots."]
     ]
+}
+
+// Returned in place of the real result when the size guard trips. A write has already run by then, so the cut result's
+// outcome survives (success, partial, isError, rejoined, the batch counts, stoppedEarly, outcomeUnknown) with as much
+// of its detail as still fits: the texts, errors, and a command's waitFor, failedDeviceIds and remainingCommands. Past
+// the limit, errors becomes errorCount first, then the longest detail goes.
+def _responseTooLargeEnvelope(String toolName, int actualBytes, int limitBytes, result, rpcId = 0) {
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        Map envelope = [responseTooLarge: true, truncated: true, estimatedBytes: actualBytes, sizeLimitBytes: limitBytes, tool: _externalToolName(toolName)]
+        String suggestion = _responseTooLargeSuggestion(toolName)
+        if (!(result instanceof Map)) return envelope + [suggestion: suggestion]
+        Map cut = result as Map
+        ["success", "partial"].each { if (cut.get(it) instanceof Boolean) envelope.put(it, cut.get(it)) }
+        ["createdCount", "sentCount", "failedCount"].each { if (cut.get(it) instanceof Number) envelope.put(it, cut.get(it)) }
+        ["isError", "rejoined", "stoppedEarly", "outcomeUnknown"].each { if (cut.get(it) == true) envelope.put(it, true) }
+        Map reason = [:]
+        ["status", "error", "message", "note", "stateError"].each { if (cut.get(it) instanceof CharSequence) reason.put(it, cut.get(it).toString()) }
+        ["errors", "failedDeviceIds", "remainingCommands"].each { if (cut.get(it) instanceof List) reason.put(it, cut.get(it)) }
+        // finalValue can be the long value itself; converged must outlive it.
+        if (cut.waitFor instanceof Map) reason.waitFor = cut.waitFor.findAll { groovy.json.JsonOutput.toJson(it.value).length() <= 1000 }
+        while (reason && !_responseFitsSizeLimits(envelope + reason + [suggestion: suggestion], rpcId)) {
+            if (reason.remove("errors") != null) envelope.errorCount = (cut.errors as List).size()
+            else reason.remove(reason.max { it.value.toString().length() }.key)
+        }
+        return envelope + reason + [suggestion: suggestion]
+    }.call(null)
+}
+
+// The whole JSON-RPC response, and that response escaped once more as the cloud relay carries it. A background read has
+// no request id, so it measures with 0.
+private boolean _responseFitsSizeLimits(Map content, rpcId) {
+    String wire = groovy.json.JsonOutput.toJson(jsonRpcResult(rpcId, [content: [[type: "text", text: groovy.json.JsonOutput.toJson(content)]], isError: true]))
+    return wire.getBytes("UTF-8").length <= _responseSizeLimitBytes() &&
+        groovy.json.JsonOutput.toJson(wire).getBytes("UTF-8").length <= _relayMessageLimitBytes()
 }

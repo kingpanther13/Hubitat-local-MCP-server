@@ -334,6 +334,90 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
 
         and: 'no rooms leak through the envelope (the whole point of fail-soft)'
         inner.rooms == null
+
+        and: 'a read without an outcome key gets none and keeps the narrowing advice'
+        !inner.containsKey('success')
+        inner.suggestion.toLowerCase().contains('narrow your query')
+    }
+
+    // Issue 607 item 4. hub_update_device no longer echoes long values, so the stub stands in for any write whose
+    // result passes the cap; it has hub_update_device's real shape (errors[] and message, no top-level error).
+    def "an oversized write result keeps its outcome and reason, and says to read back instead of repeating (success=#success)"() {
+        given:
+        settingsMap.enableWrite = true
+        script.metaClass.toolUpdateDevice = { Map updateArgs ->
+            Map result = [success: success, device: 'Big', deviceId: '88',
+                changes: [[property: 'dataValue.big', newValue: 'Q' * 200000]]]
+            if (!success) result += [errors: [[property: 'label', error: 'Saved, but label reads back as "Big"; inspect the device before retrying.']],
+                isError: true, message: 'Updated 1 of 2; inspect errors and the device before retrying.']
+            result
+        }
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 102, method: 'tools/call',
+            params: [name: 'hub_update_device', arguments: [deviceId: '88', fields: [dataValues: [big: 'Q']]]]])
+
+        when:
+        script.handleMcpRequest()
+
+        then:
+        def response = mcpDriver.parseResponseJson()
+        response.error == null
+        (response.result.isError == true) == !success
+        def inner = new groovy.json.JsonSlurper().parseText(response.result.content[0].text)
+        inner.responseTooLarge == true
+        inner.tool == 'hub_update_device'
+        inner.success == success
+        (inner.isError == true) == !success
+        inner.message == (success ? null : 'Updated 1 of 2; inspect errors and the device before retrying.')
+        inner.errors == (success ? null : [[property: 'label', error: 'Saved, but label reads back as "Big"; inspect the device before retrying.']])
+        !inner.containsKey('changes') && !inner.containsKey('device') && !inner.containsKey('deviceId')
+        inner.suggestion == script._responseTooLargeSuggestion('hub_update_device')
+        inner.suggestion.contains('instead of repeating the write')
+        !inner.suggestion.toLowerCase().contains('narrow')
+
+        where:
+        success << [true, false]
+    }
+
+    def "an oversized read result keeps success:true and the read's own advice, with no isError"() {
+        given:
+        script.metaClass.toolReadFile = { Map readArgs -> [success: true, fileName: 'big.txt', content: 'x' * 120000] }
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 103, method: 'tools/call',
+            params: [name: 'hub_read_file', arguments: [fileName: 'big.txt']]])
+
+        when:
+        script.handleMcpRequest()
+
+        then:
+        def response = mcpDriver.parseResponseJson()
+        response.result.isError != true
+        def inner = new groovy.json.JsonSlurper().parseText(response.result.content[0].text)
+        inner.responseTooLarge == true
+        inner.success == true
+        !inner.containsKey('content')
+        inner.suggestion == script._responseTooLargeSuggestion('hub_read_file')
+    }
+
+    def "a token in the reason the too-large envelope keeps is redacted"() {
+        given:
+        settingsMap.enableWrite = true
+        settingsMap.redactAccessTokens = true
+        script.metaClass.toolUpdateDevice = { Map updateArgs ->
+            [success: false, isError: true, changes: [[property: 'dataValue.big', newValue: 'Q' * 200000]],
+             message: 'failed {"accessToken":"' + 'S' * 40 + '"}']
+        }
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 104, method: 'tools/call',
+            params: [name: 'hub_update_device', arguments: [deviceId: '88', fields: [dataValues: [big: 'Q']]]]])
+
+        when:
+        script.handleMcpRequest()
+
+        then:
+        def response = mcpDriver.parseResponseJson()
+        response.result.isError == true
+        def inner = new groovy.json.JsonSlurper().parseText(response.result.content[0].text)
+        inner.responseTooLarge == true
+        inner.message.contains('***redacted')
+        !response.result.content[0].text.contains('SSS')
     }
 
     def "tools/list keeps the 124,000-byte limit over the cloud; only the relay's escaped limit is extra there (cloud=#cloud, #pad x #per)"() {
@@ -810,7 +894,96 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         'hub_get_source'      | 'File Manager'
         'hub_set_rule'        | 'do NOT resend it'
         'hub_get_rule'        | "sections:['localVariables']"
-        'unknown_tool_xyz'    | 'narrow your query'
+        'hub_list_rooms'      | 'narrow your query'
+        'hub_update_device'   | 'instead of repeating the write'
+        'unknown_tool_xyz'    | 'instead of repeating the write'
+        'hub_read_devices'    | 'narrow your query'
+        'hub_manage_devices'  | 'narrow your query'
+    }
+
+    def "the too-large envelope keeps boolean outcomes, a true isError and rejoined, and its reason and batch detail (#label)"() {
+        expect:
+        Map envelope = script._responseTooLargeEnvelope('hub_update_device', 1, 1, input)
+        (envelope.keySet() - ['responseTooLarge', 'truncated', 'estimatedBytes', 'sizeLimitBytes', 'tool', 'suggestion']) == kept as Set
+
+        where:
+        label                 | input                                                                | kept
+        'outcomes'            | [success: true, partial: false, deviceId: '1', changes: []]          | ['success', 'partial']
+        'string outcome'      | [success: 'true', partial: 'false']                                  | []
+        'isError true'        | [isError: true]                                                      | ['isError']
+        'isError false'       | [isError: false, rejoined: false]                                    | []
+        'rejoined'            | [success: true, rejoined: true]                                      | ['success', 'rejoined']
+        'batch counts'        | [createdCount: 1, sentCount: 2, failedCount: 0, count: 2, results: []] | ['createdCount', 'sentCount', 'failedCount']
+        'batch detail'        | [stoppedEarly: true, failedDeviceIds: ['5'], remainingCommands: [[deviceId: '6', command: 'on']]] | ['stoppedEarly', 'failedDeviceIds', 'remainingCommands']
+        'command wait'        | [success: true, waitFor: [converged: false], outcomeUnknown: true, parameters: ['x']] | ['success', 'waitFor', 'outcomeUnknown']
+        'reason strings'      | [status: 'in_progress', error: 'e', message: 'm', note: 'n', stateError: 's'] | ['status', 'error', 'message', 'note', 'stateError']
+        'non-string reason'   | [status: [s: 1], error: [code: 1], message: 2, note: [text: 'n']]    | []
+        'errors list'         | [errors: [[property: 'label', error: 'e']]]                          | ['errors']
+        'errors not a list'   | [errors: 'e']                                                        | []
+        'not a map'           | ['a', 'b']                                                           | []
+    }
+
+    def "the too-large envelope keeps a long reason whole while it fits, then trades errors for a count, then drops the longest text"() {
+        when:
+        Map fits = script._responseTooLargeEnvelope('hub_update_device', 1, 1,
+            [success: false, isError: true, rejoined: true, message: 'M' * 5000, errors: [[property: 'p', error: 'E' * 5000]]])
+        Map manyErrors = script._responseTooLargeEnvelope('hub_update_device', 1, 1,
+            [success: false, partial: true, isError: true, status: 'partial', message: 'Updated 3 of 400',
+             errors: (1..400).collect { [property: "p${it}", error: 'E' * 300] }])
+        Map longMessage = script._responseTooLargeEnvelope('hub_update_device', 1, 1,
+            [success: false, partial: true, isError: true, rejoined: true, status: 'partial', note: 'short', message: 'M' * 120000,
+             errors: [[property: 'p', error: 'e'], [property: 'q', error: 'e']]])
+
+        then:
+        fits.message == 'M' * 5000
+        fits.errors[0].error == 'E' * 5000
+        manyErrors.message == 'Updated 3 of 400'
+        manyErrors.status == 'partial'
+        manyErrors.errorCount == 400
+        !manyErrors.containsKey('errors')
+        (longMessage.keySet() - ['responseTooLarge', 'truncated', 'estimatedBytes', 'sizeLimitBytes', 'tool', 'suggestion']) ==
+            ['success', 'partial', 'isError', 'rejoined', 'errorCount', 'status', 'note'] as Set
+        longMessage.errorCount == 2
+        script._responseFitsSizeLimits(longMessage, 0)
+    }
+
+    def "the fit check counts the request's own id"() {
+        given:
+        String longId = 'i' * 600
+        Map content = [responseTooLarge: true, message: 'M' * (script._responseSizeLimitBytes() - 500)]
+
+        expect:
+        script._responseFitsSizeLimits(content, 0)
+        !script._responseFitsSizeLimits(content, longId)
+    }
+
+    // A replayed oversized write must keep rejoined: true, or it reads as a first run and the caller may repeat it.
+    def "an oversized rejoined replay keeps rejoined in the envelope"() {
+        when:
+        def response = script._renderToolResult(9, 'hub_update_device', 'hub_update_device', [:],
+            script._mrtrMarkRejoined([success: true, changes: [[property: 'dataValue.big', newValue: 'Q' * 200000]]], true))
+
+        then:
+        def inner = new groovy.json.JsonSlurper().parseText(response.result.content[0].text)
+        inner.responseTooLarge == true
+        inner.rejoined == true
+        inner.success == true
+    }
+
+    def "a command's wait result keeps converged when the final value itself is too long"() {
+        expect:
+        script._responseTooLargeEnvelope('hub_call_device_command', 1, 1,
+            [success: true, waitFor: [attribute: 'variable', converged: false, finalValue: 'S' * 105000]]).waitFor == [attribute: 'variable', converged: false]
+    }
+
+    def "a reason that fits the LAN limit but escapes past the relay limit is dropped"() {
+        when:
+        Map envelope = script._responseTooLargeEnvelope('hub_update_device', 1, 1, [success: false, error: '\\' * 20000])
+
+        then:
+        !envelope.containsKey('error')
+        !envelope.containsKey('errorCount')
+        envelope.success == false
     }
 
     def "_responseTooLargeSuggestion for hub_get_rule never suggests the health-only read, which a rule with large locals cannot fit"() {
