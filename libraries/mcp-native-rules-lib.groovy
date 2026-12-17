@@ -1775,14 +1775,17 @@ Map _rmBackupRuleSnapshot(Integer ruleId, String reason, boolean requireNativeEx
     return _withBackupLock("rule ${ruleId} snapshot (${reason})") { _rmWriteRuleSnapshotLocked(ruleId, reason, built.snapshot as Map, protectedKey) }
 }
 
-// Password-typed and credential-named settings never reach a File Manager snapshot: their values are
-// dropped and their names returned, so a restore can leave the live value alone or ask for it to be re-entered.
+// Secret settings (_appConfigIsSecretSetting) never reach a File Manager snapshot: their values are dropped and their
+// names returned, so a restore can leave the live value alone or ask for it to be re-entered. A credential-named toggle
+// and a rule's setting the hub does not type as a password are not secret and are stored.
 // hidden collects each dropped value -> the marker, for the text that can print it.
 private Set _rmRedactSnapshotPasswords(Map config, Map status, Map hidden = [:]) {
     Set names = [] as Set
+    def type = config?.app?.appType instanceof Map ? config.app.appType : status?.installedApp?.appType
+    boolean rm = _rmIsRuleAppType(type?.namespace, type?.name)
     String marker = _appConfigRedactedMarker()
     if (status?.appSettings instanceof List) status.appSettings.each { row ->
-        if (row instanceof Map && row.name && (row.type?.toString() == 'password' || _appConfigIsSecretSetting(row.name, row.type, row.value))) {
+        if (row instanceof Map && row.name && (row.type?.toString() == 'password' || _appConfigIsSecretSetting(row.name, row.type, row.value, rm))) {
             names << row.name.toString()
             _appConfigMaskedLeaves(row.value, marker, hidden, 1)
             row.value = null
@@ -1791,7 +1794,7 @@ private Set _rmRedactSnapshotPasswords(Map config, Map status, Map hidden = [:])
     (config?.configPage?.sections ?: []).each { section ->
         (section instanceof Map && section.input instanceof List ? section.input : []).each { input ->
             if (input instanceof Map && input.name && (input.type?.toString() == 'password' || input.name.toString() in names ||
-                    _appConfigIsSecretSetting(input.name, input.type, input.value != null ? input.value : input.defaultValue))) {
+                    _appConfigIsSecretSetting(input.name, input.type, input.value != null ? input.value : input.defaultValue, rm))) {
                 names << input.name.toString()
                 ['value', 'defaultValue'].each { key -> if (input.containsKey(key)) { _appConfigMaskedLeaves(input.get(key), marker, hidden, 1); input.put(key, null) } }
             }
@@ -1826,13 +1829,13 @@ private void _rmMaskSnapshotText(Map config, Map status, Map hidden, boolean rul
     }
 }
 
-// The App Cloner export with every password-typed or credential-named setting value nulled; names collects them.
+// The App Cloner export of a Rule Machine rule with every password-typed setting value nulled; names collects them.
 private String _rmRedactExportSecrets(String nativeExport, Set names) {
     def payload = new groovy.json.JsonSlurper().parseText(nativeExport)
     boolean changed = false
     ((payload instanceof Map && payload.appData instanceof Map) ? payload.appData.values() : []).each { data ->
         (data instanceof Map && data.appSettings instanceof List ? data.appSettings : []).each { row ->
-            if (row instanceof Map && row.name && (row.type?.toString() == 'password' || _appConfigIsSecretSetting(row.name.toString(), row.type?.toString(), row.value))) {
+            if (row instanceof Map && row.name && row.type?.toString() == 'password') {
                 names << row.name.toString()
                 if (row.value != null) { row.value = null; changed = true }
             }

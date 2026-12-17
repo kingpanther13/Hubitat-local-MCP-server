@@ -310,6 +310,37 @@ class NativeFormsSpec extends ToolSpecBase {
         calls[1].body['settings[count]'] == '3'
     }
 
+    def 'one button shown under two titles is one control, and pressing it posts the one request both send'() {
+        given: 'Rule Machine shows actionDone as both Cancel and Done editing an action, listed in input and again in body'
+        List done = [[element: 'input', name: 'actionDone', type: 'button', title: 'Cancel editing Action'],
+                     [element: 'input', name: 'actionDone', type: 'button', title: 'Done editing Action'],
+                     [element: 'input', name: 'toggleIt', type: 'button', title: 'On / Off']]
+        model.configPage.sections[0].input += done
+        model.configPage.sections[0].body = done.collect { it.clone() }
+        when:
+        def opened = open()
+        calls.clear()
+        def result = submit([:], 'actionDone||')
+        then:
+        opened.success
+        opened.controls.findAll { it.name == 'actionDone' }*.title == ['Cancel editing Action / Done editing Action']
+        opened.controls.findAll { it.name == 'toggleIt' }*.title == ['On / Off']
+        result.success
+        calls*.path == ['/installedapp/btn', '/installedapp/configure/json/42/main/edit']
+        calls[0].body == [id: '42', name: 'actionDone', 'settings[actionDone]': 'clicked', 'actionDone.type': 'button']
+    }
+
+    def 'one button name whose copies post different requests is still refused as ambiguous'() {
+        given:
+        model.configPage.sections[0].input += [[element: 'input', name: 'actionDone', type: 'button', title: 'Cancel'],
+                                               [element: 'input', name: 'actionDone', type: 'button', title: 'Done', submitOnChange: true]]
+        when:
+        def opened = open()
+        then:
+        !opened.success
+        opened.toString().contains('ambiguous controls')
+    }
+
     def 'native paragraph buttonLink is discoverable and preserves hidden native name and state attribute'() {
         given:
         model.configPage.sections[0].input << [element: 'paragraph', title: """<div class='form-group'><input type='hidden' name='choose42.type' value='button'></div><div><a href='#' class='submitOnChange' onclick='buttonClick(this); return false;' data-stateAttribute='choice' aria-label='Choose &amp; continue'>Choose</a><input type='hidden' name='settings[choose42]' value=''></div>"""]
@@ -1105,12 +1136,13 @@ class NativeFormsSpec extends ToolSpecBase {
     // masks for the same page.
     private void rulePageWithSecrets() {
         script.metaClass.getAppByAppId = { Long id -> [id: id, appType: [namespace: 'hubitat', name: 'Rule-5.1'], disabled: false] }
-        script.metaClass._nrHandle = { Long id -> [getAllLocalVars: { -> [apiKey: [type: 'string', value: 'SECRETVAL77'], accessToken: [type: 'string', value: 'TOKVAL1234'], note: [type: 'string', value: 'plain-note']] }] as Expando }
+        script.metaClass._nrHandle = { Long id -> [getAllLocalVars: { -> [apiKey: [type: 'string', value: 'SECRETVAL77'], 'valToken.1': [type: 'string', value: 'VTLOCAL55'], accessToken: [type: 'string', value: 'TOKVAL1234'], note: [type: 'string', value: 'plain-note']] }] as Expando }
         model.configPage.sections[0].input << [element: 'input', name: 'editAct', type: 'button', title: 'Send GET to: http://bob:SECRETPASS@example.invalid/api?apikey=SECRETKEY&x=1']
         model.configPage.sections[0].input << [element: 'paragraph', description: 'Edit value of apiKey: SECRETVAL77']
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'Edit value of valToken.1: VTLOCAL55']
         model.configPage.sections[0].input << [element: 'paragraph', description: 'Edit value of hookUrl: http://x/h?token=SECRET9&x=1']
         model.configPage.sections[0].input << [element: 'paragraph', description: 'Edit value of accessToken: TOKVAL1234']
-        model.configPage.sections[0].input << [element: 'input', name: 'varV', type: 'textarea', title: 'Value of apiKey', defaultValue: 'SECRETVAL77']
+        model.configPage.sections[0].input << [element: 'input', name: 'varV', type: 'textarea', title: 'Value of apiKey', defaultValue: 'SECRETVAL77', options: ['true', 'false']]
         model.configPage.sections[0].input << [element: 'input', name: 'noteV', type: 'textarea', defaultValue: 'plain-note']
     }
 
@@ -1126,6 +1158,7 @@ class NativeFormsSpec extends ToolSpecBase {
         ['SECRETPASS', 'SECRETKEY', 'SECRETVAL77', 'SECRET9', 'TOKVAL1234'].every { !text.contains(it) }
         result.controls.find { it.name == 'editAct' }.title == 'Send GET to: http://bob:***redacted (password)***@example.invalid/api?apikey=***redacted (password)***&x=1'
         result.messages.contains('Edit value of apiKey: ***redacted (password)***')
+        result.messages.contains('Edit value of valToken.1: ***redacted (password)***')
         result.messages.contains('Edit value of hookUrl: http://x/h?token=***redacted (password)***&x=1')
         result.messages.contains('Edit value of accessToken: ***redacted (access token)***')
         result.fields.find { it.name == 'varV' }.value == '***redacted (password)***'
@@ -1221,7 +1254,7 @@ class NativeFormsSpec extends ToolSpecBase {
         given:
         rulePageWithSecrets()
         model.configPage.error = 'For input string: "http://u:PW77@h.example/?token=Q123"'
-        script.metaClass._appConfigStoredSecrets = { Map settings, Map types, Map hidden -> throw new IllegalStateException('mask broke') }
+        script.metaClass._appStatusSecrets = { Integer id, Map fetched, Map hidden, Map known -> throw new IllegalStateException('mask broke') }
         List records = []
         script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
         when:
@@ -1264,6 +1297,30 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         entry.extra.stackTrace.size() <= 2000
         !entry.extra.stackTrace.contains('R18S')
+    }
+
+    // Live: a form page quoting a password another page declares printed it in clear.
+    @spock.lang.Unroll
+    def "a form masks a password another page declares (#label)"() {
+        given:
+        settingsMap.redactCredentials = hide
+        model.settings.broker = 'OFFPAGE77'
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'login OFFPAGE77']
+        model.configPage.sections[0].input << [element: 'input', name: 'mirror', type: 'text', options: ['1', '2'], defaultValue: 'OFFPAGE77']
+        statusRows(rows)
+        when:
+        def result = open()
+        then:
+        result.success
+        result.messages.contains("login ${shown}".toString())
+        result.fields.find { it.name == 'mirror' }.value == shown
+        result.containsKey('pageTextNote') == noted
+        calls*.path.count('/installedapp/statusJson/42') == reads
+        where:
+        label                  | hide  | rows                                                          | shown                       | noted | reads
+        'typed by App Status'  | true  | [[name: 'broker', type: 'password', value: 'OFFPAGE77']]      | '***redacted (password)***' | false | 1
+        'App Status unread'    | true  | null                                                          | 'OFFPAGE77'                 | true  | 1
+        'Hide is off'          | false | [[name: 'broker', type: 'password', value: 'OFFPAGE77']]      | 'OFFPAGE77'                 | false | 0
     }
 
     // App Status as the hub lists it: each setting with its type and stored value.
@@ -1370,6 +1427,44 @@ class NativeFormsSpec extends ToolSpecBase {
         fields.pinCode.value == '***redacted (password)***' && fields.pinCode.redacted
     }
 
+    // Live: a Set Variable "Token" action's position (2) read as a secret, and masked the 2 in unrelated page text.
+    // The page's own app type decides, as hub_get_app_config does; another app's valToken.<n> can hold a real token.
+    @Unroll
+    def "a valToken field on a #label page reads #shown"() {
+        given:
+        model.app.appType = appType
+        model.settings['valToken.1'] = '2'
+        model.configPage.sections[0].input << [element: 'input', name: 'valToken.1', type: 'number', title: 'Token']
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'step 2 of 12']
+        when:
+        def result = open()
+        def field = result.fields.find { it.name == 'valToken.1' }
+        then:
+        result.success
+        field.value == (rule ? '2' : '***redacted (password)***')
+        field.containsKey('redacted') == !rule
+        result.messages.contains(rule ? 'step 2 of 12' : 'step ***redacted (password)*** of 12')
+        where:
+        label          | appType                                  | rule
+        'Rule-5.1'     | [namespace: 'hubitat', name: 'Rule-5.1'] | true
+        'user app'     | [namespace: 'user', name: 'My App']      | false
+        shown = rule ? 'as stored' : 'masked'
+    }
+
+    // Live: a toggle beside a credential holding the same word read as the marker.
+    def "a toggle reads as stored beside a text PIN holding the same word, which stays masked"() {
+        given:
+        model.settings.usePassword = 'true'
+        model.settings.lockPin = 'true'
+        model.configPage.sections[0].input << [element: 'input', name: 'usePassword', type: 'bool', title: 'Use']
+        model.configPage.sections[0].input << [element: 'input', name: 'lockPin', type: 'text', title: 'PIN']
+        when:
+        def fields = open().fields.collectEntries { [(it.name): it] }
+        then:
+        fields.usePassword.value == 'true' && !fields.usePassword.containsKey('redacted')
+        fields.lockPin.value == '***redacted (password)***' && fields.lockPin.redacted == true
+    }
+
     def 'a rule whose local variables cannot be read still returns its form, URL secrets masked, with localVariablesError'() {
         given:
         rulePageWithSecrets()
@@ -1402,6 +1497,8 @@ class NativeFormsSpec extends ToolSpecBase {
         model.configPage.sections[0].input << [element: 'input', name: 'apiKey', type: 'text']
         model.configPage.sections[0].input << [element: 'paragraph', description: 'Current key: FIELDKEY99']
         model.configPage.sections[0].input << [element: 'input', name: 'pickUrl', type: 'enum', options: [['u1': 'http://h/?token=OPTKEY1']]]
+        model.settings.pickKey = 'http://h/?token=KEPT1'
+        model.configPage.sections[0].input << [element: 'input', name: 'pickKey', type: 'enum', options: [['http://h/?token=KEPT1': 'Front']]]
         model.configPage.sections[0].input << [element: 'href', name: 'ext', url: 'http://h/', title: 'Open http://h/?apikey=NAVKEY1']
         when:
         def result = script.toolCallAppForm([appId: 42, steps: [[kind: 'open']], optionsFor: ['devices'], confirm: true])
@@ -1411,6 +1508,8 @@ class NativeFormsSpec extends ToolSpecBase {
         ['DEVKEY1', 'FIELDKEY99', 'OPTKEY1', 'NAVKEY1'].every { !text.contains(it) }
         result.fields.find { it.name == 'devices' }.options.find { it.value == '7' }.label == 'cam http://192.0.2.1/?apikey=***redacted (password)***'
         result.fields.find { it.name == 'pickUrl' }.options == [[value: 'u1', label: 'http://h/?token=***redacted (password)***']]
+        and: "a choice's option key is sent back as it is, so it stays"
+        result.fields.find { it.name == 'pickKey' }.value == 'http://h/?token=KEPT1'
         result.messages.contains('Current key: ***redacted (password)***')
         result.unsupported.contains('Navigation requires a browser: Open http://h/?apikey=***redacted (password)***')
     }
@@ -1503,7 +1602,8 @@ class NativeFormsSpec extends ToolSpecBase {
         def result = submit([:], 'reload||', 'next')
         then:
         result.success
-        calls*.path == ['/installedapp/btn', '/installedapp/configure/json/42/main/edit/next']
+        // The new page types none of the stored settings, so App Status is read for the secrets its text may print.
+        calls*.path == ['/installedapp/btn', '/installedapp/configure/json/42/main/edit/next', '/installedapp/statusJson/42']
     }
 
     def 'HTTP 200 with native configPage error is not successful navigation'() {
