@@ -13,11 +13,11 @@ import java.util.concurrent.ConcurrentHashMap
  * vendored under {@code src/test/resources/mcp-schema/} — the referee for
  * {@code server.McpWireSchemaConformanceSpec}. Provenance and refresh: that folder's README.
  *
- * Why a wrapper document is spliced per type: the MCP schemas have NO root schema. The legacy
- * file is {@code $schema} + {@code definitions}, the modern file is {@code $schema} + {@code $defs};
- * every type is reachable only as a named entry. So {@link #schemaFor} builds
+ * Why a wrapper document is spliced per type: the MCP schemas have NO root schema. Each file is
+ * {@code $schema} + {@code $defs} (draft-07 revisions used {@code definitions}); every type is
+ * reachable only as a named entry. So {@link #schemaFor} builds
  *
- * <pre>{ "$schema": …, "$ref": "#/definitions/InitializeResult", "definitions": { … } }</pre>
+ * <pre>{ "$schema": …, "$ref": "#/$defs/InitializeResult", "$defs": { … } }</pre>
  *
  * from the vendored map verbatim. Every reference stays an internal JSON pointer, so nothing
  * resolves over the network — nor does the meta-schema, which ships inside com.networknt's jar.
@@ -31,8 +31,8 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class McpSchemaValidator {
 
-    /** Published 2025-06-18 schema (draft-07) — the legacy era. */
-    static final String LEGACY_SCHEMA = 'src/test/resources/mcp-schema/2025-06-18/schema.json'
+    /** Published 2025-11-25 schema (2020-12) — the legacy era, the one legacy revision served. */
+    static final String LEGACY_SCHEMA = 'src/test/resources/mcp-schema/2025-11-25/schema.json'
     /** Published 2026-07-28 schema (2020-12) — the modern era. */
     static final String MODERN_SCHEMA = 'src/test/resources/mcp-schema/2026-07-28/schema.json'
 
@@ -42,7 +42,7 @@ class McpSchemaValidator {
 
     /**
      * Validation messages for {@code instance} against the named type in the legacy
-     * (2025-06-18) schema. Empty list == conformant.
+     * (2025-11-25) schema. Empty list == conformant.
      */
     static List<String> legacyErrors(String typeName, Object instance) {
         return errors(LEGACY_SCHEMA, typeName, instance, null)

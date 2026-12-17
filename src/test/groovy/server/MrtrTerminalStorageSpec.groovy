@@ -105,7 +105,7 @@ class MrtrTerminalStorageSpec extends ToolSpecBase {
         when:
         boolean stored = script._mrtrStoreTerminal(stateId, rec,
             [claimId: 'claim-terminal-success', generation: 2], result, false)
-        Map terminal = (atomicStateMap.mrtrRequests as Map)[stateId] as Map
+        Map terminal = (mrtrRecords() as Map)[stateId] as Map
 
         then: 'terminalResult is the sole durable copy of the assembled outcome'
         stored
@@ -151,7 +151,7 @@ class MrtrTerminalStorageSpec extends ToolSpecBase {
         when:
         boolean stored = script._mrtrStoreTerminal(stateId, rec,
             [claimId: 'claim-terminal-error', generation: 3], failure, true)
-        Map terminal = (atomicStateMap.mrtrRequests as Map)[stateId] as Map
+        Map terminal = (mrtrRecords() as Map)[stateId] as Map
 
         then:
         stored
@@ -192,7 +192,7 @@ class MrtrTerminalStorageSpec extends ToolSpecBase {
         when:
         Map outcome = script._mrtrCommitSlice(stateId, rec,
             [claimId: 'claim-terminal-capped', generation: 4], originalArgs, slice) as Map
-        Map terminal = (atomicStateMap.mrtrRequests as Map)[stateId] as Map
+        Map terminal = (mrtrRecords() as Map)[stateId] as Map
 
         then: 'the cap response retains committed outcomes and exact remaining work'
         outcome.outcome == 'terminal'
@@ -249,13 +249,13 @@ class MrtrTerminalStorageSpec extends ToolSpecBase {
         ]
         Map activeBefore = script._mrtrCopyMap(active) as Map
         atomicStateMap.mrtrRequests = [(terminalId): legacyTerminal, active: active]
-        int legacyBytes = JsonOutput.toJson(atomicStateMap.mrtrRequests).getBytes('UTF-8').length
+        int legacyBytes = JsonOutput.toJson(mrtrRecords()).getBytes('UTF-8').length
         int redundantPropertyBytes = JsonOutput.toJson(ledger).getBytes('UTF-8').length + 13
         script._writeStateCacheInvalidate()
 
         when: 'the legacy requestState is safely loaded through the public replay path'
         Map replay = modernCall('hub_call_rule', terminalArgs, terminalId)
-        Map durable = atomicStateMap.mrtrRequests as Map
+        Map durable = mrtrRecords() as Map
         int compactBytes = JsonOutput.toJson(durable).getBytes('UTF-8').length
 
         then: 'replay is unchanged and the original request binding remains durable'

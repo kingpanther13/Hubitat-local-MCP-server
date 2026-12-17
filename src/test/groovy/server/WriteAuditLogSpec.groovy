@@ -216,7 +216,7 @@ class WriteAuditLogSpec extends ToolSpecBase {
         records.every { it.details.target == [name: 'GwVar', type: 'string'] }
     }
 
-    def "a modern continuation write leaves no write records; a modern ordinary write does"() {
+    def "a modern write leaves no write records: every one holds a continuation record that recentWrites lists"() {
         given:
         settingsMap.useGateways = false
         script.metaClass.toolRunRmRule = { Map a -> [success: true, ruleIds: a.ruleId,
@@ -232,13 +232,17 @@ class WriteAuditLogSpec extends ToolSpecBase {
         writeRecords().isEmpty()
 
         when:
-        modernCall('hub_create_variable', [name: 'ModernVar', type: 'string', value: 'v'])
-        def records = writeRecords()
+        def created = modernCall('hub_create_variable', [name: 'ModernVar', type: 'string', value: 'v'])
 
-        then:
-        records*.details*.phase == ['started', 'finished']
-        records.every { it.details.transport == 'modern' }
-        records[1].message.contains('outcome=completed')
+        then: 'it finished in its first request, so it carries no continuation block and nothing was persisted'
+        created.result.resultType == 'complete'
+        !mcpDriver.parseInner(created).containsKey('mrtr')
+        writeRecords().isEmpty()
+        !(atomicStateMap.mrtrRequests instanceof Map) || (atomicStateMap.mrtrRequests as Map).isEmpty()
+
+        and: 'hub_get_info lists both writes, newest first'
+        ((script._mrtrRecentOperations() as List)*.tool as Set) == ['hub_create_variable', 'hub_call_rule'] as Set
+        (script._mrtrRecentOperations() as List).every { it.status == 'finished' && it.success == true }
     }
 
     def "initialize serves the legacy recovery hint and server/discover the modern one"() {
@@ -261,16 +265,14 @@ class WriteAuditLogSpec extends ToolSpecBase {
         legacy.contains('its outcome is uncertain')
         modern.endsWith(script._writeRecoveryHint(true) as String)
         modern.contains('check recentWrites')
-        modern.contains("For every other write, call hub_get_logs(mode='mcp', component='write')")
+        !modern.contains("component='write'")
 
-        when: 'discover under a legacy header, and headerless as a compat probe'
+        when: 'discover under a legacy header'
         String legacyHeader = rpc('server/discover', [:], ['MCP-Protocol-Version': '2025-11-25']).result.instructions
-        String headerless = rpc('server/discover', [:], [:]).result.instructions
 
-        then: 'a legacy header selects the legacy hint; no header keeps the modern one'
+        then: 'a legacy header selects the legacy hint'
         legacyHeader.endsWith(script._writeRecoveryHint(false) as String)
         !legacyHeader.contains('recentWrites')
-        headerless.endsWith(script._writeRecoveryHint(true) as String)
     }
 
     def "tools/list chooses the recovery hint by the request's era on leaves and gateways"() {
@@ -284,7 +286,7 @@ class WriteAuditLogSpec extends ToolSpecBase {
         def gwModern = rpc('tools/list', [:], ['MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/list'])
             .result.tools.collectEntries { [(it.name): it] }
 
-        then: 'a continuation-eligible top-level leaf and a gateway exposing one'
+        then: 'a long-running top-level write and a gateway exposing one'
         ['hub_manage_virtual_device', 'hub_manage_native_rules_and_apps'].every { String n ->
             (gwLegacy[n].description as String).endsWith(legacyHint) &&
                 !(gwLegacy[n].description as String).contains('recentWrites') &&

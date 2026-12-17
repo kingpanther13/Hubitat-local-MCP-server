@@ -76,19 +76,31 @@ def _run_artifact_suffix(env: dict[str, str] | os._Environ[str] = os.environ) ->
 # server/discover advertises, what a modern MCP-Protocol-Version header is checked
 # against, and what a -32022 rejection hands back in data.supported.
 MODERN_PROTOCOL_VERSION = "2026-07-28"
-SUPPORTED_PROTOCOL_VERSIONS = [MODERN_PROTOCOL_VERSION, "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+SUPPORTED_PROTOCOL_VERSIONS = [MODERN_PROTOCOL_VERSION, "2025-11-25"]
+# The request metadata every 2026-07-28 request carries in params._meta: protocolVersion and
+# clientCapabilities are REQUIRED (missing either is 400 + -32602), clientInfo is a SHOULD.
+MODERN_REQUEST_META = {
+    "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSION,
+    "io.modelcontextprotocol/clientCapabilities": {},
+    "io.modelcontextprotocol/clientInfo": {"name": "hubitat-e2e", "version": "1.0"},
+}
 
-# Mirrors initializeProtocolVersions() / defaultProtocolVersion(): the handshake negotiates
-# every supported revision OLDER than the modern era (2026-07-28 or later). 2026-07-28 deleted
-# `initialize`, so a client that reaches it is legacy-era by construction and must never be handed
-# a version it cannot speak. Derived from the transport list above so the two cannot drift;
-# YYYY-MM-DD strings compare correctly as plain strings.
+
+def _with_modern_meta(params: dict | None) -> dict:
+    """A copy of params carrying the required modern _meta; keys a caller set win."""
+    out = dict(params or {})
+    out["_meta"] = {**MODERN_REQUEST_META, **(out.get("_meta") or {})}
+    return out
+
+# Mirrors initializeProtocolVersions() / defaultProtocolVersion(): the handshake negotiates the
+# supported legacy revision. 2026-07-28 deleted `initialize`, so a client that reaches it is
+# legacy-era by construction and must never be handed a version it cannot speak. Derived from the
+# transport list above so the two cannot drift; YYYY-MM-DD strings compare correctly as plain strings.
 INITIALIZE_PROTOCOL_VERSIONS = [v for v in SUPPORTED_PROTOCOL_VERSIONS if v < MODERN_PROTOCOL_VERSION]
 DEFAULT_PROTOCOL_VERSION = INITIALIZE_PROTOCOL_VERSIONS[0]
-# The revision the legacy_protocol group speaks on the wire. 2025-06-18 is the one that made
-# MCP-Protocol-Version REQUIRED on every POST, and it is what the shipping production clients
-# negotiate -- so it is the era gate's real-world case, not merely a supported one.
-LEGACY_PROTOCOL_VERSION = "2025-06-18"
+# The revision the legacy_protocol group speaks on the wire: the one legacy revision the server
+# still supports. Its clients send MCP-Protocol-Version on every request after the handshake.
+LEGACY_PROTOCOL_VERSION = "2025-11-25"
 
 MRTR_MIN_LOGICAL_SECONDS = 10.0
 MRTR_RELAY_LEG_CEILING_SECONDS = 9.5
@@ -770,9 +782,8 @@ class HubitatMcpClient:
             "jsonrpc": "2.0",
             "id": self._request_id,
             "method": method,
+            "params": _with_modern_meta(params),
         }
-        if params is not None:
-            payload["params"] = params
 
         expected_headers = self._modern_headers(payload)
         if headers is None:
@@ -930,7 +941,7 @@ class HubitatMcpClient:
         """Use the stateless 2026-07-28 connection/capability entry point."""
         return self._send("server/discover")
 
-    def raw_request(self, payload: Any, headers: dict | None = None) -> requests.Response:
+    def raw_request(self, payload: Any, headers: dict | None = None, *, meta: bool = True) -> requests.Response:
         """POST a raw JSON-RPC body (single object, batch array, or notification)
         and return the raw requests.Response — no result-unwrapping, no
         error-raising. Retries transient 5xx/network flake like _send. Used by
@@ -942,9 +953,8 @@ class HubitatMcpClient:
         Omitting it derives the 2026-07-28 MCP-Protocol-Version / Mcp-Method /
         Mcp-Name headers from the single message. A batch therefore must provide its
         explicit modern routing headers. The cloud relay forwards these headers and
-        preserves the hub's status code, both probe-verified. Do NOT send an `Origin`
-        here: Origin handling is covered by the Spock matrix only, so the suite's own
-        hub connection can never depend on it.
+        preserves the hub's status code, both probe-verified. A single modern request gets
+        the required params._meta unless `meta=False` (the missing-metadata negative test).
         """
         if headers is None:
             assert isinstance(payload, dict), (
@@ -960,6 +970,9 @@ class HubitatMcpClient:
                 "raw E2E requests may use only 2026-07-28 or an unsupported-version "
                 "negative control; headerless and legacy revisions are forbidden"
             )
+        if (meta and isinstance(payload, dict) and payload.get("id") is not None
+                and headers.get("MCP-Protocol-Version") == MODERN_PROTOCOL_VERSION):
+            payload = {**payload, "params": _with_modern_meta(payload.get("params"))}
         time.sleep(REQUEST_GAP_SECONDS)   # same optional pacing as _send (see the limiter note there)
         last_exc: Exception | None = None
         for attempt in range(3):
@@ -1212,8 +1225,8 @@ class LegacyEraClient:
 
     Deliberately NOT a HubitatMcpClient subclass, and deliberately without any of its
     conveniences (gateway auto-routing, MRTR continuation, op timings, catalog maps).
-    The endpoint serves two eras and every currently shipping production client speaks
-    the legacy one, so the only way to keep proving that half of the contract is to put
+    The endpoint serves two eras and many shipping clients still speak the legacy
+    one (2025-11-25), so the only way to keep proving that half of the contract is to put
     the 2025 wire shape on the wire verbatim. Use it ONLY inside the legacy_protocol
     group -- the rest of the suite rides 2026-07-28 by contract (HubitatMcpClient._send
     asserts its own headers to keep it that way).
@@ -1224,8 +1237,8 @@ class LegacyEraClient:
         sent them would not be a legacy client, and the server must never require them
         of one.
       - MCP-Protocol-Version carries what `initialize` negotiated (REQUIRED on every POST
-        since 2025-06-18), which is never the modern revision. Before the handshake the
-        requests are headerless, which is what a pre-2025-06-18 client sends.
+        after the handshake), which is never the modern revision. Only the handshake itself
+        is headerless; the server refuses any other headerless request.
       - No params._meta protocol stamping.
       - Results are read VERBATIM and never expected to carry resultType: jsonRpcResult
         stamps it only on modern-era requests, because a legacy client parses an empty
@@ -5207,9 +5220,10 @@ class TestRunner:
                 self.created_device_dnis.append(found_dni)
         assert result.get("success") or result.get("id") or result.get("deviceId") or dni, \
             f"create virtual device failed: {result}"
-        assert result.get("mrtr", {}).get("continued") is True, f"Virtual-device creation bypassed MRTR: {result}"
-        # The first request reserves, claims and runs the write; a fast one completes there,
-        # so a client that never echoes requestState still gets the result.
+        # The first request reserves, claims and runs the write; a fast one completes there with
+        # the tool's own result and no continuation block, so a client that never echoes
+        # requestState still gets it.
+        assert "mrtr" not in result, f"a one-request create must carry no continuation block: {result}"
         assert create_rounds == 0, (
             "a fast virtual-device create should complete in its first request, saw "
             f"{create_rounds} continuation round(s)")
@@ -18444,7 +18458,7 @@ def updated() {}
     @test("developer_mode")
     def test_t221_update_mcp_settings_ui_only_rejection(self) -> None:
         """T221: refuses the UI-only settings, and writes any other setting the app's pages show."""
-        for key, value in (("enableWrite", False), ("enforceOriginValidation", False)):
+        for key, value in (("enableWrite", False), ("additionalAllowedOrigins", "evil.example")):
             try:
                 self.client.call_tool("hub_manage_mcp", {
                     "tool": "hub_update_mcp_settings",
@@ -20485,9 +20499,8 @@ def updated() {}
     # and preserves the hub's status code, so the HTTP-status half of the contract is only
     # provable here.
     #
-    # Origin validation is deliberately NOT exercised here in any form: sending an Origin
-    # header to the test hub risks the suite's own connection to it, so that contract lives
-    # entirely in the Spock matrix.)
+    # Origin: one request with a foreign Origin proves the live 403. No other request sends an
+    # Origin, so the suite's own connection never depends on the check.)
     # -----------------------------------------------------------------------
 
     @test("protocol")
@@ -20632,6 +20645,23 @@ def updated() {}
         assert "Mcp-Method" in err.get("message", ""), \
             f"the message must name the offending header: {err.get('message')!r}"
 
+        # Every modern request carries params._meta protocolVersion + clientCapabilities:
+        # without them it is malformed, 400 + -32602, and never dispatched.
+        bare = self.client.raw_request(
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            headers={"MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/list"}, meta=False)
+        assert bare.status_code == 400 and (bare.json().get("error") or {}).get("code") == -32602, \
+            f"a modern request without _meta must be 400 + -32602: {bare.status_code} {bare.text[:300]!r}"
+
+        # A present Origin naming no known identity is refused with 403 (DNS-rebinding guard).
+        # Only this request is refused: the suite's own requests send no Origin.
+        foreign = self.client.raw_request(
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}},
+            headers={"MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/list",
+                     "Origin": "https://e2e-foreign-origin.invalid"})
+        assert foreign.status_code == 403, \
+            f"a foreign Origin must be refused with 403: {foreign.status_code} {foreign.text[:300]!r}"
+
     @test("protocol")
     def test_modern_tools_call_requires_matching_mcp_name(self) -> None:
         """Mcp-Name mirrors params.name and is REQUIRED on tools/call. A missing one is a
@@ -20730,6 +20760,13 @@ def updated() {}
         assert data.get("requested") == "2099-01-01", f"data.requested wrong: {data!r}"
         assert data.get("supported") == SUPPORTED_PROTOCOL_VERSIONS, \
             f"data.supported must be the live supported list {SUPPORTED_PROTOCOL_VERSIONS}, got: {data.get('supported')!r}"
+        # The revisions before 2025-11-25 are no longer served either.
+        dropped = self.client.raw_request(
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            headers={"MCP-Protocol-Version": "2025-06-18", "Mcp-Method": "tools/list"},
+        )
+        assert dropped.status_code == 400 and (dropped.json().get("error") or {}).get("code") == -32022, \
+            f"2025-06-18 must be refused as unsupported: {dropped.status_code} {dropped.text[:300]!r}"
 
     @test("protocol")
     def test_modern_unknown_method_returns_404(self) -> None:
@@ -20913,9 +20950,9 @@ def updated() {}
     # -----------------------------------------------------------------------
     # GROUP 14: legacy_protocol (the OTHER era, over the live relay).
     #
-    # Every test above rides 2026-07-28, but every currently shipping production client
-    # speaks the LEGACY era: it negotiates 2025-06-18 / 2025-11-25 through `initialize`
-    # and sends MCP-Protocol-Version with NO Mcp-Method / Mcp-Name. The endpoint splits
+    # Every test above rides 2026-07-28, but many shipping clients still speak the LEGACY
+    # era: they negotiate 2025-11-25 through `initialize` and send MCP-Protocol-Version with
+    # NO Mcp-Method / Mcp-Name. The endpoint splits
     # the eras on that header's VALUE, never its presence -- reading presence as "modern"
     # would 400 every one of those clients -- and the legacy branch has its own dispatcher
     # (handleToolsCallLegacy) with its own write-lease accounting. None of it is reachable
@@ -21004,6 +21041,25 @@ def updated() {}
         assert capped.get("protocolVersion") == DEFAULT_PROTOCOL_VERSION, \
             (f"initialize must negotiate {MODERN_PROTOCOL_VERSION} DOWN to "
              f"{DEFAULT_PROTOCOL_VERSION}, got {capped.get('protocolVersion')!r}")
+        # A dropped revision negotiates to the one legacy revision still served.
+        dropped = legacy.initialize("2025-06-18")
+        assert dropped.get("protocolVersion") == LEGACY_PROTOCOL_VERSION, \
+            f"initialize must negotiate 2025-06-18 to {LEGACY_PROTOCOL_VERSION}: {dropped.get('protocolVersion')!r}"
+
+        # Only the handshake runs without a version header: a headerless tools/call never
+        # selects legacy execution, and a legacy header over a body that declares the modern
+        # revision is refused rather than run as legacy.
+        call = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "hub_get_info", "arguments": {}}}
+        headerless = LegacyEraClient(self.client, verbose=self.verbose)
+        conflicting = LegacyEraClient(self.client, verbose=self.verbose)
+        conflicting.protocol_version = LEGACY_PROTOCOL_VERSION
+        for label, probe, body in (
+                ("headerless tools/call", headerless, call),
+                ("legacy header + modern _meta", conflicting,
+                 {**call, "params": _with_modern_meta(call["params"])})):
+            resp = probe._post(body, replay_safe=True)
+            assert resp.status_code == 400 and (resp.json().get("error") or {}).get("code") == -32020, \
+                f"{label} must be refused with 400 + -32020: {resp.status_code} {resp.text[:300]!r}"
 
     @test("legacy_protocol")
     def test_legacy_read_carries_no_result_type(self) -> None:

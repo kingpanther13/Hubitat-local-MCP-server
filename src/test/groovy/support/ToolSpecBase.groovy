@@ -9,4 +9,13 @@ package support
  * place to add tool-test-specific helpers later.
  */
 abstract class ToolSpecBase extends HarnessSpec {
+
+    /**
+     * Every MRTR continuation record the server holds, in memory and durable. A record reaches
+     * {@code atomicState.mrtrRequests} only once its requestState has been handed to a client
+     * (reads never), so a spec about record contents reads them here.
+     */
+    protected Map mrtrRecords() {
+        return script._writeStateMapLocked('mrtrRequests') as Map
+    }
 }

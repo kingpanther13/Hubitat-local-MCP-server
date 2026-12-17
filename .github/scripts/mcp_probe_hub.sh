@@ -21,11 +21,12 @@ set -uo pipefail   # deliberately NOT -e: one failed section must not hide the r
 
 : "${MCP_URL:?MCP_URL env var required}"
 : "${WATCHDOG_URL:?WATCHDOG_URL env var required}"
+source "$(dirname "${BASH_SOURCE[0]}")/mcp_modern.sh"
 
 mcp_text() { # $1 endpoint url, $2 rpc json -> prints result text ('' on failure); retries x3
   local url="$1" rpc="$2" resp text attempt
   for attempt in 1 2 3; do
-    resp=$(curl -sS --max-time 60 -X POST "$url" -H "Content-Type: application/json" --data-binary "$rpc" 2>/dev/null)
+    resp=$(modern_post "$url" "$rpc" -sS --max-time 60 2>/dev/null)
     text=$(printf '%s' "$resp" | jq -r '.result.content[0].text // empty' 2>/dev/null)
     if [ -n "$text" ]; then
       printf '%s' "$text"
@@ -132,8 +133,7 @@ wedge_check_switch() { # $1 check label, $2 device id
   val=$(printf '%s' "$cur" | jq -r '.attributes[]? | select(.name == "switch") | .value // empty' 2>/dev/null)
   echo "[$label] device ${did} current switch: ${val:-${cur:0:300}}"
   if [ "$val" = "on" ]; then target="off"; else target="on"; fi
-  curl -sS --max-time 30 -X POST "$MCP_URL" -H "Content-Type: application/json" \
-    --data-binary "$(tool_rpc hub_call_device_command "{\"deviceId\":\"${did}\",\"command\":\"${target}\"}")" >/dev/null
+  modern_post "$MCP_URL" "$(tool_rpc hub_call_device_command "{\"deviceId\":\"${did}\",\"command\":\"${target}\"}")" -sS --max-time 30 >/dev/null
   section "[$label] poll device ${did} -> ${target} (waitFor.timedOut=true = wedged)" "$MCP_URL" \
     "$(tool_rpc hub_get_device "{\"deviceId\":\"${did}\",\"waitFor\":{\"attribute\":\"switch\",\"expectedValue\":\"${target}\",\"timeoutMs\":4000}}")"
 }
@@ -162,8 +162,7 @@ if [ -n "$THERMO_ID" ]; then
   SP_VAL=$(printf '%s' "$CUR_SP" | jq -r '.attributes[]? | select(.name == "heatingSetpoint") | .value // empty' 2>/dev/null | cut -d. -f1)
   echo "[C: non-MCP thermostat] device ${THERMO_ID} current heatingSetpoint: ${SP_VAL:-${CUR_SP:0:300}}"
   if [ "$SP_VAL" = "69" ]; then SP_TARGET="68"; else SP_TARGET="69"; fi
-  curl -sS --max-time 30 -X POST "$MCP_URL" -H "Content-Type: application/json" \
-    --data-binary "$(tool_rpc hub_call_device_command "{\"deviceId\":\"${THERMO_ID}\",\"command\":\"setHeatingSetpoint\",\"parameters\":[\"${SP_TARGET}\"]}")" >/dev/null
+  modern_post "$MCP_URL" "$(tool_rpc hub_call_device_command "{\"deviceId\":\"${THERMO_ID}\",\"command\":\"setHeatingSetpoint\",\"parameters\":[\"${SP_TARGET}\"]}")" -sS --max-time 30 >/dev/null
   section "[C: non-MCP thermostat] poll heatingSetpoint -> ${SP_TARGET} (waitFor.timedOut=true = wedged)" "$MCP_URL" \
     "$(tool_rpc hub_get_device "{\"deviceId\":\"${THERMO_ID}\",\"waitFor\":{\"attribute\":\"heatingSetpoint\",\"expectedValues\":[\"${SP_TARGET}\",\"${SP_TARGET}.0\"],\"timeoutMs\":4000}}")"
 else
@@ -178,8 +177,7 @@ if [ -n "$FRESH_ID" ]; then
   echo "[D: fresh MCP child] created device ${FRESH_ID} (DNI ${FRESH_DNI})"
   wedge_check_switch "D: fresh MCP child" "$FRESH_ID"
   if [ -n "$FRESH_DNI" ]; then
-    curl -sS --max-time 30 -X POST "$MCP_URL" -H "Content-Type: application/json" \
-      --data-binary "$(tool_rpc hub_manage_virtual_device "{\"action\":\"delete\",\"deviceNetworkId\":\"${FRESH_DNI}\",\"confirm\":true}")" >/dev/null
+    modern_post "$MCP_URL" "$(tool_rpc hub_manage_virtual_device "{\"action\":\"delete\",\"deviceNetworkId\":\"${FRESH_DNI}\",\"confirm\":true}")" -sS --max-time 30 >/dev/null
     echo "[D] fresh device deleted"
   fi
 else

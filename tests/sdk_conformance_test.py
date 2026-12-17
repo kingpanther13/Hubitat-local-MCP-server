@@ -370,6 +370,61 @@ class ModernScenarios:
                   f"from the served contract: {summary['capacity_excused']}")
 
 
+LEGACY_PROTOCOL_VERSION = "2025-11-25"
+
+
+class LegacyScenarios:
+    """The official SDK in its legacy mode: the 2025-11-25 handshake, catalog and a read.
+
+    A separate client and trace from the modern scenarios, so the modern header contract
+    never sees these POSTs."""
+
+    def __init__(self, config: dict, trace: RequestTrace) -> None:
+        self.config = config
+        self.trace = trace
+        self.results: list[tuple[str, bool, str]] = []
+
+    async def run_all(self, client: Client, modern_names: set[str]) -> bool:
+        runner = ModernScenarios(self.config, self.trace)
+        await runner._run(f"legacy-mode Client negotiates {LEGACY_PROTOCOL_VERSION} through initialize",
+                          lambda: self._connection(client))
+        await runner._run("legacy tools/list serves the same catalog as the modern one",
+                          lambda: self._list_tools(client, modern_names))
+        await runner._run("a legacy tools/call (hub_get_info) is served on the legacy era",
+                          lambda: self._call_tool(client))
+        await runner._run("every legacy SDK POST was answered 200/202",
+                          lambda: self._served())
+        self.results = runner.results
+        return all(ok for _, ok, _ in self.results)
+
+    async def _connection(self, client: Client) -> None:
+        assert client.protocol_version == LEGACY_PROTOCOL_VERSION, (
+            f"legacy Client negotiated {client.protocol_version!r}, expected {LEGACY_PROTOCOL_VERSION!r}"
+        )
+        assert LEGACY_PROTOCOL_VERSION in self.config["supported_versions"], (
+            f"{LEGACY_PROTOCOL_VERSION} must be an advertised version: {self.config['supported_versions']}"
+        )
+
+    async def _list_tools(self, client: Client, modern_names: set[str]) -> None:
+        names = {t.name for t in (await client.list_tools(cache_mode="refresh")).tools}
+        assert names and names == modern_names, (
+            f"legacy and modern catalogs differ: legacy-only={sorted(names - modern_names)}, "
+            f"modern-only={sorted(modern_names - names)}"
+        )
+
+    async def _call_tool(self, client: Client) -> None:
+        result = await client.call_tool("hub_get_info", {})
+        payload = _tool_payload(result, "legacy hub_get_info")
+        era = ((payload.get("mcpClient") or {}).get("client") or {}).get("era")
+        assert era == "legacy", f"a {LEGACY_PROTOCOL_VERSION} tools/call must be served as legacy, saw era={era!r}"
+
+    async def _served(self) -> None:
+        posts = self.trace.posts()
+        bad = sorted({p.get("status") for p in posts if p.get("status") not in (200, 202)}, key=str)
+        assert posts and not bad, f"legacy SDK POSTs answered {bad}"
+        assert not any(p.get("mcp_method") for p in posts), "a legacy-mode POST carried the modern Mcp-Method header"
+
+
 def _tool_payload(result: CallToolResult, operation: str) -> dict[str, Any]:
     """Return a successful terminal JSON-object tool payload from the v2 model."""
     assert isinstance(result, CallToolResult), (
@@ -666,13 +721,22 @@ async def _main_async(config: dict) -> int:
             mrtr = ModernMrtrScenario(config, trace)
             mrtr_ok = await mrtr.run(modern_client)
             headers_ok = await scenarios.run_modern_header_contract()
+            modern_names = {t.name for t in (await modern_client.list_tools(cache_mode="refresh")).tools}
+    # The SDK's own legacy mode, on its own client and trace: the 2025-11-25 era end to end.
+    legacy_trace = RequestTrace()
+    async with build_http_client(legacy_trace) as legacy_http:
+        async with Client(
+            streamable_http_client(config["endpoint"], http_client=legacy_http), mode="legacy", cache=None,
+        ) as legacy_client:
+            legacy = LegacyScenarios(config, legacy_trace)
+            legacy_ok = await legacy.run_all(legacy_client, modern_names)
 
-    results = scenarios.results + ([mrtr.result] if mrtr.result else [])
+    results = scenarios.results + ([mrtr.result] if mrtr.result else []) + legacy.results
     passed = sum(1 for _, good, _ in results if good)
     total = len(results)
     print(f"\n{'=' * 60}\nSDK conformance: {passed}/{total} scenarios passed "
           f"(mcp=={pinned_sdk_version()})\n{'=' * 60}")
-    ok = scenarios_ok and mrtr_ok and headers_ok
+    ok = scenarios_ok and mrtr_ok and headers_ok and legacy_ok
     if not ok:
         for name, good, err in results:
             if not good:

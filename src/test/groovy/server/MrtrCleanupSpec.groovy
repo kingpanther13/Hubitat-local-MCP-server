@@ -63,14 +63,14 @@ class MrtrCleanupSpec extends ToolSpecBase {
         then:
         jobs()*.getAt(0) == [600, 30]
         jobs().every { it[2].overwrite == true }
-        atomicStateMap.mrtrRequests.read.terminalResult.__slowReadReplay
+        mrtrRecords().read.terminalResult.__slowReadReplay
 
         when: 'only the scheduled callback runs after the read expiry'
         NOW_OVERRIDE.set({ at + 30000L })
         script.runMrtrCleanup()
 
         then:
-        atomicStateMap.mrtrRequests.keySet() == ['write', 'later'] as Set
+        mrtrRecords().keySet() == ['write', 'later'] as Set
         jobs().last()[0] == 570
 
         when: 'the remaining expiries pass with no requests'
@@ -80,7 +80,7 @@ class MrtrCleanupSpec extends ToolSpecBase {
         script._mrtrEnsureCleanupScheduled()
 
         then:
-        atomicStateMap.mrtrRequests.isEmpty()
+        mrtrRecords().isEmpty()
         jobs().size() == scheduled
     }
 
@@ -119,7 +119,7 @@ class MrtrCleanupSpec extends ToolSpecBase {
         mcpDriver.parseResponseJson().result instanceof Map
         jobs().size() == 1
         jobs().first()[0] == 1
-        atomicStateMap.mrtrRequests.containsKey('old')
+        mrtrRecords().containsKey('old')
 
         when: 'initialize has unscheduled the prior job'
         script._mrtrEnsureCleanupScheduled(true)
@@ -165,7 +165,7 @@ class MrtrCleanupSpec extends ToolSpecBase {
         script.runMrtrCleanup()
 
         then:
-        atomicStateMap.mrtrRequests.active == active
+        mrtrRecords().active == active
         (scriptStaticField('MRTR_WORK_ITEMS') as Map).containsKey('live')
         paths.isEmpty()
         jobs().isEmpty()
@@ -188,7 +188,7 @@ class MrtrCleanupSpec extends ToolSpecBase {
         script.runMrtrCleanup()
 
         then:
-        atomicStateMap.mrtrRequests.isEmpty()
+        mrtrRecords().isEmpty()
         (scriptStaticField('MRTR_WORK_ITEMS') as Map).isEmpty()
         paths == ['/installedapp/forcedelete/77/quiet']
     }
@@ -228,7 +228,7 @@ class MrtrCleanupSpec extends ToolSpecBase {
         script.runMrtrCleanup()
 
         then:
-        atomicStateMap.mrtrRequests.isEmpty()
+        mrtrRecords().isEmpty()
         paths == ['/installedapp/forcedelete/77/quiet']
     }
 
@@ -253,7 +253,7 @@ class MrtrCleanupSpec extends ToolSpecBase {
         then:
         peer.getConfiguredLogLevel() == 'error'
         attempts == 1
-        atomicStateMap.mrtrRequests.containsKey('saved')
+        mrtrRecords().containsKey('saved')
         errors.size() == 1
         errors.first().entry.level == 'error'
         errors.first().entry.component == 'mrtr'
@@ -284,7 +284,7 @@ class MrtrCleanupSpec extends ToolSpecBase {
         script.runMrtrCleanup()
 
         then:
-        atomicStateMap.mrtrRequests.keySet() == ['later'] as Set
+        mrtrRecords().keySet() == ['later'] as Set
         jobs().last()[0] == 570
 
         when: 'the rearmed callback runs without intervening request traffic'
@@ -292,7 +292,7 @@ class MrtrCleanupSpec extends ToolSpecBase {
         script.runMrtrCleanup()
 
         then:
-        atomicStateMap.mrtrRequests.isEmpty()
+        mrtrRecords().isEmpty()
     }
 
     def 'a missed expiry callback is rearmed by read traffic after its grace interval'() {

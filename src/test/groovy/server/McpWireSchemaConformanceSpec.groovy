@@ -42,7 +42,7 @@ class McpWireSchemaConformanceSpec extends ToolSpecBase {
     }
 
     // ---------------------------------------------------------------------
-    // Legacy era — the published 2025-06-18 schema
+    // Legacy era — the published 2025-11-25 schema
     // ---------------------------------------------------------------------
 
     def "a legacy initialize response conforms to InitializeResult and the JSONRPCResponse envelope"() {
@@ -445,17 +445,15 @@ class McpWireSchemaConformanceSpec extends ToolSpecBase {
 
     @Unroll
     def "a legacy ping result conforms to EmptyResult under a STRICT unknown-key parse (#era)"() {
-        // THE regression this leg exists for. The published draft-07 Result carries
+        // THE regression this leg exists for. The published Result carries
         // additionalProperties: {} and accepts anything, so plain conformance proves little
         // here -- but the MCP TypeScript SDK parses an empty result with
         // ResultSchema.strict(), which REJECTS unknown keys, so stamping the modern
         // resultType onto a legacy ping breaks every keepalive on a real client.
         // legacyStrictErrors reproduces that parse from the SAME vendored definitions.
         //
-        // Both header shapes, because the era gate keys on the header's VALUE: a headerless
-        // request is the pre-2025-06-18 client, but the clients #365 actually broke SEND
-        // MCP-Protocol-Version on every POST (required since 2025-06-18) -- so the
-        // header-bearing case is the deployed one and headerless alone would not cover it.
+        // The clients #365 actually broke SEND MCP-Protocol-Version on every POST, so the
+        // legacy-versioned request is the deployed case.
         when:
         def response = dispatch([jsonrpc: '2.0', id: 12, method: 'ping', params: [:]], headers)
 
@@ -467,7 +465,6 @@ class McpWireSchemaConformanceSpec extends ToolSpecBase {
 
         where:
         era                            | headers
-        'headerless'                   | null
         'legacy MCP-Protocol-Version'  | ['MCP-Protocol-Version': '2025-11-25']
     }
 
