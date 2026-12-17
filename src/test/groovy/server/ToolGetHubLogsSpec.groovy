@@ -998,6 +998,13 @@ class ToolGetHubLogsSpec extends ToolSpecBase {
         then: '5 valid + 2 unparseable = 7 total entries returned'
         result.entries.size() == 7
         result.timeFilterUnparseable == 2
+
+        when: 'the same window as a summary'
+        def summary = script.toolGetHubLogs([since: '2024-01-15T00:00:00Z', summary: true])
+
+        then: 'its counts include the 2 rows and say so'
+        summary.matched == 7
+        summary.timeFilterUnparseable == 2
     }
 
     def "timeFilterUnparseable is absent from response when no time filter is active"() {
@@ -1257,13 +1264,13 @@ class ToolGetHubLogsSpec extends ToolSpecBase {
         page1.entries.size() == 100
         page1.total == 300               // rows read
         page1.matched == 300             // rows that passed the (absent) filters; limit then keeps 150
-        page1.nextCursor == '100'
+        page1.nextCursor ==~ /100@\d+\.\d+/   // past pages carry the newest row's time and how many rows had it
 
         when: 'last page within the limit pool'
-        def page2 = script.toolGetHubLogs([limit: 150, cursor: '100'])
+        def page2 = script.toolGetHubLogs([limit: 150, cursor: page1.nextCursor])
 
-        then:
-        page2.entries.size() == 50
+        then: 'candidates 101-150, newest first'
+        page2.entries*.message == (199..150).collect { "msg ${it}".toString() }
         !page2.containsKey('nextCursor')
     }
 

@@ -2924,7 +2924,7 @@ class TestRunner:
 
     # DISABLED (kept for future use, not deleted): when this test was written its flat tools/list
     # 504'd on every run, ~342s each, at about 119 KB, probably by escaping past the relay's
-    # 128,000-byte limit. The catalog is now about 111 KB (120 KB escaped) and
+    # limit. The catalog is now about 117 KB (127 KB escaped) and
     # test_metadata_after_mode_switch reads it over the relay; the unit lane builds, measures and
     # marker-checks it on every push, and test_flat_leaf_dispatch_still_works proves flat leaf
     # dispatch without flipping the hub. Re-enable by restoring the @test decorator below.
@@ -9449,6 +9449,39 @@ def updated() {}
         assert isinstance(result.get("entries"), list), f"scheduled jobs read: {result}"
         return result["entries"]
 
+    def _delete_owner_jobs(self, args: dict) -> dict:
+        """hub_delete_logs for every job of one app or device. A Logs page read still in progress sends
+        nothing and asks for a prompt repeat, so the call is repeated then; a refusal is returned as
+        success:false with its text. A delete that was sent but whose jobs list could not be read back
+        is never sent again: the owner's jobs list is polled read-only until it is empty, and the result
+        is marked confirmedByReadBack, with the result's jobIdsBefore (the jobs the delete targeted) as its
+        deletedJobIds. A delete whose own request failed (requestError) is returned as it is: an empty list
+        does not prove it worked."""
+        result: dict = {}
+        for _ in range(5):
+            try:
+                result = self.client.call_tool("hub_manage_logs", {"tool": "hub_delete_logs", "args": args})
+            except McpToolError as exc:
+                result = {"success": False, "error": str(exc), **_tool_error_payload(exc)}
+            if "still in progress" not in str(result.get("error", "")) or "was sent" in str(result.get("error", "")):
+                break
+            time.sleep(2)
+        if "was sent" in str(result.get("error", "")) and not result.get("requestError"):
+            owner = {k: str(args[k]) for k in ("appId", "deviceId") if k in args}
+            for _ in range(10):
+                time.sleep(3)
+                try:
+                    listed = self.client.call_tool("hub_read_diagnostics", {
+                        "tool": "hub_get_logs", "args": {"mode": "scheduledJobs", **owner}})
+                except McpToolError:
+                    continue
+                if isinstance(listed.get("entries"), list) and not listed["entries"]:
+                    print(f"    owner delete confirmed by read-back: {result.get('error')}")
+                    return {"success": True, "confirmedByReadBack": True, "deletedJobIds": result.get("jobIdsBefore"),
+                            "remainingJobIds": [], "sent": result}
+            raise AssertionError(f"the owner's jobs were still listed 30 s after the delete was sent: {result}")
+        return result
+
     @test("native_apps")
     def test_periodic_trigger_deletion_preserves_other_rows(self) -> None:
         # A Periodic Schedule trigger built through the native form (no document contract exists for
@@ -9505,6 +9538,12 @@ def updated() {}
             relisted = self._logs_jobs(app_id)
             assert [job["id"] for job in relisted] == [job["id"] for job in owned], \
                 f"after a no-such-job delete the Logs page must be re-read: {relisted}"
+            # Every job of the rule at once: the result names what went, read back from the jobs list.
+            listed_ids = [job["id"] for job in relisted]
+            cleared = self._delete_owner_jobs({"mode": "scheduledJobs", "appId": str(app_id), "confirm": True})
+            assert cleared.get("success") is True and sorted(cleared.get("deletedJobIds") or []) == sorted(listed_ids) \
+                and cleared.get("remainingJobIds") == [], f"deleting every job of rule {app_id}: {cleared}"
+            assert not self._logs_jobs(app_id), "a job of the rule is still listed after deleting all of them"
             deleted = self._rm_update(app_id, [native_delete("trigger", periodic.pop())])
             assert deleted["document"]["triggers"] == before["triggers"] and deleted["document"]["actions"] == before["actions"], deleted
             assert not deleted["scheduledJobs"] and deleted["eventSubscriptions"], deleted
@@ -15750,10 +15789,10 @@ def updated() {}
                             and 99000 < (band.get("estimatedBytes") or 0) < 120000, \
                             f"a 28000-backslash chunk was not held to the 99,000-byte cap: {band}"
                         # The cloud relay escapes the body once more (eight bytes a backslash), so 24000 is under
-                        # 99,000 on the wire but over the relay's 128,000; 15000 stays under both and arrives.
+                        # 99,000 on the wire but over the relay limit of 127,500; 15000 stays under both and arrives.
                         relay = self.client.call_tool("hub_read_file", {"fileName": escaped, "length": 24000})
-                        assert relay.get("responseTooLarge") is True and relay.get("sizeLimitBytes") == 128000, \
-                            f"a 24000-backslash chunk was not held to the relay's 128,000-byte limit: {relay}"
+                        assert relay.get("responseTooLarge") is True and relay.get("sizeLimitBytes") == 127500, \
+                            f"a 24000-backslash chunk was not held to the relay's 127,500-byte limit: {relay}"
                         fits = self.client.call_tool("hub_read_file", {"fileName": escaped, "length": 15000})
                         assert fits.get("success") is True and fits.get("chunkLength") == 15000, \
                             f"a 15000-character chunk of backslashes did not fit the relay: {({k: fits.get(k) for k in ('success', 'chunkLength', 'responseTooLarge')})}"
@@ -16103,6 +16142,8 @@ def updated() {}
         assert isinstance(result.get("freeMemoryKB"), int), f"freeMemoryKB must be a number: {result.get('freeMemoryKB')!r}"
         assert isinstance(result.get("databaseSizeMB"), int) and "databaseSizeKB" not in result, \
             f"database size must be databaseSizeMB, a number: {result.get('databaseSizeMB')!r}"
+        assert isinstance(result.get("databaseAlertThresholdMB"), int), \
+            f"databaseAlertThresholdMB must be the hub's threshold, a number: {result.get('databaseAlertThresholdMB')!r}"
         assert isinstance(result.get("mcpDeviceCount"), int), f"mcpDeviceCount must be a number: {result.get('mcpDeviceCount')!r}"
         # Client identity is derived from THIS request and nothing is persisted, so the record
         # handed back describes the very call that fetched it. Shape only here -- the
@@ -16783,9 +16824,24 @@ def updated() {}
         cur = res.get("current") or {}
         assert isinstance(cur.get("freeMemoryKB"), int) and isinstance(cur.get("databaseSizeMB"), int), \
             f"current readings must be numbers, database size in MB: {cur}"
+        for key in ("cpuLoad1min", "cpuLoad5min", "cpuLoad15min", "cpuCount", "databaseAlertThresholdMB"):
+            assert isinstance(cur.get(key), (int, float)) and not isinstance(cur.get(key), bool), \
+                f"current.{key} must be a number: {cur.get(key)!r}"
+        size, limit = cur.get("databaseSizeMB"), cur.get("databaseAlertThresholdMB")
+        if isinstance(size, int) and isinstance(limit, int):
+            assert ("databaseWarning" in cur) == (size > limit), \
+                f"databaseWarning must appear exactly when {size} MB is over the {limit} MB threshold: {cur.get('databaseWarning')!r}"
+        assert "tableRowCounts" not in res, "tableRowCounts must be absent without includeTableRowCounts=true"
         trends = res.get("trends") or []
         if not trends:
             assert "recordSnapshot=true" in str(res.get("trendNote")), f"an empty trend must say why: {res.get('trendNote')!r}"
+        tables = self.client.call_tool("hub_manage_diagnostics", {
+            "tool": "hub_get_metrics", "args": {"includeTableRowCounts": True}})
+        rows = tables.get("tableRowCounts")
+        assert isinstance(rows, list) and rows, f"includeTableRowCounts=true must list the tables: {rows!r}"
+        assert all(set(r) == {"name", "sizeBytes", "rows"} and isinstance(r["rows"], int) and r["rows"] > 0
+                   and isinstance(r["sizeBytes"], int) for r in rows), f"table rows malformed: {rows[:5]!r}"
+        assert isinstance(tables.get("tablesEmpty"), int), f"tablesEmpty must be a count: {tables.get('tablesEmpty')!r}"
 
     @test("system_tools")
     def test_get_memory_history(self) -> None:
@@ -16950,9 +17006,16 @@ def updated() {}
                 "args": {"mode": "scheduledJobs", "cursor": cursor, "pageSize": page_size},
             })
             assert page["count"] == len(page["entries"]) and page["count"] <= page_size, f"page {pages}: {page}"
-            same_snapshot = same_snapshot and (page.get("snapshot") or {}).get("fetchedAt") == fetched_at
+            page_at = (page.get("snapshot") or {}).get("fetchedAt")
+            assert (page.get("snapshotChanged") is True) == (page_at != fetched_at), f"page {pages} at {page_at}, first at {fetched_at}: {page}"
+            same_snapshot = same_snapshot and page_at == fetched_at
             seen.extend(page["entries"])
             cursor = page.get("nextCursor")
+        # A page that does not come from the first page's read says so; a cursor from a read long gone proves it.
+        assert "snapshotChanged" not in first, first
+        stale = self.client.call_tool("hub_manage_logs", {
+            "tool": "hub_get_logs", "args": {"mode": "scheduledJobs", "cursor": "0@1", "pageSize": page_size}})
+        assert stale.get("snapshotChanged") is True and "start again with cursor ''" in (stale.get("note") or ""), stale
         if same_snapshot:
             assert len(seen) == first["matched"], f"pages summed to {len(seen)} jobs but matched is {first['matched']}"
         stats = self.client.call_tool("hub_manage_logs", {
@@ -16980,6 +17043,41 @@ def updated() {}
         assert second["fetchedAt"] >= first["fetchedAt"], f"snapshot moved backwards: {second} vs {first}"
         if second["fetchedAt"] == first["fetchedAt"]:
             assert second["ageMs"] >= first["ageMs"], f"snapshot age moved backwards: {second} vs {first}"
+        # fresh answers from a read at most about 5 s old.
+        def read(args: dict) -> dict:
+            # Over a budgeted transport a past read with no kept read for its scope answers
+            # in_progress first; ask again until its background read lands.
+            for _ in range(10):
+                out = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": args})
+                if out.get("status") != "in_progress":
+                    return out
+                time.sleep(1)
+            return out
+        fresh = read({"mode": "scheduledJobs", "fresh": True, "cursor": ""})
+        assert isinstance(fresh.get("entries"), list), f"fresh jobs read: {fresh}"
+        assert 0 <= fresh["snapshot"]["ageMs"] < 5000, f"fresh must not answer from an older snapshot: {fresh['snapshot']}"
+        self._expect_tool_refusal("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {
+            "mode": "scheduledJobs", "fresh": True, "cursor": "100"}}, "fresh applies to the first page only")
+        # past: the same for its background read (only a budgeted read reports a snapshot), plus
+        # minLevel and summary over every matching row.
+        fresh_past = read({"mode": "past", "fresh": True, "limit": 1})
+        assert isinstance(fresh_past.get("entries"), list), f"fresh past read: {fresh_past}"
+        if "snapshot" in fresh_past:
+            assert 0 <= fresh_past["snapshot"]["ageMs"] < 5000, f"fresh past read too old: {fresh_past['snapshot']}"
+        severe = read({"mode": "past", "minLevel": "warn", "limit": 50})
+        assert isinstance(severe.get("entries"), list), f"past minLevel read: {severe}"
+        assert all((e.get("level") or "").lower() in ("warn", "error") for e in severe["entries"]), \
+            f"minLevel warn must keep only warn and error rows: {severe}"
+        summary = read({"mode": "past", "summary": True, "minLevel": "info", "limit": 1})
+        assert "entries" not in summary and summary["matched"] <= summary["total"], f"past summary: {summary}"
+        assert sum(summary["byLevel"].values()) == summary["matched"], f"byLevel must count every matching row: {summary}"
+        assert {k.lower() for k in summary["byLevel"]} <= {"info", "warn", "error"}, f"summary must honour minLevel: {summary}"
+        assert len(summary["bySource"]) <= 50 and \
+            sum(summary["bySource"].values()) <= summary["matched"], f"bySource: {summary}"
+        assert ("sourcesOmitted" in summary) == (sum(summary["bySource"].values()) < summary["matched"]), \
+            f"sourcesOmitted must appear exactly when bySource is capped: {summary}"
+        counts = list(summary["bySource"].values())
+        assert counts == sorted(counts, reverse=True), f"bySource must list the busiest source first: {summary}"
 
     @test("system_tools")
     def test_get_logs_location_and_hub_events(self) -> None:
@@ -17056,6 +17154,47 @@ def updated() {}
         assert all(at > mark for at in recent), f"since=1s returned the row of {mark} or an older one: {recent}"
         newest = past_times("-12h", pageSize=1)
         assert newest and newest[0] >= mark, f"since=-12h must include the row of {mark}: {newest}"
+        # A past-log line arriving between pages neither repeats nor skips a row: the cursor is anchored.
+        def past_page(**extra) -> dict:
+            args = {"mode": "past", "pageSize": 3, **extra}
+            for _ in range(10):
+                page = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": args})
+                if page.get("status") != "in_progress":
+                    assert isinstance(page.get("entries"), list), f"past logs {args}: {page}"
+                    return page
+                time.sleep(2.0)
+            raise AssertionError(f"past logs {args} still in progress after 10 reads")
+        def past_key(r):
+            return (r.get("time") or r.get("name"), r.get("message"))
+        first_past = past_page(fresh=True)
+        assert first_past.get("nextCursor"), f"a past log of 3+ rows must offer a second page: {first_past}"
+        expected_past = [past_key(r) for r in past_page(cursor=first_past["nextCursor"])["entries"]]
+        assert expected_past, f"the cursor {first_past['nextCursor']} must lead to at least one row"
+        switch = self._ensure_perm_fixture("switch_a")
+        for command in ("on", "off"):
+            self.client.call_tool("hub_call_device_command", {"deviceId": switch, "command": command, "includeState": False})
+        # Over 30 s, so the next page reads the log again instead of reusing the first page's read.
+        time.sleep(32.0)
+        second_past = past_page(cursor=first_past["nextCursor"])
+        newer = past_page(fresh=True)
+        assert past_key(newer["entries"][0]) != past_key(first_past["entries"][0]), \
+            f"the switch commands must add a past-log line: {first_past['entries']} then {newer['entries']}"
+        assert [past_key(r) for r in second_past["entries"]] == expected_past, \
+            f"the second page must hold the rows it held before the new lines: {expected_past} then {second_past['entries']}"
+        assert not {past_key(r) for r in second_past["entries"]} & {past_key(r) for r in first_past["entries"]}, \
+            f"the second page repeated a first-page row: {first_past['entries']} then {second_past['entries']}"
+        last_time = first_past["entries"][-1].get("time") or ""
+        assert all((r.get("time") or "") <= last_time for r in second_past["entries"]), \
+            f"the second page must continue after the first page: {first_past['entries']} then {second_past['entries']}"
+        # A row that arrived later with the first page's newest time is left out too: the cursor says how many
+        # rows had that time, so one naming none of them starts at the next older row.
+        offset, _, newest_row = first_past["nextCursor"].partition("@")
+        anchor, _, anchor_rows = newest_row.partition(".")
+        assert offset == "3" and int(anchor_rows) >= 1, f"the past cursor must carry its newest rows: {first_past['nextCursor']}"
+        older = past_page(cursor=f"0@{anchor}.0")
+        newest_time = first_past["entries"][0].get("time") or first_past["entries"][0].get("name")
+        assert older["entries"] and all((r.get("time") or r.get("name")) < newest_time for r in older["entries"]), \
+            f"a cursor with no rows at {newest_time} returned one: {older['entries']}"
         # A count past 30 days in seconds hits the cap, and a '+' sign is refused with the formats hint.
         self._expect_tool_refusal("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {"mode": "past", "since": "2592001s"}},
                                   "exceeds the 30d cap")
@@ -17064,8 +17203,9 @@ def updated() {}
 
     @test("system_tools")
     def test_delete_logs_mcp_starts_a_new_log(self) -> None:
-        """Clearing the MCP log starts a new log: no entry from before the clear comes back. Deleting
-        the app runtime statistics needs confirm and leaves the server app's total at 0."""
+        """hub_delete_logs refusals (confirm, owner and argument checks, past without confirm), deleting
+        the jobs of a device that has none, the device and app runtime statistics resets, and clearing
+        the MCP log, after which no entry from before the clear comes back."""
         # A refusal writes a validation-error line, so the log holds at least one entry to clear.
         self._expect_tool_refusal("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {"mode": "mcp", "source": "x"}},
                                   "Unknown hub_get_logs argument: source")
@@ -17093,9 +17233,65 @@ def updated() {}
         # A backreference is the one regex form whose matching time the hub does not bound.
         self._expect_tool_refusal("hub_read_diagnostics", {
             "tool": "hub_get_logs", "args": {"mode": "mcp", "pattern": "(a+)+\\1"}}, "(a backreference)")
-        # Past logs are not this tool's to delete: the refusal names hub_reboot instead of rebooting.
-        self._expect_tool_refusal("hub_manage_logs", {"tool": "hub_delete_logs", "args": {"mode": "past", "confirm": True}},
-                                  "hub_reboot(confirm=true, purgeLogs=true)")
+        # minLevel keeps that level and the more severe ones; summary counts every matching row instead.
+        # It expects rows because each refusal above logged an error line, which minLevel warn keeps.
+        severe = self.client.call_tool("hub_read_diagnostics", {
+            "tool": "hub_get_logs", "args": {"mode": "mcp", "minLevel": "warn", "limit": 0}})
+        assert severe.get("entries") and all(e.get("level") in ("warn", "error") for e in severe["entries"]), \
+            f"minLevel warn must keep the refusals' lines and nothing below warn: {severe}"
+        summary = self.client.call_tool("hub_read_diagnostics", {
+            "tool": "hub_get_logs", "args": {"mode": "mcp", "minLevel": "warn", "summary": True, "limit": 1}})
+        assert "entries" not in summary and sum(summary["byLevel"].values()) == summary["matched"], f"mcp summary: {summary}"
+        assert summary["matched"] >= len(severe["entries"]) and summary["matched"] <= summary["totalStored"], \
+            f"summary ignores limit and counts every matching row: {summary} vs {len(severe['entries'])} rows"
+        assert sum(summary["bySource"].values()) == summary["matched"], f"bySource is per component: {summary}"
+        for args, needle in (({"mode": "past", "level": "warn", "minLevel": "info"}, "level and minLevel are mutually exclusive"),
+                             ({"mode": "mcp", "summary": True, "cursor": "5"}, "summary returns counts, not pages: drop cursor"),
+                             ({"mode": "mcp", "minLevel": "fatal"}, "minLevel must be one of"),
+                             ({"mode": "mcp", "summary": "true"}, "summary must be true or false"),
+                             ({"mode": "hubEvents", "minLevel": "warn"}, "minLevel applies to past, mcp"),
+                             ({"mode": "mcp", "fresh": True}, "Parameters fresh do not apply to log mode 'mcp'"),
+                             ({"mode": "hubEvents", "summary": True}, "Parameters summary do not apply to log mode 'hubEvents'"),
+                             ({"mode": "scheduledJobs", "fresh": "yes"}, "fresh must be true or false")):
+            self._expect_tool_refusal("hub_read_diagnostics", {"tool": "hub_get_logs", "args": args}, needle)
+        # hub_delete_logs refuses a bad argument before sending anything.
+        for args, needle in (({"mode": "past", "appId": "1"}, "Only mode='scheduledJobs' takes appId"),
+                             ({"mode": "mcp", "confirm": True}, "Parameter confirm does not apply to mode='mcp'"),
+                             ({"mode": "scheduledJobs", "appId": "abc", "confirm": True}, "appId must be a positive whole number"),
+                             ({"mode": "scheduledJobs", "appId": "999999998"}, "needs confirm=true"),
+                             ({"mode": "appRuntimeStats"}, "Resetting the hub's app runtime statistics needs confirm=true")):
+            self._expect_tool_refusal("hub_manage_logs", {"tool": "hub_delete_logs", "args": args}, needle)
+        # Deleting the past logs needs confirm. Never sent with confirm here: the shared hub would then
+        # write no past-log rows until it reboots.
+        self._expect_tool_refusal("hub_manage_logs", {"tool": "hub_delete_logs", "args": {"mode": "past"}},
+                                  "mode='past' needs confirm=true")
+        self._expect_tool_refusal("hub_manage_logs", {"tool": "hub_delete_logs", "args": {
+            "mode": "scheduledJobs", "appId": 1, "jobId": "app1Recur.x", "confirm": True}}, "not jobId and appId")
+        self._delete_jobs_of_a_device_without_jobs()
+        # Device runtime statistics: confirm first; after a reset every row stays listed, its count and
+        # total back near zero (a device busy since the reset still counts less than before it).
+        self._expect_tool_refusal("hub_manage_logs", {"tool": "hub_delete_logs", "args": {"mode": "deviceRuntimeStats"}},
+                                  "mode='deviceRuntimeStats' needs confirm=true")
+
+        def device_stats() -> list:
+            stats_args = {"mode": "devices", "fresh": True, "limit": 0}
+            for _ in range(6):
+                read = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": stats_args})
+                if read.get("status") != "in_progress":
+                    assert isinstance(read.get("entries"), list) and read["entries"], f"Device Stats rows must be listed: {read}"
+                    return read["entries"]
+                time.sleep(2)
+            raise AssertionError("the Device Stats read was still in progress after 6 reads")
+        earlier = {row.get("id"): row for row in device_stats()}
+        reset = self.client.call_tool("hub_manage_logs", {
+            "tool": "hub_delete_logs", "args": {"mode": "deviceRuntimeStats", "confirm": True}})
+        assert reset.get("success") is True and reset.get("reply") == "ok", f"deviceRuntimeStats reset: {reset}"
+        rows = device_stats()
+        assert {row.get("id") for row in rows} >= set(earlier), f"Device Stats rows must stay listed after the reset: {rows}"
+        not_reset = [row for row in rows
+                     if not ((row.get("count") or 0) <= 3 or (row.get("count") or 0) < (earlier.get(row.get("id"), {}).get("count") or 0))
+                     or not ((row.get("total") or 0) <= 5000 or (row.get("total") or 0) < (earlier.get(row.get("id"), {}).get("total") or 0))]
+        assert not not_reset, f"Device Stats totals and counts were not reset: {not_reset}"
         # Read the baseline last: each refusal above logged a line the clear must remove too.
         before = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {"mode": "mcp", "limit": 0}})
         last = max(e.get("timestamp") or 0 for e in before["entries"])
@@ -17127,6 +17323,41 @@ def updated() {}
         after_ms = (stats.get("after") or {}).get("totalMs")
         assert isinstance(before_ms, (int, float)) and isinstance(after_ms, (int, float)) and \
             (after_ms == 0 or after_ms < before_ms), f"the reset must drop the server app's total: {stats}"
+
+    def _delete_jobs_of_a_device_without_jobs(self) -> None:
+        """Deleting every job of a device the hub lists none for is refused without a hub request
+        (the hub's own delete answers "done" for any id). The device is one of the server's devices
+        that owns no job in a current read of the whole jobs list; the leg is skipped only when every
+        such device has jobs, rather than deleting them."""
+        owners: set[str] = set()
+        args: dict = {"mode": "scheduledJobs", "fresh": True, "pageSize": 100}
+        while True:
+            page = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": args})
+            for _ in range(5):
+                if page.get("status") != "in_progress":
+                    break
+                time.sleep(2)
+                page = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": args})
+            assert isinstance(page.get("entries"), list), f"scheduledJobs read: {page}"
+            owners |= {str((job.get("owner") or {}).get("id")) for job in page["entries"]
+                       if (job.get("owner") or {}).get("type") == "device"}
+            cursor = page.get("nextCursor")
+            if not cursor:
+                break
+            args = {"mode": "scheduledJobs", "cursor": cursor, "pageSize": 100}
+        listed = self.client.call_tool("hub_list_devices", {"fields": ["id", "label"]})
+        devices = listed if isinstance(listed, list) else listed.get("devices", [])
+        candidates = [str(d.get("id")) for d in devices if isinstance(d, dict) and str(d.get("id")) not in owners]
+        if not candidates:
+            print("    every device of this server has scheduled jobs; skipping the no-jobs delete leg")
+            return
+        dev_id = candidates[0]
+        # Over the cloud a large Logs page can still be loading; a prompt repeat is served by that read.
+        result = self._delete_owner_jobs({"mode": "scheduledJobs", "deviceId": dev_id, "confirm": True})
+        assert result.get("success") is False and "lists no scheduled jobs" in str(result.get("error", "")) \
+            and "deletedJobIds" not in result, f"a device with no jobs must be refused without a delete: {result}"
+        assert "wait 5 seconds" in str(result.get("note", "")) and "fresh=true" in str(result.get("note", "")), \
+            f"the refusal must say the jobs list may be a few seconds old: {result}"
 
     def _apps_uptime_seconds(self) -> int | None:
         """App Stats' uptime (since its last reset) from hub_get_logs(mode='apps'), polled up to 60 s."""
@@ -17931,6 +18162,43 @@ def updated() {}
             f"a zip the hub cannot fetch did not return the hub's reason: {refused}"
         print("    BUNDLE_INSTALL unfetchable zip refused with the hub's reason")
 
+    @test("system_tools", ephemeral_only=True)
+    def test_delete_logs_past_ephemeral(self) -> None:
+        """Deleting the hub's past logs leaves no row dated before the delete. Ephemeral lane only:
+        afterwards the hub writes no past-log rows until it reboots, and the disposable hub ends
+        with the run, while the shared test hub would keep running without past logs."""
+        # Past logs come newest first, so the newest rows give the mark; the whole log can pass the result cap.
+        before = self._read_past_logs(limit=20)
+        assert before, "the past log must hold a row before the delete"
+        mark = max(r.get("time") or "" for r in before)
+        assert mark, f"the past-log rows carry no time: {before[:3]}"
+        deleted = self.client.call_tool("hub_manage_logs", {"tool": "hub_delete_logs", "args": {"mode": "past", "confirm": True}})
+        assert deleted.get("success") is True and str(deleted.get("reply", "")).startswith("done"), f"past delete: {deleted}"
+        # The MCP log is rebuilt from the past log at its first read after an app update or reboot, so the note warns of that loss.
+        assert "rebuilt from the past log" in str(deleted.get("note")), f"past delete note: {deleted.get('note')}"
+        stale = [r for r in self._read_past_logs() if (r.get("time") or "") <= mark]
+        assert not stale, f"past-log rows dated at or before {mark} survived the delete: {stale[:5]}"
+
+    def _read_past_logs(self, limit: int = 0) -> list:
+        """The newest `limit` past-log rows (0 = every row), read page by page so no answer passes the
+        result cap; a read still in progress is repeated, as its answer asks."""
+        rows: list = []
+        cursor = ""
+        for _ in range(200):
+            args = {"mode": "past", "limit": limit, "cursor": cursor, "pageSize": 50}
+            result = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": args})
+            for _ in range(5):
+                if result.get("status") != "in_progress":
+                    break
+                time.sleep(2)
+                result = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": args})
+            assert isinstance(result.get("entries"), list), f"past logs: {result}"
+            rows.extend(result["entries"])
+            cursor = result.get("nextCursor")
+            if not cursor:
+                return rows
+        raise AssertionError(f"past logs still had pages after 200 reads ({len(rows)} rows)")
+
     def _listed_bundles(self) -> list:
         """hub_list_bundles' entries, asserting the listing itself succeeded so an absence
         check never reads a failed listing as an empty one."""
@@ -18208,6 +18476,10 @@ def updated() {}
         assert original_level in ("debug", "info", "warn", "error"), \
             "persisted mcpLogLevel is required to restore this test exactly"
 
+        # Deleting a protected app's scheduled jobs is refused. Sent without confirm, so a regressed
+        # guard is still refused for the missing confirm and deletes nothing.
+        self._expect_tool_refusal("hub_manage_logs", {"tool": "hub_delete_logs", "args": {"mode": "scheduledJobs", "appId": app_id}},
+                                  f"App {app_id} is protected, so its scheduled jobs cannot be deleted")
         # Same-value edit is harmless if the guard regresses; never probe self-delete
         # or self-disable against the endpoint that must finish the test and cleanup.
         for gateway, leaf in (("hub_manage_native_rules_and_apps", "hub_set_native_app"),
@@ -19592,6 +19864,9 @@ def updated() {}
         self._expect_tool_refusal("hub_manage_logs", {"tool": "hub_delete_logs", "args": {
             "mode": "scheduledJobs", "jobId": f"dev{unauth}Once.x", "confirm": True}},
             "outside this server's device access")
+        self._expect_tool_refusal("hub_manage_logs", {"tool": "hub_delete_logs", "args": {
+            "mode": "scheduledJobs", "deviceId": unauth, "confirm": True}},
+            "outside this server's device access")
         # A dashboard's deviceIds authorizes it to show and control a device, so it keeps the same
         # boundary: a create naming the unselected device is refused before anything is written.
         dashboards_before = self._dashboard_ids()
@@ -20277,6 +20552,20 @@ def updated() {}
                 "tool": "hub_delete_bundle", "args": {**args, "bestPracticeKey": key}})
             assert "No bundle with id 2147483646" in str(res.get("error")), \
                 f"the bundles key did not reach hub_delete_bundle: {res}"
+        finally:
+            self._bps_fixture_cleanup(None)
+
+    @test("best_practice_gating")
+    def test_bps_gate_delete_logs_unlocked_only_by_performance_diagnostics_key(self) -> None:
+        """hub_delete_logs is refused keyless and with the generic key, the refusal pointing at
+        performance_diagnostics; that section's key passes the gate. Without confirm the unlocked
+        call is refused by the tool itself, so it deletes nothing."""
+        args = {"mode": "past"}
+        self._set_bps(enableMandatoryBPS=True)
+        try:
+            key = self._section_key_after_refusals("hub_manage_logs", "hub_delete_logs", "performance_diagnostics", args)
+            self._expect_tool_refusal("hub_manage_logs", {
+                "tool": "hub_delete_logs", "args": {**args, "bestPracticeKey": key}}, "mode='past' needs confirm=true")
         finally:
             self._bps_fixture_cleanup(None)
 

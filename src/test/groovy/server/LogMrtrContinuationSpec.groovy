@@ -99,6 +99,180 @@ class LogMrtrContinuationSpec extends ToolSpecBase {
         hubGet.calls.size() == 1
     }
 
+    def "a terminal replay of a fresh read serves the finished read for the whole replay window (useGateways: #gateways)"() {
+        given:
+        settingsMap.useGateways = gateways
+        String outer = gateways ? 'hub_read_diagnostics' : 'hub_get_logs'
+        def reads = new AtomicLong(0)
+        hubGet.register('/logs/past/json') { params ->
+            JsonOutput.toJson(["2026-09-06 12:00:00.000\tINFO\tapp|42|Example|read ${reads.incrementAndGet()}".toString()])
+        }
+        def args = gateways ? [tool: 'hub_get_logs', args: [appId: '42', fresh: true]] : [appId: '42', fresh: true]
+        def first = call(outer, args)
+        String stateId = first.result.requestState
+        script.runNativeLogFetch(runInMillisCalls[0][2].data as Map)
+        long fetchedAt = script.now()
+        def done = call(outer, args, stateId)
+        assert done.result.resultType == 'complete'
+        assert mcpDriver.parseInner(done).entries[0].message.endsWith('read 1')
+
+        when: 'the client replays the finished requestState after the 5 s fresh limit, inside the 30 s replay window'
+        NOW_OVERRIDE.set({ -> fetchedAt + 29000L })
+        def replay = call(outer, args, stateId)
+
+        then: 'the same rows, with no new read'
+        replay.result.resultType == 'complete'
+        replay.result.isError != true
+        mcpDriver.parseInner(replay).entries[0].message.endsWith('read 1')
+        runInMillisCalls.size() == 1
+        hubGet.calls.size() == 1
+
+        where:
+        gateways << [true, false]
+    }
+
+    def "a terminal replay serves the read it finished with after another fresh read of the same scope (landed: #landed)"() {
+        given:
+        def reads = new AtomicLong(0)
+        hubGet.register('/logs/past/json') { params ->
+            JsonOutput.toJson(["2026-09-06 12:00:00.000\tINFO\tapp|42|Example|read ${reads.incrementAndGet()}".toString()])
+        }
+        def args = [tool: 'hub_get_logs', args: [appId: '42', fresh: true]]
+        String stateId = call('hub_read_diagnostics', args).result.requestState
+        script.runNativeLogFetch(runInMillisCalls[0][2].data as Map)
+        long fetchedAt = script.now()
+        assert mcpDriver.parseInner(call('hub_read_diagnostics', args, stateId)).entries[0].message.endsWith('read 1')
+
+        when: 'another caller reads fresh 10 s later, then the first client replays its finished requestState'
+        NOW_OVERRIDE.set({ -> fetchedAt + 10000L })
+        def other = call('hub_read_diagnostics', args)
+        if (landed) script.runNativeLogFetch(runInMillisCalls[1][2].data as Map)
+        NOW_OVERRIDE.set({ -> fetchedAt + 29000L })
+        def replay = call('hub_read_diagnostics', args, stateId)
+
+        then:
+        other.result.resultType == 'input_required'
+        replay.result.resultType == 'complete'
+        mcpDriver.parseInner(replay).entries[0].message.endsWith('read 1')
+        runInMillisCalls.size() == 2
+
+        where:
+        landed << [false, true]
+    }
+
+    def "a terminal replay does not serve a read that a past-log delete marked deleted"() {
+        given:
+        hubGet.register('/logs/past/json') { params -> JsonOutput.toJson(["2026-09-06 12:00:00.000\tINFO\tapp|42|Example|read 1"]) }
+        hubGet.register('/hub/advanced/deletePastLogs') { params -> 'done, reboot hub to restart logging' }
+        def args = [tool: 'hub_get_logs', args: [appId: '42', fresh: true]]
+        String stateId = call('hub_read_diagnostics', args).result.requestState
+        script.runNativeLogFetch(runInMillisCalls[0][2].data as Map)
+        assert mcpDriver.parseInner(call('hub_read_diagnostics', args, stateId)).entries[0].message.endsWith('read 1')
+
+        when: 'another caller still waits on that read when the past logs are deleted, then the first client replays'
+        Map snapshots = scriptStaticField('NATIVE_LOG_SNAPSHOTS') as Map
+        String key = snapshots.keySet().find { it.endsWith(':app:42') }
+        (snapshots[key] as Map).readers = 1
+        assert script.toolDeleteLogs([mode: 'past', confirm: true]).success == true
+        assert (snapshots[key] as Map).deleted == true
+        def replay = call('hub_read_diagnostics', args, stateId)
+
+        then: 'the deleted read is not served again'
+        !JsonOutput.toJson(replay).contains('read 1')
+
+        cleanup:
+        snapshots.clear()
+    }
+
+    def "a terminal replay serves the read it answered from when a newer read landed before its record was stored"() {
+        given:
+        hubGet.register('/logs/past/json') { params -> JsonOutput.toJson(["2026-09-06 12:00:00.000\tINFO\tapp|42|Example|read 1"]) }
+        def args = [tool: 'hub_get_logs', args: [appId: '42', fresh: true]]
+        String stateId = call('hub_read_diagnostics', args).result.requestState
+        script.runNativeLogFetch(runInMillisCalls[0][2].data as Map)
+        long readAt = script.now()
+        NOW_OVERRIDE.set({ -> readAt + 4000L })
+        assert mcpDriver.parseInner(call('hub_read_diagnostics', args, stateId)).entries[0].message.endsWith('read 1')
+
+        when: 'another fresh read had replaced that read just before the record was stored'
+        Map snapshots = scriptStaticField('NATIVE_LOG_SNAPSHOTS') as Map
+        String key = snapshots.keySet().find { it.endsWith(':app:42') }
+        Map first = snapshots[key] as Map
+        snapshots.put("${key}@${first.at}".toString(), first)
+        snapshots.put(key, first + [at: readAt + 4000L, fetchId: 'newer', text: (first.text as String).replace('read 1', 'read 2')])
+        def replay = call('hub_read_diagnostics', args, stateId)
+
+        then:
+        atomicStateMap.mrtrRequests[stateId].finishedAt == readAt + 4000L
+        mcpDriver.parseInner(replay).entries[0].message.endsWith('read 1')
+        hubGet.calls.size() == 1
+    }
+
+    def "a kept read that another fresh read replaced gives up its slot when all are in use"() {
+        given: 'one kept read beside its replacement, and six reads still running'
+        long at = script.now()
+        Map snapshots = scriptStaticField('NATIVE_LOG_SNAPSHOTS') as Map
+        hubGet.register('/logs/past/json') { params -> '[]' }
+        def args = [tool: 'hub_get_logs', args: [appId: '42', fresh: true]]
+        call('hub_read_diagnostics', args)
+        script.runNativeLogFetch(runInMillisCalls[0][2].data as Map)
+        NOW_OVERRIDE.set({ -> at + 10000L })
+        call('hub_read_diagnostics', args)
+        List kept = snapshots.keySet().findAll { it.contains('@') } as List
+        (0..<6).each { snapshots.put("pending-${it}".toString(), [at: at + 10000L, pending: true]) }
+
+        when:
+        def other = script._nativeLogSnapshot([type: 'app', id: '99'], [__reqT0: at + 10000L])
+
+        then:
+        kept.size() == 1
+        other.state == 'pending'
+        snapshots.size() == 8
+        !snapshots.containsKey(kept[0])
+    }
+
+    def "a fresh past read uses the background read only while it is at most 5 s old"() {
+        given:
+        def reads = new AtomicLong(0)
+        hubGet.register('/logs/past/json') { params ->
+            JsonOutput.toJson(["2026-09-06 12:00:00.000\tINFO\tapp|42|Example|read ${reads.incrementAndGet()}".toString()])
+        }
+        def plain = [tool: 'hub_get_logs', args: [appId: '42']]
+        def fresh = [tool: 'hub_get_logs', args: [appId: '42', fresh: true]]
+        def first = call('hub_read_diagnostics', plain)
+        script.runNativeLogFetch(runInMillisCalls[0][2].data as Map)
+        assert mcpDriver.parseInner(call('hub_read_diagnostics', plain, first.result.requestState)).entries[0].message.endsWith('read 1')
+
+        when: 'a fresh call while the read is young'
+        def young = call('hub_read_diagnostics', fresh)
+
+        then: 'served from it, no new read'
+        young.result.resultType == 'complete'
+        mcpDriver.parseInner(young).entries[0].message.endsWith('read 1')
+        runInMillisCalls.size() == 1
+
+        when: 'a fresh call 5 s later, and its continuation before the new read lands'
+        long at = script.now()
+        NOW_OVERRIDE.set({ -> at + 5000L })
+        def pending = call('hub_read_diagnostics', fresh)
+        def waiting = call('hub_read_diagnostics', fresh, pending.result.requestState)
+
+        then: 'one new read in the same slot, which the continuation waits on'
+        pending.result.resultType == 'input_required'
+        waiting.result.resultType == 'input_required'
+        runInMillisCalls.size() == 2
+        runInMillisCalls[1][2].data.key == '402:app:42'
+
+        when:
+        script.runNativeLogFetch(runInMillisCalls[1][2].data as Map)
+        def served = call('hub_read_diagnostics', fresh, waiting.result.requestState ?: pending.result.requestState)
+
+        then:
+        served.result.resultType == 'complete'
+        mcpDriver.parseInner(served).entries[0].message.endsWith('read 2')
+        reads.get() == 2
+    }
+
     def "failed native workers do not repeat and the next call can recover"() {
         given:
         hubGet.register('/logs/past/json') { params -> throw new IllegalStateException('503 unavailable') }

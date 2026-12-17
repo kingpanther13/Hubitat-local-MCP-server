@@ -440,23 +440,45 @@ private Map _hubReadSnapshot(Map query, Map args, Map deviceRead) {
     String owner = app?.id?.toString() ?: "0"
     String key = deviceRead != null ? "${owner}:device:${deviceRead.id}".toString() :
         "${owner}:${query?.type ?: 'all'}:${query?.id ?: ''}".toString()
+    String baseKey = key
     Map job = null
     String fetchId
     synchronized (NATIVE_LOG_SNAPSHOTS) {
+        // A slot read before the past logs were deleted stays only for the callers already waiting on it.
+        while (NATIVE_LOG_SNAPSHOTS[key]?.deleted == true) key = "${key}@new".toString()
         NATIVE_LOG_SNAPSHOTS.entrySet().findAll { entry ->
             Map value = entry.value as Map
             // Health permits serial 30s traceroute + 30s gateway ping + 90s speedtest + ping work, plus
             // the Troubleshooting Center scan and the LED blink.
             // Retention outlasts those HTTP deadlines; it is not a worker cancellation timer.
             long pendingTtl = value.work?.tool == "hub_get_device_health" ? 240000L : 90000L
-            long ttl = value.pending == true ? pendingTtl : 30000L
+            // A call that passed fresh counts a finished slot for its own scope (deviceId/appId) only while
+            // it is about 5 s old (once no reader holds it). Not for a device read, whose continuation slot
+            // keeps its replay TTL; a pending slot keeps its pending TTL.
+            long ttl = value.pending == true ? pendingTtl :
+                (deviceRead == null && args?.fresh == true && entry.key == key ? 5000L : 30000L)
             // Readers protect normal TTL expiry. A leaked counter must not reserve
             // one of the eight slots forever: recover after ten minutes in this
-            // phase. Worker completion resets at, preserving the full replay TTL;
+            // phase. Worker completion resets at, preserving the full replay TTL
+            // (a fresh call drops its own slot once it is about 5 s old);
             // fetchId fencing prevents an expired worker publishing into a new slot.
             long age = now() - (value.at as Long)
             age >= 600000L || (age >= ttl && ((value.readers ?: 0) as Integer) == 0)
-        }.collect { it.key }.each { NATIVE_LOG_SNAPSHOTS.remove(it) }
+        }.collect { it.key }.each {
+            Map gone = NATIVE_LOG_SNAPSHOTS.remove(it) as Map
+            // A fresh call replaced a finished read another client can still replay: keep it beside the new
+            // one until its 30 s end. Capacity may still evict it, so fresh calls never fill the slots.
+            if (gone.replayProtected == true && gone.pending != true && now() - (gone.at as Long) < 30000L) {
+                NATIVE_LOG_SNAPSHOTS.put("${it}@${gone.at}".toString(), gone + [replayProtected: false])
+            }
+        }
+        if (args?.__replayAt instanceof Number) {
+            // The read the replayed call answered from, identified by when it landed.
+            long readAt = args.__replayAt as Long
+            key = NATIVE_LOG_SNAPSHOTS.find { k, v ->
+                (k == baseKey || k.startsWith("${baseKey}@")) && v.pending != true && v.deleted != true && (v.at as Long) == readAt
+            }?.key ?: key
+        }
         if (deviceRead != null) {
             def current = NATIVE_LOG_SNAPSHOTS[key]
             if (current instanceof Map && current.scope != deviceRead.scope) {
@@ -592,6 +614,7 @@ def _runNativeLogFetchBody(Map job = [:]) {
         if (NATIVE_LOG_SNAPSHOTS[job.key]?.fetchId == job.fetchId) {
             NATIVE_LOG_SNAPSHOTS.put(job.key, result + [at: now(), fetchId: job.fetchId, pending: false,
                 replayProtected: NATIVE_LOG_SNAPSHOTS[job.key].replayProtected == true,
+                deleted: NATIVE_LOG_SNAPSHOTS[job.key].deleted == true,
                 readers: NATIVE_LOG_SNAPSHOTS[job.key].readers ?: 0])
         }
     }
@@ -602,17 +625,18 @@ def _runNativeLogFetchBody(Map job = [:]) {
 // status (see toolGetHubLogs).
 private Map _logsModeArgs() {
     List shared = ["pattern", "patterns", "patternMode", "limit", "cursor", "pageSize"]
+    List jobs = shared + ["deviceId", "appId", "fresh"]
     return [
-        past: shared + ["level", "deviceId", "appId", "since", "until"],
-        devices: shared + ["deviceId", "sortBy"],
-        apps: shared + ["appId", "sortBy"],
+        past: shared + ["level", "minLevel", "summary", "fresh", "deviceId", "appId", "since", "until"],
+        devices: shared + ["deviceId", "sortBy", "fresh"],
+        apps: shared + ["appId", "sortBy", "fresh"],
         cloudCalls: shared + ["appId"],
         locationEvents: shared + ["since", "until"],
         hubEvents: shared + ["since", "until"],
-        scheduledJobs: shared + ["deviceId", "appId"],
-        runningJobs: shared + ["deviceId", "appId"],
-        hubActions: shared + ["deviceId", "appId"],
-        mcp: ["level", "component", "ruleId", "pattern", "patterns", "patternMode", "limit", "cursor"],
+        scheduledJobs: jobs,
+        runningJobs: jobs,
+        hubActions: jobs,
+        mcp: ["level", "minLevel", "summary", "component", "ruleId", "pattern", "patterns", "patternMode", "limit", "cursor"],
         status: []
     ]
 }
@@ -746,9 +770,7 @@ private Map _logsQuery(Map args, String mode) {
     if (args.sortBy != null && !(args.sortBy in ["pct", "count", "total", "stateSize", "name"])) {
         throw new IllegalArgumentException("sortBy must be one of pct, count, total, stateSize, name (got '${args.sortBy}')")
     }
-    if (args.level != null && !(args.level.toString().toLowerCase() in ["trace", "debug", "info", "warn", "error", "all"])) {
-        throw new IllegalArgumentException("level must be one of trace, debug, info, warn, error, all (got '${args.level}')")
-    }
+    List levels = _logsFilterArgs(args)
     Map patterns = _logsPatterns(args)
     Date since = _logsTimeArg("since", args.since)
     Date until = _logsTimeArg("until", args.until)
@@ -766,10 +788,59 @@ private Map _logsQuery(Map args, String mode) {
     else if (mode in ["past", "locationEvents", "hubEvents"]) limit = 100
     else limit = 0
     return [patterns: patterns, since: since, until: until, limit: limit, deviceId: deviceId, appId: appId,
-            sortBy: args.sortBy ?: "pct", level: args.level?.toString()?.toLowerCase(),
+            sortBy: args.sortBy ?: "pct", level: levels,
             // pageSize alone starts paging from the first row.
             cursor: args.cursor != null ? args.cursor : (args.pageSize != null ? "" : null),
             pageSize: args.pageSize != null ? (args.pageSize as Integer) : 100]
+}
+
+// The levels a past or mcp row may have, or null for every row. minLevel keeps its level and each more
+// severe one, so a row whose level is none of these never passes it. Also holds the summary and fresh
+// checks, the cursor refusals included, since every mode that takes either of them passes through here.
+private List _logsFilterArgs(Map args) {
+    for (String flag in ["summary", "fresh"]) {
+        def value = args[flag]
+        if (value != null && !(value instanceof Boolean)) {
+            throw new IllegalArgumentException("${flag} must be true or false (got '${value.toString().take(40)}').")
+        }
+    }
+    List levels = ["trace", "debug", "info", "warn", "error"]
+    String level = args.level?.toString()?.toLowerCase()
+    if (level != null && !(level in levels + ["all"])) {
+        throw new IllegalArgumentException("level must be one of trace, debug, info, warn, error, all (got '${args.level}')")
+    }
+    // Truthy, not non-null: a mode list passes cursor '' to every tab, which is a first page.
+    if (args.fresh == true && args.cursor) {
+        throw new IllegalArgumentException("fresh applies to the first page only: call with cursor '' (or none), then follow nextCursor without fresh")
+    }
+    if (args.summary == true && args.cursor) {
+        throw new IllegalArgumentException("summary returns counts, not pages: drop cursor")
+    }
+    if (args.minLevel == null) return level && level != "all" ? [level] : null
+    if (level && level != "all") throw new IllegalArgumentException("level and minLevel are mutually exclusive: set only one")
+    int at = levels.indexOf(args.minLevel.toString().toLowerCase())
+    if (at < 0) throw new IllegalArgumentException("minLevel must be one of trace, debug, info, warn, error (got '${args.minLevel}')")
+    return levels.drop(at)
+}
+
+// summary: counts over every row that passed the filters, in place of the rows. Levels are lowercased
+// because the hub writes past rows as WARN/INFO while the MCP log writes warn/info. Sources are capped
+// at 50 to bound the response, busiest first with ties by name so the order is stable.
+private Map _logsSummary(List rows, String sourceField) {
+    Map byLevel = [:]
+    Map bySource = [:]
+    for (Map row in rows) {
+        String lv = row.level?.toString()?.toLowerCase() ?: ""
+        String src = row[sourceField]?.toString() ?: ""
+        byLevel.put(lv, ((byLevel[lv] ?: 0) as int) + 1)
+        bySource.put(src, ((bySource[src] ?: 0) as int) + 1)
+    }
+    List ranked = bySource.entrySet().sort { a, b -> b.value <=> a.value ?: a.key <=> b.key }
+    Map top = [:]
+    for (e in ranked.take(50)) top.put(e.key, e.value)
+    Map out = [byLevel: byLevel, bySource: top]
+    if (ranked.size() > 50) out.sourcesOmitted = ranked.size() - 50
+    return out
 }
 
 private void _logsCheckPageSize(pageSize) {
@@ -783,137 +854,141 @@ private TimeZone _hubTimeZone() {
 }
 
 def toolGetHubLogs(args) {
-    Map modeArgs = _logsModeArgs()
-    List allModeArgs = modeArgs.values().flatten().unique()
-    List modes = args.mode instanceof List ? args.mode*.toString().unique() : [args.mode == null ? "past" : args.mode.toString()]
-    if (!modes) throw new IllegalArgumentException("mode must name at least one tab")
-    for (m in modes) {
-        if (!modeArgs.containsKey(m)) {
-            throw new IllegalArgumentException("Invalid log mode: ${m}. Valid modes: ${modeArgs.keySet().join(', ')}")
-        }
-        boolean listed = args.mode instanceof List
-        // In a list, pageSize sets every tab's row count: the MCP log takes it as its limit, status ignores it.
-        List takes = modeArgs[m] + (listed && m in ["mcp", "status"] ? ["pageSize"] : [])
-        def supplied = (allModeArgs - takes).findAll(this.&_argPresent.curry(args))
-        if (supplied) throw new IllegalArgumentException(_logsArgRefusal(m, takes, supplied, modeArgs, listed))
-    }
-    if (args.mode instanceof List) {
-        if (args.cursor != null) throw new IllegalArgumentException("cursor pages one mode: each listed tab returns its first page; call that mode alone with its nextCursor")
-        // Validate the list's pageSize and every Logs-page tab before reading any of them; mcp and
-        // status check their own arguments when they run.
-        _logsCheckPageSize(args.pageSize)
-        (modes - ["mcp", "status"]).each(this.&_logsQuery.curry(args))
-        // Every tab is answered under its own key, in the listed order, each paged tab as its first page with
-        // its own nextCursor. Once a background read is pending the call answers in_progress, so the tabs
-        // that can go pending run first and the inline tabs are read only on the leg that answers.
-        List inline = ["cloudCalls", "locationEvents", "hubEvents", "status"]
-        Map results = [:]
-        for (m in modes) results.put(m, null)
-        boolean pending = false
-        for (m in (modes - inline) + (modes - (modes - inline))) {
-            if (pending && m in inline) continue
-            Map paging = [:]
-            if (modeArgs[m].contains("pageSize")) paging = [cursor: "", pageSize: args.pageSize != null ? args.pageSize : 50]
-            else if (modeArgs[m].contains("cursor")) paging = [cursor: ""]
-            Map tabArgs = args
-            if (m in ["mcp", "status"] && args.pageSize != null) {
-                tabArgs = args.subMap(args.keySet() - ["pageSize"])
-                if (m == "mcp" && args.limit == null) tabArgs.limit = args.pageSize
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        Map modeArgs = _logsModeArgs()
+        List allModeArgs = modeArgs.values().flatten().unique()
+        List modes = args.mode instanceof List ? args.mode*.toString().unique() : [args.mode == null ? "past" : args.mode.toString()]
+        if (!modes) throw new IllegalArgumentException("mode must name at least one tab")
+        for (m in modes) {
+            if (!modeArgs.containsKey(m)) {
+                throw new IllegalArgumentException("Invalid log mode: ${m}. Valid modes: ${modeArgs.keySet().join(', ')}")
             }
-            Map r
-            try {
-                r = toolGetHubLogs(tabArgs + [mode: m] + paging)
-            } catch (IllegalArgumentException e) {
-                throw e
-            } catch (Exception e) {
-                mcpLogError("monitoring", "hub_get_logs tab ${m} failed", e)
-                r = [success: false, isError: true, error: e.message ?: e.class.simpleName, note: "Call hub_get_logs(mode='${m}') alone to retry it."]
+            boolean listed = args.mode instanceof List
+            // In a list, pageSize sets every tab's row count: the MCP log takes it as its limit, status ignores it.
+            List takes = modeArgs[m] + (listed && m in ["mcp", "status"] ? ["pageSize"] : [])
+            def supplied = (allModeArgs - takes).findAll(this.&_argPresent.curry(args))
+            if (supplied) throw new IllegalArgumentException(_logsArgRefusal(m, takes, supplied, modeArgs, listed))
+        }
+        if (args.mode instanceof List) {
+            if (args.cursor != null) throw new IllegalArgumentException("cursor pages one mode: each listed tab returns its first page; call that mode alone with its nextCursor")
+            // Validate the list's pageSize and every Logs-page tab before reading any of them; mcp and
+            // status check their own arguments when they run.
+            _logsCheckPageSize(args.pageSize)
+            (modes - ["mcp", "status"]).each(this.&_logsQuery.curry(args))
+            // Every tab is answered under its own key, in the listed order, each paged tab as its first page with
+            // its own nextCursor. Once a background read is pending the call answers in_progress, so the tabs
+            // that can go pending run first and the inline tabs are read only on the leg that answers.
+            List inline = ["cloudCalls", "locationEvents", "hubEvents", "status"]
+            Map results = [:]
+            for (m in modes) results.put(m, null)
+            boolean pending = false
+            for (m in (modes - inline) + (modes - (modes - inline))) {
+                if (pending && m in inline) continue
+                Map paging = [:]
+                if (modeArgs[m].contains("pageSize")) paging = [cursor: "", pageSize: args.pageSize != null ? args.pageSize : 50]
+                else if (modeArgs[m].contains("cursor")) paging = [cursor: ""]
+                Map tabArgs = args
+                if (m in ["mcp", "status"] && args.pageSize != null) {
+                    tabArgs = args.subMap(args.keySet() - ["pageSize"])
+                    if (m == "mcp" && args.limit == null) tabArgs.limit = args.pageSize
+                }
+                Map r
+                try {
+                    r = toolGetHubLogs(tabArgs + [mode: m] + paging)
+                } catch (IllegalArgumentException e) {
+                    throw e
+                } catch (Exception e) {
+                    mcpLogError("monitoring", "hub_get_logs tab ${m} failed", e)
+                    r = [success: false, isError: true, error: e.message ?: e.class.simpleName, note: "Call hub_get_logs(mode='${m}') alone to retry it."]
+                }
+                if (r.status == "in_progress") pending = true
+                r.remove("mode")
+                results.put(m, r)
             }
-            if (r.status == "in_progress") pending = true
-            r.remove("mode")
-            results.put(m, r)
-        }
-        if (pending) {
-            return [status: "in_progress", tool: "hub_get_logs", retryable: true,
-                    note: "Some tabs are still loading on the hub. Continue with requestState, or repeat the same call on a legacy client."]
-        }
-        Map out = [modes: results]
-        // The Logs page tabs share one fetch: state its uptime and snapshot once, not per tab.
-        List shared = results.values().findAll(this.&_logsHasFetchSnapshot)
-        if (shared.size() > 1 && shared*.snapshot*.fetchedAt.unique(false).size() == 1 && shared*.uptime.unique(false).size() == 1) {
-            out.uptime = shared[0].uptime
-            out.snapshot = shared[0].snapshot
-            shared*.remove("uptime")
-            shared*.remove("snapshot")
-        }
-        List failed = results.findAll(this.&_logsTabFailed).keySet() as List
-        if (failed) {
-            out.failedModes = failed
-            if (failed.size() == results.size()) {
-                out.success = false
-                out.isError = true
-                out.error = "Every listed tab failed: ${failed.join(', ')}"
+            if (pending) {
+                return [status: "in_progress", tool: "hub_get_logs", retryable: true,
+                        note: "Some tabs are still loading on the hub. Continue with requestState, or repeat the same call on a legacy client."]
             }
+            Map out = [modes: results]
+            // The Logs page tabs share one fetch: state its uptime and snapshot once, not per tab.
+            List shared = results.values().findAll(this.&_logsHasFetchSnapshot)
+            if (shared.size() > 1 && shared*.snapshot*.fetchedAt.unique(false).size() == 1 && shared*.uptime.unique(false).size() == 1) {
+                out.uptime = shared[0].uptime
+                out.snapshot = shared[0].snapshot
+                shared*.remove("uptime")
+                shared*.remove("snapshot")
+            }
+            List failed = results.findAll(this.&_logsTabFailed).keySet() as List
+            if (failed) {
+                out.failedModes = failed
+                if (failed.size() == results.size()) {
+                    out.success = false
+                    out.isError = true
+                    out.error = "Every listed tab failed: ${failed.join(', ')}"
+                }
+            }
+            return out
         }
-        return out
-    }
-    String mode = modes[0]
-    if (mode == "mcp") return toolGetDebugLogs(args)
-    if (mode == "status") return toolGetLoggingStatus(args)
-    Map query = _logsQuery(args, mode)
-    if (mode == "past") {
-        Map past = _pastLogs(args, query)
-        if (query.deviceId && past.status != "in_progress") {
-            // The hub answers [] for an unknown id and for a quiet device alike; an empty scoped read
-            // checks the id once so a typo does not read as a silent device.
-            past.deviceIdResolved = past.matched > 0 || _fetchDeviceFullJson(query.deviceId)?.device?.id?.toString() == query.deviceId
+        String mode = modes[0]
+        if (mode == "mcp") return toolGetDebugLogs(args)
+        if (mode == "status") return toolGetLoggingStatus(args)
+        Map query = _logsQuery(args, mode)
+        if (mode == "past") {
+            Map past = _pastLogs(args, query)
+            if (query.deviceId && past.status != "in_progress") {
+                // The hub answers [] for an unknown id and for a quiet device alike; an empty scoped read
+                // checks the id once so a typo does not read as a silent device.
+                past.deviceIdResolved = past.matched > 0 || _fetchDeviceFullJson(query.deviceId)?.device?.id?.toString() == query.deviceId
+            }
+            return past
         }
-        return past
-    }
 
-    List rows
-    Map result = [mode: mode]
-    Map logsJsonTables = [devices: "deviceStats", apps: "appStats", scheduledJobs: "jobs", runningJobs: "runningJobs", hubActions: "hubCommands"]
-    if (logsJsonTables.containsKey(mode)) {
-        def snap
-        try {
-            snap = _logsJsonSnapshot(args)
-        } catch (Exception e) {
-            mcpLogError("monitoring", "Failed to read the Logs page", e)
-            return _logsJsonFailure("hub_get_logs", e.message ?: e.class.simpleName)
+        List rows
+        Map result = [mode: mode]
+        Map logsJsonTables = [devices: "deviceStats", apps: "appStats", scheduledJobs: "jobs", runningJobs: "runningJobs", hubActions: "hubCommands"]
+        if (logsJsonTables.containsKey(mode)) {
+            def snap
+            try {
+                snap = _logsJsonSnapshot(args)
+            } catch (Exception e) {
+                mcpLogError("monitoring", "Failed to read the Logs page", e)
+                return _logsJsonFailure("hub_get_logs", e.message ?: e.class.simpleName)
+            }
+            if (snap.state == "failed") return _logsJsonFailure("hub_get_logs", snap.error)
+            if (snap.state == "pending") return _logsJsonInProgress("hub_get_logs")
+            Map data = snap.snapshot
+            rows = data[logsJsonTables[mode]] ?: []
+            query.readAt = data.at
+            result.uptime = data.uptime
+            if (mode == "devices") result.summary = [devicesUptime: data.devicesUptime, totalDevicesRuntime: data.totalDevicesRuntime, devicePct: data.devicePct]
+            if (mode == "apps") result.summary = [appsUptime: data.appsUptime, totalAppsRuntime: data.totalAppsRuntime, appPct: data.appPct]
+            result.snapshot = _logsJsonProvenance(data)
+        } else {
+            // The other tabs are small enough to read inline.
+            String path = [cloudCalls: "/logs/cloudCalls/json", locationEvents: "/logs/eventsJson", hubEvents: "/hub/eventsJson"][mode]
+            def parsed
+            try {
+                def text = hubInternalGet(path, null, 30)
+                parsed = text?.toString()?.trim() ? new groovy.json.JsonSlurper().parseText(text.toString()) : null
+            } catch (Exception e) {
+                mcpLogError("monitoring", "${path} read failed", e)
+                return [success: false, isError: true, error: "Could not read ${path}: ${e.message ?: e.class.simpleName}",
+                        note: "Retry once; the same endpoint feeds the hub's Logs page."]
+            }
+            boolean shaped = mode == "cloudCalls" ? parsed instanceof Map : parsed instanceof List && !parsed.any { !(it instanceof Map) }
+            if (!shaped) {
+                return [success: false, isError: true, error: "${path} returned an unexpected shape",
+                        note: "The hub's Logs page format may have changed; report it with hub_report_issue."]
+            }
+            rows = mode == "cloudCalls" ? _cloudCallRows(parsed) : parsed
+            if (mode == "cloudCalls") {
+                result.timeZone = parsed.timeZone
+                if (parsed.startedAt != null) result.countingSince = formatTimestamp(parsed.startedAt as Long)
+            }
         }
-        if (snap.state == "failed") return _logsJsonFailure("hub_get_logs", snap.error)
-        if (snap.state == "pending") return _logsJsonInProgress("hub_get_logs")
-        Map data = snap.snapshot
-        rows = data[logsJsonTables[mode]] ?: []
-        result.uptime = data.uptime
-        if (mode == "devices") result.summary = [devicesUptime: data.devicesUptime, totalDevicesRuntime: data.totalDevicesRuntime, devicePct: data.devicePct]
-        if (mode == "apps") result.summary = [appsUptime: data.appsUptime, totalAppsRuntime: data.totalAppsRuntime, appPct: data.appPct]
-        result.snapshot = _logsJsonProvenance(data)
-    } else {
-        // The other tabs are small enough to read inline.
-        String path = [cloudCalls: "/logs/cloudCalls/json", locationEvents: "/logs/eventsJson", hubEvents: "/hub/eventsJson"][mode]
-        def parsed
-        try {
-            def text = hubInternalGet(path, null, 30)
-            parsed = text?.toString()?.trim() ? new groovy.json.JsonSlurper().parseText(text.toString()) : null
-        } catch (Exception e) {
-            mcpLogError("monitoring", "${path} read failed", e)
-            return [success: false, isError: true, error: "Could not read ${path}: ${e.message ?: e.class.simpleName}",
-                    note: "Retry once; the same endpoint feeds the hub's Logs page."]
-        }
-        boolean shaped = mode == "cloudCalls" ? parsed instanceof Map : parsed instanceof List && !parsed.any { !(it instanceof Map) }
-        if (!shaped) {
-            return [success: false, isError: true, error: "${path} returned an unexpected shape",
-                    note: "The hub's Logs page format may have changed; report it with hub_report_issue."]
-        }
-        rows = mode == "cloudCalls" ? _cloudCallRows(parsed) : parsed
-        if (mode == "cloudCalls") {
-            result.timeZone = parsed.timeZone
-            if (parsed.startedAt != null) result.countingSince = formatTimestamp(parsed.startedAt as Long)
-        }
-    }
-    return result + _logsPage(mode, rows, query)
+        return result + _logsPage(mode, rows, query)
+    }.call(null)
 }
 
 // Names what the mode takes and which modes each refused argument belongs to, so one retry is enough.
@@ -958,134 +1033,173 @@ private List _cloudCallRows(Map raw) {
 // Filter, sort, limit and page one tab's native rows. Rows keep the hub's own field names; jobs,
 // running jobs and hub actions gain an owner read from their link.
 private Map _logsPage(String mode, List rows, Map query) {
-    List fields = _logsSearchFields(mode)
-    boolean owned = mode in ["scheduledJobs", "runningJobs", "hubActions"]
-    boolean timed = mode in ["locationEvents", "hubEvents"]
-    int unparseable = 0
-    List matched = []
-    String wantId = query.deviceId ?: query.appId
-    String wantType = query.deviceId ? "device" : "app"
-    String statType = mode == "devices" ? "device" : "app"
-    for (row in rows) {
-        if (!(row instanceof Map)) continue
-        Map owner = owned ? _logsOwner(row.link) : null
-        Map entry = owner != null ? row + [owner: owner] : row
-        if (wantId) {
-            Map scope = owned ? owner : [type: statType, id: row.id]
-            if (scope?.type != wantType || scope.id?.toString() != wantId) continue
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        List fields = _logsSearchFields(mode)
+        boolean owned = mode in ["scheduledJobs", "runningJobs", "hubActions"]
+        boolean timed = mode in ["locationEvents", "hubEvents"]
+        int unparseable = 0
+        List matched = []
+        String wantId = query.deviceId ?: query.appId
+        String wantType = query.deviceId ? "device" : "app"
+        String statType = mode == "devices" ? "device" : "app"
+        for (row in rows) {
+            if (!(row instanceof Map)) continue
+            Map owner = owned ? _logsOwner(row.link) : null
+            Map entry = owner != null ? row + [owner: owner] : row
+            if (wantId) {
+                Map scope = owned ? owner : [type: statType, id: row.id]
+                if (scope?.type != wantType || scope.id?.toString() != wantId) continue
+            }
+            if (!_logsRowMatches(entry, fields, query.patterns)) continue
+            if (timed && (query.since != null || query.until != null)) {
+                Date at = row.date != null ? _parseSinceArg(row.date) : null
+                if (at == null) unparseable++
+                else if (_logsOutsideWindow(at, query)) continue
+            }
+            matched << entry
         }
-        if (!_logsRowMatches(entry, fields, query.patterns)) continue
-        if (timed && (query.since != null || query.until != null)) {
-            Date at = row.date != null ? _parseSinceArg(row.date) : null
-            if (at == null) unparseable++
-            else if (_logsOutsideWindow(at, query)) continue
+        if (mode in ["devices", "apps"]) {
+            if (query.sortBy == "name") matched.sort { (it.name ?: "").toString().toLowerCase() }
+            else matched.sort { -((it[query.sortBy] ?: 0) as double) }
         }
-        matched << entry
-    }
-    if (mode in ["devices", "apps"]) {
-        if (query.sortBy == "name") matched.sort { (it.name ?: "").toString().toLowerCase() }
-        else matched.sort { -((it[query.sortBy] ?: 0) as double) }
-    }
-    // The event tabs are re-read on every page, newest first, so an event arriving between pages would
-    // shift an offset. Their cursor also carries the newest row's time; later pages skip newer rows.
-    def cursor = query.cursor
-    Long anchor = null
-    if (timed && cursor != null) {
-        def keyed = cursor.toString() =~ /^(\d+)@(\d+)$/
-        if (keyed.matches()) {
-            cursor = keyed.group(1)
-            anchor = keyed.group(2).toLong()
-            matched = matched.findAll { Map row -> Long at = _logsRowTime(row); at == null || at <= anchor }
-        } else {
-            anchor = matched.collect { Map row -> _logsRowTime(row) }.findAll { it != null }.max()
+        // The event tabs and past logs are re-read between pages, newest first, so a row arriving between pages
+        // would shift an offset. Their cursor is offset@newestRowTime.rowsAtThatTime: later pages skip newer rows
+        // and any row that arrived later with that same time. A stats or job tab has no row order to resume from,
+        // so its cursor is offset@readTime and a page from another read says so.
+        def cursor = query.cursor
+        Long anchor = null
+        Integer anchorRows = null
+        boolean reread = false
+        if (cursor != null && (timed || mode == "past" || query.readAt != null)) {
+            def keyed = cursor.toString() =~ /^(\d+)@(\d+)(?:\.(\d+))?$/
+            boolean resumed = keyed.matches()
+            if (resumed) {
+                cursor = keyed.group(1)
+                anchor = keyed.group(2).toLong()
+            }
+            if (query.readAt != null) {
+                if (resumed) reread = anchor != (query.readAt as Long)
+                else anchor = query.readAt as Long
+            } else {
+                TimeZone pastZone = mode == "past" ? _hubTimeZone() : null
+                def rowTime = { Map row -> pastZone != null ? _pastLogTime(row, pastZone)?.time : _logsRowTime(row) }
+                if (!resumed) anchor = matched.collect(rowTime).findAll { it != null }.max()
+                List atAnchor = anchor == null ? [] : matched.findAll { Map row -> rowTime(row) == anchor }
+                anchorRows = resumed && keyed.group(3) != null ? keyed.group(3).toInteger() : atAnchor.size()
+                if (resumed) {
+                    int late = Math.max(0, atAnchor.size() - anchorRows)
+                    matched = matched.findAll { Map row ->
+                        Long at = rowTime(row)
+                        at == null || at < anchor || (at == anchor && late-- <= 0)
+                    }
+                }
+            }
         }
-    }
-    Map out = [total: rows.size(), matched: matched.size()]
-    if (query.limit > 0 && matched.size() > query.limit) matched = matched.take(query.limit)
-    def paged = _paginateList(matched, cursor, query.pageSize as int, "hub_get_logs")
-    if (paged.nextCursor != null && anchor != null) paged.nextCursor = "${paged.nextCursor}@${anchor}".toString()
-    // Null fields are left out of each row and named once in nullFields, so a row without a listed
-    // field had it null (location events, for example, have no device fields).
-    Set nullFields = new TreeSet()
-    out.entries = paged.page.collect { Map row ->
-        row.findAll { k, v ->
-            if (v == null) nullFields << k.toString()
-            v != null
+        Map out = [total: rows.size(), matched: matched.size()]
+        if (query.limit > 0 && matched.size() > query.limit) matched = matched.take(query.limit)
+        // A list that shrank to before this page has no rows left for it; the note below says why.
+        boolean shrunk = reread && cursor.toBigInteger() >= matched.size()
+        def paged = shrunk ? [page: [], nextCursor: null] : _paginateList(matched, cursor, query.pageSize as int, "hub_get_logs")
+        if (paged.nextCursor != null && anchor != null) paged.nextCursor = "${paged.nextCursor}@${anchor}${anchorRows != null ? '.' + anchorRows : ''}".toString()
+        if (reread) {
+            out.snapshotChanged = true
+            out.note = "The Logs page was read again after this list's first page, so rows may repeat or be missing across its pages. For one consistent list start again with cursor ''."
         }
-    }
-    if (nullFields) out.nullFields = nullFields as List
-    out.count = paged.page.size()
-    if (paged.nextCursor != null) out.nextCursor = paged.nextCursor
-    if (unparseable > 0) out.timeFilterUnparseable = unparseable
-    return out
+        // Null fields are left out of each row and named once in nullFields, so a row without a listed
+        // field had it null (location events, for example, have no device fields).
+        Set nullFields = new TreeSet()
+        out.entries = paged.page.collect { Map row ->
+            row.findAll { k, v ->
+                if (v == null) nullFields << k.toString()
+                v != null
+            }
+        }
+        if (nullFields) out.nullFields = nullFields as List
+        out.count = paged.page.size()
+        if (paged.nextCursor != null) out.nextCursor = paged.nextCursor
+        if (unparseable > 0) out.timeFilterUnparseable = unparseable
+        return out
+    }.call(null)
 }
 
 // Past logs: the hub's log history, newest first. deviceId/appId scope the read on the hub, the
 // way the Logs page opened from a device or app does.
 private Map _pastLogs(Map args, Map query) {
-    Map scope = null
-    if (query.deviceId) scope = [type: "dev", id: query.deviceId]
-    else if (query.appId) scope = [type: "app", id: query.appId]
-    def responseText
-    def fetchedAt = null
-    try {
-        def snapshot = _nativeLogSnapshot(scope, args)
-        if (snapshot.state == "pending") {
-            return [status: "in_progress", tool: "hub_get_logs", retryable: true,
-                    note: "Native log history is still loading. Continue with requestState, or repeat the same call on a legacy client."]
-        }
-        responseText = snapshot.text
-        fetchedAt = snapshot.fetchedAt
-    } catch (Exception e) {
-        mcpLogError("monitoring", "Failed to fetch hub logs", e)
-        throw new IllegalStateException("Failed to fetch hub logs: ${e.message}")
-    }
-    def rows = []
-    if (responseText) {
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        Map scope = null
+        if (query.deviceId) scope = [type: "dev", id: query.deviceId]
+        else if (query.appId) scope = [type: "app", id: query.appId]
+        def responseText
+        def fetchedAt = null
         try {
-            rows = new groovy.json.JsonSlurper().parseText(responseText)
+            def snapshot = _nativeLogSnapshot(scope, args)
+            if (snapshot.state == "pending") {
+                return [status: "in_progress", tool: "hub_get_logs", retryable: true,
+                        note: "Native log history is still loading. Continue with requestState, or repeat the same call on a legacy client."]
+            }
+            responseText = snapshot.text
+            fetchedAt = snapshot.fetchedAt
         } catch (Exception e) {
-            // Older firmware answers newline-separated lines instead of a JSON array.
-            rows = responseText.toString().split("\n").toList()
+            mcpLogError("monitoring", "Failed to fetch hub logs", e)
+            throw new IllegalStateException("Failed to fetch hub logs: ${e.message}")
         }
-    }
-    if (!(rows instanceof List)) throw new IllegalStateException("Unexpected /logs/past/json response: expected a JSON array")
-    // Current rows carry hub-local time; legacy five-column rows carry UTC.
-    TimeZone hubZone = _hubTimeZone()
-    List fields = _logsSearchFields("past")
-    List entries = []
-    int unparseable = 0
-    for (line in rows.reverse()) {
-        Map entry = _parseHubLogLine(line?.toString())
-        if (entry == null) continue
-        boolean hubLocal = entry.remove("hubLocalTime") == true
-        entry.remove("sourceId")
-        if (query.level && query.level != "all" && entry.level?.toLowerCase() != query.level) continue
-        if (!_logsRowMatches(entry, fields, query.patterns)) continue
-        if (query.since != null || query.until != null) {
-            Date at = _pastLogTime(entry, hubLocal ? hubZone : TimeZone.getTimeZone("UTC"))
-            if (at == null) unparseable++
-            else if (_logsOutsideWindow(at, query)) continue
+        def rows = []
+        if (responseText) {
+            try {
+                rows = new groovy.json.JsonSlurper().parseText(responseText)
+            } catch (Exception e) {
+                // Older firmware answers newline-separated lines instead of a JSON array.
+                rows = responseText.toString().split("\n").toList()
+            }
         }
-        entries << entry
-    }
-    // The rows are already filtered above (the hub scoped the read), so _logsPage only limits and
-    // pages them here.
-    Map out = [mode: "past"] + _logsPage("past", entries, query + [patterns: [list: []], since: null, until: null, deviceId: null, appId: null])
-    out.total = rows.size()
-    if (unparseable > 0) out.timeFilterUnparseable = unparseable
-    if (fetchedAt != null) out.snapshot = [fetchedAt: fetchedAt, ageMs: Math.max(0L, now() - (fetchedAt as Long))]
-    if ((out.entries.sum(0) { (it.message?.length() ?: 0) + (it.name?.length() ?: 0) + 120 } as int) > _responseSizeLimitBytes()) {
-        out.entries.each { it.message = it.message?.take(200) }
-        out.truncated = true
-        out.note = "Log messages truncated to fit response size limit"
-    }
-    int noise = out.entries.count { _isBenignRmInternalNoise(it.message) }
+        if (!(rows instanceof List)) throw new IllegalStateException("Unexpected /logs/past/json response: expected a JSON array")
+        // Current rows carry hub-local time; legacy five-column rows carry UTC.
+        TimeZone hubZone = _hubTimeZone()
+        List fields = _logsSearchFields("past")
+        List entries = []
+        int unparseable = 0
+        for (line in rows.reverse()) {
+            Map entry = _parseHubLogLine(line?.toString())
+            if (entry == null) continue
+            boolean hubLocal = entry.remove("hubLocalTime") == true
+            entry.remove("sourceId")
+            if (query.level != null && !(entry.level?.toLowerCase() in query.level)) continue
+            if (!_logsRowMatches(entry, fields, query.patterns)) continue
+            if (query.since != null || query.until != null) {
+                Date at = _pastLogTime(entry, hubLocal ? hubZone : TimeZone.getTimeZone("UTC"))
+                if (at == null) unparseable++
+                else if (_logsOutsideWindow(at, query)) continue
+            }
+            entries << entry
+        }
+        // The rows are already filtered above (the hub scoped the read), so a summary counts them as they
+        // are and _logsPage only limits and pages them.
+        Map out = [mode: "past"] + (args.summary == true ? [matched: entries.size()] + _logsSummary(entries, "name") :
+            _logsPage("past", entries, query + [patterns: [list: []], since: null, until: null, deviceId: null, appId: null]))
+        out.total = rows.size()
+        if (unparseable > 0) out.timeFilterUnparseable = unparseable
+        if (fetchedAt != null) out.snapshot = [fetchedAt: fetchedAt, ageMs: Math.max(0L, now() - (fetchedAt as Long))]
+        if (args.summary == true) {
+            _pastLogsNoiseNote(out, entries.count { _isBenignRmInternalNoise(it.message) } as int)
+            return out
+        }
+        if ((out.entries.sum(0) { (it.message?.length() ?: 0) + (it.name?.length() ?: 0) + 120 } as int) > _responseSizeLimitBytes()) {
+            out.entries.each { it.message = it.message?.take(200) }
+            out.truncated = true
+            out.note = "Log messages truncated to fit response size limit"
+        }
+        _pastLogsNoiseNote(out, out.entries.count { _isBenignRmInternalNoise(it.message) } as int)
+        return out
+    }.call(null)
+}
+
+private void _pastLogsNoiseNote(Map out, int noise) {
     if (noise > 0) {
         out.benignRmNoiseCount = noise
         out.benignRmNoiseNote = "${noise} of these entr${noise == 1 ? 'y is' : 'ies are'} known-benign RM-internal noise (RM 5.1's own 'periodic' method logging an NPE on params.n while it renders the periodic sub-page during a periodic-trigger build). NON-FATAL, NOT an MCP-tool failure -- the trigger bakes correctly. Safe to ignore."
     }
-    return out
 }
 
 private Date _pastLogTime(Map entry, TimeZone zone) {
@@ -1099,25 +1213,33 @@ private Date _pastLogTime(Map entry, TimeZone zone) {
     return sdf.parse(text)
 }
 
-// hub_delete_logs: clear the MCP app's own log, delete one scheduled job the way the Logs page's
-// Delete button does (/hub/advanced/deleteScheduledJob, which removes that one Quartz job; the page
-// offers no Delete on system jobs, so neither does this), or reset the hub's app runtime statistics.
+// hub_delete_logs: clear the MCP app's own log, delete the hub's past logs, delete one scheduled job the
+// way the Logs page's Delete button does (/hub/advanced/deleteScheduledJob, which removes that one
+// Quartz job; the page offers no Delete on system jobs, so neither does this) or every job of one app
+// or device, or reset the hub's app or device runtime statistics.
 def toolDeleteLogs(args) {
     String mode = args.mode?.toString()
-    if (!(mode in ["mcp", "scheduledJobs", "appRuntimeStats"])) {
-        throw new IllegalArgumentException("mode must be 'mcp' (clear the MCP log), 'scheduledJobs' (delete one scheduled job) or 'appRuntimeStats' (reset every app's runtime statistics). The hub's past logs have no delete; its Reboot dialog offers a log purge: hub_reboot(confirm=true, purgeLogs=true).")
+    if (!(mode in ["mcp", "past", "scheduledJobs", "appRuntimeStats", "deviceRuntimeStats"])) {
+        throw new IllegalArgumentException("mode must be 'mcp' (clear the MCP log), 'past' (delete the hub's past logs), 'scheduledJobs' (delete one scheduled job, or every job of one app or device), 'appRuntimeStats' or 'deviceRuntimeStats' (reset every app's or device's runtime statistics).")
     }
+    List owners = ["jobId", "appId", "deviceId"].findAll(this.&_argPresent.curry(args))
+    if (mode != "scheduledJobs" && owners) throw new IllegalArgumentException("Only mode='scheduledJobs' takes ${owners.join(', ')}")
     if (mode == "appRuntimeStats") return _deleteAppRuntimeStats(args)
     if (mode == "mcp") {
-        def stray = ["jobId", "confirm"].findAll(this.&_argPresent.curry(args))
-        if (stray) throw new IllegalArgumentException("Parameters ${stray.join(', ')} apply to mode='scheduledJobs' only")
+        if (_argPresent(args, "confirm")) throw new IllegalArgumentException("Parameter confirm does not apply to mode='mcp'")
         Map cleared = clearDebugLogEntries()
         mcpLog("info", "server", "MCP log cleared (${cleared.clearedCount != null ? "${cleared.clearedCount} entries" : 'entry count not loaded'})")
         return [success: true, mode: mode] + cleared
     }
+    if (mode != "scheduledJobs") {
+        if (args.confirm != true) throw new IllegalArgumentException("mode='${mode}' needs confirm=true: it cannot be undone.${mode == 'past' ? ' The hub then writes no new past-log rows until it reboots, and the MCP log, rebuilt from the past log, loses its older entries at its next read if it has not been read since the last app update or hub restart, otherwise at the next app update or hub restart; hub_reboot(confirm=true, purgeLogs=true) clears them and keeps logging.' : ''}")
+        return _deleteHubLogData(mode)
+    }
+    if (owners.size() > 1) throw new IllegalArgumentException("Pass one of jobId, appId or deviceId, not ${owners.join(' and ')}")
+    if (owners && owners[0] != "jobId") return _deleteOwnerJobs(args, owners[0] as String)
     if (args.jobId != null && !(args.jobId instanceof String)) throw new IllegalArgumentException("jobId must be a string, e.g. app12Recur.poll")
     String jobId = args.jobId?.trim()
-    if (!jobId) throw new IllegalArgumentException("jobId is required: the id of a row from hub_get_logs(mode='scheduledJobs'), e.g. app12Recur.poll")
+    if (!jobId) throw new IllegalArgumentException("jobId is required: the id of a row from hub_get_logs(mode='scheduledJobs'), e.g. app12Recur.poll; or pass appId or deviceId to delete every job of one app or device")
     def key = jobId =~ /^([^.]+)\.(.+)$/
     if (!key.matches()) throw new IllegalArgumentException("jobId '${jobId}' is not a scheduled-job id (group.name, e.g. app12Recur.poll)")
     if (jobId.startsWith("system.")) throw new IllegalArgumentException("System jobs cannot be deleted; the Logs page offers no Delete for them either")
@@ -1126,23 +1248,7 @@ def toolDeleteLogs(args) {
         throw new IllegalArgumentException("jobId '${jobId}' names no app or device on this hub; read current ids with hub_get_logs(mode='scheduledJobs')")
     }
     Map owner = ownerMatch.matches() ? [type: ownerMatch.group(1) == "dev" ? "device" : "app", id: ownerMatch.group(2) as Integer] : null
-    // A job's owner is guarded like the owner itself: a device outside this server's device access,
-    // a protected app, and (for a client token) the MCP app's own background workers.
-    if (owner?.type == "device") {
-        try {
-            _requireDeviceToolAccess(owner.id.toString())
-        } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("Job ${jobId} belongs to device ${owner.id}, which is outside this server's device access, so it cannot be deleted here.")
-        }
-    } else if (owner?.type == "app") {
-        String ownerId = owner.id.toString()
-        if (callerClient != null && ownerId == app.id?.toString()) {
-            throw new IllegalArgumentException("A per-client access token cannot delete the MCP Rule Server app's own scheduled jobs.")
-        }
-        if (_protectedAppIds().contains(ownerId)) {
-            throw new IllegalArgumentException("App ${ownerId} is protected, so its scheduled jobs cannot be deleted. Manage Protected apps on the Advanced page of the MCP server's Hubitat app.")
-        }
-    }
+    if (owner) _requireJobOwnerAccess(owner.type as String, owner.id.toString(), jobId)
     if (args.confirm != true) throw new IllegalArgumentException("Deleting scheduled job ${jobId} needs confirm=true")
     String reply
     try {
@@ -1170,24 +1276,181 @@ def toolDeleteLogs(args) {
     return [success: false, isError: true, jobId: jobId, error: "The hub did not delete ${jobId}: ${reply ?: 'empty reply'}"]
 }
 
+// A job's owner is guarded like the owner itself: a device outside this server's device access,
+// a protected app, and (for a client token) the MCP app's own background workers. jobId is null
+// when every job of the owner is the target.
+private void _requireJobOwnerAccess(String type, String ownerId, String jobId) {
+    if (type == "device") {
+        try {
+            _requireDeviceToolAccess(ownerId)
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("${jobId ? "Job ${jobId} belongs to device ${ownerId}, which is" : "Device ${ownerId} is"} outside this server's device access, so its scheduled jobs cannot be deleted here.")
+        }
+        return
+    }
+    if (callerClient != null && ownerId == app.id?.toString()) {
+        throw new IllegalArgumentException("A per-client access token cannot delete the MCP Rule Server app's own scheduled jobs.")
+    }
+    if (_protectedAppIds().contains(ownerId)) {
+        throw new IllegalArgumentException("App ${ownerId} is protected, so its scheduled jobs cannot be deleted. Manage Protected apps on the Advanced page of the MCP server's Hubitat app.")
+    }
+}
+
+// mode='scheduledJobs' with appId or deviceId: the hub's deleteAppJobs/deleteDeviceJobs reply "done"
+// for any id, so the jobs list read before and after is the only proof of what went.
+private Map _deleteOwnerJobs(Map args, String idKey) {
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        def raw = args[idKey]
+        String id = raw instanceof String || raw instanceof Integer || raw instanceof Long ? raw.toString().trim() : ""
+        if (!(id ==~ /[1-9]\d{0,8}/)) throw new IllegalArgumentException("${idKey} must be a positive whole number, as a string or an integer, e.g. 12")
+        String type = idKey == "appId" ? "app" : "device"
+        _requireJobOwnerAccess(type, id, null)
+        if (args.confirm != true) throw new IllegalArgumentException("Deleting every scheduled job of ${type} ${id} needs confirm=true")
+        String prefix = (type == "app" ? "app" : "dev") + id
+        Map out = [success: false, mode: "scheduledJobs", (idKey): id]
+        String check = "hub_get_logs(mode='scheduledJobs', ${idKey}='${id}')"
+        // The before read accepts a cached Logs page only while it is about 5 s old, so a job that ran or
+        // was added since an older read is not reported as this delete's work; a prompt repeat after an
+        // in-progress answer is still served by the read that answer started. The after read is current
+        // because the delete drops the cached page first. On a request with a time budget the delete and
+        // the after read share what is left of it, so the call answers before the cloud relay gives up.
+        long t0 = now()
+        Map before = _logsJsonOwnerJobIds(prefix, [__reqT0: t0, fresh: true])
+        if (before.state == "pending") {
+            return out + [error: "Nothing was deleted: the Logs page read is still in progress.",
+                          note: "Repeat the identical call promptly (within a few seconds): it is then served by the read this call started."]
+        }
+        if (before.state == "failed") {
+            Map failure = _logsJsonFailure("hub_delete_logs", before.error as String)
+            return out + [error: "Nothing was deleted: ${failure.error}".toString(), note: failure.note]
+        }
+        if (!before.ids) return out + [error: "The hub lists no scheduled jobs for ${type} ${id}, so nothing was deleted.",
+                                         note: "A job scheduled in the last few seconds may not be listed yet: wait 5 seconds, then repeat this call or read hub_get_logs(mode='scheduledJobs', ${idKey}='${id}', fresh=true).".toString()]
+        String path = "/hub/advanced/delete${type == 'app' ? 'App' : 'Device'}Jobs/${id}"
+        try {
+            out.reply = hubInternalGet(path, null, _budgetedRequestTimeoutS(t0, 30))?.toString()?.trim()
+        } catch (Exception e) {
+            mcpLogError("monitoring", "${path} failed", e)
+            out.requestError = e.message ?: e.class.simpleName
+        } finally {
+            _logsJsonInvalidate()
+        }
+        String sent = out.requestError != null ? "the request failed (${out.requestError})" : "the hub replied '${out.reply ?: ''}'"
+        // The after read gets its own wait, cut short on a budgeted request so it ends where the budget does.
+        long budget = _isCloudRequest() ? _relayBudgetMs() : _lanBudgetMs()
+        long afterT0 = budget > 0L ? Math.min(now(), t0 + budget - _logsJsonObserveWaitMs()) : now()
+        Map after = _logsJsonOwnerJobIds(prefix, [__reqT0: afterT0, fresh: true])
+        if (after.state != "ready") {
+            String reason = after.state == "failed" ? "the Logs page read failed: ${after.error}" : "the Logs page read is still in progress"
+            return out + [jobIdsBefore: before.ids, error: "The delete request was sent (${sent}), but the jobs list could not be read back: ${reason}.".toString(),
+                          note: "Do not repeat the delete. Read ${check} in a few seconds; ${out.requestError != null ? "a job no longer listed may have run instead, so an empty list does not prove the delete worked" : "an empty list confirms it"}.".toString()]
+        }
+        // A job listed again with the same next run time was not deleted. One listed again with another time was
+        // scheduled again by its owner if its old time is still ahead; if that time has passed, the job may just
+        // have run and moved on, which the list cannot tell apart, so it counts as remaining.
+        List afterKeys = after.keys as List
+        long readBackAt = after.at as long
+        Map split = (before.keys as List).groupBy { String k ->
+            if (afterKeys.contains(k)) return "left"
+            // A failed request proves nothing: the job may have run, or its owner removed or rescheduled it.
+            if (out.requestError != null) return (after.ids as List).contains(k.substring(0, k.lastIndexOf("|"))) ? "left" : "unsure"
+            int bar = k.lastIndexOf("|")
+            Long due = _parseSinceArg(k.substring(bar + 1))?.time
+            return (after.ids as List).contains(k.substring(0, bar)) && (due == null || due <= readBackAt) ? "left" : "gone"
+        }
+        out.deletedJobIds = (split.gone ?: []).collect { it.substring(0, it.lastIndexOf("|")) }
+        out.remainingJobIds = (split.left ?: []).collect { it.substring(0, it.lastIndexOf("|")) }
+        out.success = !out.remainingJobIds && !split.unsure
+        if (!out.success) {
+            if (split.unsure) {
+                out.unconfirmedJobIds = split.unsure.collect { it.substring(0, it.lastIndexOf("|")) }
+            }
+            String left = out.remainingJobIds ? "The hub still lists ${out.remainingJobIds.size()} of this ${type}'s jobs." :
+                "The jobs list no longer shows the jobs in unconfirmedJobIds, but that does not prove this call deleted them."
+            out.error = out.requestError != null ? "The delete request failed: ${out.requestError}. ${left}".toString() : left
+            out.note = "Read ${check} to see what is left. The ${type} schedules jobs again only if its own code does, for example when its settings are saved."
+            return out
+        }
+        mcpLog("warn", "monitoring", "Deleted ${out.deletedJobIds.size()} scheduled jobs of ${type} ${id}: ${out.deletedJobIds.join(', ')}")
+        String replyNote = out.reply?.toString()?.toLowerCase()?.contains("reboot") ? "The hub's reply asks for a reboot; the" : "The"
+        List again = out.deletedJobIds.findAll { (after.ids as List).contains(it) }
+        String shown = again ? "shows only these again, because the ${type} scheduled them again: ${again.join(', ')}" : "no longer shows the deleted jobs"
+        out.note = "${replyNote} jobs list ${shown}. The ${type} schedules jobs again only if its own code does, for example when its settings are saved.".toString()
+        return out
+    }.call(null)
+}
+
+// The owner's job ids on the Logs page: [state: ready, ids], [state: pending] or [state: failed, error].
+private Map _logsJsonOwnerJobIds(String prefix, Map window) {
+    try {
+        Map snap = _logsJsonSnapshot(window)
+        if (snap.state != "ready") return [state: snap.state, error: snap.error]
+        List owned = (snap.snapshot.jobs ?: []).findAll { it instanceof Map && it.id?.toString() ==~ "${prefix}(Recur|Once)\\..+".toString() }
+        // A job scheduled again keeps its id, so the next run time tells it apart from the one listed before.
+        return [state: "ready", at: snap.snapshot.at, ids: owned*.id*.toString(), keys: owned.collect { "${it.id}|${it.nextRunDt ?: it.nextRun ?: ''}".toString() }]
+    } catch (Exception e) {
+        return [state: "failed", error: e.message ?: e.class.simpleName]
+    }
+}
+
+// mode='past' empties the past log, after which the hub writes no new rows to it until it reboots (the MCP
+// log loses its older entries the next time it is rebuilt from that log, which is its first read after an app
+// update or reboot);
+// mode='deviceRuntimeStats' zeroes every Device Stats row's total and count, keeping the rows.
+private Map _deleteHubLogData(String mode) {
+    boolean past = mode == "past"
+    String path = past ? "/hub/advanced/deletePastLogs" : "/hub/advanced/resetDeviceRuntimeStats"
+    String verify = past ? "hub_get_logs(mode='past', limit=1)" : "hub_get_logs(mode='devices')"
+    String unsure = "The hub may still have applied it: read ${verify} before repeating."
+    String reply
+    try {
+        reply = hubInternalGet(path, null, _budgetedRequestTimeoutS(now(), 30))?.toString()?.trim()
+    } catch (Exception e) {
+        mcpLogError("monitoring", "${path} failed", e)
+        return [success: false, mode: mode, error: "The request failed: ${e.message ?: e.class.simpleName}", note: unsure]
+    } finally {
+        _logsJsonInvalidate()
+        // A kept past-log read would serve the deleted rows, and a read still in flight with no caller
+        // waiting on it could publish them; a slot a caller is waiting on stays for that caller only, and a
+        // device read (the only kind with a scope) stays, pending or finished.
+        if (past) {
+            synchronized (NATIVE_LOG_SNAPSHOTS) {
+                NATIVE_LOG_SNAPSHOTS.keySet().removeAll(NATIVE_LOG_SNAPSHOTS.findAll { k, v -> v instanceof Map && v.scope == null && !v.readers }.keySet())
+                NATIVE_LOG_SNAPSHOTS.each { k, v -> if (v instanceof Map && v.scope == null) v.deleted = true }
+            }
+        }
+    }
+    if (!(past ? reply?.startsWith("done") : reply == "ok")) {
+        mcpLog("warn", "monitoring", "hub_delete_logs mode=${mode}: the hub did not accept ${path}: ${reply ?: 'empty reply'}")
+        return [success: false, mode: mode, reply: reply, error: "The hub did not accept ${path}: ${reply ?: 'empty reply'}", note: unsure]
+    }
+    mcpLog("warn", "monitoring", "hub_delete_logs mode=${mode}: ${reply}")
+    if (!past) return [success: true, mode: mode, reply: reply]
+    return [success: true, mode: mode, reply: reply,
+            note: "The hub writes no new past-log rows until it reboots: hub_reboot(confirm=true). The MCP log loses its entries from before the delete the next time it is rebuilt from the past log: at its next read if it has not been read since the last app update or hub restart, otherwise at the next app update or hub restart."]
+}
+
+// The timeout for a hub request made t0 into a call: on a request with a time budget, what is left
+// of it, floored at 2 s (so the call can overrun by up to that) and capped at 10 s; otherwise unbudgetedS.
+private int _budgetedRequestTimeoutS(long t0, int unbudgetedS) {
+    long budget = _isCloudRequest() ? _relayBudgetMs() : _lanBudgetMs()
+    return budget > 0L ? Math.max(2L, Math.min(10L, (budget - (now() - t0)).intdiv(1000L))) as int : unbudgetedS
+}
+
 // mode='appRuntimeStats': zero every app's App Stats busy counter (the limiter compares this app's
 // busy time plus that of the app or device it calls -- its own a second time when it calls itself --
 // against uptime x its threshold), reading this app's row before and after to prove it.
 private Map _deleteAppRuntimeStats(Map args) {
-    if (_argPresent(args, "jobId")) throw new IllegalArgumentException("Parameter jobId applies to mode='scheduledJobs' only")
     if (args.confirm != true) {
-        return [success: false, isError: true, mode: "appRuntimeStats",
-                error: "Resetting the hub's app runtime statistics needs confirm=true: it zeroes the busy time of every app on the Logs page's App Stats tab, not only this one."]
+        throw new IllegalArgumentException("Resetting the hub's app runtime statistics needs confirm=true: it zeroes the busy time of every app on the Logs page's App Stats tab, not only this one.")
     }
     // Both reads share one observation window from here, which keeps the call near the request's budget.
     Map window = [__reqT0: now()]
     _logsJsonInvalidate()
     Map before = _logsJsonOwnAppStat(false, window)
-    // On a request with a time budget the reset gets what is left of it, floored at 2 s (so it can
-    // overrun by up to that); a reset that timed out may still run, which a retry repeats harmlessly.
-    long budget = _isCloudRequest() ? _relayBudgetMs() : _lanBudgetMs()
-    int resetTimeoutS = budget > 0L ? Math.max(2L, Math.min(10L, (budget - (now() - (window.__reqT0 as long))).intdiv(1000L))) as int : 10
-    String reply = _resetAppRuntimeStatsNow(resetTimeoutS)
+    // A reset that timed out may still run, which a retry repeats harmlessly.
+    String reply = _resetAppRuntimeStatsNow(_budgetedRequestTimeoutS(window.__reqT0 as long, 10))
     mcpLog("warn", "monitoring", reply == "ok" ? "The hub's app runtime statistics were reset (hub_delete_logs)"
                                                : "Resetting the hub's app runtime statistics failed (hub_delete_logs): ${reply ?: 'empty reply'}")
     Map after = _logsJsonOwnAppStat(false, window)
@@ -1314,11 +1577,13 @@ private Map _logsJsonProvenance(Map snap) {
             budgeted: _logsJsonUsesBackgroundFetch()]
 }
 
-private Map _logsJsonFreshSnapshot() {
+// The kept Logs page read, or null when there is none or it is too old: past the 30 s TTL, or, with
+// withinFiveSeconds (a read that passed fresh), past about 5 s since it was published.
+private Map _logsJsonFreshSnapshot(boolean withinFiveSeconds) {
     synchronized (LOGS_JSON_SNAPSHOT) {
         def snap = LOGS_JSON_SNAPSHOT.snapshot
         if (snap instanceof Map && snap.at instanceof Long
-                && now() - (snap.at as Long) < _logsJsonSnapshotTtlMs()) return snap
+                && now() - (snap.at as Long) < (withinFiveSeconds ? 5000L : _logsJsonSnapshotTtlMs())) return snap
         return null
     }
 }
@@ -1399,11 +1664,13 @@ private Map _logsJsonRecentFetchError() {
 }
 
 // Resolve the snapshot for one request. Exactly one of:
-//   [state: "ready", snapshot: ...]   a snapshot inside its TTL (fetched inline when unbudgeted)
+//   [state: "ready", snapshot: ...]   a snapshot inside its TTL (5 s when args carry fresh;
+//                                     fetched inline when unbudgeted)
 //   [state: "pending"]                a budgeted request whose worker has not landed yet
 //   [state: "failed", error: ...]     the most recent worker failure; a retry is already scheduled
 def _logsJsonSnapshot(Map args) {
-    def fresh = _logsJsonFreshSnapshot()
+    boolean wantFresh = args?.fresh == true
+    def fresh = _logsJsonFreshSnapshot(wantFresh)
     if (fresh != null) return [state: "ready", snapshot: fresh]
     if (!_logsJsonUsesBackgroundFetch()) return [state: "ready", snapshot: _logsJsonFetchAndPublish()]
     def failure = _logsJsonRecentFetchError()
@@ -1417,7 +1684,7 @@ def _logsJsonSnapshot(Map args) {
     // remainingBudget bounds the loop even when the clock does not advance between pauses.
     long remainingBudget = Math.max(0L, deadline - now())
     while (true) {
-        fresh = _logsJsonFreshSnapshot()
+        fresh = _logsJsonFreshSnapshot(wantFresh)
         if (fresh != null) return [state: "ready", snapshot: fresh]
         failure = _logsJsonRecentFetchError()
         if (failure != null) return [state: "failed", error: failure.message]
@@ -1469,137 +1736,201 @@ private Map _logsJsonFailure(String tool, String detail) {
     return [
         success: false, isError: true, tool: tool,
         error: "${tool} could not read the hub's Logs page: ${reason}",
-        note: "Repeat the identical call once; a fresh fetch is already scheduled. If it fails again, read hub_get_logs(mode='mcp') for the hub-side error."
+        note: "Repeat the identical call once${_logsJsonUsesBackgroundFetch() ? '; a fresh fetch is already scheduled' : ''}. If it fails again, read hub_get_logs(mode='mcp') for the hub-side error.".toString()
     ]
 }
 
 def toolGetHubPerformance(args) {
-
-    def recordSnapshot = args.recordSnapshot == true
-    def trendPoints = Math.min(args.trendPoints ?: 10, 50)
-
-    // Gather current metrics
-    def current = [timestamp: formatTimestamp(now()), timestampEpoch: now()]
-
-    try {
-        current.freeMemoryKB = _hubNumber(hubInternalGet("/hub/advanced/freeOSMemory"))
-        try {
-            def memKB = current.freeMemoryKB as Integer
-            if (memKB < 50000) current.memoryWarning = "LOW MEMORY: ${memKB}KB free. Consider rebooting the hub."
-            else if (memKB < 100000) current.memoryNote = "Memory is moderate: ${memKB}KB free."
-        } catch (Exception nfe) { /* non-numeric */ }
-    } catch (Exception e) { current.freeMemoryKB = "unavailable" }
-
-    try {
-        current.internalTempC = _hubNumber(hubInternalGet("/hub/advanced/internalTempCelsius"))
-        try {
-            def temp = current.internalTempC as Double
-            if (temp > 70) current.temperatureWarning = "HIGH TEMPERATURE: ${temp}°C. Hub may need better ventilation."
-            else if (temp > 60) current.temperatureNote = "Temperature is warm: ${temp}°C."
-        } catch (Exception nfe) { /* non-numeric */ }
-    } catch (Exception e) { current.internalTempC = "unavailable" }
-
-    // The hub reports its database size in MB.
-    try {
-        current.databaseSizeMB = _hubNumber(hubInternalGet("/hub/advanced/databaseSize"))
-        if (current.databaseSizeMB instanceof Number && current.databaseSizeMB > 500) current.databaseWarning = "LARGE DATABASE: ${current.databaseSizeMB} MB. Consider cleaning up old data."
-    } catch (Exception e) { current.databaseSizeMB = "unavailable" }
-
-    try { current.uptimeSeconds = location.hub?.uptime } catch (Exception e) { current.uptimeSeconds = "unavailable" }
-    if (current.uptimeSeconds && current.uptimeSeconds instanceof Number) {
-        def days = (current.uptimeSeconds / 86400).toInteger()
-        def hours = ((current.uptimeSeconds % 86400) / 3600).toInteger()
-        def mins = ((current.uptimeSeconds % 3600) / 60).toInteger()
-        current.uptimeFormatted = "${days}d ${hours}h ${mins}m"
-    }
-
-    // CSV history management. The database column holds the hub's MB figure; the reader skips the
-    // header line, so a file written under the old databaseSizeKB header reads the same.
-    def csvFileName = "mcp-performance-history.csv"
-    def csvHeader = "timestamp,freeMemoryKB,internalTempC,databaseSizeMB,uptimeSeconds"
-    def history = []
-
-    // Read existing CSV from File Manager
-    try {
-        def existingBytes = downloadHubFile(csvFileName)
-        if (existingBytes) {
-            def csvText = new String(existingBytes, "UTF-8")
-            def csvLines = csvText.split("\n")
-            for (int i = 1; i < csvLines.size(); i++) {
-                if (csvLines[i]?.trim()) history << csvLines[i].trim()
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        for (String flag in ["recordSnapshot", "includeTableRowCounts"]) {
+            def value = args[flag]
+            if (value != null && !(value instanceof Boolean)) {
+                throw new IllegalArgumentException("${flag} must be true or false (got '${value.toString().take(40)}').")
             }
         }
-    } catch (Exception e) {
-        // File doesn't exist yet, that's fine
-        mcpLog("debug", "monitoring", "No existing performance CSV: ${e.message}")
-    }
+        def recordSnapshot = args.recordSnapshot == true
+        def trendPoints = Math.min(args.trendPoints ?: 10, 50)
 
-    // Record current snapshot to CSV
-    if (recordSnapshot) {
-        def csvRow = "${now()},${current.freeMemoryKB},${current.internalTempC},${current.databaseSizeMB},${current.uptimeSeconds}"
-        history << csvRow
+        // Gather current metrics
+        def current = [timestamp: formatTimestamp(now()), timestampEpoch: now()]
 
-        // Trim to 500 rows (rolling window)
-        if (history.size() > 500) {
-            history = history.drop(history.size() - 500)
-        }
-
-        // Write back to File Manager
-        def csvContent = csvHeader + "\n" + history.join("\n") + "\n"
         try {
-            uploadHubFile(csvFileName, csvContent.getBytes("UTF-8"))
-        } catch (Exception e) {
-            mcpLog("warn", "monitoring", "Failed to write performance CSV: ${e.message}")
-        }
-    }
-
-    // Parse recent trend points for response
-    def trends = []
-    int skippedRows = 0
-    def startIdx = Math.max(0, history.size() - trendPoints)
-    for (int i = startIdx; i < history.size(); i++) {
-        def parts = history[i].split(",", -1)
-        if (parts.size() < 5) skippedRows++
-        else {
+            current.freeMemoryKB = _hubNumber(hubInternalGet("/hub/advanced/freeOSMemory"))
             try {
-                def point = [
-                    timestamp: formatTimestamp(parts[0] as Long),
-                    timestampEpoch: parts[0] as Long,
-                    freeMemoryKB: _hubNumber(parts[1]),
-                    internalTempC: _hubNumber(parts[2]),
-                    databaseSizeMB: _hubNumber(parts[3]),
-                    uptimeSeconds: _hubNumber(parts[4])
-                ]
-                // A reading that failed when the point was recorded was stored as text ("unavailable").
-                if (!(point.freeMemoryKB instanceof Number && point.internalTempC instanceof Number && point.databaseSizeMB instanceof Number && point.uptimeSeconds instanceof Number)) point.incomplete = true
-                trends << point
+                def memKB = current.freeMemoryKB as Integer
+                if (memKB < 50000) current.memoryWarning = "LOW MEMORY: ${memKB}KB free. Consider rebooting the hub."
+                else if (memKB < 100000) current.memoryNote = "Memory is moderate: ${memKB}KB free."
+            } catch (Exception nfe) { /* non-numeric */ }
+        } catch (Exception e) { current.freeMemoryKB = "unavailable" }
+
+        try {
+            current.internalTempC = _hubNumber(hubInternalGet("/hub/advanced/internalTempCelsius"))
+            try {
+                def temp = current.internalTempC as Double
+                if (temp > 70) current.temperatureWarning = "HIGH TEMPERATURE: ${temp}°C. Hub may need better ventilation."
+                else if (temp > 60) current.temperatureNote = "Temperature is warm: ${temp}°C."
+            } catch (Exception nfe) { /* non-numeric */ }
+        } catch (Exception e) { current.internalTempC = "unavailable" }
+
+        _putDatabaseSize(current)
+
+        for (m in [1, 5, 15]) {
+            def load = "unavailable"
+            try {
+                def raw = hubInternalGet("/hub/advanced/cpu${m}min")?.trim()
+                if (raw) load = _hubNumber(raw)
+                else mcpLog("debug", "monitoring", "cpu${m}min answered empty")
+            } catch (Exception e) { mcpLog("debug", "monitoring", "cpu${m}min unreadable: ${e.message}") }
+            current.put("cpuLoad${m}min".toString(), load)
+        }
+        // "Processors <n>" then "Load Average <x>" (which repeats cpu1min); the colon is optional.
+        current.cpuCount = "unavailable"
+        try {
+            String cpuText = hubInternalGet("/hub/cpuInfo") ?: ""
+            def cpu = cpuText =~ /(?m)^Processors\s*:?\s*(\d+)/
+            if (cpu.find()) current.cpuCount = cpu.group(1).toLong()
+            else mcpLog("warn", "monitoring", "cpuInfo answered without a Processors line: ${cpuText.take(80)}")
+        } catch (Exception e) { mcpLog("debug", "monitoring", "cpuInfo unreadable: ${e.message}") }
+
+        try { current.uptimeSeconds = location.hub?.uptime } catch (Exception e) { current.uptimeSeconds = "unavailable" }
+        if (current.uptimeSeconds && current.uptimeSeconds instanceof Number) {
+            def days = (current.uptimeSeconds / 86400).toInteger()
+            def hours = ((current.uptimeSeconds % 86400) / 3600).toInteger()
+            def mins = ((current.uptimeSeconds % 3600) / 60).toInteger()
+            current.uptimeFormatted = "${days}d ${hours}h ${mins}m"
+        }
+
+        // CSV history management. The database column holds the hub's MB figure; the reader skips the
+        // header line, so a file written under the old databaseSizeKB header reads the same.
+        def csvFileName = "mcp-performance-history.csv"
+        def csvHeader = "timestamp,freeMemoryKB,internalTempC,databaseSizeMB,uptimeSeconds"
+        def history = []
+
+        // Read existing CSV from File Manager
+        try {
+            def existingBytes = downloadHubFile(csvFileName)
+            if (existingBytes) {
+                def csvText = new String(existingBytes, "UTF-8")
+                def csvLines = csvText.split("\n")
+                for (int i = 1; i < csvLines.size(); i++) {
+                    if (csvLines[i]?.trim()) history << csvLines[i].trim()
+                }
+            }
+        } catch (Exception e) {
+            // File doesn't exist yet, that's fine
+            mcpLog("debug", "monitoring", "No existing performance CSV: ${e.message}")
+        }
+
+        // Record current snapshot to CSV
+        if (recordSnapshot) {
+            def csvRow = "${now()},${current.freeMemoryKB},${current.internalTempC},${current.databaseSizeMB},${current.uptimeSeconds}"
+            history << csvRow
+
+            // Trim to 500 rows (rolling window)
+            if (history.size() > 500) {
+                history = history.drop(history.size() - 500)
+            }
+
+            // Write back to File Manager
+            def csvContent = csvHeader + "\n" + history.join("\n") + "\n"
+            try {
+                uploadHubFile(csvFileName, csvContent.getBytes("UTF-8"))
             } catch (Exception e) {
-                skippedRows++
+                mcpLog("warn", "monitoring", "Failed to write performance CSV: ${e.message}")
             }
         }
-    }
 
-    mcpLog("info", "monitoring", "Hub performance snapshot recorded=${recordSnapshot}, trendPoints=${trends.size()}")
-    // Trend rows exist only where a call passed recordSnapshot=true; say so when they are missing
-    // or more than a day old, so an empty or months-old trend is not read as the hub's history.
-    String trendNote = null
-    Long newest = trends ? trends[-1].timestampEpoch as Long : null
-    if (newest == null && skippedRows > 0) trendNote = "No readable trend points: ${skippedRows} row(s) of ${csvFileName} could not be read. For the hub's own memory history use hub_get_memory_history.".toString()
-    else if (newest == null) trendNote = "No trend points: they are recorded only by calls with recordSnapshot=true. For the hub's own memory history use hub_get_memory_history."
-    else if (now() - newest > 86400000L) trendNote = "The newest trend point is from ${formatTimestamp(newest)}: points are recorded only by calls with recordSnapshot=true. For the hub's own memory history use hub_get_memory_history.".toString()
-    return [
-        current: current,
-        // The hub's OWN active health alerts (from /hub2/hubData) sit alongside the locally-derived
-        // memory/temp/DB warnings on `current` -- e.g. the hub's hubLargeDatabase/hubLowMemory flags
-        // complement (and may differ in threshold from) the databaseWarning/memoryWarning above. null
-        // when /hub2/hubData is unreadable.
-        healthAlerts: _healthAlertsFromHub2(_getHub2HubData()),
-        trends: trends,
-        trendPointsAvailable: history.size(),
-        trendNote: trendNote,
-        trendRowsSkipped: skippedRows ?: null,
-        historyFile: csvFileName
-    ]
+        // Parse recent trend points for response
+        def trends = []
+        int skippedRows = 0
+        def startIdx = Math.max(0, history.size() - trendPoints)
+        for (int i = startIdx; i < history.size(); i++) {
+            def parts = history[i].split(",", -1)
+            if (parts.size() < 5) skippedRows++
+            else {
+                try {
+                    def point = [
+                        timestamp: formatTimestamp(parts[0] as Long),
+                        timestampEpoch: parts[0] as Long,
+                        freeMemoryKB: _hubNumber(parts[1]),
+                        internalTempC: _hubNumber(parts[2]),
+                        databaseSizeMB: _hubNumber(parts[3]),
+                        uptimeSeconds: _hubNumber(parts[4])
+                    ]
+                    // A reading that failed when the point was recorded was stored as text ("unavailable").
+                    if (!(point.freeMemoryKB instanceof Number && point.internalTempC instanceof Number && point.databaseSizeMB instanceof Number && point.uptimeSeconds instanceof Number)) point.incomplete = true
+                    trends << point
+                } catch (Exception e) {
+                    skippedRows++
+                }
+            }
+        }
+
+        mcpLog("info", "monitoring", "Hub performance snapshot recorded=${recordSnapshot}, trendPoints=${trends.size()}")
+        // Trend rows exist only where a call passed recordSnapshot=true; say so when they are missing
+        // or more than a day old, so an empty or months-old trend is not read as the hub's history.
+        String trendNote = null
+        Long newest = trends ? trends[-1].timestampEpoch as Long : null
+        if (newest == null && skippedRows > 0) trendNote = "No readable trend points: ${skippedRows} row(s) of ${csvFileName} could not be read. For the hub's own memory history use hub_get_memory_history.".toString()
+        else if (newest == null) trendNote = "No trend points: they are recorded only by calls with recordSnapshot=true. For the hub's own memory history use hub_get_memory_history."
+        else if (now() - newest > 86400000L) trendNote = "The newest trend point is from ${formatTimestamp(newest)}: points are recorded only by calls with recordSnapshot=true. For the hub's own memory history use hub_get_memory_history.".toString()
+        def result = [
+            current: current,
+            // The hub's OWN active health alerts (on current firmware its alert feed /hub/alertsJson, with
+            // keys such as HUB_LARGE_DATABASE; /hub2/hubData's alert flags before that) sit alongside the
+            // locally-derived warnings on `current` and may differ in threshold from them. null when
+            // /hub2/hubData is unreadable.
+            healthAlerts: _healthAlertsFromHub2(_getHub2HubData()),
+            trends: trends,
+            trendPointsAvailable: history.size(),
+            trendNote: trendNote,
+            trendRowsSkipped: skippedRows ?: null,
+            historyFile: csvFileName
+        ]
+        if (args.includeTableRowCounts == true) {
+            // CSV with a header naming the columns (Name,Size,Rows; size in bytes), largest first. The columns
+            // are found by header name; a reply without that header, or with no table at all, is unreadable.
+            result.tableRowCounts = "unavailable"
+            try {
+                List lines = (hubInternalGet("/hub/advanced/getTableRowCounts") ?: "").readLines()
+                String first = lines ? lines[0].toString() : ""
+                List header = first.split(",").collect { it.trim().toLowerCase() }
+                int nameAt = header.indexOf("name"), sizeAt = header.indexOf("size"), rowsAt = header.indexOf("rows")
+                if (nameAt < 0 || sizeAt < 0 || rowsAt < 0) {
+                    String shown = first.length() > 80 ? first.take(80) + "..." : first
+                    result.tableRowCountsNote = "The hub's table list did not start with a Name, Size, Rows header; its first line was: '${shown}'".toString()
+                    mcpLog("warn", "monitoring", "getTableRowCounts header not recognised: ${shown}")
+                } else {
+                    def tables = []
+                    int empty = 0, skipped = 0
+                    int width = [nameAt, sizeAt, rowsAt].max() + 1
+                    for (line in lines.drop(1)) {
+                        if (!line.trim()) continue
+                        def parts = line.split(",", -1) as List
+                        def size = parts.size() >= width ? _hubNumber(parts[sizeAt]) : null
+                        def rows = parts.size() >= width ? _hubNumber(parts[rowsAt]) : null
+                        if (!(size instanceof Number && rows instanceof Number)) skipped++
+                        else if (rows == 0) empty++
+                        else tables << [name: parts[nameAt].trim(), sizeBytes: size, rows: rows]
+                    }
+                    if (tables || empty) {
+                        result.tableRowCounts = tables
+                        result.tablesEmpty = empty
+                        if (skipped) result.tableRowsSkipped = skipped
+                    } else if (skipped) {
+                        result.tableRowsSkipped = skipped
+                        result.tableRowCountsNote = "None of the ${skipped} lines of the hub's table list could be read as a table with a size and a row count.".toString()
+                        mcpLog("warn", "monitoring", "getTableRowCounts: none of ${skipped} table lines readable")
+                    }
+                }
+            } catch (Exception e) {
+                result.tableRowCountsNote = "The hub's table list could not be read: ${e.message ?: e.class.simpleName}".toString()
+                mcpLog("warn", "monitoring", "getTableRowCounts unreadable: ${e.message}")
+            }
+        }
+        return result
+    }.call(null)
 }
 
 def toolGetMemoryHistory(args) {
@@ -2997,18 +3328,21 @@ def _getAllToolDefinitions_partDiagnostics() {
     def defs = { [
         [
             name: "hub_get_logs",
-            description: """Read tabs of the hub's Logs page, one or a list, or the MCP app's own log. The stats and job tabs are cached for 30 s.""",
+            description: """Read tabs of the hub's Logs page, one or a list, or the MCP app's own log. The stats and job tabs are cached for 30 s. See hub_get_tool_guide(section='performance_diagnostics').""",
             inputSchema: [
                 type: "object",
                 properties: [
-                    mode: [anyOf: [[type: "string", enum: _logsModeArgs().keySet() as List], [type: "array", items: [type: "string", enum: _logsModeArgs().keySet() as List]]], default: "past", description: "A Logs page tab, or a list of them. past = log history; devices/apps = runtime stats; locationEvents = mode, HSM and variable changes; hubEvents = reboots and low memory; mcp = this app's own log; status = its level. A list takes only arguments every listed tab accepts."],
+                    mode: [anyOf: [[type: "string", enum: _logsModeArgs().keySet() as List], [type: "array", items: [type: "string", enum: _logsModeArgs().keySet() as List]]], default: "past", description: "A Logs page tab, or a list of them. past = log history; devices/apps = runtime stats; mcp = this app's own log; status = its level[[FLAT_TRIM]]; locationEvents = mode, HSM and variable changes; hubEvents = reboots and low memory. A list takes only arguments every listed tab accepts[[/FLAT_TRIM]]."],
                     level: [type: "string", enum: ["trace", "debug", "info", "warn", "error", "all"], description: "past and mcp."],
+                    minLevel: [type: "string", enum: ["trace", "debug", "info", "warn", "error"], description: "past and mcp: this level and more severe. Not with level."],
+                    summary: [type: "boolean", description: "past and mcp: byLevel and bySource counts instead of rows."],
+                    fresh: [type: "boolean", description: "past, stats and job tabs: reuse a cached read only if under ~5 s old."],
                     deviceId: [type: "string", description: "Numeric device id to scope past logs, stats or jobs to."],
                     appId: [type: "string", description: "Numeric app id, the same way."],
-                    pattern: [type: "string", maxLength: 100, description: "Case-insensitive regex over the row's name, and its message, methodName, descriptionText or value where it has one; mcp: component and message. No backreferences."],
-                    patterns: [type: "array", items: [type: "string", maxLength: 100], description: "More regexes. pattern counts as one more entry: a row is returned when any of them matches, or every one with patternMode all."],
+                    pattern: [type: "string", maxLength: 100, description: "Case-insensitive regex over the row's name and text[[FLAT_TRIM]]: its message, methodName, descriptionText or value where it has one; mcp: component and message. No backreferences[[/FLAT_TRIM]]."],
+                    patterns: [type: "array", items: [type: "string", maxLength: 100], description: "More regexes[[FLAT_TRIM]]. pattern counts as one more entry: a row is returned when any of them matches, or every one with patternMode all[[/FLAT_TRIM]]."],
                     patternMode: [type: "string", enum: ["any", "all"], description: "Default any."],
-                    since: [type: ["string", "integer"], description: "past and events: rows after this time, so a returned time never repeats. '90s', '30m', '2h', '7d', a time as rows show it (no zone = hub time), ISO-8601 with a zone, or epoch ms."],
+                    since: [type: ["string", "integer"], description: "past and events: rows after this time[[FLAT_TRIM]], so a returned time never repeats[[/FLAT_TRIM]]. '90s', '30m', '2h', '7d', a time as rows show it, ISO-8601 with a zone, or epoch ms[[FLAT_TRIM]]; no zone = hub time[[/FLAT_TRIM]]."],
                     until: [type: ["string", "integer"], description: "Rows at or before this time."],
                     sortBy: [type: "string", enum: ["pct", "count", "total", "stateSize", "name"], description: "devices and apps only: row order, default pct (% busy)."],
                     limit: [type: "integer", description: "Max rows; 0 = all."],
@@ -3021,25 +3355,28 @@ def _getAllToolDefinitions_partDiagnostics() {
         ],
         [
             name: "hub_delete_logs",
-            description: """Clear the MCP app's own log (mode='mcp'), delete one scheduled job like the Logs page's Delete button (mode='scheduledJobs'), or reset the hub's app runtime statistics (mode='appRuntimeStats'). A scheduled-job delete removes only that timer; its app or device schedules it again only if its own code does. The runtime-statistics reset zeroes every app's App Stats busy time[[FLAT_TRIM]] -- the hub's per-app load limiter compares this app's busy time plus that of the app or device it calls (its own a second time when it calls itself) against uptime x its threshold, refusing an app's calls with "generates excessive hub load" once over -- and returns this app's row before and after[[/FLAT_TRIM]]. Cannot be undone. The hub's past logs have no delete; its Reboot dialog offers a log purge: hub_reboot(confirm=true, purgeLogs=true).""",
+            description: """Clear the MCP app's own log (mcp), delete the hub's past logs (past), delete one scheduled job (jobId) or every job of one app or device (appId, deviceId) (scheduledJobs), or reset app or device runtime statistics (appRuntimeStats, deviceRuntimeStats). Every mode but mcp needs confirm=true and cannot be undone. After past the hub writes no new past-log rows until it reboots, and the MCP log, which is rebuilt from the past log, loses its older entries at its next read if it has not been read since the last app update or hub restart, otherwise at the next app update or hub restart[[FLAT_TRIM]]; hub_reboot(confirm=true, purgeLogs=true) clears them and keeps logging. A scheduled-job delete removes only the timers; their app or device schedules them again only if its own code does. Deleting an app's or device's jobs reads the jobs list before (at most ~5 s old) and after and returns deletedJobIds and remainingJobIds (a job that runs or is scheduled between that read and the delete can be miscounted); an owner with no listed jobs is refused before any request. The app runtime-statistics reset zeroes every app's App Stats busy time -- the hub's per-app load limiter compares this app's busy time plus that of the app or device it calls (its own a second time when it calls itself) against uptime x its threshold, refusing an app's calls with "generates excessive hub load" once over -- and returns this app's row before and after.[[/FLAT_TRIM]] See hub_get_tool_guide(section='performance_diagnostics').""",
             inputSchema: [
                 type: "object",
                 properties: [
-                    mode: [type: "string", enum: ["mcp", "scheduledJobs", "appRuntimeStats"]],
+                    mode: [type: "string", enum: ["mcp", "past", "scheduledJobs", "appRuntimeStats", "deviceRuntimeStats"]],
                     jobId: [type: "string", description: "Job id from hub_get_logs(mode='scheduledJobs')."],
-                    confirm: [type: "boolean", description: "Must be true to delete a job or reset the app runtime statistics."]
+                    appId: [type: ["string", "integer"], description: "scheduledJobs: delete every job of this app."],
+                    deviceId: [type: ["string", "integer"], description: "scheduledJobs: delete every job of this device."],
+                    confirm: [type: "boolean", description: "Required true except for mcp."]
                 ],
                 required: ["mode"]
             ]
         ],
         [
             name: "hub_get_metrics",
-            description: "Retrieve hub metrics (memory, temp, DB size) with CSV trend history. Trend history is sparse/stale[[FLAT_TRIM]] — the hub never auto-samples, so points exist only from earlier recordSnapshot=true calls[[/FLAT_TRIM]].[[FLAT_TRIM]] Requires Read master.[[/FLAT_TRIM]]",
+            description: "Retrieve hub metrics (memory, CPU load, temp, DB size) with CSV trend history. Trend history is sparse/stale[[FLAT_TRIM]] — the hub never auto-samples, so points exist only from earlier recordSnapshot=true calls[[/FLAT_TRIM]].[[FLAT_TRIM]] Requires Read master.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
-                    recordSnapshot: [type: "boolean", description: "If true, also append this snapshot to the performance-history CSV in the hub File Manager — the tool's only write side-effect. Default: false (read-only).", default: false],
-                    trendPoints: [type: "integer", description: "Number of recent historical data points to include. Default: 10, max: 50.", default: 10]
+                    recordSnapshot: [type: "boolean", description: "Also append this snapshot to the trend CSV in File Manager, the tool's only write.", default: false],
+                    trendPoints: [type: "integer", description: "Recent historical data points to include, max 50.", default: 10],
+                    includeTableRowCounts: [type: "boolean", description: "Also return tableRowCounts: name, sizeBytes and rows per database table.", default: false]
                 ]
             ]
         ],
@@ -3060,14 +3397,14 @@ def _getAllToolDefinitions_partDiagnostics() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    pingHosts: [type: "array", items: [type: "string"], description: "Optional IPv4 addresses to ICMP-ping (max 5 per call)."],
-                    pingCount: [type: "integer", description: "Packets to send per host (1-5). Default: 3.", default: 3],
-                    pingGateway: [type: "boolean", description: "If true, ping the hub's default gateway (router), as the hub's Network Test page does; plain-text ping log returned under pingGateway.output. Default: false.", default: false],
-                    tracerouteHost: [type: "string", description: "Optional single IPv4 dotted-quad host (e.g. '8.8.8.8') to traceroute; plain-text route table returned under traceroute.output."],
-                    speedtest: [type: "boolean", description: "If true, run the hub's WAN download speedtest; plain-text wget log with the measured speed returned under speedtest.output. Default: false."],
-                    identifyHub: [type: "boolean", description: "Blink hub LED to identify hub. Default: false.", default: false],
-                    includeTroubleshooting: [type: "boolean", description: "Also read the hub's Troubleshooting Center findings (firmware 2.5.3+) under troubleshootingCenter. Default: false.[[FLAT_TRIM]] See hub_get_tool_guide(section='performance_devices').[[/FLAT_TRIM]]", default: false],
-                    resolvedSinceHours: [type: "number", description: "With includeTroubleshooting, list findings resolved in the last N hours (max 168) under recentlyResolved."],
+                    pingHosts: [type: "array", items: [type: "string"], description: "IPv4 addresses to ping (max 5)."],
+                    pingCount: [type: "integer", description: "Packets per host (1-5).", default: 3],
+                    pingGateway: [type: "boolean", description: "Ping the hub's default gateway (router)[[FLAT_TRIM]], as the hub's Network Test page does; plain-text ping log returned under pingGateway.output[[/FLAT_TRIM]].", default: false],
+                    tracerouteHost: [type: "string", description: "One IPv4 address to traceroute, e.g. '8.8.8.8'[[FLAT_TRIM]]; plain-text route table returned under traceroute.output[[/FLAT_TRIM]]."],
+                    speedtest: [type: "boolean", description: "Run the hub's WAN download speedtest[[FLAT_TRIM]]; plain-text wget log with the measured speed returned under speedtest.output[[/FLAT_TRIM]]."],
+                    identifyHub: [type: "boolean", description: "Blink the hub LED to identify the hub.", default: false],
+                    includeTroubleshooting: [type: "boolean", description: "Also read the hub's Troubleshooting Center findings (firmware 2.5.3+) under troubleshootingCenter.[[FLAT_TRIM]] See hub_get_tool_guide(section='performance_devices').[[/FLAT_TRIM]]", default: false],
+                    resolvedSinceHours: [type: "number", description: "With includeTroubleshooting: also list findings resolved in the last N hours (max 168)."],
                     troubleshootingCursor: [type: "string", description: "Page the findings 50 at a time: '' first, then troubleshootingCenter.nextCursor."]
                 ]
             ]
@@ -3275,7 +3612,7 @@ def _toolDisplayMeta_partDiagnostics() {
     return [
         // Diagnostics + logs
         hub_get_logs: [title: "Get Logs", summary: "Any Logs page tab (log history, stats, cloud calls, events, jobs, hub actions) or the MCP log."],
-        hub_delete_logs: [title: "Delete Logs", summary: "Clear the MCP log, delete one scheduled job, or reset the hub's app runtime statistics."],
+        hub_delete_logs: [title: "Delete Logs", summary: "Clear the MCP log or the hub's past logs, delete scheduled jobs, or reset app or device runtime statistics."],
         hub_get_metrics: [title: "Get Hub Metrics", summary: "Hub metrics with CSV trend history."],
         hub_get_memory_history: [title: "Get Memory History", summary: "Free-memory and CPU-load history with summary stats."],
         hub_call_gc: [title: "Force Garbage Collection", summary: "Force JVM garbage collection and report freed memory."],

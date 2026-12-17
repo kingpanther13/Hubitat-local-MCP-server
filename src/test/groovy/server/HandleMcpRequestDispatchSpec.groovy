@@ -429,7 +429,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         int wireBytes = wire.getBytes("UTF-8").length
         int relayBytes = groovy.json.JsonOutput.toJson(wire).getBytes("UTF-8").length
         assert wireBytes > 99500 && (per > 1050 ? wireBytes > 124000 : wireBytes < 124000)
-        assert pad == 'x' ? relayBytes <= 128000 || per > 1050 : relayBytes > 128000
+        assert pad == 'x' ? relayBytes <= 127500 || per > 1050 : relayBytes > 127500
         mcpDriver.pushBody([jsonrpc: '2.0', id: 7, method: 'tools/list', params: [:]])
 
         when:
@@ -444,7 +444,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         cloud | pad  | per  | refusal
         true  | 'x'  | 1050 | null
         false | 'x'  | 1050 | null
-        true  | '\\' | 560  | '128000-byte limit of the cloud relay'
+        true  | '\\' | 560  | '127500-byte limit of the cloud relay'
         false | '\\' | 560  | null
         true  | 'x'  | 1300 | "124000-byte limit under the hub's 128 KiB cap"
         false | 'x'  | 1300 | "124000-byte limit under the hub's 128 KiB cap"
@@ -468,7 +468,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         cloud << [true, false]
     }
 
-    def "a result over 99,000 bytes, or one escaping past 128,000 as the relay carries it, is held over the LAN as well as the cloud (#pad)"() {
+    def "a result over 99,000 bytes, or one escaping past 127,500 as the relay carries it, is held over the LAN as well as the cloud (#pad)"() {
         given: "a hub_list_rooms result between 99,000 bytes and the 120,000 the LAN guard once allowed, or an escape-heavy one under 99,000"
         def padding = pad * 80
         def bigRooms = (0..<rooms).collect { i -> [id: i as Long, name: "Room-${i}-${padding}"] }
@@ -476,7 +476,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         String text = groovy.json.JsonOutput.toJson([rooms: roomList, count: roomList.size()])
         int wire = groovy.json.JsonOutput.toJson(text).getBytes("UTF-8").length
         int relay = groovy.json.JsonOutput.toJson(groovy.json.JsonOutput.toJson(text)).getBytes("UTF-8").length
-        assert limit == 99000 ? (wire > 99000 && wire < 120000) : (wire < 99000 && relay > 128000)
+        assert limit == 99000 ? (wire > 99000 && wire < 120000) : (wire < 99000 && relay > 127500)
         script.metaClass.getRooms = { -> bigRooms }
         script.metaClass._isCloudRequest = { -> cloud }
         mcpDriver.pushBody([
@@ -498,8 +498,8 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         cloud | pad  | rooms | limit
         true  | 'x'  | 720   | 99000
         false | 'x'  | 720   | 99000
-        true  | '\\' | 240   | 128000
-        false | '\\' | 240   | 128000
+        true  | '\\' | 240   | 127500
+        false | '\\' | 240   | 127500
     }
 
     def "JsonOutput escapes non-ASCII to ASCII, so the outer size guard's char-length sizing equals UTF-8 byte length (refutes the issue #105 multibyte-undercount finding)"() {
@@ -2650,7 +2650,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
 
     def "flat-mode tools/list catalog stays under the hub's 124,000-byte cap and the relay's escaped limit (Developer Mode #devMode)"() {
         // Keep the catalog under the hub's 124,000-byte tools/list cap and, escaped once more as the cloud
-        // relay carries it, under 128,000 (over either, handleMcpRequest returns -32603 and useGateways=false
+        // relay carries it, under 127,500 (over either, handleMcpRequest returns -32603 and useGateways=false
         // clients on that transport see ZERO tools). Pin the budget so a future verbose description /
         // un-stripped field fails loudly here instead of silently on a user's hub.
         given:
@@ -2671,7 +2671,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         assert flatBytes < 124000 : "flat tools/list wire response is ${flatBytes} bytes, over the 124,000 cap"
 
         and: 'and fits the relay once escaped, so cloud clients get it too'
-        assert relayBytes <= 128000 : "flat tools/list escapes to ${relayBytes} bytes over the relay, over its 128,000 limit"
+        assert relayBytes <= 127500 : "flat tools/list escapes to ${relayBytes} bytes over the relay, over its 127,500 limit"
 
         and: '[[FLAT_TRIM]] is load-bearing: the full definitions are materially larger'
         fullBytes > flatBytes

@@ -110,14 +110,14 @@ class McpResourcesSpec extends ToolSpecBase {
     def "resources/read returns a guide section verbatim as text/markdown"() {
         when:
         def response = dispatch([jsonrpc: '2.0', id: 5, method: 'resources/read',
-                                 params: [uri: 'hubitat://guide/performance']])
+                                 params: [uri: 'hubitat://guide/tool_access']])
 
-        then:
+        then: 'a section no write tool takes its key from'
         response.error == null
         def content = response.result.contents[0]
-        content.uri == 'hubitat://guide/performance'
+        content.uri == 'hubitat://guide/tool_access'
         content.mimeType == 'text/markdown'
-        content.text == script.getToolGuideSections().performance
+        content.text == script.getToolGuideSections().tool_access
         response.result.ttlMs instanceof Number && response.result.ttlMs > 0
         response.result.cacheScope == 'private'
     }
@@ -134,7 +134,7 @@ class McpResourcesSpec extends ToolSpecBase {
         text.startsWith('Acknowledgment key')
 
         where:
-        section << ['best_practice_reference', 'set_rule_reference', 'hub_admin_write']
+        section << ['best_practice_reference', 'set_rule_reference', 'hub_admin_write', 'performance']
     }
 
     def "resources/read refuses guide sections when the Read master is off, mirroring hub_get_tool_guide"() {

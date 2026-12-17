@@ -3005,7 +3005,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         fetches.get() == 1
         inner.count == 100
         inner.total == 120
-        inner.nextCursor == '100'
+        inner.nextCursor == "100@${inner.snapshot.fetchedAt}".toString()
         inner.snapshot.background == true
         inner.snapshot.ageMs == 5000
         inner.mrtr.continued == true
@@ -3017,7 +3017,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
         then: 'the terminal record holds a marker, not the payload; the replay re-reads the cached snapshot; the record expires with that snapshot, clocked from its fetch'
         replay.total == 120
-        replay.nextCursor == '100'
+        replay.nextCursor == "100@${inner.snapshot.fetchedAt}".toString()
         fetches.get() == 1
         rec.status == 'terminal'
         rec.terminalResult == [__slowReadReplay: true, tool: 'hub_get_logs']

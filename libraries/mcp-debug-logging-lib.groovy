@@ -6,13 +6,10 @@ def toolGetDebugLogs(args) {
     if (args.limit != null && !_isWholeNumberIn(args.limit, 0L, Integer.MAX_VALUE)) {
         throw new IllegalArgumentException("limit must be a whole number: 0 for every entry, or the most entries to return (got '${args.limit}')")
     }
-    if (args.level != null && !(args.level.toString().toLowerCase() in ["trace", "debug", "info", "warn", "error", "all"])) {
-        throw new IllegalArgumentException("level must be one of trace, debug, info, warn, error, all (got '${args.level}')")
-    }
+    List levels = _logsFilterArgs(args)
     // 0 = every entry: the log keeps at most 100, under the 200-entry cap.
     int limit = 50
     if (args.limit != null) limit = (args.limit as Long) == 0L ? 200 : (Math.min(args.limit as Long, 200L) as int)
-    def level = args.level?.toString()?.toLowerCase() ?: "all"
     def component = args.component
     def ruleId = args.ruleId
     Map patterns = _logsPatterns(args)
@@ -24,8 +21,8 @@ def toolGetDebugLogs(args) {
     def logs = stored
 
     // Apply filters
-    if (level && level != "all") {
-        logs = logs.findAll { it.level == level }
+    if (levels != null) {
+        logs = logs.findAll { it.level in levels }
     }
     if (component) {
         logs = logs.findAll { it.component?.contains(component) }
@@ -36,6 +33,9 @@ def toolGetDebugLogs(args) {
     if (patterns.list) {
         List fields = _logsSearchFields("mcp")
         logs = logs.findAll { _logsRowMatches(it as Map, fields, patterns) }
+    }
+    if (args.summary == true) {
+        return [totalStored: stored.size(), matched: logs.size(), currentLogLevel: getConfiguredLogLevel()] + _logsSummary(logs, "component")
     }
 
     // Get most recent entries

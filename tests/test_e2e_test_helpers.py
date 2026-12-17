@@ -37,12 +37,17 @@ def test_jobs_cursor_checks_multiple_pages_without_pinning_expired_snapshot(refe
         "entries": [{"name": "last"}], "count": 1, "matched": 7 if refetched else 6,
         "snapshot": {"fetchedAt": 32000 if refetched else 1000},
     }
+    changed = {"snapshotChanged": True, "note": "The list was read again; start again with cursor ''."}
+    if refetched:
+        second.update(changed)
     calls = []
 
     def call_tool(gateway, args):
         calls.append(args)
         if args["args"]["mode"] == "devices":
             return {"uptime": "1d"}
+        if args["args"]["cursor"] == "0@1":
+            return {**first, **changed}
         return first if args["args"]["cursor"] == "" else second
 
     runner = object.__new__(et.TestRunner)
@@ -55,6 +60,10 @@ def test_jobs_cursor_checks_multiple_pages_without_pinning_expired_snapshot(refe
         second["count"] = 0
         with pytest.raises(AssertionError, match="pages summed"):
             runner.test_get_logs_scheduled_jobs_cursor()
+    else:
+        del second["snapshotChanged"]
+        with pytest.raises(AssertionError, match="page 2 at 32000"):
+            runner.test_get_logs_scheduled_jobs_cursor()
 
 
 @pytest.mark.parametrize("refetched", [False, True])
@@ -66,9 +75,17 @@ def test_jobs_provenance_accepts_shared_snapshot_from_another_transport(refetche
         "fetchedAt": 2000 if refetched else 1000, "ageMs": 0 if refetched else 600,
         "background": True if refetched else False, "budgeted": True,
     }}
+
+    def call_tool(gateway, args):
+        query = args["args"]
+        if query.get("fresh") and query.get("cursor"):
+            raise et.McpToolError(gateway, "fresh applies to the first page only")
+        if query.get("summary"):
+            return {"mode": "past", "total": 0, "matched": 0, "byLevel": {}, "bySource": {}}
+        return stats if query["mode"] == "apps" else jobs
+
     runner = object.__new__(et.TestRunner)
-    runner.client = SimpleNamespace(call_tool=lambda gateway, args:
-                                    jobs if args["args"]["mode"] == "scheduledJobs" else stats)
+    runner.client = SimpleNamespace(call_tool=call_tool)
     runner.test_get_logs_snapshot_provenance()
     stats["snapshot"]["ageMs"] = 30001
     with pytest.raises(AssertionError, match="stale snapshot"):
@@ -544,7 +561,13 @@ def test_bypass_boundary_preserves_existing_preferences_and_requires_unknown_nam
                 log_bypasses.append(bypass)
                 return {"entries": [{"deviceId": "10", "message": "Unselected device log"}]}
             if name == "hub_manage_logs":
-                assert not bypass and arguments["args"]["jobId"] == "dev10Once.x"
+                delete_args = arguments["args"]
+                assert not bypass
+                if "deviceId" in delete_args:
+                    assert delete_args["deviceId"] == "10"
+                    raise et.McpToolError("hub_delete_logs", "Device 10 is outside this server's device access, "
+                                          "so its scheduled jobs cannot be deleted here.")
+                assert delete_args["jobId"] == "dev10Once.x"
                 raise et.McpToolError("hub_delete_logs", "Job dev10Once.x belongs to device 10, which is outside "
                                       "this server's device access, so it cannot be deleted here.")
             if name == "hub_manage_rooms":
@@ -745,7 +768,13 @@ def test_bypass_boundary_restores_exact_native_label_after_a_committed_rename_fa
                 log_bypasses.append(bypass)
                 return {"entries": [{"deviceId": "10", "message": "Unselected device log"}]}
             if name == "hub_manage_logs":
-                assert not bypass and arguments["args"]["jobId"] == "dev10Once.x"
+                delete_args = arguments["args"]
+                assert not bypass
+                if "deviceId" in delete_args:
+                    assert delete_args["deviceId"] == "10"
+                    raise et.McpToolError("hub_delete_logs", "Device 10 is outside this server's device access, "
+                                          "so its scheduled jobs cannot be deleted here.")
+                assert delete_args["jobId"] == "dev10Once.x"
                 raise et.McpToolError("hub_delete_logs", "Job dev10Once.x belongs to device 10, which is outside "
                                       "this server's device access, so it cannot be deleted here.")
             if name == "hub_manage_rooms":
