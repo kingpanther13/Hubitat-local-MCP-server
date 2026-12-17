@@ -4126,6 +4126,43 @@ class TestRunner:
                 f"enable + dataValues on a disabled device must land both: {re_enabled}"
             assert {row.get("property") for row in re_enabled.get("changes", [])} == {"enabled", "dataValue.afterEnable"}, \
                 f"both the enable and the data value must report as changes: {re_enabled}"
+            # A credential-named toggle preference holds no secret, so it reads and echoes as stored.
+            toggle_driver = "Deadman Test Target Toggle Driver"
+            driver = self.client.call_tool("hub_manage_code", {"tool": "hub_create_driver", "args": {"confirm": True, "source":
+                f'metadata {{ definition(name: "{toggle_driver}", namespace: "mcptest", author: "ci") {{ capability "Switch" }}\n'
+                'preferences { input "usePassword", "bool", title: "Use password"\ninput "lockPin", "text", title: "PIN" } }\n'
+                'def on() {}\ndef off() {}\n'}})
+            assert driver.get("driverId"), f"creating the toggle driver failed: {driver}"
+            toggle_dni = ""
+            try:
+                made = self.client.call_tool("hub_manage_virtual_device", {
+                    "action": "create", "customDriver": {"namespace": "mcptest", "name": toggle_driver},
+                    "deviceLabel": f"{PREFIX}Toggle", "confirm": True}).get("device") or {}
+                toggle_dni = str(made.get("deviceNetworkId") or "")
+                assert made.get("id") and toggle_dni, f"could not create the toggle device: {made}"
+                saved = self.client.call_tool("hub_update_device", {"deviceId": str(made["id"]), "preferences": {
+                    "usePassword": {"type": "bool", "value": True}, "lockPin": {"type": "text", "value": "4321"}}})
+                shown = {row.get("property"): (row.get("newValue") or {}).get("value") for row in saved.get("changes", [])}
+                assert shown == {"preference.usePassword": True, "preference.lockPin": "***redacted (password)***"}, saved
+                prefs = {p.get("name"): p for p in self.client.call_tool("hub_get_device", {
+                    "deviceId": str(made["id"]), "mode": "configuration"}).get("preferences") or []}
+                assert prefs["usePassword"].get("value") is True and "redacted" not in prefs["usePassword"], prefs
+                assert prefs["lockPin"].get("value") == "***redacted (password)***", prefs
+            finally:
+                # Best effort: a failed delete is reported, not raised, so it never replaces the result.
+                cleanup = [("hub_manage_code", {"tool": "hub_delete_item", "args": {
+                    "type": "driver", "itemId": driver["driverId"], "confirm": True}})]
+                if toggle_dni:
+                    cleanup.insert(0, ("hub_manage_virtual_device", {
+                        "action": "delete", "deviceNetworkId": toggle_dni, "confirm": True}))
+                for tool, args in cleanup:
+                    try:
+                        res = self.client.call_tool_result(tool, args)
+                    except (McpError, requests.RequestException) as exc:
+                        print(f"  [WARN] toggle fixture cleanup: {tool} failed: {exc}")
+                        continue
+                    if isinstance(res, dict) and res.get("success") is False:
+                        print(f"  [WARN] toggle fixture cleanup: {tool} failed: {res.get('error')}")
             # A long written value is reported by its length instead of echoed, so the result stays under the
             # 99,000-byte cap and keeps its outcome. The fixture device and the value go in the finally below.
             big = "Q" * 105000
@@ -7544,6 +7581,7 @@ def pagePw() {
             input "doorLedPin", "text", title: "Door LED pin", required: false
             input "lockErrorCode", "text", title: "Lock error code", required: false
             input "note", "text", title: "Note", required: false
+            input "mirror", "text", title: "Mirror", options: ["1", "2"], required: false
             input "p2", "password", title: "Second password", required: false
             input "p3", "password", title: "Short password", required: false
             input "temperatureSensor", "text", title: "Sensor", required: false
@@ -7551,6 +7589,8 @@ def pagePw() {
             paragraph "p-state: ${settings.p == 'SECRET_VALUE' ? 'kept' : 'changed'}"
             paragraph "login: ${settings.p}"
             paragraph "short: ${settings.p3}; pw12 stays"
+            paragraph "toggle: true"
+            paragraph "broker: ${settings.broker}"
             href "pageMore", title: "More", description: "open"
         }
     }
@@ -7558,7 +7598,13 @@ def pagePw() {
 
 def pageMore() {
     dynamicPage(name: "pageMore", title: "More") {
-        section { input "note2", "text", title: "Second note", required: false }
+        section {
+            input "note2", "text", title: "Second note", required: false
+            input "usePassword", "bool", title: "Use password", required: false
+            input "authToken2", "text", title: "Second token", required: false
+            input "valToken.1", "text", title: "Token", required: false
+            input "broker", "password", title: "Broker login", required: false
+        }
     }
 }
 
@@ -7603,6 +7649,9 @@ def updated() {}
                                                            "doorLedPin": "13", "lockErrorCode": "E42",
                                                            "p2": "temp", "p3": "pw1"}}, instance_id)
             assert first.get("success") is True, f"setting the password failed: {first}"
+            # A credential-named toggle stored on another page: its "true" is not a secret to look for in this page's text.
+            toggled = self._native_app("update", {"fields": {"usePassword": True}, "page": "pageMore"}, instance_id)
+            assert toggled.get("success") is True, f"storing the toggle failed: {toggled}"
             # Credential-named text inputs: the form result masks them like hub_get_app_config does.
             form = self._native_app_form(instance_id, {"kind": "open"})
             shown = {f["name"]: f.get("value") for f in form.get("fields", []) if f["name"] in ("apiKey", "disarmPin")}
@@ -7626,6 +7675,7 @@ def updated() {}
                 text = json.dumps(payload)
                 assert "login: ***redacted (password)***" in text and secret not in text, f"{where} printed the stored password: {payload}"
                 assert "short: ***redacted (password)***; pw12 stays" in text, f"{where} did not mask the short password as a word: {payload}"
+                assert "toggle: true" in text, f"{where} masked a toggle's value in the page text: {payload}"
                 names = {i.get("name") for s in (payload.get("page") or {}).get("sections", []) for i in s.get("inputs", [])}
                 assert "temperatureSensor" in names, f"{where} rewrote an input name holding a password: {sorted(names)}"
                 ids = {c.get("controlId") for c in payload.get("controls") or []}
@@ -7646,6 +7696,50 @@ def updated() {}
             for where, text in (("configPageError", boom_config.get("configPageError")), ("the form", boom_form.get("error")),
                                 ("the update", boom_update.get("error"))):
                 assert "***redacted (password)***" in str(text), f"{where} did not carry the masked page error: {text}"
+            # A toggle beside a credential holding the same word reads as stored, in the page and in the form. A
+            # credential-named text is plain only among a Rule Machine rule's settings: here valToken.1 is a credential.
+            val_token, broker = "vt-e2e-7c3a", "brk-e2e-41aa"
+            same = self._native_app("update", {"fields": {"authToken2": "true", "valToken.1": val_token, "broker": broker}, "page": "pageMore"}, instance_id)
+            assert same.get("success") is True, f"storing the second token failed: {same}"
+            more_config = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance_id, "pageName": "pageMore"}})
+            more_form = self._native_app_form(instance_id, {"kind": "open", "page": "pageMore"})
+            for where, rows in (("hub_get_app_config", [i for s in (more_config.get("page") or {}).get("sections", []) for i in s.get("inputs", [])]),
+                                ("the form", more_form.get("fields", []))):
+                values = {r.get("name"): r.get("value") for r in rows if r.get("name") in ("usePassword", "authToken2", "valToken.1")}
+                assert str(values.get("usePassword")).lower() == "true" and values.get("authToken2") == "***redacted (password)***" \
+                    and values.get("valToken.1") == "***redacted (password)***", f"{where} masked the toggle or showed a token: {values}"
+            toggle_row = next((f for f in more_form.get("fields", []) if f.get("name") == "usePassword"), None)
+            assert toggle_row is not None and "redacted" not in toggle_row, f"the form marked the toggle redacted: {toggle_row}"
+            for where, payload in (("hub_get_app_config", more_config), ("the form", more_form)):
+                assert val_token not in json.dumps(payload), f"{where} printed another app's valToken.1: {payload}"
+            # The root page leaves pageMore's settings untyped, so its text is checked against their App Status types:
+            # a text token holding "true" and a password under an ordinary name are both masked there.
+            root_config = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance_id}})
+            root_text = json.dumps(root_config)
+            assert "toggle: ***redacted (password)***" in root_text and "broker: ***redacted (password)***" in root_text \
+                and broker not in root_text and "pageTextNote" not in root_config, f"the page printed another page's secret: {root_config}"
+            # A text input can carry options; its value is still free text, so a password it repeats is masked.
+            mirrored = self._native_app("update", {"fields": {"mirror": broker}}, instance_id)
+            assert mirrored.get("success") is True, f"storing the mirror failed: {mirrored}"
+            for where, payload in (("hub_get_app_config", self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance_id}})),
+                                   ("the form", self._native_app_form(instance_id, {"kind": "open", "page": "pagePw"}))):
+                assert "mirror" in json.dumps(payload) and broker not in json.dumps(payload), f"{where} printed a password in an input with options: {payload}"
+            # Cleared, so the backup check below finds no copy of it.
+            self._native_app("update", {"fields": {"mirror": ""}}, instance_id)
+            # A URL parameter is judged by the credential-name test settings use: key= reads as stored, token= masked.
+            url_token = "E2E-URLTOK-607"
+            noted = self._native_app("update", {"fields": {"note2": f"http://h.invalid/?key=APPKEY607&token={url_token}"}, "page": "pageMore"}, instance_id)
+            assert noted.get("success") is True, f"storing the URL note failed: {noted}"
+            url_config = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {
+                "appId": instance_id, "pageName": "pageMore", "includeSettings": True}})
+            url_form = self._native_app_form(instance_id, {"kind": "open", "page": "pageMore"})
+            expected_url = "http://h.invalid/?key=APPKEY607&token=***redacted (password)***"
+            for where, value in (("includeSettings", (url_config.get("settings") or {}).get("note2")),
+                                 ("the page input", self._app_config_input_values(url_config).get("note2")),
+                                 ("the form", {f["name"]: f.get("value") for f in url_form.get("fields", [])}.get("note2"))):
+                assert value == expected_url, f"{where} read the URL note as {value!r}"
+            for where, payload in (("hub_get_app_config", url_config), ("the form", url_form)):
+                assert url_token not in json.dumps(payload), f"{where} printed the URL's token: {payload}"
             # A board pin and a status code next to a credential word are not credentials.
             assert named.get("doorLedPin") == "13" and named.get("lockErrorCode") == "E42", \
                 f"includeSettings hid a board pin or status code: {named}"
@@ -7700,7 +7794,8 @@ def updated() {}
             assert "login: ***redacted (password)***" in stored_page and "short: ***redacted (password)***; pw12 stays" in stored_page, \
                 f"the snapshot's page text does not mask the printed passwords: {stored_page}"
             assert '"temperatureSensor"' in stored_page, f"the snapshot rewrote an input name holding a password: {stored_page}"
-            assert api_key not in content and pin not in content, "the pre-write snapshot stores a credential-named text value"
+            assert not [v for v in (api_key, pin, val_token, broker) if v in content], \
+                "the pre-write snapshot stores a credential-named text value"
             assert {"p", "apiKey", "disarmPin"} <= set(json.loads(content).get("redactedSettings") or []), \
                 f"the snapshot does not list the redacted settings: {sorted(json.loads(content))}"
 
@@ -7718,7 +7813,7 @@ def updated() {}
             assert cleared.get("success") is True, f"clearing the password failed: {cleared}"
             again = self._rm_restore(key, preserveRuleId=True)
             assert again.get("success") is True and again.get("passwordsToReenter") == ["p"] \
-                and sorted(again.get("passwordsKept") or []) == ["apiKey", "disarmPin", "p2", "p3"], \
+                and sorted(again.get("passwordsKept") or []) == ["apiKey", "authToken2", "broker", "disarmPin", "p2", "p3", "valToken.1"], \
                 f"an in-place restore over an empty password should ask for it again and keep the live text secrets: {again}"
             assert "enter" in str(again.get("note")).lower(), f"the restore note should say to enter the password again: {again}"
 
@@ -8978,6 +9073,18 @@ def updated() {}
             assert "e2e-cookie-value" not in json.dumps(plain), "the cookie local leaked through the rule's page"
             local_rows = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": []}).get("localVariables") or []
             assert [(row.get("name"), row.get("redacted")) for row in local_rows] == [("e2eSessionCookie", True)], local_rows
+            # Rule Machine's own page accepts a dot in a local's name, so a local can be named like a Token action's position
+            # setting; its value is masked. The page leaves a Boolean's true/false options on the text value input.
+            page = self._rm_open(app_id, "selectActions")
+            page = self._rm_submit(app_id, page, control=next(row for row in page["controls"] if row.get("name") == "moreVar"))
+            for fields in ({"hbVar": "valToken.1"}, {"varType": "String"}, {"varValue": "E2E_VT_LOCAL"}):
+                page = self._rm_submit(app_id, page, fields=fields)
+            vt_read = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": []})
+            vt_row = next((row for row in vt_read.get("localVariables") or [] if row.get("name") == "valToken.1"), None)
+            assert vt_row == {"name": "valToken.1", "type": "string", "value": None, "redacted": True}, vt_read
+            vt_page = self.client.call_tool("hub_get_app_config", {"appId": str(app_id), "includeStatus": True})
+            vt_form = self._rm_open(app_id, "selectActions")
+            assert "E2E_VT_LOCAL" not in json.dumps([vt_page, vt_form]), "the valToken.1 local leaked through a page or form"
             # A URL in a local's value has its secret query value masked as the same URL in settings is, in hub_get_rule's
             # localVariables and in the App Status appState.
             self._rm_update(app_id, [native_change("variable", operation="create", name="e2eNote", type="string", value="http://x.invalid/?token=E2E_QTOK")])
@@ -8990,18 +9097,18 @@ def updated() {}
             # A row carrying a marker is marked as not fit to write back.
             noted_locals = next((row for row in noted.get("appState") or [] if row.get("name") == "allLocalVars"), None)
             assert noted_locals is not None and noted_locals.get("redacted") is True, noted_locals
-            # An HTTP Get action keeps its URL, query string included, as a setting: a secret-named query value reads
-            # masked, by the short URL names (apikey) and by the credential names settings use (psw, clientSecret),
-            # whole even when the value holds a '?', so no tail after it (PSW&) survives.
+            # An HTTP Get action keeps its URL, query string included, as a setting: a query value whose name looks like
+            # a credential by the test settings use (apikey, psw, clientSecret) reads masked, whole even when the value
+            # holds a '?', so no tail after it (PSW&) survives; key= is not a credential name and reads as stored.
             # The URL's password holds an '@', so it runs to the authority's last '@' and is masked whole.
             http_id = self._rm_ids(self._rm_update(app_id, [self._rm_action("messageActs", "getHTTPGet", [(
-                "httper", "text", "http://user:E2EPW1@UPW2@192.0.2.1/x?apikey=E2E_SECRET&psw=E2E?PSW&clientSecret=E2E_CLIENT&room=den")])]))[0]
+                "httper", "text", "http://user:E2EPW1@UPW2@192.0.2.1/x?apikey=E2E_SECRET&psw=E2E?PSW&clientSecret=E2E_CLIENT&key=E2E_PLAINKEY&room=den")])]))[0]
             read_settings = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["settings"]})
             http_rows = [row for row in read_settings.get("settings") or [] if str(row.get("name", "")).startswith("httper.")]
             urls = [row.get("value") for row in http_rows]
             masked = "***redacted (password)***"
             # The URL's own password reads masked too, its user name kept.
-            assert urls == [f"http://user:{masked}@192.0.2.1/x?apikey={masked}&psw={masked}&clientSecret={masked}&room=den"], urls
+            assert urls == [f"http://user:{masked}@192.0.2.1/x?apikey={masked}&psw={masked}&clientSecret={masked}&key=E2E_PLAINKEY&room=den"], urls
             assert all(row.get("redacted") is True for row in http_rows), http_rows
             for secret in ("E2EPW1", "UPW2", "E2E_SECRET", "E2E?PSW", "PSW&", "E2E_CLIENT"):
                 assert secret not in json.dumps(read_settings), f"the HTTP action's {secret} came back in clear"
@@ -9038,13 +9145,13 @@ def updated() {}
             self._rm_update(app_id, [
                 native_change("variable", operation="create", name="e2eDoorPin", type="string", value="Q7ZX"),
                 native_change("variable", operation="create", name="e2ePassword", type="string", value="E2EhunterQ7ZX"),
-                native_change("variable", operation="create", name="e2eMatrix", type="string", value="http://192.0.2.1/m;key=E2E_SEMI&mode=on"),
-                native_change("variable", operation="create", name="e2eFragment", type="string", value="http://192.0.2.1/f#sig=E2E_HASH")])
+                native_change("variable", operation="create", name="e2eMatrix", type="string", value="http://192.0.2.1/m;apikey=E2E_SEMI&mode=on"),
+                native_change("variable", operation="create", name="e2eFragment", type="string", value="http://192.0.2.1/f#token=E2E_HASH")])
             locals_now = {row.get("name"): row for row in
                           self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": []}).get("localVariables") or []}
-            assert locals_now["e2eMatrix"].get("value") == f"http://192.0.2.1/m;key={masked}&mode=on" \
+            assert locals_now["e2eMatrix"].get("value") == f"http://192.0.2.1/m;apikey={masked}&mode=on" \
                 and locals_now["e2eMatrix"].get("redacted") is True, locals_now
-            assert locals_now["e2eFragment"].get("value") == f"http://192.0.2.1/f#sig={masked}" \
+            assert locals_now["e2eFragment"].get("value") == f"http://192.0.2.1/f#token={masked}" \
                 and locals_now["e2eFragment"].get("redacted") is True, locals_now
             page_dump = json.dumps(self.client.call_tool("hub_get_app_config", {"appId": str(app_id)}))
             for secret in ("E2Ehunter", "Q7ZX", "E2E_SEMI", "E2E_HASH"):
@@ -10362,7 +10469,8 @@ def updated() {}
     @test("native_apps")
     def test_set_rule_setvariable_from_device_and_math(self) -> None:
         # Set Variable from a device attribute, variable math, string copy and offsets; a numeric
-        # source cannot fill a String or Boolean target; running the actions computes the value.
+        # source cannot fill a String or Boolean target; running the actions computes the value. A Token
+        # action's position (valToken) is readable: a rule's setting is judged by its type, not its name.
         temperature = self.get_test_temperature_ids()[0]
         switch = self._ensure_perm_fixture("switch_a")
         names = self._ensure_perm_variables("sv_number", "sv_num_src", "sv_string", "sv_str_src", "sv_bool")
@@ -10381,10 +10489,14 @@ def updated() {}
             math("+", 10), math("-", target), math("+", 5.5), math("absolute", None),
             native_change("action", type="modeActs", subtype="getSetVariable", fields=[
                 native_field("xVarV.#", "enum", text), native_field("valStringOp.#", "enum", "Copy variable"),
-                native_field("xVar3.#", "enum", text_source)])])
+                native_field("xVar3.#", "enum", text_source)]),
+            native_change("action", type="modeActs", subtype="getSetVariable", fields=[
+                native_field("xVarV.#", "enum", text), native_field("valStringOp.#", "enum", "Token"),
+                native_field("uVar2.#", "bool", True), native_field("xVar2.#", "enum", text_source),
+                native_field("valDelim.#", "text", ","), native_field("valToken.#", "number", 2)])])
         runner = None
         try:
-            device, plus, minus, plus_dec, absolute, copied = [str(r["id"]) for r in created["actions"]]
+            device, plus, minus, plus_dec, absolute, copied, token = [str(r["id"]) for r in created["actions"]]
             values = self._rm_values(app_id)
             self._rm_assert_stored(values, device, {"tCustomAttr": "temperature", "customDev": [temperature]})
             self._rm_assert_stored(values, plus, {"xVar3": target, "valMathOp": "+", "valConst2": 10})
@@ -10392,6 +10504,8 @@ def updated() {}
             self._rm_assert_stored(values, plus_dec, {"valConst2": 5.5})
             assert "xVar4." + absolute not in values and "valConst2." + absolute not in values, values
             self._rm_assert_stored(values, copied, {"xVar3": text_source, "valStringOp": "Copy variable"})
+            self._rm_assert_stored(values, token, {"valStringOp": "Token", "valToken": 2})
+            assert "token(2)" in self._rm_page(app_id, "selectActions"), "the rule's page masked the token position"
             assert "numOp." + copied not in values and "customDev." + copied not in values, values
             self._rm_refuse_all(app_id, [[self._rm_variable_action(bad, "device attribute", [
                 native_field("customDev.#", "capability.*", str(switch)), native_field("tCustomAttr.#", "enum", "switch")])]
@@ -10403,6 +10517,16 @@ def updated() {}
             assert ran.get("success") is not False, ran
             self._rm_wait(lambda: float(self.client.call_tool("hub_get_variable", {"name": target})["value"]) == 10,
                           timeout=15, what=f"{target}=10")
+            # The native editor shows the token position as stored, not as a credential. Last: it leaves the editor open.
+            form = self._rm_open(app_id, "selectActions")
+            edit = [row for row in form["controls"] if row.get("kind") == "button"
+                    and row.get("name", "").split(".")[0] == token and row.get("controlId", "").endswith("||doAct")]
+            assert len(edit) == 1, form
+            form = self._rm_submit(app_id, form, control=edit[0])
+            form = self._rm_submit(app_id, form, control=self._rm_control(form, kind="href", page="doActPage"))
+            token_field = next((f for f in form.get("fields") or [] if f.get("name") == "valToken." + token), None)
+            assert token_field is not None and "redacted" not in token_field and self._rm_equal(token_field.get("value"), 2), \
+                f"the form read the token position as {token_field}"
         finally:
             for rule in (app_id, runner):
                 if rule:
@@ -11152,11 +11276,67 @@ def updated() {}
         finally:
             self._delete_native(copy_id or app_id)
 
+    def _rm_check_restore_without_token_position(self, key: str) -> None:
+        """A deleted rule's backup without its valToken, as older versions wrote it: the failed restore names the setting
+        and keeps the copy, and following its note repairs the copy. The backup file is put back afterwards."""
+        # A pre-delete backup carries no captureFormat, so _rm_recovery_file does not fit it.
+        file_name = self.client.call_tool("hub_get_backup", {"backupKey": key})["fileName"]
+        original = self._rm_read_file(file_name)
+        older = json.loads(original)
+        export = json.loads(older["nativeExport"])
+        rows = [r for d in export["appData"].values() for r in d["appSettings"]] + older["statusJson"]["appSettings"]
+        names = {r["name"] for r in rows if r["name"].startswith("valToken.")}
+        assert len(names) == 1, names
+        name = names.pop()
+        for row in rows:
+            if row["name"] == name:
+                row["value"] = None
+        older["configJson"]["settings"].pop(name, None)
+        older.update(nativeExport=json.dumps(export), redactedSettings=[name])
+        copies, copy_id = [], None
+        try:
+            written = self.client.call_tool("hub_write_file", {"fileName": file_name, "content": json.dumps(older), "confirm": True})
+            assert written.get("success") is True, written
+            copies.append(written.get("backupFile"))
+            refused = self._rm_restore(key, refused=True)
+            copy_id = refused.get("importedAppId")
+            if copy_id:
+                self.created_native_app_ids.append(str(copy_id))
+            assert refused.get("partial") is True and copy_id and name in str(refused.get("error")) \
+                and "hub_set_app_disabled(disabled=false)" in str(refused.get("note")), refused
+            enabled = self.client.call_tool("hub_set_app_disabled", {"appId": copy_id, "disabled": False})
+            assert enabled.get("success") is True, enabled
+            action = name.split(".")[1]
+            form = self._rm_open(copy_id, "selectActions")
+            form = self._rm_submit(copy_id, form, control=self._rm_control(form, controlId=f"{action}.0.false||doAct"))
+            form = self._rm_submit(copy_id, form, control=self._rm_control(form, kind="href", page="doActPage"))
+            form = self._rm_submit(copy_id, form, {name: 2})
+            self._rm_submit(copy_id, form, control=self._rm_control(form, controlId="actionDone||"))
+            self._rm_assert_stored(self._rm_values(copy_id), action, {"valStringOp": "Token", "valToken": 2})
+            assert self._native_rule_document(copy_id)["health"]["broken"] is False
+        finally:
+            if copies:
+                back = self.client.call_tool("hub_write_file", {"fileName": file_name, "content": original, "confirm": True})
+                if back.get("success") is not True:
+                    print(f"  WARNING: the original backup {file_name} was not put back: {back}")
+                copies.append(back.get("backupFile"))
+            for name in filter(None, copies):
+                self.client.call_tool_result("hub_delete_file", {"fileName": name, "confirm": True})
+            if copy_id:
+                # Inline: the caller restores the same backup next and counts the rules.
+                self._delete_native(copy_id, inline=True)
+
     @test("native_apps")
     def test_rm_rule_restore_of_a_deleted_rule_uses_the_exact_copy(self) -> None:
         # Deleting a rule captures it; restoring that backup imports it as a new rule with its rows and settings.
+        # A Set Variable Token action's position (valToken) is no credential, so the copy brings it back.
         switch = self._ensure_perm_fixture("switch_a")
-        app_id, _ = self._rm_rule("RestoreDeleted", [self._rm_switch_trigger(switch), native_log("deleted-rule marker")])
+        names = self._ensure_perm_variables("sv_string", "sv_str_src")
+        app_id, _ = self._rm_rule("RestoreDeleted", [self._rm_switch_trigger(switch), native_log("deleted-rule marker"),
+            native_change("action", type="modeActs", subtype="getSetVariable", fields=[
+                native_field("xVarV.#", "enum", names["sv_string"]), native_field("valStringOp.#", "enum", "Token"),
+                native_field("uVar2.#", "bool", True), native_field("xVar2.#", "enum", names["sv_str_src"]),
+                native_field("valDelim.#", "text", ","), native_field("valToken.#", "number", 2)])])
         deleted = self.client.call_tool("hub_delete_native_app", {"appId": app_id, "force": True, "confirm": True})
         assert deleted.get("success") is True, deleted
         self._untrack_native_app(app_id)
@@ -11169,7 +11349,9 @@ def updated() {}
                 cursor = page.get("nextCursor")
             return ids
         before = rule_ids()
-        restored = self._rm_restore(deleted["backup"]["backupKey"])
+        key = deleted["backup"]["backupKey"]
+        self._rm_check_restore_without_token_position(key)
+        restored = self._rm_restore(key)
         copy_id = restored.get("ruleId")
         if copy_id:
             self.created_native_app_ids.append(str(copy_id))
@@ -11179,8 +11361,13 @@ def updated() {}
             # The copy is the only new rule: when no other rule could seed the import, its temporary seed is gone.
             assert rule_ids() - before == {str(copy_id)}, f"the restore left a rule other than its copy {copy_id}"
             doc = self._native_rule_document(copy_id)
-            assert len(doc["triggers"]) == 1 and [r["value"]["method"] for r in doc["actions"]] == ["getLogMsg"], doc
-            assert self._rm_values(copy_id)["logmsg." + str(doc["actions"][0]["id"])] == "deleted-rule marker"
+            assert len(doc["triggers"]) == 1 and len(doc["actions"]) == 2 \
+                and [r["value"]["method"] for r in doc["actions"]].count("getLogMsg") == 1, doc
+            log_id, token_id = [str(r["id"]) for r in sorted(doc["actions"], key=lambda r: r["value"]["method"] != "getLogMsg")]
+            copy_values = self._rm_values(copy_id)
+            assert copy_values["logmsg." + log_id] == "deleted-rule marker"
+            self._rm_assert_stored(copy_values, token_id, {"valStringOp": "Token", "valToken": 2})
+            assert "valToken" not in json.dumps(restored.get("passwordsToReenter") or []), restored
             assert doc["health"]["broken"] is False, doc
         finally:
             if copy_id:
