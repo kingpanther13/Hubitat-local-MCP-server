@@ -1881,7 +1881,7 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
             if (e.message?.contains("404")) {
                 throw new IllegalArgumentException("No rule/app with id ${ruleId} exists on this hub (configure/json returned 404). Nothing was changed. Use hub_list_rules for valid ids. See hub_get_tool_guide(section='set_rule_reference').")
             }
-            throw new IllegalArgumentException("Cannot back up rule ${ruleId}: configure/json failed -- ${e.message}")
+            throw new IllegalArgumentException("Cannot back up rule/app ${ruleId}: configure/json failed -- ${e.message}")
         }
         config = null
     }
@@ -1891,7 +1891,7 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
         // Tolerated only for an app with no settings or no page data (Visual Rules; the guard below):
         // statusJson is the one read that types every setting, so without it a password could not be told apart.
         // Record the failure in the snapshot so post-mortem sees why status was absent.
-        mcpLog("warn", "rm-native", "Backup for rule ${ruleId}: statusJson failed -- ${e.message}")
+        mcpLog("warn", "rm-native", "Backup for rule/app ${ruleId}: statusJson failed -- ${e.message}")
         status = [error: e.message ?: e.toString()]
     }
     // Only statusJson types every setting, so without it a password on another page could not be
@@ -2038,7 +2038,7 @@ private Map _rmWriteRuleSnapshotLocked(Integer ruleId, String reason, Map snapsh
     try {
         jsonBytes = groovy.json.JsonOutput.toJson(snapshot).getBytes("UTF-8")
     } catch (Exception e) {
-        throw new IllegalArgumentException("Cannot serialize backup for rule ${ruleId}: ${e.message}")
+        throw new IllegalArgumentException("Cannot serialize backup for rule/app ${ruleId}: ${e.message}")
     }
     try {
         uploadHubFile(fileName, jsonBytes)
@@ -2056,7 +2056,7 @@ private Map _rmWriteRuleSnapshotLocked(Integer ruleId, String reason, Map snapsh
         if (snapshot.captureFormat == 'native-rule-edit-v1') {
             try { deleteHubFile(fileName) } catch (Exception ignored) { }
         }
-        throw new IllegalArgumentException("Cannot save backup file '${fileName}' for rule ${ruleId}: ${e.message}")
+        throw new IllegalArgumentException("Cannot save backup file '${fileName}' for rule/app ${ruleId}: ${e.message}")
     }
 
     def suffix = fileName.substring(namePrefix.length(), fileName.length() - nameExt.length())
@@ -2881,28 +2881,38 @@ private boolean _rmReusableBackupFileMatches(Map entry, Integer ruleId) {
 }
 
 
-Map _rmBackupBeforeEdit(Integer ruleId, String reason, String activePage = null) {
-    def reused = _withBackupLock("rule ${ruleId} baseline (${reason})") { _rmBackupBeforeEditLocked(ruleId, reason) }
-    return reused ?: _rmBackupRuleSnapshot(ruleId, reason, false, null, activePage)
+// An app's File Manager baseline. The reply names it as an app (appId, rollbackScope); the stored entry and the type the
+// reply echoes keep the rm-rule key and type that listing, restore, retention and reuse go by. A reused baseline keeps
+// the reason it was first taken under.
+Map _rmBackupBeforeEdit(Integer appId, String reason, String activePage = null) {
+    // A local closure, so its calls are counted in their own class and not in the size-limited server class.
+    Closure named = { Map reused ->
+        Map backup = reused ?: _rmBackupRuleSnapshot(appId, reason, false, null, activePage)
+        String at = formatTimestamp(backup.timestamp as Long)
+        backup.remove('ruleId')
+        backup + [appId: appId, rollbackScope: reused ? "Restoring this baseline reverts every edit to app ${appId} since ${at}.".toString() :
+            "Restoring this baseline returns app ${appId} to its state at ${at}.".toString()]
+    }
+    named(_withBackupLock("app ${appId} baseline (${reason})") { _rmBackupBeforeEditLocked(appId, reason) })
 }
 
 
-private Map _rmBackupBeforeEditLocked(Integer ruleId, String reason) {
+private Map _rmBackupBeforeEditLocked(Integer appId, String reason) {
     if (_effectiveBackupSetting('backupEveryRuleWrite') == 'true') return null
 
     def mfst = _itemBackupManifest()
-    def recent = _rmRecentRuleBackup(mfst, ruleId, now())
+    def recent = _rmRecentRuleBackup(mfst, appId, now())
     // Checked before any manifest repair or unlink, so the refusal's "Nothing was changed" holds.
-    if (recent != null && getAppByAppId(ruleId as Long) == null) {
-        throw new IllegalArgumentException("No rule/app with id ${ruleId} exists on this hub. Nothing was changed. Use hub_list_rules for valid ids. See hub_get_tool_guide(section='builtin_app_tools_crud').")
+    if (recent != null && getAppByAppId(appId as Long) == null) {
+        throw new IllegalArgumentException("No rule/app with id ${appId} exists on this hub. Nothing was changed. Use hub_list_rules for valid ids. See hub_get_tool_guide(section='builtin_app_tools_crud').")
     }
 
-    boolean staleRecent = recent != null && !_rmReusableBackupFileMatches(recent.value as Map, ruleId)
+    boolean staleRecent = recent != null && !_rmReusableBackupFileMatches(recent.value as Map, appId)
     if (staleRecent) {
         def staleFile = recent.value?.fileName?.toString()
-        mcpLog("warn", "rm-native", "Recent backup ${recent.key} for rule ${ruleId} is missing or does not match its manifest; discarding the stale handle and taking a fresh baseline")
+        mcpLog("warn", "rm-native", "Recent backup ${recent.key} for app ${appId} is missing or does not match its manifest; discarding the stale handle and taking a fresh baseline")
         try { unlinkItemBackupManifestFile(staleFile, recent.key?.toString()) }
-        catch (Exception unlinkErr) { mcpLog("warn", "rm-native", "Could not unlink the stale backup handle ${recent.key} for rule ${ruleId}: ${unlinkErr.message}; a fresh baseline is taken but the stale entry remains in the manifest") }
+        catch (Exception unlinkErr) { mcpLog("warn", "rm-native", "Could not unlink the stale backup handle ${recent.key} for app ${appId}: ${unlinkErr.message}; a fresh baseline is taken but the stale entry remains in the manifest") }
         recent = null
     }
 
@@ -2910,11 +2920,8 @@ private Map _rmBackupBeforeEditLocked(Integer ruleId, String reason) {
         // Repair only a validated handle: trimming to protect a handle that is then
         // discarded would evict one live rollback point for nothing.
         _repairItemBackupRetention(mfst, recent.key.toString(), recent.value as Map, null)
-        mcpLog("info", "rm-native", "Reusing recent backup ${recent.key} for rule ${ruleId} (${reason}); restoring it reverts every edit since ${formatTimestamp(recent.value.timestamp as Long)}")
-        return [backupKey: recent.key,
-                baselineReused: true,
-                rollbackScope: "Restoring this baseline reverts every edit to rule ${ruleId} since ${formatTimestamp(recent.value.timestamp as Long)}."] +
-            new LinkedHashMap(recent.value as Map)
+        mcpLog("info", "rm-native", "Reusing recent backup ${recent.key} for app ${appId} (${reason}); restoring it reverts every edit since ${formatTimestamp(recent.value.timestamp as Long)}")
+        return [backupKey: recent.key, baselineReused: true] + new LinkedHashMap(recent.value as Map)
     }
 
     return null
@@ -3285,7 +3292,7 @@ private Map _naCreateButtonRule(Map args) {
     List posted = [], rejected = []
     try {
         // Before any render, since rendering runs app code; a refused call leaves this baseline, which the next write reuses for an hour.
-        backup = _nfBackup(controllerId, controller, null)
+        backup = _nfBackup(controllerId, controller, null, 'pre-native-create')
         Map context = _nfContext(controllerId, _nfPage(controllerId))
         Map setBut = _naSetBut(context, wanted)
         if (!setBut) {
@@ -3293,8 +3300,9 @@ private Map _naCreateButtonRule(Map args) {
             if (defined) throw new IllegalArgumentException("Button ${number} on controller ${controllerId} offers no rule to create for ${event}; it offers ${defined}. That event may already have a rule.".toString())
             Map add = context.controls.values().find { it.kind == 'button' && it.stateAttribute == 'addBut' }
             if (!add) throw new IllegalArgumentException("Button Controller ${controllerId} renders no Add Button control. Assign its button device first: hub_set_native_app(operation:'update', appId:${controllerId}, args:{fields:{buttonDev:['<device id>']}}, confirm:true).".toString())
+            Map addPlan = _nfPrepare(controllerId, context, [:], add.controlId, 'hub_set_native_app')
             attempted = true
-            context = _nfContext(controllerId, _nfRun(controllerId, _nfPrepare(controllerId, context, [:], add.controlId, 'hub_set_native_app'), posted, rejected).model)
+            context = _nfContext(controllerId, _nfRun(controllerId, addPlan, posted, rejected).model)
             List offered = context.get('fields').newBut?.options*.value
             if (!(number.toString() in offered)) {
                 // The page's own Cancel leaves add-button mode; a fresh render confirms the controller is as before.
@@ -3317,8 +3325,9 @@ private Map _naCreateButtonRule(Map args) {
             setBut = _naSetBut(context, wanted)
             if (!setBut) throw new IllegalStateException("Button ${number} was added, but the controller offers no rule to create for ${event}".toString())
         }
+        Map rulePlan = _nfPrepare(controllerId, context, [:], setBut.controlId, 'hub_set_native_app')
         attempted = true
-        Map answer = _nfRun(controllerId, _nfPrepare(controllerId, context, [:], setBut.controlId, 'hub_set_native_app'), posted, rejected)
+        Map answer = _nfRun(controllerId, rulePlan, posted, rejected)
         Map opened = answer.navigation ?: _nfNavigation(controllerId, answer.model)
         Long ruleId = opened?.appId == controllerId ? null : opened?.appId
         openedId = ruleId
@@ -3362,7 +3371,7 @@ private Map _naUpdate(Long id, Map args) {
     List notPosted = []
     try {
         // Before any render, since rendering runs app code; a refused call leaves this baseline, which the next write reuses for an hour.
-        backup = _nfBackup(id, nativeApp, page)
+        backup = _nfBackup(id, nativeApp, page, 'pre-native-update')
         Map context
         String root = null
         String rendering = 'its default page'

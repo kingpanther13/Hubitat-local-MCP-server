@@ -7639,6 +7639,13 @@ def updated() {}
                                                            "doorLedPin": "13", "lockErrorCode": "E42",
                                                            "p2": "temp", "p3": "pw1"}}, instance_id)
             assert first.get("success") is True, f"setting the password failed: {first}"
+            # The recovery point of an app that is not a rule names it as an app; its stored key stays rm-rule_.
+            assert str((first.get("backup") or {}).get("backupKey", "")).startswith("rm-rule_"), \
+                f"the update took no backup to check: {first.get('backup')}"
+            scope = str((first.get("backup") or {}).get("rollbackScope"))
+            assert (first.get("backup") or {}).get("appId") == int(instance_id) and "ruleId" not in first["backup"] and \
+                f"app {instance_id} " in scope and "rule" not in scope, f"a user app's update backup is worded as a rule: {first.get('backup')}"
+            assert first["backup"].get("reason") == "pre-native-update", f"an update's backup names another operation: {first['backup']}"
             # Credential-named text inputs: the form result masks them like hub_get_app_config does.
             form = self._native_app_form(instance_id, {"kind": "open"})
             shown = {f["name"]: f.get("value") for f in form.get("fields", []) if f["name"] in ("apiKey", "disarmPin")}
@@ -7673,6 +7680,25 @@ def updated() {}
             assert "temperatureSensor" in {f["name"] for f in form.get("fields", [])}, f"the form rewrote a field name: {form.get('fields')}"
             assert any(str(c.get("controlId")).startswith("temperatureButton|") for c in form.get("controls", [])), \
                 f"the form rewrote a controlId: {form.get('controls')}"
+            # An update ends the open form: a submit after it is refused before anything is sent and asks for a reopen.
+            closer = self._native_app("update", {"fields": {"doorLedPin": "13"}}, instance_id)
+            assert closer.get("success") is True, f"the update that closes the form failed: {closer}"
+            stale = self._native_app("form", {"steps": [{"kind": "submit", "expectPage": form["page"]["name"],
+                                                         "fields": {"doorLedPin": "14"}}]}, instance_id, refused=True)
+            assert "Open the native form first" in str(stale.get("error")) and stale.get("reopenRequired") is True and \
+                stale.get("partial") is False, f"a submit after an update did not ask for a reopen: {stale}"
+            # An update refused before it writes ends only the caller's own form: a submit after it asks for a reopen.
+            reopened = self._native_app_form(instance_id, {"kind": "open"})
+            try:
+                unwritten = self._native_app("update", {"fields": {"notAnInput": "x"}}, instance_id)
+            except McpToolError as exc:
+                assert "notAnInput" in exc.content_text, f"an update of an unrendered field was refused for another reason: {exc.content_text[:500]}"
+            else:
+                raise AssertionError(f"an update of a field the page does not render was not refused: {unwritten}")
+            ended = self._native_app("form", {"steps": [{"kind": "submit", "expectPage": reopened["page"]["name"],
+                                                         "fields": {"doorLedPin": "13"}}]}, instance_id, refused=True)
+            assert "Open the native form first" in str(ended.get("error")) and ended.get("reopenRequired") is True and \
+                ended.get("partial") is False, f"a submit after a refused update did not ask for a reopen: {ended}"
             boom_config = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance_id, "pageName": "pageBoom"}})
             boom_form = self._native_app("form", {"steps": [{"kind": "open", "page": "pageBoom"}]}, instance_id, refused=True)
             boom_update = self._native_app("update", {"page": "pageBoom", "fields": {"note": "x"}}, instance_id, refused=True)

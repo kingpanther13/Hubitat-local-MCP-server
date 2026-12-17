@@ -236,7 +236,6 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         posts.isEmpty()
     }
 
-    @Unroll
     def 'a create its first page refuses removes the new app, posts nothing and returns success false: #label'() {
         given:
         parentAt(40L, 'notifierChild', 'Notifier')
@@ -920,7 +919,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
     private Map controllerPage(List inputs) { page(60L, inputs) }
 
-    private static Map addButton() { input('true', 'button', [title: 'Add Button', state: 'addBut', submitOnChange: true]) }
+    private static Map addButton(boolean disabled = false) { input('true', 'button', [title: 'Add Button', state: 'addBut', submitOnChange: true] + (disabled ? [disabled: true] : [:])) }
 
     private static Map setButton(String name) { input(name, 'button', [title: "Create Button Rule for ${name}".toString(), state: 'setBut', submitOnChange: true]) }
 
@@ -1063,6 +1062,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         controller(typeName)
         pages['/installedapp/configure/json/60'] = controllerPage(inputs)
 
+        sharedMap('NATIVE_FORM_CONTEXTS').anotherCaller = [appId: 60L, page: [name: 'mainPage']]
+
         when:
         create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
 
@@ -1070,11 +1071,13 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         def e = thrown(IllegalArgumentException)
         e.message.contains(message)
         posts.isEmpty()
+        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['anotherCaller'] as Set
 
         where:
         label                     | typeName                | inputs                              | message
         'event already has one'   | 'Button Controller-5.1' | [setButton('1 held'), addButton()]   | 'offers no rule to create for pushed'
         'no button device yet'    | 'Button Controller-5.1' | []                                  | 'renders no Add Button control'
+        'Add Button disabled'     | 'Button Controller-5.1' | [addButton(true)]                   | 'The native control is disabled'
         'not a Button Controller' | 'Rule-5.1'              | [addButton()]                       | 'is not an installed Button Controller'
     }
 
@@ -1339,6 +1342,17 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.success
         sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['third:caller'] as Set
         sharedMap('NATIVE_FORM_OVERSIZED').keySet() == ['fifth:caller'] as Set
+
+        when: 'the form the update closed is submitted'
+        int sent = posts.size()
+        def submitted = script.toolSetNativeApp([operation: 'form', appId: 70L, confirm: true,
+            args: [steps: [[kind: 'submit', expectPage: 'mainPage', fields: [logging: false]]]]])
+
+        then: 'it is refused before anything is sent, and asks for a reopen'
+        submitted.success == false
+        submitted.error.contains('Open the native form first')
+        submitted.reopenRequired == true && submitted.partial == false
+        posts.size() == sent
     }
 
     def 'an update refused before it writes drops only the calling caller cached form context'() {
@@ -1548,7 +1562,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
     def 'an update takes its backup before the first render, and a refused update still took it'() {
         given:
         settingsMap.backupBeforeRuleEdits = true
-        script.metaClass._rmBackupBeforeEdit = { Integer id, String reason, String page = null -> gets << "backup:${id}".toString(); [backupKey: "k${id}".toString()] }
+        script.metaClass._rmBackupBeforeEdit = { Integer id, String reason, String page = null -> gets << "backup:${id}".toString(); [backupKey: "k${id}".toString(), reason: reason] }
         existing(70L)
         pages['/installedapp/configure/json/70'] = [page(70L, notifierInputs(), [settings: [origLabel: 'N']]),
             page(70L, notifierInputs(), [settings: [origLabel: 'N', logging: 'true']])]
@@ -1559,6 +1573,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         result.success
         result.backup.backupKey == 'k70'
+        result.backup.reason == 'pre-native-update'
         gets.take(2) == ['backup:70', '/installedapp/configure/json/70']
 
         when: 'a field the page does not render is refused after the backup, before any post'
@@ -1576,7 +1591,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         given:
         controller()
         settingsMap.backupBeforeRuleEdits = true
-        script.metaClass._rmBackupBeforeEdit = { Integer id, String reason, String page = null -> gets << "backup:${id}".toString(); [backupKey: "k${id}".toString()] }
+        script.metaClass._rmBackupBeforeEdit = { Integer id, String reason, String page = null -> gets << "backup:${id}".toString(); [backupKey: "k${id}".toString(), reason: reason] }
         apps[95L] = [id: 95L, parentAppId: 60L, appType: [namespace: 'hubitat', name: 'Button Rule-5.1'], label: 'B', disabled: false]
         pages['/installedapp/configure/json/60'] = controllerPage([setButton('1 held'), addButton()])
         replies['/installedapp/update/json'] = [openedRule(95L)]
@@ -1587,6 +1602,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         result.success
         result.backup.backupKey == 'k60'
+        result.backup.reason == 'pre-native-create'
         gets.take(2) == ['backup:60', '/installedapp/configure/json/60']
     }
 
