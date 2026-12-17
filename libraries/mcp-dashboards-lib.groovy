@@ -412,20 +412,20 @@ private Map _applyEasyCreateIgnoredSettings(Map created, Map q) {
         }
     }
     if (failure == null) return _warnDroppedNavigation(created + (off ? [offAfterCreate: off] : [:]), q.navigationSelection)
-    String them = ignored.size() == 1 ? "it" : "them"
-    def warnings = (created.warnings ?: []) + ["The dashboard was created, but ${ignored.join(' and ')} may not have taken effect: the hub's create ignores ${them}, and the follow-up update that sets ${them} failed (${failure}). Set ${them} with hub_update_dashboard."]
+    def warnings = (created.warnings ?: []) + ["The dashboard was created, but ${ignored.join(' and ')} may not have taken effect: the hub's create ignores that, and the follow-up update that sets it failed (${failure}). Set it with hub_update_dashboard."]
     return created + [warnings: warnings]
 }
 
-// The hub accepts the id of a dashboard it does not have, drops it and still answers success.
+// The hub saves the id of a dashboard that does not exist and answers with success; only its dashboard list
+// leaves the id out (the app's own settings still show it), so the list is what is compared.
 private Map _warnDroppedNavigation(Map result, String sent) {
     if (!sent || result.success != true) return result
-    def cur = _dashboardConfigFromApp(result.id.toString())
-    if (cur == null) return result
-    def stored = (cur.navigationSelection ?: "").split(",") as List
+    def row = _dashboardRecord(result.id.toString(), _readDashboards())
+    if (!row?.containsKey("navigationSelection")) return result
+    def stored = _dashboardNavSelectionCsv(row.navigationSelection).split(",") as List
     def dropped = (sent.split(",") as List).findAll { !(it in stored) }
     if (!dropped) return result
-    return result + [warnings: (result.warnings ?: []) + ["The hub did not keep navigationSelection ${dropped.join(', ')}: use ids from hub_list_dashboards."]]
+    return result + [warnings: (result.warnings ?: []) + ["navigationSelection ${dropped.join(', ')} is not shown, because the hub has no such dashboard: use ids from hub_list_dashboards."]]
 }
 
 private void _requireUnprotectedEasyDashboardParent() {

@@ -6057,14 +6057,14 @@ class TestRunner:
         after_bad_options = self._read_dashboard(dash_id)
         assert after_bad_options == before_bad_options, \
             f"a refused options update changed the dashboard: {before_bad_options} -> {after_bad_options}"
-        # A null PIN or localOnly keeps the stored one, and an id the hub does not have is named as dropped.
+        # A null PIN or localOnly keeps the stored one, and an id the hub does not have is named in a warning.
         nulls = self.client.call_tool("hub_manage_dashboards", {
             "tool": "hub_update_dashboard",
             "args": {"dashboardId": dash_id, "name": dash_name, "deviceIds": upd_devices,
                      "options": {**upd_options, "localOnly": None, "dashboardPin": None,
                                  "navigationSelection": [dash_id, "99999999"]}}})
-        assert nulls.get("success") is True and "navigationSelection 99999999:" in str(nulls.get("warnings")), \
-            f"the update did not name the navigation id the hub dropped: {nulls}"
+        assert nulls.get("success") is True and "navigationSelection 99999999 is not shown" in str(nulls.get("warnings")), \
+            f"the update did not name the navigation id the hub does not have: {nulls}"
         after_nulls = self._read_dashboard(dash_id)
         assert after_nulls.get("localOnly") is True and after_nulls.get("dashboardPin") == got.get("dashboardPin"), \
             f"a null localOnly or PIN changed the stored one: {after_nulls}"

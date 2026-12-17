@@ -728,7 +728,9 @@ class ToolDashboardSpec extends ToolSpecBase {
     def "create with navigationSelection follows with an update, since the hub's create drops it (stored: #stored)"() {
         given:
         enableWrite()
-        hubGet.register('/installedapp/configure/json/777') { params -> easyConfigJson('New Dash', [navigationSelection: stored]) }
+        // The app's settings keep a missing id; only the dashboard list leaves it out.
+        hubGet.register('/installedapp/configure/json/777') { params -> easyConfigJson('New Dash', [navigationSelection: '[5,6]']) }
+        hubGet.register('/dashboard/all') { params -> JsonOutput.toJson([easyRow(777, 'New Dash', [navigationSelection: stored])]) }
 
         when:
         def r = script.toolCreateDashboard([name: 'New Dash', deviceIds: ['12'], options: [navigationSelection: ['5', '6']]])
@@ -744,20 +746,27 @@ class ToolDashboardSpec extends ToolSpecBase {
         where:
         stored  | warnings
         '[5,6]' | null
-        '[5]'   | ['The hub did not keep navigationSelection 6: use ids from hub_list_dashboards.']
+        '[5]'   | ['navigationSelection 6 is not shown, because the hub has no such dashboard: use ids from hub_list_dashboards.']
     }
 
-    def "update warns when the hub drops a navigationSelection id"() {
+    @Unroll
+    def "update warns when a navigationSelection id is not a dashboard (list readable: #listed)"() {
         given:
         enableWrite()
-        hubGet.register('/installedapp/configure/json/412') { params -> easyConfigJson('Living Room', [navigationSelection: '[]']) }
+        hubGet.register('/installedapp/configure/json/412') { params -> easyConfigJson('Living Room', [navigationSelection: '[999]']) }
+        hubGet.register('/dashboard/all') { params -> listed ? JsonOutput.toJson([easyRow(412, 'Living Room')]) : '' }
 
         when:
         def r = script.toolUpdateDashboard([dashboardId: '412', name: 'Living Room', deviceIds: ['2'], options: [navigationSelection: ['999']]])
 
         then:
         r.success == true
-        r.warnings == ['The hub did not keep navigationSelection 999: use ids from hub_list_dashboards.']
+        r.warnings == warnings
+
+        where: 'an unreadable list says nothing about the id'
+        listed | warnings
+        true   | ['navigationSelection 999 is not shown, because the hub has no such dashboard: use ids from hub_list_dashboards.']
+        false  | null
     }
 
     @Unroll

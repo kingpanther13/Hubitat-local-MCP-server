@@ -1578,7 +1578,7 @@ Write op. `type` selects the kind: `easy` (default) or `legacy`.
   **`options` (optional config object; an unknown key, or a toggle that is not true or false, is refused before anything is written):**
   - `showModeTile`, `showClockTile`, `showCalendarTile`, `showHSMTile` (bool)
   - `showEdit`, `showNavigation`, `showTutorial` (bool)
-  - `navigationSelection` — dashboard ids, as an array or comma-separated; anything else is refused. An id the hub does not have is dropped, with a warning. The hub's create ignores this one, so the create is followed by an update that sets it
+  - `navigationSelection` — dashboard ids, as an array or comma-separated; anything else is refused. An id the hub does not have is not shown, and a warning names it. The hub's create ignores this one, so the create is followed by an update that sets it
   - `theme` — one of `legacy` | `light` | `dark` | `auto`
   - `dashboardPin`
   - `hsmPin`
