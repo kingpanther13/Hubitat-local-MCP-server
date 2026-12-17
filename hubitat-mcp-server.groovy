@@ -10528,15 +10528,17 @@ Map _appStatusRead(Integer appId, Object fetched = null) {
     boolean settingsMalformed = !(status.appSettings instanceof List)
     sections.appSettings = settingsMalformed ? null : status.appSettings
     boolean maskTokens = _redactsAccessTokens()
+    Map lock = _ruleLockParams((sections.appSettings ?: []).findAll { it instanceof Map }.collectEntries { [(it.name?.toString()): it.value] })
     [appStateMissing: rawState == null, appSettingsMalformed: settingsMalformed, appState: appState.findAll { it instanceof Map }.collect { row ->
         String key = row.name?.toString()
         def value = _appStateMasked(key, row.value)
         // A state row is {name, value}, so the central token pass, which keys on the map key, never sees the
         // row's name; run it on the row as the {name: value} entry it stands for.
         if (maskTokens) value = _redactAccessTokens([(key): value]).get(key)
-        // A URL in any string keeps its secret query value or password hidden, as in rule settings. redacted marks any
-        // row that now carries a marker, whichever pass put it there, so it is not written back.
-        def masked = _ruleSecretsMasked(value, [names: [], codes: []])
+        // A URL in any string keeps its secret query value or password hidden, and an action's text its lock code, as in
+        // rule settings. redacted marks any row that now carries a marker, whichever pass put it there, so it is not
+        // written back.
+        def masked = _ruleSecretsMasked(value, lock)
         masked == row.value ? [name: row.name, value: masked] : [name: row.name, value: masked, redacted: true]
      }] + _appStatusLists(sections.eventSubscriptions, sections.scheduledJobs) + [
      appSettings: (sections.appSettings ?: []).findAll { it instanceof Map }.collect { row ->

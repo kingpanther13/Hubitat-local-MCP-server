@@ -906,6 +906,27 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         !JsonOutput.toJson(result).contains('QTOK333') && !JsonOutput.toJson(result).contains('UPW444')
     }
 
+    def "includeStatus hides a lock code in the state's action text, also one the settings no longer hold"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/installedapp/configure/json/35') { params -> makeAppConfigJson() }
+        hubGet.register('/installedapp/statusJson/35') { params ->
+            JsonOutput.toJson([appState: [[name: 'actionTable', value: "deleteCode(3, '735102') on Front door"], [name: 'lampText', value: 'setColorTemperature(2700) on Lamp']],
+                appSettings: lock ? [[name: 'myCapab.1', type: 'enum', value: 'Lock'], [name: 'cCmd.1', type: 'enum', value: 'deleteCode'], [name: 'cpVal2.1', type: 'text', value: '12']] : [],
+                eventSubscriptions: [], scheduledJobs: []])
+        }
+
+        when:
+        def state = script.toolGetAppConfig([appId: 35, includeStatus: true]).appState.collectEntries { [(it.name): it.value] }
+
+        then:
+        state.actionTable == "deleteCode(3, '${lock ? '***redacted (password)***' : '735102'}') on Front door"
+        state.lampText == 'setColorTemperature(2700) on Lamp'
+
+        where:
+        lock << [true, false]
+    }
+
     // Live: with Hide access tokens on and Hide credentials off, allLocalVars.accessToken.value read in clear while the
     // page's locals paragraph in the same response read the access-token marker.
     @spock.lang.Unroll

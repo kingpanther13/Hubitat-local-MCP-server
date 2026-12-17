@@ -4240,7 +4240,7 @@ class TestRunner:
                     # With the code replaced by a short one, only the editor's text still holds it.
                     form = self._rm_submit(rule_id, form, fields={"editParam": "2"})
                     form = self._rm_submit(rule_id, form, fields={"cpVal2." + action: "12"})
-                    page = self.client.call_tool("hub_get_app_config", {"appId": str(rule_id), "pageName": "doActPage"})
+                    page = self.client.call_tool("hub_get_app_config", {"appId": str(rule_id), "pageName": "doActPage", "includeStatus": True})
                     text = json.dumps([form, page])
                     assert "deleteCode(" in text, text
                     assert "739182" not in text and "826419" not in text, "a replaced lock code was shown"
