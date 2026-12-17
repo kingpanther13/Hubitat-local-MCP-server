@@ -29,6 +29,7 @@ import re
 import sys
 import threading
 import time
+import urllib.parse
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -665,8 +666,9 @@ class HubitatMcpClient:
         #   Cloud: https://cloud.hubitat.com/api/<UUID>/apps/<id>/mcp?access_token=...
         # In the cloud form, hub_url already includes /api/<UUID>/, so the
         # path under the app is just /apps/<id>/<endpoint> (no extra /api/).
-        # Detect cloud by the cloud.hubitat.com host marker and adjust.
-        if "cloud.hubitat.com" in self.hub_url:
+        # Detect cloud by the URL's host and adjust.
+        self.is_cloud = urllib.parse.urlparse(self.hub_url).hostname == "cloud.hubitat.com"
+        if self.is_cloud:
             self._app_path_prefix = f"{self.hub_url}/apps/{app_id}"
         else:
             self._app_path_prefix = f"{self.hub_url}/apps/api/{app_id}"
@@ -12023,7 +12025,7 @@ def updated() {}
             assert [r.get("command") for r in result.get("results") or []] == ["on", "off", "on", "off"], result
             assert "remainingCommands" not in result and "stoppedEarly" not in result, \
                 f"a modern batch must never hand its remainder back: {result}"
-            if "cloud.hubitat.com" in self.client.hub_url:
+            if self.client.is_cloud:
                 assert rounds >= 1 and (result.get("mrtr") or {}).get("continued") is True, \
                     f"a 10 s batch over the relay should have continued: rounds={rounds} {result}"
         finally:
