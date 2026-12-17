@@ -6323,8 +6323,9 @@ private String _bugReportScrubSecrets(String text) {
             at > 0 ? head + "<redacted>" + rest.substring(at) : all
         }
         String gap = /(?:[ \t]++|[_-])?/
+        String colon = /\s*+:\s*+/
         String codeWords = "(?:lock|user|alarm|access|door|master|admin|guest|entry|security|keypad|arm|disarm|unlock|hsm)"
-        String lockCodesKey = /(?i)${start}((?:[a-z0-9]*?${codeWords}${gap}(?:codes|pins|pin_?codes)|pass${gap}codes|pins|pin${gap}codes)\\*["']?[ \t]*[:=]\s*+)/
+        String lockCodesKey = /(?i)${start}((?:[a-z0-9]*?${codeWords}${gap}(?:codes|pins|pin_?codes)|pass${gap}codes|pins|pin${gap}codes)(?:\\*["']${colon}|\\*["']?[ \t]*[:=]\s*+))/
         out = out.replaceAll(/${lockCodesKey}((\\*)(["']))(?:(?!(?<!\\)\3\4)[^\n])*+((?<!\\)\3\4)?/, '$1$2<redacted>$5')
         String flat = /(?:(?<!\\)"[^"\\]*+(?:\\[\s\S][^"\\]*+)*+"|(?<!\\)\\"(?:\\{4}|\\{3}"|(?!\\")[^\n])*+\\"|\\{3}"(?:\\{8}|\\{7}"|(?!\\{3}")[^\n])*+\\{3}"|\\"(?:(?!\\")[^\n])*+\\"|\\"|(?<=[\[{:, ])'[^'\n]*+'(?=[ \t]*[,:\]}])|[^\[\]{}"])/
         String inner = /[\[{](?:${flat}|[\[{]${flat}*+[\]}])*+[\]}]/
@@ -6333,28 +6334,30 @@ private String _bugReportScrubSecrets(String text) {
         String codeKeys = /[a-z0-9]*?${codeWords}${gap}(?:codes?|pins?(?:_?codes?)?)|(?-i:[a-zA-Z][a-zA-Z0-9]*(?:Pin|(?<=[a-z0-9])PIN))(?:_?codes?|s)?/
         String rowName = /(?:pins?(?:${gap}codes?)?|pass${gap}codes?|password|passwd|pwd|${codeKeys}|[a-z0-9][a-z0-9_]*_pins?)/
         String rowValue = /(?:(\2")(?:(?!(?<!\\)\2")[^\n])*+((?<!\\)\2")?|[^\s,}\]\\"]++)/
-        out = out.replaceAll(/(?i)((?<!\\)(\\*)"name\2"[ \t]*:[ \t]*\2"${rowName}\2"(?:(?!\2"(?:current)?value\2"[ \t]*:)[^{}]){0,256}+\2"(?:current)?value\2"[ \t]*:[ \t]*)${rowValue}/, '$1$3<redacted>$4')
-        out = out.replaceAll(/(?i)((?<!\\)(\\*)"(?:current)?value\2"[ \t]*:[ \t]*)(?!\2"<redacted>)${rowValue}(?=(?:(?!\2"name\2")[^{}]){0,256}+\2"name\2"[ \t]*:[ \t]*\2"${rowName}\2")/, '$1$3<redacted>$4')
+        out = out.replaceAll(/(?i)((?<!\\)(\\*)"name\2"${colon}\2"${rowName}\2"(?:(?!\2"(?:current)?value\2"\s*+:)[^{}]){0,256}+\2"(?:current)?value\2"${colon})${rowValue}/, '$1$3<redacted>$4')
+        out = out.replaceAll(/(?i)((?<!\\)(\\*)"(?:current)?value\2"${colon})(?!\2"<redacted>)${rowValue}(?=(?:(?!\2"name\2")[^{}]){0,256}+\2"name\2"${colon}\2"${rowName}\2")/, '$1$3<redacted>$4')
         String codeArg = /\[\s*+[^,\[\]{}()\n]{0,32}+,\s*+/
         String codeValue = /(\\*+["']?)(?!<redacted>)[^,\]\\"'\n]++/
-        String paramsLead = /"parameters\2"[ \t]*:\s*+(?:\\*+"[ \t]*+)?${codeArg}/
-        out = out.replaceAll(/(?i)((?<!\\)(\\*)"command\2"[ \t]*:[ \t]*\2"setCode\2"(?:(?!\2"parameters\2")[^{}]){0,256}+\2${paramsLead})${codeValue}/, '$1$3<redacted>')
-        out = out.replaceAll(/(?i)((?<!\\)(\\*)${paramsLead})${codeValue}(?=(?:(?!\2"command\2")[^{}]){0,256}+\2"command\2"[ \t]*:[ \t]*\2"setCode\2")/, '$1$3<redacted>')
+        String paramsLead = /"parameters\2"${colon}(?:\\*+"[ \t]*+)?${codeArg}/
+        out = out.replaceAll(/(?i)((?<!\\)(\\*)"command\2"${colon}\2"setCode\2"(?:(?!\2"parameters\2")[^{}]){0,256}+\2${paramsLead})${codeValue}/, '$1$3<redacted>')
+        out = out.replaceAll(/(?i)((?<!\\)(\\*)${paramsLead})${codeValue}(?=(?:(?!\2"command\2")[^{}]){0,256}+\2"command\2"${colon}\2"setCode\2")/, '$1$3<redacted>')
         out = out.replaceAll(/(?i)((?<![\w$])setCode[ \t]*:?[ \t]*(?:\(|(?=\[))(?:${codeArg}|[^,\[\]{}()\n]{0,32}+,\s*+)\\*+["']?)(?!<redacted>)(?:[^\s,()\[\]"'\\]|\\++(?!["']))++/, '$1<redacted>')
         String sep = /[,;](?=\S)(?!${nextField})/
         String v = /[^&\s"',;]/
-        String lead = /${notFlag}(?!\\["']|<redacted>)/
+        String lead = /${notFlag}(?!\\["']|<redacted>(?:(?![^&\s"'#])|[,;](?:(?!\S)|${nextField})))/
         String value = /(?:${v}|${sep})++/
         def scrubEquals = { String part ->
             part.replaceAll(/(?i)${start}(${pwKeys})=${lead}(?:${v}|[,;](?=\S))++/, '$1=<redacted>')
                 .replaceAll(/(?i)${start}(${named}|authorization|cookie)=${lead}${value}/, '$1=<redacted>')
                 .replaceAll(/(?i)${start}(signature|sig|auth|key)=${lead}(?=${v}{0,15}?(?:[0-9+\/=_~]|\.${v})|${v}{16})${value}/, '$1=<redacted>')
         }
-        out = scrubEquals(out.replaceAll(/\?[^\s"'#]++/) { String query ->
+        def scrubQuery = { String query ->
             scrubEquals(query).replaceAll(/(?i)${start}(signature|sig|auth)=${lead}${value}/, '$1=<redacted>')
-        })
-        out = out.replaceAll(/(?i)${start}((?:\\")?(?:${narrowKeys})\\"[ \t]*:[ \t]*\\")(?!${flagWord}\\")(?:\\\\(?:\\.|[^\\\r\n])|\\[^"\\\r\n]|[^\\"\r\n])*+(\\"|(?![^\r\n]))/, '$1<redacted>$2')
-        String keyed = /(?:${start}\\?["']?(?:${narrowKeys})\\?["']?[ \t]*[:=][ \t]*|(?<![\w.-])\\?["']?(?:sig|auth|key)\\?["']?=)/
+        }
+        out = out.replaceAll(/(?<![^\s"'])[^\s"'?=&]*+\?[^\s"'#]++/, scrubQuery)
+        out = scrubEquals(out.replaceAll(/\?[^\s"']++/, scrubQuery))
+        out = out.replaceAll(/(?i)${start}((?:\\")?(?:${narrowKeys})\\"${colon}\\")(?!${flagWord}\\")(?:\\\\(?:\\.|[^\\\r\n])|\\[^"\\\r\n]|[^\\"\r\n])*+(\\"|(?![^\r\n]))/, '$1<redacted>$2')
+        String keyed = /(?:${start}\\?["']?(?:${narrowKeys})(?:\\?["']${colon}|\\?["']?[ \t]*[:=][ \t]*)|(?<![\w.-])\\?["']?(?:sig|auth|key)\\?["']?=)/
         out = out.replaceAll(/(?i)(${keyed})(\\?["'])(?!${flagWord}\2)(?:(?!\2)(?:\\[^\r\n]|[^\\\r\n]))*+\2/, '$1$2<redacted>$2')
         out = out.replaceAll(/(?i)(${keyed}(\\?["']))(?!${flagWord}\2)(?![ \t]*<redacted>)[ \t]*\S+/, '$1<redacted>')
         String hv = /(?:[^\s"',;})\]]|[})\]]++(?=[^\s"',;})\].]|\.[^\s"',;})\]]|${sep}))/
@@ -6367,10 +6370,10 @@ private String _bugReportScrubSecrets(String text) {
         out = out.replaceAll(/(?i)${start}(${narrowKeys})(\\?["']?)${spacedSep}${notFlag}(?!<redacted>)${shaped}${hv}++(?:${sep}${hv}*+)*+/, '$1$2$3$4 <redacted>')
         out = out.replaceAll(/(?i)${start}(${pwKeys})${spacedSep}${notFlag}(?!<redacted>)[^\s"']{6,}/, '$1$2$3 <redacted>')
         String pinName = /${start}(pins?|pin${gap}codes?|pass${gap}codes?|${codeKeys})/
-        out = out.replaceAll(/(?i)${pinName}(\\?["']?[ \t]*[:=][ \t]*[\r\n]\s*+)\d{3,}+(?:[,;]\d++)*+(?!\w|[.:\/-]\w)/, '$1$2<redacted>')
+        out = out.replaceAll(/(?i)${pinName}(\\?["']${colon}|\\?["']?[ \t]*[:=][ \t]*[\r\n]\s*+)\d{3,}+(?:[,;]\d++)*+(?!\w|[.:\/-]\w)/, '$1$2<redacted>')
         String pinKey = /${pinName}(\\?["']?[ \t]*[:=][ \t]*)/
         String quotedPin = /(?:(?!\3)(?:\\[^\r\n]|[^\\\r\n]))/
-        out = out.replaceAll(/(?i)${pinKey}(\\?["'])(?!${flagWord}\3|<redacted>)(?=(?:(?!\3)(?:\\[^\r\n]|[^\\\r\n0-9+\/=_~]))*+[0-9+\/=_~])${quotedPin}*+\3/, '$1$2$3<redacted>$3')
+        out = out.replaceAll(/(?i)${pinName}(\\?["']${colon}|\\?["']?[ \t]*[:=][ \t]*)(\\?["'])(?!${flagWord}\3|<redacted>)(?=(?:(?!\3)(?:\\[^\r\n]|[^\\\r\n0-9+\/=_~]))*+[0-9+\/=_~])${quotedPin}*+\3/, '$1$2$3<redacted>$3')
         String pinValue = /[^\s"'&,;})\]\\]/
         out = out.replaceAll(/(?i)${pinKey}(\\?["']?)${notFlag}(?!<redacted>)(?=${pinValue}{0,15}?(?:[0-9+\/=_~]|\.${pinValue})|${pinValue}{16})(?:${pinValue}|${sep})++/, '$1$2$3<redacted>')
         String codeNumber = /\d{3,}+(?!\w|[.:\/-]\w)/
