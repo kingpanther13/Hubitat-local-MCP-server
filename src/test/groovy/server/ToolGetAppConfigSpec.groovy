@@ -53,6 +53,12 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
     // Canonical hub response for a simple single-page app.
     // Shape mirrors what /installedapp/configure/json/<id> actually returns
     // for legacy SmartApps (Rule Machine, Basic Rules, etc.).
+    // An app whose setting names are its developer's; makeAppConfigJson's default is a Rule Machine rule.
+    private static String userAppConfigJson(Map overrides = [:]) {
+        makeAppConfigJson([app: [id: 35, trueLabel: 'My App', label: 'My App', name: 'My App', disabled: false, installed: true, parentAppId: null,
+                                 appType: [name: 'My App', namespace: 'user', system: false]]] + overrides)
+    }
+
     private static String makeAppConfigJson(Map overrides = [:]) {
         def base = [
             app: [
@@ -1190,7 +1196,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         settingsMap.enableRead = true
         def sections = [[title: '', input: [], body: [[element: 'paragraph', description: 'Broker login: brokerPwd=hunter22 (saved)']]]]
         hubGet.register('/installedapp/configure/json/35') { params ->
-            makeAppConfigJson([configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: sections], settings: [brokerPassword: 'hunter22']])
+            userAppConfigJson([configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: sections], settings: [brokerPassword: 'hunter22']])
         }
         registerStatusJson([brokerPassword: 'text'])
 
@@ -1252,7 +1258,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         settingsMap.enableRead = true
         def sections = [[title: '', input: [], body: [[element: 'paragraph', description: 'key APIKEY99, login OFFPAGE77, toggle true']]]]
         hubGet.register('/installedapp/configure/json/35') { params ->
-            makeAppConfigJson([configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: sections],
+            userAppConfigJson([configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: sections],
                                settings: [apiKey: 'APIKEY99', broker: 'OFFPAGE77', usePassword: 'true']])
         }
         hubGet.register('/installedapp/statusJson/35', responder)
@@ -1262,7 +1268,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
 
         then: 'one failed read serves the settings and the page text, and a hidden "true" leaves the notes as written'
         result.page.sections[0].paragraphs == ['key ***redacted (password)***, login OFFPAGE77, toggle ***redacted (password)***']
-        result.pageTextNote.contains('checked for them by name only') && result.pageTextNote.contains("a toggle's true or false can read as hidden")
+        result.pageTextNote.contains('a password among them can show') && result.pageTextNote.contains("a toggle's true or false can read as hidden")
         result.settingsNote.startsWith('Raw settings withheld')
         hubGet.calls.count { it.path.toString().startsWith('/installedapp/statusJson') } == 1
 
@@ -1295,6 +1301,32 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         'Hide is off'      | false | [note: 'x', broker: 'OFFPAGE77']
     }
 
+    // A rule's setting name says nothing, so one App Status does not type could be a password: the map is withheld.
+    @spock.lang.Unroll
+    def "a credential-named setting App Status does not type withholds a rule's settings, not a user app's (#name)"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/installedapp/configure/json/35') { params ->
+            makeAppConfigJson([app: [id: 35, label: 'A', trueLabel: 'A', name: name, installed: true, appType: [name: name, namespace: namespace]],
+                               configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: []], settings: [authToken: 'UNTYPED77']])
+        }
+        registerStatusJson([note: 'text'], 35, [namespace: namespace, name: name])
+
+        when:
+        def result = script.toolGetAppConfig([appId: 35, includeSettings: true])
+
+        then:
+        !JsonOutput.toJson(result).contains('UNTYPED77')
+        result.containsKey('settings') == !withheld
+        (result.settingsNote?.contains('carries no type for authToken') ?: false) == withheld
+
+        where:
+        namespace | name              | withheld
+        'hubitat' | 'Rule-5.1'        | true
+        'hubitat' | 'Button Rule-5.1' | true
+        'user'    | 'My App'          | false
+    }
+
     // Live: a text input with options was taken for a choice, so a password it repeated read in clear.
     def "a hidden value is masked in a text input that carries options, and a choice keeps its value"() {
         given:
@@ -1320,7 +1352,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         hubGet.register('/installedapp/configure/json/35') { params -> makeAppConfigJson() }
         hubGet.register('/installedapp/statusJson/35') { params ->
             JsonOutput.toJson([installedApp: [id: 35, appType: [namespace: 'hubitat', name: 'Rule-5.1']], appSettings: [], eventSubscriptions: [], scheduledJobs: [],
-                               appState: [[name: 'allLocalVars', value: ['valToken.1': [type: 'string', value: 'VTLOCAL1']]],
+                               appState: [[name: 'allLocalVars', value: ['valToken.1': [type: 'string', value: 'VTLOCAL1'], apiKey: [type: 'string', value: 'VTLOCAL1']]], [name: 'apiKey', value: 'VTLOCAL1'],
                                           [name: 'lv_valToken.1', value: [name: 'valToken.1', type: 'string', value: 'VTLOCAL1']]]])
         }
 
@@ -1360,7 +1392,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
     def "the word true is masked in a password or credential-named text setting"() {
         given:
         settingsMap.enableRead = true
-        hubGet.register('/installedapp/configure/json/35') { params -> makeAppConfigJson([settings: [brokerPw: 'true', authToken: 'true']]) }
+        hubGet.register('/installedapp/configure/json/35') { params -> userAppConfigJson([settings: [brokerPw: 'true', authToken: 'true']]) }
         registerStatusJson([brokerPw: 'password', authToken: 'text'])
 
         expect:
@@ -1374,7 +1406,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         def sections = [[title: '', input: [[name: 'usePassword', type: 'bool', title: 'Use'], [name: 'lockPin', type: 'text', title: 'PIN']],
             body: [[element: 'paragraph', description: 'PIN is true']]]]
         hubGet.register('/installedapp/configure/json/35') { params ->
-            makeAppConfigJson([configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: sections],
+            userAppConfigJson([configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: sections],
                                settings: [usePassword: 'true', lockPin: 'true']])
         }
 
@@ -1595,7 +1627,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
             [element: 'input', name: 'lights', type: 'capability.switch', title: 'Lights', multiple: true],
             [element: 'paragraph', description: 'PIN 13 and pw1 set']]]]
         hubGet.register('/installedapp/configure/json/35') { params ->
-            makeAppConfigJson([configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: sections],
+            userAppConfigJson([configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: sections],
                                settings: [pw: 'pw1', pinCode: '13', preset: 'pw1', lights: ['13': 'Porch']]])
         }
 
@@ -2772,7 +2804,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
     def "a credential-named setting is redacted even when statusJson does not type it"() {
         given:
         settingsMap.enableRead = true
-        hubGet.register('/installedapp/configure/json/35') { params -> makeAppConfigJson([
+        hubGet.register('/installedapp/configure/json/35') { params -> userAppConfigJson([
             settings: [mqttPassword: 'mqtt-pw-value', cloudApiKey: 'ak-123', authToken: 'tok-456',
                        tokenCount: 7, usePassword: true, passThrough: 'yes', bypassMode: 'strict',
                        emptyPassword: '', ruleEnable: true, disarmPin: '4321', lockCode: 1234, pinCode: '9', userCode: '77',
@@ -2813,7 +2845,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
     def "a credential-named free-text input on the page is redacted without includeSettings"() {
         given:
         settingsMap.enableRead = true
-        hubGet.register('/installedapp/configure/json/35') { params -> makeAppConfigJson([
+        hubGet.register('/installedapp/configure/json/35') { params -> userAppConfigJson([
             configPage: [
                 name: 'mainPage', title: 'Broker', install: true, refreshInterval: null,
                 sections: [[
@@ -2873,7 +2905,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
     def "raw settings are withheld when the setting types leave a non-empty neutral-named value uncovered"() {
         given:
         settingsMap.enableRead = true
-        hubGet.register('/installedapp/configure/json/35') { params -> makeAppConfigJson([
+        hubGet.register('/installedapp/configure/json/35') { params -> userAppConfigJson([
             settings: [customField: 'HubAdmin-S3cret!', ruleEnable: true, authToken: 'tok-456', spare: '', flag: false]
         ]) }
         // customField is missing from statusJson and nothing about its name says secret: the map is withheld.
@@ -2913,7 +2945,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
     def "untyped settings that are empty, boolean or credential-named do not withhold the map"() {
         given:
         settingsMap.enableRead = true
-        hubGet.register('/installedapp/configure/json/35') { params -> makeAppConfigJson([
+        hubGet.register('/installedapp/configure/json/35') { params -> userAppConfigJson([
             settings: [authToken: 'tok-456', spare: '', flag: false, ruleEnable: true]
         ]) }
         registerStatusJson([ruleEnable: 'bool'])
@@ -3086,7 +3118,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         'tokenDevice'  | 'device.Switch'     | 'Porch'    | false
     }
 
-    // Only a Rule Machine rule's valToken.<n> is its Token action's position; another app's can hold a real token.
+    // A rule's setting names come from the app, so only the type tells a secret; another app's name can.
     @spock.lang.Unroll
     def "_appConfigIsSecretSetting(#name, #type, #value, ruleMachine: #ruleMachine) == #expected"() {
         expect:
@@ -3097,12 +3129,12 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         'valToken.1'   | 'number'   | '2'         | true        | false
         'valToken.12'  | null       | '2'         | true        | false
         'valToken.1'   | 'password' | '2'         | true        | true
-        'valToken'     | 'text'     | 'abc'       | true        | true
-        'myvalToken.1' | 'text'     | 'abc'       | true        | true
+        'authToken'    | 'password' | 'abc'       | true        | true
         'valToken.1'   | 'number'   | '2'         | false       | true
         'valToken.1'   | 'text'     | 'abc'       | false       | true
         'valToken.12'  | null       | 'vt-secret' | false       | true
-        'authToken'    | 'text'     | 'abc'       | true        | true
+        'authToken'    | 'text'     | 'abc'       | true        | false
+        'authToken'    | 'text'     | 'abc'       | false       | true
     }
 
     // -------------------------------------------------------------------------
@@ -4388,7 +4420,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         given: 'the page types authToken as text, so its stored "true" is a credential'
         settingsMap.enableRead = true
         hubGet.register('/installedapp/configure/json/35') { params ->
-            makeAppConfigJson([settings: [authToken: 'true'], configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: [[title: 'S', input: [
+            userAppConfigJson([settings: [authToken: 'true'], configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: [[title: 'S', input: [
                 [element: 'input', name: 'authToken', type: 'text', title: 'First'],
                 [element: 'input', name: 'authToken', type: 'text', title: 'Second']],
                 body: [[element: 'paragraph', description: 'Token is true']]]]]])

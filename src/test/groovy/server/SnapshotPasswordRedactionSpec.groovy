@@ -66,7 +66,7 @@ class SnapshotPasswordRedactionSpec extends ToolSpecBase {
         then:
         !uploads[0].contains('ak-live-1')
         !uploads[0].contains('4321')
-        // Only a Rule Machine rule's valToken.<n> is a token position; this app's is a credential.
+        // Only a rule's setting names come from the app; this app's valToken.1 is a credential.
         !uploads[0].contains('vt-live-1')
         snap.redactedSettings == ['apiKey', 'disarmPin', 'valToken.1']
         snap.configJson.settings == [zipCode: '02134']
@@ -189,11 +189,11 @@ class SnapshotPasswordRedactionSpec extends ToolSpecBase {
         script.metaClass._rmNativeExportForBackup = { Integer id -> [skipped: 'not under test'] }
         hubGet.register('/installedapp/configure/json/82') { params ->
             JsonOutput.toJson([app: [id: 82, name: 'Rule-5.1', label: 'R', trueLabel: 'R', installed: true, appType: [name: 'Rule-5.1', namespace: 'hubitat']],
-                configPage: [name: 'mainPage', sections: [[input: [[name: 'apiKey', type: 'text', value: 'ak-live-9']], body: [[element: 'paragraph', description: 'key ak-live-9']]]]],
+                configPage: [name: 'mainPage', sections: [[input: [[name: 'apiKey', type: 'password', value: 'ak-live-9']], body: [[element: 'paragraph', description: 'key ak-live-9']]]]],
                 settings: [apiKey: 'ak-live-9'], childApps: []])
         }
         hubGet.register('/installedapp/statusJson/82') { params ->
-            JsonOutput.toJson([installedApp: [id: 82], appState: [[name: 'actions', value: [1: [text: 'GET ak-live-9']]]], appSettings: [[name: 'apiKey', type: 'text', value: 'ak-live-9']]])
+            JsonOutput.toJson([installedApp: [id: 82], appState: [[name: 'actions', value: [1: [text: 'GET ak-live-9']]]], appSettings: [[name: 'apiKey', type: 'password', value: 'ak-live-9']]])
         }
 
         when:
@@ -211,12 +211,12 @@ class SnapshotPasswordRedactionSpec extends ToolSpecBase {
         script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads << new String(b, 'UTF-8') }
         hubGet.register('/installedapp/configure/json/83') { params ->
             JsonOutput.toJson([app: [id: 83, name: 'Button Rule-5.1', label: 'B', trueLabel: 'B', installed: true, appType: [name: 'Button Rule-5.1', namespace: 'hubitat']],
-                configPage: [name: 'selectActions', sections: [[input: [[name: 'apiKey', type: 'text', value: 'ak-live-8']], body: [[element: 'paragraph', description: 'key ak-live-8']]]]],
+                configPage: [name: 'selectActions', sections: [[input: [[name: 'apiKey', type: 'password', value: 'ak-live-8']], body: [[element: 'paragraph', description: 'key ak-live-8']]]]],
                 settings: [apiKey: 'ak-live-8'], childApps: []])
         }
         hubGet.register('/installedapp/statusJson/83') { params ->
             JsonOutput.toJson([installedApp: [id: 83], appState: [[name: 'actions', value: [1: [text: 'GET ak-live-8']]]],
-                eventSubscriptions: [[name: 'pushed', data: 'ak-live-8']], appSettings: [[name: 'apiKey', type: 'text', value: 'ak-live-8']]])
+                eventSubscriptions: [[name: 'pushed', data: 'ak-live-8']], appSettings: [[name: 'apiKey', type: 'password', value: 'ak-live-8']]])
         }
 
         when:
@@ -354,10 +354,9 @@ class SnapshotPasswordRedactionSpec extends ToolSpecBase {
 
         then:
         !snap.nativeExport.contains('live-secret')
-        !snap.nativeExport.contains('ak-live-2')
         new JsonSlurper().parseText(snap.nativeExport).appData['42'].appSettings.find { it.name == 'token' }.value == null
-        new JsonSlurper().parseText(snap.nativeExport).appData['42'].appSettings.find { it.name == 'apiKey' }.value == null
-        snap.redactedSettings.sort() == ['apiKey', 'token']
+        new JsonSlurper().parseText(snap.nativeExport).appData['42'].appSettings.find { it.name == 'apiKey' }.value == 'ak-live-2'
+        snap.redactedSettings == ['token']
         !snap.configJson.settings.containsKey('token')
         snap.configJson.settings.origLabel == 'Hall'
 

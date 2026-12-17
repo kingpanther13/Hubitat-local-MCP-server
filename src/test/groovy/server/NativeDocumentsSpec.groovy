@@ -532,7 +532,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         script.toolGetNativeRule([ruleId: 42, sections: ['actions']]).localVariables == []
     }
 
-    def 'native password and credential-named settings are redacted without rendering or altering false and zero'() {
+    def 'a rule masks its password-typed settings, whatever their names, without rendering or altering false and zero'() {
         given:
         String secret = 'native-password-secret'
         hubGet.register('/installedapp/settings/42') { q -> JsonOutput.toJson([settings: [
@@ -551,19 +551,19 @@ class NativeDocumentsSpec extends ToolSpecBase {
         credential.value == null
         credential.redacted == true
         !JsonOutput.toJson(result).contains(secret)
-        ['apiKey', 'lockCode'].every { name -> result.settings.find { it.name == name }.with { it.value == null && it.redacted == true } }
-        !JsonOutput.toJson(result).contains('text-typed-api-key') && !JsonOutput.toJson(result).contains('4321')
+        result.settings.find { it.name == 'apiKey' }.value == 'text-typed-api-key'
+        result.settings.find { it.name == 'lockCode' }.value == 4321
         result.settings.find { it.name == 'passwordHint' }.value == 'visible hint'
-        result.settings.findAll { !(it.name in ['credential', 'apiKey', 'lockCode']) }.every { !it.containsKey('redacted') }
+        result.settings.findAll { it.name != 'credential' }.every { !it.containsKey('redacted') }
         result.settings.find { it.name == 'flag' }.value == false
         result.settings.find { it.name == 'count' }.value == 0
         result.settings.find { it.name == 'valToken.1' }.value == '2'
         events.isEmpty()
     }
 
-    def 'credential-named settings and local variables read as stored with Hide passwords and credentials off, hidden by default'() {
+    def 'password-typed settings and credential-named local variables read as stored with Hide passwords and credentials off, hidden by default'() {
         given:
-        hubGet.register('/installedapp/settings/42') { q -> JsonOutput.toJson([settings: [[name: 'apiKey', type: 'text', value: 'key-1']]]) }
+        hubGet.register('/installedapp/settings/42') { q -> JsonOutput.toJson([settings: [[name: 'apiKey', type: 'password', value: 'key-1']]]) }
         nativeState.allLocalVars.doorCode = [type: 'string', value: '4321']
         when:
         def hidden = script.toolGetRuleDocument([ruleId: 42, sections: ['settings', 'variables']])
