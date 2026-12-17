@@ -322,21 +322,20 @@ def toolGetItemSource(String type, String idParam, args) {
 
     def ajaxPath = (type == "app") ? "/app/ajax/code" : "/driver/ajax/code"
 
+    Map notFound = [success: false, (idParam): itemId, error: "No ${type} code with ID ${itemId} was found on the hub.".toString(),
+                    note: "Find the ${type} code ID with ${_codeListCall(type)} and call again.".toString()]
     try {
-        def responseText = hubInternalGet(ajaxPath, [id: itemId])
-        if (!responseText) return [success: false, error: "Empty response from hub"]
-
-        def parsed = new groovy.json.JsonSlurper().parseText(responseText)
-        if (parsed.status == "error") {
-            return [success: false, error: parsed.errorMessage ?: "Failed to get ${type} source"]
+        def responseText
+        // The hub answers HTTP 500 for a driver ID that does not exist.
+        try { responseText = hubInternalGet(ajaxPath, [id: itemId]) } catch (Exception readError) {
+            if (type == "driver" && _httpStatusOf(readError) == 500) return notFound
+            throw readError
         }
+        def parsed = new groovy.json.JsonSlurper().parseText(responseText)
 
         // The hub answers success with no source for its own built-in code, and for an app ID that does not exist (id null).
         if (!parsed.source) {
-            String listTool = type == 'app' ? "hub_list_apps(scope='types')" : 'hub_list_drivers'
-            return parsed.id == null ?
-                [success: false, (idParam): itemId, error: "No ${type} code with ID ${itemId} was found on the hub.".toString(),
-                 note: "Find the ${type} code ID with ${listTool} and call again.".toString()] :
+            return parsed.id == null ? notFound :
                 [success: false, (idParam): itemId, error: "The hub returned no source for ${type} ID ${itemId}${parsed.name ? " (${parsed.name})" : ''}: it does not share the code of its built-in apps and drivers.".toString(),
                  note: (type == 'app' ? "Only user-installed code can be read: pick an app type with isBuiltIn=false from hub_list_apps(scope='types')." :
                     "Only user-installed code can be read: hub_list_drivers lists the user drivers.")]

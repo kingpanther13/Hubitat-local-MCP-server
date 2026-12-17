@@ -1949,10 +1949,10 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "hub_clone_native_app writes settings[newName<sourceId>] before importNow: newName #newName, source label #label"() {
+    def "hub_clone_native_app writes settings[newName<sourceId>] before importNow: newName #newName, source label #label, origLabel #origLabel"() {
         given:
         enableWrite()
-        hubGet.register('/installedapp/configure/json/100') { params -> ruleConfigJson(100, label, [], 21) }
+        hubGet.register('/installedapp/configure/json/100') { params -> ruleConfigJson(100, label, [], 21, origLabel == null ? [:] : [origLabel: origLabel]) }
         hubGet.register('/apps/api/4242/app/100') { params -> '<html>source-context</html>' }
         hubGet.register('/installedapp/configure/json/4242/main') { params -> clonerPageStateWithIdx("importRule", 0) }
         int parentCalls = 0
@@ -1982,15 +1982,18 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         result.success == true
         result.newAppId == 500
         result.note.contains("renamed to") == (newName != null)
+        result.note.contains("A copy of a stopped rule runs: stop it with hub_call_rule(action='stop').")
         def renamePost = posts.find { it.path == "/installedapp/update/json" && it.body?.containsKey("settings[newName100]") }
         renamePost != null
         renamePost.body["settings[newName100]"] == posted
 
-        where: "a status tag in the source's label is left out, so Rule Machine does not show it twice"
-        newName      | label                                                       || posted
-        "My Renamed" | "Src <span class='text-hubitat-danger'>(Paused)</span>"       || "My Renamed"
-        null         | "Src <span class='text-hubitat-danger'>(Paused)</span>"       || "Src"
-        null         | "Src"                                                       || ""
+        where: "the copy takes Rule Machine's origLabel, so the label's status tag is not copied; an app without one keeps the cloner's default"
+        newName      | label                                                       | origLabel || posted
+        "My Renamed" | "Src <span class='text-hubitat-danger'>(Paused)</span>"       | "Src"     || "My Renamed"
+        null         | "Src <span class='text-hubitat-danger'>(Paused)</span>"       | "Src"     || "Src"
+        null         | "Src <span class='text-hubitat-danger'>(Stopped)</span>"      | "Src"     || "Src"
+        null         | "Src"                                                       | "Src"     || "Src"
+        null         | "Src <span class='text-hubitat-danger'>(Paused)</span>"       | null      || ""
     }
 
     def "hub_export_native_app pulls JSON from the cloner's form-refresh response"() {
@@ -2114,10 +2117,11 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "hub_import_native_app drives the cloner with settings[ruleUpload]= and finds the new appId: label #label"() {
+    def "hub_import_native_app drives the cloner with settings[ruleUpload]= and finds the new appId: label #label, origLabel #origLabel"() {
         given:
         enableWrite()
-        def importJson = JsonOutput.toJson([deviceReplacements: [:], appReplacements: ["42": [appLabel: label, appTypeName: "Rule-5.1"]]])
+        def importJson = JsonOutput.toJson([deviceReplacements: [:], appReplacements: ["42": [appLabel: label, appTypeName: "Rule-5.1"]],
+            appData: ["42": [appSettings: origLabel == null ? [] : [[name: "origLabel", type: "text", value: origLabel]]]]])
         // parentHint = an existing rule under parent 21
         hubGet.register('/installedapp/configure/json/100') { params -> ruleConfigJson(100, "ExistingRule", [], 21) }
         hubGet.register('/apps/api/4242/app/100') { params -> '<html>source-context</html>' }
@@ -2169,16 +2173,17 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         and: "importNow click fired the actual commit"
         posts.any { it.path == "/installedapp/btn" && it.body?.name == "importNow" }
 
-        and: "the importRule form refresh uses the ORIGINAL source id (42) as the newName field's <sourceId>, not parentHintAppId (100). With no newName argument the field is still emitted (matches UI behaviour): empty, or the plain name when the label carries a status tag."
+        and: "the importRule form refresh uses the ORIGINAL source id (42) as the newName field's <sourceId>, not parentHintAppId (100). With no newName argument the field is still emitted (matches UI behaviour): the export's origLabel, or empty without one."
         def importRulePosts = posts.findAll { it.path == "/installedapp/update/json" && it.body?.currentPage == "importRule" }
         importRulePosts.any { it.body?.containsKey("settings[newName42]") }
         importRulePosts.every { it.body?.getAt("settings[newName42]") == posted }
         !importRulePosts.any { it.body?.containsKey("settings[newName100]") }
 
         where:
-        label                                                            || posted
-        "Source Rule"                                                    || ""
-        "Source Rule <span class='text-hubitat-danger'>(Paused)</span>" || "Source Rule"
+        label                                                            | origLabel     || posted
+        "Source Rule"                                                    | "Source Rule" || "Source Rule"
+        "Source Rule <span class='text-hubitat-danger'>(Paused)</span>" | "Source Rule" || "Source Rule"
+        "Source Rule <span class='text-hubitat-danger'>(Paused)</span>" | null          || ""
     }
 
     def "hub_import_native_app stageDisabled disables the imported app + descendants (same contract as clone)"() {
@@ -2634,9 +2639,8 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
     }
 
     // The cloner's main page after the export click, as the hub renders it: the export itself, or a file-name prompt.
-    private String clonerExportPage(String export) {
-        def first = export ? [name: "ruledownload", type: "download-text", title: "Download mcp-export", filecontent: export] :
-            [name: "fileName", type: "text", title: "File name for download", required: false, submitOnChange: true]
+    private String clonerExportPage(String export, Map prompt = [name: "fileName", type: "text", title: "File name for download", required: false, submitOnChange: true]) {
+        def first = export ? [name: "ruledownload", type: "download-text", title: "Download mcp-export", filecontent: export] : prompt
         JsonOutput.toJson([configPage: [name: "main", error: null, sections: [[input: [first, [name: "ruleUpload", type: "file-text", title: "Import Apps"]]]]]])
     }
 
@@ -2658,10 +2662,10 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         posts
     }
 
-    def "hub_export_native_app answers the cloner's file-name prompt, shown when the label holds an apostrophe (a paused rule's does)"() {
-        given:
+    def "hub_export_native_app answers the cloner's file-name prompt with the input the page declares (#declared)"() {
+        given: "the prompt shown when the label holds an apostrophe (a paused rule's does)"
         def export = '{"appReplacements":{"100":{"appLabel":"R <span class=\'text-hubitat-danger\'>(Paused)</span>"}},"appData":{"100":{}}}'
-        def posts = stubClonerExport([clonerExportPage(null), clonerExportPage(export)])
+        def posts = stubClonerExport([clonerExportPage(null, [name: "fileName", title: "File name for download", submitOnChange: true] + declared), clonerExportPage(export)])
 
         when:
         def result = script.toolExportNativeApp([sourceAppId: 100])
@@ -2671,7 +2675,11 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         result.jsonContent == export
         posts.size() == 2
         posts[1]["settings[fileName]"] == "mcp-export-100"
-        posts[1]["fileName.type"] == "text"
+        posts[1]["fileName.type"] == declared.type
+        posts[1]["fileName.multiple"] == (declared.containsKey("multiple") ? declared.multiple.toString() : null)
+
+        where:
+        declared << [[type: "text"], [type: "textarea", multiple: false], [type: "text", multiple: true]]
     }
 
     def "hub_export_native_app fails when the cloner still renders no export (#posts form posts)"() {

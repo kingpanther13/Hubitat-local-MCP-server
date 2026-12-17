@@ -2470,7 +2470,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         result.note.contains("hub_get_tool_guide(section='builtin_app_tools_rules')")
     }
 
-    def 'native time triggers use scheduled jobs as activation evidence'() {
+    def 'native time triggers return their scheduled jobs'() {
         given:
         nativeState.capabstrue = ['5': 'When time is 11:59 PM']
         List jobs = scheduled ? [[handler: 'allHandlerT', status: 'PENDING',
@@ -2483,22 +2483,16 @@ class NativeDocumentsSpec extends ToolSpecBase {
         def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true,
             changes: [[part: 'variable', value: [operation: 'set', name: 'counter', value: 0]]]])
         then:
-        result.success == scheduled
-        if (scheduled) {
-            assert result.eventSubscriptions == []
-            assert result.scheduledJobs == jobs
-        } else {
-            assert result.partial
-            assert result.error.contains('subscriptions or scheduled jobs')
-        }
+        result.success == true
+        result.eventSubscriptions == []
+        result.scheduledJobs == jobs
         where:
         scheduled << [true, false]
     }
 
-    def 'End Point and disabled triggers need no subscription or job; any other trigger still does (#capabilities, disabled #disabled)'() {
+    def "a rule whose triggers register no subscription or job still writes: Rule Machine's own verdict decides (#capabilities)"() {
         given:
         nativeState.capabstrue = [:]
-        nativeState.disabledTriggers = disabled
         capabilities.eachWithIndex { capability, i ->
             nativeState.capabstrue[(i + 1).toString()] = capability.toLowerCase()
             typedSettings['tCapab' + (i + 1)] = capability
@@ -2509,17 +2503,12 @@ class NativeDocumentsSpec extends ToolSpecBase {
         when:
         def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [logChange()], confirm: true])
         then:
-        result.success == accepted
-        accepted || result.error.contains('subscriptions or scheduled jobs')
+        result.success == true
+        result.eventSubscriptions == []
+        result.scheduledJobs == []
+        !result.containsKey('subscriptionSettle')
         where:
-        capabilities                           | disabled || accepted
-        ['Local End Point']                    | null     || true
-        ['Cloud End Point']                    | []       || true
-        ['Local End Point', 'Cloud End Point'] | []       || true
-        ['Local End Point', 'Switch']          | []       || false
-        ['Local End Point', 'Switch']          | ['2']    || true
-        ['Switch', 'Switch']                   | ['1']    || false
-        ['Switch']                             | ['1']    || true
+        capabilities << [['Private Boolean'], ['Rule paused'], ['Local End Point', 'Cloud End Point'], ['Switch']]
     }
 
     def 'false required expression reports native suppression with or without tracking subscriptions'() {
@@ -2543,7 +2532,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         subscriptions << [[], [[name: 'required-expression-tracking']]]
     }
 
-    def 'missing activation cannot be explained by disabled stale or unknown predicate state'() {
+    def 'no suppression is reported unless the Required Expression is enabled, primed false and predicate-backed'() {
         given:
         typedSettings.useST = enabled
         nativeState.hasPredicate = predicate
@@ -2556,9 +2545,7 @@ class NativeDocumentsSpec extends ToolSpecBase {
         def result = script.toolUpdateRuleDocument([ruleId: 42, confirm: true,
             changes: [[part: 'variable', value: [operation: 'set', name: 'counter', value: 0]]]])
         then:
-        !result.success
-        result.partial
-        result.error.contains('subscriptions or scheduled jobs')
+        result.success == true
         !result.containsKey('subscriptionSettle')
         where:
         enabled | predicate | primed

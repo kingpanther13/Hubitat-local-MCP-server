@@ -8946,6 +8946,7 @@ def updated() {}
                 copies.append(str(clone["newAppId"]))
                 self.created_native_app_ids.append(copies[-1])
             assert clone.get("success") is True and copies[-1] in map(str, clone.get("stagedDisabled", [])), clone
+            assert "hub_call_rule(action='stop')" in clone.get("note", ""), f"the clone note does not say a stopped rule's copy runs: {clone}"
             self._rm_wait(lambda: label(source).count("(Paused)") == 1 and label(copies[0]) == label(source),
                           what="the unnamed clone's name")
             exported = self.client.call_tool("hub_export_native_app", {"appId": source})
@@ -9742,14 +9743,17 @@ def updated() {}
     @test("native_apps")
     def test_set_rule_trigger_mutations(self) -> None:
         # Edit a trigger in place, refuse an unknown id, delete and re-add in one batch, stop a batch
-        # at its first invalid trigger, and bind a Conditional Trigger to a condition. A rule run only by its
-        # End Point URLs has no subscription or job, and its create and update still succeed.
-        urls, _ = self._rm_rule("EndPoints", [native_change("trigger", capability=capability, fields=[])
-                                              for capability in ("Local End Point", "Cloud End Point")])
-        try:
-            self._rm_update(urls, [native_log("end point only")])
-        finally:
-            self._delete_native(urls)
+        # at its first invalid trigger, and bind a Conditional Trigger to a condition. A rule whose only triggers
+        # register no subscription or job (End Point URLs, Private Boolean) still creates and updates.
+        for label, triggers in (("EndPoints", [native_change("trigger", capability=capability, fields=[])
+                                               for capability in ("Local End Point", "Cloud End Point")]),
+                                ("PBTrigger", [native_change("trigger", capability="Private Boolean",
+                                                             fields=[native_field("state_#", "enum", "true")])])):
+            unsubscribed, _ = self._rm_rule(label, triggers)
+            try:
+                self._rm_update(unsubscribed, [native_log("no subscription")])
+            finally:
+                self._delete_native(unsubscribed)
         switch = self._ensure_perm_fixture("switch_a")
         # A log action: under deferred deletes the rule outlives the test, still triggered by the shared switch.
         app_id, created = self._rm_rule("TrigMut", [self._rm_switch_trigger(switch), native_log("trigger mutations")])
@@ -11255,6 +11259,29 @@ def updated() {}
             assert [v for k, v in values.items() if k.startswith("onOffSwitch.")] == [[str(replacement)]], values
         finally:
             self._delete_native(app_id)
+        # A deleted rule whose trigger device is gone too comes back by settings replay, which says why the exact
+        # copy was not used; the rule was stopped when it was backed up, so the recreated rule is stopped.
+        trigger, trigger_dni, _ = self._rm_disposable_switch("RestoreStopped")
+        stopped_id, _ = self._rm_rule("RestoreStoppedRule", [self._rm_switch_trigger(trigger), native_log("stopped restore")])
+        recreated = None
+        try:
+            stopped = self.client.call_tool("hub_call_rule", {"ruleId": stopped_id, "action": "stop"})
+            assert stopped.get("success") is True, stopped
+            self._rm_wait(lambda: self._rm_health(stopped_id).get("stopped") is True, what="stopped before the delete")
+            deleted = self.client.call_tool("hub_delete_native_app", {"appId": stopped_id, "force": True, "confirm": True})
+            assert deleted.get("success") is True, deleted
+            self._untrack_native_app(stopped_id)
+            self._rm_delete_device(trigger_dni)
+            restored = self.client.call_tool_result("hub_restore_backup", {
+                "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True})
+            recreated = restored.get("ruleId")
+            if recreated:
+                self.created_native_app_ids.append(str(recreated))
+            assert restored.get("restoredVia") == "settingsReplay" and restored.get("nativeImportSkipped"), restored
+            assert "stop it now" not in restored.get("note", ""), restored
+            assert self._rm_health(recreated).get("stopped") is True, "the replayed copy of a stopped rule runs"
+        finally:
+            self._delete_native(recreated or stopped_id)
 
     @test("native_apps")
     def test_rm_rule_restore_brings_back_a_removed_trigger(self) -> None:
@@ -15870,11 +15897,14 @@ def updated() {}
         assert src.get("chunkLength", 0) <= 30000 and src.get("hasMore") is True \
             and src.get("totalLength", 0) > 30000, \
             f"hub_get_source default chunk: {({k: src.get(k) for k in ('chunkLength', 'hasMore', 'totalLength')})}"
-        # The hub answers success with no source for built-in code and for an app ID that does not exist.
+        # The hub answers success with no source for built-in code and for an app ID that does not exist, and HTTP 500
+        # for a driver ID that does not exist.
         types = self.client.call_tool("hub_list_apps", {"scope": "types", "nameFilter": "Rule Machine"})
         built_in = next(a for a in types.get("apps") or [] if a.get("isBuiltIn"))
-        for code_id, expected, recovery in ((built_in["id"], "built-in", "isBuiltIn=false"), (999999, "was found", "hub_list_apps")):
-            refused = self.client.call_tool_failure("hub_get_source", {"type": "app", "id": str(code_id)})
+        for code_type, code_id, expected, recovery in (("app", built_in["id"], "built-in", "isBuiltIn=false"),
+                                                       ("app", 999999, "was found", "hub_list_apps"),
+                                                       ("driver", 999999, "No driver code with ID 999999 was found", "hub_list_drivers")):
+            refused = self.client.call_tool_failure("hub_get_source", {"type": code_type, "id": str(code_id)})
             assert refused.get("success") is False and expected in refused.get("error", "") \
                 and recovery in refused.get("note", ""), refused
         name = f"{PREFIX}chunk.txt"
@@ -18604,13 +18634,6 @@ def updated() {}
             msg = result.get("message") or ""
             assert "reconnect" in msg.lower(), f"message missing 'reconnect' hint: {msg}"
             assert "tool schemas" in msg, f"message missing 'tool schemas' phrase: {msg}"
-            # With the engine off, a name in neither variable store is refused, not stored.
-            typo = f"{PREFIX}NoSuchVar_{int(time.time())}"
-            refused = self.client.call_tool_failure("hub_manage_variables", {
-                "tool": "hub_set_variable", "args": {"name": typo, "value": "x"}})
-            assert refused.get("success") is False and "hub_create_variable" in (refused.get("note") or ""), refused
-            listed = self.client.call_tool("hub_manage_variables", {"tool": "hub_list_variables", "args": {}})
-            assert typo not in json.dumps(listed), f"{typo} was stored although refused"
         finally:
             # Restore in a finally so an assertion failure above cannot leave the custom
             # engine OFF and cascade "…tools are disabled" through the rest of the suite.

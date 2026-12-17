@@ -696,10 +696,14 @@ pause/resume naming collision.
   `filecontent`. Submitting `settings[fileName]` on page `main` returns the export. Rule Machine's
   status tags hold an apostrophe in their markup (`<span class='text-hubitat-danger'>(Paused)</span>`),
   so paused, stopped and Required Expression false rules all get this prompt.
-- App Cloner copies: without `settings[newName<id>]` a copy keeps the source's label, status tag included, and
-  Rule Machine then adds its own tag again. `state.paused` survives the copy. `state.stopped` does not: the
-  copy runs.
+- App Cloner copies: without `settings[newName<id>]` a copy keeps the source's label text, status tag included.
+  Rule Machine adds nothing, so the copied tag is stale: a clone of a stopped rule runs (`stopped: false`) yet
+  still reads `<name> (Stopped)`. Rule Machine keeps the plain name in its `origLabel` setting, which the
+  source's configure/json `settings` and the export's `appData.<id>.appSettings` both carry, so the server
+  posts it as the copy's name. `state.paused` survives the copy. `state.stopped` does not: the copy runs.
 - `/app/ajax/code` and `/driver/ajax/code` answer `status:"success"` with an empty `source` for built-in code.
-  An app ID that does not exist answers the same with `id:null`; a driver ID that does not exist answers HTTP 500.
-- Rule Machine registers no subscription or scheduled job for a Local or Cloud End Point trigger, or for a
-  trigger listed in `state.disabledTriggers`.
+  An app ID that does not exist (`99999`, `0`, `abc`) answers the same with `id:null`; a driver ID that does
+  not exist answers HTTP 500. No read answers an empty body or `status:"error"`.
+- Rule Machine registers no subscription or scheduled job for some triggers: Local or Cloud End Point,
+  Private Boolean, "Rule paused", and a trigger listed in `state.disabledTriggers`. A write therefore relies on
+  Rule Machine's own verdict (`broken()` false; installed after a create), not on a subscription count.

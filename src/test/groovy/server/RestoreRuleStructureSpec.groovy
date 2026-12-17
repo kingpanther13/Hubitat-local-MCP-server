@@ -971,6 +971,68 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         rec.replays.size() == 1
     }
 
+    @spock.lang.Unroll
+    def "a settings replay of a rule stopped at backup time stops the rule again (#scenario)"() {
+        given: "the export names a deleted device, so the restore replays settings"
+        def rec = nativeStubs(deviceGone: true)
+        def stops = []
+        script.metaClass._rmToggleStopped = { Integer id, String action ->
+            stops << action + id
+            if (stopError == "threw") throw new IllegalStateException("threw")
+            stopError ? [success: false, error: stopError] : [success: true]
+        }
+        def snapshot = nativeSnapshot(statusJson: [appSettings: [[name: "tstate1", type: "enum"]], appState: appState])
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], snapshot, false)
+
+        then:
+        out.restoredVia == "settingsReplay"
+        rec.replays.size() == 1
+        stops == (stopped ? ["stop100"] : [])
+        out.success == !stopError
+        out.partial == (stopError ? true : null)
+        !stopError || out.error.contains("The rule was stopped when it was backed up, and rule 100 could not be stopped: ${stopError}")
+        out.note.contains("Rule 100 is enabled and may be running: stop it now with hub_call_rule(action='stop').") == (stopError != null)
+
+        where:
+        scenario          | appState                            | stopError      || stopped
+        "stopped"         | [[name: "stopped", value: true]]    | null           || true
+        "stopped as text" | [stopped: "true"]                   | null           || true
+        "running"         | [[name: "stopped", value: false]]   | null           || false
+        "never stopped"   | []                                  | null           || false
+        "stop failed"     | [[name: "stopped", value: true]]    | "click failed" || true
+        "stop threw"      | [[name: "stopped", value: true]]    | "threw"        || true
+    }
+
+    def "a restore from a backup without an App Cloner export says why the exact copy was not used"() {
+        given:
+        def rec = nativeStubs()
+        def snapshot = nativeSnapshot(nativeExport: null, nativeExportSkipped: "appCloner export fired but its page carried no export JSON")
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], snapshot, false)
+
+        then:
+        out.restoredVia == "settingsReplay"
+        out.nativeImportSkipped == "the backup holds none (appCloner export fired but its page carried no export JSON)"
+        out.note.contains("The backup's App Cloner copy was not used: the backup holds none (appCloner export fired")
+        rec.imports.isEmpty()
+        rec.replays.size() == 1
+    }
+
+    def "an in-place restore asked for by preserveRuleId does not report the missing export"() {
+        given:
+        nativeStubs()
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(nativeExport: null, nativeExportSkipped: "cloner failed"), true)
+
+        then:
+        out.restoredVia == "settingsReplay"
+        !out.containsKey("nativeImportSkipped")
+    }
+
     def "a non-Rule Machine backup never takes the App Cloner path"() {
         given:
         def rec = nativeStubs()

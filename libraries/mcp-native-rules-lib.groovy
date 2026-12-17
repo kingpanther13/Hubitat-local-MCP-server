@@ -662,23 +662,6 @@ private Map _rmRunActionsButton(Integer ruleId) {
     return done
 }
 
-// A rule's paused or stopped flag from its App Status page. A rule that was never paused or stopped has
-// no entry and reads false; an entry that is not a flag throws, so no toggle is clicked on a state that
-// cannot be read.
-private boolean _rmRuntimeFlag(Integer ruleId, String name) {
-    Map flag = _appStatusFlag(_appStatusFlagsRead(ruleId), name)
-    if (flag.missing) throw new IllegalStateException("its status page carried no appState")
-    if (flag.present && flag.value == null) throw new IllegalStateException("its ${name} state is neither true nor false")
-    return flag.value == true
-}
-
-// Drive the stopRule button, the hub UI's Stop/Start toggle. It is read first and left alone when
-// the rule is already in the target state, since a click would toggle it the wrong way.
-Map _rmToggleStopped(Integer ruleId, String action) {
-    return _rmToggleButton(ruleId, action, "stopped", "stopRule", action == "stop",
-        action == "stop" ? "stopRule button -> state.stopped=true" : "stopRule button -> state.stopped=false (initialize)")
-}
-
 // Pause and resume share one toggle, the rule's pausRule button.
 private Map _rmTogglePaused(Integer ruleId, String action) {
     return _rmToggleButton(ruleId, action, "paused", "pausRule", action == "pause",
@@ -983,34 +966,6 @@ private List _rmLiveActionIndicesFromSettings(Map status) {
         if (s?.value?.toString()?.trim()) live.put(idx, true)
     }
     return live.keySet().sort()
-}
-
-// Tri-state disabled status for restore and the disabled-app guard: null means unverified.
-Boolean _rmIsAppDisabled(Integer appId) {
-    String why
-    // Two attempts. A caller that gets null PROCEEDS (a blip must not block edits on a healthy
-    // hub), so an unreadable first attempt is the one case where the gate silently stops
-    // protecting: on a rule that really is disabled, RM then no-ops the write and the caller
-    // reports success having changed nothing. One cheap retry closes the transient-blip window
-    // without turning a hiccup into a refusal.
-    for (int attempt = 0; attempt < 2; attempt++) {
-        if (attempt > 0) { try { pauseExecution(250) } catch (Exception ignore) { } }
-        why = null
-        try {
-            def txt = hubInternalGet("/installedapp/json/${appId}")
-            if (!txt) {
-                why = "empty /installedapp/json body"
-            } else {
-                def parsed = new groovy.json.JsonSlurper().parseText(txt)
-                if (parsed instanceof Map && parsed.containsKey("disabled")) return parsed.disabled == true
-                why = "/installedapp/json carried no 'disabled' key"
-            }
-        } catch (Exception e) {
-            why = "read failed (${e.message})"
-        }
-    }
-    mcpLog("warn", "rm-native", "_rmIsAppDisabled(${appId}): ${why} on two attempts -- disabled state UNKNOWN, proceeding")
-    return null
 }
 
 void _rmRejectDisabledAppEdit(Integer appId, String opName) {
@@ -2406,18 +2361,6 @@ private List _rmRenderExpression(List toks, Map texts) {
     return (toks ?: []).collect { t ->
         def v = _rmTokenValue(t)
         (v?.isInteger()) ? (texts?.get(v) ?: "#${v}".toString()) : v
-    }
-}
-
-Map _rmReadRuleState(Integer appId) {
-    try {
-        def text = hubInternalGet("/app/ruleBuilderJson/${appId}")
-        def parsed = text ? new groovy.json.JsonSlurper().parseText(text) : null
-        if (!(parsed instanceof Map)) mcpLog("warn", "rm-native", "the state of app ${appId} read as ${text ? 'non-JSON' : 'empty'}")
-        return (parsed instanceof Map) ? (parsed as Map) : null
-    } catch (Exception e) {
-        mcpLog("warn", "rm-native", "reading the state of app ${appId} failed: ${e.message}")
-        return null
     }
 }
 

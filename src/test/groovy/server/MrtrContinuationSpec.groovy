@@ -123,14 +123,14 @@ class MrtrContinuationSpec extends ToolSpecBase {
         input.keySet().toList() == ['z', 'fields', 'nested']
     }
 
-    private String nativeRuleConfig(int appId, String label, int parentAppId) {
+    private String nativeRuleConfig(int appId, String label, int parentAppId, Map settings = [:]) {
         return groovy.json.JsonOutput.toJson([
             app: [id: appId, name: 'Rule-5.1', label: label, trueLabel: label,
                   installed: true, parentAppId: parentAppId,
                   appType: [name: 'Rule-5.1', namespace: 'hubitat']],
             configPage: [name: 'mainPage', title: 'Edit Rule', install: true,
                          error: null, sections: [[title: '', input: []]]],
-            settings: [:], childApps: []
+            settings: settings, childApps: []
         ])
     }
 
@@ -1689,7 +1689,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         settingsMap.enableWrite = true
         stateMap.lastBackupTimestamp = 1234567890000L
         hubGet.register('/installedapp/configure/json/100') { params ->
-            nativeRuleConfig(100, "Source Rule <span class='text-hubitat-danger'>(Paused)</span>", 21)
+            nativeRuleConfig(100, "Source Rule <span class='text-hubitat-danger'>(Paused)</span>", 21, [origLabel: 'Source Rule'])
         }
         hubGet.register('/apps/api/4242/app/100') { params -> '<html>source-context</html>' }
         hubGet.register('/installedapp/configure/json/4242/main') { params ->
@@ -1761,6 +1761,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         completedInner.success == true
         completedInner.newAppId == 250
         posts.any { it.body['settings[newName100]'] == 'Source Rule' }
+        completedInner.note.contains("A copy of a stopped rule runs: stop it with hub_call_rule(action='stop').")
         completedInner.mrtr.rounds == 3
         commitNavigations.size() == 1
         importNowClicks.size() == 2
@@ -1773,7 +1774,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
         given:
         settingsMap.enableWrite = true
         stateMap.lastBackupTimestamp = 1234567890000L
-        String importJson = groovy.json.JsonOutput.toJson([deviceReplacements: [:], appReplacements: ["42": [appLabel: "Source Rule <span class='text-hubitat-danger'>(Paused)</span>", appTypeName: "Rule-5.1"]]])
+        String importJson = groovy.json.JsonOutput.toJson([deviceReplacements: [:], appReplacements: ["42": [appLabel: "Source Rule <span class='text-hubitat-danger'>(Paused)</span>", appTypeName: "Rule-5.1"]],
+            appData: ["42": [appSettings: [[name: 'origLabel', type: 'text', value: 'Source Rule']]]]])
         hubGet.register('/installedapp/configure/json/100') { params ->
             nativeRuleConfig(100, 'Existing Rule', 21)
         }
