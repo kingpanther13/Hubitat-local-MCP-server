@@ -3322,17 +3322,17 @@ def _getAllToolDefinitions_partDiagnostics() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    mode: [anyOf: [[type: "string", enum: _logsModeArgs().keySet() as List], [type: "array", items: [type: "string", enum: _logsModeArgs().keySet() as List]]], default: "past", description: "A Logs page tab, or a list of them. past = log history; devices/apps = runtime stats; locationEvents = mode, HSM and variable changes; hubEvents = reboots and low memory; mcp = this app's own log; status = its level. A list takes only arguments every listed tab accepts."],
+                    mode: [anyOf: [[type: "string", enum: _logsModeArgs().keySet() as List], [type: "array", items: [type: "string", enum: _logsModeArgs().keySet() as List]]], default: "past", description: "A Logs page tab, or a list of them. past = log history; devices/apps = runtime stats; mcp = this app's own log; status = its level[[FLAT_TRIM]]; locationEvents = mode, HSM and variable changes; hubEvents = reboots and low memory. A list takes only arguments every listed tab accepts[[/FLAT_TRIM]]."],
                     level: [type: "string", enum: ["trace", "debug", "info", "warn", "error", "all"], description: "past and mcp."],
                     minLevel: [type: "string", enum: ["trace", "debug", "info", "warn", "error"], description: "past and mcp: this level and more severe. Not with level."],
                     summary: [type: "boolean", description: "past and mcp: byLevel and bySource counts instead of rows."],
                     fresh: [type: "boolean", description: "past, stats and job tabs: reuse a cached read only if under ~5 s old."],
                     deviceId: [type: "string", description: "Numeric device id to scope past logs, stats or jobs to."],
                     appId: [type: "string", description: "Numeric app id, the same way."],
-                    pattern: [type: "string", maxLength: 100, description: "Case-insensitive regex over the row's name, and its message, methodName, descriptionText or value where it has one; mcp: component and message. No backreferences."],
-                    patterns: [type: "array", items: [type: "string", maxLength: 100], description: "More regexes. pattern counts as one more entry: a row is returned when any of them matches, or every one with patternMode all."],
+                    pattern: [type: "string", maxLength: 100, description: "Case-insensitive regex over the row's name and text[[FLAT_TRIM]]: its message, methodName, descriptionText or value where it has one; mcp: component and message. No backreferences[[/FLAT_TRIM]]."],
+                    patterns: [type: "array", items: [type: "string", maxLength: 100], description: "More regexes[[FLAT_TRIM]]. pattern counts as one more entry: a row is returned when any of them matches, or every one with patternMode all[[/FLAT_TRIM]]."],
                     patternMode: [type: "string", enum: ["any", "all"], description: "Default any."],
-                    since: [type: ["string", "integer"], description: "past and events: rows after this time, so a returned time never repeats. '90s', '30m', '2h', '7d', a time as rows show it (no zone = hub time), ISO-8601 with a zone, or epoch ms."],
+                    since: [type: ["string", "integer"], description: "past and events: rows after this time[[FLAT_TRIM]], so a returned time never repeats[[/FLAT_TRIM]]. '90s', '30m', '2h', '7d', a time as rows show it, ISO-8601 with a zone, or epoch ms[[FLAT_TRIM]]; no zone = hub time[[/FLAT_TRIM]]."],
                     until: [type: ["string", "integer"], description: "Rows at or before this time."],
                     sortBy: [type: "string", enum: ["pct", "count", "total", "stateSize", "name"], description: "devices and apps only: row order, default pct (% busy)."],
                     limit: [type: "integer", description: "Max rows; 0 = all."],
@@ -3353,7 +3353,7 @@ def _getAllToolDefinitions_partDiagnostics() {
                     jobId: [type: "string", description: "Job id from hub_get_logs(mode='scheduledJobs')."],
                     appId: [type: ["string", "integer"], description: "scheduledJobs: delete every job of this app."],
                     deviceId: [type: ["string", "integer"], description: "scheduledJobs: delete every job of this device."],
-                    confirm: [type: "boolean", description: "Must be true for every mode except mcp."]
+                    confirm: [type: "boolean", description: "Required true except for mcp."]
                 ],
                 required: ["mode"]
             ]
@@ -3364,7 +3364,7 @@ def _getAllToolDefinitions_partDiagnostics() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    recordSnapshot: [type: "boolean", description: "Also append this snapshot to the performance-history CSV in the hub File Manager, the tool's only write.", default: false],
+                    recordSnapshot: [type: "boolean", description: "Also append this snapshot to the trend CSV in File Manager, the tool's only write.", default: false],
                     trendPoints: [type: "integer", description: "Recent historical data points to include, max 50.", default: 10],
                     includeTableRowCounts: [type: "boolean", description: "Also return tableRowCounts: name, sizeBytes and rows per database table.", default: false]
                 ]
@@ -3387,14 +3387,14 @@ def _getAllToolDefinitions_partDiagnostics() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    pingHosts: [type: "array", items: [type: "string"], description: "Optional IPv4 addresses to ICMP-ping (max 5 per call)."],
+                    pingHosts: [type: "array", items: [type: "string"], description: "IPv4 addresses to ping (max 5)."],
                     pingCount: [type: "integer", description: "Packets per host (1-5).", default: 3],
-                    pingGateway: [type: "boolean", description: "If true, ping the hub's default gateway (router), as the hub's Network Test page does; plain-text ping log returned under pingGateway.output. Default: false.", default: false],
-                    tracerouteHost: [type: "string", description: "Optional single IPv4 dotted-quad host (e.g. '8.8.8.8') to traceroute; plain-text route table returned under traceroute.output."],
-                    speedtest: [type: "boolean", description: "If true, run the hub's WAN download speedtest; plain-text wget log with the measured speed returned under speedtest.output. Default: false."],
-                    identifyHub: [type: "boolean", description: "Blink hub LED to identify hub. Default: false.", default: false],
-                    includeTroubleshooting: [type: "boolean", description: "Also read the hub's Troubleshooting Center findings (firmware 2.5.3+) under troubleshootingCenter. Default: false.[[FLAT_TRIM]] See hub_get_tool_guide(section='performance_devices').[[/FLAT_TRIM]]", default: false],
-                    resolvedSinceHours: [type: "number", description: "With includeTroubleshooting, list findings resolved in the last N hours (max 168) under recentlyResolved."],
+                    pingGateway: [type: "boolean", description: "Ping the hub's default gateway (router)[[FLAT_TRIM]], as the hub's Network Test page does; plain-text ping log returned under pingGateway.output[[/FLAT_TRIM]].", default: false],
+                    tracerouteHost: [type: "string", description: "One IPv4 address to traceroute, e.g. '8.8.8.8'[[FLAT_TRIM]]; plain-text route table returned under traceroute.output[[/FLAT_TRIM]]."],
+                    speedtest: [type: "boolean", description: "Run the hub's WAN download speedtest[[FLAT_TRIM]]; plain-text wget log with the measured speed returned under speedtest.output[[/FLAT_TRIM]]."],
+                    identifyHub: [type: "boolean", description: "Blink the hub LED to identify the hub.", default: false],
+                    includeTroubleshooting: [type: "boolean", description: "Also read the hub's Troubleshooting Center findings (firmware 2.5.3+) under troubleshootingCenter.[[FLAT_TRIM]] See hub_get_tool_guide(section='performance_devices').[[/FLAT_TRIM]]", default: false],
+                    resolvedSinceHours: [type: "number", description: "With includeTroubleshooting: also list findings resolved in the last N hours (max 168)."],
                     troubleshootingCursor: [type: "string", description: "Page the findings 50 at a time: '' first, then troubleshootingCenter.nextCursor."]
                 ]
             ]

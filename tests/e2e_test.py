@@ -2924,7 +2924,7 @@ class TestRunner:
 
     # DISABLED (kept for future use, not deleted): when this test was written its flat tools/list
     # 504'd on every run, ~342s each, at about 119 KB, probably by escaping past the relay's
-    # 128,000-byte limit. The catalog is now about 111 KB (120 KB escaped) and
+    # limit. The catalog is now about 117 KB (127 KB escaped) and
     # test_metadata_after_mode_switch reads it over the relay; the unit lane builds, measures and
     # marker-checks it on every push, and test_flat_leaf_dispatch_still_works proves flat leaf
     # dispatch without flipping the hub. Re-enable by restoring the @test decorator below.
@@ -15462,10 +15462,10 @@ def updated() {}
                             and 99000 < (band.get("estimatedBytes") or 0) < 120000, \
                             f"a 28000-backslash chunk was not held to the 99,000-byte cap: {band}"
                         # The cloud relay escapes the body once more (eight bytes a backslash), so 24000 is under
-                        # 99,000 on the wire but over the relay's 128,000; 15000 stays under both and arrives.
+                        # 99,000 on the wire but over the relay limit of 127,500; 15000 stays under both and arrives.
                         relay = self.client.call_tool("hub_read_file", {"fileName": escaped, "length": 24000})
-                        assert relay.get("responseTooLarge") is True and relay.get("sizeLimitBytes") == 128000, \
-                            f"a 24000-backslash chunk was not held to the relay's 128,000-byte limit: {relay}"
+                        assert relay.get("responseTooLarge") is True and relay.get("sizeLimitBytes") == 127500, \
+                            f"a 24000-backslash chunk was not held to the relay's 127,500-byte limit: {relay}"
                         fits = self.client.call_tool("hub_read_file", {"fileName": escaped, "length": 15000})
                         assert fits.get("success") is True and fits.get("chunkLength") == 15000, \
                             f"a 15000-character chunk of backslashes did not fit the relay: {({k: fits.get(k) for k in ('success', 'chunkLength', 'responseTooLarge')})}"

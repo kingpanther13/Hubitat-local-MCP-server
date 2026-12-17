@@ -1610,7 +1610,7 @@ private Map _deviceExpandedResult(deviceId, Map identity, Map fj, String mode, s
 }
 
 // 15,000 characters of the serialized read: at worst every character is a backslash or quote, eight bytes once the
-// relay escapes the page again, so a page stays under the relay's 128,000 bytes as well as the 99,000 result cap.
+// relay escapes the page again, so a page stays under the relay's 127,500 bytes as well as the 99,000 result cap.
 private Map _deviceReadFragment(Map snapshot, String token, int start) {
     String serialized = snapshot.content
     int end = Math.min(start + 15000, serialized.length())
