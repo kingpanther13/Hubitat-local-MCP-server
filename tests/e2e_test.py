@@ -16378,7 +16378,7 @@ def updated() {}
             assert after["fullRefreshInterval"] == before["fullRefreshInterval"], f"interval changed: {after}"
         else:
             print(f"    [E2E-GAP] current interval {before.get('fullRefreshInterval')!r} is not settable; no round-trip")
-        # A full sync changes no setting. While Hub Mesh is off the hub answers ok and does nothing, so the tool refuses.
+        # A full sync changes no setting. While Hub Mesh is off the hub still answers ok, so the tool refuses.
         if before.get("hubMeshEnabled"):
             synced = self.client.call_tool("hub_update_hub_mesh", {"refreshNow": True})
             assert synced.get("success") is True and synced.get("applied") == ["refreshNow"], f"refreshNow did not apply: {synced}"

@@ -1472,9 +1472,7 @@ def toolDeleteHubVariable(args) {
     // is a key in app state. The child-rule scan applies to both.
     def hubVar = null
     try { hubVar = getGlobalVar(varName) }
-    catch (Exception e) {
-        mcpLog("debug", "hub-vars", "hub_delete_variable: getGlobalVar('${varName}') threw ${e.class.simpleName}: ${e.message}")
-    }
+    catch (Exception e) { return _hubVarsLookupFailure("hub_delete_variable", varName, e) }
     def isHubVar = (hubVar != null)
     def isRuleVar = state.ruleVariables?.containsKey(varName) ?: false
 

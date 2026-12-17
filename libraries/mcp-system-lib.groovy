@@ -823,9 +823,9 @@ def toolUpdateHubMesh(args) {
                     error: "Could not read the hub's Hub Mesh data to check the request (${why.join()}); nothing was changed.".toString(),
                     note: "Retry shortly; the hub may be busy or restarting."]
         }
-        // The hub answers ok to both while Hub Mesh is off.
+        // The hub answers ok to both while Hub Mesh is off, when there is nothing to sync or reconnect.
         if ((args.refreshNow || args.reconnect) && mesh.hubMeshEnabled == false) {
-            throw new IllegalArgumentException("refreshNow and reconnect do nothing while Hub Mesh is off. Nothing was changed. " +
+            throw new IllegalArgumentException("refreshNow and reconnect cannot run while Hub Mesh is off. Nothing was changed. " +
                 "Turn it on with enabled=true on its own, reboot the hub, then retry.")
         }
         def known = { String field, String id, String listKey, String idKey ->

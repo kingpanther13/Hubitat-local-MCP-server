@@ -749,7 +749,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
     }
 
     @Unroll
-    def "#args is refused before any change while Hub Mesh is off, because the hub answers ok and does nothing"() {
+    def "#args is refused before any change while Hub Mesh is off, because the hub answers ok even then"() {
         given:
         enableWrite()
         stubMeshLists(MESH_JSON.replace('"hubMeshEnabled": true', '"hubMeshEnabled": false'))

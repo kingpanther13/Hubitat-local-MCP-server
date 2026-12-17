@@ -921,6 +921,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     def "hub_delete_variable removes an existing rule_engine variable and reports the previous value"() {
         given:
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [scratch_var: 'to-be-removed', keep_me: 42]
 
         when:
@@ -1026,6 +1027,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         // whether Hubitat persists state at the end of an execution.
         given:
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [target_var: 'will-go', sibling: 'stays']
         def originalMapRef = stateMap.ruleVariables
 
@@ -1047,6 +1049,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         // silently break the rule. The tool must surface the breakage and require opt-in.
         given:
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [shared_var: 'in-use']
 
         and: 'a child rule that references shared_var in a condition'
@@ -1082,6 +1085,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     def "hub_delete_variable refuses when 2 child rule apps reference the variable (plural)"() {
         given:
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [shared_var: 'in-use']
 
         and: 'two child rules each referencing shared_var'
@@ -1117,6 +1121,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     def "hub_delete_variable proceeds with force=true and reports brokenConsumers"() {
         given:
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [shared_var: 'in-use']
         def consumer = new support.TestChildApp(id: 42L, label: 'Acknowledged Breakage')
         consumer.ruleData = [
@@ -1143,6 +1148,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     def "hub_delete_variable proceeds normally when no child rules reference the variable"() {
         given: 'a child rule that does NOT mention the variable being deleted'
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [orphan_var: 'safe-to-delete']
         def unrelated = new support.TestChildApp(id: 7L, label: 'Unrelated Rule')
         unrelated.ruleData = [
@@ -1309,12 +1315,14 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     def "#tool says a failed variable lookup is a failed lookup, not a missing variable"() {
         given:
         enableWrite()
+        stateMap.ruleVariables = [counter: 5]
         script.metaClass.getGlobalVar = { String n -> throw new IllegalStateException('SDK read unavailable') }
 
         when:
         def result = script."$method"([name: 'counter', confirm: true])
 
-        then:
+        then: 'a rule_engine variable of the same name is not deleted in its place'
+        stateMap.ruleVariables == [counter: 5]
         result.success == false
         result.error == "${tool}: could not read whether 'counter' is a hub variable: SDK read unavailable".toString()
         result.note.startsWith('Nothing was changed; retry.')
@@ -1323,6 +1331,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         tool                   | method
         'hub_create_connector' | 'toolCreateConnector'
         'hub_delete_connector' | 'toolRemoveConnector'
+        'hub_delete_variable'  | 'toolDeleteHubVariable'
     }
 
     def "hub_create_connector is a no-op when a connector already exists"() {
@@ -2700,6 +2709,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     def "hub_delete_variable refuses when a child rule uses the variable only as a %name% substitution"() {
         given:
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [Temp: 20]
         def consumer = new support.TestChildApp(id: 7L, label: 'Announces Temp')
         consumer.ruleData = [triggers: [], conditions: [],
@@ -2970,6 +2980,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         given:
         settingsMap.useGateways = useGateways
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [scratch_var: 'to-be-removed', keep_me: 42]
 
         when:
@@ -3048,6 +3059,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         given:
         settingsMap.useGateways = useGateways
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [shared_var: 'in-use']
         def consumer = new support.TestChildApp(id: 99L, label: 'Rule Using Shared Var')
         consumer.ruleData = [
