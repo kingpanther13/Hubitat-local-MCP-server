@@ -1615,16 +1615,17 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         Map back = page(75L, [], opts)
         back.app.restrictedModes = stored
         pages['/installedapp/configure/json/75'] = [page(75L, [], opts), back]
+        pages['/installedapp/statusJson/75'] = [installedApp: back.app]
 
         when:
         def result = update(75L, [fields: ['mode[mode]': ['1']]])
 
         then:
         result.success == landed
-        posts.size() == 1
+        posts.size() == 2
         posts[0].body['mode[mode]'] == '["1"]'
-        posts[0].body.label == 'G'
-        posts[0].body._action_update == 'Done'
+        posts[0].body.label == 'G' && !posts[0].body.containsKey('_action_update')
+        posts[1].body._action_update == 'Done' && !posts[1].body.containsKey('mode[mode]')
         result.fieldsApplied == (landed ? ['mode[mode]'] : [])
         result.fieldsNotLanded == (landed ? null : ['mode[mode]'])
 
@@ -1642,16 +1643,18 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         Map stale = page(75L, [], opts + [label: 'Old G'])
         Map kept = page(75L, [], opts + [label: 'G'])
         [stale, kept].each { it.app.restrictedModes = [1] }
-        pages['/installedapp/configure/json/75'] = [page(75L, [], opts + [label: 'G']), stale] + (restored ? [kept] : [stale])
+        pages['/installedapp/configure/json/75'] = [page(75L, [], opts + [label: 'G']), restored ? kept : stale]
+        pages['/installedapp/statusJson/75'] = [[installedApp: stale.app], [installedApp: (restored ? kept : stale).app]]
 
         when:
         def result = update(75L, [fields: ['mode[mode]': ['1']]])
 
         then:
         result.success == restored
-        posts.size() == (restored ? 2 : 3)
+        posts.size() == (restored ? 3 : 4)
         posts[0].body['mode[mode]'] == '["1"]'
-        posts.drop(1).every { it.body.label == 'G' && !it.body.containsKey('_action_update') && !it.body.containsKey('mode[mode]') }
+        posts.drop(1).dropRight(1).every { it.body.label == 'G' && !it.body.containsKey('mode[mode]') }
+        posts*.body*.containsKey('_action_update') == [false] * (posts.size() - 1) + [true]
         result.fieldsApplied == ['mode[mode]']
         result.labelRestored == (restored ? true : null)
         result.fieldsNotLanded == (restored ? null : ['label'])
@@ -1668,7 +1671,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         given:
         existing(75L, 'Group-2.1')
         Map opts = [defaultFields: true, modeMap: ['1': 'Day', '2': 'Night'], label: 'G']
-        pages['/installedapp/configure/json/75'] = [page(75L, [input('count', 'number', [defaultValue: 5])], opts), { throw new IllegalStateException('relay 504') }]
+        pages['/installedapp/configure/json/75'] = [page(75L, [input('count', 'number', [defaultValue: 5])], opts)]
+        pages['/installedapp/statusJson/75'] = { throw new IllegalStateException('relay 504') }
 
         when:
         def result = update(75L, [fields: ['mode[mode]': ['1']]])

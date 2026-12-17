@@ -279,7 +279,7 @@ private Map _nfContext(Long id, Map model, String from = null) {
     _nfWalk(page, fields, controls, messages, unsupported, model)
     if (model.defaultFields) [false, true].each { mode ->
         String name = mode ? 'mode[mode]' : 'label'
-        if (!fields.containsKey(name)) { _nfAppField(fields, model, mode, [:]); fields[name].hubDefault = true }
+        if (!fields.containsKey(name)) _nfAppField(fields, model, mode, [:])
     }
     String trail = model.pageBreadcrumbs && model.pageBreadcrumbs != '%5B%5D' ? model.pageBreadcrumbs.toString() :
         (from ? _nfEncode(groovy.json.JsonOutput.toJson([from])) : '%5B%5D')
@@ -322,7 +322,7 @@ private Map _nfCache(String key, Map context) {
     Map cached = [appId: context.appId, page: [name: context.page.name], envelope: context.envelope, expires: context.expires,
                   fields: [:], controls: [:], backup: context.backup]
     context.get('fields').each { name, field ->
-        Map descriptor = field.findAll { k, v -> v != null && (v != false || k == 'defaultValue') && k in ['type', 'multiple', 'required', 'device', 'disabled', 'present', 'capability', 'ignore', 'range', 'min', 'max', 'step', 'pattern', 'defaultValue', 'appField', 'sidecars', 'hubDefault', 'navProblem'] }
+        Map descriptor = field.findAll { k, v -> v != null && (v != false || k == 'defaultValue') && k in ['type', 'multiple', 'required', 'device', 'disabled', 'present', 'capability', 'ignore', 'range', 'min', 'max', 'step', 'pattern', 'defaultValue', 'appField', 'sidecars', 'navProblem'] }
         if (field.supported == false) descriptor.supported = false
         if (field.options != null) descriptor.optionKeys = field.options*.value
         if (field.appField && name == 'label') descriptor.value = field.value
@@ -449,7 +449,7 @@ private String _nfValue(Map field, Object value) {
 private Map _nfPublic(Map context, List optionsFor) {
     List fields = context.get('fields').values().collect { field ->
         Map result = [:] + field
-        ['device', 'ignore', 'capability', 'present', 'defaultValue', 'appField', 'sidecars', 'hubDefault', 'navProblem'].each { result.remove(it) }
+        ['device', 'ignore', 'capability', 'present', 'defaultValue', 'appField', 'sidecars', 'navProblem'].each { result.remove(it) }
         if (field.type == 'password' && _redactsCredentials()) result.redacted = true
         // The whole-result pass keys on a setting's name, and here the token sits under value.
         else if (field.name ==~ /(?i)access_?token/ && result.value instanceof CharSequence && result.value && _redactsAccessTokens()) { result.value = _accessTokenRedactedMarker(); result.redacted = true }
@@ -813,7 +813,6 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
     // The browser posts label with every mode[mode]; a mode post without it puts back the label the hub last persisted.
     Map label = context.get('fields').get('label')
     if (body.containsKey('mode[mode]') && !body.containsKey('label') && label?.appField && label.present) body.putAll(_nfWire(label, _nfValue(label, label.value)))
-    Map relabel = body.containsKey('mode[mode]') && body.containsKey('label') && label?.hubDefault ? [field: label, value: body.label] : null
     // The browser posts every input on the page, so an unset input saves its default.
     List defaults = []
     List rejected = []
@@ -858,6 +857,7 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
             if (problems) throw new IllegalArgumentException("Fix native fields before navigating: ${problems.collect { "${it.name}: ${it.problem}" }.join('; ')}")
         }
     }
+    Map relabel = body.containsKey('mode[mode]') && body.containsKey('label') && control?.value != 'Cancel' ? [field: label, value: body.label] : null
     [body: body, control: control, reload: reloadPath, defaults: defaults, rejected: rejected, envelope: context.envelope, relabel: relabel]
     }.call(null)
 }
@@ -888,6 +888,23 @@ private Map _nfExecute(Long id, Map plan) {
         _nfPost('/installedapp/btn', button)
         if (!control.submitOnChange) return [model: _nfJson(hubInternalGet(plan.reload))]
     } else if (control) {
+        // A mode write can lose the app's name, and the app's own code, which may set a name of its own, runs on the
+        // Done. So the fields are posted first, the name is checked, and the Done, Next or link follows on its own.
+        if (plan.relabel) {
+            Map fieldsOnly = plan + [control: null]
+            Map saved
+            try { saved = _nfExecute(id, fieldsOnly) }
+            finally { if (fieldsOnly.posted) plan.posted = true }
+            body = [:] + plan.envelope
+            if (saved.model.app?.containsKey('version')) body.version = saved.model.app.version
+            Map pressed
+            try { pressed = _nfExecute(id, plan + [body: body, relabel: null]) }
+            catch (IllegalStateException failed) {
+                if (!saved.labelLost) throw failed
+                throw new IllegalStateException("${failed.message} ${_nfLabelLostError(saved.labelLost)}".toString())
+            }
+            return saved.findAll { k, v -> k in ['labelRestored', 'labelLost'] } + pressed
+        }
         body = [:] + body
         body.put(control.name, control.value ?: '')
         if (control.params != null) body["params_for${control.name}".toString()] = _nfEncode(groovy.json.JsonOutput.toJson(control.params))
@@ -911,28 +928,33 @@ private String _nfLabelText(Map field, Object value) {
 }
 
 // The hub's save of a mode write can store an older label than the one posted with it (live, 4 of 8
-// writes), while a label posted alone lands. So the label the hub then renders is checked, and the
-// label is posted again on its own, at most twice. The app's single page is its default page.
+// writes), while a label posted alone lands. So the stored label is read back, and the label is posted
+// again on its own, at most twice. The answer to the post is no proof: it shows the label posted (live).
+// statusJson runs none of the app's page code, which can reset a wizard.
 private Map _nfRelabel(Long id, Map plan, Map answer) {
     Map field = plan.relabel.field
     String wanted = _nfLabelText(field, plan.relabel.value)
-    Map app = answer.app instanceof Map ? answer.app : _nfPage(id).app
+    Map app = _nfStoredApp(id)
     String shown = _nfLabelText(field, app?.trueLabel ?: app?.label)
     if (shown == wanted) return [:]
     Map rendered = null
     for (int attempt = 1; attempt <= 2 && shown != wanted; attempt++) {
         mcpLog('warn', 'rm-native', "App ${id}: the hub's mode write left the label '${shown}' instead of '${wanted}'; posting the label again (${attempt} of 2)")
-        // The label alone: the submit's Done or Next already ran once and must not run again.
+        // The label alone, as a label posted with mode[mode] is the one that gets lost.
         Map repair = [:] + plan.envelope + _nfWire(field, plan.relabel.value)
         if (app?.containsKey('version')) repair.version = app.version
         Map reply = _nfPost('/installedapp/update/json', repair)
         if (reply.configPage instanceof Map) rendered = reply
-        app = reply.app instanceof Map ? reply.app : _nfPage(id).app
+        app = _nfStoredApp(id)
         shown = _nfLabelText(field, app?.trueLabel ?: app?.label)
     }
-    // A Done the hub accepted answered with a location; the repair's page must not replace that answer.
-    Map current = answer.location != null ? [:] : (rendered ? [model: rendered] : (answer.configPage instanceof Map ? [model: answer + [app: app]] : [:]))
+    Map page = rendered ?: answer
+    Map current = answer.location == null && page.configPage instanceof Map ? [model: page + [app: (page.app ?: [:]) + app]] : [:]
     (shown == wanted ? [labelRestored: true] : [labelLost: [posted: wanted, shown: shown]]) + current
+}
+
+private Map _nfStoredApp(Long id) {
+    _nfJson(hubInternalGet("/installedapp/statusJson/${id}")).installedApp.subMap(['label', 'trueLabel', 'version'])
 }
 
 private String _nfLabelRestoredNote() { "The hub's mode write put back an older label, so the label was posted again on its own." }

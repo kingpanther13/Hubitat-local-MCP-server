@@ -431,17 +431,30 @@ private Map _nmRejectAction(Long ruleId, String id, Map baseline, Map savedSetti
         [firstR: expressionIds.unique(), waitNdx: [".${id}".toString()], waitDone: [".${id}".toString()]], cancel, failure)
 }
 
-// A row's compiled label with the labels of the devices its device fields select taken out, longest first. They are read
-// from the rule's stored settings, whose device pickers carry each device's label, only when the label needs them.
-private String _nmWithoutDeviceLabels(Long ruleId, List fields, String label) {
+// A row's compiled label without the null and BROKEN its own fields put there, longest text first: each field's value,
+// the text of the option it picks (from page, where the fields were written) and the labels of the devices it selects
+// (from the rule's stored settings). An edit may send only some fields, so the row's stored ones count too: those the
+// page shows. Each text goes once, so a null Rule Machine printed beside one is still seen.
+private String _nmWithoutOwnTexts(Long ruleId, List fields, Object page, String label) {
     return { wrapped ->
-        Map inventory = _nmSettingsInventory(ruleId)
-        List names = fields.findAll { it.type?.toString()?.startsWith('capability') }.collectMany { field ->
+        Map inventory = _nmSettingsInventory(ruleId), inputs = [:]
+        _nmCollectInputs(page, inputs)
+        List stored = inventory.findAll { name, setting -> inputs.containsKey(name) && !fields.any { it.name == name } }.collect { name, setting ->
+            boolean several = setting.value instanceof String && setting.value.startsWith('[') && inputs.get(name).multiple
+            [name: name, value: several ? new groovy.json.JsonSlurper().parseText(setting.value) : setting.value]
+        }
+        List own = (fields + stored).collectMany { field ->
+            List values = (field.value instanceof List ? field.value : [field.value])*.toString()
             def devices = inventory.get(field.name)?.deviceList
-            devices instanceof Map ? devices.values().findAll { it != null && it.toString() }.collect { it.toString() } : []
-        }.unique().sort { -it.length() }
+            if (devices instanceof Map) return devices.values()*.toString()
+            List options = _nfOptions(inputs.get(field.name)?.options) ?: []
+            values.collect { value -> options.find { it.value == value }?.label?.toString() ?: value }
+        }.findAll { it?.contains('null') || it?.contains('BROKEN') }.sort { -it.length() }
         String text = label
-        names.each { name -> text = text.replace(name, '') }
+        own.each { name ->
+            int at = text.indexOf(name)
+            if (at >= 0) text = text.substring(0, at) + ' ' + text.substring(at + name.length())
+        }
         text
     }.call(null)
 }
@@ -488,10 +501,10 @@ Map _nmUpsertCondition(Long ruleId, boolean trigger, Map row) {
         // With "Display current values" on, RM shows each device's value in a span after it (inline black on 2.5.2,
         // classed on 2.5.3); a device with no value yet shows null there. Only that value span is removed.
         String bare = label instanceof String ? label.replaceAll(/\(?<span (?:style='color:black'|class='text-color')>\(?[^<]*\)?<\/span>\)?/, '') : null
-        // Rule Machine prints null for a value it could not render and BROKEN for its own marking, but a selected device's
-        // label can hold either word, so the labels are taken out first. Only its status span marks a row: a device can be
-        // labelled **Broken Pipe** (_nmActionLabel's test).
-        if (bare != null && (bare.contains('null') || bare.contains('BROKEN'))) bare = _nmWithoutDeviceLabels(ruleId, settings, bare)
+        // Rule Machine prints null for a value it could not render and BROKEN for its own marking, but a device, a
+        // variable or a compared text can hold either word, so the row's own texts are taken out first. Only its status
+        // span marks a row: a device can be labelled **Broken Pipe** (_nmActionLabel's test).
+        if (bare != null && (bare.contains('null') || bare.contains('BROKEN'))) bare = _nmWithoutOwnTexts(ruleId, settings, inputValidation.page, bare)
         boolean compiled = bare?.trim() && !bare.contains('null') && !bare.contains('BROKEN') && !(bare =~ /<span\b[^>]*>\s*\*\*Broken [^*]+\*\*\s*<\/span>/)
         if (!(compiled && persisted && membership)) return _nmRejectCondition(ruleId, trigger, editing, id, baseline, savedSettings, settings, render,
             [error: compiled ? 'Native input persistence failed' : 'Native row did not compile a valid label', compiledLabel: label?.toString()])
@@ -554,9 +567,10 @@ Map _nmUpsertAction(Long ruleId, Map row) {
         try {
             // paramsDone is kept for the whole rule: once any action has set it, an action without parameters hides its first.
             // paramNdx outlives deleted parameters, so the first one added would not be number 1.
-            // hasDevice is left by a saved action's editor that was not closed, and hides a new action's fields.
             boolean first = row.subtype == 'getDefinedAction' && !(editing && savedSettings.keySet().any { it ==~ /cpType\d+\.${id}/ })
-            _nrStatePatch(ruleId, [doActN: editToken] + (first ? [paramsDone: false] : [:]), (editing ? [] : ['hasDevice']) + (first ? ["paramNdx.${id}".toString()] : []))
+            // An editor left open keeps the listed ones, and Rule Machine then draws the next action as a part of that one.
+            _nrStatePatch(ruleId, [doActN: editToken] + (first ? [paramsDone: false] : [:]),
+                ['hasDevice', 'hasCondition', 'editIf', 'hasWhileRule', 'needRuleButtons', 'needWaitButtons'] + (first ? ["paramNdx.${id}".toString()] : []))
             if (row.containsKey('condition') && !editing) {
                 List conditional = [
                     [name: "actType.${id}".toString(), type: 'enum', value: 'condActs'],
@@ -754,65 +768,78 @@ List _nmNamedConditions(Map state, boolean required) {
 }
 
 Map _nmDeleteRow(Long ruleId, String part, Object rowId) {
-    if (!(part in ['action', 'condition', 'trigger'])) throw new IllegalArgumentException('Unsupported native row collection')
-    String id = _nmId(rowId)
-    Map before = new groovy.json.JsonSlurper().parseText(groovy.json.JsonOutput.toJson(_nrState(ruleId))) as Map
-    String collection = part == 'action' ? 'actions' : (part == 'trigger' ? 'capabstrue' : 'capabsfalse')
-    Map rows = before.get(collection) instanceof Map ? [:] + before.get(collection) : [:]
-    if (!rows.keySet().any { it.toString() == id }) throw new IllegalArgumentException('Native row does not exist')
-    List oldOrder = before.actionList instanceof List ? before.actionList.collect { it.toString() } : []
-    Map settingsBefore = new groovy.json.JsonSlurper().parseText(groovy.json.JsonOutput.toJson(_nmSettingsInventory(ruleId))) as Map
-    // A condition is in use while Rule Machine lists it in state.inUseConds, the list health reads, or one of the
-    // rule's expressions or conditional actions names it.
-    boolean inUse = part == 'condition' && id in _rmMarkedRows(_nrHandle(ruleId), before, []).inUse
-    inUse = inUse || (part == 'condition' && id in _nmNamedConditions(before, settingsBefore.useST?.value?.toString() == 'true'))
-    if (inUse) throw new IllegalArgumentException('Referenced native conditions must be detached before deletion')
-    // inUseConds leaves out a condition only a Conditional Trigger uses, and deleting it leaves that trigger naming a
-    // condition that no longer exists, unmarked. So a ticked Conditional Trigger on a held trigger keeps it in use.
-    if (part == 'condition' && _nmCondTrigUses(settingsBefore, before.capabstrue, id)) throw new IllegalArgumentException('Referenced trigger conditions must be detached before deletion')
-    List requiredRemoved = part == 'action' ? settingsBefore.keySet().findAll { it.endsWith(".${id}".toString()) }.toList() :
-        [part == 'trigger' ? "tCapab${id}".toString() : "rCapab_${id}".toString()]
-    if (part == 'action') {
-        _nrStatePatch(ruleId, [delAct: id])
-        _nrPage(ruleId, _nrRulePages(ruleId).actions)
-    } else {
-        _nrStatePatch(ruleId, [deleteCon: id.toInteger()])
-        if (part == 'trigger') _nrHandle(ruleId).selectTriggers()
-        else _nrHandle(ruleId).selectConditions([pred: false])
-    }
-    Map after = _nrState(ruleId)
-    Map settingsAfter = _nmSettingsInventory(ruleId)
-    Map remaining = after.get(collection) instanceof Map ? after.get(collection) : [:]
-    boolean deleted = !remaining.keySet().any { it.toString() == id }
-    Map expectedRows = rows.findAll { key, value -> key.toString() != id }
-    Closure rowPayloads = { Map source ->
-        source.collectEntries { key, value ->
-            // Native rendering derives quick; all other action fields remain authoritative.
-            [(key.toString()): part == 'action' && value instanceof Map ? value.findAll { name, ignored -> name != 'quick' } : value]
+    return { wrapped ->
+        if (!(part in ['action', 'condition', 'trigger'])) throw new IllegalArgumentException('Unsupported native row collection')
+        String id = _nmId(rowId)
+        Map before = new groovy.json.JsonSlurper().parseText(groovy.json.JsonOutput.toJson(_nrState(ruleId))) as Map
+        String collection = part == 'action' ? 'actions' : (part == 'trigger' ? 'capabstrue' : 'capabsfalse')
+        Map rows = before.get(collection) instanceof Map ? [:] + before.get(collection) : [:]
+        if (!rows.keySet().any { it.toString() == id }) throw new IllegalArgumentException('Native row does not exist')
+        List oldOrder = before.actionList instanceof List ? before.actionList.collect { it.toString() } : []
+        Map settingsBefore = new groovy.json.JsonSlurper().parseText(groovy.json.JsonOutput.toJson(_nmSettingsInventory(ruleId))) as Map
+        // A condition is in use while Rule Machine lists it in state.inUseConds, the list health reads, or one of the
+        // rule's expressions or conditional actions names it.
+        boolean inUse = part == 'condition' && id in _rmMarkedRows(_nrHandle(ruleId), before, []).inUse
+        inUse = inUse || (part == 'condition' && id in _nmNamedConditions(before, settingsBefore.useST?.value?.toString() == 'true'))
+        if (inUse) throw new IllegalArgumentException('Referenced native conditions must be detached before deletion')
+        // inUseConds leaves out a condition only a Conditional Trigger uses, and deleting it leaves that trigger naming a
+        // condition that no longer exists, unmarked. So a ticked Conditional Trigger on a held trigger keeps it in use.
+        if (part == 'condition' && _nmCondTrigUses(settingsBefore, before.capabstrue, id)) throw new IllegalArgumentException('Referenced trigger conditions must be detached before deletion')
+        // Rule Machine's action delete, its own button included, removes every setting ending in the action's number, and so
+        // the condition of a Conditional Trigger with that number (live). These are written back once the action is gone.
+        List binding = part == 'action' && before.capabstrue instanceof Map && _nmEntry(before.capabstrue, id) ?
+            ["isCondTrig.${id}".toString(), "condTrig.${id}".toString()].findAll { settingsBefore.get(it)?.value != null } : []
+        List requiredRemoved = part == 'action' ? settingsBefore.keySet().findAll { it.endsWith(".${id}".toString()) && !(it in binding) }.toList() :
+            [part == 'trigger' ? "tCapab${id}".toString() : "rCapab_${id}".toString()]
+        if (part == 'action') {
+            _nrStatePatch(ruleId, [delAct: id])
+            _nrPage(ruleId, _nrRulePages(ruleId).actions)
+        } else {
+            _nrStatePatch(ruleId, [deleteCon: id.toInteger()])
+            if (part == 'trigger') _nrHandle(ruleId).selectTriggers()
+            else _nrHandle(ruleId).selectConditions([pred: false])
         }
-    }
-    boolean preserved = rowPayloads.call(remaining) == rowPayloads.call(expectedRows)
-    List expectedOrder = part == 'action' ? oldOrder.findAll { it != id } : oldOrder
-    boolean ordered = (after.actionList instanceof List ? after.actionList.collect { it.toString() } : []) == expectedOrder
-    boolean cleaned = requiredRemoved.every { !settingsAfter.containsKey(it) }
-    boolean callbackConsumed = after.get(part == 'action' ? 'delAct' : 'deleteCon') == null
-    List removedNames = settingsBefore.keySet().findAll { !settingsAfter.containsKey(it) }.toList()
-    boolean settingsPreserved = settingsAfter.every { name, setting -> settingsBefore.containsKey(name) && settingsBefore.get(name) == setting }
-    boolean referencesPreserved
-    if (part == 'action') {
-        List expressions = ['0'] + expectedRows.values().findAll { it instanceof Map && it.rule != null }.collect { it.rule.toString() }
-        referencesPreserved = expressions.unique().every { expression ->
-            _nmEntry(after.eval instanceof Map ? after.eval : [:], expression) == _nmEntry(before.eval instanceof Map ? before.eval : [:], expression)
-        } && after.predCapabs == before.predCapabs
-    } else {
-        // Rule Machine's own condition delete drops the condition from predCapabs (C-7); nothing else may change.
-        boolean bound = after.predCapabs == before.predCapabs || (part == 'condition' && before.predCapabs instanceof List && after.predCapabs instanceof List &&
-            after.predCapabs*.toString() == before.predCapabs*.toString().findAll { it != id })
-        referencesPreserved = bound && ['eval', 'actions', part == 'trigger' ? 'capabsfalse' : 'capabstrue'].every { after.get(it) == before.get(it) }
-    }
-    boolean verified = deleted && preserved && ordered && cleaned && settingsPreserved && callbackConsumed && referencesPreserved
-    [success: verified, partial: !verified, deleted: deleted, part: part, id: id,
-     settingsVerified: cleaned && settingsPreserved, rowsPreserved: preserved, referencesPreserved: referencesPreserved, callbackConsumed: callbackConsumed, removedSettings: removedNames, remainingSettingCount: settingsAfter.size(), verificationNeeded: !verified]
+        Map after = _nrState(ruleId)
+        Map settingsAfter = _nmSettingsInventory(ruleId)
+        List unbound = binding.findAll { !settingsAfter.containsKey(it) }
+        if (unbound) {
+            _nrWriteSettings(ruleId, unbound.collect { [name: it, type: settingsBefore.get(it).type, value: settingsBefore.get(it).value] })
+            settingsAfter = _nmSettingsInventory(ruleId)
+        }
+        boolean bindingKept = binding.every { settingsAfter.get(it) == settingsBefore.get(it) }
+        Map remaining = after.get(collection) instanceof Map ? after.get(collection) : [:]
+        boolean deleted = !remaining.keySet().any { it.toString() == id }
+        Map expectedRows = rows.findAll { key, value -> key.toString() != id }
+        Closure rowPayloads = { Map source ->
+            source.collectEntries { key, value ->
+                // Native rendering derives quick; all other action fields remain authoritative.
+                [(key.toString()): part == 'action' && value instanceof Map ? value.findAll { name, ignored -> name != 'quick' } : value]
+            }
+        }
+        boolean preserved = rowPayloads.call(remaining) == rowPayloads.call(expectedRows)
+        List expectedOrder = part == 'action' ? oldOrder.findAll { it != id } : oldOrder
+        boolean ordered = (after.actionList instanceof List ? after.actionList.collect { it.toString() } : []) == expectedOrder
+        boolean cleaned = requiredRemoved.every { !settingsAfter.containsKey(it) }
+        boolean callbackConsumed = after.get(part == 'action' ? 'delAct' : 'deleteCon') == null
+        List removedNames = settingsBefore.keySet().findAll { !settingsAfter.containsKey(it) }.toList()
+        boolean settingsPreserved = settingsAfter.every { name, setting -> settingsBefore.containsKey(name) && settingsBefore.get(name) == setting }
+        boolean referencesPreserved
+        if (part == 'action') {
+            List expressions = ['0'] + expectedRows.values().findAll { it instanceof Map && it.rule != null }.collect { it.rule.toString() }
+            referencesPreserved = expressions.unique().every { expression ->
+                _nmEntry(after.eval instanceof Map ? after.eval : [:], expression) == _nmEntry(before.eval instanceof Map ? before.eval : [:], expression)
+            } && after.predCapabs == before.predCapabs
+        } else {
+            // Rule Machine's own condition delete drops the condition from predCapabs (C-7); nothing else may change.
+            boolean bound = after.predCapabs == before.predCapabs || (part == 'condition' && before.predCapabs instanceof List && after.predCapabs instanceof List &&
+                after.predCapabs*.toString() == before.predCapabs*.toString().findAll { it != id })
+            referencesPreserved = bound && ['eval', 'actions', part == 'trigger' ? 'capabsfalse' : 'capabstrue'].every { after.get(it) == before.get(it) }
+        }
+        boolean verified = deleted && preserved && ordered && cleaned && settingsPreserved && callbackConsumed && referencesPreserved && bindingKept
+        [success: verified, partial: !verified, deleted: deleted, part: part, id: id,
+         settingsVerified: cleaned && settingsPreserved, rowsPreserved: preserved, referencesPreserved: referencesPreserved, callbackConsumed: callbackConsumed, removedSettings: removedNames, remainingSettingCount: settingsAfter.size(), verificationNeeded: !verified] +
+            (bindingKept ? [:] : [error: "Deleting action ${id} also removed the condition of trigger ${id}, which has the same number, and writing it back did not verify. Trigger ${id} may now fire whether or not its condition is true: edit it with its isCondTrig.# and condTrig.# fields to set the condition again.".toString()])
+    }.call(null)
 }
 
 Map _nmOrderActions(Long ruleId, List ids) {

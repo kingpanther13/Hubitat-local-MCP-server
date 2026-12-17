@@ -73,26 +73,31 @@ private List _ndBlockIssues(List order, Map actions) {
 }
 
 private List _ndStructuralIssues(Map nativeState, boolean requiredEnabled) {
-    def actions = nativeState.actions instanceof Map ? nativeState.actions : [:]
-    def order = nativeState.actionList instanceof List ? nativeState.actionList : []
-    def conditions = nativeState.capabsfalse instanceof Map ? nativeState.capabsfalse : [:]
-    def expressions = nativeState.eval instanceof Map ? nativeState.eval : [:]
-    def expressionIds = []
-    def issues = _ndBlockIssues(order, actions)
-    if (nativeState.inIf == true) issues << 'Native editor has an unfinished IF block'
-    order.each { id ->
-        def action = _nmEntry(actions, id.toString())
-        if (action instanceof Map && action.rule != null) expressionIds << action.rule.toString()
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    Closure check = {
+        def actions = nativeState.actions instanceof Map ? nativeState.actions : [:]
+        def order = nativeState.actionList instanceof List ? nativeState.actionList : []
+        def conditions = nativeState.capabsfalse instanceof Map ? nativeState.capabsfalse : [:]
+        def expressions = nativeState.eval instanceof Map ? nativeState.eval : [:]
+        def expressionIds = []
+        def issues = _ndBlockIssues(order, actions)
+        if (nativeState.inIf == true) issues << 'Native editor has an unfinished IF block'
+        order.each { id ->
+            def action = _nmEntry(actions, id.toString())
+            if (action instanceof Map && action.rule != null) expressionIds << action.rule.toString()
+        }
+        // Switched on but empty (no entry, or the [] that opening its page leaves), Rule Machine runs the rule as if it had none.
+        if (requiredEnabled && _nmEntry(expressions, '0')) expressionIds << '0'
+        expressionIds.unique().each { id ->
+            def tokens = _nmEntry(expressions, id)
+            try {
+                if (!(tokens instanceof List)) throw new IllegalArgumentException('Missing native expression')
+                _nmTokens(tokens, conditions)
+            } catch (Exception failure) { issues << "Native expression ${id}: ${failure.message}".toString() }
+        }
+        issues
     }
-    if (requiredEnabled) expressionIds << '0'
-    expressionIds.unique().each { id ->
-        def tokens = _nmEntry(expressions, id)
-        try {
-            if (!(tokens instanceof List)) throw new IllegalArgumentException('Missing native expression')
-            _nmTokens(tokens, conditions)
-        } catch (Exception failure) { issues << "Native expression ${id}: ${failure.message}".toString() }
-    }
-    issues
+    check()
 }
 
 private List _ndPageIssues(Object node) {
@@ -580,6 +585,25 @@ private void _ndPreflight(Long id, List changes, Map marked = null) {
     }
     List blockIssues = _ndBlockIssues(projectedOrder, projectedActions)
     if (blockIssues) throw new IllegalArgumentException(blockIssues.join('; '))
+    // An expression left half built in the editor would fail the check after the write, so one the batch leaves as it is
+    // refuses here. (A Required Expression in that state also keeps the rule from running; an empty one does not.) A
+    // closure for the reason _ndStructuralIssues gives.
+    Closure checkExpressions = {
+        Map stored = before.eval instanceof Map ? before.eval : [:]
+        List ids = projectedOrder.collect { projectedActions.get(it) }.findAll { it instanceof Map && it.rule != null && !it.containsKey('tokens') }*.rule*.toString()
+        if (_nmEntry(stored, '0') && _nrHandle(id).getSetting('useST') == true) ids << '0'
+        // Live: Rule Machine draws no label for an action added before a half-built Required Expression is rewritten.
+        // An action's expression keeps to the same order.
+        List rewritten = changes.takeWhile { !(it.part in ['action', 'terminator']) }.findAll { it.part in ['required', 'expression'] }.collect { it.part == 'required' ? '0' : it.value.id.toString() }
+        (ids.unique() - rewritten).each { evalId ->
+            try { _nmTokens(_nmEntry(stored, evalId) as List, before.capabsfalse instanceof Map ? before.capabsfalse : [:]) }
+            catch (IllegalArgumentException failure) {
+                boolean required = evalId == '0'
+                throw new IllegalArgumentException("${required ? "The rule's Required Expression" : "Expression ${evalId}, which an action uses,"} is unfinished or broken (${failure.message}), so no change was written. Send ${required ? "{part:'required', value:{tokens}}" : "{part:'expression', value:{id:${evalId}, tokens}}"} with the whole expression ahead of any action change, or finish or undo it in the Hubitat UI. See hub_get_tool_guide(section='set_rule_reference').".toString())
+            }
+        }
+    }
+    checkExpressions()
 }
 
 // The rows Rule Machine draws as broken right now, from the rule's live state and settings, so a write is compared with itself.
@@ -1048,7 +1072,7 @@ Writes require confirm=true and a recent hub backup. Automatic pre-edit recovery
 Each change is {part,value}. Supported parts:
 - condition or trigger: {id?,capability,fields:[{name,type,value}]}.
 - action: {id?,type,subtype,fields:[{name,type,value}],expression?,events?,condition?}. condition is an existing native condition ID for a Simple Conditional Action. An edit (with id) keeps the action's type and subtype, also for an action added earlier in the same batch; one that changes either is refused before any backup or write, and so is any edit of a row with no stored type (ELSE, END-IF, END-REP, or an ELSE-IF saved by Rule Machine's page). To change them, delete the action and add the new one without id; it is appended last, so move it with order in a later call (order cannot follow new actions in the same batch). On an active rule, pause it first with hub_call_rule(action:'pause') and resume it after the order call, so the new action cannot run outside its block in between.
-- expression: {id,tokens}, id 1 or more; required: {tokens} sets the Required Expression (expression 0, which an expression change refuses).
+- expression: {id,tokens}, id 1 or more; required: {tokens} sets the Required Expression (expression 0, which an expression change refuses). Switched on but left empty, Rule Machine runs the rule as if it had none, and updates are accepted. One left unfinished in the editor keeps the rule from running. An update to a rule with an unfinished expression, the Required Expression or an action's, is refused before any backup or write unless its batch rewrites it (an action's expression by its id) ahead of any action change; the backup that repair takes holds the unfinished rule, so hub_restore_backup refuses it.
 - getWaitEvents actions accept events:[{capability,fields}] (1 through 16 native event rows); an edit preserves the event count. Duration fields remain native typed fields.
 - getWaitRule actions accept expression tokens, with optional native timeout/duration fields. New IF, ELSE-IF, Repeat While (repeatActs getWhile, closed by an endRep terminator) and Wait for Expression actions require expression tokens.
 - Fields take Rule Machine's stored values, which for some flags are the inverse of what the page shows: Set Private Boolean pvTF.# false sets it True and true sets it False; pause/resume pR.# false pauses and true resumes. Read the rule's page with hub_get_app_config to confirm the wording.

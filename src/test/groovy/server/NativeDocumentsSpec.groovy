@@ -572,28 +572,85 @@ class NativeDocumentsSpec extends ToolSpecBase {
         shown.variables.doorCode.value == '4321'
     }
 
-    def 'disabled native required expression ignores stale predicate flags without rendering'() {
+    def 'a Required Expression switched off and stored as #expression is ignored, stale predicate flags included, without rendering'() {
         given:
         typedSettings.useST = false
         nativeState.hasPredicate = true
         nativeState.isPredicate = false
         nativeState.predCapabs = [4]
-        nativeState.eval = [:]
+        nativeState.eval = expression
         when:
         def document = script.toolGetRuleDocument([ruleId: 42, sections: ['expressions']])
         then:
         document.health.structuralIssues.isEmpty()
         nativeState.hasPredicate == true
-        nativeState.eval.isEmpty()
+        nativeState.eval == expression
         events.isEmpty()
         when:
         def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [[part: 'variable', value: [operation: 'set', name: 'counter', value: 0]]], confirm: true])
         then:
         result.success
         events.any { it instanceof Map && it.path == '/installedapp/update/json' }
+        where:
+        expression << [[:], ['0': ['4', 'AND']]]
     }
 
-    def 'enabled native required expression detects missing and invalid operands despite stale flags'() {
+    def 'a batch that rewrites the unfinished #kind passes the check that refuses one that leaves it'() {
+        given:
+        typedSettings.useST = true
+        nativeState.eval = stored
+        if (kind == 'action expression') {
+            nativeState.actions = ['1': [method: 'getIfThen', rule: '7'], '2': [method: 'getEndIf']]
+            nativeState.actionList = ['1', '2']
+        }
+        Map unrelated = [part: 'variable', value: [operation: 'set', name: 'counter', value: 0]]
+        Map log = [part: 'action', value: [type: 'messageActs', subtype: 'getLogMsg', fields: []]]
+        when:
+        script._ndPreflight(42L, [unrelated, repair])
+        then:
+        noExceptionThrown()
+        when:
+        script._ndPreflight(42L, [unrelated])
+        then:
+        def refusal = thrown(IllegalArgumentException)
+        refusal.message.contains('unfinished')
+        refusal.message.contains(hint)
+        when: 'an action change comes before the rewrite'
+        script._ndPreflight(42L, [log, repair])
+        then:
+        def early = thrown(IllegalArgumentException)
+        early.message.contains(hint)
+        early.message.contains('ahead of any action change')
+        when: 'an action change comes after it'
+        script._ndPreflight(42L, [repair, log])
+        then:
+        noExceptionThrown()
+        where:
+        kind                  | stored                             | repair                                                      | hint
+        'Required Expression' | ['0': ['4', 'AND']]                | [part: 'required', value: [tokens: ['4']]]                  | "{part:'required'"
+        'action expression'   | ['0': ['4'], '7': ['4', 'AND']]   | [part: 'expression', value: [id: '7', tokens: ['4']]]       | "{part:'expression', value:{id:7,"
+        'action expression'   | ['0': ['4']]                       | [part: 'expression', value: [id: '7', tokens: ['4']]]       | "{part:'expression', value:{id:7,"
+    }
+
+    def 'an empty Required Expression (#expression) is no structural issue and does not fail an update'() {
+        given: 'Rule Machine runs such a rule as if it had no Required Expression'
+        typedSettings.useST = true
+        nativeState.hasPredicate = false
+        nativeState.eval = expression
+        when:
+        def document = script.toolGetRuleDocument([ruleId: 42, sections: ['expressions']])
+        then:
+        document.health.structuralIssues.isEmpty()
+        when:
+        def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [[part: 'variable', value: [operation: 'set', name: 'counter', value: 0]]], confirm: true])
+        then:
+        result.success
+        events.any { it instanceof Map && it.path == '/installedapp/update/json' }
+        where:
+        expression << [[:], ['0': []]]
+    }
+
+    def 'an unfinished Required Expression (#expression) refuses an update before anything is written'() {
         given:
         typedSettings.useST = true
         nativeState.hasPredicate = false
@@ -607,12 +664,15 @@ class NativeDocumentsSpec extends ToolSpecBase {
         def result = script.toolUpdateRuleDocument([ruleId: 42, changes: [[part: 'variable', value: [operation: 'set', name: 'counter', value: 0]]], confirm: true])
         then:
         !result.success
+        result.partial == false
         result.error.contains(expected)
-        !events.any { it instanceof Map }
+        result.error.contains("{part:'required'")
+        !result.containsKey('backup')
+        events.isEmpty()
         where:
-        expression           | expected
-        [:]                  | 'Missing native expression'
-        ['0': ['999999']]    | 'unknown condition'
+        expression               | expected
+        ['0': ['999999']]        | 'unknown condition'
+        ['0': ['4', 'AND']]      | 'incomplete'
     }
 
     def 'projection suppresses unrequested native sections'() {
