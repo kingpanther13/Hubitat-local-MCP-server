@@ -412,7 +412,8 @@ private Map _applyEasyCreateIgnoredSettings(Map created, Map q) {
         }
     }
     if (failure == null) return _warnDroppedNavigation(created + (off ? [offAfterCreate: off] : [:]), q.navigationSelection)
-    def warnings = (created.warnings ?: []) + ["The dashboard was created, but ${ignored.join(' and ')} may not have taken effect: the hub's create ignores ${ignored.size() == 1 ? 'it' : 'them'}, and the follow-up update that sets ${ignored.size() == 1 ? 'it' : 'them'} failed (${failure}). Set ${ignored.size() == 1 ? 'it' : 'them'} with hub_update_dashboard."]
+    String them = ignored.size() == 1 ? "it" : "them"
+    def warnings = (created.warnings ?: []) + ["The dashboard was created, but ${ignored.join(' and ')} may not have taken effect: the hub's create ignores ${them}, and the follow-up update that sets ${them} failed (${failure}). Set ${them} with hub_update_dashboard."]
     return created + [warnings: warnings]
 }
 
@@ -978,15 +979,14 @@ private Map _applyLegacyLayoutOps(Map current, Map args, Map status, List warnin
 // by the dashboard, so a typo is refused before anything is saved. An addTiles id is tolerated
 // because it is reassigned.
 private List _legacyTileKeys() {
-    return ["id", "template", "device", "col", "row", "colSpan", "rowSpan", "templateExtra",
-            "globalVar", "linkName", "bgImage", "hideUnit", "refreshInterval"]
+    return "id,template,device,col,row,colSpan,rowSpan,templateExtra,globalVar,linkName,bgImage,hideUnit,refreshInterval".tokenize(",")
 }
 
-// A layout's own fields, plus those the hub's layout editor saves that a new layout does not hold yet. The hub returns no such
-// list; resources/hub2-source/README.md says where these come from.
+// A layout's own fields, plus those the hub's layout editor saves that a new layout does not hold yet.
+// The hub returns no such list; resources/hub2-source/README.md says where these come from.
 private List _legacyLayoutKeys(Map current) {
-    return ((current.keySet() as List) + ["iconSize", "hideLabels", "hideIconText", "hideTextShadow", "hideEvents",
-            "hide3dot", "goBack", "dateFormat", "background", "customCSS"]).unique()
+    return ((current.keySet() as List) +
+            "iconSize,hideLabels,hideIconText,hideTextShadow,hideEvents,hide3dot,goBack,dateFormat,background,customCSS".tokenize(",")).unique()
 }
 
 private void _requireKnownTileKeys(Map spec, String op) {
@@ -1110,7 +1110,7 @@ private List _dashboardChangedDeviceIds(Collection current, Collection next) {
 }
 
 private List _dashboardTileKeys() {
-    return ["showModeTile", "showClockTile", "showCalendarTile", "showHSMTile", "showEdit", "showNavigation", "showTutorial"]
+    return "showModeTile,showClockTile,showCalendarTile,showHSMTile,showEdit,showNavigation,showTutorial".tokenize(",")
 }
 
 private List _dashboardOptionKeys() {
@@ -1186,8 +1186,9 @@ private List _normalizeDeviceIdList(raw) {
     return (raw != null) ? [raw.toString()] : []
 }
 
-// A dashboard's PINs are app settings, and a legacy layout carries a plain hash of its HSM and mode PINs: Hide passwords and credentials masks them in every dashboard tool
-// result, at the tool boundary only, so internal reads keep the real PINs.
+// A dashboard's PINs are app settings, and a legacy layout carries a plain hash of its HSM and mode PINs.
+// Hide passwords and credentials masks them in every dashboard tool result, at the tool boundary only,
+// so internal reads keep the real PINs.
 private _dashboardPublic(result) {
     if (!_redactsCredentials()) return result
     if (result instanceof Map) {
