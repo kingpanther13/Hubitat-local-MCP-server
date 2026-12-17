@@ -1639,6 +1639,18 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         unit << ['- ', '> ', '- - ', '-\n', '2. ', '```\n', '<a ', '<a b="', '<!--\n', '<pre>\n', '> <div>\n', ' a=']
     }
 
+    def "blank lines under deeply nested list items are read in linear time"() {
+        given:
+        script._bugReportProse('warm-up')
+
+        when: 'every blank line continues all 2,000 open items'
+        long started = System.currentTimeMillis()
+        script._bugReportProse(('- ' * 2000) + 'x\n' + ((' ' * 20) + '\n') * 2000)
+
+        then:
+        System.currentTimeMillis() - started < 5000
+    }
+
     def "an unclosed fence in a prose field leaves the rest of the report outside any code block"() {
         given:
         sharedLocation.hub = new TestHub()
@@ -2355,6 +2367,9 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'user codes: missing after a reboot',
             'user codes:\n1. Open the lock page',
             'lock code:\n2026-12-15 08:00 jammed',
+            'lockCodes:\n2026-12-15 08:00 jammed',
+            'lock codes:\n08:00 jammed',
+            'lock codes:\n12/15/2026 jammed',
             'status  code: 404',
             '{"countryCode":"44"}',
             '{"code": 404}',
@@ -2702,6 +2717,9 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'snake pin'         | '{"name":"master_pin","value":"5522"}'                                                                                   | ['5522'] | '{"name":"master_pin","value":"<redacted>"}'
         'name, newline, value' | '{"name":"pin",\n"value":"1357"}'                                                                                    | ['1357'] | '{"name":"pin",\n"value":"<redacted>"}'
         'value, newline, name' | '{"value":"1358",\n "name":"pin"}'                                                                                   | ['1358'] | '{"value":"<redacted>",\n "name":"pin"}'
+        'ends in a backslash'  | '{"name":"pin","value":"ab\\\\"},{"name":"lockCode","value":"1359"}'                                                 | ['1359'] | '{"name":"pin","value":"<redacted>"},{"name":"lockCode","value":"<redacted>"}'
+        'escaped, backslash'   | '{\\"name\\":\\"pin\\",\\"value\\":\\"ab\\\\\\\\\\"},{\\"name\\":\\"lockCode\\",\\"value\\":\\"1360\\"}' | ['1360'] | '{\\"name\\":\\"lockCode\\",\\"value\\":\\"<redacted>\\"}'
+        'backslash, value first' | '{"name":"pin","value":"ab\\\\"},{"value":"1361","name":"lockCode"}'                                               | ['1361'] | '{"value":"<redacted>","name":"lockCode"}'
     }
 
     @Unroll
