@@ -226,11 +226,13 @@ class ToolRuleHealthSpec extends ToolSpecBase {
 
         where:
         separator              | url                                  | masked
-        'a semicolon'          | 'http://h/x;key=SEMI1&mode=on'       | 'http://h/x;key=***redacted (password)***&mode=on'
-        'a hash'               | 'http://h/x#auth=HASH1'              | 'http://h/x#auth=***redacted (password)***'
-        'an escaped ampersand' | 'http://h/x?a=1&amp;sig=AMP1&amp;b=2' | 'http://h/x?a=1&amp;sig=***redacted (password)***&amp;b=2'
-        'a question mark'      | 'http://h/x?a=1&key=Q1;mode=on'      | 'http://h/x?a=1&key=***redacted (password)***'
-        'a secret holding ;'   | 'http://h/x?psw=ab;cd&x=1'           | 'http://h/x?psw=***redacted (password)***&x=1'
+        'a semicolon'          | 'http://h/x;apikey=SEMI1&mode=on'      | 'http://h/x;apikey=***redacted (password)***&mode=on'
+        'a hash'               | 'http://h/x#token=HASH1'               | 'http://h/x#token=***redacted (password)***'
+        'an escaped ampersand' | 'http://h/x?a=1&amp;api_key=AMP1&amp;b=2' | 'http://h/x?a=1&amp;api_key=***redacted (password)***&amp;b=2'
+        'a question mark'      | 'http://h/x?a=1&password=Q1;mode=on'   | 'http://h/x?a=1&password=***redacted (password)***'
+        'a secret holding ;'   | 'http://h/x?psw=ab;cd&x=1'             | 'http://h/x?psw=***redacted (password)***&x=1'
+        // Judged by the credential-name test settings use, so a plain key, sig or auth reads as stored.
+        'a plain name'         | 'http://h/x?key=K1;sig=S1#auth=A1'     | 'http://h/x?key=K1;sig=S1#auth=A1'
     }
 
     def "a label method that fails leaves brokenRows null with a checkErrors entry, so an update is refused"() {
