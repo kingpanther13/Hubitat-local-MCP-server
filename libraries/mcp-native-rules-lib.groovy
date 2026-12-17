@@ -2341,8 +2341,16 @@ Map _rmReconcileRuleStructure(Integer appId, Map snapshot) {
         } catch (Exception e) { failures << "action ${idx} (${e.message})".toString(); actionDeleteFailed = true }
         // Also after a delete that did not verify: Rule Machine may have dropped the settings all the same.
         String lost
-        try { lost = _nmKeepBinding(appId as Long, binding, held) } catch (Exception e) { lost = e.message ?: e.toString() }
-        if (lost) unbound << "removing action ${idx} also removed the condition of trigger ${idx}, which has the same number, and it could not be put back: ${lost}".toString()
+        try {
+            // The click leaves delAct set, and the next render of the Actions page removes the row's settings again (live),
+            // so that render runs before anything is written back.
+            _rmFetchConfigJson(appId, "selectActions")
+            lost = _nmKeepBinding(appId as Long, binding, held)
+        } catch (Exception e) {
+            lost = e.message ?: e.toString()
+            if (!binding) mcpLog("warn", "rm-native", "restore: the Actions page of app ${appId} did not open after removing action ${idx} (${lost})")
+        }
+        if (binding && lost) unbound << "removing action ${idx} also removed the condition of trigger ${idx}, which has the same number, and it could not be put back: ${lost}".toString()
     }
     // Rows removed as a balanced set without the per-row check: a set left half done can leave an open block.
     def blockIssues = []

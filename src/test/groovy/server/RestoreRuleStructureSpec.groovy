@@ -22,6 +22,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         script.metaClass._rmClickAppButton = { Integer appId, String btn, String attr = null, String page = null, Map cache = null -> calls << btn; [status: 200] }
         // A settings-replay restore finishes with the app's page Done.
         script.metaClass._rmSubmitMainPageDone = { Integer appId -> calls << "Done"; [done: true] }
+        hubGet.register('/installedapp/configure/json/100/selectActions') { params -> '{"app":{"id":100},"configPage":{"name":"selectActions"},"settings":{}}' }
     }
 
     private Map snapshotState(Map st) {
@@ -129,7 +130,12 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         given: "Rule Machine's delete of action 2 drops trigger 2's condition settings (live)"
         Map stored = ['isCondTrig.2': [name: 'isCondTrig.2', type: 'bool', value: 'true', multiple: false], 'condTrig.2': [name: 'condTrig.2', type: 'enum', value: '1', multiple: false]]
         hubGet.register('/installedapp/settings/100') { params -> groovy.json.JsonOutput.toJson([settings: stored.values()]) }
-        script.metaClass._rmDeleteAction = { Integer appId, Integer idx, boolean skip -> if (idx == 2) stored.clear(); [success: true] }
+        and: 'the delete stays pending, so the next render of the Actions page drops them again (live)'
+        Integer pending = null
+        Closure drop = { if (pending == 2) stored.clear() }
+        script.metaClass._rmDeleteAction = { Integer appId, Integer idx, boolean skip -> pending = idx; drop(); [success: true] }
+        Closure actionsPage = { params -> drop(); pending = null; '{"app":{"id":100},"configPage":{"name":"selectActions"},"settings":{}}' }
+        hubGet.register('/installedapp/configure/json/100/selectActions', actionsPage)
         List written = []
         script.metaClass._nrWriteSettings = { Long id, List rows ->
             written.addAll(rows*.name)
@@ -145,8 +151,10 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
 
         when:
         def out = script._rmReconcileRuleStructure(100, snap)
+        actionsPage([:])
 
         then: "action 3 shares no trigger's number, so nothing is written for it"
+        stored.keySet() == (lands ? ['isCondTrig.2', 'condTrig.2'] : []) as Set
         written == ['isCondTrig.2', 'condTrig.2']
         out.removedActions == ["3", "2"]
         out.structureRestored == lands
@@ -154,6 +162,28 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
 
         where:
         lands << [true, false]
+    }
+
+    @spock.lang.Unroll
+    def "an Actions page that does not open after a removal is a problem only for a trigger's condition (shared number: #shared)"() {
+        given:
+        hubGet.register('/installedapp/settings/100') { params ->
+            groovy.json.JsonOutput.toJson([settings: [[name: 'isCondTrig.2', type: 'bool', value: 'true', multiple: false]]])
+        }
+        hubGet.register('/installedapp/configure/json/100/selectActions') { params -> throw new RuntimeException('page 500') }
+        Map triggers = [(shared ? '2' : '5'): 'Switch A turns on']
+        liveStates([[actionList: ["1", "2"], capabstrue: triggers], [actionList: ["1"], capabstrue: triggers]])
+
+        when:
+        def out = script._rmReconcileRuleStructure(100, snapshotState(actionList: ["1"], capabstrue: triggers))
+
+        then:
+        out.removedActions == ["2"]
+        out.structureRestored == !shared
+        !shared || out.structureError.contains('it could not be put back: page 500')
+
+        where:
+        shared << [true, false]
     }
 
     def "a balanced set removed part way names the open block"() {

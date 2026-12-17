@@ -4244,7 +4244,6 @@ class TestRunner:
                     text = json.dumps([form, page])
                     assert "deleteCode(" in text, text
                     assert "739182" not in text and "826419" not in text, "a replaced lock code was shown"
-                    form = self._rm_submit(rule_id, form, fields={"editParam": "2"})
                     form = self._rm_submit(rule_id, form, fields={"cpVal2." + action: "826419"})
                     # The code stays hidden when the action is moved to a keypad.
                     form = self._rm_submit(rule_id, form, fields={"myCapab." + action: "SecurityKeypad"})
@@ -11408,6 +11407,8 @@ def updated() {}
             restored = self._rm_restore(added["backup"]["backupKey"])
             assert restored.get("success") is True and restored.get("restoredVia") == "settingsReplay" \
                 and number in restored.get("removedActions", []), restored
+            # Opening the Actions page finishes a delete left pending, which would drop the condition again.
+            self._rm_open(app_id, "selectActions")
             values = self._rm_values(app_id)
             assert "logmsg." + number not in values and str(values.get("condTrig." + number)) == bound \
                 and str(values.get("isCondTrig." + number)).lower() == "true", values

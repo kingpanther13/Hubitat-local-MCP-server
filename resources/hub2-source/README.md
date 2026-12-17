@@ -468,7 +468,7 @@ Rule Machine 5.1's own methods on the rule app (`getAppByAppId`-style handle), c
 - Markup is a `<span>` (markers, live values, results) or `<i>` (a disabled action). Names and typed text are not escaped, so a device named `Fan <Office>` comes back with its brackets.
 - With Display current values on, the text carries the live value in a span of its own (`(<span …>off</span>)`, `<span …> FALSE</span>`), so it changes on device events.
 - `actionLabel()` rebuilds `state.inUseConds` from nothing; `thisActionLabel` and `actionLabelText` only add to it.
-- Deleting action N (`state.delAct`, or the Actions page's own button) removes every setting ending in `.N`. Triggers have their own numbers, so this also removes `isCondTrig.N` and `condTrig.N` of a Conditional Trigger N, which then fires whether or not its condition is true (live).
+- Deleting action N (`state.delAct`, or the Actions page's own button) removes every setting ending in `.N`. Triggers have their own numbers, so this also removes `isCondTrig.N` and `condTrig.N` of a Conditional Trigger N, which then fires whether or not its condition is true (live). A button click leaves `delAct` set until the Actions page next renders, and that render removes the same settings again.
 - On a disabled rule every one of these returns `null`.
 
 ## Endpoints discovered
