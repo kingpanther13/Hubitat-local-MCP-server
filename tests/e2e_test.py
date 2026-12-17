@@ -5190,6 +5190,9 @@ class TestRunner:
 
     @test("virtual_device_lifecycle")
     def test_create_virtual_switch(self) -> None:
+        # Write ids already logged, so the records asserted below belong to this create alone.
+        prior_write_ids = {(e.get("details") or {}).get("writeId") for e in self.client.call_tool(
+            "hub_get_logs", {"mode": "mcp", "component": "write", "limit": 100}).get("entries", [])}
         cw = self._soft_write(
             lambda: self.client.call_tool("hub_manage_virtual_device", {
                 "action": "create",
@@ -5235,11 +5238,13 @@ class TestRunner:
         # A modern write that finished in one request is still on record for a client that lost
         # the response: in recentWrites, and as a started/finished pair in the write log.
         info = self.client.call_tool("hub_get_info", {})
-        rows = [r for r in info.get("recentWrites") or [] if r.get("tool") == "hub_manage_virtual_device"]
-        assert rows and rows[0].get("status") == "finished", f"recentWrites lacks the finished create: {rows}"
+        rows = [r for r in info.get("recentWrites") or [] if r.get("tool") == "hub_manage_virtual_device"
+                and str(r.get("deviceId")) == str(self.virtual_switch_id)]
+        assert rows and rows[0].get("status") == "finished", f"recentWrites lacks the finished create: {info.get('recentWrites')}"
         logs = self.client.call_tool("hub_get_logs", {"mode": "mcp", "component": "write", "limit": 100})
         records = [e.get("details") or {} for e in logs.get("entries", [])
-                   if (e.get("details") or {}).get("tool") == "hub_manage_virtual_device"]
+                   if (e.get("details") or {}).get("tool") == "hub_manage_virtual_device"
+                   and (e.get("details") or {}).get("writeId") not in prior_write_ids]
         finished = [d for d in records if d.get("phase") == "finished" and d.get("transport") == "modern"]
         assert finished and finished[-1].get("outcome") == "completed", \
             f"the modern create left no completed write record: {records}"
@@ -12004,7 +12009,7 @@ def updated() {}
         batch pauses with its untried tail and continues through requestState. On a transport with
         no request budget it runs in one request; the outcome is the same either way.
         """
-        name = "MCP E2E Slow Switch"
+        name = "Deadman Test Target Slow Switch"  # the prefix every purge sweeps, should cleanup not run
         driver = self.client.call_tool("hub_manage_code", {"tool": "hub_create_driver", "args": {"confirm": True, "source":
             f'metadata {{ definition(name: "{name}", namespace: "mcptest", author: "ci") {{ capability "Switch" }} }}\n'
             'def on() { pauseExecution(2500); sendEvent(name: "switch", value: "on") }\n'

@@ -664,8 +664,14 @@ class ModernMrtrScenario:
                 async def _recent_writes() -> list[dict[str, Any]]:
                     info = _tool_payload(await client.call_tool("hub_get_info", {}), "recentWrites read")
                     return info.get("recentWrites") or []
-                if not await wait_for_running_writes(_recent_writes, "hub_set_rule", anyio.sleep):
-                    print("         [WARN] the proof's write was still running after 180 s; cleaning up anyway")
+                try:
+                    settled = await wait_for_running_writes(_recent_writes, "hub_set_rule", anyio.sleep)
+                except Exception as status_error:
+                    # The proof's failure stays the primary error, and cleanup still runs.
+                    print(f"         [WARN] could not read recent writes ({type(status_error).__name__}); cleaning up anyway")
+                else:
+                    if not settled:
+                        print("         [WARN] the proof's write was still running after 180 s; cleaning up anyway")
             cleanup_error = await cleanup_preserving_primary(
                 lambda: self._cleanup_fixture(
                     client, fixture_name, fixture_id, bps_keys["hub_delete_native_app"],

@@ -14,6 +14,7 @@ class WatchdogV31ManualSpec extends WatchdogSpec {
     HubitatAppScript script
     List<List<Object>> runInCalls = []     // captures (delaySeconds, handler[, opts]) of every runIn
     Map atomicStateMap = [:]               // backs the script's atomicState (the single-flight latch)
+    List<Map> httpPosts = []               // the params of every httpPost the app makes
 
     def setup() {
         script = loadWatchdog(
@@ -25,6 +26,7 @@ class WatchdogV31ManualSpec extends WatchdogSpec {
                 // an unstubbed mock now() returns 0, making every latch age hugely negative.
                 _ * now() >> { System.currentTimeMillis() }
                 _ * runIn(*_) >> { args -> runInCalls << (args as List) }
+                _ * httpPost(*_) >> { args -> httpPosts << (args[0] as Map) }
             },
             userSettingValues: [hubSecurityEnabled: false, debugLogging: false]
         )
@@ -381,6 +383,24 @@ class WatchdogV31ManualSpec extends WatchdogSpec {
         'an endpoint that does not answer'      | [[id: 38, type: 'MCP Rule Server']]                                         | [[name: 'accessToken', value: 't']] | null                                                   | false     | 'did not answer'
         'an endpoint returning an error'        | [[id: 38, type: 'MCP Rule Server']]                                         | [[name: 'accessToken', value: 't']] | '{"error":{"code":-32603}}'                            | false     | 'did not answer'
         'a catalog with no code-update tool'    | [[id: 38, type: 'MCP Rule Server']]                                         | [[name: 'accessToken', value: 't']] | '{"result":{"tools":[{"name":"hub_list_devices"}]}}'  | false     | 'no code-update tool'
+    }
+
+    def "the peer check sends the protocol version header and _meta the MCP server requires"() {
+        given: 'the server refuses a request without them, which would report a healthy peer as unavailable'
+        script.metaClass.hubGet = { String p, Map q ->
+            if (p == '/hub2/appsList') return groovy.json.JsonOutput.toJson([apps: [[data: [id: 38, type: 'MCP Rule Server'], children: []]]])
+            groovy.json.JsonOutput.toJson([appState: [[name: 'accessToken', value: 't']]])
+        }
+
+        when:
+        script.peerEndpointStatus()
+        Map sent = httpPosts.find { (it.path as String)?.endsWith('/mcp') }
+        def body = new groovy.json.JsonSlurper().parseText(sent.body as String)
+
+        then:
+        sent.headers == ['MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/list']
+        body.method == 'tools/list'
+        body.params._meta == ['io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': [:]]
     }
 
     def "the watchdog deletes no app whose code it cannot read"() {

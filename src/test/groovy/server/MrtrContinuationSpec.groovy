@@ -2430,10 +2430,11 @@ class MrtrContinuationSpec extends ToolSpecBase {
         def first = modernCall('hub_call_rule', original)
         String stateId = first.result.requestState
         mrtrRecords()[stateId].expiresAt = 1L
-        script._writeStateCacheInvalidate()
+        boolean heldBeforeExpiry = mrtrRecords().containsKey(stateId)
         def expired = modernCall('hub_call_rule', original, stateId)
 
         then: 'the first slice ran once; the expired state dispatches nothing more'
+        heldBeforeExpiry
         expired.error.code == -32602
         expired.error.message.contains('Invalid or expired requestState')
         ran == 1
@@ -3710,6 +3711,20 @@ class MrtrContinuationSpec extends ToolSpecBase {
         inner.mrtr.rounds == 2
     }
 
+    def "a settings save schedules the server's resume of a paused write again"() {
+        given: 'a paused write whose resume job initialize() is about to cancel'
+        settingsMap.enableWrite = true
+        script.metaClass.toolRunRmRule = pausingMultiRuleWrite()
+        String stateId = modernCall('hub_call_rule', [ruleId: [93, 94], action: 'stop']).result.requestState
+        runInCalls.clear()
+
+        when:
+        script.initialize()
+
+        then:
+        autoContinueJobs()*.getAt(2)*.data*.stateId == [stateId]
+    }
+
     def "an expired or already-terminal record is not resumed by the server"() {
         given:
         settingsMap.enableWrite = true
@@ -3722,11 +3737,41 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
         when: 'the record expired while nobody resumed it'
         mrtrRecords()[stateId].expiresAt = 1L
-        script._writeStateCacheInvalidate()
+        boolean heldBeforeExpiry = mrtrRecords().containsKey(stateId)
         script.runMrtrAutoContinue(job)
 
         then:
+        heldBeforeExpiry
         ranBefore == 0
+    }
+
+    def "a continuation refused before it runs names what did not run, on both continuation paths"() {
+        given:
+        settingsMap.enableWrite = true
+        script.metaClass.toolRunRmRule = pausingMultiRuleWrite()
+        def slurp = { Map r -> new groovy.json.JsonSlurper().parseText(r.result.content[0].text as String) as Map }
+
+        when: 'the client continues after Write was turned off'
+        String clientState = modernCall('hub_call_rule', [ruleId: [61, 62, 63], action: 'stop']).result.requestState
+        settingsMap.enableWrite = false
+        Map client = slurp(modernCall('hub_call_rule', [ruleId: [61, 62, 63], action: 'stop'], clientState))
+
+        then:
+        client.remainingRuleIds == [62, 63]
+        client.aggregate != null
+        client.note.contains('ran nothing')
+
+        when: "the server's own continuation is refused the same way"
+        settingsMap.enableWrite = true
+        runInCalls.clear()
+        String serverState = modernCall('hub_call_rule', [ruleId: [71, 72], action: 'stop']).result.requestState
+        settingsMap.enableWrite = false
+        script.runMrtrAutoContinue(new LinkedHashMap(autoContinueJobs()[0][2].data as Map))
+        Map stored = mrtrRecords()[serverState].terminalResult as Map
+
+        then:
+        stored.remainingRuleIds == [72]
+        stored.note.contains('ran nothing')
     }
 
     def "a validation refusal keeps the rejoined marker on both rendering paths"() {
@@ -3927,7 +3972,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
         response.result.isError == true
         inner.error.contains('Rule 72 is locked')
         inner.aggregate.results*.ruleId == [71]
-        inner.note.contains('Do not repeat the whole operation')
+        inner.remainingRuleIds == [72]
+        inner.note.contains('this refusal ran nothing')
         (mrtrRecords() as Map)[stateId].status == 'abandoned'
     }
 
@@ -3971,7 +4017,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
         replay.result.isError == true
         inner.error.contains('Rule 74 is locked')
         inner.aggregate.results*.ruleId == [73]
-        inner.note.contains('Do not repeat the whole operation')
+        inner.remainingRuleIds == [74]
+        inner.note.contains('this refusal ran nothing')
     }
 
     def "a server-side continuation that fails at runtime stores the failure with its ledger"() {
@@ -4241,6 +4288,17 @@ class MrtrContinuationSpec extends ToolSpecBase {
         done[0].status == 'finished'
         done[0].success == true
         (mrtrRecords() as Map)[stateId].status == 'terminal'
+    }
+
+    def "recentWrites shows a write that only accepted background work as accepted, not finished"() {
+        given:
+        long t = System.currentTimeMillis()
+        seedMrtrRecords(['mrtr-accepted-0000000001': [status: 'terminal', outerTool: 'hub_update_package',
+            leafTool: 'hub_update_package', terminalIsError: false, terminalResult: [success: true, status: 'in_progress'],
+            startedAt: t, updatedAt: t, expiresAt: t + 600000L, rounds: 0]])
+
+        expect:
+        (script._mrtrRecentOperations() as List)*.status == ['accepted']
     }
 
     def "recentWrites cuts a long error so ten finished writes cannot push hub_get_info past the response limit"() {

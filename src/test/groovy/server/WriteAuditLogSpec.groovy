@@ -23,15 +23,16 @@ class WriteAuditLogSpec extends ToolSpecBase {
         return (logs.entries as List<Map>).findAll { it.component == 'write' }
     }
 
-    private Map modernCall(String toolName, Map args) {
+    private Map modernCall(String toolName, Map args, String requestState = null) {
         int id = ++mcpDriver.lastSentId
         mcpDriver.pushHeaders([
             'MCP-Protocol-Version': '2026-07-28',
             'Mcp-Method': 'tools/call',
             'Mcp-Name': toolName
         ])
-        mcpDriver.pushBody([jsonrpc: '2.0', id: id, method: 'tools/call',
-                            params: [name: toolName, arguments: args]])
+        Map params = [name: toolName, arguments: args]
+        if (requestState != null) params.requestState = requestState
+        mcpDriver.pushBody([jsonrpc: '2.0', id: id, method: 'tools/call', params: params])
         script.handleMcpRequest()
         return mcpDriver.parseResponseJson() as Map
     }
@@ -246,6 +247,24 @@ class WriteAuditLogSpec extends ToolSpecBase {
         and: 'hub_get_info lists both writes, newest first'
         ((script._mrtrRecentOperations() as List)*.tool as Set) == ['hub_create_variable', 'hub_call_rule'] as Set
         (script._mrtrRecentOperations() as List).every { it.status == 'finished' && it.success == true }
+    }
+
+    def "a modern write refused on a later slice still leaves its finished record"() {
+        given: 'the first slice runs one rule and pauses'
+        settingsMap.useGateways = false
+        script.metaClass.toolRunRmRule = { Map a -> [success: false, partial: true, ruleIds: a.ruleId,
+            results: [[success: true, ruleId: a.ruleId[0]]], remainingRuleIds: a.ruleId.drop(1)] }
+        def args = [ruleId: [31, 32], action: 'stop']
+        String stateId = modernCall('hub_call_rule', args).result.requestState
+
+        when: 'Write is turned off before the client continues'
+        settingsMap.enableWrite = false
+        modernCall('hub_call_rule', args, stateId)
+        def records = writeRecords().findAll { it.details.writeId == stateId }
+
+        then: 'the write that already ran a rule is closed as partial, not left open'
+        records*.details*.phase == ['started', 'finished']
+        records[1].details.outcome == 'partial'
     }
 
     def "initialize serves the legacy recovery hint and server/discover the modern one"() {
