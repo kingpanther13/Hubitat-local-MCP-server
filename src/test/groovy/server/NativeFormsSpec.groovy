@@ -11,7 +11,7 @@ class NativeFormsSpec extends ToolSpecBase {
     Map model
     List calls
     List replies
-    List reads
+    List statusReads
     List devices
 
     void setupSpec() {
@@ -22,7 +22,7 @@ class NativeFormsSpec extends ToolSpecBase {
         script.callerClient = null
         calls = []
         replies = []
-        reads = []
+        statusReads = []
         devices = [[id: 7, label: 'Fixture one'], [id: 8, label: 'Fixture two']]
         model = [
             app: [id: 42, version: 4], formAction: 'update', pageBreadcrumbs: '%5B%22main%22%5D',
@@ -52,7 +52,7 @@ class NativeFormsSpec extends ToolSpecBase {
         }
         script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30, boolean retry = false ->
             calls << [path: path, query: query]
-            if (path == '/installedapp/statusJson/42') return JsonOutput.toJson([installedApp: reads ? reads.remove(0) : model.app])
+            if (path == '/installedapp/statusJson/42') return JsonOutput.toJson([installedApp: statusReads ? statusReads.remove(0) : model.app])
             JsonOutput.toJson(path == '/device/listJson' ? devices : model)
         }
         script.metaClass.hubInternalPostFormRaw = { String path, String encoded, int timeout = 420, boolean retry = false ->
@@ -1075,7 +1075,7 @@ class NativeFormsSpec extends ToolSpecBase {
     private void labelStored(String posted, List stored) {
         stored.eachWithIndex { label, index ->
             replies << renderedWithLabel(posted, 5 + index, index)
-            reads << [label: label, version: 5 + index]
+            statusReads << [label: label, version: 5 + index]
         }
     }
 
