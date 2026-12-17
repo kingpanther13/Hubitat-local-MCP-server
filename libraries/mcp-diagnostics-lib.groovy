@@ -476,7 +476,7 @@ private Map _hubReadSnapshot(Map query, Map args, Map deviceRead) {
             // The read the replayed call answered from, identified by when it landed.
             long readAt = args.__replayAt as Long
             key = NATIVE_LOG_SNAPSHOTS.find { k, v ->
-                (k == baseKey || k.startsWith("${baseKey}@")) && v.pending != true && (v.at as Long) == readAt
+                (k == baseKey || k.startsWith("${baseKey}@")) && v.pending != true && v.deleted != true && (v.at as Long) == readAt
             }?.key ?: key
         }
         if (deviceRead != null) {
@@ -1232,7 +1232,7 @@ def toolDeleteLogs(args) {
         return [success: true, mode: mode] + cleared
     }
     if (mode != "scheduledJobs") {
-        if (args.confirm != true) throw new IllegalArgumentException("mode='${mode}' needs confirm=true: it cannot be undone.${mode == 'past' ? ' The hub then writes no new past-log rows until it reboots; hub_reboot(confirm=true, purgeLogs=true) clears them and keeps logging.' : ''}")
+        if (args.confirm != true) throw new IllegalArgumentException("mode='${mode}' needs confirm=true: it cannot be undone.${mode == 'past' ? ' The hub then writes no new past-log rows until it reboots, and the MCP log, rebuilt from the past log, loses its older entries at the next app update or hub restart; hub_reboot(confirm=true, purgeLogs=true) clears them and keeps logging.' : ''}")
         return _deleteHubLogData(mode)
     }
     if (owners.size() > 1) throw new IllegalArgumentException("Pass one of jobId, appId or deviceId, not ${owners.join(' and ')}")
@@ -1313,8 +1313,10 @@ private Map _deleteOwnerJobs(Map args, String idKey) {
         // The before read accepts a cached Logs page only while it is about 5 s old, so a job that ran or
         // was added since an older read is not reported as this delete's work; a prompt repeat after an
         // in-progress answer is still served by the read that answer started. The after read is current
-        // because the delete drops the cached page first, and its wait starts once the delete returns.
-        Map before = _logsJsonOwnerJobIds(prefix, [__reqT0: now(), fresh: true])
+        // because the delete drops the cached page first. On a request with a time budget the delete and
+        // the after read share what is left of it, so the call answers before the cloud relay gives up.
+        long t0 = now()
+        Map before = _logsJsonOwnerJobIds(prefix, [__reqT0: t0, fresh: true])
         if (before.state == "pending") {
             return out + [error: "Nothing was deleted: the Logs page read is still in progress.",
                           note: "Repeat the identical call promptly (within a few seconds): it is then served by the read this call started."]
@@ -1327,7 +1329,7 @@ private Map _deleteOwnerJobs(Map args, String idKey) {
                                          note: "A job scheduled in the last few seconds may not be listed yet: wait 5 seconds, then repeat this call or read hub_get_logs(mode='scheduledJobs', ${idKey}='${id}', fresh=true).".toString()]
         String path = "/hub/advanced/delete${type == 'app' ? 'App' : 'Device'}Jobs/${id}"
         try {
-            out.reply = hubInternalGet(path, null, 30)?.toString()?.trim()
+            out.reply = hubInternalGet(path, null, _budgetedRequestTimeoutS(t0, 30))?.toString()?.trim()
         } catch (Exception e) {
             mcpLogError("monitoring", "${path} failed", e)
             out.requestError = e.message ?: e.class.simpleName
@@ -1335,7 +1337,10 @@ private Map _deleteOwnerJobs(Map args, String idKey) {
             _logsJsonInvalidate()
         }
         String sent = out.requestError != null ? "the request failed (${out.requestError})" : "the hub replied '${out.reply ?: ''}'"
-        Map after = _logsJsonOwnerJobIds(prefix, [__reqT0: now(), fresh: true])
+        // The after read gets its own wait, cut short on a budgeted request so it ends where the budget does.
+        long budget = _isCloudRequest() ? _relayBudgetMs() : _lanBudgetMs()
+        long afterT0 = budget > 0L ? Math.min(now(), t0 + budget - _logsJsonObserveWaitMs()) : now()
+        Map after = _logsJsonOwnerJobIds(prefix, [__reqT0: afterT0, fresh: true])
         if (after.state != "ready") {
             String reason = after.state == "failed" ? "the Logs page read failed: ${after.error}" : "the Logs page read is still in progress"
             return out + [jobIdsBefore: before.ids, error: "The delete request was sent (${sent}), but the jobs list could not be read back: ${reason}.".toString(),
@@ -1389,7 +1394,8 @@ private Map _logsJsonOwnerJobIds(String prefix, Map window) {
     }
 }
 
-// mode='past' empties the past log, after which the hub writes no new rows to it until it reboots;
+// mode='past' empties the past log, after which the hub writes no new rows to it until it reboots (the MCP
+// log is rebuilt from that log after an app update or reboot, so it loses its older entries then);
 // mode='deviceRuntimeStats' zeroes every Device Stats row's total and count, keeping the rows.
 private Map _deleteHubLogData(String mode) {
     boolean past = mode == "past"
@@ -1398,7 +1404,7 @@ private Map _deleteHubLogData(String mode) {
     String unsure = "The hub may still have applied it: read ${verify} before repeating."
     String reply
     try {
-        reply = hubInternalGet(path, null, 30)?.toString()?.trim()
+        reply = hubInternalGet(path, null, _budgetedRequestTimeoutS(now(), 30))?.toString()?.trim()
     } catch (Exception e) {
         mcpLogError("monitoring", "${path} failed", e)
         return [success: false, mode: mode, error: "The request failed: ${e.message ?: e.class.simpleName}", note: unsure]
@@ -1421,7 +1427,14 @@ private Map _deleteHubLogData(String mode) {
     mcpLog("warn", "monitoring", "hub_delete_logs mode=${mode}: ${reply}")
     if (!past) return [success: true, mode: mode, reply: reply]
     return [success: true, mode: mode, reply: reply,
-            note: "The hub writes no new past-log rows until it reboots: hub_reboot(confirm=true). The MCP log is unaffected."]
+            note: "The hub writes no new past-log rows until it reboots: hub_reboot(confirm=true). The MCP log keeps its current entries only until this app is updated or the hub restarts: it is then rebuilt from the past log, so entries from before that point are lost."]
+}
+
+// The timeout for a hub request made t0 into a call: on a request with a time budget, what is left
+// of it, floored at 2 s (so the call can overrun by up to that) and capped at 10 s; otherwise unbudgetedS.
+private int _budgetedRequestTimeoutS(long t0, int unbudgetedS) {
+    long budget = _isCloudRequest() ? _relayBudgetMs() : _lanBudgetMs()
+    return budget > 0L ? Math.max(2L, Math.min(10L, (budget - (now() - t0)).intdiv(1000L))) as int : unbudgetedS
 }
 
 // mode='appRuntimeStats': zero every app's App Stats busy counter (the limiter compares this app's
@@ -1435,11 +1448,8 @@ private Map _deleteAppRuntimeStats(Map args) {
     Map window = [__reqT0: now()]
     _logsJsonInvalidate()
     Map before = _logsJsonOwnAppStat(false, window)
-    // On a request with a time budget the reset gets what is left of it, floored at 2 s (so it can
-    // overrun by up to that); a reset that timed out may still run, which a retry repeats harmlessly.
-    long budget = _isCloudRequest() ? _relayBudgetMs() : _lanBudgetMs()
-    int resetTimeoutS = budget > 0L ? Math.max(2L, Math.min(10L, (budget - (now() - (window.__reqT0 as long))).intdiv(1000L))) as int : 10
-    String reply = _resetAppRuntimeStatsNow(resetTimeoutS)
+    // A reset that timed out may still run, which a retry repeats harmlessly.
+    String reply = _resetAppRuntimeStatsNow(_budgetedRequestTimeoutS(window.__reqT0 as long, 10))
     mcpLog("warn", "monitoring", reply == "ok" ? "The hub's app runtime statistics were reset (hub_delete_logs)"
                                                : "Resetting the hub's app runtime statistics failed (hub_delete_logs): ${reply ?: 'empty reply'}")
     Map after = _logsJsonOwnAppStat(false, window)
@@ -3344,7 +3354,7 @@ def _getAllToolDefinitions_partDiagnostics() {
         ],
         [
             name: "hub_delete_logs",
-            description: """Clear the MCP app's own log (mcp), delete the hub's past logs (past), delete one scheduled job (jobId) or every job of one app or device (appId, deviceId) (scheduledJobs), or reset app or device runtime statistics (appRuntimeStats, deviceRuntimeStats). Every mode but mcp needs confirm=true and cannot be undone. After past the hub writes no new past-log rows until it reboots[[FLAT_TRIM]]; hub_reboot(confirm=true, purgeLogs=true) clears them and keeps logging. A scheduled-job delete removes only the timers; their app or device schedules them again only if its own code does. Deleting an app's or device's jobs reads the jobs list before (at most ~5 s old) and after and returns deletedJobIds and remainingJobIds (a job that runs or is scheduled between that read and the delete can be miscounted); an owner with no listed jobs is refused before any request. The app runtime-statistics reset zeroes every app's App Stats busy time -- the hub's per-app load limiter compares this app's busy time plus that of the app or device it calls (its own a second time when it calls itself) against uptime x its threshold, refusing an app's calls with "generates excessive hub load" once over -- and returns this app's row before and after.[[/FLAT_TRIM]] See hub_get_tool_guide(section='performance_diagnostics').""",
+            description: """Clear the MCP app's own log (mcp), delete the hub's past logs (past), delete one scheduled job (jobId) or every job of one app or device (appId, deviceId) (scheduledJobs), or reset app or device runtime statistics (appRuntimeStats, deviceRuntimeStats). Every mode but mcp needs confirm=true and cannot be undone. After past the hub writes no new past-log rows until it reboots, and the MCP log, which is rebuilt from the past log, loses its older entries at the next app update or hub restart[[FLAT_TRIM]]; hub_reboot(confirm=true, purgeLogs=true) clears them and keeps logging. A scheduled-job delete removes only the timers; their app or device schedules them again only if its own code does. Deleting an app's or device's jobs reads the jobs list before (at most ~5 s old) and after and returns deletedJobIds and remainingJobIds (a job that runs or is scheduled between that read and the delete can be miscounted); an owner with no listed jobs is refused before any request. The app runtime-statistics reset zeroes every app's App Stats busy time -- the hub's per-app load limiter compares this app's busy time plus that of the app or device it calls (its own a second time when it calls itself) against uptime x its threshold, refusing an app's calls with "generates excessive hub load" once over -- and returns this app's row before and after.[[/FLAT_TRIM]] See hub_get_tool_guide(section='performance_diagnostics').""",
             inputSchema: [
                 type: "object",
                 properties: [

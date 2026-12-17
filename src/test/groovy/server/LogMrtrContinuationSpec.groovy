@@ -160,6 +160,30 @@ class LogMrtrContinuationSpec extends ToolSpecBase {
         landed << [false, true]
     }
 
+    def "a terminal replay does not serve a read that a past-log delete marked deleted"() {
+        given:
+        hubGet.register('/logs/past/json') { params -> JsonOutput.toJson(["2026-09-06 12:00:00.000\tINFO\tapp|42|Example|read 1"]) }
+        hubGet.register('/hub/advanced/deletePastLogs') { params -> 'done, reboot hub to restart logging' }
+        def args = [tool: 'hub_get_logs', args: [appId: '42', fresh: true]]
+        String stateId = call('hub_read_diagnostics', args).result.requestState
+        script.runNativeLogFetch(runInMillisCalls[0][2].data as Map)
+        assert mcpDriver.parseInner(call('hub_read_diagnostics', args, stateId)).entries[0].message.endsWith('read 1')
+
+        when: 'another caller still waits on that read when the past logs are deleted, then the first client replays'
+        Map snapshots = scriptStaticField('NATIVE_LOG_SNAPSHOTS') as Map
+        String key = snapshots.keySet().find { it.endsWith(':app:42') }
+        (snapshots[key] as Map).readers = 1
+        assert script.toolDeleteLogs([mode: 'past', confirm: true]).success == true
+        assert (snapshots[key] as Map).deleted == true
+        def replay = call('hub_read_diagnostics', args, stateId)
+
+        then: 'the deleted read is not served again'
+        !JsonOutput.toJson(replay).contains('read 1')
+
+        cleanup:
+        snapshots.clear()
+    }
+
     def "a terminal replay serves the read it answered from when a newer read landed before its record was stored"() {
         given:
         hubGet.register('/logs/past/json') { params -> JsonOutput.toJson(["2026-09-06 12:00:00.000\tINFO\tapp|42|Example|read 1"]) }

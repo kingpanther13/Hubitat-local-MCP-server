@@ -15,6 +15,8 @@ package support
 class HubInternalGetMock {
     private final Map<String, Closure> handlers = [:]
     final List<Map> calls = []
+    // The timeout (seconds) of each call, index-aligned with calls; null when the caller passed none.
+    final List<Integer> timeouts = []
 
     void register(String path, Closure responder) {
         handlers[path] = responder
@@ -31,7 +33,7 @@ class HubInternalGetMock {
         return path + '?' + params.collect { k, v -> "${k}=${v == null ? '' : v}" }.join('&')
     }
 
-    Object call(String path, Map params = [:]) {
+    Object call(String path, Map params = [:], Integer timeout = null) {
         // Mirror production's _hubRequest guard, which the harness's metaClass shadow bypasses.
         // Same exception type as production so a spec asserting the guard sees the real thing.
         if (path?.contains('?')) {
@@ -46,6 +48,7 @@ class HubInternalGetMock {
         // contract now). `key` is the recomposed path?query form, which is what a spec
         // asserting "this exact call was made with these exact parameters" wants.
         calls << [path: path, params: params, key: composed]
+        timeouts << timeout
         def handler = handlers[composed] ?: handlers[path]
         if (!handler) {
             // UnstubbedPathException, NOT IllegalStateException -- see that class for why: ISE is
@@ -61,5 +64,6 @@ class HubInternalGetMock {
     void reset() {
         handlers.clear()
         calls.clear()
+        timeouts.clear()
     }
 }

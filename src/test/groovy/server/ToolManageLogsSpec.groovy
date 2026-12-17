@@ -3309,6 +3309,64 @@ class ToolManageLogsSpec extends ToolSpecBase {
         !hubGet.calls*.path.any { it.startsWith('/hub/advanced/delete') }
     }
 
+    @Unroll
+    def "hub_delete_logs bounds an owner delete and its read back by the call's time budget (#label)"() {
+        given:
+        script.metaClass._isCloudRequest = { -> cloud }
+        if (cloud) settingsMap.relayBudgetMs = 6000
+        if (lan != null) settingsMap.lanBudgetMs = lan
+        def virtualNow = new java.util.concurrent.atomic.AtomicLong(1234567890000L)
+        NOW_OVERRIDE.set({ -> virtualNow.get() })
+        long t0 = virtualNow.get()
+        List windows = []
+        script.metaClass._logsJsonSnapshot = { Map window ->
+            windows << window
+            if (windows.size() == 1) virtualNow.addAndGet(beforeMs)
+            [state: 'ready', snapshot: [at: virtualNow.get(), jobs: windows.size() == 1 ? [[id: 'app40Recur.update']] : []]]
+        }
+        hubGet.register('/hub/advanced/deleteAppJobs/40') { params -> virtualNow.addAndGet(deleteMs); 'done, please reboot hub' }
+
+        when:
+        def result = script.toolDeleteLogs([mode: 'scheduledJobs', appId: 40, confirm: true])
+
+        then:
+        result.success == true
+        windows[0].__reqT0 == t0
+        hubGet.timeouts[hubGet.calls*.path.indexOf('/hub/advanced/deleteAppJobs/40')] == timeoutS
+        windows[1].__reqT0 == t0 + afterT0
+
+        where: 'the after read waits its own window (4.5 s over the cloud, 6 s on the LAN), ending no later than the budget'
+        label                                  | cloud | lan  | beforeMs | deleteMs || timeoutS | afterT0
+        'cloud, quick delete'                  | true  | null | 0L       | 1000L    || 6        | 1000L
+        'cloud, slow delete'                   | true  | null | 0L       | 3000L    || 6        | 1500L
+        'cloud, slow before read'              | true  | null | 5000L    | 0L       || 2        | 1500L
+        'LAN, 8 s budget'                      | false | 8000 | 0L       | 3000L    || 8        | 2000L
+        'LAN, no budget'                       | false | null | 0L       | 3000L    || 30       | 3000L
+    }
+
+    @Unroll
+    def "hub_delete_logs gives mode=#mode what is left of the call's time budget (#label)"() {
+        given:
+        script.metaClass._isCloudRequest = { -> cloud }
+        if (cloud) settingsMap.relayBudgetMs = 6000
+        hubGet.register('/hub/advanced/deletePastLogs') { params -> 'done, reboot hub to restart logging' }
+        hubGet.register('/hub/advanced/resetDeviceRuntimeStats') { params -> 'ok' }
+
+        when:
+        def result = script.toolDeleteLogs([mode: mode, confirm: true])
+
+        then:
+        result.success == true
+        hubGet.timeouts == [timeoutS]
+
+        where:
+        mode                 | label       | cloud || timeoutS
+        'past'               | 'cloud'     | true  || 6
+        'past'               | 'LAN, none' | false || 30
+        'deviceRuntimeStats' | 'cloud'     | true  || 6
+        'deviceRuntimeStats' | 'LAN, none' | false || 30
+    }
+
     def "hub_delete_logs says the delete was sent when the jobs list cannot be read back, naming the jobs it targeted"() {
         given:
         settingsMap.relayBudgetMs = 6000
@@ -3326,8 +3384,9 @@ class ToolManageLogsSpec extends ToolSpecBase {
         when: 'the before read is cached; the delete takes 10 s; the read back schedules a worker that does not land in time'
         def result = script.toolDeleteLogs([mode: 'scheduledJobs', appId: 40, confirm: true])
 
-        then: 'the read back still waited for its own window after the slow delete'
-        waitedAfterDelete > 0
+        then: 'the delete got what was left of the 6 s budget, and the read back, past that budget, did not wait'
+        hubGet.timeouts[hubGet.calls*.path.indexOf('/hub/advanced/deleteAppJobs/40')] == 6
+        waitedAfterDelete == 0
         hubGet.calls*.path.count { it == '/hub/advanced/deleteAppJobs/40' } == 1
         result.jobIdsBefore == ['app40Recur.update']
         result.success == false
@@ -3421,6 +3480,8 @@ class ToolManageLogsSpec extends ToolSpecBase {
         result.reply == 'done, reboot hub to restart logging'
         result.note.contains('no new past-log rows until it reboots')
         result.note.contains('hub_reboot(confirm=true)')
+        result.note.contains('The MCP log keeps its current entries only until this app is updated or the hub restarts')
+        !result.note.contains('unaffected')
 
         and: 'a kept read and a pending one nobody waits on are dropped; one a caller waits on and a device read stay'
         snapshots.keySet() == ['1:device:5', '1:app:43'] as Set
