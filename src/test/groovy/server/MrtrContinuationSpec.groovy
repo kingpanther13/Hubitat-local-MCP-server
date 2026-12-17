@@ -2150,9 +2150,12 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
         when:
         def modern = mcpDriver.parseInner(modernCall('hub_update_mcp_settings', args))
-        def legacy = mcpDriver.parseInner(mcpDriver.callTool('hub_update_mcp_settings', args))
+        mcpDriver.pushHeaders(['MCP-Protocol-Version': '2025-11-25'])
+        def legacyResponse = mcpDriver.callTool('hub_update_mcp_settings', args)
+        def legacy = mcpDriver.parseInner(legacyResponse)
 
         then:
+        legacyResponse.result.resultType == null
         [modern, legacy].every { (it.error as String).contains('Developer Mode') && !(it.error as String).startsWith('Mandatory best-practice') }
     }
 
@@ -2166,9 +2169,11 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
         when:
         def modern = modernCall('hub_get_metrics', [recordSnapshot: true])
+        mcpDriver.pushHeaders(['MCP-Protocol-Version': '2025-11-25'])
         def legacy = mcpDriver.callTool('hub_get_metrics', [recordSnapshot: true])
 
         then:
+        legacy.result.resultType == null
         [modern, legacy].every { it.result.isError != true && mcpDriver.parseInner(it).success == true }
         calls*.recordSnapshot == [true, true]
     }
