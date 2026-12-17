@@ -236,6 +236,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         posts.isEmpty()
     }
 
+    @Unroll
     def 'a create its first page refuses removes the new app, posts nothing and returns success false: #label'() {
         given:
         parentAt(40L, 'notifierChild', 'Notifier')
