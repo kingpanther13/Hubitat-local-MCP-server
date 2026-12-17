@@ -74,7 +74,7 @@ PRs authored by `dependabot[bot]` or `renovate[bot]` are automatic dependency up
 
 ## Custom review checks
 
-A mismatch found by one of the checks below is a finding like any other (see [Review state](#review-state)). Checks 3, 4 and 7 are judgement calls: say what in the diff led you to the finding, so the author can show where you misread it.
+A mismatch found by one of the checks below is a finding like any other (see [Review state](#review-state)). Checks 3, 4, 7 and 8 are judgement calls: say what in the diff led you to the finding, so the author can show where you misread it.
 
 ### 1. Release Notes section presence
 
@@ -142,6 +142,14 @@ Generally a PR closes its issue (`AGENTS.md` § One issue, one PR). Read the lin
 - a PR on an issue that takes several PRs leaves out something from the part it claims.
 
 Judge a PR in a stack together with the rest of its stack, not against the whole issue on its own. Name the item you believe is missing.
+
+### 8. No new hand-written handling of what the hub returns
+
+Flag any new pattern, list or copied string that recognises or rewrites what the hub or an app returns (`AGENTS.md` § Design principles). Examples: a regex over page or label HTML, a list of tag, setting or attribute names, or a copy of an app's own text such as a status marker. Ask the PR to show that the hub offers nothing that does the job: a native method, a returned field, or the app's output used as it comes. A finding that says a native route exists names it and what it returns. When none exists, the PR body says why.
+
+- This covers code a review asks for too: before you ask for a pattern, check for a native route yourself.
+- An existing piece of this kind that the change touches is a finding under the Boy Scout rule.
+- Not a finding: a pattern over text the server builds itself, or over input it validates.
 
 ## What not to raise
 

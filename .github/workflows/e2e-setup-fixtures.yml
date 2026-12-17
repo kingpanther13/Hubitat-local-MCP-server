@@ -100,7 +100,10 @@ jobs:
         run: bash .github/scripts/lease_acquire.sh "fixtures-${{ github.run_id }}"
 
       - name: Bootstrap permanent fixtures on the test hub
-        run: python tests/e2e_test.py --setup-perm-fixtures
+        env:
+          PYTHONUNBUFFERED: '1'
+        # exec: a cancel must reach the suite (docs/agents/github-workflow.md).
+        run: exec python tests/e2e_test.py --setup-perm-fixtures
 
       - name: Release test hub lease
         if: always()

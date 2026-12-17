@@ -935,15 +935,17 @@ jobs:
           E2E_DEFER_NATIVE_DELETES: '1'
           E2E_LANE: ${{ steps.gate.outputs.lane }}
           E2E_TESTS: ${{ steps.gate.outputs.tests }}
+          PYTHONUNBUFFERED: '1'
+        # exec: a cancel must reach the suite (docs/agents/github-workflow.md).
         run: |
           if [ "$E2E_LANE" = "oneoff" ]; then
             # Maintainer one-off (workflow_dispatch tests=...): run only the named test(s). Gate already
             # validated E2E_TESTS to [A-Za-z0-9_,]. The runner unions --tests into the selection.
             echo "Running a ONE-OFF -- tests: $E2E_TESTS"
-            python tests/e2e_test.py --tests "$E2E_TESTS"
+            exec python tests/e2e_test.py --tests "$E2E_TESTS"
           else
             echo "Running the FULL lane -- whole suite"
-            python tests/e2e_test.py
+            exec python tests/e2e_test.py
           fi
 
       # Conformance leg: the official MCP Python SDK's client + validators judge the deployed
@@ -962,7 +964,9 @@ jobs:
       - name: SDK conformance (official MCP Python SDK client)
         id: sdk_conformance
         if: steps.gate.outputs.available == 'true' && inputs.skip_install != 'true'
-        run: python tests/sdk_conformance_test.py
+        env:
+          PYTHONUNBUFFERED: '1'
+        run: exec python tests/sdk_conformance_test.py
 
       # The install above landed THIS PR's app on the hub, so hub_update_package now
       # exists there. Exercise its discovery path live (dryRun: fetch PR source ->
@@ -1076,7 +1080,8 @@ jobs:
         run: bash .github/scripts/mcp_disarm_watchdog.sh
 
       # A cancelled job gets about five minutes before GitHub ends it, so this is best effort and
-      # bounded; the next run's prepare step releases anything left.
+      # bounded; the next run's prepare step releases anything left. It first stops any test process
+      # the cancel left running, so nothing is created behind the purge.
       - name: Watchdog - purge fixtures (cancelled run)
         if: cancelled() && steps.gate.outputs.available == 'true'
         # The lease release below has to fit inside the same cancel window.
