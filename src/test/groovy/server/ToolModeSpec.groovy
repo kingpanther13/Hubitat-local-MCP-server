@@ -1290,9 +1290,7 @@ class ToolModeSpec extends ToolSpecBase {
         // disarm sends nothing when HSM is already disarmed.
         sharedLocation.hsmStatus = cmd == 'disarm' ? 'armedAway' : 'disarmed'
         atomicStateMap.protectedAppsPolicy = [ids: [protectedId]]
-        hubGet.register('/hub2/appsList') { params ->
-            '{"apps":[{"data":{"id":27,"name":"HSM","type":"Hubitat® Safety Monitor"},"children":[{"data":{"id":28,"name":"Rule","type":"HSM Rule"}}]},{"data":{"id":40,"name":"Other","type":"Other"}}]}'
-        }
+        stubHsmApp()
         def events = recordHsmEvents { cmd == 'disarm' ? 'disarmed' : 'armedAway' }
 
         when:
@@ -1316,12 +1314,13 @@ class ToolModeSpec extends ToolSpecBase {
         label = refused ? 'refused' : 'sent'
     }
 
-    def "hub_set_hsm sends nothing when Protected apps cannot be checked"() {
+    def "hub_set_hsm sends nothing when Protected apps cannot be checked: #label"() {
         given:
         enableWrite()
         sharedLocation.hsmStatus = 'disarmed'
         atomicStateMap.protectedAppsPolicy = [ids: ['27']]
-        hubGet.register('/hub2/appsList') { params -> throw new RuntimeException('Read timed out') }
+        stubHsmApp(location)
+        if (appsListFails) hubGet.register('/hub2/appsList') { params -> throw new RuntimeException('Read timed out') }
         def events = recordHsmEvents { null }
 
         when:
@@ -1331,6 +1330,25 @@ class ToolModeSpec extends ToolSpecBase {
         result.success == false
         result.error.contains('Nothing was sent')
         events.empty
+
+        where:
+        label                       | location                                            | appsListFails
+        'the app list fails'        | 'http://127.0.0.1:8080/installedapp/configure/27'   | true
+        'HSM is not installed'      | 'http://127.0.0.1:8080/installedapp/list?section=apps' | false
+        'the redirect was followed' | null                                                | false
+        'HSM is not in the list'    | 'http://127.0.0.1:8080/installedapp/configure/99'   | false
+    }
+
+    // Live: /app/hubitatSafetyMonitor answers 302 to the HSM app's configure page, or to the app list
+    // when HSM is not installed; /hub2/appsList nests each HSM rule under the HSM app.
+    private void stubHsmApp(String location = 'http://127.0.0.1:8080/installedapp/configure/27') {
+        script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 ->
+            assert path == '/app/hubitatSafetyMonitor'
+            [status: location ? 302 : 200, location: location, data: '']
+        }
+        hubGet.register('/hub2/appsList') { params ->
+            '{"apps":[{"data":{"id":27,"name":"Hubitat® Safety Monitor","type":"Hubitat® Safety Monitor"},"children":[{"data":{"id":28,"name":"Rule","type":"HSM Rule"}}]},{"data":{"id":40,"name":"Other","type":"Other"}}]}'
+        }
     }
 
     def "hub_set_hsm sends disarmAll from allDisarmed, which can hide rules armed since"() {

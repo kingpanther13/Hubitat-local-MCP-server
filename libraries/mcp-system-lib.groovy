@@ -1419,15 +1419,20 @@ def toolSetHsm(args) {
         }
         def protectedIds = _protectedAppIds() - app?.id?.toString()
         if (protectedIds) {
-            def apps = _collectLiveApps()
-            if (apps == null) {
-                return [success: false, armCommand: cmd, error: "The app list could not be read to check Protected apps. Nothing was sent.", note: "Retry after a few seconds."]
-            }
             // disarm is not listed: from an armed state, HSM arms its rules on disarm.
             boolean rulesToo = !(cmd in ["armAway", "armHome", "armNight"])
-            apps.each { id, info ->
-                if (info.type?.toString()?.contains("Safety Monitor") || (rulesToo && info.type == "HSM Rule")) _requireUnprotectedAppMutation(id, "send ${cmd} to HSM", protectedIds)
+            def ids = null
+            try {
+                // The hub's own HSM link redirects to the installed HSM app; its rules are that app's children.
+                def m = hubInternalGetRaw("/app/hubitatSafetyMonitor")?.location?.toString() =~ /\/installedapp\/configure\/(\d+)/
+                String hsmId = m.find() ? m.group(1) : null
+                def node = hsmId ? new groovy.json.JsonSlurper().parseText(hubInternalGet("/hub2/appsList")).apps.find { it?.data?.id?.toString() == hsmId } : null
+                if (node) ids = [hsmId] + (rulesToo ? (node.children ?: []).collect { it?.data?.id?.toString() } : [])
+            } catch (Exception ignored) { }
+            if (ids == null) {
+                return [success: false, armCommand: cmd, error: "The HSM app and its rules could not be read to check Protected apps. Nothing was sent.", note: "Retry after a few seconds."]
             }
+            ids.each { _requireUnprotectedAppMutation(it, "send ${cmd} to HSM", protectedIds) }
         }
         sendLocationEvent(name: "hsmSetArm", value: cmd)
         def status = location.hsmStatus
