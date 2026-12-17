@@ -28772,6 +28772,7 @@ def initialize() {
     }
     catch (Exception e) { setupComplete = false; mcpLog("warn", "server", "unschedule() before re-schedule failed: ${e.message} -- duplicate schedules may persist") }
     _mrtrEnsureCleanupScheduled(true)
+    _mrtrRearmAutoContinue()
     schedule("0 0 3 ? * *", "checkForUpdate")
     if (state.updateCheck == null) checkForUpdate()
     try { unsubscribe() }
@@ -29540,7 +29541,7 @@ def _writeRecoveryHint(boolean modern) {
     String lead = "If a write returns a client-side error with no result body, its outcome is uncertain: the hub may still be running it or may already have finished it. Wait about 15 seconds. "
     String logs = "hub_get_logs(mode='mcp', component='write') and find the started/finished records for that tool and target (outcome completed, failed, partial, accepted or unknown; each record carries the JSON-RPC id you sent and a write correlation id)"
     String find = modern
-        ? "Then call hub_get_info and check recentWrites for that tool (running, paused_resuming, finished, finished_with_error). recentWrites empties when this server restarts; then, and to tell two calls of one tool apart, use " + logs
+        ? "Then call hub_get_info and check recentWrites for that tool (running, paused_resuming, accepted, finished, finished_with_error). It lists the 10 most recent writes, each for about ten minutes after it finishes, and empties when this server restarts; when it no longer lists the write, or to tell two calls of one tool apart, use " + logs
         : "Then call " + logs
     return (lead + find + ", then read the target itself. A missing record does not prove the write never ran. Repeat the call only when the write shows as failed or absent and the target shows the change did not land, because repeating a finished write performs it again. See hub_get_tool_guide(section='slow_ops').").toString()
 }
@@ -29963,14 +29964,24 @@ private def _mrtrMarkRejoined(result, boolean rejoined) {
     if (!rejoined || !(result instanceof Map)) return result
     return ([:] + (result as Map)) + [rejoined: true]
 }
-private Map _mrtrFailureWithLedger(Map rec, leafTool, String error) {
+private Map _mrtrFailureWithLedger(Map rec, leafTool, String error, boolean refused = false) {
     def failure = [success: false, isError: true, tool: _externalToolName(leafTool as String), error: error]
-    _mrtrAttachLedger(failure, rec)
+    _mrtrAttachLedger(failure, rec, refused)
     return failure
 }
-private void _mrtrAttachLedger(Map failure, Map rec) {
+private void _mrtrAttachLedger(Map failure, Map rec, boolean refused = false) {
     if (!(rec instanceof Map && rec.aggregate instanceof Map && !rec.aggregate.isEmpty())) return
     failure.aggregate = _mrtrCopyMap(rec.aggregate as Map)
+    List tailKey = [hub_call_device_command: ["commands", "remainingCommands"], hub_call_rule: ["ruleId", "remainingRuleIds"],
+                    hub_create_driver: ["installs", "installsRemaining"], hub_update_driver: ["updates", "updatesRemaining"]][rec.leafTool]
+    def leaf = (refused && tailKey && rec.nextArguments instanceof Map)
+        ? _mrtrLeafArguments(rec.outerTool?.toString(), rec.leafTool?.toString(), rec.nextArguments as Map) : null
+    if (leaf instanceof Map && leaf[tailKey[0]] instanceof List) {
+        failure[tailKey[1]] = leaf[tailKey[0]]
+        failure.note = "aggregate records earlier checkpointed slices; this refusal ran nothing, and ${tailKey[1]} " +
+            "is what did not run. Once the refusal is resolved, send only that in a new call.".toString()
+        return
+    }
     failure.note = "aggregate records earlier checkpointed slices. The failing slice may " +
         "also have changed the hub before the error; inspect the target and deferred " +
         "finalization before deciding on a follow-up. Do not repeat the whole operation."
@@ -31323,7 +31334,8 @@ def _mrtrRecentOperations(int limit = 10) {
         String status = rec.status?.toString()
         String phase
         if (status == "terminal") {
-            phase = rec.terminalIsError == true ? "finished_with_error" : "finished"
+            phase = rec.terminalIsError == true ? "finished_with_error" :
+                (rec.terminalResult instanceof Map && rec.terminalResult.status == "in_progress" ? "accepted" : "finished")
         } else if (status == "active") {
             phase = (rec.claimId != null) ? "running" : "paused_resuming"
         } else {
@@ -31361,6 +31373,15 @@ private void _mrtrScheduleAutoContinue(String stateId, Map rec) {
     }
     mcpLog("error", "mrtr",
         "Server-side continuation of ${rec.leafTool} is not scheduled; the checkpoint waits for a client requestState until it expires")
+}
+private void _mrtrRearmAutoContinue() {
+    Map paused = [:]
+    synchronized (WRITE_RESERVATION_LOCK) {
+        _writeStateMapLocked("mrtrRequests").each { k, v ->
+            if (v instanceof Map && v.status == "active" && v.claimId == null) paused.put(k.toString(), [:] + (v as Map))
+        }
+    }
+    paused.each { String stateId, Map rec -> _mrtrScheduleAutoContinue(stateId, rec) }
 }
 def runMrtrAutoContinue(Map job = [:]) { _loadGuardTimed { _runMrtrAutoContinueBody(job) } }
 def _runMrtrAutoContinueBody(Map job = [:]) {
@@ -31425,7 +31446,7 @@ def _runMrtrAutoContinueBody(Map job = [:]) {
     } catch (IllegalArgumentException e) {
         mcpLog("warn", "mrtr", "Server-side continuation of ${leaf} refused: ${e.message}")
         String reason = e.message?.trim() ? e.message : "${leaf} refused the continuation without a reason".toString()
-        def refusal = _mrtrFailureWithLedger(rec, leaf, reason)
+        def refusal = _mrtrFailureWithLedger(rec, leaf, reason, true)
         _mrtrCleanupRecord(rec)
         _mrtrStoreTerminalOrLog(stateId, rec, claim, refusal, leaf)
     } catch (Exception e) {
@@ -31454,6 +31475,7 @@ private void _mrtrStoreTerminalOrLog(String stateId, Map rec, Map claim, Map fai
 }
 private void _mrtrAbandon(String stateId, Map originalRec, Map claim, String reason) {
     Map cleanup = null
+    Map finished = null
     synchronized (WRITE_RESERVATION_LOCK) {
         def rec = _mrtrOwnedRecordLocked(stateId, claim)
         if (rec == null) {
@@ -31472,9 +31494,16 @@ private void _mrtrAbandon(String stateId, Map originalRec, Map claim, String rea
             cleanup = [:] + rec
             rec.remove("checkpoint")
             _mrtrPutLocked(stateId, rec)
+            if (rec.audit instanceof Map) {
+                finished = (rec.audit as Map) + [writeId: stateId, outcome: ((rec.rounds ?: 0) as Integer) > 0 ? "partial" : "failed",
+                    durationMs: (rec.updatedAt as Long) - ((rec.startedAt ?: rec.updatedAt) as Long)]
+            }
         } finally {
             _mrtrReleaseExecutionLocked(claim?.claimId)
         }
+    }
+    if (finished != null) {
+        _writeAuditLog(finished, "finished", [outcome: finished.outcome, error: "validation refused the call", durationMs: finished.durationMs])
     }
     if (cleanup != null) _mrtrCleanupRecord(cleanup)
 }
@@ -31592,7 +31621,7 @@ private def _renderValidationError(id, toolName, reactiveToolName, args, String 
     String joint = text =~ /[.!?]\s*$/ ? ' ' : '. '
     def failure = [success: false, isError: true, tool: _externalToolName(reactiveToolName as String),
                    error: hint ? "${text}${joint}${hint}".toString() : text, __validation: true]
-    _mrtrAttachLedger(failure, rec)
+    _mrtrAttachLedger(failure, rec, true)
     return _renderToolResult(id, toolName, reactiveToolName, args,
         _mrtrMarkRejoined(failure, rejoined), true)
 }
@@ -36249,7 +36278,7 @@ The radio firmware-flash `action` values (the bullet above summarizes these as "
 - `success:false` with the hub's error (for example a compile error) means nothing was saved. Fix the source and retry.
 - hub_create_driver: send driver creates one at a time, waiting for one to finish before sending the next. To create several, use `installs[]`, which runs its entries in order.
 - `success:false` saying the install is unverified, or that the request failed: the outcome is unknown. Check hub_list_apps(scope='types'), hub_list_drivers or hub_list_libraries before retrying, because saving the same definition again creates a duplicate at a new id.
-- hub_create_driver bulk mode: `installs=[{source|sourceFile|importUrl}, ...]`, which cannot be combined with the single-item fields. Items run in order and continue past failures. Each item reports its own `driverId`, `success`, `version` and `error`, and the top-level `success` is true only when every item succeeded. An entry with an unknown key is refused alone, before anything is saved for it. A 2026-07-28 client continues a long batch automatically. On a 2025-11-25 client a call that stops at the time budget returns `status:"in_progress"` with `installsRemaining`; send only those again.
+- hub_create_driver bulk mode: `installs=[{source|sourceFile|importUrl}, ...]`, which cannot be combined with the single-item fields. Items run in order and continue past failures. Each item reports its own `driverId`, `success`, `version` and `error`, and the top-level `success` is true only when every item succeeded. An entry with an unknown key is refused alone, before anything is saved for it. A 2026-07-28 client continues a long batch automatically, up to 8 continuation slices; one still unfinished then ends in `continuation_limit`, which names what did not run. On a 2025-11-25 client a call that stops at the time budget returns `status:"in_progress"` with `installsRemaining`; send only those again.
 - Slow writes: a 2026-07-28 client continues every call automatically and can replay its retained terminal response. A 2025-11-25 client can lose the response on a transport drop while the hub still commits the write, so check the list tool before retrying. See the slow_ops section.
 
 
@@ -36265,7 +36294,7 @@ Every tool except the frozen custom-rule tools rejects arguments outside its sch
 
 Use it when a read-modify-write spans turns, or when another agent may edit the same code. The source backup is still taken on a conflict. It is not taken in importUrl mode (the item's history lives where that URL is published); inline source and sourceFile updates keep it.
 
-hub_update_driver bulk mode: `updates=[{driverId, sourceFile|source|importUrl|resave, expectedVersion?}, ...]`. It cannot be combined with the single-driver fields, including a top-level `expectedVersion`. Items run in order and continue past failures. A lock mismatch on one item gives that item `conflict:true`, and a thrown error gives `error` plus `errorClass`. The top-level `success` is true only when every item succeeded. A 2026-07-28 client continues a long batch automatically. On a 2025-11-25 client a call that stops at the time budget returns `status:"in_progress"` with `updatesRemaining`; send only those again, in the same order.
+hub_update_driver bulk mode: `updates=[{driverId, sourceFile|source|importUrl|resave, expectedVersion?}, ...]`. It cannot be combined with the single-driver fields, including a top-level `expectedVersion`. Items run in order and continue past failures. A lock mismatch on one item gives that item `conflict:true`, and a thrown error gives `error` plus `errorClass`. The top-level `success` is true only when every item succeeded. A 2026-07-28 client continues a long batch automatically, up to 8 continuation slices; one still unfinished then ends in `continuation_limit`, which names what did not run. On a 2025-11-25 client a call that stops at the time budget returns `status:"in_progress"` with `updatesRemaining`; send only those again, in the same order.
 
 ### hub_update_app / hub_update_driver / hub_update_library — source modes and large sources
 
@@ -36291,7 +36320,7 @@ A malformed `waitFor` spec is rejected before the command fires, so the device i
 - **Batch entries return no state snapshot.** Confirm with hub_list_devices `deviceIds` + `waitFor`: one call to fire, one to confirm each target state (a waitFor applies one condition to every listed device).
 - **What it does NOT change.** The hub still actuates the devices one at a time, so they do not all move simultaneously. What disappears is the protocol overhead, not the hub's own work.
 - **Entries are independent.** Mixed devices and mixed commands. A bad entry (unknown id, unsupported command) is reported in its own `results[]` slot and the remaining entries are still sent; `success` is true only when every entry was sent. A partly-failed batch carries `failedDeviceIds` plus `partial: true` -- re-send ONLY those ids, because the successful entries have already actuated. Malformed input -- a missing deviceId, a `parameters` value that is neither an array nor a string, more than 20 entries -- is rejected before anything is sent, so a bad request never actuates part of a batch.
-- **A very large batch of slow bridged devices can outlast the relay time budget.** A 2026-07-28 client continues it automatically. On a 2025-11-25 client the batch returns `stoppedEarly: true` with `remainingCommands` -- the untried tail, verbatim. Re-send exactly that in a new call; the attempted entries already went.
+- **A very large batch of slow bridged devices can outlast the relay time budget.** A 2026-07-28 client continues it automatically, up to 8 continuation slices; one still unfinished then ends in `continuation_limit`, which names what did not run. On a 2025-11-25 client the batch returns `stoppedEarly: true` with `remainingCommands` -- the untried tail, verbatim. Re-send exactly that in a new call; the attempted entries already went.
 - **Groups and scenes are better for a set you command repeatedly** -- one device to command, with the hub doing the fan-out. `commands` is for the set nobody defined in advance: the arbitrary collection of devices a spoken sentence resolves to, which cannot be anticipated as a group without predicting the sentence.
 
 ### hub_call_device_swap
@@ -36824,7 +36853,7 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 - The batch result always carries `count` (entries attempted), `sentCount`, `failedCount` and a per-entry `results[]`. Any failure adds `failedDeviceIds`, `error` and `note`. A result with `success: false` (a failed entry or an early stop) is sent with `isError: true`. An entry's `deviceId` may be a string or an integer.
 
 - Batch entries return NO state snapshot, and waitFor is not accepted with `commands`. To confirm, follow with hub_list_devices using deviceIds + waitFor (multi-device convergence): one batch to fire, one poll to confirm -- two round trips for a group that shares a target state (one poll per target state otherwise).
-- A very large batch of slow bridged devices can outlast the relay time budget: a 2026-07-28 client continues it automatically; on a 2025-11-25 client the result carries stoppedEarly:true with remainingCommands, the untried tail verbatim, to re-send in a new call; it is `success: false` and flagged `isError: true` even when no entry failed.
+- A very large batch of slow bridged devices can outlast the relay time budget: a 2026-07-28 client continues it automatically (up to 8 continuation slices; one still unfinished then ends in `continuation_limit`, which names what did not run); on a 2025-11-25 client the result carries stoppedEarly:true with remainingCommands, the untried tail verbatim, to re-send in a new call; it is `success: false` and flagged `isError: true` even when no entry failed.
 - For a set commanded repeatedly, a group or scene beats both: one device to command and the hub fans out. `commands` is for the ad-hoc set that was never defined in advance.
 
 **hub_list_devices:**
@@ -37427,11 +37456,11 @@ Devices become unassigned (not deleted); the result reports `devicesUnassigned`.
 ''',
         slow_ops: '''## Slow operations
 
-The cloud relay can end a request while the hub keeps working. A 2026-07-28 client continues every tool call by itself until it finishes. A 2025-11-25 client gets no continuation: a few long calls hand back their unfinished part (`in_progress`, `installsRemaining`, `remainingCommands`, `remainingRuleIds`) for a follow-up call, and any other call that runs past the relay loses its response. Each slow-operation response (`in_progress`, `continuation_limit`, `too_many_writes_in_flight`, `slow_read_timeout`) says what to do next.
+The cloud relay can end a request while the hub keeps working. A 2026-07-28 client continues every tool call by itself until it finishes or reaches the 8-slice cap, where `continuation_limit` names what did not run. A client may also stop after its own retry limit. A 2025-11-25 client gets no continuation: a few long calls hand back their unfinished part (`in_progress`, `installsRemaining`, `remainingCommands`, `remainingRuleIds`) for a follow-up call, and any other call that runs past the relay loses its response. Each slow-operation response (`in_progress`, `continuation_limit`, `too_many_writes_in_flight`, `slow_read_timeout`) says what to do next.
 
 - Make tool calls one at a time: wait for each call to return or fail before sending the next. Parallel calls are not supported: a read that overlaps a write may fail or describe the hub from before the change, and parallel writes are refused once the hub's write cap is full. A call that returned `in_progress` has returned: continuing it, or reading `hub_get_info` to check on it, is the next call. Split a large Rule Machine change batch.
 - The hub's per-app load limiter refuses an app's calls ("generates excessive hub load") once this app's busy time plus that of the app or device it calls (its own a second time when it calls itself) passes uptime x the hub's threshold. The server watches its own busy time and resets the hub's app runtime statistics before that point. When a call is refused anyway and the automatic reset is on, the statistics are reset and, once the reset answers, a refused read or retry-safe write is repeated once unless half the request's time budget is spent; any other write is not repeated, because it may have run some steps first -- check its target before calling it again. A device command the limiter drops can still report success, so the early reset is what protects device commands; read the device back to confirm. The reset clears the Logs > App Stats tab for every app, not only this one, and restarts every app's limiter count; Device Stats are not touched. The guard watches only this app's own total, so a busy app or device it calls can still trip the limiter first. The automatic reset can be turned off under Advanced settings ("Reset the hub's app runtime statistics automatically", default on) and only runs while the Write master is on. To reset the statistics by hand, use hub_delete_logs(mode='appRuntimeStats', confirm=true); it returns this app's App Stats row before and after.
-- A write that fails with no result body, or whose response is lost, may still be running on the hub or may already have finished. Wait about 15 seconds. Every write from a 2026-07-28 client shows in `recentWrites` in `hub_get_info` until this server restarts, and an identical repeat while it is still active joins it instead of running it twice. Every write, from either protocol revision, leaves started and finished records in `hub_get_logs(mode="mcp", component="write")`, each carrying the tool's target, the JSON-RPC id you sent and the outcome (completed, failed, partial, accepted or unknown). A missing record does not prove the write never ran: read the target before repeating it, because repeating a finished write performs it again.
+- A write that fails with no result body, or whose response is lost, may still be running on the hub or may already have finished. Wait about 15 seconds. Every write from a 2026-07-28 client shows in `recentWrites` in `hub_get_info` while it runs and for about ten minutes after it finishes (the 10 most recent writes; a restart empties it; `accepted` means background work such as a package deploy was started, not finished), and an identical repeat while it is still active joins it instead of running it twice. Every write, from either protocol revision, leaves started and finished records in `hub_get_logs(mode="mcp", component="write")`, each carrying the tool's target, the JSON-RPC id you sent and the outcome (completed, failed, partial, accepted or unknown). A missing record does not prove the write never ran: read the target before repeating it, because repeating a finished write performs it again.
 '''
     ]
 }
