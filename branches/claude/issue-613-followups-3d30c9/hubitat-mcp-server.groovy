@@ -4,7 +4,7 @@
  * A native MCP (Model Context Protocol) server that runs directly on Hubitat
  * with a built-in custom rule engine for creating automations via Claude.
  *
- * Version: 5.4.7 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
+ * Version: 5.4.8 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
  *
  * Installation:
  * 1. Go to Hubitat > Apps Code > New App
@@ -6370,13 +6370,14 @@ private String _bugReportScrubSecrets(String text) {
         out = out.replaceAll(/(?i)${start}(${narrowKeys})(\\?["']?)${spacedSep}${notFlag}(?!<redacted>)${shaped}${hv}++(?:${sep}${hv}*+)*+/, '$1$2$3$4 <redacted>')
         out = out.replaceAll(/(?i)${start}(${pwKeys})${spacedSep}${notFlag}(?!<redacted>)[^\s"']{6,}/, '$1$2$3 <redacted>')
         String pinName = /${start}(pins?|pin${gap}codes?|pass${gap}codes?|${codeKeys})/
-        out = out.replaceAll(/(?i)${pinName}(\\?["']${colon}|\\?["']?[ \t]*[:=][ \t]*[\r\n]\s*+)\d{3,}+(?:[,;]\d++)*+(?!\w|[.:\/-]\w)/, '$1$2<redacted>')
+        String pinValue = /[^\s"'&,;})\]\\]/
+        String codeTail = /(?:[#@!%^*+=~?$]++${pinValue}++)?+/
+        out = out.replaceAll(/(?i)${pinName}(\\?["'](?![ \t]*+:[ \t]*+\S)${colon}|\\?["']?[ \t]*[:=][ \t]*[\r\n]\s*+)\d{3,}+(?:[,;]\d++)*+(?!\w|[.:\/-]\w)${codeTail}/, '$1$2<redacted>')
         String pinKey = /${pinName}(\\?["']?[ \t]*[:=][ \t]*)/
         String quotedPin = /(?:(?!\3)(?:\\[^\r\n]|[^\\\r\n]))/
         out = out.replaceAll(/(?i)${pinName}(\\?["']${colon}|\\?["']?[ \t]*[:=][ \t]*)(\\?["'])(?!${flagWord}\3|<redacted>)(?=(?:(?!\3)(?:\\[^\r\n]|[^\\\r\n0-9+\/=_~]))*+[0-9+\/=_~])${quotedPin}*+\3/, '$1$2$3<redacted>$3')
-        String pinValue = /[^\s"'&,;})\]\\]/
         out = out.replaceAll(/(?i)${pinKey}(\\?["']?)${notFlag}(?!<redacted>)(?=${pinValue}{0,15}?(?:[0-9+\/=_~]|\.${pinValue})|${pinValue}{16})(?:${pinValue}|${sep})++/, '$1$2$3<redacted>')
-        String codeNumber = /\d{3,}+(?!\w|[.:\/-]\w)/
+        String codeNumber = /\d{3,}+(?!\w|[.:\/-]\w)${codeTail}/
         String codeMark = /(?:[-*+][ \t]++|\d{1,3}(?:[.)](?=[ \t])|[:=])[ \t]*+)/
         String joiner = /[ \t]*+(?:[,;&]|and\b)[ \t]*+/
         out = out.replaceAll(/${lockCodesKey}${codeMark}${codeNumber}/, '$1<redacted>')
@@ -11413,7 +11414,8 @@ private Map _lookupDevicePreference(Map model, name) {
     return model?.entries?.find { it.name == name?.toString() }
 }
 private boolean _devicePreferenceIsSecret(Map entry) {
-    return _redactsCredentials() && (entry?.type?.toString() == 'password' || _deviceConfigurationSecretKey(entry?.name))
+    String type = entry?.type?.toString()
+    return _redactsCredentials() && type != 'bool' && (type == 'password' || _deviceConfigurationSecretKey(entry?.name))
 }
 private boolean _deviceConfigurationSecretKey(key) {
     String normalized = key?.toString()?.toLowerCase()?.replaceAll(/[^a-z0-9]/, '') ?: ''
@@ -11432,7 +11434,7 @@ private _deviceConfigurationPublicValue(value, key = '') {
     if (value instanceof List) return value.collect { _deviceConfigurationPublicValue(it) }
     if (value instanceof CharSequence) {
         String text = value.toString()
-        return text.indexOf('=') < 0 && text.indexOf('@') < 0 ? value : _ruleSecretsMasked(text, [names: [], codes: [], nameTestOnly: true])
+        return text.indexOf('=') < 0 && text.indexOf('@') < 0 ? value : _ruleSecretsMasked(text, [names: [], codes: []])
     }
     return value
 }
@@ -17225,6 +17227,7 @@ def toolGetAppConfig(args) {
             formError = "${unexpected.class.simpleName}: ${unexpected.message}".toString()
         }
         def passwordInputNames = [] as Set
+        Map pageInputTypes = [:]
         def sections = []
         def pageHrefs = []
         for (s in parsed.configPage.sections) {
@@ -17240,6 +17243,7 @@ def toolGetAppConfig(args) {
                 if (element == 'input' && b.name && b.type != 'button') {
                     if (!seen.add(b.name.toString())) continue
                     if (b.type == 'password') passwordInputNames << b.name.toString()
+                    if (b.type) pageInputTypes.put(b.name.toString(), b.type.toString())
                     section.inputs << _appConfigInput(b, formFields?.get(b.name.toString()), parsed.settings)
                 } else if (element in ['label', 'mode']) {
                     Map appField = formFields?.get(element == 'mode' ? 'mode[mode]' : 'label')
@@ -17315,7 +17319,7 @@ def toolGetAppConfig(args) {
                 Map settingTypes = _appConfigSettingTypes(appIdStr as Integer, fetched)
                 List untyped = settingTypes == null ? [] : rawSettings.findAll { k, v ->
                     String key = k?.toString()
-                    !passwordInputNames.contains(key) && !settingTypes.containsKey(key) && !_appConfigEmptyValue(v) && !(v instanceof Boolean) && !_appConfigSecretName(key)
+                    !passwordInputNames.contains(key) && !settingTypes.containsKey(key) && !_appConfigEmptyValue(v) && !(v instanceof Boolean) && (isRmRule || !_appConfigSecretName(key))
                 }.keySet().collect { it.toString() }
                 if (settingTypes == null) {
                     result.settingsNote = "Raw settings withheld: the app's setting types could not be read from /installedapp/statusJson/${appIdStr}, so password values could not be identified for redaction. Retry; the config page above is unaffected.".toString()
@@ -17328,10 +17332,10 @@ def toolGetAppConfig(args) {
                     rawSettings.each { k, v ->
                         String key = k?.toString()
                         String type = passwordInputNames.contains(key) ? "password" : settingTypes.get(key)
-                        redacted.put(k, _appConfigIsSecretSetting(key, type, v) ? redactedPw : v)
+                        redacted.put(k, _appConfigIsSecretSetting(key, type, v, isRmRule) ? redactedPw : v)
                     }
                     result.settings = _ruleSecretsMasked(redacted, lock)
-                    result.settingsRedactionNote = "Secret values read ${redactedPw}: every setting the hub types as a password, on any page of the app, plus free-text settings whose names look like credentials (password, passwd, pwd, psw, pass, passphrase, passcode, secret, token, API/access/private key, credential, psk, cookie, session, bearer, a PIN, or a code named for a lock, user, alarm, keypad, installer or similar), the value of a URL query parameter named like one or by a short URL name (key, auth, sig, signature, pin; an HTTP action's apikey= or token=), the password in a URL's user:password@, and every parameter of a lock-code custom action (setCode), here and in the page text. Other free-text values are not recognised. OAuth accessToken settings follow the Hide access tokens setting instead. Empty values are shown as-is. Turn off Hide passwords and credentials in the MCP app's settings to read them.".toString()
+                    result.settingsRedactionNote = "Secret values read ${redactedPw}: every setting the hub types as a password, on any page of the app, plus free-text settings whose names look like credentials (not in a Rule Machine rule or Button Rule, whose setting names come from the app: password, passwd, pwd, psw, pass, passphrase, passcode, secret, token, API/access/private key, credential, psk, cookie, session, bearer, a PIN, or a code named for a lock, user, alarm, keypad, installer or similar), the value of a URL query parameter named like one (an HTTP action's apikey= or token=; key= or sig= is shown), the password in a URL's user:password@, and every parameter of a lock-code custom action (setCode), here and in the page text. Other free-text values are not recognised, so masking is best effort; harmless page text equal to a hidden value is hidden too. OAuth accessToken settings follow the Hide access tokens setting instead. Empty values are shown as-is. Turn off Hide passwords and credentials in the MCP app's settings to read them.".toString()
                 }
             }
         } else if (settingsCount > 0) {
@@ -17345,8 +17349,11 @@ def toolGetAppConfig(args) {
         Map hidden = [:]
         boolean maskTokens = _redactsAccessTokens()
         _appConfigMaskedLeaves(parsed.settings, result.settings, hidden)
-        Map pageTypes = (formFields ?: [:]).collectEntries { k, f -> [(k): f.type] } + passwordInputNames.collectEntries { [(it): 'password'] }
-        if (parsed.settings instanceof Map) _appConfigStoredSecrets(parsed.settings.findAll { k, v -> pageTypes.containsKey(k?.toString()) || v instanceof CharSequence }, pageTypes, hidden)
+        Map pageTypes = pageInputTypes + (formFields ?: [:]).findAll { k, f -> f?.type }.collectEntries { k, f -> [(k): f.type] } + passwordInputNames.collectEntries { [(it): 'password'] }
+        if (parsed.settings instanceof Map) {
+            String unchecked = _appConfigPageSecrets(appIdStr as Integer, parsed.settings, pageTypes, fetched, hidden, isRmRule)
+            if (unchecked) result.pageTextNote = unchecked
+        }
         if (maskTokens && parsed.settings instanceof Map) _appConfigMaskedLeaves(parsed.settings, _redactAccessTokens(parsed.settings), hidden)
         def rawState = fetched.status instanceof Map ? fetched.status.appState : null
         Map rawRows = rawState instanceof Map ? rawState : (rawState instanceof List ? rawState.findAll { it instanceof Map }.collectEntries { [(it.name?.toString()): it.value] } : [:])
@@ -17360,7 +17367,7 @@ def toolGetAppConfig(args) {
         }
         if (result.configPageError) result.putAll(_appConfigErrorMasked(appIdStr as Integer, result.configPageError, parsed.settings instanceof Map ? parsed.settings : [:], fetched, hidden))
         else if (fetched.status instanceof Map) _appStatusSecrets(appIdStr as Integer, fetched, hidden, parsed.settings)
-        if (hidden) result.putAll(_appConfigDisplayMasked(result.findAll { k, v -> !(k in ['settings', 'appState']) }, [names: [], codes: [], texts: hidden], null))
+        if (hidden) result.putAll(_appConfigDisplayMasked(result.findAll { k, v -> !(k in ['settings', 'appState', 'settingsNote', 'settingsRedactionNote', 'pageTextNote', 'note']) }, [names: [], codes: [], texts: hidden], null))
         return result
     }.call(null)
 }
@@ -17375,8 +17382,7 @@ private Object _appConfigDisplayMasked(Object node, Map mask, String key, boolea
 }
 boolean _appConfigChoiceInput(Map field) {
     String type = field.type?.toString()
-    def options = field.options
-    ((options instanceof Collection || options instanceof Map) && !options.isEmpty()) || _nrIsDeviceType(type) || type == 'mode' || field.selected != null
+    type in ['enum', 'mode', 'menu', 'bool'] || _nrIsDeviceType(type) || field.selected != null
 }
 private void _appConfigMaskedLeaves(Object raw, Object masked, Map out, int minLength = 4) {
     if (raw == null || masked == null) return
@@ -17388,9 +17394,19 @@ private void _appConfigMaskedLeaves(Object raw, Object masked, Map out, int minL
     } else if (raw instanceof Map && masked instanceof Map) masked.each { k, v -> _appConfigMaskedLeaves(raw.get(k), v, out, minLength) }
     else if (raw instanceof List && masked instanceof List && raw.size() == masked.size()) for (i in 0..<raw.size()) _appConfigMaskedLeaves(raw.get(i), masked.get(i), out, minLength)
 }
-void _appConfigStoredSecrets(Map stored, Map types, Map hidden) {
+String _appConfigPageSecrets(Integer appId, Map stored, Map types, Map fetched, Map hidden, boolean ruleMachine) {
+    Closure body = { wrapped ->
+        boolean offPage = _redactsCredentials() && stored.any { k, v -> !types.containsKey(k?.toString()) && v instanceof CharSequence && !_appConfigEmptyValue(v) }
+        Map statusTypes = offPage ? _appConfigSettingTypes(appId, fetched) : [:]
+        Map known = (statusTypes ?: [:]) + types
+        _appConfigStoredSecrets(stored.findAll { k, v -> known.containsKey(k?.toString()) || v instanceof CharSequence }, known, hidden, ruleMachine)
+        statusTypes != null ? null : "The types of settings on this app's other pages could not be read from /installedapp/statusJson/${appId}, so a password among them can show in the page text, and a toggle's true or false can read as hidden. Retry for a full check."
+    }
+    body.call(null)
+}
+void _appConfigStoredSecrets(Map stored, Map types, Map hidden, boolean ruleMachine = false) {
     if (!_redactsCredentials()) return
-    stored?.each { k, v -> if (_appConfigIsSecretSetting(k?.toString(), types.get(k?.toString()), v)) _appConfigMaskedLeaves(v, _appConfigRedactedMarker(), hidden, 1) }
+    stored?.each { k, v -> if (_appConfigIsSecretSetting(k?.toString(), types.get(k?.toString()), v, ruleMachine)) _appConfigMaskedLeaves(v, _appConfigRedactedMarker(), hidden, 1) }
 }
 String _appStatusSecrets(Integer appId, Map fetched, Map hidden, Map known = null) {
     if (!_redactsCredentials()) return null
@@ -17402,8 +17418,9 @@ String _appStatusSecrets(Integer appId, Map fetched, Map hidden, Map known = nul
     def rows = fetched.status instanceof Map ? fetched.status.appSettings : null
     if (!(rows instanceof List)) return 'its App Status page carried no settings'
     rows = rows.findAll { it instanceof Map && it.name != null }
+    def type = fetched.status.installedApp?.appType
     _appConfigStoredSecrets(rows.collectEntries { [(it.name.toString()): it.value != null ? it.value : known?.get(it.name.toString())] },
-        rows.collectEntries { [(it.name.toString()): it.type?.toString()] }, hidden)
+        rows.collectEntries { [(it.name.toString()): it.type?.toString()] }, hidden, _rmIsRuleAppType(type?.namespace, type?.name))
     null
 }
 private Map _appConfigErrorMasked(Integer appId, Object error, Map known, Map fetched, Map hidden, boolean rule = false) {
@@ -17425,7 +17442,7 @@ private void _appConfigAttachStatus(Map result, Integer appId, Object fetched = 
         if (status.appStateMissing) result.appStateMissing = true
         List redaction = []
         if (callerClient != null) redaction << "This client's token always reads credential-named appState values, URL secrets inside appState strings and access tokens as redacted, whatever the MCP app's settings say."
-        else if (_redactsCredentials()) redaction << "appState values whose names look like credentials, at any depth, read ${_appConfigRedactedMarker()}, as settings do, and so does a secret-named URL query value or a URL's user:password@ password inside any appState string (every appState row carrying a marker has redacted: true; do not write its value back); turn off Hide passwords and credentials in the MCP app's settings to read them.".toString()
+        else if (_redactsCredentials()) redaction << "appState values whose names look like credentials, at any depth, read ${_appConfigRedactedMarker()}, as settings do, and so does a credential-named URL query value or a URL's user:password@ password inside any appState string (every appState row carrying a marker has redacted: true; do not write its value back); turn off Hide passwords and credentials in the MCP app's settings to read them.".toString()
         List held = callerClient == null ? status.appState.findAll { it.name?.toString() in ['accessToken', 'clientTokens'] }*.name*.toString() : []
         if (held && _redactsAccessTokens()) redaction << "The app's access tokens read as redacted (Hide access tokens is on)."
         else if (held) {
@@ -17493,17 +17510,17 @@ private Map _appConfigInput(Map element, Map field, Object storedSettings) {
     return input
 }
 private Map _appConfigSettingTypes(Integer appId, Map fetched = [:]) {
-    def status
-    try {
-        status = _rmFetchStatusJson(appId)
-        fetched.status = status
-    } catch (Exception e) {
-        fetched.statusError = e
-        mcpLog("warn", "hub-admin", "hub_get_app_config: statusJson read for app ${appId} failed (${e.message}); raw settings withheld")
-        return null
+    if (fetched.status == null && fetched.statusError == null) {
+        try { fetched.status = _rmFetchStatusJson(appId) }
+        catch (Exception e) {
+            fetched.statusError = e
+            mcpLog("warn", "hub-admin", "App Status read for app ${appId} failed (${e.message}); setting types unread")
+        }
     }
+    if (fetched.statusError != null) return null
+    def status = fetched.status
     if (!(status?.appSettings instanceof List)) {
-        mcpLog("warn", "hub-admin", "hub_get_app_config: statusJson for app ${appId} carried no appSettings list; raw settings withheld")
+        mcpLog("warn", "hub-admin", "App Status for app ${appId} carried no appSettings list; setting types unread")
         return null
     }
     Map types = [:]
@@ -19194,7 +19211,7 @@ A transport drop can lose the response while the hub still commits this write; v
                     appId: [type: "string", description: "Installed-app ID (decimal). From hub_list_apps (scope='instances'), hub_list_rules, or the numeric id in the Hubitat UI URL (/installedapp/configure/<id>)."],
                     pageName: [type: "string", description: "The page to read instead of the default page: a page.hrefs[].page name from a page of this app already read."],
                     includeSettings: [type: "boolean", description: "Include the raw app-internal settings key-value map (default false). Set true only for power-user inspection.", default: false],
-                    includeStatus: [type: "boolean", description: "Also return the app's App Status lists: appState (the app's stored state as [{name, value}], credential-named values redacted), eventSubscriptions and scheduledJobs, whose map data is masked by key name and string data shown as stored, a secret URL query value masked (default false). Works with summary=true. Lists too large for one response come back cut, with statusTruncated=true.", default: false],
+                    includeStatus: [type: "boolean", description: "Also return the app's App Status lists: appState (the app's stored state as [{name, value}], credential-named values redacted), eventSubscriptions and scheduledJobs, whose map data is masked by key name and string data shown as stored, a credential-named URL query value masked (default false). Works with summary=true. Lists too large for one response come back cut, with statusTruncated=true.", default: false],
                     summary: [type: "boolean", description: "Fast identity-only read: returns the thin app record (id, name, type, disabled, user) and the type's namespace, no config page; pageName/includeSettings ignored.", default: false]
                 ],
                 required: ["appId"]
@@ -21301,16 +21318,16 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     }
     String mismatch = _rmNativeCopyMismatch(newId, snapshot)
     if (mismatch) {
-        def dropped
-        try { dropped = toolDeleteNativeApp([appId: newId, force: true, confirm: true])?.success == true } catch (Exception dropExc) {
+        String leftOut = _rmRedactedSettings(snapshot).join(', ')
+        boolean keep = leftOut && !exists && mismatch.endsWith('broken')
+        def dropped = false
+        if (!keep) try { dropped = toolDeleteNativeApp([appId: newId, force: true, confirm: true])?.success == true } catch (Exception dropExc) {
             mcpLog("warn", "rm-native", "Restore of app ${savedId}: deleting the mismatched copy ${newId} threw (${dropExc.message})")
-            dropped = false
         }
         def failed = [success: false, type: "rm-rule", ruleId: savedId, originalRuleId: savedId, restoredVia: "nativeImport", backupFile: fileName,
-                      error: "The App Cloner copy of the backup does not match it: ${mismatch}.".toString(),
-                      note: ((dropped ? "The copy was deleted" : "The copy is app ${newId}, left disabled; delete it with hub_delete_native_app") +
-                          (exists ? ", and rule ${savedId} was not changed." : ".") +
-                          (exists ? " Pass preserveRuleId:true to restore by settings replay instead." : "")).toString()]
+                      error: "The App Cloner copy of the backup does not match it: ${mismatch}.${leftOut ? " The backup does not hold the value of ${leftOut}, which can be why." : ''}".toString(),
+                      note: (keep ? "The copy is app ${newId}, left disabled. To complete it, enable it with hub_set_app_disabled(disabled=false), which also lets its triggers run, set ${leftOut} (a setting's number is its action's id) with hub_set_rule(operation:'form') from page selectActions or in the Hubitat UI (operation:'update' refuses a broken rule), then check its health with hub_get_rule. Do not retry the restore, which would create another copy." : (dropped ? "The copy was deleted" : "The copy is app ${newId}, left disabled; delete it with hub_delete_native_app") +
+                          (exists ? ", and rule ${savedId} was not changed. Pass preserveRuleId:true to restore by settings replay instead." : ".")).toString()]
         if (!dropped) { failed.partial = true; failed.importedAppId = newId }
         return failed
     }
@@ -23770,9 +23787,11 @@ Map _rmBackupRuleSnapshot(Integer ruleId, String reason, boolean requireNativeEx
 }
 private Set _rmRedactSnapshotPasswords(Map config, Map status, Map hidden = [:]) {
     Set names = [] as Set
+    def type = config?.app?.appType instanceof Map ? config.app.appType : status?.installedApp?.appType
+    boolean rm = _rmIsRuleAppType(type?.namespace, type?.name)
     String marker = _appConfigRedactedMarker()
     if (status?.appSettings instanceof List) status.appSettings.each { row ->
-        if (row instanceof Map && row.name && (row.type?.toString() == 'password' || _appConfigIsSecretSetting(row.name, row.type, row.value))) {
+        if (row instanceof Map && row.name && (row.type?.toString() == 'password' || _appConfigIsSecretSetting(row.name, row.type, row.value, rm))) {
             names << row.name.toString()
             _appConfigMaskedLeaves(row.value, marker, hidden, 1)
             row.value = null
@@ -23781,7 +23800,7 @@ private Set _rmRedactSnapshotPasswords(Map config, Map status, Map hidden = [:])
     (config?.configPage?.sections ?: []).each { section ->
         (section instanceof Map && section.input instanceof List ? section.input : []).each { input ->
             if (input instanceof Map && input.name && (input.type?.toString() == 'password' || input.name.toString() in names ||
-                    _appConfigIsSecretSetting(input.name, input.type, input.value != null ? input.value : input.defaultValue))) {
+                    _appConfigIsSecretSetting(input.name, input.type, input.value != null ? input.value : input.defaultValue, rm))) {
                 names << input.name.toString()
                 ['value', 'defaultValue'].each { key -> if (input.containsKey(key)) { _appConfigMaskedLeaves(input.get(key), marker, hidden, 1); input.put(key, null) } }
             }
@@ -23811,7 +23830,7 @@ private String _rmRedactExportSecrets(String nativeExport, Set names) {
     boolean changed = false
     ((payload instanceof Map && payload.appData instanceof Map) ? payload.appData.values() : []).each { data ->
         (data instanceof Map && data.appSettings instanceof List ? data.appSettings : []).each { row ->
-            if (row instanceof Map && row.name && (row.type?.toString() == 'password' || _appConfigIsSecretSetting(row.name.toString(), row.type?.toString(), row.value))) {
+            if (row instanceof Map && row.name && row.type?.toString() == 'password') {
                 names << row.name.toString()
                 if (row.value != null) { row.value = null; changed = true }
             }
@@ -25401,8 +25420,9 @@ private void _nrValidateInput(Map field, Object value, boolean allowClear = fals
     if (values.any { !(it instanceof String || it instanceof Number || it instanceof Boolean) }) throw new IllegalArgumentException("Scalar values are required for ${field.name}")
     if (field.required && (!values || values.any { it.toString() == '' })) throw new IllegalArgumentException("Required field: ${field.name}")
     boolean device = _nrIsDeviceType(field.type)
-    List options = device ? _nrDeviceChoices(field).collect { it.id.toString() } : (field.containsKey('optionKeys') ? field.optionKeys : _nrChoiceKeys(field.options))
-    if ((device || field.type in ['enum', 'mode', 'menu']) && options == null) throw new IllegalArgumentException("Native choices are unavailable for ${field.name}")
+    boolean choice = field.type in ['enum', 'mode', 'menu']
+    List options = device ? _nrDeviceChoices(field).collect { it.id.toString() } : (!choice ? null : (field.containsKey('optionKeys') ? field.optionKeys : _nrChoiceKeys(field.options)))
+    if ((device || choice) && options == null) throw new IllegalArgumentException("Native choices are unavailable for ${field.name}")
     if (options != null && values.any { !(allowClear && it.toString() == '') && !(it.toString() in options) }) throw new IllegalArgumentException("Invalid native choice for ${field.name}")
     _nrValidateScalar(field, value, allowClear)
     boolean clearing = allowClear && value.toString() == ''
@@ -26149,14 +26169,14 @@ private Boolean _ndNativeFlag(Map health, String name) {
     if (!health.containsKey(name)) return false
     _appStateFlag(health.get(name))
 }
-private List _ndSettings(Long id, Map out = null) {
+private List _ndSettings(Long id, Map out = null, boolean ruleMachine = false) {
     def response = _ndJson(hubInternalGet("/installedapp/settings/${id}"))
     if (!(response instanceof Map) || !(response.settings instanceof List)) throw new IllegalStateException('Native settings are unavailable')
     if (response.settings.any { !(it instanceof Map) || !(it.name instanceof String) }) throw new IllegalStateException('Unexpected native setting row')
     Map lock = _ruleLockParams(response.settings.collectEntries { [(it.name): it.value] })
     if (out != null) out.lock = lock
     response.settings.collect { row ->
-        boolean secret = _redactsCredentials() && (row.type == 'password' || _appConfigIsSecretSetting(row.name, row.type, row.value) || row.name in lock.names)
+        boolean secret = _redactsCredentials() && (row.type == 'password' || _appConfigIsSecretSetting(row.name, row.type, row.value, ruleMachine) || row.name in lock.names)
         def setting = [name: row.name, type: row.type, multiple: row.multiple, value: secret ? null : _ruleSecretsMasked(row.value, lock), deviceIds: row.deviceList instanceof Map ? row.deviceList.keySet().collect { it.toString() }.sort() : null]
         if (!secret && _redactsAccessTokens() && row.name ==~ /(?i)access_?token/ && row.value instanceof CharSequence) setting.value = _accessTokenRedactedMarker()
         else if (!secret && _redactsAccessTokens() && setting.value instanceof CharSequence) setting.value = _redactAccessTokens(setting.value)
@@ -26292,7 +26312,7 @@ Map toolGetRuleDocument(Map args, Object health = null, Map lock = null) {
         body.call(null)
         Map settingsRead = [:]
         if ('settings' in sections) {
-            try { document.settings = _ndSettings(id, settingsRead) }
+            try { document.settings = _ndSettings(id, settingsRead, true) }
             catch (Exception settingsFailure) {
                 String why = (settingsFailure.message ?: settingsFailure.toString()).toString()
                 return [success: false, health: document.health, ruleId: id, settings: null, settingsError: why, error: "Rule ${id} could not be read: ${why}".toString(),
@@ -27023,13 +27043,13 @@ Typed fields use exact native names containing # for the allocated ID, for examp
 
 Example changes: [{part:"action",value:{type:"messageActs",subtype:"getLogMsg",fields:[{name:"logmsg.#",type:"textarea",value:"Document action"}]}}]. Writes render the native trigger/action/main pages, check health, submit native Done, and read subscriptions plus a fresh document (without health: the write's own checks stand for it); a document too large to send with the result is left out (documentOmitted:true), so read it by section, and a receipt still too large keeps each change's part and success and counts the subscriptions and jobs (trimmed says so). These pages can mutate native state; a document read renders none of them.
 
-A read and a write's per-change results mask secrets as hub_get_rule does (a secret URL parameter, a lock code; no redacted flag on the sections; lockCodesNote and <section>Error as there). When a write's per-change results cannot be masked, each keeps only its part and success and resultsNote says why; the write's verdict and backup stand, so read the rule with hub_get_rule for its rows. A field or variable value that contains a marker from such a read, whole or inside a URL, is refused before anything is written: send the real value, or leave the field or variable out to keep the stored one.
+A read and a write's per-change results mask secrets as hub_get_rule does (a credential-named URL parameter, a lock code; no redacted flag on the sections; lockCodesNote and <section>Error as there). When a write's per-change results cannot be masked, each keeps only its part and success and resultsNote says why; the write's verdict and backup stand, so read the rule with hub_get_rule for its rows. A field or variable value that contains a marker from such a read, whole or inside a URL, is refused before anything is written: send the real value, or leave the field or variable out to keep the stored one.
 
 ## Native Rule Forms
 
 hub_set_rule(operation:"form",ruleId,args:{steps:[{kind:"open"}]},confirm:true) operates an enabled Rule-5.1 or Button Rule-5.1 rule, or its Rule Machine parent; hub_set_native_app(operation:"form",appId,...) runs the same steps, with the same keys, on any other classic app. Read action variants, input names and option values from the returned forms instead of guessing them. Even open renders execute app code and can change state or cause side effects. An open's optional page names a registered native page, and from names the page that links to it, so a sub-page opened directly offers its Done back to that parent. Follow returned controls for page parameters and breadcrumbs. A create_child control creates the parent's native child type, returns createdAppId and closes the parent context; open the child separately to configure it. Apps are deleted with hub_delete_native_app.
 
-Submit with {kind:"submit",expectPage:"last returned page",fields:{"native field name":value},activate:"returned controlId"}; without activate it saves the fields and refreshes the page. Control IDs tell apart native buttons that share a name, such as editing and deleting the same variable. Form results mask the page much as hub_get_app_config does. With Hide passwords and credentials on (the default), password-typed fields and fields whose names look like credentials (API keys, tokens, passwords, PINs, lock codes) read the same marker, and so do, in field values, option and device labels, control titles, messages, unsupported entries and a failed step's error, a secret-named URL parameter, a URL's user:password@ password, a lock-code action's parameters, a rule's credential-named local variable values and the stored value of a password or credential-named field on the page wherever else the page prints it; with it off they read as stored, except for a per-client token. Unlike hub_get_app_config, a form does not search the page text for settings that are not on the page or for App Status values other than a rule's locals. Access tokens, an accessToken local's value included, follow Hide access tokens. A field whose value carries a marker has redacted:true. When a rule's local variables cannot be read the form still returns, and localVariablesError says their values are not masked in the page text. A field value that contains a marker, whole or inside a URL, is refused: send the real value, or omit the field to keep the stored one. A page with both a next page and a done page renders its Done as the _action_done control, which the hub answers by saving the page and rendering that same page again. An app without pages also shows the hub's default fields, label (the app's name) and mode[mode] (a list of mode IDs from its options), and a page's own label and mode elements are the same two fields; the hub does not always keep the label posted with mode[mode], so after such a submit the label is checked and posted again on its own when the hub put back an older one (labelRestored). Native enum keys, device IDs, booleans and single/multiple cardinality are checked before the request. A file-text input takes the file's text, not a path. Each submit posts the supplied settings and, as the browser does, the shown default of every other input with no stored value; a password's default is never posted, and page code can still change its own settings. args.optionsFor:["field name"] expands a device field's choices on the final returned page and, on a compact page, keeps any named field's whole option list. args.controlsFor:["controlId"] keeps each named control whole (its full title, kind and flags) in a reply shortened to fit the response limit.
+Submit with {kind:"submit",expectPage:"last returned page",fields:{"native field name":value},activate:"returned controlId"}; without activate it saves the fields and refreshes the page. Control IDs tell apart native buttons that share a name, such as editing and deleting the same variable. Form results mask the page much as hub_get_app_config does. With Hide passwords and credentials on (the default), password-typed fields and, outside a Rule Machine rule or Button Rule, text or number fields whose names look like credentials (API keys, tokens, passwords, PINs, lock codes) read the same marker (a toggle or picker reads as stored), and so do, in field values (not a choice field's option keys, which are sent back as they are), option and device labels, control titles, messages, unsupported entries and a failed step's error, a credential-named URL parameter, a URL's user:password@ password, a lock-code action's parameters, a rule's credential-named local variable values and the stored value of any such field, on this page or another of the app's pages, wherever else the page prints it (a value under four characters only where it stands as a whole word, and a local's value that short not at all); with it off they read as stored, except for a per-client token. Unlike hub_get_app_config, a form does not search the page text for App Status values other than a rule's locals. Access tokens, an accessToken local's value included, follow Hide access tokens. A field whose value carries a marker has redacted:true. When a rule's local variables cannot be read the form still returns, and localVariablesError says their values are not masked in the page text. A field value that contains a marker, whole or inside a URL, is refused: send the real value, or omit the field to keep the stored one. A page with both a next page and a done page renders its Done as the _action_done control, which the hub answers by saving the page and rendering that same page again. An app without pages also shows the hub's default fields, label (the app's name) and mode[mode] (a list of mode IDs from its options), and a page's own label and mode elements are the same two fields; the hub does not always keep the label posted with mode[mode], so after such a submit the label is checked and posted again on its own when the hub put back an older one (labelRestored). Native enum keys, device IDs, booleans and single/multiple cardinality are checked before the request. A file-text input takes the file's text, not a path. Each submit posts the supplied settings and, as the browser does, the shown default of every other input with no stored value; a password's default is never posted, and page code can still change its own settings. args.optionsFor:["field name"] expands a device field's choices on the final returned page and, on a compact page, keeps any named field's whole option list. args.controlsFor:["controlId"] keeps each named control whole (its full title, kind and flags) in a reply shortened to fit the response limit.
 
 A batch holds 1 through 16 steps, each using the form the step before it returned, so dependent fields require another submit after they appear. A button handler runs before its step's fields are saved, as in the browser: submit the fields it needs in an earlier step. A button without submitOnChange reloads and needs a separate field submission.
 
@@ -27177,7 +27197,12 @@ private void _nfHtml(String html, Map controls, List unsupported) {
 private void _nfControl(Map controls, Map control) {
     String key = [control.name, control.value ?: '', control.stateAttribute ?: ''].collect { _nfEncode(it) }.join('|')
     control.controlId = key
-    if (controls.containsKey(key) && controls[key] != control) throw new IllegalStateException('Native form contains ambiguous controls')
+    Map known = controls[key]
+    if (known != null && control.kind == 'button' && known.kind == 'button' && known.findAll { it.key != 'title' } == control.findAll { it.key != 'title' }) {
+        if (control.title && !" / ${known.title} / ".contains(" / ${control.title} / ")) known.title = [known.title, control.title].findAll().join(' / ')
+        return
+    }
+    if (known != null && known != control) throw new IllegalStateException('Native form contains ambiguous controls')
     controls.put(key, control)
 }
 private Object _nfAppValue(Map model, boolean mode) {
@@ -27234,7 +27259,7 @@ private void _nfWalk(Object node, Map fields, Map controls, List messages, List 
                     checks.put(name, [type: type, range: field.range, pattern: node.pattern])
                     storedValue.put(name, current)
                     List problems = _uiNavigationViolations(checks, storedValue)
-                    if (problems) field.navProblem = _appConfigIsSecretSetting(name, type, current) ? 'the stored value fails the page check' : problems[0].problem.toString().take(200)
+                    if (problems) field.navProblem = _appConfigIsSecretSetting(name, type, current, _nfRuleMachine(model)) ? 'the stored value fails the page check' : problems[0].problem.toString().take(200)
                 }
                 field.options = _nfOptions(type == 'mode' ? model.modeMap : node.options)
                 if (device) {
@@ -27267,7 +27292,12 @@ private void _nfWalk(Object node, Map fields, Map controls, List messages, List 
     }
     body.call(null)
 }
+private boolean _nfRuleMachine(Map model) {
+    def type = model?.app?.appType instanceof Map ? model.app.appType : [:]
+    [type.name, model?.app?.name].any { _rmIsRuleAppType(type.namespace, it) }
+}
 private Map _nfContext(Long id, Map model, String from = null) {
+    Closure body = { wrapped ->
     if (model.app?.id?.toString() != id.toString() || !(model.configPage instanceof Map)) throw new IllegalStateException('Native response does not identify the requested app and classic form')
     Map page = model.configPage
     Map fields = [:], controls = [:]
@@ -27294,8 +27324,10 @@ private Map _nfContext(Long id, Map model, String from = null) {
     if (model.cancelButton != null) envelope._cancellable = model.cancelButton
     if (model.paramsForPage instanceof Map) envelope.paramsForPage = _nfEncode(groovy.json.JsonOutput.toJson(model.paramsForPage))
     Map context = [appId: id, page: [name: page.name ?: '', title: _nfText(page.title)], fields: fields, controls: controls, messages: messages.unique(),
-                   unsupported: unsupported.unique(), envelope: envelope, expires: now() + 300000L]
+                   unsupported: unsupported.unique(), envelope: envelope, expires: now() + 300000L, ruleMachine: _nfRuleMachine(model)]
     context
+    }
+    body.call(null)
 }
 private String _nfReloadPath(Long id, Map context) {
     def crumbs = new groovy.json.JsonSlurper().parseText(java.net.URLDecoder.decode(context.envelope.pageBreadcrumbs.toString(), 'UTF-8'))
@@ -27416,7 +27448,7 @@ private Map _nfPublic(Map context, List optionsFor) {
         ['device', 'ignore', 'capability', 'present', 'defaultValue', 'appField', 'sidecars', 'hubDefault', 'navProblem'].each { result.remove(it) }
         if (field.type == 'password' && _redactsCredentials()) result.redacted = true
         else if (field.name ==~ /(?i)access_?token/ && result.value instanceof CharSequence && result.value && _redactsAccessTokens()) { result.value = _accessTokenRedactedMarker(); result.redacted = true }
-        else if (_appConfigMasksSetting(field.name, field.type, result.value)) { result.value = _appConfigRedactedMarker(); result.redacted = true }
+        else if (_appConfigMasksSetting(field.name, field.type, result.value, context.ruleMachine == true)) { result.value = _appConfigRedactedMarker(); result.redacted = true }
         if (field.device && field.name in optionsFor) result.options = _nfDevices(field)
         if (field.device) result.optionsAvailable = true
         result
@@ -27435,8 +27467,9 @@ void _nfLocalSecrets(Long id, Map hidden) {
     }
 }
 private Map _nfPageMask(Long id, def nativeApp, Map lock, Map context, Map stored = null) {
-    Map hidden = [:]
+    Map hidden = [:], fetched = [:]
     String unread = null
+    boolean rm = context?.containsKey('ruleMachine') ? context.ruleMachine == true : _rmIsRuleAppType(nativeApp?.appType?.namespace, nativeApp?.appType?.name)
     if (_rmIsEditableRuleType(nativeApp?.appType?.namespace, nativeApp?.appType?.name)) {
         try { _nfLocalSecrets(id, hidden) }
         catch (Exception failure) {
@@ -27446,14 +27479,14 @@ private Map _nfPageMask(Long id, def nativeApp, Map lock, Map context, Map store
     }
     Map fields = context?.get('fields') instanceof Map ? context.get('fields') : [:]
     fields.values().each { Map field ->
-        if (_appConfigMasksSetting(field.name, field.type, field.value)) _appConfigMaskedLeaves(field.value, _appConfigRedactedMarker(), hidden, 1)
+        if (_appConfigMasksSetting(field.name, field.type, field.value, rm)) _appConfigMaskedLeaves(field.value, _appConfigRedactedMarker(), hidden, 1)
     }
-    _appConfigStoredSecrets(stored?.findAll { k, v -> fields.containsKey(k?.toString()) }, fields.collectEntries { k, f -> [(k): f.type] }, hidden)
-    [mask: (lock ?: [names: [], codes: []]) + [texts: hidden], unread: unread]
+    String unchecked = stored == null ? null : _appConfigPageSecrets(id as Integer, stored, fields.collectEntries { k, f -> [(k): f.type] }, fetched, hidden, rm)
+    [mask: (lock ?: [names: [], codes: []]) + [texts: hidden], unread: unread, unchecked: unchecked, fetched: fetched]
 }
-Map _nfFailureMask(Long id, Map mask, Map known = null) {
+Map _nfFailureMask(Long id, Map mask, Map known = null, Map fetched = [:]) {
     Map hidden = [:] + (mask.texts ?: [:])
-    String unread = _appStatusSecrets(id as Integer, [:], hidden, known)
+    String unread = _appStatusSecrets(id as Integer, fetched, hidden, known)
     if (unread) mcpLog('warn', 'rm-native', "app ${id}: stored secrets could not be checked against a failure's text (${unread})")
     [mask: mask + [texts: hidden], unread: unread]
 }
@@ -27461,28 +27494,31 @@ String _nfUncheckedNote(String unread) {
     "Stored secrets could not be checked against this error text (App Status unreadable: ${unread}), so only URL secrets and lock codes are masked in it; retry for a fully masked error.".toString()
 }
 Map _nfFailureLogged(Long id, String what, Throwable failure, Map lock = null, boolean locals = false, boolean always = false) {
-    String error
-    Map mask = null
-    String unread = null
-    try {
-        Map hidden = [:]
-        if (id != null && locals) {
-            try { _nfLocalSecrets(id, hidden) }
-            catch (Exception unreadLocals) { mcpLog('warn', 'rm-native', "app ${id}: local variables unreadable (${unreadLocals.message}); the failure's text not checked for them") }
+    Closure body = { wrapped ->
+        String error
+        Map mask = null
+        String unread = null
+        try {
+            Map hidden = [:]
+            if (id != null && locals) {
+                try { _nfLocalSecrets(id, hidden) }
+                catch (Exception unreadLocals) { mcpLog('warn', 'rm-native', "app ${id}: local variables unreadable (${unreadLocals.message}); the failure's text not checked for them") }
+            }
+            mask = (lock ?: [names: [], codes: []]) + [texts: hidden]
+            if (id != null && (always || failure.message?.contains('Native form reported an error'))) {
+                Map checked = _nfFailureMask(id, mask)
+                mask = checked.mask
+                unread = checked.unread
+            }
+            error = failure.message == null ? null : _ruleSecretsMasked(failure.message.toString(), mask)
+        } catch (Exception unmasked) {
+            mask = null
+            error = "The operation failed, and its error text could not be masked (${unmasked.class.name}), so it is left out.".toString()
         }
-        mask = (lock ?: [names: [], codes: []]) + [texts: hidden]
-        if (id != null && (always || failure.message?.contains('Native form reported an error'))) {
-            Map checked = _nfFailureMask(id, mask)
-            mask = checked.mask
-            unread = checked.unread
-        }
-        error = failure.message == null ? null : _ruleSecretsMasked(failure.message.toString(), mask)
-    } catch (Exception unmasked) {
-        mask = null
-        error = "The operation failed, and its error text could not be masked (${unmasked.class.name}), so it is left out.".toString()
+        _nfLogFailure("${what}: ${error}".toString(), failure, mask)
+        [error: error] + (unread ? [unchecked: _nfUncheckedNote(unread)] : [:])
     }
-    _nfLogFailure("${what}: ${error}".toString(), failure, mask)
-    [error: error] + (unread ? [unchecked: _nfUncheckedNote(unread)] : [:])
+    body.call(null)
 }
 void _nfLogFailure(String message, Throwable failure, Map mask) {
     String stack
@@ -27505,6 +27541,7 @@ private String _nfFrames(Throwable failure) {
 private Map _nfMaskPage(Map pub, Map pageMask) {
     Map mask = pageMask.mask
     if (pageMask.unread) pub.localVariablesError = "The rule's local variables could not be read (${pageMask.unread}), so a credential-named local's value is not masked where the page prints it.".toString()
+    if (pageMask.unchecked) pub.pageTextNote = pageMask.unchecked
     Closure scrub = { Map row, List keys -> row + _ruleSecretsMasked(row.findAll { k, v -> k in keys || k == 'name' }, mask).findAll { k, v -> k != 'name' } }
     pub.put('fields', pub.get('fields').collect { Map field ->
         Map out = scrub(field, _appConfigChoiceInput(field) ? ['title', 'description'] : ['title', 'description', 'value'])
@@ -27905,9 +27942,10 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
         String unread = null
         Map mask = null
         try {
-            mask = _nfPageMask(id, nativeApp, pageLock, context, pageSettings).mask
+            Map pageMask = _nfPageMask(id, nativeApp, pageLock, context, pageSettings)
+            mask = pageMask.mask
             if (failure.message?.contains('Native form reported an error')) {
-                Map checked = _nfFailureMask(id, mask, pageSettings)
+                Map checked = _nfFailureMask(id, mask, pageSettings, pageMask.fetched)
                 mask = checked.mask
                 unread = checked.unread
             }
@@ -28605,7 +28643,7 @@ def advancedOverridesPage() {
         }
         section("Passwords and credentials in responses") {
             input "redactCredentials", "bool", title: "Hide passwords and credentials in MCP responses",
-                  description: "ON (default): password settings, and app, device and rule values whose names look like credentials (apiKey, brokerPassword, lockCode, alarmPin), read back hidden; the setting is still listed and can still be written. OFF: they are returned as stored. Per-client tokens always see them hidden. File Manager backups leave out password and credential-named settings either way.",
+                  description: "ON (default): password settings, and app and device values and a rule's local variables whose names look like credentials (apiKey, brokerPassword, lockCode, alarmPin), read back hidden. This is best effort: a secret under an ordinary name is not recognised, and a harmless value that matches a hidden one can be hidden too. A hidden setting is still listed and can still be written. OFF: they are returned as stored. Per-client tokens always see them hidden. File Manager backups leave out passwords and, except in a Rule Machine rule or Button Rule, credential-named text or number settings either way.",
                   defaultValue: true
         }
         section("Native app edit backups") {
@@ -31800,15 +31838,15 @@ private boolean _isRedactionMarker(value) {
     if (value instanceof Collection) return value.any { _isRedactionMarker(it) }
     value instanceof CharSequence && (value.toString().contains(_appConfigRedactedMarker()) || value.toString().contains(_accessTokenRedactedMarker()))
 }
-private boolean _appConfigMasksSetting(name, type, value) { _redactsCredentials() && _appConfigIsSecretSetting(name, type, value) }
-private boolean _appConfigIsSecretSetting(name, type, value) {
+private boolean _appConfigMasksSetting(name, type, value, boolean ruleMachine = false) { _redactsCredentials() && _appConfigIsSecretSetting(name, type, value, ruleMachine) }
+private boolean _appConfigIsSecretSetting(name, type, value, boolean ruleMachine = false) {
     if (_appConfigEmptyValue(value)) return false
     String t = type?.toString()
     if (t == "password") return true
     if (value instanceof Boolean) return false
     if (t && (t in ["bool", "boolean", "enum", "mode", "time", "date", "button", "href", "hub", "icon", "color"] ||
               t.startsWith("capability") || t.startsWith("device"))) return false
-    return _appConfigSecretName(name)
+    return !ruleMachine && _appConfigSecretName(name)
 }
 private boolean _appConfigEmptyValue(value) {
     if (value == null) return true
@@ -35374,6 +35412,7 @@ Map _appStatusRead(Integer appId, Object fetched = null) {
     boolean settingsMalformed = !(status.appSettings instanceof List)
     sections.appSettings = settingsMalformed ? null : status.appSettings
     boolean maskTokens = _redactsAccessTokens()
+    boolean rm = _rmIsRuleAppType(status.installedApp?.appType?.namespace, status.installedApp?.appType?.name)
     [appStateMissing: rawState == null, appSettingsMalformed: settingsMalformed, appState: appState.findAll { it instanceof Map }.collect { row ->
         String key = row.name?.toString()
         def value = _appStateMasked(key, row.value)
@@ -35382,17 +35421,17 @@ Map _appStatusRead(Integer appId, Object fetched = null) {
         masked == row.value ? [name: row.name, value: masked] : [name: row.name, value: masked, redacted: true]
      }] + _appStatusLists(sections.eventSubscriptions, sections.scheduledJobs) + [
      appSettings: (sections.appSettings ?: []).findAll { it instanceof Map }.collect { row ->
-        [name: row.name?.toString(), type: row.type?.toString(), value: _appStateMasked(row.name?.toString(), row.value, row.type?.toString())]
+        [name: row.name?.toString(), type: row.type?.toString(), value: _appStateMasked(row.name?.toString(), row.value, row.type?.toString(), null, rm)]
      },
      installedApp: [label: status.installedApp?.label?.toString(), disabled: status.installedApp?.disabled,
                     typeName: status.installedApp?.appType?.name?.toString(), namespace: status.installedApp?.appType?.namespace?.toString()]]
 }
-private Object _appStateMasked(String name, Object value, String type = null, String parent = null) {
-    boolean secret = _appConfigMasksSetting(name, type, value) || (parent != null && _appConfigMasksSetting("${parent} ${name}".toString(), type, value))
+private Object _appStateMasked(String name, Object value, String type = null, String parent = null, boolean ruleMachine = false) {
+    boolean secret = _appConfigMasksSetting(name, type, value, ruleMachine) || (parent != null && _appConfigMasksSetting("${parent} ${name}".toString(), type, value))
     if (secret) return _appConfigRedactedMarker()
     String row = value instanceof Map && value.name instanceof CharSequence && value.containsKey('value') ? value.name.toString() : null
     if (value instanceof Map) return value.collectEntries { k, v -> [(k): k == 'value' && row != null ? _appStateMasked(row, v) : _appStateMasked(k?.toString(), v, null, name)] }
-    if (value instanceof List) return value.collect { item -> _appStateMasked(name, item, null, parent) }
+    if (value instanceof List) return value.collect { item -> _appStateMasked(name, item, null, parent, ruleMachine) }
     value
 }
 private Map _appStatusLists(Object subscriptions, Object jobs) {
@@ -35427,8 +35466,7 @@ private Object _ruleSecretsMasked(Object value, Map lock) {
             int pos = 0
             while (pos < text.length() && pair.find(pos)) {
                 String name = pair.group(2)
-                boolean secret = !(name ==~ /(?i)access_?token/) && (_appConfigSecretName(name) ||
-                    (lock.nameTestOnly != true && name ==~ /(?i)(?:[\w.\-]*[_.\-])?(?:api_?key|key|token|secret|pass|passwd|password|pwd|auth|sig|signature|pin)/))
+                boolean secret = _appConfigSecretName(name)
                 int from = pair.start(3)
                 String already = secret ? [marker, tokenMarker].find { m -> text.startsWith(m, from) && (from + m.length() == text.length() || "&\t\n\r \"'<>#".indexOf((int) text.charAt(from + m.length())) >= 0) } : null
                 int end = !secret ? pair.end() : already ? from + already.length() : text.length()
@@ -36031,7 +36069,7 @@ private Map _rmForceDeleteApp(Integer appId) {
     return resp
 }
 def currentVersion() {
-    return "5.4.7"
+    return "5.4.8"
 }
 def hubBpsGuideKey(String section, Long atMs = null) {
     long bucket = ((atMs != null ? atMs : now()) as long).intdiv(3600000L)
@@ -36729,7 +36767,7 @@ MCP-managed virtual devices:
 
 Call `hub_get_device(deviceId=..., mode="configuration")` before an update. `editableFields` has one entry per `fields` name: its `name`, `type`, `minimum`/`maximum` for integers, `options` (or an `optionsReference` lookup, which may be paged: follow its `nextCursor`, or narrow it with `nameFilter` where the tool takes one) where the page offers choices, the current `value`, `writable` with a `reason` when this device does not offer it, and `requiresConfirmation` when it needs confirm=true. An unset field and one saved as null both read `value: null`. `preferences` lists the driver's declared preferences with type, options, range, default and saved value; `valueStatus` tells `stored` from `unset`, and a driver default does not prove the setting was saved. `deviceInfo` carries the driver identity; `preferenceRead` and `deviceInfoRead` give each read's status. Use `mode="details"` with optional `sections` for wider inspection.
 
-Details mode does not inline event or log history; it points to the read tools for them. With Hide passwords and credentials on (the default), password preferences and credential-named values read `***redacted (password)***`. So do a URL query, matrix (`;`) or fragment (`#`) parameter whose name looks like a credential as a setting name would (a bare `key` or a hardware pin such as `led_pin` does not) and the password in a URL's `user:password@` part (one holding a raw `/` cannot be told from the path and is not masked), inside any value; a URL's `access_token=` or `accessToken=` follows Hide access tokens instead. This holds in every mode, in device, app and location event rows, in hub_list_devices states, notes and the context summary, in `waitFor.finalValue`, and in hub_update_device's results. A device's name and label are not values: they are shown as stored everywhere, hub_update_device's `device` field included. A hub_update_device change or read-back error that shows a masked value, a whole credential-named one included, says `secret parts masked`. hub_update_device refuses a field, data value or preference that contains a redaction marker (either marker). Missing or unrecognized native data is reported as partial or unavailable. It never proves the device has no settings. `driverSource` gives a ready hub_get_source call when a user driver resolves to exactly one driver. Otherwise it gives the hub_list_drivers lookup and the reason. Built-in driver source is not available. Driver source can show more declarations, but it never shows the device's saved preference values. Every mode is read-only (it is also in hub_read_devices), and device authorization still applies.
+Details mode does not inline event or log history; it points to the read tools for them. With Hide passwords and credentials on (the default), password preferences and credential-named values read `***redacted (password)***` (a toggle preference reads as stored). So do a URL query, matrix (`;`) or fragment (`#`) parameter whose name looks like a credential as a setting name would (a bare `key` or a hardware pin such as `led_pin` does not) and the password in a URL's `user:password@` part (one holding a raw `/` cannot be told from the path and is not masked), inside any value; a URL's `access_token=` or `accessToken=` follows Hide access tokens instead. This holds in every mode, in device, app and location event rows, in hub_list_devices states, notes and the context summary, in `waitFor.finalValue`, and in hub_update_device's results. A device's name and label are not values: they are shown as stored everywhere, hub_update_device's `device` field included. A hub_update_device change or read-back error that shows a masked value, a whole credential-named one included, says `secret parts masked`. hub_update_device refuses a field, data value or preference that contains a redaction marker (either marker). Missing or unrecognized native data is reported as partial or unavailable. It never proves the device has no settings. `driverSource` gives a ready hub_get_source call when a user driver resolves to exactly one driver. Otherwise it gives the hub_list_drivers lookup and the reason. Built-in driver source is not available. Driver source can show more declarations, but it never shows the device's saved preference values. Every mode is read-only (it is also in hub_read_devices), and device authorization still applies.
 
 For smaller expanded reads, pass `fields=[]` to discover `availableFields`, then select exact names. Configuration selection applies to preference names, editable property names and device-info keys. Details selection applies to section keys; attributes also accepts an individual attribute name. Commands and jobs use the row indices returned by `availableFields`, so duplicate or unnamed rows remain selectable. Omitting `fields` retains the full selected sections.
 Examples: `fields=["txtEnable"]` in configuration mode, or `sections=["state"], fields=["lastRefresh"]` in details mode.
@@ -36891,7 +36929,7 @@ Duplicates an existing MCP custom-engine rule into a new, independent rule with 
 ### Rule Backups (Automatic)
 - With `backupBeforeRuleEdits` enabled (default), hub_set_rule takes one fresh snapshot before an update batch and one before a native rule form workflow. Subsequent submissions in that workflow reuse its snapshot. Snapshot failure prevents the edit. Creating a new rule or navigating its parent does not have a previous child rule to restore.
 - hub_set_native_app updates and form workflows on other classic apps take one baseline snapshot first while `backupBeforeRuleEdits` is on, reused for the same app for one hour unless `backupEveryRuleWrite` is on, which takes a fresh snapshot before every edit. Its creates take none; a button_rule create takes one of its Button Controller.
-- Password-typed and credential-named settings are not stored in pre-write snapshots, whatever Hide passwords and credentials says: the snapshot lists them in `redactedSettings`, and their values read `***redacted (password)***` where the stored configure page's titles, descriptions, paragraphs, text and links print them, and in another app's stored state, event subscriptions and scheduled jobs. Restore replays settings, so a non-secret setting whose value repeats a password keeps it; a Rule Machine or Button Rule's state and its App Cloner export (whose secret settings are still nulled) are not text-masked. This masking is best effort: it does not cover an app that prints, stores or defaults its own password in other places. A restore leaves a live password unchanged (`passwordsKept`); an app recreated by restore needs them re-entered in the native UI (`passwordsToReenter`); when the restored app's settings cannot be read to confirm them, they are listed in `passwordsUnverified`.
+- Password-typed settings and credential-named text or number settings are not stored in pre-write snapshots, whatever Hide passwords and credentials says: the snapshot lists them in `redactedSettings`, and their values read `***redacted (password)***` where the stored configure page's titles, descriptions, paragraphs, text and links print them, and in another app's stored state, event subscriptions and scheduled jobs (a value under four characters only where it stands as a whole word). A Rule Machine rule's or Button Rule's setting names come from the app, so only a password type leaves one out; an older snapshot that lists `valToken.<n>` (a Token action's position) in `redactedSettings` does not hold it, so restoring a deleted rule with that action returns `success: false` and keeps the copy (`importedAppId`), disabled, for the position to be set again with hub_set_rule(operation:'form'). Restore replays settings, so a non-secret setting whose value repeats a password keeps it; a Rule Machine or Button Rule's state and its App Cloner export (whose secret settings are still nulled) are not text-masked. This masking is best effort: it does not cover an app that prints, stores or defaults its own password in other places. A restore leaves a live password unchanged (`passwordsKept`); an app recreated by restore needs them re-entered in the native UI (`passwordsToReenter`); when the restored app's settings cannot be read to confirm them, they are listed in `passwordsUnverified`.
 - hub_delete_custom_rule auto-backs up to File Manager as mcp_rule_backup_<name>_<timestamp>.json
 - Restore via: hub_read_file → hub_import_custom_rule
 - Skip backup: set testRule=true when creating/updating
@@ -37135,8 +37173,8 @@ A single tool can also be switched off under **Advanced: Per-tool Overrides**. A
   - `pageNote` appears when the hub rendered another page than `pageName`: the app reaches that page only through its link, so open it in a form workflow.
   - Each input carries the fields hub_set_native_app(operation='form') returns; a device picker adds `selected`, its devices with labels. `unsupported` lists page parts a form cannot drive, such as a community app's create button. When the page cannot be modelled, `formError` says why: inputs carry no values and there are no controls.
   - `appType.namespace` and `appType.name` name the type; `appType.system` and `appType.menu` are the fields hub_list_apps(scope='types') gives for every type at once.
-  - `includeSettings=true` adds the raw settings map: 500-1000 app-encoded keys on large apps (Room Lighting stores per-device scene levels as `dm~<deviceId>~<scene>`). Secrets read `***redacted (password)***`: every setting the hub types as a password, on any page, and free-text settings with credential-shaped names (password, pass, psw, secret, token, API key, credential, cookie, session, bearer, PIN, lock or alarm code, ...). A secret-named URL query parameter (an HTTP action's `apikey=` or `token=`), the password in a URL's `user:password@` (one holding a raw `/` cannot be told from the path and is not masked) and every parameter of a lock-code custom action (setCode, whose parameters carry the PIN) read the marker too, in the settings and in the page's inputs, links and text (matrix `;` and fragment `#` parameters too); other free-text values are not recognised. OAuth accessToken settings follow the Hide access tokens setting. Page inputs read as in the form tools: a password input carries no value and `redacted: true`; a credential-named input reads the marker. A value masked in `settings`, `appState` or a rule's local variables, and, even without `includeSettings`, the stored value of a secret input on this page or of a credential-named text setting (of every secret setting App Status types when the page errors, `configPageError` included; when App Status cannot be read, `configPageErrorNote` says only URL secrets and lock codes are masked there), is masked wherever the page's display text (link URLs included) prints it too, never in an id or control id, a name, a type, a page name, or the value of an input with options, a device picker or a mode input, which are sent back as they are. A secret setting's value of 1-3 characters masks every standalone occurrence of it in display text (a PIN "13" masks "13" in titles), but not inside a longer word; a shorter `appState` or local-variable value is not searched for. With Hide passwords and credentials turned off in the MCP app's settings they read as stored. When the setting types cannot be read the map is withheld and `settingsNote` says why.
-  - `includeStatus=true` adds the app's App Status lists, for any app and also with `summary=true`: `appState` (the app's stored state as `[{name, value}]`; a community app's working data, a webCoRE piston's definition, logs and trace), `eventSubscriptions` and `scheduledJobs`. With Hide passwords and credentials on, a value whose name looks like a credential (a session cookie included) reads `***redacted (password)***`, also inside nested maps and lists, where a key is judged on its own and after its parent's name (a bare `code` under `lockCodes`) and a `{name, value}` row by its name; in `eventSubscriptions` and `scheduledJobs` map data is masked by key name the same way, while string data (a hub stores `subscriptionData` as a string such as `"3"`) is shown as the hub stores it, except that a secret-named URL query value or a URL's `user:password@` password in it is masked, as in any `appState` string; every `appState` row that carries a marker (by its name, an access token or a URL secret, nested values included) has `redacted: true`, and its value must not be written back; `statusRedactionNote` says so. Access tokens (an `accessToken` entry, each per-client token in `clientTokens`) read `***redacted (access token)***` whenever Hide access tokens is on, and always for a per-client token; `statusRedactionNote` also says whether an app's stored token is shown; for a per-client token it says both are always hidden. A status page that carried no app state reads `appState: []` with `appStateMissing: true`, unlike an app whose state is empty. When the lists would push the response past the size cap (a webCoRE piston's state can), `appState` lists names only with its values omitted, `statusTruncated` is true and `statusTruncatedNote` says what was cut; if that is still too large, `eventSubscriptions` and `scheduledJobs` are cut too, with `eventSubscriptionsTotal` / `scheduledJobsTotal` giving their full counts, and as a last resort `appState` is left out with `appStateTotal` giving its count. When the status page cannot be read the three lists are omitted and `statusNote` says why. hub_get_rule counts a rule's subscriptions and jobs from the same read.
+  - `includeSettings=true` adds the raw settings map: 500-1000 app-encoded keys on large apps (Room Lighting stores per-device scene levels as `dm~<deviceId>~<scene>`). Secrets read `***redacted (password)***`: every setting the hub types as a password, on any page, and free-text settings with credential-shaped names (password, pass, psw, secret, token, API key, credential, cookie, session, bearer, PIN, lock or alarm code, ...). A URL query parameter whose name looks like a credential by the same test (an HTTP action's `apikey=` or `token=`; `key=` or `sig=` reads as stored), the password in a URL's `user:password@` (one holding a raw `/` cannot be told from the path and is not masked) and every parameter of a lock-code custom action (setCode, whose parameters carry the PIN) read the marker too, in the settings and in the page's inputs, links and text (matrix `;` and fragment `#` parameters too); other free-text values are not recognised. OAuth accessToken settings follow the Hide access tokens setting. Page inputs read as in the form tools: a password input carries no value and `redacted: true`; a credential-named text or number input reads the marker, while a toggle or picker reads as stored. A value masked in `settings`, `appState` or a rule's local variables, and, even without `includeSettings`, the stored value of every secret setting, on any of the app's pages (when App Status cannot be read, `pageTextNote`, here and in a form result, says a password another page declares can show, and `configPageErrorNote` that only URL secrets and lock codes are masked in `configPageError`), is masked wherever the page's display text (link URLs included) prints it too, never in an id or control id, a name, a type, a page name, or the value of an input with options, a device picker or a mode input, which are sent back as they are. A secret setting's value of 1-3 characters masks every standalone occurrence of it in display text (a PIN "13" masks "13" in titles), but not inside a longer word; a shorter `appState` or local-variable value is not searched for. Masking is best effort: a secret under an ordinary name can be missed, and harmless text equal to a masked value is masked with it. A credential-named toggle is not a secret and reads as stored, and neither is a Rule Machine rule's or Button Rule's setting by its name, which comes from the app (its password-typed settings, lock-code parameters, URL secrets and credential-named local variables stay masked); another app's credential-named text setting holding `true` or `false` stays masked. With Hide passwords and credentials turned off in the MCP app's settings, secrets read as stored too. When the setting types cannot be read the map is withheld and `settingsNote` says why.
+  - `includeStatus=true` adds the app's App Status lists, for any app and also with `summary=true`: `appState` (the app's stored state as `[{name, value}]`; a community app's working data, a webCoRE piston's definition, logs and trace), `eventSubscriptions` and `scheduledJobs`. With Hide passwords and credentials on, a value whose name looks like a credential (a session cookie included) reads `***redacted (password)***`, also inside nested maps and lists, where a key is judged on its own and after its parent's name (a bare `code` under `lockCodes`) and a `{name, value}` row by its name; in `eventSubscriptions` and `scheduledJobs` map data is masked by key name the same way, while string data (a hub stores `subscriptionData` as a string such as `"3"`) is shown as the hub stores it, except that a credential-named URL query value or a URL's `user:password@` password in it is masked, as in any `appState` string; every `appState` row that carries a marker (by its name, an access token or a URL secret, nested values included) has `redacted: true`, and its value must not be written back; `statusRedactionNote` says so. Access tokens (an `accessToken` entry, each per-client token in `clientTokens`) read `***redacted (access token)***` whenever Hide access tokens is on, and always for a per-client token; `statusRedactionNote` also says whether an app's stored token is shown; for a per-client token it says both are always hidden. A status page that carried no app state reads `appState: []` with `appStateMissing: true`, unlike an app whose state is empty. When the lists would push the response past the size cap (a webCoRE piston's state can), `appState` lists names only with its values omitted, `statusTruncated` is true and `statusTruncatedNote` says what was cut; if that is still too large, `eventSubscriptions` and `scheduledJobs` are cut too, with `eventSubscriptionsTotal` / `scheduledJobsTotal` giving their full counts, and as a last resort `appState` is left out with `appStateTotal` giving its count. When the status page cannot be read the three lists are omitted and `statusNote` says why. hub_get_rule counts a rule's subscriptions and jobs from the same read.
   - A type='mode' input's `value` is its stored setting. Day Lights uses ten of them for per-mode levels, gated by `useModeOverrides`; most apps use one as an "only during these modes" restriction.
   - **Mode gating in the built-in apps.** The hub has no "modes in use by" list, so read each app; resolve mode IDs with hub_list_modes.
     - **Notifier** — `modes` (mode ids) on `moreOptions`; restricts.
@@ -37232,7 +37270,7 @@ Every action on a Rule Machine rule clicks the rule's own page button (`runActio
 
 ### hub_get_rule
 
-`hub_get_rule(ruleId, sections?, cursor?, limit?)` reads one Rule Machine rule, Button Rule or Basic Rule. It returns `health` (first), `ruleId`, `localVariables` and, for a Rule Machine 5.1 rule or Button Rule, the document hub_set_rule(operation='read') returns: `actions`, `conditions`, `triggers`, `expressions` and `settings`, all by default, or the ones named in `sections`; `sections: []` returns the health and local variables alone. An `actions` row's `label`, and the text `conditions` and `triggers` map each ID to, is Rule Machine's current text for the line, as its editor shows it; a condition or trigger whose device is gone reads `""`, such an action's line carries Rule Machine's marker (`**Broken Action**` or `**Broken Condition**`), and a disabled rule's lines have no text (see set_rule_reference). Page one section, `localVariables` included, with `cursor` ("" first, then each `nextCursor`) and `limit` (1-100, default 50), exactly as the hub_set_rule read does (see set_rule_reference); a page of another section leaves `localVariables` out. A read over the response size cap returns `health`, then the parts that fit whole; the first that does not fit is paged (`pagedSection`, `page`, `nextCursor`: continue with `sections: [<pagedSection>]` and that cursor), the rest are listed in `omittedSections` (read each with `sections: [<name>]`, `cursor: ""`); a single row too large to send beside the health returns `success:false` with the health. A Basic Rule returns `health`, `localVariables: null` and its `settings` (the same `[{name, type, multiple, value, deviceIds}]` rows; whole, so `cursor` and `limit` are refused). Requested settings that cannot be read return `success:false` with `error`, `settingsError` and the health, for every rule type. With Hide passwords and credentials on, `settings` masks credential-named and password-typed values (`value: null`, `redacted: true`), every parameter of a lock-code custom action (setCode, whose parameters carry the PIN) the same way, and a secret-named URL query, matrix (`;`) or fragment (`#`) parameter or a URL's `user:password@` password inside a value (a password holding a raw `/` is not masked); other free-text values are not recognised. Every `settings` or `localVariables` row carrying a marker has `redacted: true`; hub_set_rule, hub_set_native_app and the form tools refuse a value that contains one. The `actions`, `conditions`, `triggers` and `expressions` sections, and a write's per-change results, are masked the same way but carry no `redacted` flag, except a variable change's `variable`, which reads like a `localVariables` row. If the rule's settings went unread, every standalone number of 4+ digits in `actions` is masked (`lockCodesNote`). A section whose masking fails reads null with `<section>Error`; read it again. A paged `localVariables` read that fails returns `success:false` with the `cursor` to retry. Any other app returns `health`, `localVariables: null` and a `note`: a Visual Rule's definition is read with hub_get_visual_rule, any other app's configuration and App Status with hub_get_app_config(includeStatus: true).
+`hub_get_rule(ruleId, sections?, cursor?, limit?)` reads one Rule Machine rule, Button Rule or Basic Rule. It returns `health` (first), `ruleId`, `localVariables` and, for a Rule Machine 5.1 rule or Button Rule, the document hub_set_rule(operation='read') returns: `actions`, `conditions`, `triggers`, `expressions` and `settings`, all by default, or the ones named in `sections`; `sections: []` returns the health and local variables alone. An `actions` row's `label`, and the text `conditions` and `triggers` map each ID to, is Rule Machine's current text for the line, as its editor shows it; a condition or trigger whose device is gone reads `""`, such an action's line carries Rule Machine's marker (`**Broken Action**` or `**Broken Condition**`), and a disabled rule's lines have no text (see set_rule_reference). Page one section, `localVariables` included, with `cursor` ("" first, then each `nextCursor`) and `limit` (1-100, default 50), exactly as the hub_set_rule read does (see set_rule_reference); a page of another section leaves `localVariables` out. A read over the response size cap returns `health`, then the parts that fit whole; the first that does not fit is paged (`pagedSection`, `page`, `nextCursor`: continue with `sections: [<pagedSection>]` and that cursor), the rest are listed in `omittedSections` (read each with `sections: [<name>]`, `cursor: ""`); a single row too large to send beside the health returns `success:false` with the health. A Basic Rule returns `health`, `localVariables: null` and its `settings` (the same `[{name, type, multiple, value, deviceIds}]` rows; whole, so `cursor` and `limit` are refused). Requested settings that cannot be read return `success:false` with `error`, `settingsError` and the health, for every rule type. With Hide passwords and credentials on, `settings` masks password-typed values and, in a Basic Rule, credential-named ones other than a toggle (`value: null`, `redacted: true`; one holding `true` or `false` stays masked), every parameter of a lock-code custom action (setCode, whose parameters carry the PIN) the same way, and a URL query, matrix (`;`) or fragment (`#`) parameter whose name looks like a credential (the same name test; `key=` or `sig=` reads as stored) or a URL's `user:password@` password inside a value (a password holding a raw `/` is not masked); other free-text values are not recognised, so masking is best effort. Every `settings` or `localVariables` row carrying a marker has `redacted: true`; hub_set_rule, hub_set_native_app and the form tools refuse a value that contains one. The `actions`, `conditions`, `triggers` and `expressions` sections, and a write's per-change results, are masked the same way but carry no `redacted` flag, except a variable change's `variable`, which reads like a `localVariables` row. If the rule's settings went unread, every standalone number of 4+ digits in `actions` is masked (`lockCodesNote`). A section whose masking fails reads null with `<section>Error`; read it again. A paged `localVariables` read that fails returns `success:false` with the `cursor` to retry. Any other app returns `health`, `localVariables: null` and a `note`: a Visual Rule's definition is read with hub_get_visual_rule, any other app's configuration and App Status with hub_get_app_config(includeStatus: true).
 
 - `localVariables`: `[{name, type, value}]`, the rule's own list, including a value the running rule just set. `type` is Rule Machine's token (integer, bigdecimal, string, boolean, datetime), the value a hub_set_rule variable change takes. Values are masked as in `settings` (a credential-named variable reads `value: null`); an `accessToken` variable and a URL's `access_token=` or `accessToken=` follow Hide access tokens. Each such row has `redacted: true`. Hub globals are read with hub_list_variables.
 - If the local variables alone cannot be read, `localVariables` is null and `localVariablesError` says why; the health and the requested sections still return.
@@ -37242,7 +37280,7 @@ Every action on a Rule Machine rule clicks the rule's own page button (`runActio
 `health` has the same shape here, in hub_set_rule's read and in the update pre-check:
 
 - `ruleFormat` says what was inspected: `rm` (any Rule Machine rule or Button Rule) / `vrb-graph` / `vrb-classic` / `basic-rule` / `button-controller` / `classic-app`.
-- **Rule Machine**: `broken` comes from the rule's own broken() check alone (a Rule Machine 5.1 rule or Button Rule; an older rule type reports its stored flag): the check behind the `*BROKEN*` name the Automations list shows once the rule's page is opened, so a rule whose trigger device was deleted reads broken before then. `brokenRows` (`[{kind: trigger|condition|action, id, text}]`, Rule Machine 5.1 rules and Button Rules; `[]` for other types) lists the rows Rule Machine draws as broken: a trigger or condition it draws empty (its device is gone), whether or not anything uses it, and an action whose line carries a `**Broken Action**` or `**Broken Condition**` marker, one gated on such a condition included. Rule Machine marks a condition whose device was deleted without calling the rule broken, so such a rule reads `broken:false`, `ok:false` and an issue naming the marked rows. `id` is the row's native id, the one hub_set_rule changes and operation:'form' use (trigger 2 is `tDev2`); `text` is its current text as Rule Machine draws it, markup included (`""` for a trigger or condition); a secret-named URL query parameter and a lock code (setCode) parameter in it read as the redaction marker while Hide passwords and credentials is on. `brokenRows` is null when it was not listed because the rule's compiled state, settings or label methods went unread (as on a disabled rule); checkErrors says which. `disabledActions` and `disabledTriggers` (native ids of rows switched off; `[]` when none), `structuralIssues` (the IF/Repeat block and expression check hub_set_rule runs) and `privateBoolean`.
+- **Rule Machine**: `broken` comes from the rule's own broken() check alone (a Rule Machine 5.1 rule or Button Rule; an older rule type reports its stored flag): the check behind the `*BROKEN*` name the Automations list shows once the rule's page is opened, so a rule whose trigger device was deleted reads broken before then. `brokenRows` (`[{kind: trigger|condition|action, id, text}]`, Rule Machine 5.1 rules and Button Rules; `[]` for other types) lists the rows Rule Machine draws as broken: a trigger or condition it draws empty (its device is gone), whether or not anything uses it, and an action whose line carries a `**Broken Action**` or `**Broken Condition**` marker, one gated on such a condition included. Rule Machine marks a condition whose device was deleted without calling the rule broken, so such a rule reads `broken:false`, `ok:false` and an issue naming the marked rows. `id` is the row's native id, the one hub_set_rule changes and operation:'form' use (trigger 2 is `tDev2`); `text` is its current text as Rule Machine draws it, markup included (`""` for a trigger or condition); a credential-named URL query parameter and a lock code (setCode) parameter in it read as the redaction marker while Hide passwords and credentials is on. `brokenRows` is null when it was not listed because the rule's compiled state, settings or label methods went unread (as on a disabled rule); checkErrors says which. `disabledActions` and `disabledTriggers` (native ids of rows switched off; `[]` when none), `structuralIssues` (the IF/Repeat block and expression check hub_set_rule runs) and `privateBoolean`.
 - **Visual Rules Builder**: the engine's own verdict, a graph rule's `validationErrors` (broken when non-empty), and its pause state from its builder, with the rule's own name as `label`.
 - **Other apps** (Basic Rule, Button Controller, Room Lighting, user and community apps): label, red-X flag and the state flags below; `broken` is null.
 - `paused`, `stopped` and `privateBoolean` come from the app's state on its App Status page. A Rule Machine rule with no `paused` or `stopped` entry reads `false`, and so does a Basic Rule with no `paused` entry; for an app whose state has no flag, or when the status page cannot be read, the name's "(Paused)" or "(Stopped)" decoration is used. `privateBoolean` has no such fallback. An entry stored as neither true nor false reads null with a `checkErrors` entry. `label` has the decoration removed. `disabled` is the red-X flag.
