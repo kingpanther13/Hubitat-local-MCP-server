@@ -164,9 +164,12 @@ Supporting files:
   store an older label: on one hub, a rename followed by a mode write left the
   previous label in 4 of 8 tries, while the label posted alone landed 8 of 8. So
   after a mode write, on these fields or a page's own `label` and `mode` elements
-  (which lose the name the same way), the form engine reads the label the hub
-  renders and, when it is not the one posted, posts `label` alone
-  (at most twice) and reports `labelRestored`.
+  (which lose the name the same way), the form engine reads the stored label and,
+  when it is not the one posted, posts `label` alone (at most twice) and reports
+  `labelRestored`. It reads `/installedapp/statusJson/<id>` (`installedApp.label`,
+  `trueLabel`, `version`): the page that answers the post shows the label posted,
+  not the one stored, and `/installedapp/configure/json/<id>` runs the first
+  page's code again. A Done, Next or link follows as its own post.
 - **No `image` element.** Apps have no `image()` method (a page calling it errors
   with "No signature of method ... image()"); main.js draws images only as an
   `href`'s `image:` option.

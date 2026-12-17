@@ -808,7 +808,6 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
     // The browser posts label with every mode[mode]; a mode post without it puts back the label the hub last persisted.
     Map label = context.get('fields').get('label')
     if (body.containsKey('mode[mode]') && !body.containsKey('label') && label?.appField && label.present) body.putAll(_nfWire(label, _nfValue(label, label.value)))
-    Map relabel = body.containsKey('mode[mode]') && body.containsKey('label') ? [field: label, value: body.label] : null
     // The browser posts every input on the page, so an unset input saves its default.
     List defaults = []
     List rejected = []
@@ -853,6 +852,7 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
             if (problems) throw new IllegalArgumentException("Fix native fields before navigating: ${problems.collect { "${it.name}: ${it.problem}" }.join('; ')}")
         }
     }
+    Map relabel = body.containsKey('mode[mode]') && body.containsKey('label') && control?.value != 'Cancel' ? [field: label, value: body.label] : null
     [body: body, control: control, reload: reloadPath, defaults: defaults, rejected: rejected, envelope: context.envelope, relabel: relabel]
     }.call(null)
 }
@@ -885,14 +885,19 @@ private Map _nfExecute(Long id, Map plan) {
     } else if (control) {
         // A mode write can lose the app's name, and the app's own code, which may set a name of its own, runs on the
         // Done. So the fields are posted first, the name is checked, and the Done, Next or link follows on its own.
-        if (plan.relabel && control.value != 'Cancel') {
+        if (plan.relabel) {
             Map fieldsOnly = plan + [control: null]
             Map saved
             try { saved = _nfExecute(id, fieldsOnly) }
             finally { if (fieldsOnly.posted) plan.posted = true }
             body = [:] + plan.envelope
             if (saved.model.app?.containsKey('version')) body.version = saved.model.app.version
-            Map pressed = _nfExecute(id, plan + [body: body, relabel: null])
+            Map pressed
+            try { pressed = _nfExecute(id, plan + [body: body, relabel: null]) }
+            catch (IllegalStateException failed) {
+                if (!saved.labelLost) throw failed
+                throw new IllegalStateException("${failed.message} ${_nfLabelLostError(saved.labelLost)}".toString())
+            }
             return saved.findAll { k, v -> k in ['labelRestored', 'labelLost'] } + pressed
         }
         body = [:] + body
@@ -920,10 +925,11 @@ private String _nfLabelText(Map field, Object value) {
 // The hub's save of a mode write can store an older label than the one posted with it (live, 4 of 8
 // writes), while a label posted alone lands. So the stored label is read back, and the label is posted
 // again on its own, at most twice. The answer to the post is no proof: it shows the label posted (live).
+// statusJson runs none of the app's page code, which can reset a wizard.
 private Map _nfRelabel(Long id, Map plan, Map answer) {
     Map field = plan.relabel.field
     String wanted = _nfLabelText(field, plan.relabel.value)
-    Map app = _nfPage(id).app
+    Map app = _nfStoredApp(id)
     String shown = _nfLabelText(field, app?.trueLabel ?: app?.label)
     if (shown == wanted) return [:]
     Map rendered = null
@@ -934,12 +940,16 @@ private Map _nfRelabel(Long id, Map plan, Map answer) {
         if (app?.containsKey('version')) repair.version = app.version
         Map reply = _nfPost('/installedapp/update/json', repair)
         if (reply.configPage instanceof Map) rendered = reply
-        app = _nfPage(id).app
+        app = _nfStoredApp(id)
         shown = _nfLabelText(field, app?.trueLabel ?: app?.label)
     }
     Map page = rendered ?: answer
-    Map current = answer.location == null && page.configPage instanceof Map ? [model: page + [app: app]] : [:]
+    Map current = answer.location == null && page.configPage instanceof Map ? [model: page + [app: (page.app ?: [:]) + app]] : [:]
     (shown == wanted ? [labelRestored: true] : [labelLost: [posted: wanted, shown: shown]]) + current
+}
+
+private Map _nfStoredApp(Long id) {
+    _nfJson(hubInternalGet("/installedapp/statusJson/${id}")).installedApp.subMap(['label', 'trueLabel', 'version'])
 }
 
 private String _nfLabelRestoredNote() { "The hub's mode write put back an older label, so the label was posted again on its own." }

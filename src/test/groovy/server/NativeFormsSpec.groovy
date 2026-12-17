@@ -52,7 +52,7 @@ class NativeFormsSpec extends ToolSpecBase {
         }
         script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30, boolean retry = false ->
             calls << [path: path, query: query]
-            if (reads && path == '/installedapp/configure/json/42') return reads.remove(0)
+            if (path == '/installedapp/statusJson/42') return JsonOutput.toJson([installedApp: reads ? reads.remove(0) : model.app])
             JsonOutput.toJson(path == '/device/listJson' ? devices : model)
         }
         script.metaClass.hubInternalPostFormRaw = { String path, String encoded, int timeout = 420, boolean retry = false ->
@@ -1016,7 +1016,7 @@ class NativeFormsSpec extends ToolSpecBase {
     private void labelStored(String posted, List stored) {
         stored.eachWithIndex { label, index ->
             replies << renderedWithLabel(posted, 5 + index, index)
-            reads << renderedWithLabel(label, 5 + index).data
+            reads << [label: label, version: 5 + index]
         }
     }
 
@@ -1101,6 +1101,7 @@ class NativeFormsSpec extends ToolSpecBase {
         posts[0]['settings[count]'] == '3' && posts[0]['mode[mode]'] == '["1"]'
         posts.dropRight(1).every { body -> !body.keySet().any { it.startsWith('_action_') } }
         posts.last().keySet().any { it.startsWith('_action_href') }
+        posts.last().version == (4 + stored.size()).toString()
         !posts.last().containsKey('label') && !posts.last().containsKey('mode[mode]') && !posts.last().containsKey('settings[count]')
         when: 'the next step goes on from that page'
         calls.clear()
@@ -1115,6 +1116,32 @@ class NativeFormsSpec extends ToolSpecBase {
         'lost'     | ['My App', 'My App', 'My App'] | false
     }
 
+    def 'a link that fails after a lost label still reports the label'() {
+        given:
+        ownNameFields()
+        String link = open().controls.find { it.kind == 'href' }.controlId
+        labelStored('Porch', ['My App', 'My App', 'My App'])
+        replies << [status: 200, data: JsonOutput.toJson([status: 'error'])]
+        when:
+        def result = submit(['mode[mode]': ['1']], link)
+        then:
+        !result.success
+        result.error.contains('Native form rejected the request')
+        result.error.contains("put back the label 'My App'")
+    }
+
+    def 'a mode write sent with Cancel is one post with no label check'() {
+        given:
+        ownNameFields()
+        model.cancelButton = true
+        String cancel = open().controls.find { it.value == 'Cancel' || it.controlId.contains('Cancel') }.controlId
+        calls.clear()
+        when:
+        submit(['mode[mode]': ['1']], cancel)
+        then:
+        calls*.path == ['/installedapp/update/json']
+    }
+
     def 'a mode write whose label the hub stored posts nothing more'() {
         given:
         model.defaultFields = true
@@ -1127,7 +1154,7 @@ class NativeFormsSpec extends ToolSpecBase {
         then:
         result.success
         !result.containsKey('labelRestored')
-        calls*.path == ['/installedapp/update/json', '/installedapp/configure/json/42']
+        calls*.path == ['/installedapp/update/json', '/installedapp/statusJson/42']
     }
 
     def 'a label the hub keeps putting back after both re-posts is reported not landed with both labels'() {

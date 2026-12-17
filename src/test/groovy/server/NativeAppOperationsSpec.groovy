@@ -1598,6 +1598,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         Map back = page(75L, [], opts)
         back.app.restrictedModes = stored
         pages['/installedapp/configure/json/75'] = [page(75L, [], opts), back]
+        pages['/installedapp/statusJson/75'] = [installedApp: back.app]
 
         when:
         def result = update(75L, [fields: ['mode[mode]': ['1']]])
@@ -1625,7 +1626,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         Map stale = page(75L, [], opts + [label: 'Old G'])
         Map kept = page(75L, [], opts + [label: 'G'])
         [stale, kept].each { it.app.restrictedModes = [1] }
-        pages['/installedapp/configure/json/75'] = [page(75L, [], opts + [label: 'G']), stale] + (restored ? [kept] : [stale])
+        pages['/installedapp/configure/json/75'] = [page(75L, [], opts + [label: 'G']), restored ? kept : stale]
+        pages['/installedapp/statusJson/75'] = [[installedApp: stale.app], [installedApp: (restored ? kept : stale).app]]
 
         when:
         def result = update(75L, [fields: ['mode[mode]': ['1']]])
@@ -1652,7 +1654,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         given:
         existing(75L, 'Group-2.1')
         Map opts = [defaultFields: true, modeMap: ['1': 'Day', '2': 'Night'], label: 'G']
-        pages['/installedapp/configure/json/75'] = [page(75L, [input('count', 'number', [defaultValue: 5])], opts), { throw new IllegalStateException('relay 504') }]
+        pages['/installedapp/configure/json/75'] = [page(75L, [input('count', 'number', [defaultValue: 5])], opts)]
+        pages['/installedapp/statusJson/75'] = { throw new IllegalStateException('relay 504') }
 
         when:
         def result = update(75L, [fields: ['mode[mode]': ['1']]])

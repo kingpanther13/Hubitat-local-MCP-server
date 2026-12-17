@@ -1865,6 +1865,8 @@ class TestRunner:
         "test_rm_rule_restore_expression_by_device_name",
         "test_complex_edit_recovers_deleted_rows_and_existing_payloads",
         "test_rule_edit_backups_capture_once_per_edit",
+        "test_set_rule_replace_required_expression",
+        "test_set_rule_empty_required_expression",
         # Their refused updates must take no backup, which only shows while backups are on.
         "test_rule_health_broken_true_on_dangling_trigger",
         "test_set_rule_action_after_required_expression",
@@ -10683,6 +10685,11 @@ def updated() {}
             drawn = self.client.call_tool("hub_get_rule", {"ruleId": int(app_id), "sections": ["conditions", "triggers"]})
             assert "nullCount" in str(drawn["conditions"].get(count_cond)) and "nullCount" in str(drawn["triggers"].get(count_trig)) \
                 and "BROKEN" in str(drawn["conditions"].get(broken_text)) and "null" in str(drawn["conditions"].get(null_text)), drawn
+            # So does a Conditional Trigger, whose text repeats its condition's.
+            gated = self._rm_ids(self._rm_update(app_id, [native_change("trigger", capability="Switch", fields=[
+                *self._rm_switch_fields(switch, trigger=True), native_field("isCondTrig.#", "bool", True),
+                native_field("condTrig.#", "enum", count_cond)])]))[0]
+            self._rm_update(app_id, [native_delete("trigger", gated)])
             # An edit that sends only the compared value compiles too.
             self._rm_update(app_id, [native_change("condition", id=count_cond, capability="Variable",
                                                    fields=[native_field("state_#", "number", 6)])])
