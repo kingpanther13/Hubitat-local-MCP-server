@@ -1129,16 +1129,18 @@ private String _bugReportScrubSecrets(String text) {
         // "pin: high" survives. On the next line only a number of three or more digits goes, or a list of
         // them, so a list number, a date or a time there survives.
         String pinName = /${start}(pins?|pin${gap}codes?|pass${gap}codes?|${codeKeys})/
-        out = out.replaceAll(/(?i)${pinName}(\\?["']${colon}|\\?["']?[ \t]*[:=][ \t]*[\r\n]\s*+)\d{3,}+(?:[,;]\d++)*+(?!\w|[.:\/-]\w)/, '$1$2<redacted>')
+        String pinValue = /[^\s"'&,;})\]\\]/
+        // More value glued on by a mark (1234#x) goes with the number; a closing mark (1234!) stays.
+        String codeTail = /(?:[#@!%^*+=~?$]++${pinValue}++)?+/
+        out = out.replaceAll(/(?i)${pinName}(\\?["'](?![ \t]*+:[ \t]*+\S)${colon}|\\?["']?[ \t]*[:=][ \t]*[\r\n]\s*+)\d{3,}+(?:[,;]\d++)*+(?!\w|[.:\/-]\w)${codeTail}/, '$1$2<redacted>')
         String pinKey = /${pinName}(\\?["']?[ \t]*[:=][ \t]*)/
         String quotedPin = /(?:(?!\3)(?:\\[^\r\n]|[^\\\r\n]))/
         out = out.replaceAll(/(?i)${pinName}(\\?["']${colon}|\\?["']?[ \t]*[:=][ \t]*)(\\?["'])(?!${flagWord}\3|<redacted>)(?=(?:(?!\3)(?:\\[^\r\n]|[^\\\r\n0-9+\/=_~]))*+[0-9+\/=_~])${quotedPin}*+\3/, '$1$2$3<redacted>$3')
-        String pinValue = /[^\s"'&,;})\]\\]/
         out = out.replaceAll(/(?i)${pinKey}(\\?["']?)${notFlag}(?!<redacted>)(?=${pinValue}{0,15}?(?:[0-9+\/=_~]|\.${pinValue})|${pinValue}{16})(?:${pinValue}|${sep})++/, '$1$2$3<redacted>')
         // The rules above take one value, so the rest of a bare list goes here: after a plural name any
         // run of numbers of three or more digits, on one line or one per line, with a bullet or a slot
         // number before each; after a single name only numbers joined by a comma, a semicolon or "and".
-        String codeNumber = /\d{3,}+(?!\w|[.:\/-]\w)/
+        String codeNumber = /\d{3,}+(?!\w|[.:\/-]\w)${codeTail}/
         String codeMark = /(?:[-*+][ \t]++|\d{1,3}(?:[.)](?=[ \t])|[:=])[ \t]*+)/
         String joiner = /[ \t]*+(?:[,;&]|and\b)[ \t]*+/
         out = out.replaceAll(/${lockCodesKey}${codeMark}${codeNumber}/, '$1<redacted>')
