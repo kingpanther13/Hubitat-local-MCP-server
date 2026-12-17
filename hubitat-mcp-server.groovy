@@ -8166,6 +8166,12 @@ private Integer _httpStatusOf(Exception e) {
     try { return resp?.status as Integer } catch (Exception ignore) { return null }
 }
 
+// A 4xx answer means the hub refused the request, so nothing changed.
+private boolean _hubRefused(Exception e) {
+    Integer status = _httpStatusOf(e)
+    return status != null && status >= 400 && status < 500
+}
+
 // A refused hub request answers with {"message": ...}; that reason is what the caller can act on.
 private String _hubErrorMessage(Exception e) {
     def message = null
@@ -8388,15 +8394,16 @@ private Map _meshJson(List why = null) {
     return read()
 }
 
-// Failure result for a Hub Mesh device or variable link: linked=false is a proven no-op, null is unknown.
+// Failure result for a Hub Mesh device or variable link: linked=false is still unlinked on read-back, null is unreadable.
+// After a call that threw, the link may still land.
 // The caller has already logged a hub call that threw.
 private Map _meshLinkFailure(String component, String what, String listKey, Boolean linked, String threw) {
-    String error = linked == false ?
-        "Linking ${what} did not take: ${threw ? "the hub call errored (${threw}) and" : 'the hub accepted the request but'} ${listKey} still shows linkedLocally=false." :
-        "Hub call errored linking ${what}: ${threw}"
+    String error = threw ?
+        "Hub call errored linking ${what}: ${threw}${linked == false ? "; ${listKey} still shows linkedLocally=false" : ''}" :
+        "Linking ${what} did not take: the hub accepted the request but ${listKey} still shows linkedLocally=false."
     if (!threw) mcpLogError(component, error)
     return [success: false, error: error,
-            note: (linked == false ? "" : "The link MAY have applied (a read timeout can fire after the hub commits); verify with hub_get_hub_mesh before retrying. ") +
+            note: (threw ? "The link MAY have applied (a read timeout can fire after the hub commits); verify with hub_get_hub_mesh before retrying. " : "") +
                   "This is usually transient: Hub Mesh takes time to re-establish a peer connection after that peer reboots or updates. " +
                   "Wait a bit and retry. If it persists, check the peer in hub_get_hub_mesh hubList[] (offline=false, warning=null) and that " +
                   "this hub holds its mesh token: read it from the peer's OWN hub_get_hub_mesh(includeToken=true) and store it here with " +
@@ -12278,9 +12285,9 @@ PATCH-like write over Hub Mesh's hub-level settings and maintenance actions. Eve
 - `refreshNow: true` → `/device/hubMeshFullRefreshNow`: start a full sync now.
 - `reconnect: true` → `/device/hubMeshReconnect`: reconnect the mesh links; current connections drop briefly.
 - `migrateLinkedDevices: {sourceHubId, targetHubId}` (needs `confirm: true` and a hub backup under 24 hours old) → `/device/migrateAllLinkedDevices`: repoints every device linked from the source hub to the target hub, including devices not selected in the MCP app. ⚠️ Use it only after restoring the source hub's backup onto the target hub, which is what the hub's own page says; a target without those devices would leave the links pointing at nothing it has. Ids come from `hub_get_hub_mesh` `migrationSourceHubs[].id` / `migrationDestinationHubs[].id`; an id missing from those lists is refused before any change, because the hub itself answers success for a hub it does not know. The hub's own error text comes back as `success:false`.
-- `regenerateToken: true` (needs `confirm: true` and a hub backup under 24 hours old) → `/device/generateHubMeshToken`: a new token for THIS hub. Every peer that stored the old token loses access until it is given the new one: read it with `hub_get_hub_mesh(includeToken=true)` and store it on each peer with that peer's `hub_update_hub_mesh(peerHubId, peerToken)`.
+- `regenerateToken: true` (needs `confirm: true` and a hub backup under 24 hours old) → `/device/generateHubMeshToken`: a new token for THIS hub, read back to confirm that it changed. Every peer that stored the old token loses access until it is given the new one: read it with `hub_get_hub_mesh(includeToken=true)` and store it on each peer with that peer's `hub_update_hub_mesh(peerHubId, peerToken)`.
 
-`refreshNow`, `reconnect` and `regenerateToken` take only `true`; omit them otherwise. Use `refreshNow` and `reconnect` only while Hub Mesh is on: the hub answers ok to both while it is off. Writes are sent one at a time. Peer hubs are auto-discovered on the LAN; there is no "add peer" write, and enabling mesh on both hubs is what makes them peers. Per-DEVICE sharing is `hub_update_device` (`fields.meshEnabled`), not this tool; `fields.meshFullSync` there applies to a LINKED device (with Hub Mesh refresh enabled), keeping the local proxy synced on the periodic refresh.
+`refreshNow`, `reconnect` and `regenerateToken` take only `true`; omit them otherwise. `refreshNow` and `reconnect` are refused while Hub Mesh is off, because the hub answers ok to both and does nothing. Writes are sent one at a time. Peer hubs are auto-discovered on the LAN; there is no "add peer" write, and enabling mesh on both hubs is what makes them peers. Per-DEVICE sharing is `hub_update_device` (`fields.meshEnabled`), not this tool; `fields.meshFullSync` there applies to a LINKED device (with Hub Mesh refresh enabled), keeping the local proxy synced on the periodic refresh.
 
 ### Per-device and per-variable Hub Mesh linking & sharing
 

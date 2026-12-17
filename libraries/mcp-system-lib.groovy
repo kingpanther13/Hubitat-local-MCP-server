@@ -680,7 +680,7 @@ private String _meshFollowUp(List applied) {
                 "(hub_reboot in hub_manage_destructive_ops) -- the tool itself does not reboot."
     }
     if ("alwaysFetchOnFullRefresh" in applied) {
-        note += " alwaysFetchOnFullRefresh is the exception: the hub's reply confirmed it, and hub_get_hub_mesh cannot show it."
+        note += " hub_get_hub_mesh cannot show alwaysFetchOnFullRefresh; the hub's own reply confirmed it."
     }
     if ("regenerateToken" in applied) {
         note += " This hub's mesh token changed: every peer that stored the old one must be given the new one " +
@@ -755,13 +755,8 @@ def toolUpdateHubMesh(args) {
     if (args.containsKey("fullRefreshInterval")) {
         def raw = args.fullRefreshInterval
         if (raw instanceof Number) {
-            // Catches both a fractional value (300.7) and one that wraps under intValue().
-            if (raw != raw.intValue()) {
-                throw new IllegalArgumentException(
-                    "fullRefreshInterval must be one of ${_meshRefreshIntervals().join(', ')} seconds " +
-                    "(0 = never full-sync), got: ${raw}")
-            }
-            interval = raw.intValue()
+            // Leaves out a fractional value (300.7) and one that wraps under intValue().
+            if (raw == raw.intValue()) interval = raw.intValue()
         } else if (raw != null) {
             def s = raw.toString().trim()
             if (s.isInteger()) interval = s.toInteger()
@@ -819,13 +814,19 @@ def toolUpdateHubMesh(args) {
     // The hub answers 200 for a hub id it does not know, so check each id against its own lists.
     boolean followPeer = modeHubId && modeHubId != "none"
     def peerRow = null
-    if (followPeer || hasPeerId || migrate) {
+    Map mesh = null
+    if (followPeer || hasPeerId || migrate || args.refreshNow || args.reconnect || args.regenerateToken) {
         List why = []
-        Map mesh = _meshJson(why)
+        mesh = _meshJson(why)
         if (mesh == null) {
             return [success: false, applied: [],
-                    error: "Could not read the hub's Hub Mesh lists to check the hub id (${why.join()}); nothing was changed.".toString(),
+                    error: "Could not read the hub's Hub Mesh data to check the request (${why.join()}); nothing was changed.".toString(),
                     note: "Retry shortly; the hub may be busy or restarting."]
+        }
+        // The hub answers ok to both while Hub Mesh is off.
+        if ((args.refreshNow || args.reconnect) && mesh.hubMeshEnabled == false) {
+            throw new IllegalArgumentException("refreshNow and reconnect do nothing while Hub Mesh is off. Nothing was changed. " +
+                "Turn it on with enabled=true on its own, reboot the hub, then retry.")
         }
         def known = { String field, String id, String listKey, String idKey ->
             def row = mesh.get(listKey).find { it.get(idKey)?.toString() == id }
@@ -846,7 +847,8 @@ def toolUpdateHubMesh(args) {
     def steps = []
     if (args.containsKey("enabled")) {
         steps << [key: "enabled", what: "${args.enabled ? 'enable' : 'disable'} Hub Mesh",
-                  path: args.enabled ? "/hub/advanced/enableHubMesh" : "/hub/advanced/disableHubMesh"]
+                  path: args.enabled ? "/hub/advanced/enableHubMesh" : "/hub/advanced/disableHubMesh",
+                  hint: "If it did change, it needs a hub reboot (hub_reboot) to take effect."]
     }
     if (interval != null) {
         steps << [key: "fullRefreshInterval", what: "set the Hub Mesh full-refresh interval",
@@ -888,8 +890,14 @@ def toolUpdateHubMesh(args) {
                   run: { hubInternalGet("/device/migrateAllLinkedDevices", migrate)?.toString()?.trim() }]
     }
     if (args.regenerateToken) {
-        steps << [key: "regenerateToken", what: "regenerate this hub's mesh token", path: "/device/generateHubMeshToken",
-                  hint: "If the token did change, every peer holding the old one has lost access: compare with hub_get_hub_mesh(includeToken=true)."]
+        steps << [key: "regenerateToken", what: "regenerate this hub's mesh token",
+                  hint: "If the token did change, every peer holding the old one has lost access: compare with hub_get_hub_mesh(includeToken=true).",
+                  run: {
+            hubInternalGet("/device/generateHubMeshToken")
+            def token = _meshJson()?.hubMeshToken
+            if (!token) return "the hub answered, but the token could not be read back"
+            return token == mesh.hubMeshToken ? "the hub answered, but the token did not change" : null
+        }]
     }
 
     def applied = []
@@ -901,14 +909,14 @@ def toolUpdateHubMesh(args) {
             else hubInternalGet(step.path.toString())
         } catch (Exception e) {
             thrown = e
-            problem = e.message ?: e.toString()
+            problem = _hubErrorMessage(e)
         }
         if (problem) {
             String error = "Failed to ${step.what}: ${problem.take(300)}"
             mcpLogError("hub-admin", "hub_update_hub_mesh: ${error}", thrown)
             return [success: false, error: error, applied: applied,
                     note: (applied ? "Already applied: ${applied.join(', ')}. " : "") +
-                          (thrown ? "This step is unconfirmed: a timeout can fire after the hub made the change. " : "") +
+                          (thrown && !_hubRefused(thrown) ? "This step is unconfirmed: a timeout can fire after the hub made the change. " : "") +
                           "Later steps were not attempted. Read the current state with hub_get_hub_mesh before retrying." +
                           (step.hint ? " ${step.hint}" : "") + _meshFollowUp(applied)]
         }
@@ -1015,12 +1023,15 @@ private _modePost(String path, Map body) {
 private _modeWrite(String op, Map body, String name, Object id = null) {
     def parsed = null
     try { parsed = op == "create" ? _modePost("/modes/jsonCreate", body) : _modePost("/modes/jsonUpdate", body) }
-    catch (Exception e) {
-        mcpLogError("modes", "${op} mode '${name}' failed", e)
-        parsed = [message: "Mode ${op} failed: ${e.message}"]
-    }
+    catch (Exception e) { parsed = _modeThrown(op, name, e) }
     if (!_modeRefused(parsed)) _nfForgetAllApps(name, 'mode', id)
     return _modeWriteResult(op, parsed)
+}
+
+// A mode call that threw, in the shape of the hub's own answer: a 4xx is a refusal, anything else may have landed.
+private Map _modeThrown(String op, String name, Exception e) {
+    mcpLogError("modes", "${op} mode '${name}' failed", e)
+    return [message: "Mode ${op} failed: ${_hubErrorMessage(e)}"] + (_hubRefused(e) ? [success: false] : [:])
 }
 
 private boolean _modeRefused(parsed) { parsed instanceof Map && parsed.success == false }
@@ -1039,25 +1050,21 @@ private _modeWriteResult(String op, parsed) {
 }
 
 private _modeDelete(modeId, String name) {
+    def raw = null
     def parsed = null
     try {
-        def raw = hubInternalGet("/modes/jsonDelete/${java.net.URLEncoder.encode(modeId.toString(), 'UTF-8')}")
+        raw = hubInternalGet("/modes/jsonDelete/${java.net.URLEncoder.encode(modeId.toString(), 'UTF-8')}")
         try { parsed = raw ? new groovy.json.JsonSlurper().parseText(raw) : null } catch (Exception ignore) { }
-        if (parsed instanceof Map && parsed.success == true) {
-            return [success: true, action: "delete", deletedModeId: modeId.toString(),
-                    note: "Read the updated mode list with hub_list_modes."]
-        }
-        def err = (parsed instanceof Map) ? (parsed.message ?: parsed.error) : null
-        return [success: false, action: "delete", error: err ?: "/modes/jsonDelete did not report success", response: raw?.take(300),
-                note: _modeRefused(parsed) ? "A mode that is current or referenced by Mode Manager/rules may be undeletable. Nothing was deleted."
-                    : "The delete may or may not have landed: read the modes with hub_list_modes before trying again."]
-    } catch (Exception e) {
-        mcpLogError("modes", "delete mode ${modeId} failed", e)
-        return [success: false, action: "delete", error: "Mode delete failed: ${e.message}",
-                note: "The delete may or may not have landed: read the modes with hub_list_modes before trying again."]
-    } finally {
-        if (!_modeRefused(parsed)) _nfForgetAllApps(name, 'mode', modeId)
+    } catch (Exception e) { parsed = _modeThrown("delete", name, e) }
+    if (!_modeRefused(parsed)) _nfForgetAllApps(name, 'mode', modeId)
+    if (parsed instanceof Map && parsed.success == true) {
+        return [success: true, action: "delete", deletedModeId: modeId.toString(),
+                note: "Read the updated mode list with hub_list_modes."]
     }
+    def err = (parsed instanceof Map) ? (parsed.message ?: parsed.error) : null
+    return [success: false, action: "delete", error: err ?: "/modes/jsonDelete did not report success", response: raw?.take(300),
+            note: _modeRefused(parsed) ? "A mode that is current or referenced by Mode Manager/rules may be undeletable; also check the Hub Security credentials. Nothing was deleted."
+                : "The delete may or may not have landed: read the modes with hub_list_modes before trying again."]
 }
 
 private _modeActivate(String modeName) {

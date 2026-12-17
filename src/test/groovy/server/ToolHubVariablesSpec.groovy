@@ -1306,6 +1306,25 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         ex.message.contains('does not exist')
     }
 
+    def "#tool says a failed variable lookup is a failed lookup, not a missing variable"() {
+        given:
+        enableWrite()
+        script.metaClass.getGlobalVar = { String n -> throw new IllegalStateException('SDK read unavailable') }
+
+        when:
+        def result = script."$method"([name: 'counter', confirm: true])
+
+        then:
+        result.success == false
+        result.error == "${tool}: could not read whether 'counter' is a hub variable: SDK read unavailable".toString()
+        result.note.startsWith('Nothing was changed; retry.')
+
+        where:
+        tool                   | method
+        'hub_create_connector' | 'toolCreateConnector'
+        'hub_delete_connector' | 'toolRemoveConnector'
+    }
+
     def "hub_create_connector is a no-op when a connector already exists"() {
         given:
         enableWrite()
@@ -2023,7 +2042,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         result.note.contains('hub_get_hub_mesh')
     }
 
-    def "hub_create_variable mesh link FAILS definitively when the GET throws but the read-back proves it did not link"() {
+    def "hub_create_variable mesh link fails but says it may still land when the GET throws and the read-back shows it unlinked"() {
         given:
         enableWrite()
         hubGet.register('/hub2/createLinkedHubVar/HUB-A/porchTemp') { params -> throw new RuntimeException('Hub API 500') }
@@ -2039,8 +2058,9 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.error.contains('did not take: the hub call errored (Hub API 500) and ')
-        !result.note.contains('MAY have applied')
+        result.error.contains('Hub API 500; ')
+        result.error.contains('still shows linkedLocally=false')
+        result.note.contains('MAY have applied')
     }
 
     def "hub_create_variable mesh link rejects mixing with a create field"() {

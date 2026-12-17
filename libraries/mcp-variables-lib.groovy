@@ -360,6 +360,10 @@ private Map _hubVarsPostFailure(String tool, Exception e) {
     return _hubVarsNativeFailure(tool, e.message ?: e.class.simpleName, false, _hubVarsRefused(e))
 }
 
+private Map _hubVarsLookupFailure(String tool, String name, Exception e) {
+    return _hubVarsNativeFailure(tool, "could not read whether '${name}' is a hub variable: ${e.message ?: e.class.simpleName}", true)
+}
+
 private String _hubVarsModelError(Exception e) {
     return "Could not read the Hub Variables model: ${e.message ?: e.class.simpleName}"
 }
@@ -393,10 +397,9 @@ private Exception _hubVarsWithTypeHint(Exception e, String name, String type) {
     return new IllegalStateException("${e.message} ${hint}".toString(), e.cause)
 }
 
-// A 4xx answer means the hub refused the write, so nothing changed.
+// Whether the hub refused a _hubVarsNativePost, so nothing changed.
 private boolean _hubVarsRefused(Exception e) {
-    Integer status = _hubVarsStatus(e)
-    return status != null && status >= 400 && status < 500
+    return e.cause instanceof Exception && _hubRefused((Exception) e.cause)
 }
 
 // The HTTP status of a failed _hubVarsNativePost, or null when the hub gave none.
@@ -591,7 +594,7 @@ private Map _createLinkedMeshVariable(String meshHubId, String meshName) {
     // A link that may have landed adds a local variable that kept pages' variable selectors do not list.
     if (linked != false || linkThrew != null) _nfForgetAllApps(matchedLocalRow?.name?.toString() ?: meshName)
 
-    // Confirmed unlinked is a definite failure; a thrown GET the read-back could not settle is unknown.
+    // Still unlinked is a failure, and so is a thrown GET the read-back could not settle.
     if (linked == false || (linked == null && linkThrew != null)) {
         return _meshLinkFailure("variables", "the shared variable (hub ${meshHubId}, name ${meshName})", "availableLinkedHubVariables", linked, linkThrew)
     }
@@ -834,7 +837,7 @@ def toolCreateConnector(args) {
 
         def existing
         try { existing = getGlobalVar(name) }
-        catch (Exception e) { existing = null }
+        catch (Exception e) { return _hubVarsLookupFailure("hub_create_connector", name, e) }
         if (existing == null) {
             throw new IllegalArgumentException("Hub variable '${name}' does not exist. Create it first with hub_create_variable.")
         }
@@ -912,7 +915,7 @@ def toolRemoveConnector(args) {
 
     def existing
     try { existing = getGlobalVar(name) }
-    catch (Exception e) { existing = null }
+    catch (Exception e) { return _hubVarsLookupFailure("hub_delete_connector", name, e) }
     if (existing == null) {
         throw new IllegalArgumentException("Hub variable '${name}' does not exist.")
     }
@@ -1052,10 +1055,7 @@ private Map _renameHubVariable(String name, newName, boolean force) {
     if (newName.toString() == name) throw new IllegalArgumentException("newName is the variable's current name; nothing to rename.")
     def hv
     try { hv = getGlobalVar(name) } catch (Exception e) {
-        mcpLog("warn", "hub-vars", "hub_set_variable: getGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
-        return [success: false, isError: true, name: name,
-                error: "hub_set_variable: could not read whether '${name}' is a hub variable: ${e.message ?: e.class.simpleName}",
-                note: "Nothing was changed; retry. See hub_get_tool_guide(section='variables')."]
+        return _hubVarsLookupFailure("hub_set_variable", name, e) + [name: name]
     }
     if (hv == null) throw new IllegalArgumentException("newName renames hub variables only; '${name}' is not a hub variable.")
     String target = newName.toString()

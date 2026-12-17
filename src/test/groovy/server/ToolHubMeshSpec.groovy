@@ -1,5 +1,6 @@
 package server
 
+import support.HubHttpException
 import support.TestHub
 import support.TestLocation
 import support.ToolSpecBase
@@ -102,6 +103,13 @@ class ToolHubMeshSpec extends ToolSpecBase {
 
     private void stubMeshLists(String json = MESH_JSON) {
         hubGet.register('/hub2/hubMeshJson') { params -> json }
+    }
+
+    // The token is a new one once the regenerate call ran.
+    private void stubTokenChange() {
+        boolean changed = false
+        hubGet.register('/device/generateHubMeshToken') { params -> changed = true; "" }
+        hubGet.register('/hub2/hubMeshJson') { params -> changed ? MESH_JSON.replace('tok-abc-123', 'tok-new-456') : MESH_JSON }
     }
 
     // -----------------------------------------------------------------------
@@ -509,7 +517,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
         hubGet.calls*.path == ["/hub/advanced/${verb}HubMeshAlwaysFetchOnFullRefresh".toString()]
         result.success == ok
         result.applied == (ok ? ['alwaysFetchOnFullRefresh'] : [])
-        ok ? result.note.contains('alwaysFetchOnFullRefresh is the exception') : result.error.contains('unexpected hub reply')
+        ok ? result.note.contains("the hub's own reply confirmed it") : result.error.contains('unexpected hub reply')
         ok || result.note.contains('send the same value again')
 
         where:
@@ -723,34 +731,101 @@ class ToolHubMeshSpec extends ToolSpecBase {
     def "#key=true fires GET #path"() {
         given:
         enableWrite()
+        stubMeshLists()
         hubGet.register(path) { params -> "" }
 
         when:
-        def result = script.toolUpdateHubMesh(args)
+        def result = script.toolUpdateHubMesh([(key): true])
 
         then:
         result.success == true
         result.applied == [key]
-        hubGet.calls*.path == [path]
+        hubGet.calls*.path == ['/hub2/hubMeshJson', path]
 
         where:
-        key               | args                                   | path
-        'refreshNow'      | [refreshNow: true]                     | '/device/hubMeshFullRefreshNow'
-        'reconnect'       | [reconnect: true]                      | '/device/hubMeshReconnect'
-        'regenerateToken' | [regenerateToken: true, confirm: true] | '/device/generateHubMeshToken'
+        key          | path
+        'refreshNow' | '/device/hubMeshFullRefreshNow'
+        'reconnect'  | '/device/hubMeshReconnect'
     }
 
-    def "regenerateToken's result tells the caller every peer needs the new token"() {
+    @Unroll
+    def "#args is refused before any change while Hub Mesh is off, because the hub answers ok and does nothing"() {
         given:
         enableWrite()
-        hubGet.register('/device/generateHubMeshToken') { params -> "" }
+        stubMeshLists(MESH_JSON.replace('"hubMeshEnabled": true', '"hubMeshEnabled": false'))
+
+        when:
+        script.toolUpdateHubMesh(args)
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('while Hub Mesh is off. Nothing was changed.')
+        hubGet.calls*.path == ['/hub2/hubMeshJson']
+
+        where:
+        args << [[refreshNow: true], [reconnect: true], [enabled: true, refreshNow: true]]
+    }
+
+    def "regenerateToken reads the token back, and its result tells the caller every peer needs the new one"() {
+        given:
+        enableWrite()
+        stubTokenChange()
 
         when:
         def result = script.toolUpdateHubMesh([regenerateToken: true, confirm: true])
 
         then:
+        result.success == true
+        result.applied == ['regenerateToken']
+        hubGet.calls*.path == ['/hub2/hubMeshJson', '/device/generateHubMeshToken', '/hub2/hubMeshJson']
         result.note.contains('includeToken=true')
         result.note.contains('every peer')
+        !result.toString().contains('tok-')
+    }
+
+    @Unroll
+    def "regenerateToken fails when the read-back shows #label"() {
+        given:
+        enableWrite()
+        boolean called = false
+        hubGet.register('/device/generateHubMeshToken') { params -> called = true; "" }
+        hubGet.register('/hub2/hubMeshJson') { params -> called ? after : MESH_JSON }
+
+        when:
+        def result = script.toolUpdateHubMesh([regenerateToken: true, confirm: true])
+
+        then:
+        result.success == false
+        result.applied == []
+        result.error.contains(needle)
+        result.note.contains('If the token did change')
+        !result.toString().contains('tok-')
+
+        where:
+        label            | after     | needle
+        'the same token' | MESH_JSON | 'the token did not change'
+        'nothing'        | ''        | 'could not be read back'
+    }
+
+    @Unroll
+    def "a step answered with HTTP #status reports the hub's answer, and is unconfirmed=#unconfirmed"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/advanced/enableHubMesh') { params -> throw new HubHttpException(status) }
+
+        when:
+        def result = script.toolUpdateHubMesh([enabled: true])
+
+        then:
+        result.success == false
+        result.error.contains(status.toString())
+        result.note.contains('This step is unconfirmed') == unconfirmed
+        result.note.contains('hub_reboot')
+
+        where:
+        status | unconfirmed
+        403    | false
+        500    | true
     }
 
     @Unroll
@@ -871,10 +946,9 @@ class ToolHubMeshSpec extends ToolSpecBase {
     def "every leg applies in the tool's stable order, maintenance actions last"() {
         given:
         enableWrite()
-        stubMeshLists()
+        stubTokenChange()
         ['/hub/advanced/enableHubMesh', '/device/setHubMeshFullRefreshInterval/120', '/device/followModes/none',
-         '/device/hubMeshFullRefreshNow', '/device/hubMeshReconnect', '/device/generateHubMeshToken',
-         '/device/migrateAllLinkedDevices'].each { p -> hubGet.register(p) { params -> "" } }
+         '/device/hubMeshFullRefreshNow', '/device/hubMeshReconnect', '/device/migrateAllLinkedDevices'].each { p -> hubGet.register(p) { params -> "" } }
         hubGet.register('/hub/advanced/enableHubMeshAlwaysFetchOnFullRefresh') { params -> "enabled" }
 
         when:
@@ -892,13 +966,14 @@ class ToolHubMeshSpec extends ToolSpecBase {
                                '/hub/advanced/enableHubMeshAlwaysFetchOnFullRefresh',
                                '/device/followModes/none', '/device/hubMeshFullRefreshNow',
                                '/device/hubMeshReconnect', '/device/migrateAllLinkedDevices',
-                               '/device/generateHubMeshToken']
+                               '/device/generateHubMeshToken', '/hub2/hubMeshJson']
         posted.path == '/device/setHubMeshToken'
     }
 
     def "a failing maintenance leg returns success=false with the earlier legs in applied"() {
         given:
         enableWrite()
+        stubMeshLists()
         hubGet.register('/device/hubMeshFullRefreshNow') { params -> "" }
         hubGet.register('/device/hubMeshReconnect') { params -> throw new RuntimeException('connection reset') }
 
@@ -936,6 +1011,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
     def "a later failure still reports that always-fetch was confirmed, and logs the failing step with its stack"() {
         given:
         enableWrite()
+        stubMeshLists()
         hubGet.register('/hub/advanced/enableHubMeshAlwaysFetchOnFullRefresh') { params -> "enabled" }
         hubGet.register('/device/hubMeshReconnect') { params -> throw new RuntimeException('x' * 1000) }
         def logged = []
@@ -949,7 +1025,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
         then:
         result.success == false
         result.applied == ['alwaysFetchOnFullRefresh']
-        result.note.contains('alwaysFetchOnFullRefresh is the exception')
+        result.note.contains("the hub's own reply confirmed it")
 
         and: 'a long hub answer is cut, so it cannot bury the note'
         result.error.length() < 400
@@ -983,6 +1059,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
     def "a regenerateToken call that throws says the old token may already be dead"() {
         given:
         enableWrite()
+        stubMeshLists()
         hubGet.register('/device/generateHubMeshToken') { params -> throw new RuntimeException('Read timed out') }
 
         when:
@@ -1027,12 +1104,14 @@ class ToolHubMeshSpec extends ToolSpecBase {
         given:
         enableWrite()
         settingsMap.useGateways = useGateways
-        hubGet.register('/hub2/hubMeshJson') { params -> '' }
+        boolean readable = false
+        hubGet.register('/hub2/hubMeshJson') { params -> readable ? MESH_JSON : '' }
         hubGet.register('/device/hubMeshFullRefreshNow') { params -> "" }
         hubGet.register('/device/hubMeshReconnect') { params -> throw new RuntimeException('connection reset') }
 
         when:
         def read = mcpDriver.callTool('hub_get_hub_mesh', [:])
+        readable = true
         def update = mcpDriver.callTool('hub_update_hub_mesh', [refreshNow: true, reconnect: true])
 
         then:
@@ -1040,6 +1119,26 @@ class ToolHubMeshSpec extends ToolSpecBase {
         mcpDriver.parseInner(read).success == false
         update.result.isError == true
         mcpDriver.parseInner(update).applied == ['refreshNow']
+
+        where:
+        useGateways << [true, false]
+    }
+
+    def "hub_get_hub_mesh via dispatch pages with cursor and refuses a bad one (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        stubMeshLists(groovy.json.JsonOutput.toJson([hubList: [], sharedDevices: (0..<51).collect { [id: it] }]))
+
+        when:
+        def first = mcpDriver.parseInner(mcpDriver.callTool('hub_get_hub_mesh', [cursor: '']))
+        def second = mcpDriver.parseInner(mcpDriver.callTool('hub_get_hub_mesh', [cursor: first.nextCursor]))
+        def bad = mcpDriver.callTool('hub_get_hub_mesh', [cursor: 'abc'])
+
+        then:
+        first.sharedDevices*.id == (0..<50).toList()
+        second.sharedDevices*.id == [50]
+        !second.nextCursor
+        bad.result?.isError == true || bad.error != null
 
         where:
         useGateways << [true, false]

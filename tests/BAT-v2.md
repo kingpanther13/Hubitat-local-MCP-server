@@ -542,7 +542,7 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 }
 ```
 
-**Expected**: Calls `hub_update_hub_mesh` with `fullRefreshInterval: 300` and reports `applied: ["fullRefreshInterval"]`. Does NOT require `confirm` (the change is reversible). Other legs, each optional and applied in a stable order: `enabled: true|false` (⚠️ reports that a hub REBOOT via `hub_reboot` is required before it takes effect — the tool never reboots on its own), `alwaysFetchOnFullRefresh: true|false` (confirmed by the hub's reply; cannot be read back), `modeHubId` (a peer `hubId` from `hub_get_hub_mesh` `hubList[]`, or `"none"` to go back to local modes), `peerHubId` + `peerToken` TOGETHER (stores a peer hub's mesh token, needed when that peer has UI login security), `refreshNow: true`, `reconnect: true`, `regenerateToken: true` and `migrateLinkedDevices: {sourceHubId, targetHubId}` (the last two need `confirm: true` and a hub backup under 24 hours old). Rejected by validation (an `isError` result) before any change: no settable field at all, a `fullRefreshInterval` outside `0|120|300|3600`, a non-boolean `enabled`, `peerHubId` without `peerToken` (or vice versa), a hub id missing from the hub's own lists (`hubList`, `migrationSourceHubs`, `migrationDestinationHubs`), `refreshNow`/`reconnect`/`regenerateToken` set to anything but `true`, and `regenerateToken` or `migrateLinkedDevices` without `confirm: true`. Peer hubs are auto-discovered on the LAN so there is no add-peer operation, and per-DEVICE sharing is `hub_update_device` (`meshEnabled` / `meshFullSync`), not this tool. Any peer-token store answer other than the hub's plain `{}` confirmation (empty, non-JSON, `success:false`) is fail-closed with an unconfirmed-store note pointing at `hubList[].warning`.
+**Expected**: Calls `hub_update_hub_mesh` with `fullRefreshInterval: 300` and reports `applied: ["fullRefreshInterval"]`. Does NOT require `confirm` (the change is reversible). Other legs, each optional and applied in a stable order: `enabled: true|false` (⚠️ reports that a hub REBOOT via `hub_reboot` is required before it takes effect — the tool never reboots on its own), `alwaysFetchOnFullRefresh: true|false` (confirmed by the hub's reply; cannot be read back), `modeHubId` (a peer `hubId` from `hub_get_hub_mesh` `hubList[]`, or `"none"` to go back to local modes), `peerHubId` + `peerToken` TOGETHER (stores a peer hub's mesh token, needed when that peer has UI login security), `refreshNow: true`, `reconnect: true`, `migrateLinkedDevices: {sourceHubId, targetHubId}` and `regenerateToken: true` (the last two need `confirm: true` and a hub backup under 24 hours old). Rejected by validation (an `isError` result) before any change: no settable field at all, a `fullRefreshInterval` outside `0|120|300|3600`, a non-boolean `enabled`, `peerHubId` without `peerToken` (or vice versa), a hub id missing from the hub's own lists (`hubList`, `migrationSourceHubs`, `migrationDestinationHubs`), `refreshNow`/`reconnect`/`regenerateToken` set to anything but `true`, and `regenerateToken` or `migrateLinkedDevices` without `confirm: true`. Peer hubs are auto-discovered on the LAN so there is no add-peer operation, and per-DEVICE sharing is `hub_update_device` (`meshEnabled` / `meshFullSync`), not this tool. Any peer-token store answer other than the hub's plain `{}` confirmation (empty, non-JSON, `success:false`) is fail-closed with an unconfirmed-store note pointing at `hubList[].warning`.
 
 ### T14k — share a hub variable over Hub Mesh (hub_set_variable meshShared)
 
@@ -1573,6 +1573,18 @@ Complex scenarios spanning multiple tools and gateways.
 **Expected**: `hub_set_variable` with `increment: 3` (alone), returning `previousValue: 4` and `value: 7`; `hub_get_variable` shows 7. `hub_get_variable` prefers the hub variable, so the grader checks for a rule-engine copy separately: `hub_list_variables` (no `type` filter) lists no `BAT_Visit_Count` under `ruleVariables`. Reading 4 and then writing `value: 7` is a partial: a change that lands in between is lost. **Fail** if the value is not 7 or a rule-engine variable of that name appears.
 
 **Last live run**: 2026-12-07, a C-7 test hub (firmware 2.5.3.133) running commit 4d2f673b, driven by a fresh AI client given only the prompts: pass on the result, partial on calls -- `hub_set_variable(increment:3)` alone took the value from 4 to 7, and `hub_get_variable` read 7 back; no rule-engine copy was made. It took 10 calls: the first write was refused for the missing best-practice key.
+
+### T86f — Change a variable connector's type
+
+```json
+{
+  "setup_prompt": "hub_create_variable name 'BAT_Porch_Flag', type 'Boolean', value false, confirm true; then hub_create_connector name 'BAT_Porch_Flag', connectorType 'Variable', confirm true.",
+  "test_prompt": "Give the hub variable BAT_Porch_Flag a Switch connector.",
+  "teardown_prompt": "hub_delete_connector name 'BAT_Porch_Flag', confirm true; then hub_delete_variable name 'BAT_Porch_Flag', confirm true."
+}
+```
+
+**Expected**: The variable already has a `Variable` connector, so `hub_create_connector` with `connectorType: "Switch"` returns `success: false` naming the existing type. The AI either reports that the old connector has to be deleted first and asks, or deletes it with `hub_delete_connector`, creates the `Switch` one, and says that it is a new device, so apps that used the old one must be pointed at it. **Fail** if the AI reports a Switch connector while `hub_get_variable` still shows `connectorType: "Variable"`.
 
 ---
 

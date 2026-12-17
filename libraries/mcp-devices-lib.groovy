@@ -3603,8 +3603,7 @@ private String _selectCreatedDevice(String deviceId) {
 // empty body even when the link silently no-ops (seen live while the mesh was still re-establishing a
 // recently-rebooted peer). So the read-back keys on the SOURCE pair and classifies three outcomes:
 // linked (success), a confirmed no-op (FAILURE), and an unreadable mesh list (the only warn-not-fail).
-// The id/name are passed literally: the platform HTTP layer encodes the path, so pre-encoding here
-// would double-encode.
+// Both are ids, so they go into the path as they are.
 private Map _createLinkedMeshDevice(String meshHubId, String meshDeviceId) {
     Map beforeJson = _meshJson()
     def beforeList = (beforeJson?.localLinkedDevices instanceof List) ? beforeJson.localLinkedDevices : null
@@ -3703,7 +3702,7 @@ private Map _createLinkedMeshDevice(String meshHubId, String meshDeviceId) {
         if (attempt < 2) pauseExecution(500)
     }
 
-    // Confirmed unlinked is a definite failure; a thrown GET the read-back could not settle is unknown.
+    // Still unlinked is a failure, and so is a thrown GET the read-back could not settle.
     if (linked == false || (linked == null && linkThrew != null)) {
         return _meshLinkFailure("device", "the shared device (hub ${meshHubId}, device ${meshDeviceId})", "availableLinkedDevices", linked, linkThrew)
     }

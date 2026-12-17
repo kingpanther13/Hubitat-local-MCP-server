@@ -1600,10 +1600,13 @@ class NativeHubVariablesSpec extends ToolSpecBase {
                 ? [localLinkedHubVariables: [[name: 'porch temp on Peer', sourceVarName: 'porch temp', sourceHubId: 'HUB-A']], availableLinkedHubVariables: []]
                 : meshJson)
         }
+        if (alreadyLinked) meshJson = [localLinkedHubVariables: [[name: 'porch temp on Peer', sourceVarName: 'porch temp', sourceHubId: 'HUB-A']],
+                                       availableLinkedHubVariables: [[hubId: 'HUB-A', name: 'porch temp', linkedLocally: true]]]
         when:
         def result = script.toolCreateVariable([confirm: true, meshSourceHubId: 'HUB-A', meshSourceName: 'porch temp'])
         then:
         result.success == succeeded
+        (result.alreadyLinked == true) == alreadyLinked
         formMap('NATIVE_FORM_CONTEXTS').keySet() == kept as Set
         cleanup:
         ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_OVERSIZED'].each { formMap(it).clear() }
@@ -1615,6 +1618,8 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         'no reply and an unreadable mesh list'      | true  | true            | new RuntimeException('Read timed out') | false     | []
         'it was a silent no-op'                     | false | false           | null                                   | false     | ['a|50', 'b|50', 'a|77']
         'no reply, and not linked yet'              | false | false           | new RuntimeException('Read timed out') | false     | []
+        'it was linked before the call'             | false | false           | null                                   | true      | ['a|50', 'b|50', 'a|77']
+        alreadyLinked = label == 'it was linked before the call'
     }
 
     def 'a rename\'s drop of the kept form pages is logged at the default log level'() {

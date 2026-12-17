@@ -14901,9 +14901,11 @@ def updated() {}
                     "name": bool_name, "confirm": True}})
                 assert untyped.get("alreadyExists") is True, f"a create with no type must be a no-op: {untyped}"
                 # The refusal names the hub's spelling, which the advised delete and create needs.
-                self._expect_tool_refusal("hub_manage_variables", {"tool": "hub_create_connector", "args": {
+                mismatch = self._expect_tool_refusal("hub_manage_variables", {"tool": "hub_create_connector", "args": {
                     "name": bool_name, "connectorType": "switch", "confirm": True}},
                     f"already has a 'Variable' connector (deviceId={conn_id}), not 'Switch'")
+                assert "delete the connector with hub_delete_connector" in mismatch, \
+                    f"the refusal must say how to change the type: {mismatch}"
                 bool_row = self.client.call_tool("hub_read_variables", {
                     "tool": "hub_get_variable", "args": {"name": bool_name, "includeDependents": True}})
                 assert bool_row.get("connectorType") == "Variable" and bool_row.get("deviceId") == conn_id, \
@@ -15004,6 +15006,8 @@ def updated() {}
         # confirm backup message): the suite ensures a recent backup at startup, so requireDestructiveConfirm
         # passes and the mesh validation is what fires -- accepting "backup"/"confirm" here would let a run
         # with no backup green without ever exercising the mesh contract. NOTHING is created either way.
+        print("    [E2E-GAP] a link that lands or fails is NOT e2e-tested -- it needs a peer hub sharing a variable; "
+              "ToolHubVariablesSpec and NativeHubVariablesSpec cover it.")
         probe = f"{PREFIX}MeshLinkProbe_{int(time.time())}"
         for args, needle, label in (
             ({"meshSourceHubId": "HUB-A", "meshSourceName": probe, "name": probe, "confirm": True},
@@ -15728,6 +15732,10 @@ def updated() {}
             return self.client.call_tool("hub_list_modes", {}).get("modes") or []
 
         modes = listed()
+        # A run stopped midway leaves a mode named as another mode's id, which no other sweep recognises.
+        for left in [m for m in modes if str(m.get("name")) in {str(o.get("id")) for o in modes if o is not m}]:
+            self.client.call_tool("hub_manage_mode", {"action": "delete", "mode": str(left["id"]), "confirm": True})
+        modes = listed()
         names = {str(m.get("name")) for m in modes}
         known = {str(m.get("id")) for m in modes}
         taken = next((i for i in sorted(known) if i not in names), None)
@@ -16280,8 +16288,7 @@ def updated() {}
     def test_hub_mesh_read(self) -> None:
         # Hub Mesh is Hubitat's hub-to-hub device/variable sharing between hubs on the same LAN --
         # NOT the Z-Wave/Zigbee radio mesh (that is hub_get_radio_details). READ-ONLY coverage: the
-        # e2e hub is shared CI infrastructure, so nothing in this file ever enables/disables mesh,
-        # retargets mode-following, or stores a peer token (see test_hub_mesh_update_validation).
+        # e2e hub is shared CI infrastructure, and test_hub_mesh_update_validation says what may be written.
         # Parameters were renamed to camelCase with no aliases: a client still sending the old
         # snake_case name must be refused and pointed at the new one, not silently ignored. The
         # refusal fires before the hub is read, so it runs on a hub without Hub Mesh too.
@@ -16359,7 +16366,7 @@ def updated() {}
         # follow-modes / peer tokens are hub-wide. Every rejection must fire before any change and
         # surface as an isError validation result, so a caller can correct and retry safely.
         print("    [E2E-GAP] hub_update_hub_mesh changes (enable/disable, a new sync interval, always-fetch, follow-modes, "
-              "peer token, refresh, reconnect, regenerate token, migrate) are NOT e2e-tested -- they alter "
+              "peer token, reconnect, regenerate token, migrate) are NOT e2e-tested -- they alter "
               "shared hub state; ToolHubMeshSpec covers them against a mocked hub.")
         # Writing the current interval back runs the apply path on a live hub and changes nothing.
         before = self.client.call_tool("hub_get_hub_mesh", {})
@@ -16371,6 +16378,13 @@ def updated() {}
             assert after["fullRefreshInterval"] == before["fullRefreshInterval"], f"interval changed: {after}"
         else:
             print(f"    [E2E-GAP] current interval {before.get('fullRefreshInterval')!r} is not settable; no round-trip")
+        # A full sync changes no setting. While Hub Mesh is off the hub answers ok and does nothing, so the tool refuses.
+        if before.get("hubMeshEnabled"):
+            synced = self.client.call_tool("hub_update_hub_mesh", {"refreshNow": True})
+            assert synced.get("success") is True and synced.get("applied") == ["refreshNow"], f"refreshNow did not apply: {synced}"
+        else:
+            for action in ("refreshNow", "reconnect"):
+                self._expect_tool_refusal("hub_update_hub_mesh", {action: True}, "while Hub Mesh is off")
         for args, needle, label in (
             # Each needle is the value check's own wording, which an unknown-argument refusal
             # naming the parameter would not carry.
@@ -16388,7 +16402,8 @@ def updated() {}
             ({"regenerateToken": False}, "regenerateToken=false does nothing", "regenerateToken false"),
             ({"migrateLinkedDevices": {"sourceHubId": "e2e-no-such-hub", "targetHubId": "e2e-no-such-hub"},
               "confirm": True}, "is not in this hub's migrationSourceHubs", "unknown migrate hub"),
-            ({"regenerateToken": True}, "must set confirm=true", "regenerateToken without confirm"),
+            # The unknown modeHubId keeps the token safe if the confirm check ever regresses.
+            ({"regenerateToken": True, "modeHubId": "e2e-no-such-hub"}, "must set confirm=true", "regenerateToken without confirm"),
             ({"migrateLinkedDevices": {"sourceHubId": "a", "targetHubId": "b"}}, "must set confirm=true",
              "migrateLinkedDevices without confirm"),
             ({"migrateLinkedDevices": {"sourceHub": "a", "targetHubId": "b"}, "confirm": True},
@@ -16396,7 +16411,7 @@ def updated() {}
             ({"modeHubId": "e2e-no-such-hub"}, "is not in this hub's hubList", "unknown modeHubId"),
             ({"peerHubId": "e2e-no-such-hub", "peerToken": "x"}, "is not in this hub's hubList", "unknown peerHubId"),
             ({"reconnect": "true"}, "reconnect must be true when given", "non-boolean reconnect"),
-            ({"regenerateToken": True, "confirm": "true"}, "confirm must be a boolean", "non-boolean confirm"),
+            ({"regenerateToken": True, "modeHubId": "e2e-no-such-hub", "confirm": "true"}, "confirm must be a boolean", "non-boolean confirm"),
             ({"migrateLinkedDevices": "a", "confirm": True}, "migrateLinkedDevices must be an object",
              "migrateLinkedDevices not an object"),
             ({"migrateLinkedDevices": {"sourceHubId": "a"}, "confirm": True},
