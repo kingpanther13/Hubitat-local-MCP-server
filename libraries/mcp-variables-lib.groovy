@@ -591,32 +591,12 @@ private Map _createLinkedMeshVariable(String meshHubId, String meshName) {
     // A link that may have landed adds a local variable that kept pages' variable selectors do not list.
     if (linked != false || linkThrew != null) _nfForgetAllApps(matchedLocalRow?.name?.toString() ?: meshName)
 
-    // Outcome 2: confirmed no link.
-    if (linked == false) {
-        mcpLogError("variables", "hub_create_variable Hub Mesh link did not take (hub ${meshHubId}, variable ${meshName}): source still in availableLinkedHubVariables with linkedLocally=false", null)
-        return [success: false, isError: true,
-                error: "Linking the shared variable (hub ${meshHubId}, name ${meshName}) did not take: ${linkThrew != null ? "the hub call errored (${linkThrew}) and" : 'the hub accepted the request but'} the variable is still unlinked (availableLinkedHubVariables shows linkedLocally=false).",
-                note: "This is usually transient: Hub Mesh takes time to re-establish a peer connection after that peer " +
-                      "reboots or updates, and a link briefly no-ops during that window before clearing itself. Wait a bit " +
-                      "and retry. Check the peer in hub_get_hub_mesh peers[] (offline=false, warning=null). If it persists, " +
-                      "confirm this hub holds the peer's mesh token: get it from the peer's OWN hub_get_hub_mesh(includeToken=true) " +
-                      "and store it with hub_update_hub_mesh(peerHubId, peerToken)."]
+    // Confirmed unlinked is a definite failure; a thrown GET the read-back could not settle is unknown.
+    if (linked == false || (linked == null && linkThrew != null)) {
+        return _meshLinkFailure("variables", "the shared variable (hub ${meshHubId}, name ${meshName})", "availableLinkedHubVariables", linked, linkThrew)
     }
 
-    // Outcome 3a: the GET errored AND the read-back could not prove it linked -- unknown, not a definite
-    // failure (the timeout may have fired after the hub applied it). Fail, but say it MAY have applied.
-    if (linked == null && linkThrew != null) {
-        return [success: false, isError: true,
-                error: "Hub call errored linking the shared variable (hub ${meshHubId}, name ${meshName}): ${linkThrew}",
-                note: "The link MAY have applied (a read timeout can fire after the hub commits) -- verify with " +
-                      "hub_get_hub_mesh before retrying. If it did not take, this is usually transient: Hub Mesh takes " +
-                      "time to re-establish a peer connection after that peer reboots or updates. If it persists, confirm " +
-                      "the peer in hub_get_hub_mesh peers[] (offline=false, warning=null) and that this hub holds its mesh " +
-                      "token (store it with hub_update_hub_mesh(peerHubId, peerToken), read from the peer's OWN " +
-                      "hub_get_hub_mesh(includeToken=true))."]
-    }
-
-    // Outcome 3b: could not prove linked OR not-linked (mesh list unreadable) -- warn, don't fail.
+    // Could not prove linked OR not-linked (mesh list unreadable) -- warn, don't fail.
     def warnings = []
     if (linked == null) {
         warnings << "Sent the link request, but could not confirm it against hub_get_hub_mesh (read-back lag or an unreadable mesh list). Verify with hub_get_hub_mesh."
