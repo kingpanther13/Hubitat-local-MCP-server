@@ -1,5 +1,6 @@
 """Hub-free regressions for the e2e lanes' gates, live label reads and ephemeral hub relay."""
 
+import importlib.util
 import json
 import os
 import re
@@ -586,6 +587,28 @@ def test_every_workflow_that_dispatches_a_provider_run_cancels_it_when_cancelled
         assert "        if: ${{ cancelled() && steps.hub.outcome != 'skipped' }}\n" in step
         assert f"CONSUMER_RUN_ID: ${{{{ {consumer} }}}}\n" in step and "HUB_KIND: ${{ matrix.kind }}\n" in step
         assert step.rstrip().endswith("run: bash .github/scripts/request_ephemeral_hub.sh cancel")
+
+
+def test_every_suite_step_on_the_shared_hub_gets_the_cancel_itself():
+    """docs/agents/github-workflow.md: exec and no pipe, or a cancelled suite writes behind the purge (#648)."""
+    spec = importlib.util.spec_from_file_location("watchdog_v3", ROOT / ".github/scripts/watchdog_v3.py")
+    watchdog = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(watchdog)
+    found = {}
+    for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        if path.name.startswith("hub-e2e-ephemeral"):
+            continue
+        for step in path.read_text().split("\n      - "):
+            for line in step.splitlines():
+                if line.lstrip().startswith("#") or not re.search(r"python3? .*tests/(e2e|sdk_conformance)_test\.py", line):
+                    continue
+                command = line.strip().removeprefix("run: ")
+                assert re.match(r"exec python3? tests/", command), f"{path.name}: {command}"
+                assert "|" not in command and not command.endswith("\\"), f"{path.name}: {command}"
+                assert re.search(watchdog.TEST_PROCESS_RE, command), f"{path.name}: {command}"
+                assert "          PYTHONUNBUFFERED: '1'\n" in step, f"{path.name}: {command}"
+                found[path.name] = found.get(path.name, 0) + 1
+    assert found == {"e2e-setup-fixtures.yml": 1, "hub-e2e.yml": 3}
 
 
 @pytest.mark.parametrize("listed, consumer, cancelled", [

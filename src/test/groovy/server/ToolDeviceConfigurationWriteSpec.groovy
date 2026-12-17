@@ -707,6 +707,56 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
         !JsonOutput.toJson(result).contains('fixture-token')
     }
 
+    // Issue 607 item 4: echoing a long value pushed the result past the response-size cap, which hid the outcome.
+    def 'a long value is reported by its length, in changes and in a read-back error, so the result stays small (#label)'() {
+        given:
+        def model = fixture()
+        registerFixture(model, true)
+        stubPosts { path, body ->
+            model.device.data.put(body.args[0].value, stored != null && body.args[0].value == 'big' ? stored : body.args[1].value)
+            null
+        }
+
+        when:
+        def result = script.toolUpdateDevice([deviceId: '10', fields: [dataValues: [big: 'Q' * 105000, small: 'ok']]])
+
+        then:
+        JsonOutput.toJson(result).length() < 2000
+        result.success == (stored == null)
+        if (stored == null) {
+            assert result.changes == [[property: 'dataValue.big', newValueLength: 105000], [property: 'dataValue.small', newValue: 'ok']]
+        } else {
+            assert result.errors*.property == ['dataValue.big']
+            assert result.errors[0].error.contains('reads back as a different value of 104999 characters')
+            assert result.changes == [[property: 'dataValue.small', newValue: 'ok']]
+        }
+
+        where:
+        label         | stored
+        'landed'      | null
+        'mismatched'  | 'R' * 104999
+    }
+
+    @Unroll
+    def 'a value of #length characters is #outcome'() {
+        expect:
+        def entry = script._deviceEditValues([property: 'label'], [newValue: 'x' * length], 'label')
+        outcome == 'echoed' ? entry.newValue == 'x' * length : (entry.newValueLength == length && !entry.containsKey('newValue'))
+
+        where:
+        length | outcome
+        998    | 'echoed'
+        999    | 'reported by length'
+    }
+
+    def 'a long old value and a long preference are reported by length, and the preference keeps its type'() {
+        expect:
+        script._deviceEditValues([property: 'label'], [oldValue: 'L' * 2000, newValue: 'short'], 'label') ==
+            [property: 'label', oldValueLength: 2000, newValue: 'short']
+        script._deviceEditValues([property: 'preference.notes'], [newValue: [type: 'text', value: 'x' * 2000]], 'notes') ==
+            [property: 'preference.notes', newValue: [type: 'text', valueLength: 2000]]
+    }
+
     // ---- the single read-back ------------------------------------------------------------
 
     @Unroll
@@ -1433,6 +1483,95 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
         then:
         result.errors*.error == ['Saved, but notes reads back as "http://u:***redacted (password)***@h.invalid/" (secret parts masked); inspect the device before retrying.']
         !JsonOutput.toJson(result).contains('PW7')
+    }
+
+    // The length is that of the masked text, so it differs from what the caller sent and the note says why.
+    @Unroll
+    def 'a long #kind holding a URL secret reports its masked length and says it was masked'() {
+        given:
+        String raw = 'http://u:LONGPW7@h.invalid/' + 'x' * 2000
+        int shownLength = ('http://u:***redacted (password)***@h.invalid/' + 'x' * 2000).length()
+        def model = fixture()
+        model.settings << [name: 'callbackUrl', type: 'text', value: 'http://h.invalid/']
+        registerFixture(model, true)
+        stubPosts { path, body ->
+            if (path == '/device/update') model.device.notes = body.notes
+            if (path == '/device/runmethod') model.device.data.put(body.args[0].value, body.args[1].value)
+            if (path == '/device/preference/save') body.preferences.each { row -> model.settings.find { it.name == row.name }?.value = row.value }
+            null
+        }
+
+        when:
+        def result = script.toolUpdateDevice([deviceId: '10'] + request(raw))
+
+        then:
+        result.success == true
+        result.changes.size() == 1
+        result.changes[0].property == property
+        (nested ? result.changes[0].newValue == [type: 'text', valueLength: shownLength] : result.changes[0].newValueLength == shownLength)
+        result.changes[0].note == 'secret parts masked'
+        shownLength != raw.length()
+        !JsonOutput.toJson(result).contains('LONGPW7')
+
+        where:
+        kind           | property                 | nested | request
+        'data value'   | 'dataValue.endpoint'     | false  | { [fields: [dataValues: [endpoint: it]]] }
+        'field'        | 'notes'                  | false  | { [fields: [notes: it]] }
+        'preference'   | 'preference.callbackUrl' | true   | { [preferences: [callbackUrl: it]] }
+    }
+
+    // The renderer masks an access token after the length is measured, so the length must already be the masked text's.
+    @Unroll
+    def 'a long value holding a JSON access token reports its masked length (#outcome)'() {
+        given:
+        settingsMap.redactAccessTokens = true
+        String raw = '{"accessToken":"LONGTOKEN9-0123456789-0123456789-0123456789","pad":"' + 'x' * 2000 + '"}'
+        int shownLength = raw.replace('LONGTOKEN9-0123456789-0123456789-0123456789', '***redacted (access token)***').length()
+        def model = fixture()
+        model.device.notes = stored ? raw : 'plain'
+        registerFixture(model, true)
+        stubPosts { path, body -> if (path == '/device/update' && !stored) model.device.notes = body.notes; null }
+
+        when:
+        def result = script.toolUpdateDevice([deviceId: '10', fields: [notes: stored ? 'short' : raw]])
+
+        then:
+        shownLength != raw.length()
+        if (stored) {
+            assert result.errors*.error == ["Saved, but notes reads back as a different value of ${shownLength} characters (secret parts masked); inspect the device before retrying.".toString()]
+        } else {
+            assert result.changes == [[property: 'notes', oldValue: 'plain', newValueLength: shownLength, note: 'secret parts masked']]
+        }
+
+        where:
+        outcome    | stored
+        'saved'    | false
+        'mismatch' | true
+    }
+
+    @Unroll
+    def 'a long read-back mismatch holding a URL secret gives its masked length and says it was masked (#kind)'() {
+        given: 'the hub keeps the old value'
+        String stored = 'http://u:LONGPW8@h.invalid/' + 'x' * 2000
+        int shownLength = ('http://u:***redacted (password)***@h.invalid/' + 'x' * 2000).length()
+        def model = fixture()
+        model.device.notes = stored
+        model.device.data.endpoint = stored
+        registerFixture(model, true)
+        stubPosts { path, body -> null }
+
+        when:
+        def result = script.toolUpdateDevice([deviceId: '10', fields: fields])
+
+        then:
+        result.success == false
+        result.errors*.error == ["Saved, but ${subject} reads back as a different value of ${shownLength} characters (secret parts masked); inspect ${target} before retrying.".toString()]
+        !JsonOutput.toJson(result).contains('LONGPW8')
+
+        where:
+        kind         | fields                       | subject          | target
+        'field'      | [notes: 'short']             | 'notes'          | 'the device'
+        'data value' | [dataValues: [endpoint: 'b']] | 'the data value' | 'device data'
     }
 
     def 'a device name and label are shown as stored in the configuration and identity reads and a rename'() {

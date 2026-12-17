@@ -1683,6 +1683,8 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         result.createdCount == 2
         result.failedCount == 1
         result.results[0].success == true
+        result.partial == true
+        result.error == '1 of 3 variables failed: bad[name]. Check each with hub_get_variable before retrying it; do not resend the ones that were created.'
         result.results[1].name == 'bad[name]'
         result.results[1].success == false
         result.results[1].error.endsWith('Use a name of 1-255 characters without leading/trailing spaces, control characters, or quotes, backslashes, ~, [, ], :, <, >.')
@@ -1729,6 +1731,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         result.success == false
         result.createdCount == 1
         result.results[1].name == 'variables[1]'
+        result.error.startsWith('1 of 2 variables failed: variables[1]. ')
         result.results[1].error == 'variables[1] has unknown key(s): nmae. Each item takes name, type and value.'
         varPosts*.body.name == ['goodOne']
     }
