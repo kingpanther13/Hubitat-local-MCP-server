@@ -831,7 +831,7 @@ class HubitatMcpClient:
         last_exc: Exception | None = None
         data: dict | None = None
         resp = None
-        # The flat catalog (about 111 KB) is the largest response the relay carries, so it sits
+        # The flat catalog (about 115 KB) is the largest response the relay carries, so it sits
         # nearest the time ceiling. Pure read: extra attempts cost only time.
         _attempts = 6 if method == "tools/list" else 3
         for attempt in range(_attempts):
@@ -2924,7 +2924,7 @@ class TestRunner:
 
     # DISABLED (kept for future use, not deleted): when this test was written its flat tools/list
     # 504'd on every run, ~342s each, at about 119 KB, probably by escaping past the relay's
-    # 128,000-byte limit. The catalog is now about 111 KB (120 KB escaped) and
+    # 128,000-byte limit. The catalog now escapes to just under that limit (a unit test pins it) and
     # test_metadata_after_mode_switch reads it over the relay; the unit lane builds, measures and
     # marker-checks it on every push, and test_flat_leaf_dispatch_still_works proves flat leaf
     # dispatch without flipping the hub. Re-enable by restoring the @test decorator below.

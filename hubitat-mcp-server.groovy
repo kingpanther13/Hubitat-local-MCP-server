@@ -2070,7 +2070,7 @@ def _handleMcpRequestBody() {
 
     // Safety guard: hub enforces 128KB response limit — use byte length for accurate sizing
     // =124000 on the LAN, ~7 KB under the 131072-byte (128 KiB) hub cap; 99,500 over the cloud relay.
-    // tools/list keeps 124,000 over the cloud too: the flat catalog (about 111 KB) is larger than 99,500 and
+    // tools/list keeps 124,000 over the cloud too: the flat catalog (about 115 KB, nearly 128,000 bytes escaped) is larger than 99,500 and
     // measured to pass the real relay, and without it a flat-mode cloud client gets no tools at all. The relay's
     // escaped-size check below still applies to it.
     boolean cloudResponse = _isCloudRequest()

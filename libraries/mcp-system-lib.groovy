@@ -1551,7 +1551,7 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_manage_mode",
-            description: """⚠️ Create, rename, delete, or activate a hub location mode. A create, rename or delete sent to the hub (even one whose reply is lost, but not one the hub refuses) drops every kept hub_set_rule / hub_set_native_app form page, so reopen a form in progress afterwards.""",
+            description: """⚠️ Create, rename, delete, or activate a hub location mode. A create, rename or delete sent to the hub[[FLAT_TRIM]] (even one whose reply is lost, but not one the hub refuses)[[/FLAT_TRIM]] drops every kept hub_set_rule / hub_set_native_app form page, so reopen a form in progress afterwards.""",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -1559,7 +1559,7 @@ def _getAllToolDefinitions_partSystem() {
                     name: [type: "string", description: "New mode name (create), or the new name (rename)."],
                     mode: [type: "string", description: "Target for rename/delete/activate: id or name (from hub_list_modes)."],
                     icon: [type: "string", description: "OPTIONAL icon for create/rename, e.g. fa-moon."],
-                    confirm: [type: "boolean", description: "REQUIRED for action=delete: true + a backup <24h (hub_create_backup). Confirms a backup <24h + that breaking mode references is intended."],
+                    confirm: [type: "boolean", description: "REQUIRED for action=delete: true + a backup <24h (hub_create_backup).[[FLAT_TRIM]] Confirms that breaking mode references is intended.[[/FLAT_TRIM]]"],
                     args: [type: "object"]
                 ],
                 required: ["action"]
@@ -1572,7 +1572,7 @@ def _getAllToolDefinitions_partSystem() {
                 type: "object",
                 properties: [
                     manager: [type: "string", enum: ["builtIn", "legacy", "app"], description: "Which Mode Manager to activate."],
-                    conditions: [type: "object", description: "OPTIONAL per-mode conditions keyed by mode id; REPLACES the whole set, so read-modify-write from hub_list_modes. See hub_get_tool_guide(section='hub_admin_write_system')."],
+                    conditions: [type: "object", description: "OPTIONAL per-mode conditions keyed by mode id; REPLACES the whole set, so read-modify-write from hub_list_modes.[[FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]"],
                     args: [type: "object"]
                 ]
             ]
@@ -1643,15 +1643,15 @@ def _getAllToolDefinitions_partSystem() {
                 properties: [
                     enabled: [type: "boolean", description: "Hub Mesh on/off."],
                     fullRefreshInterval: [type: "integer", enum: _meshRefreshIntervals(), description: "Full-sync interval in seconds; 0 = never."],
-                    alwaysFetchOnFullRefresh: [type: "boolean", description: "The hub's undocumented always-fetch switch.[[FLAT_TRIM]] Cannot be read back.[[/FLAT_TRIM]]"],
+                    alwaysFetchOnFullRefresh: [type: "boolean", description: "Undocumented hub switch.[[FLAT_TRIM]] Cannot be read back.[[/FLAT_TRIM]]"],
                     modeHubId: [type: "string", description: "Peer hubId whose modes to follow, or 'none' for local modes.[[FLAT_TRIM]] From hub_get_hub_mesh hubList[].hubId.[[/FLAT_TRIM]]"],
-                    peerHubId: [type: "string", description: "Peer hubId whose mesh token is stored here; send with peerToken.[[FLAT_TRIM]] From hub_get_hub_mesh hubList[].hubId.[[/FLAT_TRIM]]"],
-                    peerToken: [type: "string", description: "That peer's mesh token; send with peerHubId.[[FLAT_TRIM]] Read it on the peer via hub_get_hub_mesh(includeToken=true); needed when the peer has UI login security.[[/FLAT_TRIM]]"],
-                    refreshNow: [type: "boolean", description: "true: start a full sync now."],
-                    reconnect: [type: "boolean", description: "true: reconnect the mesh links (drops them briefly)."],
-                    regenerateToken: [type: "boolean", description: "true: new mesh token here; peers holding the old one lose access."],
-                    migrateLinkedDevices: [type: "object", description: "{sourceHubId, targetHubId}: ⚠️ repoint ALL linked devices from one hub to another. Only after restoring the source hub's backup onto the target.[[FLAT_TRIM]] Ids from hub_get_hub_mesh migrationSourceHubs[].id / migrationDestinationHubs[].id.[[/FLAT_TRIM]]"],
-                    confirm: [type: "boolean", description: "true, with a backup <24h, for regenerateToken or migrateLinkedDevices."]
+                    peerHubId: [type: "string", description: "Peer hubId that peerToken belongs to.[[FLAT_TRIM]] From hub_get_hub_mesh hubList[].hubId.[[/FLAT_TRIM]]"],
+                    peerToken: [type: "string", description: "That peer's mesh token, stored here; needs peerHubId.[[FLAT_TRIM]] Read it on the peer via hub_get_hub_mesh(includeToken=true); needed when the peer has UI login security.[[/FLAT_TRIM]]"],
+                    refreshNow: [type: "boolean", description: "true: full sync now."],
+                    reconnect: [type: "boolean", description: "true: reconnect (links drop briefly)."],
+                    regenerateToken: [type: "boolean", description: "true: new token here; peers with the old one lose access."],
+                    migrateLinkedDevices: [type: "object", description: "{sourceHubId, targetHubId}: ⚠️ repoint ALL linked devices to another hub, only after restoring the source's backup there.[[FLAT_TRIM]] Ids from hub_get_hub_mesh migrationSourceHubs[].id / migrationDestinationHubs[].id.[[/FLAT_TRIM]]"],
+                    confirm: [type: "boolean", description: "true + a backup <24h, for regenerateToken or migrateLinkedDevices."]
                 ]
             ]
         ],
