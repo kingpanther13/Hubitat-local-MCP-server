@@ -245,6 +245,7 @@ class NativeModelSpec extends ToolSpecBase {
         'value' | true  | 'Boolean'
         ' bad'  | ''    | 'string'
         'bad%'  | ''    | 'string'
+        ''      | ''    | 'string'
         null    | ''    | 'string'
         'value' | -1L   | 'datetime'
         'value' | '2026-02-30T12:30:00.000-0500' | 'datetime'
@@ -285,6 +286,35 @@ class NativeModelSpec extends ToolSpecBase {
         '2026-01-01T12:30:00.000-0500' | 'datetime'
         '2026-01-01T99:99:99.999-9999' | 'datetime'
         '9999-99-99T12:30:00.000-0500' | 'datetime'
+    }
+
+    // Live: Rule Machine creates, sets and deletes locals named 1, 100 and 7up; the name check refused them.
+    @spock.lang.Unroll
+    def 'a local named #name, starting with a digit, is created, set and deleted'() {
+        when:
+        def created = script._nmLocal(42L, 'create', name, 1, 'integer')
+        def changed = script._nmLocal(42L, 'set', name, 2)
+        def removed = script._nmLocal(42L, 'delete', name)
+        then:
+        created.success && changed.success && changed.variable.value == 2 && removed.deleted
+        locals.isEmpty()
+        where:
+        name << ['1', '100', '7up']
+    }
+
+    def 'set and delete take any name the rule lists, and refuse one it does not'() {
+        given:
+        locals.put('odd-name', [name: 'odd-name', type: 'integer', value: 7])
+        when:
+        def changed = script._nmLocal(42L, 'set', 'odd-name', 8)
+        def removed = script._nmLocal(42L, 'delete', 'odd-name')
+        then:
+        changed.success && removed.deleted && locals.isEmpty()
+        when:
+        script._nmLocal(42L, 'set', 'odd-name', 9)
+        then:
+        def failure = thrown(IllegalArgumentException)
+        failure.message == 'Local variable does not exist'
     }
 
     def 'swallowed local write cannot report success and duplicate create cannot overwrite'() {
@@ -1339,6 +1369,24 @@ class NativeModelSpec extends ToolSpecBase {
         then:
         result.success && result.rowsPreserved
         nativeState.actions == ['1': [method: 'getLogMsg', indent: '', quick: true]]
+    }
+
+    // Live: removing an IF block from nested IFs made Rule Machine recompute nested on the remaining END-IF rows.
+    def 'deleting an IF accepts the nested flag Rule Machine recomputes on a surviving END-IF'() {
+        given:
+        nativeState.actions = ['1': [method: 'getIfThen', indent: ''], '2': [method: 'getIfThen', indent: '  '],
+                               '3': [method: 'getEndIf', indent: '', nested: true]]
+        nativeState.actionList = ['1', '2', '3']
+        nativeRule.selectActions = { Map params ->
+            nativeState.actions.remove(nativeState.delAct)
+            nativeState.actionList.remove(nativeState.delAct)
+            nativeState.actions['3'].remove('nested')
+            nativeState.remove('delAct')
+        }
+        when:
+        def result = script._nmDeleteRow(42L, 'action', '2')
+        then:
+        result.success && result.rowsPreserved
     }
 
     def 'native deletion still rejects any changed surviving action payload beyond top level quick'() {

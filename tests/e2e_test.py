@@ -9969,6 +9969,27 @@ def updated() {}
             cleared = self._rm_update(app_id, [native_delete("action", i) for i in ids] + [native_log("final")])
             ids = [str(row["id"]) for row in cleared["document"]["actions"]]
             assert len(ids) == 1, cleared["document"]["actions"]
+            # Removing an IF block from nested IFs, in one batch: Rule Machine recomputes nested on the END-IF rows left.
+            gate = self._rm_ids(self._rm_update(app_id, [self._rm_switch_condition(switch)]))[0]
+            if_on = native_change("action", type="condActs", subtype="getIfThen", fields=[], expression=[gate])
+            built = self._rm_ids(self._rm_update(app_id, [if_on, if_on, native_log("inner"), native_change("terminator", subtype="endIf"),
+                                                          native_change("terminator", subtype="endIf")]))
+            outer_if, inner_if, inner_log, inner_end, outer_end = built
+            unwrapped = self._rm_update(app_id, [native_delete("action", inner_if), native_delete("action", inner_end)])
+            assert [str(row["id"]) for row in unwrapped["document"]["actions"]] == [*ids, outer_if, inner_log, outer_end], \
+                unwrapped["document"]["actions"]
+            assert self._rm_health(app_id).get("broken") is False
+            self._rm_update(app_id, [native_delete("action", row) for row in (outer_if, inner_log, outer_end)])
+            # Rule Machine takes local names that start with a digit; set and delete take any name the rule lists.
+            self._rm_update(app_id, [native_change("variable", operation="create", name="100", type="string", value="a"),
+                                     native_change("variable", operation="create", name="1", type="integer", value=1),
+                                     native_change("variable", operation="create", name="7up", type="integer", value=7)])
+            self._rm_update(app_id, [native_change("variable", operation="set", name="1", value=2),
+                                     native_change("variable", operation="set", name="100", value="b")])
+            local_vars = self._native_rule_document(app_id)["variables"]
+            assert {name: local_vars[name]["value"] for name in ("1", "100", "7up")} == {"1": 2, "100": "b", "7up": 7}, local_vars
+            self._rm_update(app_id, [native_change("variable", operation="delete", name=name) for name in ("1", "100", "7up")])
+            assert not {"1", "100", "7up"} & set(self._native_rule_document(app_id)["variables"])
             # Run Custom Action takes any number of parameters on any action, and an edit rewrites the stored ones.
             dimmer = self._ensure_perm_fixture("dimmer")
             customs = self._rm_ids(self._rm_update(app_id, [

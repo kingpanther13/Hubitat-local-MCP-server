@@ -274,7 +274,7 @@ private void _nmLocalValue(String type, Object value) {
 
 Map _nmLocal(Long ruleId, String operation, String name = null, Object value = null, String type = null) {
     if (!(operation in ['list', 'get', 'create', 'set', 'delete'])) throw new IllegalArgumentException('Unsupported local operation')
-    if (operation != 'list' && (!(name instanceof String) || !(name ==~ /[A-Za-z_][A-Za-z0-9_ ]{0,79}/) || name != name.trim())) throw new IllegalArgumentException('A valid local variable name is required')
+    if (operation != 'list' && (!(name instanceof String) || !name || name != name.trim() || (operation == 'create' && !(name ==~ /[A-Za-z0-9_][A-Za-z0-9_ ]{0,79}/)))) throw new IllegalArgumentException('A valid local variable name is required')
     def handle = _nrHandle(ruleId)
     def allBefore = handle.getAllLocalVars()
     if (operation == 'list') return [success: allBefore instanceof Map, localVariables: allBefore]
@@ -826,8 +826,9 @@ Map _nmDeleteRow(Long ruleId, String part, Object rowId) {
         Map expectedRows = rows.findAll { key, value -> key.toString() != id }
         Closure rowPayloads = { Map source ->
             source.collectEntries { key, value ->
-                // Native rendering derives quick; all other action fields remain authoritative.
-                [(key.toString()): part == 'action' && value instanceof Map ? value.findAll { name, ignored -> name != 'quick' } : value]
+                // Rule Machine derives quick, and nested on an END-IF when an IF block is removed; the other action fields
+                // stay authoritative, and the batch's structure check judges the blocks.
+                [(key.toString()): part == 'action' && value instanceof Map ? value.findAll { name, ignored -> !(name in ['quick', 'nested']) } : value]
             }
         }
         boolean preserved = rowPayloads.call(remaining) == rowPayloads.call(expectedRows)

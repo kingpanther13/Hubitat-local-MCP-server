@@ -734,6 +734,37 @@ class NativeDocumentsSpec extends ToolSpecBase {
         events.empty
     }
 
+    // A name Rule Machine accepts passes the batch check: a create may start with a digit, and set and delete leave the
+    // name to the write, which checks the rule lists it.
+    @spock.lang.Unroll
+    def 'a variable #operation of #name passes the batch check'() {
+        when:
+        script._ndValidateChange([part: 'variable', value: [operation: operation, name: name] + (operation == 'delete' ? [:] : [value: 1]) + (operation == 'create' ? [type: 'integer'] : [:])])
+        then:
+        noExceptionThrown()
+        where:
+        operation | name
+        'create'  | '100'
+        'create'  | '7up'
+        'set'     | '1'
+        'delete'  | 'odd-name'
+    }
+
+    @spock.lang.Unroll
+    def 'a variable #operation of #name is refused before any write'() {
+        when:
+        script._ndValidateChange([part: 'variable', value: [operation: operation, name: name] + (operation == 'delete' ? [:] : [value: 1]) + (operation == 'create' ? [type: 'integer'] : [:])])
+        then:
+        def failure = thrown(IllegalArgumentException)
+        failure.message.contains('Invalid native variable change')
+        where:
+        operation | name
+        'create'  | 'odd-name'
+        'create'  | ' 1'
+        'set'     | ''
+        'delete'  | ' x'
+    }
+
     def 'a variable set carrying a type is refused before any write'() {
         when:
         script.toolUpdateRuleDocument([ruleId: 42, confirm: true, changes: [

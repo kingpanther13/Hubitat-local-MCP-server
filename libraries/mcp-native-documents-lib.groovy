@@ -357,7 +357,8 @@ private void _ndValidateChange(Object change) {
             _nmTokens(tokens, operands)
         }
         if (change.part == 'variable') {
-            if (!(value.operation in ['create', 'set', 'delete']) || !(value.name instanceof String) || !(value.name ==~ /[A-Za-z_][A-Za-z0-9_ ]{0,79}/) || value.name != value.name.trim()) throw new IllegalArgumentException('Invalid native variable change')
+            // Set and delete take any name, since the write checks the rule lists it; Rule Machine accepts a name that starts with a digit.
+            if (!(value.operation in ['create', 'set', 'delete']) || !(value.name instanceof String) || !value.name || value.name != value.name.trim() || (value.operation == 'create' && !(value.name ==~ /[A-Za-z0-9_][A-Za-z0-9_ ]{0,79}/))) throw new IllegalArgumentException('Invalid native variable change')
             if (value.operation in ['create', 'set'] && !value.containsKey('value')) throw new IllegalArgumentException('Variable value is required')
             // The stored type governs set and delete; a type there would be silently ignored.
             if (value.operation != 'create' && value.containsKey('type')) throw new IllegalArgumentException('Variable type is accepted only when creating a local variable')
