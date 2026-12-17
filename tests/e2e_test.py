@@ -7697,7 +7697,7 @@ def updated() {}
                                 ("the update", boom_update.get("error"))):
                 assert "***redacted (password)***" in str(text), f"{where} did not carry the masked page error: {text}"
             # A toggle beside a credential holding the same word reads as stored, in the page and in the form. A
-            # valToken.<n> setting is exempt only in a Rule Machine rule (its Token action's position): here it is a credential.
+            # credential-named text is plain only among a Rule Machine rule's settings: here valToken.1 is a credential.
             val_token, broker = "vt-e2e-7c3a", "brk-e2e-41aa"
             same = self._native_app("update", {"fields": {"authToken2": "true", "valToken.1": val_token, "broker": broker}, "page": "pageMore"}, instance_id)
             assert same.get("success") is True, f"storing the second token failed: {same}"
@@ -10470,7 +10470,7 @@ def updated() {}
     def test_set_rule_setvariable_from_device_and_math(self) -> None:
         # Set Variable from a device attribute, variable math, string copy and offsets; a numeric
         # source cannot fill a String or Boolean target; running the actions computes the value. A Token
-        # action's position is readable: its setting name (valToken) only looks like a credential.
+        # action's position (valToken) is readable: a rule's setting is judged by its type, not its name.
         temperature = self.get_test_temperature_ids()[0]
         switch = self._ensure_perm_fixture("switch_a")
         names = self._ensure_perm_variables("sv_number", "sv_num_src", "sv_string", "sv_str_src", "sv_bool")

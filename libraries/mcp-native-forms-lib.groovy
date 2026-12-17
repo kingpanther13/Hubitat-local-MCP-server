@@ -465,7 +465,7 @@ private Map _nfPublic(Map context, List optionsFor) {
         if (field.type == 'password' && _redactsCredentials()) result.redacted = true
         // The whole-result pass keys on a setting's name, and here the token sits under value.
         else if (field.name ==~ /(?i)access_?token/ && result.value instanceof CharSequence && result.value && _redactsAccessTokens()) { result.value = _accessTokenRedactedMarker(); result.redacted = true }
-        // The same name rule as hub_get_app_config: a free-text apiKey or brokerPassword is a secret too.
+        // The same name rule as hub_get_app_config: a free-text apiKey or brokerPassword is a secret too, outside a rule.
         else if (_appConfigMasksSetting(field.name, field.type, result.value, context.ruleMachine == true)) { result.value = _appConfigRedactedMarker(); result.redacted = true }
         if (field.device && field.name in optionsFor) result.options = _nfDevices(field)
         if (field.device) result.optionsAvailable = true

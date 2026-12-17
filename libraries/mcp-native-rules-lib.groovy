@@ -1829,14 +1829,13 @@ private void _rmMaskSnapshotText(Map config, Map status, Map hidden, boolean rul
     }
 }
 
-// The App Cloner export of a Rule Machine rule with every password-typed or credential-named setting value nulled;
-// names collects them.
+// The App Cloner export of a Rule Machine rule with every password-typed setting value nulled; names collects them.
 private String _rmRedactExportSecrets(String nativeExport, Set names) {
     def payload = new groovy.json.JsonSlurper().parseText(nativeExport)
     boolean changed = false
     ((payload instanceof Map && payload.appData instanceof Map) ? payload.appData.values() : []).each { data ->
         (data instanceof Map && data.appSettings instanceof List ? data.appSettings : []).each { row ->
-            if (row instanceof Map && row.name && (row.type?.toString() == 'password' || _appConfigIsSecretSetting(row.name.toString(), row.type?.toString(), row.value, true))) {
+            if (row instanceof Map && row.name && row.type?.toString() == 'password') {
                 names << row.name.toString()
                 if (row.value != null) { row.value = null; changed = true }
             }

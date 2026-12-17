@@ -561,7 +561,7 @@ def toolGetAppConfig(args) {
             }
         }
         // Inputs and controls read as hub_set_native_app / hub_set_rule(operation:'form') return them, with the
-        // same redaction: a page input is redacted by its own type or by a credential-shaped name.
+        // same redaction: a page input is redacted by its own type or, outside a rule, by a credential-shaped name.
         Map formFields = null
         Map form = null
         String formError = null
@@ -702,7 +702,7 @@ def toolGetAppConfig(args) {
                         redacted.put(k, _appConfigIsSecretSetting(key, type, v, isRmRule) ? redactedPw : v)
                     }
                     result.settings = _ruleSecretsMasked(redacted, lock)
-                    result.settingsRedactionNote = "Secret values read ${redactedPw}: every setting the hub types as a password, on any page of the app, plus, except in a Rule Machine rule or Button Rule, whose setting names come from the app, free-text settings whose names look like credentials (password, passwd, pwd, psw, pass, passphrase, passcode, secret, token, API/access/private key, credential, psk, cookie, session, bearer, a PIN, or a code named for a lock, user, alarm, keypad, installer or similar), the value of a URL query parameter named like one (an HTTP action's apikey= or token=; key= or sig= is shown), the password in a URL's user:password@, and every parameter of a lock-code custom action (setCode), here and in the page text. Other free-text values are not recognised, so masking is best effort; harmless page text equal to a hidden value is hidden too. OAuth accessToken settings follow the Hide access tokens setting instead. Empty values are shown as-is. Turn off Hide passwords and credentials in the MCP app's settings to read them.".toString()
+                    result.settingsRedactionNote = "Secret values read ${redactedPw}: every setting the hub types as a password, on any page of the app, plus free-text settings whose names look like credentials (not in a Rule Machine rule or Button Rule, whose setting names come from the app: password, passwd, pwd, psw, pass, passphrase, passcode, secret, token, API/access/private key, credential, psk, cookie, session, bearer, a PIN, or a code named for a lock, user, alarm, keypad, installer or similar), the value of a URL query parameter named like one (an HTTP action's apikey= or token=; key= or sig= is shown), the password in a URL's user:password@, and every parameter of a lock-code custom action (setCode), here and in the page text. Other free-text values are not recognised, so masking is best effort; harmless page text equal to a hidden value is hidden too. OAuth accessToken settings follow the Hide access tokens setting instead. Empty values are shown as-is. Turn off Hide passwords and credentials in the MCP app's settings to read them.".toString()
                 }
             }
         } else if (settingsCount > 0) {
@@ -790,8 +790,8 @@ private void _appConfigMaskedLeaves(Object raw, Object masked, Map out, int minL
 }
 
 // Collects into hidden every stored secret a page's text can print. types covers the page's own inputs, so App Status
-// types the rest; one still untyped (App Status unread) is judged by its name, and only when it holds free text: an
-// off-page lock-code device picker holds device ids. Returns the client's note when App Status could not be read.
+// types the rest; one still untyped (App Status unread) is judged by its name (a rule's is not), and only when it holds
+// free text: an off-page lock-code device picker holds device ids. Returns the client's note when App Status could not be read.
 String _appConfigPageSecrets(Integer appId, Map stored, Map types, Map fetched, Map hidden, boolean ruleMachine) {
     Closure body = { wrapped ->
         boolean offPage = _redactsCredentials() && stored.any { k, v -> !types.containsKey(k?.toString()) && v instanceof CharSequence && !_appConfigEmptyValue(v) }
@@ -804,8 +804,8 @@ String _appConfigPageSecrets(Integer appId, Map stored, Map types, Map fetched, 
 }
 
 // Under Hide passwords and credentials, the value of each setting in stored that _appConfigIsSecretSetting calls secret
-// -> the marker, in hidden. types maps a name to its input type; a setting missing from it is judged by its name and
-// value. A value of any length is collected: _ruleSecretsMasked matches one under four characters as a whole word only.
+// -> the marker, in hidden. types maps a name to its input type; a setting missing from it is judged by its name
+// (a rule's is not) and value. A value of any length is collected: _ruleSecretsMasked matches one under four characters as a whole word only.
 void _appConfigStoredSecrets(Map stored, Map types, Map hidden, boolean ruleMachine = false) {
     if (!_redactsCredentials()) return
     stored?.each { k, v -> if (_appConfigIsSecretSetting(k?.toString(), types.get(k?.toString()), v, ruleMachine)) _appConfigMaskedLeaves(v, _appConfigRedactedMarker(), hidden, 1) }

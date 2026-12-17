@@ -50,15 +50,15 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         }
     }
 
-    // Canonical hub response for a simple single-page app.
-    // Shape mirrors what /installedapp/configure/json/<id> actually returns
-    // for legacy SmartApps (Rule Machine, Basic Rules, etc.).
     // An app whose setting names are its developer's; makeAppConfigJson's default is a Rule Machine rule.
     private static String userAppConfigJson(Map overrides = [:]) {
         makeAppConfigJson([app: [id: 35, trueLabel: 'My App', label: 'My App', name: 'My App', disabled: false, installed: true, parentAppId: null,
                                  appType: [name: 'My App', namespace: 'user', system: false]]] + overrides)
     }
 
+    // Canonical hub response for a simple single-page app.
+    // Shape mirrors what /installedapp/configure/json/<id> actually returns
+    // for legacy SmartApps (Rule Machine, Basic Rules, etc.).
     private static String makeAppConfigJson(Map overrides = [:]) {
         def base = [
             app: [
@@ -1442,7 +1442,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         flags << [[:], [includeSettings: true], [includeStatus: true]]
     }
 
-    // Only Rule Machine's Token action is exempt: another app's valToken.1 can hold a real token.
+    // Only a rule's settings skip the name test: another app's valToken.1 can hold a real token.
     @spock.lang.Unroll
     def "another app's valToken setting stays masked (#flags)"() {
         given:
