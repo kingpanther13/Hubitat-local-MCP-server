@@ -3261,7 +3261,7 @@ private Map _naCreate(Map args) {
                 Map model = saved.answer?.model?.configPage instanceof Map ? saved.answer.model : _nfPage(childId)
                 asks = _nfContext(childId, model).get('fields').values().findAll { it.required && !it.present && !it.disabled }*.name
             } catch (Exception unreadable) {
-                mcpLog('warn', 'rm-native', "hub_set_native_app create: reading what the refused page of app ${childId} asks for failed: ${unreadable.message}")
+                _nfFailureLogged(childId, "hub_set_native_app create: reading what the refused page of app ${childId} asks for failed".toString(), unreadable)
             }
             return _naRefusedCreate(type, childId, "The hub rendered the first page again instead of accepting its Done, so the app was not installed" +
                 (asks ? "; the page asks for ${asks.join(', ')}" : ''), guide, null,
@@ -3272,11 +3272,11 @@ private Map _naCreate(Map args) {
         Map back
         try { back = _naReadBack(childId, child, written) }
         catch (Exception failure) {
-            mcpLogError('rm-native', "hub_set_native_app create: reading back new app ${childId} failed", failure)
-            return [success: false, appType: type, appId: childId, fieldsUnverified: written.keySet().collect { it.toString() }] +
+            Map masked = _nfFailureLogged(childId, "hub_set_native_app create: reading back new app ${childId} failed".toString(), failure)
+            return _naFailureLabel([success: false, appType: type, appId: childId, fieldsUnverified: written.keySet().collect { it.toString() }] +
                    (saved.done && !saved.committed ? [committed: false] : [:]) +
-                   [error: "App ${childId} was saved, but reading it back failed: ${failure.message}".toString(),
-                    note: "Check it with hub_get_app_config(appId=${childId}, includeSettings=true) before changing it; do not create it again.${guide}".toString()] + report
+                   [error: "App ${childId} was saved, but reading it back failed: ${masked.error}".toString(),
+                    note: "Check it with hub_get_app_config(appId=${childId}, includeSettings=true) before changing it; do not create it again.${guide}${masked.unchecked ? ' ' + masked.unchecked : ''}".toString()], seen) + report
         }
         Map result = [success: back.notLanded.isEmpty(), appId: childId, appType: type, label: back.model.app?.label?.toString(),
                       fieldsApplied: written.keySet().collect { it.toString() } - back.notLanded - back.consumed] + report
@@ -3377,13 +3377,14 @@ private Map _naCreateButtonRule(Map args) {
          note: "Created button rule ${ruleId}; the controller seeded its trigger (button ${number} ${event}). Author its actions with hub_set_rule(operation:'update', ruleId:${ruleId}, args:{changes:[...]}, confirm:true); it shows as not installed until it has one.${guide}".toString()] + _nfDefaultsReport(posted, rejected)
     } catch (Exception failure) {
         if (failure instanceof IllegalArgumentException && !attempted) throw failure
-        mcpLogError('rm-native', "hub_set_native_app create: button rule under controller ${controllerId} failed", failure)
-        if (!attempted) return [success: false, appType: 'button_rule', controllerId: controllerId, error: failure.message?.toString(), backup: backup, note: "Nothing was changed.${guide}".toString()]
-        Map partial = [success: false, partial: true, appType: 'button_rule', controllerId: controllerId, buttonNumber: number, event: event, error: failure.message?.toString(), backup: backup]
+        Map masked = _nfFailureLogged(controllerId, "hub_set_native_app create: button rule under controller ${controllerId} failed".toString(), failure)
+        String unchecked = masked.unchecked ? ' ' + masked.unchecked : ''
+        if (!attempted) return [success: false, appType: 'button_rule', controllerId: controllerId, error: masked.error, backup: backup, note: "Nothing was changed.${guide}${unchecked}".toString()]
+        Map partial = [success: false, partial: true, appType: 'button_rule', controllerId: controllerId, buttonNumber: number, event: event, error: masked.error, backup: backup]
         if (openedId != null) partial.openedAppId = openedId
         partial.note = ("The controller may now hold button ${number} or a new rule" + (openedId != null ? " (it opened app ${openedId})" : '') +
             ". Open it with hub_set_native_app(operation:'form', appId:${controllerId}, args:{steps:[{kind:'open'}]}, confirm:true) before retrying" +
-            (backup?.backupKey ? "; hub_restore_backup(backupKey:'${backup.backupKey}') returns it to its state before this call." : '.') + guide).toString()
+            (backup?.backupKey ? "; hub_restore_backup(backupKey:'${backup.backupKey}') returns it to its state before this call." : '.') + guide + unchecked).toString()
         return partial + _nfDefaultsReport(posted, rejected)
     } finally { _nfForgetApp(controllerId, attempted); _nfRelease(controllerId) }
 }
@@ -3456,10 +3457,10 @@ private Map _naUpdate(Long id, Map args) {
         Map back
         try { back = _naReadBack(id, context, fields, subPage ? page : null) }
         catch (Exception failure) {
-            mcpLogError('rm-native', "hub_set_native_app update: reading back app ${id} failed", failure)
+            Map masked = _nfFailureLogged(id, "hub_set_native_app update: reading back app ${id} failed".toString(), failure)
             return _naFailureLabel([success: false, appId: id, fieldsUnverified: fields.keySet().collect { it.toString() }, backup: backup,
-                    error: "App ${id} was updated, but reading it back failed: ${failure.message}".toString(),
-                    note: ((uncommitted ? uncommitted + ' ' : '') + "Check it with hub_get_app_config(appId=${id}, includeSettings=true) before changing it again.${guide}").toString()], seen) + report
+                    error: "App ${id} was updated, but reading it back failed: ${masked.error}".toString(),
+                    note: ((uncommitted ? uncommitted + ' ' : '') + "Check it with hub_get_app_config(appId=${id}, includeSettings=true) before changing it again.${guide}${masked.unchecked ? ' ' + masked.unchecked : ''}").toString()], seen) + report
         }
         Map result = [success: back.notLanded.isEmpty() && !refused, appId: id] + (refused ? [error: uncommitted] : [:]) +
             [fieldsApplied: fields.keySet().collect { it.toString() } - back.notLanded - back.consumed, backup: backup] + report

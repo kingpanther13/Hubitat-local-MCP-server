@@ -203,7 +203,11 @@ Map _nmSetExpression(Long ruleId, Object expressionId, List tokens) {
         Map after = _nrState(ruleId)
         verified = nativeError instanceof String && nativeError == '' && _nmEntry(after.eval instanceof Map ? after.eval : [:], id) == tokens
         if (!verified && !error) error = 'Native expression did not persist'
-    } catch (Exception failure) { error = failure.message ?: 'Native expression validation failed' }
+    } catch (Exception failure) {
+        Map saved = [:]
+        try { saved = _nmSettingsInventory(ruleId) } catch (Exception unread) { /* the failure's text is then masked without the rule's lock codes */ }
+        error = _nmFailureLogged(ruleId, "Native expression ${id} change failed for rule ${ruleId}".toString(), failure, saved, []) ?: 'Native expression validation failed'
+    }
     if (!verified) {
         Map fresh = _nrState(ruleId)
         Map rollback = fresh.eval instanceof Map ? [:] + fresh.eval : [:]
@@ -360,7 +364,7 @@ private String _nmActionLabel(Long ruleId, String id) {
     broken || (label =~ /<span\b[^>]*>\s*\*\*Broken [^*]+\*\*\s*<\/span>/).find() ? 'marked' : null
 }
 
-private Map _nmRejectEdit(Long ruleId, String id, Map baseline, Map savedSettings, List keys, Map entries, Closure cancel, Map failure) {
+private Map _nmRejectEdit(Long ruleId, String id, Map baseline, Map savedSettings, List fields, List keys, Map entries, Closure cancel, Map failure) {
     String cleanupError = null
     boolean verified = false
     try {
@@ -388,9 +392,13 @@ private Map _nmRejectEdit(Long ruleId, String id, Map baseline, Map savedSetting
             Map original = baseline.get(name) instanceof Map ? baseline.get(name) : [:]
             targets.every { target -> actual.keySet().any { it.toString() == target } == original.keySet().any { it.toString() == target } && _nmEntry(actual, target) == _nmEntry(original, target) }
         }
-        if (!verified) cleanupError = 'Native row cancellation or restoration could not be verified'
-    } catch (Exception cleanupFailure) { cleanupError = cleanupFailure.message ?: 'Native row cleanup failed' }
-    if (cleanupError) mcpLog('warn', 'rm-native', "Rule ${ruleId} row ${id}: ${cleanupError}".toString())
+        if (!verified) {
+            cleanupError = 'Native row cancellation or restoration could not be verified'
+            mcpLog('warn', 'rm-native', "Rule ${ruleId} row ${id}: ${cleanupError}".toString())
+        }
+    } catch (Exception cleanupFailure) {
+        cleanupError = _nmFailureLogged(ruleId, "Rule ${ruleId} row ${id} cleanup failed".toString(), cleanupFailure, savedSettings, fields) ?: 'Native row cleanup failed'
+    }
     failure + [success: false, id: id, error: failure.error ?: cleanupError ?: 'Native row authoring failed', fieldErrors: failure.fieldErrors ?: [], partial: !verified, rolledBack: verified,
      cleanupError: cleanupError, verificationNeeded: !verified]
 }
@@ -407,7 +415,7 @@ private Map _nmRejectCondition(Long ruleId, boolean trigger, boolean editing, St
         render.call()
         _nrState(ruleId).cancelCapab != true
     }
-    _nmRejectEdit(ruleId, id, baseline, savedSettings, keys, [:], cancel, failure)
+    _nmRejectEdit(ruleId, id, baseline, savedSettings, fields, keys, [:], cancel, failure)
 }
 
 private Map _nmRejectAction(Long ruleId, String id, Map baseline, Map savedSettings, List fields, Closure render, Map failure) {
@@ -427,7 +435,7 @@ private Map _nmRejectAction(Long ruleId, String id, Map baseline, Map savedSetti
         render.call()
         _nrState(ruleId).actionCancel != true
     }
-    _nmRejectEdit(ruleId, id, baseline, savedSettings, keys,
+    _nmRejectEdit(ruleId, id, baseline, savedSettings, fields, keys,
         [firstR: expressionIds.unique(), waitNdx: [".${id}".toString()], waitDone: [".${id}".toString()]], cancel, failure)
 }
 
@@ -508,8 +516,8 @@ Map _nmUpsertCondition(Long ruleId, boolean trigger, Map row) {
             [error: compiled ? 'Native input persistence failed' : 'Native row did not compile a valid label', compiledLabel: label?.toString()])
         [success: true, id: id, label: label, partial: false, settingsVerified: true]
     } catch (Exception failure) {
-        mcpLogError('rm-native', "Native ${trigger ? 'trigger' : 'condition'} change failed for rule ${ruleId}: ${failure.message}".toString(), failure)
-        _nmRejectCondition(ruleId, trigger, editing, id, baseline, savedSettings, settings, render, [error: failure.message ?: 'Native row authoring failed'])
+        String error = _nmFailureLogged(ruleId, "Native ${trigger ? 'trigger' : 'condition'} change failed for rule ${ruleId}".toString(), failure, savedSettings, settings)
+        _nmRejectCondition(ruleId, trigger, editing, id, baseline, savedSettings, settings, render, [error: error ?: 'Native row authoring failed'])
     }
 }
 
@@ -642,8 +650,8 @@ Map _nmUpsertAction(Long ruleId, Map row) {
             }
             [success: true, id: id, action: action, partial: false, settingsVerified: true, expressionVerified: true, waitsVerified: true, conditionVerified: true]
         } catch (Exception failure) {
-            mcpLogError('rm-native', "Native action change failed for rule ${ruleId}: ${failure.message}".toString(), failure)
-            reject.call([error: failure.message ?: 'Native action authoring failed'])
+            String error = _nmFailureLogged(ruleId, "Native action change failed for rule ${ruleId}".toString(), failure, savedSettings, settings)
+            reject.call([error: error ?: 'Native action authoring failed'])
         }
     }.call(null)
 }
@@ -725,6 +733,15 @@ Map _nmValidateStructure(Long ruleId, Map renderedState = null) {
     if (fresh.inIf == true) issues << 'An IF block remains open'
     if (fresh.inRepeat == true) issues << 'A repeat block remains open'
     [success: issues.isEmpty(), structuralIssues: issues, nativeFlags: [inIf: fresh.inIf, inRepeat: fresh.inRepeat]]
+}
+
+// Logs a failed row change and returns its text, both masked: Rule Machine's own exceptions can quote a stored or sent value.
+private String _nmFailureLogged(Long ruleId, String what, Exception failure, Map saved, List sent) {
+    Map before = saved.collectEntries { name, row -> [(name): row.value] }
+    // A replaced lock code is masked as well as the one sent.
+    Map lock = _ruleLockParams(before), after = _ruleLockParams(before + sent.collectEntries { [(it.name.toString()): it.value] })
+    Map masked = _nfFailureLogged(ruleId, what, failure, lock.collectEntries { key, values -> [(key): (values + after.get(key)).unique()] }, true, true)
+    masked.unchecked ? "${masked.error ?: failure.class.name} ${masked.unchecked}".toString() : masked.error
 }
 
 private Map _nmSettingsInventory(Long ruleId) {

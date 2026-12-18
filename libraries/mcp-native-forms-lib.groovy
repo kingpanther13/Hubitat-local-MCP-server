@@ -962,7 +962,7 @@ private Map _nfRelabel(Long id, Map plan, Map answer) {
     catch (Exception unchecked) {
         // The repair page's error can quote a stored value, so it is masked as a failed step's is.
         Map masked = _nfFailureLogged(id, "App ${id}: the label could not be checked after a mode write".toString(), unchecked, plan.lock, plan.locals == true)
-        return [labelLost: [posted: wanted, unchecked: masked.error ?: unchecked.class.name, note: masked.unchecked]]
+        return [labelLost: [posted: _nfLabelMasked(wanted, plan), unchecked: masked.error ?: unchecked.class.name, note: masked.unchecked]]
     }
 }
 
@@ -973,7 +973,7 @@ private Map _nfRelabelChecked(Long id, Map plan, Map answer, String wanted) {
     if (shown == wanted) return [:]
     Map rendered = null
     for (int attempt = 1; attempt <= 2 && shown != wanted; attempt++) {
-        mcpLog('warn', 'rm-native', "App ${id}: the hub's mode write left the label '${shown}' instead of '${wanted}'; posting the label again (${attempt} of 2)")
+        mcpLog('warn', 'rm-native', "App ${id}: the hub's mode write left the label '${_nfLabelMasked(shown, plan)}' instead of '${_nfLabelMasked(wanted, plan)}'; posting the label again (${attempt} of 2)")
         // The label alone, as a label posted with mode[mode] is the one that gets lost.
         Map repair = [:] + plan.envelope + _nfWire(field, plan.relabel.value)
         if (app?.containsKey('version')) repair.version = app.version
@@ -984,8 +984,11 @@ private Map _nfRelabelChecked(Long id, Map plan, Map answer, String wanted) {
     }
     Map page = rendered ?: answer
     Map current = answer.location == null && page.configPage instanceof Map ? [model: page + [app: (page.app ?: [:]) + app]] : [:]
-    (shown == wanted ? [labelRestored: true] : [labelLost: [posted: wanted, shown: shown]]) + current
+    (shown == wanted ? [labelRestored: true] : [labelLost: [posted: _nfLabelMasked(wanted, plan), shown: _nfLabelMasked(shown, plan)]]) + current
 }
+
+// A label as it is logged or reported: a URL password or credential parameter in it is masked as in any page text.
+private String _nfLabelMasked(String label, Map plan) { _ruleSecretsMasked(label, plan.lock ?: [names: [], codes: []]) }
 
 private Map _nfStoredApp(Long id) {
     _nfJson(hubInternalGet("/installedapp/statusJson/${id}")).installedApp.subMap(['label', 'trueLabel', 'version'])

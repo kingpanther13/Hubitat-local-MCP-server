@@ -7995,7 +7995,7 @@ def mainPage() {
     // The first render after a Done that saved note "fail" throws, so the update's read-back fails.
     if (state.failUntil && now() < state.failUntil) {
         state.remove("failUntil")
-        throw new IllegalStateException("main page broke")
+        throw new IllegalStateException("main page broke at http://u:E2EPAGEPW@h.example/")
     }
     dynamicPage(name: "mainPage", title: "Own name", install: true, uninstall: true) {
         section {
@@ -8112,10 +8112,12 @@ def updated() {
                 and self._native_app_field(form, "mode[mode]").get("value") == [mode_id], f"the link lost the name or the modes: {form['fields']}"
             # A link that fails after its mode write still reports what the label check did, as a link that works does.
             # The server logs each repair at warn, so where the MCP log keeps warnings the reply must report one it shows.
+            def logged(pattern: str) -> list:
+                return self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {
+                    "mode": "mcp", "pattern": pattern, "limit": 100}}).get("entries") or []
+
             def repairs() -> set:
-                logs = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {
-                    "mode": "mcp", "pattern": f"App {own_name}: the hub's mode write left the label", "limit": 100}})
-                return {(e.get("timestamp"), e.get("message")) for e in logs.get("entries") or []}
+                return {(e.get("timestamp"), e.get("message")) for e in logged(f"App {own_name}: the hub's mode write left the label")}
 
             repaired_before = repairs()
             broken = self._native_app("form", {"steps": [self._native_app_step(
@@ -8142,11 +8144,19 @@ def updated() {
                 time.sleep(2)
             form = self._native_app_form(own_name, {"kind": "open"})
             assert lost or self._native_app_field(form, "label").get("value") == "Own Name Five", f"the failed read-back lost the name: {form['fields']}"
+            # The repair log names both labels, so a URL password in one is masked there.
+            saved = self._native_app("update", {"fields": {"note": "", "label": "http://u:E2EURLPW@h.example/", "mode[mode]": []}}, own_name)
+            assert saved.get("success") is True and "E2EURLPW" not in str(saved), f"a label holding a URL password: {saved}"
             # An app that names itself in updated() keeps that name over the old one posted with the modes.
-            saved = self._native_app("update", {"fields": {"note": "self", "mode[mode]": []}}, own_name)
+            saved = self._native_app("update", {"fields": {"note": "self", "mode[mode]": [mode_id]}}, own_name)
             assert saved.get("success") is True, f"a self-naming app's mode write: {saved}"
             form = self._native_app_form(own_name, {"kind": "open"})
             assert self._native_app_field(form, "label").get("value") == "Named self", f"the app's own name was overwritten: {form['fields']}"
+            # Neither does the page error the failed read-back above quoted reach the reply or the log with its password.
+            unmasked = [f"{where}: {text}" for where, text in (
+                ("repair log", str(repairs())), ("read-back reply", str(unread)), ("read-back log", str(logged(f"reading back app {own_name} failed"))))
+                if "E2EURLPW" in text or "E2EPAGEPW" in text]
+            assert not unmasked, f"a URL password was returned or logged: {unmasked}"
         finally:
             for app_id in instances:
                 try:

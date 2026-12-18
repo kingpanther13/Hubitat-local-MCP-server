@@ -409,6 +409,76 @@ class NativeModelSpec extends ToolSpecBase {
         !settings.containsKey('tCapab_4')
     }
 
+    // Rule Machine's own exceptions can quote what it stores or was sent.
+    @spock.lang.Unroll
+    def 'a #kind change whose native failure quotes a stored secret or a URL password is masked in the result and the log'() {
+        given:
+        settings.put('httpPw', [type: 'password', value: 'R18SECRETPW'])
+        String text = 'For input string: "R18SECRETPW" at http://u:PW77@h.example/'
+        nativeRule.selectConditions = { Map params -> throw new NumberFormatException(text) }
+        nativeRule.selectTriggers = { -> throw new NumberFormatException(text) }
+        nativeRule.doActPage = { -> throw new NumberFormatException(text) }
+        nativeRule.appButtonHandler = { String name -> }
+        script.metaClass.hubInternalGet = { String path, Map query = null ->
+            List rows = settings.collect { name, row -> [name: name, type: row.type, value: row.value, multiple: row.multiple, deviceList: row.deviceList] }
+            if (path.startsWith('/installedapp/statusJson/')) return groovy.json.JsonOutput.toJson([appSettings: rows, appState: []])
+            path.startsWith('/app/ruleBuilderJson/') ? [broken: false] : [settings: rows]
+        }
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+        when:
+        def result = kind == 'action' ?
+            script._nmUpsertAction(42L, [type: 'messageActs', subtype: 'getLogMsg', fields: [[name: 'logmsg.#', type: 'text', value: 'hello']]]) :
+            script._nmUpsertCondition(42L, kind == 'trigger', [capability: 'Switch', fields: [[name: kind == 'trigger' ? 'tstate#' : 'state_#', type: 'enum', value: 'on']]])
+        then:
+        !result.success
+        result.error.contains('***redacted (password)***')
+        result.cleanupError.contains('***redacted (password)***')
+        !(result.toString() + records).contains('R18SECRETPW')
+        !(result.toString() + records).contains('PW77')
+        records.any { it.level == 'error' && it.message.startsWith("Native ${kind} change failed for rule 42: ") && it.extra?.stackTrace }
+        where:
+        kind << ['condition', 'trigger', 'action']
+    }
+
+    def 'an expression whose native check quotes a stored secret is masked, and one App Status could not check says so'() {
+        given:
+        settings.put('httpPw', [type: 'password', value: 'R18SECRETPW'])
+        nativeRule.checkTokens = { Object id -> throw new NumberFormatException('For input string: "R18SECRETPW" at http://u:PW77@h.example/') }
+        boolean readable = true
+        script.metaClass.hubInternalGet = { String path, Map query = null ->
+            List rows = settings.collect { name, row -> [name: name, type: row.type, value: row.value, multiple: row.multiple, deviceList: row.deviceList] }
+            if (!path.startsWith('/installedapp/statusJson/')) return [settings: rows]
+            if (!readable) throw new IllegalStateException('status down')
+            groovy.json.JsonOutput.toJson([appSettings: rows, appState: []])
+        }
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+        when:
+        def result = script._nmSetExpression(42L, '0', ['1'])
+        then:
+        !result.success
+        result.error == 'For input string: "***redacted (password)***" at http://u:***redacted (password)***@h.example/'
+        !records.toString().contains('R18SECRETPW') && !records.toString().contains('PW77')
+        records.any { it.level == 'error' && it.message.startsWith('Native expression 0 change failed for rule 42: ') && it.extra?.stackTrace }
+        when:
+        readable = false
+        result = script._nmSetExpression(42L, '0', ['1'])
+        then:
+        result.error.contains('http://u:***redacted (password)***@h.example/')
+        result.error.contains('Stored secrets could not be checked against this error text')
+    }
+
+    def 'a failed change of a lock code masks the code it replaces as well as the one sent'() {
+        given:
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> }
+        Map saved = ['cCmd.1': [type: 'enum', value: 'setCode'], 'cpVal2.1': [type: 'text', value: '482100']]
+        when:
+        String error = script._nmFailureLogged(42L, 'Native action change failed for rule 42', new IllegalStateException('was 482100, sent 999111'), saved, [[name: 'cpVal2.1', type: 'text', value: '999111']])
+        then:
+        error.startsWith('was ') && !error.contains('482100') && !error.contains('999111')
+    }
+
     // Live: a condition on a device labelled "**Broken Pipe**" was refused; only Rule Machine's status span marks a row.
     @spock.lang.Unroll
     def 'a #kind label is refused only for Rule Machine status span, not for a device label with asterisks (#label)'() {

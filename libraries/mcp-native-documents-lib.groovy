@@ -162,9 +162,9 @@ Map toolGetRuleDocument(Map args, Object health = null, Map lock = null) {
     def cursor = read.cursor
     def limit = read.limit
     _nrHandle(id)
+    // The health check's status read carries the settings, so it also yields the lock-code parameters (marked.lock).
+    Map marked = [:]
     try {
-        // The health check's status read carries the settings, so it also yields the lock-code parameters (marked.lock).
-        Map marked = [:]
         def document = health == false ? [ruleId: id] : [health: health ?: _rmCheckRuleHealth(id as Integer, marked), ruleId: id]
         // Only these sections come from native state, so a read of health, settings or the locals alone never reads it.
         Map nativeState = sections.any { it in ['actions', 'conditions', 'triggers', 'expressions'] } ? _nrState(id) : null
@@ -278,9 +278,9 @@ Map toolGetRuleDocument(Map args, Object health = null, Map lock = null) {
     } catch (IllegalArgumentException refused) {
         throw refused
     } catch (Exception failure) {
-        mcpLogError('rm-native', "${toolName} read failed for rule ${id}: ${failure.message}".toString(), failure)
-        [success: false, ruleId: id, error: "Rule ${id} could not be read: ${failure.message ?: failure.toString()}".toString(),
-         note: "The read does not open the rule's page or change its configuration, so retrying once is safe. If it fails again, check that the hub answers with hub_get_info. See hub_get_tool_guide(section='builtin_app_tools_rules').".toString()]
+        Map masked = _nfFailureLogged(id, "${toolName} read failed for rule ${id}".toString(), failure, lock ?: marked.lock, true, true)
+        [success: false, ruleId: id, error: "Rule ${id} could not be read: ${masked.error ?: failure.class.name}".toString(),
+         note: "The read does not open the rule's page or change its configuration, so retrying once is safe. If it fails again, check that the hub answers with hub_get_info. See hub_get_tool_guide(section='builtin_app_tools_rules').${masked.unchecked ? ' ' + masked.unchecked : ''}".toString()]
     }
 }
 
@@ -715,7 +715,7 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
                 readable = finalHealth instanceof Map && finalHealth.broken instanceof Boolean
             }
         } catch (Exception restoreError) {
-            mcpLogError('rm-native', "Reading or restoring rule ${id}'s stopped and paused state after Done failed: ${restoreError.message}".toString(), restoreError)
+            _nfFailureLogged(id, "Reading or restoring rule ${id}'s stopped and paused state after Done failed".toString(), restoreError, writeLock, true, true)
             readable = false
             unread = " (${restoreError.message ?: restoreError.toString()}${pressed ? '; a stop or pause button press was already sent' : ''})".toString()
         }

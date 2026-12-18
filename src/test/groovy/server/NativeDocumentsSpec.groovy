@@ -1390,6 +1390,28 @@ class NativeDocumentsSpec extends ToolSpecBase {
         document.error == 'Rule 42 could not be read: settings timed out'
     }
 
+    @spock.lang.Unroll
+    def 'a failed rule read masks a stored password, a URL password and a lock code in its error and the log (App Status readable=#readable)'() {
+        given:
+        statusSettings = [[name: 'httpPw', type: 'password', value: 'R18SECRETPW', deviceIdsForDeviceList: [], deviceList: null]]
+        if (!readable) hubGet.register('/installedapp/statusJson/42') { q -> throw new IllegalStateException('status down') }
+        script.metaClass._nrState = { Long id -> throw new IllegalStateException('For input string: "R18SECRETPW" or 482913 at http://u:PW77@h.example/') }
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+        when:
+        def document = script.toolGetRuleDocument([ruleId: 42, sections: ['actions']], false, [names: [], codes: ['482913'], commands: ['setCode']])
+        then:
+        !document.success
+        document.error.startsWith('Rule 42 could not be read: For input string: ')
+        document.error.contains('http://u:***redacted (password)***@h.example/')
+        !(document.toString() + records).contains('PW77') && !(document.toString() + records).contains('482913')
+        !readable || !(document.toString() + records).contains('R18SECRETPW')
+        document.note.contains('Stored secrets could not be checked against this error text') == !readable
+        records.any { it.level == 'error' && it.message.contains('read failed for rule 42: ') && it.extra?.stackTrace }
+        where:
+        readable << [true, false]
+    }
+
     // Live (C-7): an HTTP Get action keeps its URL in httper.<n>, and a Run Custom Action's setCode keeps the PIN in
     // cpVal2.<n>; hub_get_rule returned both in clear.
     def 'a rule read masks a secret URL parameter, every parameter of a lock-code action and an accessToken row (redactCredentials=#redact)'() {
@@ -2302,12 +2324,14 @@ class NativeDocumentsSpec extends ToolSpecBase {
         lifecycle.paused = true
         script.metaClass.hubInternalPostFormRaw = { String path, String body, int t = 420, boolean retry = false ->
             events << [path: path, body: body]; lifecycle.paused = false; [status: 200, data: [:]] }
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << "${message} ${extra}".toString() }
         def spec = this
         script.metaClass._nrHandle = { Long id ->
             def child = new NativeDocumentChild(events, lifecycle, nativeState.allLocalVars, typedSettings)
             child.brokenCheck = { -> spec.broken }
             child.stateOf = { -> spec.nativeState }
-            child.pressFailure = { String name -> throw new IOException('button timeout') }
+            child.pressFailure = { String name -> throw new IOException('button timeout at http://u:PW77@h.example/') }
             child
         }
         when:
@@ -2315,7 +2339,9 @@ class NativeDocumentsSpec extends ToolSpecBase {
         then:
         !result.success
         result.partial
-        result.error == "Native Done was sent; the rule's stopped and paused state could not be verified unchanged: check it with hub_get_rule (button timeout; a stop or pause button press was already sent)"
+        result.error == "Native Done was sent; the rule's stopped and paused state could not be verified unchanged: check it with hub_get_rule (button timeout at http://u:***redacted (password)***@h.example/; a stop or pause button press was already sent)"
+        records.any { it.contains('stopped and paused state after Done failed: button timeout') }
+        !records.toString().contains('PW77')
         events.count { it == 'pausRule' } == 1
     }
 

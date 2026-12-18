@@ -1521,6 +1521,66 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         posts.isEmpty()
     }
 
+    @Unroll
+    def 'a read-back page error quoting a stored password is masked in the #operation result and the log'() {
+        given:
+        parentAt(40L, 'notifierChild', 'Notifier')
+        Map broken = erroredPage(93L, 'For input string: "R18SECRETPW" at http://u:PW77@h.example/')
+        if (operation == 'create') childAt(93L, 40L, 'Notifier', [page(93L, notifierInputs(), [install: false]), broken])
+        else {
+            existing(93L)
+            pages['/installedapp/configure/json/93'] = [page(93L, notifierInputs(), [settings: [origLabel: 'N']]), broken]
+        }
+        if (readable) pages['/installedapp/statusJson/93'] = [installedApp: [installed: true], appSettings: [[name: 'brokerPw', type: 'password', value: 'R18SECRETPW']], appState: []]
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+
+        when:
+        def result = operation == 'create' ? create([appType: 'notifier', name: 'Front door']) : update(93L, [fields: [logging: true]])
+
+        then:
+        !result.success
+        result.error.contains('reading it back failed')
+        result.error.contains('http://u:***redacted (password)***@h.example/')
+        !(JsonOutput.toJson(result) + records).contains('PW77')
+        !readable || !(JsonOutput.toJson(result) + records).contains('R18SECRETPW')
+        result.note.contains('Stored secrets could not be checked against this error text') == !readable
+        records.any { it.level == 'error' && it.message.contains('reading back') && it.extra?.stackTrace }
+
+        where:
+        operation | readable
+        'create'  | true
+        'update'  | true
+        'update'  | false
+    }
+
+    @Unroll
+    def 'a button rule whose page error quotes a stored password is masked, #when the first write'() {
+        given:
+        controller()
+        Map broken = erroredPage(60L, 'For input string: "R18SECRETPW"')
+        pages['/installedapp/configure/json/60'] = posted ? controllerPage([setButton('1 pushed'), addButton()]) : broken
+        replies['/installedapp/update/json'] = [broken]
+        pages['/installedapp/statusJson/60'] = [appSettings: [[name: 'brokerPw', type: 'password', value: 'R18SECRETPW']], appState: []]
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+
+        when:
+        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+
+        then:
+        !result.success
+        (result.partial == true) == posted
+        result.error.contains('***redacted (password)***')
+        !(JsonOutput.toJson(result) + records).contains('R18SECRETPW')
+        records.any { it.level == 'error' && it.extra?.stackTrace }
+
+        where:
+        when     | posted
+        'before' | false
+        'after'  | true
+    }
+
     def 'an update page error is masked as far as it can be when App Status cannot be read, and the note says so'() {
         given:
         existing(73L)
@@ -1695,6 +1755,49 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         label         | restored
         'restored'    | true
         'not landing' | false
+    }
+
+    def 'a label the mode write lost is masked in the repair log and the error when it holds a URL password'() {
+        given:
+        existing(75L, 'Group-2.1')
+        Map opts = [defaultFields: true, modeMap: ['1': 'Day', '2': 'Night']]
+        Map stale = page(75L, [], opts + [label: 'http://u:OLD77@h.example/'])
+        pages['/installedapp/configure/json/75'] = [page(75L, [], opts)]
+        pages['/installedapp/statusJson/75'] = [installedApp: stale.app]
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message] }
+
+        when:
+        def result = update(75L, [fields: [label: 'http://u:PW77@h.example/', 'mode[mode]': ['1']]])
+
+        then:
+        !result.success
+        'label' in result.fieldsNotLanded
+        result.error.contains("put back the label 'http://u:***redacted (password)***@h.example/'")
+        !JsonOutput.toJson(result).contains('PW77') && !JsonOutput.toJson(result).contains('OLD77')
+        records.any { it.message.contains("the hub's mode write left the label") }
+        !records.toString().contains('PW77') && !records.toString().contains('OLD77')
+        posts.find { it.body.label }?.body?.label == 'http://u:PW77@h.example/'
+    }
+
+    def 'a create whose read-back fails after its mode write still reports the label check'() {
+        given:
+        parentAt(48L, 'childGroups', 'Group-2.1')
+        Map opts = [defaultFields: true, modeMap: ['1': 'Day', '2': 'Night']]
+        Map stale = page(97L, [], opts + [label: 'Old porch'])
+        Map kept = page(97L, [], opts + [label: 'Porch group'])
+        childAt(97L, 48L, 'Group-2.1', [page(97L, [], opts), { throw new IllegalStateException('relay 504') }])
+        pages['/installedapp/statusJson/97'] = [[installedApp: stale.app], [installedApp: kept.app]]
+
+        when:
+        def result = create([appType: 'groups_scenes', name: 'Porch group', fields: ['mode[mode]': ['1']]])
+
+        then:
+        !result.success
+        result.appId == 97L
+        result.error.contains('reading it back failed')
+        result.labelRestored == true
+        result.note.contains('the label was posted again on its own')
     }
 
     def 'an update whose label check fails after the post still reports the defaults that post sent'() {
