@@ -1028,6 +1028,7 @@ Have an idea or a feature request? [Open an issue](https://github.com/kingpanthe
 
 ## Version History
 
+- **v6.0.0** - feat: universal MRTR for modern clients, protocol compliance and frozen legacy continuation. PRs: [#668](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/668)
 - **v5.4.8** - ci: stop a cancelled run's tests before its cleanup purges; fix: credential masking no longer hides on/off values or Rule Machine token positions. PRs: [#662](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/662), [#644](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/644)
 - **v5.4.7** - docs: shorten the parallel-calls rule in AGENTS.md and restore the wording cut to fit it; docs: REVIEW.MD flags new hand-written handling of what the hub returns; fix: rule reads show each line's current text after a device rename. PRs: [#664](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/664), [#666](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/666), [#640](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/640)
 - **v5.4.6** - ci: fail the Groovy 2.4 lane when the server class's constant pool grows; fix: oversized write results keep their outcome; hub_update_device reports long values by length. PRs: [#641](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/641), [#626](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/626)
