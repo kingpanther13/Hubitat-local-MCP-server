@@ -55,7 +55,6 @@ private String _effectiveBackupSetting(String key) {
 @groovy.transform.Field static final Set ITEM_BACKUP_LEGACY_PENDING = new java.util.HashSet()
 @groovy.transform.Field static final Map ITEM_BACKUP_LOCK_STATE = new java.util.HashMap()
 @groovy.transform.Field static final Map WRITE_STATE_CACHE = new java.util.HashMap()
-@groovy.transform.Field static final Set WRITE_STATE_DURABLE_MAPS = new java.util.HashSet()
 @groovy.transform.Field static volatile String TOOL_SEARCH_CORPUS_FP = null
 @groovy.transform.Field static final Map TOOL_SEARCH_INDEX = new java.util.HashMap()
 @groovy.transform.Field static final Map TOOL_METADATA_CACHE = new java.util.HashMap()
@@ -5877,7 +5876,6 @@ private List _bugReportSettingsLines(String privacyMode) {
             "- **Disabled gateways:** ${disabledGateways ? disabledGateways.join(', ') : 'none (default)'}",
             "- **Disabled tools:** ${disabledTools ? disabledTools.join(', ') : 'none (default)'}",
             "- **Tools hidden from this client:** ${hiddenTools ? hiddenTools.join(', ') : 'none'}",
-            "- **Enforce Origin validation:** ${eff(settings.enforceOriginValidation, false)}",
             "- **Extra allowed origins:** ${privacyMode == 'public' ? "${extraOrigins.size()} configured" : (extraOrigins ? extraOrigins.join(', ') : 'none (default)')}",
             "- **Max concurrent writes:** ${effNum(settings.maxConcurrentWrites, _maxConcurrentWrites())}",
             "- **Cloud-relay budget (ms):** ${effNum(settings.relayBudgetMs, _relayBudgetMs())}",
@@ -9251,9 +9249,8 @@ def toolGetHubInfo(args = null) {
     }
     if (state.headersReadable != null) {
         def hv = [requestHeadersReadable: (state.headersReadable == true),
-                  originValidation: (state.headersReadable != true) ? "INACTIVE (headers unreadable)"
-                                    : ((settings.enforceOriginValidation == true) ? "enforcing (403 on mismatch)" : "log-only (default)"),
-                  modernEraDetection: (state.headersReadable == true) ? "active" : "INACTIVE (all requests served as legacy)"]
+                  originValidation: (state.headersReadable != true) ? "INACTIVE (headers unreadable)" : "enforcing (403 on mismatch)",
+                  protocolVersionDetection: (state.headersReadable == true) ? "active" : "INACTIVE (every request but initialize is refused)"]
         if (state.originLocalIpReadable == false) {
             hv.originAllowlist = "NARROWED -- location.hub.localIP unreadable, so a LAN browser origin naming this hub by address is rejected"
         }
@@ -11914,6 +11911,9 @@ def toolGetDevice(deviceId, mode = 'summary', sections = null, fields = null, cu
     def identity = [name: full?.device?.name, label: _bypassDeviceLabel(full, deviceId)]
     return _deviceReadPage(_deviceExpandedResult(deviceId, identity, full, selectedMode, sections, fields, dependentsCursor), selection)
 }
+String _deviceBatchFailureNote() {
+    "The entries that succeeded ALREADY actuated -- do NOT re-send the whole batch. Before re-sending a failed entry, read its error/note: an outcome the hub did not CONFIRM may still have actuated, so verify with hub_get_device first. See hub_get_tool_guide(section='device_authorization') for what makes an entry fail."
+}
 def toolSendCommand(deviceId, command, parameters, waitFor = null, commands = null, reqT0 = null, includeState = true) {
     if (commands != null) {
         def conflicting = []
@@ -12048,7 +12048,7 @@ private _sendCommandBatch(commands, reqT0 = null) {
                 deviceId: deviceId,
                 command : e.command,
                 error   : "${cls}: ${ex.message ?: '(no message)'}".toString(),
-                note    : "This entry was not confirmed to actuate; the other attempted entries were still sent (entries the relay budget stopped are in remainingCommands, unsent). Verify the deviceId with hub_list_devices and the command with hub_get_device -- and if the failure happened mid-command, confirm the device state before re-sending this entry."
+                note    : "This entry was not confirmed to actuate; the other attempted entries were still sent, and entries not yet attempted were not sent. Verify the deviceId with hub_list_devices and the command with hub_get_device -- and if the failure happened mid-command, confirm the device state before re-sending this entry."
             ]
         }
     }
@@ -12065,7 +12065,7 @@ private _sendCommandBatch(commands, reqT0 = null) {
         result.failedDeviceIds = results.findAll { it.success == false }.collect { it.deviceId }
         if (failed < results.size()) result.partial = true
         result.error = "${failed} of ${results.size()} device command(s) failed; ${sent} were sent. See results[] for the per-device cause.".toString()
-        result.note = "The entries that succeeded ALREADY actuated -- do NOT re-send the whole batch. Before re-sending a failed entry, read its error/note: an outcome the hub did not CONFIRM may still have actuated, so verify with hub_get_device first. See hub_get_tool_guide(section='device_authorization') for what makes an entry fail."
+        result.note = _deviceBatchFailureNote()
     }
     if (remaining) {
         result.success = false
@@ -17757,12 +17757,14 @@ private Map _createDriversBulk(args) {
     }
     def successCount = itemResults.count { it.success == true }
     mcpLog("info", "hub-admin", "Bulk driver install: ${successCount}/${itemResults.size()} succeeded")
-    return [
+    Map out = [
         success: allSucceeded,
         message: allSucceeded ? "All ${itemResults.size()} driver(s) installed successfully." : "${successCount} of ${itemResults.size()} driver(s) installed successfully.",
         installs: itemResults,
         lastBackup: formatTimestamp(state.lastBackupTimestamp)
     ]
+    if (successCount > 0 && !allSucceeded) out.partial = true
+    return out
 }
 def toolCreateApp(args) {
     requireDestructiveConfirm(args.confirm)
@@ -18391,12 +18393,14 @@ def toolUpdateDriverCode(args) {
         }
         def successCount = itemResults.count { it.success == true }
         mcpLog("info", "hub-admin", "Bulk hub_update_driver: ${successCount}/${itemResults.size()} succeeded")
-        return [
+        Map out = [
             success: allSucceeded,
             message: allSucceeded ? "All ${itemResults.size()} driver(s) updated successfully." : "${successCount} of ${itemResults.size()} driver(s) updated successfully.",
             updates: itemResults,
             lastBackup: formatTimestamp(state.lastBackupTimestamp)
         ]
+        if (successCount > 0 && !allSucceeded) out.partial = true
+        return out
     }
     return toolUpdateItemCodeInner("driver", "driverId", args)
 }
@@ -19859,7 +19863,7 @@ private Map _validateMcpDeviceScope(scopeValue) {
 }
 private Set _mcpSettingsBlocked() {
     return ["enableWrite", "enableDeveloperMode", "disabled_tools", "disabled_gateways",
-            "protectedAppIds", "enforceOriginValidation", "additionalAllowedOrigins"] as Set
+            "protectedAppIds", "additionalAllowedOrigins"] as Set
 }
 private Map _mcpSettingInputs() {
     Map inputs = [:]
@@ -20362,7 +20366,7 @@ def _getAllToolDefinitions_partSelfAdmin() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    settings: [type: "object", description: "Map of setting key → new value[[FLAT_TRIM]] (e.g. {\"mcpLogLevel\":\"warn\",\"enableCustomRuleEngine\":true})[[/FLAT_TRIM]]. Any setting on the app's pages except enableWrite, enableDeveloperMode, disabled_tools, disabled_gateways, protectedAppIds, enforceOriginValidation and additionalAllowedOrigins; its type, range and options come from the page, and an unknown key is refused with the list of settings. bypassDeviceAllowlist (bool, default OFF): DANGEROUS escape hatch — when ON native device reads, writes, commands, inventory, health, dependents, swaps and replacements reach ANY hub device by id, IGNORING selectedDevices.[[FLAT_TRIM]] enableLocalAccess / enableCloudAccess (bool): allow requests over the LAN / Hubitat cloud endpoint; a call cannot turn off the connection it arrived on.[[/FLAT_TRIM]] mcpLogLevel: debug|info|warn|error. maxConcurrentWrites: integer 0-100[[FLAT_TRIM]] (default 2; 0 disables the server-side all-write concurrency cap)[[/FLAT_TRIM]]. backupBeforeRuleEdits (bool, default ON): take one fresh snapshot per native rule edit batch or form workflow. backupEveryRuleWrite (bool, default OFF): take a fresh snapshot before every edit instead of reusing the app's snapshot from the last hour.[[FLAT_TRIM]] backupBudgetMb: whole number of MB from 1 to 1000000 (default 10): code and rule backups are evicted only when together they exceed it, oldest first across every item, and only the backup being taken and an active restore target are kept; see hub_get_tool_guide(section='backup').[[/FLAT_TRIM]][[FLAT_TRIM]] bypassDeviceAllowlist is independent of Developer Mode.[[/FLAT_TRIM]] selectedDevices = the device-access scope[[FLAT_TRIM]]: {mode:replace|add|remove, ids:[device id strings]}; a bare array is shorthand for a destructive replace[[/FLAT_TRIM]] — see hub_get_tool_guide(section='hub_admin_write_system') for per-mode semantics."],
+                    settings: [type: "object", description: "Map of setting key → new value[[FLAT_TRIM]] (e.g. {\"mcpLogLevel\":\"warn\",\"enableCustomRuleEngine\":true})[[/FLAT_TRIM]]. Any setting on the app's pages except enableWrite, enableDeveloperMode, disabled_tools, disabled_gateways, protectedAppIds and additionalAllowedOrigins; its type, range and options come from the page, and an unknown key is refused with the list of settings. bypassDeviceAllowlist (bool, default OFF): DANGEROUS escape hatch — when ON native device reads, writes, commands, inventory, health, dependents, swaps and replacements reach ANY hub device by id, IGNORING selectedDevices.[[FLAT_TRIM]] enableLocalAccess / enableCloudAccess (bool): allow requests over the LAN / Hubitat cloud endpoint; a call cannot turn off the connection it arrived on.[[/FLAT_TRIM]] mcpLogLevel: debug|info|warn|error. maxConcurrentWrites: integer 0-100[[FLAT_TRIM]] (default 2; 0 disables the server-side all-write concurrency cap)[[/FLAT_TRIM]]. backupBeforeRuleEdits (bool, default ON): take one fresh snapshot per native rule edit batch or form workflow. backupEveryRuleWrite (bool, default OFF): take a fresh snapshot before every edit instead of reusing the app's snapshot from the last hour.[[FLAT_TRIM]] backupBudgetMb: whole number of MB from 1 to 1000000 (default 10): code and rule backups are evicted only when together they exceed it, oldest first across every item, and only the backup being taken and an active restore target are kept; see hub_get_tool_guide(section='backup').[[/FLAT_TRIM]][[FLAT_TRIM]] bypassDeviceAllowlist is independent of Developer Mode.[[/FLAT_TRIM]] selectedDevices = the device-access scope[[FLAT_TRIM]]: {mode:replace|add|remove, ids:[device id strings]}; a bare array is shorthand for a destructive replace[[/FLAT_TRIM]] — see hub_get_tool_guide(section='hub_admin_write_system') for per-mode semantics."],
                     clientToken: [type: "object", description: "Per-client tokens, instead of settings: see hub_get_tool_guide(section='hub_admin_write_system').[[FLAT_TRIM]] {action: list|create|update|rotate|revoke, ...}. Shape: clientId (update/rotate/revoke), label (create), access? {tools: [names]|\"all\", read, write, local, cloud, toolNumber: main|none|0-9}. create and rotate return the new token; a new client starts with every grantable tool on and access narrows it.[[/FLAT_TRIM]]"],
                     confirm: [type: "boolean", description: "REQUIRED: must be true to confirm the operation"]
                 ],
@@ -28430,17 +28434,13 @@ def advancedOverridesPage() {
                   options: overrideOptions.tools, multiple: true, required: false, submitOnChange: true
         }
         section("Origin validation") {
-            paragraph "The MCP transport spec says a server should REJECT a request whose <b>Origin</b> header names a host it does not recognize, to block DNS-rebinding attacks. This endpoint <b>logs</b> such a mismatch and serves the request anyway, because its access token lives in the URL: a rebound page cannot know that token, and a request without it never reaches the server. Recognized by default: this hub's LAN address, <code>cloud.hubitat.com</code>, and loopback.<br>" +
-                      "Turn enforcement ON for the strict spec behaviour (HTTP 403). Before you do, add any legitimate browser-facing hostname below -- a reverse proxy or remote-access service in front of the hub sends its own Origin, and enforcement would start rejecting it. A server-to-server MCP client sends no Origin at all and is unaffected either way."
-            input "enforceOriginValidation", "bool", title: "Enforce Origin validation (reject with HTTP 403)",
-                  description: "Leave OFF (default): a mismatch is logged and the request is served. ON: a mismatched Origin is rejected with 403, per the transport spec.",
-                  defaultValue: false
+            paragraph "A request whose <b>Origin</b> header names a host this server does not recognize is rejected with HTTP 403, as the MCP transport spec requires, to block DNS-rebinding attacks. Recognized: this hub's LAN address, <code>cloud.hubitat.com</code>, loopback, and the hostnames below. A server-to-server MCP client sends no Origin and is unaffected. If a browser client behind a reverse proxy or remote-access service gets a 403, add that hostname here."
             input "additionalAllowedOrigins", "text", title: "Extra Origin hostnames (comma-separated)",
-                  description: "e.g. mcp.example.com, hubitat.tailnet-1234.ts.net -- recognized in BOTH modes. Hostnames only; a pasted URL is reduced to its hostname.",
+                  description: "e.g. mcp.example.com, hubitat.tailnet-1234.ts.net. Hostnames only; a pasted URL is reduced to its hostname.",
                   required: false
         }
         section("Slow-operation time budgets") {
-            paragraph "The cloud relay can end a slow /mcp call while hub-side work continues. Modern MCP clients can continue slow operations with requestState, subject to their retry limits; reaching a client limit does not cancel an active write. Legacy clients receive the existing resumable in_progress envelope. The concurrency cap limits overlapping writes without a client token. The relay budget defaults ON; the LAN budget defaults OFF."
+            paragraph "The cloud relay can end a slow /mcp call while hub-side work continues. Modern MCP clients can continue slow operations with requestState, subject to their retry limits; reaching a client limit does not cancel an active write. Clients on the 2025-11-25 revision have no continuation: a few long calls return their unfinished part for a follow-up call. The concurrency cap limits overlapping writes without a client token. The relay budget defaults ON; the LAN budget defaults OFF."
             input "maxConcurrentWrites", "number", title: "Maximum concurrent writes (0 = unlimited)",
                   description: "Refuse a new write while this many live write requests are active (default: 2; 1 = fully serial; 0 disables the cap). Reads and read-shaped tool modes do not count; abandoned leases expire automatically.",
                   defaultValue: 2, range: "0..100", required: false
@@ -28599,6 +28599,7 @@ def updated() {
         RETIRED_TOOL_STATE_RETRY_AT.clear()
     }
     app.removeSetting("publishOutputSchemas")
+    app.removeSetting("enforceOriginValidation")
     atomicState.remove("publishOutputSchemasForcedOff")
     if (settings.retainReportErrors != true) atomicState.remove("reportErrors")
     _retireHubSecuritySettings()
@@ -28774,6 +28775,7 @@ def initialize() {
     }
     catch (Exception e) { setupComplete = false; mcpLog("warn", "server", "unschedule() before re-schedule failed: ${e.message} -- duplicate schedules may persist") }
     _mrtrEnsureCleanupScheduled(true)
+    _mrtrRearmAutoContinue()
     schedule("0 0 3 ? * *", "checkForUpdate")
     if (state.updateCheck == null) checkForUpdate()
     try { unsubscribe() }
@@ -29101,13 +29103,15 @@ private _loadLimiterFailure(failure, String hint) {
 def _handleMcpRequestBody() {
     if (!_transportEnabled()) return _transportDisabledResponse()
     if (!_originAllowed()) {
-        boolean enforcing = settings.enforceOriginValidation == true
         def extras = _configuredExtraOriginHosts()
-        mcpLog("error", "server", "Origin ${enforcing ? 'REJECTED (403)' : 'MISMATCH -- request SERVED because enforceOriginValidation is off'}: '${_requestHeader("Origin")}' names none of this endpoint's known identities ${_allowedOriginHosts()}${extras ? " (of which ${extras} came from additionalAllowedOrigins)" : " (additionalAllowedOrigins is unset -- add the host there if a browser client legitimately fronts this endpoint)"}")
-        if (enforcing) {
-            return render(status: 403, contentType: "application/json", data: groovy.json.JsonOutput.toJson(
-                jsonRpcError(null, -32600, "Forbidden: the Origin header does not name a known identity for this MCP endpoint.")))
-        }
+        String origin = _requestHeader("Origin")
+        boolean opaque = !_originHost(origin)
+        mcpLog("error", "server", "Origin REJECTED (403): '${origin}' " + (opaque ? "names no host, so no Extra Origin hostname can admit it" :
+            "names none of this endpoint's known identities ${_allowedOriginHosts()}${extras ? " (of which ${extras} came from additionalAllowedOrigins)" : " (additionalAllowedOrigins is unset -- add the host there if a browser client legitimately fronts this endpoint)"}"))
+        return render(status: 403, contentType: "application/json", data: groovy.json.JsonOutput.toJson(
+            jsonRpcError(null, -32600, opaque
+                ? "Forbidden: the Origin header names no host, so this endpoint cannot admit it. Send no Origin header, or connect from a page served by a real host."
+                : "Forbidden: the Origin header does not name a known identity for this MCP endpoint. If this is a legitimate browser client, add its hostname to Extra Origin hostnames in the MCP Rule Server app.")))
     }
     def callerRefusal = _resolveCaller()
     if (callerRefusal != null) return callerRefusal
@@ -29134,11 +29138,15 @@ def _handleMcpRequestBody() {
     } else if (requestBody instanceof Map) {
         bodyCarriesRequest = requestBody.id != null
     }
+    def singleId = (requestBody instanceof Map) ? requestBody.id : null
     if (headerVersion != null && bodyCarriesRequest && !supportedProtocolVersions().contains(headerVersion)) {
-        def unsupportedId = (requestBody instanceof Map) ? requestBody.id : null
         return render(status: 400, contentType: "application/json", data: groovy.json.JsonOutput.toJson(
-            jsonRpcError(unsupportedId, -32022, "Unsupported protocol version: ${headerVersion}",
+            jsonRpcError(singleId, -32022, "Unsupported protocol version: ${headerVersion}",
                          [requested: headerVersion, supported: supportedProtocolVersions()])))
+    }
+    def eraRejection = bodyCarriesRequest ? _protocolEraRejection(headerVersion, requestBody) : null
+    if (eraRejection != null) {
+        return render(status: 400, contentType: "application/json", data: groovy.json.JsonOutput.toJson(eraRejection))
     }
     boolean modernRequest = _modernEraVersion(headerVersion) && bodyCarriesRequest
     if (modernRequest) {
@@ -29234,10 +29242,10 @@ def _noteHeadersReadable(boolean readable) {
         if (prev == readable) return
         if (readable) {
             if (prev == false) {
-                mcpLog("info", "server", "request.headers is readable again -- Origin validation and modern-era detection are active")
+                mcpLog("info", "server", "request.headers is readable again -- Origin validation and protocol-version detection are active")
             }
         } else {
-            mcpLog("error", "server", "request.headers is NOT readable on this firmware -- Origin validation is INACTIVE (the DNS-rebinding check cannot run) and every request is served as legacy-era regardless of its MCP-Protocol-Version header")
+            mcpLog("error", "server", "request.headers is NOT readable on this firmware -- Origin validation is INACTIVE (the DNS-rebinding check cannot run) and every request except initialize is refused because its MCP-Protocol-Version header cannot be read")
         }
     } catch (Exception ignored) {
     }
@@ -29357,12 +29365,46 @@ def _mirroredHeaderRejection(String headerVersion, msg) {
                 "Header mismatch: Mcp-Name header value '${decodedName}' does not match the body params.${nameField} '${bodyName}'.")
         }
     }
-    String metaVersion = _requestMetaProtocolVersion(msg)
-    if (metaVersion != null && metaVersion != headerVersion) {
+    def meta = msg?.params instanceof Map ? msg.params["_meta"] : null
+    def metaVersionRaw = meta instanceof Map ? meta["io.modelcontextprotocol/protocolVersion"] : null
+    def capabilities = meta instanceof Map ? meta["io.modelcontextprotocol/clientCapabilities"] : null
+    List missing = []
+    if (!(metaVersionRaw instanceof CharSequence)) missing << "io.modelcontextprotocol/protocolVersion (string)"
+    if (!(capabilities instanceof Map)) missing << "io.modelcontextprotocol/clientCapabilities (object)"
+    if (missing) {
+        return jsonRpcError(id, -32602,
+            "Invalid params: a ${headerVersion} request must carry params._meta with ${missing.join(' and ')}.")
+    }
+    String metaVersion = metaVersionRaw.toString()
+    if (metaVersion != headerVersion) {
         return jsonRpcError(id, -32020,
             "Header mismatch: MCP-Protocol-Version header '${headerVersion}' does not match the body params._meta io.modelcontextprotocol/protocolVersion '${metaVersion}'.")
     }
     return null
+}
+def _protocolEraRejection(String headerVersion, requestBody) {
+    def id = (requestBody instanceof Map) ? requestBody.id : null
+    if (headerVersion == null) {
+        if (requestBody instanceof Map && requestBody.method == "initialize") return null
+        String why = _requestHeadersReadable()
+            ? "the MCP-Protocol-Version header is required on every request except the initial initialize"
+            : "this hub did not expose the request headers, so the required MCP-Protocol-Version header cannot be read"
+        return jsonRpcError(id, -32020, "Header mismatch: ${why}. Supported versions: ${supportedProtocolVersions().join(', ')}.",
+            [supported: supportedProtocolVersions()])
+    }
+    if (_modernEraVersion(headerVersion)) return null
+    def messages = (requestBody instanceof List) ? requestBody : [requestBody]
+    for (def m : messages) {
+        String declared = _requestMetaProtocolVersion(m)
+        if (declared != null && _modernEraVersion(declared)) {
+            return jsonRpcError(id, -32020,
+                "Header mismatch: MCP-Protocol-Version header '${headerVersion}' does not match the body params._meta io.modelcontextprotocol/protocolVersion '${declared}'.")
+        }
+    }
+    return null
+}
+def _requestHeadersReadable() {
+    try { return request?.headers instanceof Map } catch (Exception ignored) { return false }
 }
 def _requestMetaProtocolVersion(msg) {
     def meta = msg?.params instanceof Map ? msg.params["_meta"] : null
@@ -29500,10 +29542,11 @@ def handleNotification(msg) {
 }
 def _writeRecoveryHint(boolean modern) {
     String lead = "If a write returns a client-side error with no result body, its outcome is uncertain: the hub may still be running it or may already have finished it. Wait about 15 seconds. "
-    String recent = modern
-        ? "For a write that accepts requestState (continuation-eligible), call hub_get_info and check recentWrites for that tool (running, paused_resuming, finished, finished_with_error). For every other write, call "
-        : "Then call "
-    return (lead + recent + "hub_get_logs(mode='mcp', component='write') and find the started/finished records for that tool and target (outcome completed, failed, partial, accepted or unknown; each record carries the JSON-RPC id you sent and a write correlation id), then read the target itself. A missing record does not prove the write never ran. Repeat the call only when the write shows as failed or absent and the target shows the change did not land, because repeating a finished write performs it again. See hub_get_tool_guide(section='slow_ops').").toString()
+    String logs = "hub_get_logs(mode='mcp', component='write') and find the started/finished records for that tool and target (outcome completed, failed, partial, accepted or unknown; each record carries the JSON-RPC id you sent and a write correlation id)"
+    String find = modern
+        ? "Then call hub_get_info and check recentWrites for that tool (running, paused_resuming, accepted, finished, finished_with_error). It lists up to 10 of the last 16 writes from all clients together (a client token sees only its own), each for at most about ten minutes after it finishes, and empties when this server restarts; when it no longer lists the write, or to tell two calls of one tool apart, use " + logs
+        : "Then call " + logs
+    return (lead + find + ", then read the target itself. A missing record does not prove the write never ran. Repeat the call only when the write shows as failed or absent and the target shows the change did not land, because repeating a finished write performs it again. See hub_get_tool_guide(section='slow_ops').").toString()
 }
 private String _guideFirstInstruction() {
     return "${guideFirstSentence()} Before calling a write tool, read that tool's guide section. ".toString()
@@ -29515,8 +29558,9 @@ def serverInstructions(boolean modern) {
     _guideFirstInstruction() + "Gateway tools (hub_manage_* / hub_read_*) expose sub-tools -- call a gateway with no arguments to list its sub-tools and their schemas. hub_manage_virtual_device and hub_manage_mode are direct tools (not gateways) -- call them with their own arguments. Tool responses are capped near 99KB; on large lists use cursor pagination (pass the returned nextCursor to fetch the next page). MCP resources are also served (resources/list): the tool-guide sections and a live house-state context summary (hubitat://context-summary), each gated like its tool counterpart. " + _writeRecoveryHint(modern)
 }
 def supportedProtocolVersions() {
-    [modernProtocolVersion(), "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+    [modernProtocolVersion(), legacyProtocolVersion()]
 }
+def legacyProtocolVersion() { "2025-11-25" }
 def initializeProtocolVersions() {
     supportedProtocolVersions().findAll { !_modernEraVersion(it) }
 }
@@ -29560,8 +29604,7 @@ def serverCapabilities() {
     ]
 }
 def handleServerDiscover(msg) {
-    String headerVersion = _requestHeader("MCP-Protocol-Version")
-    boolean modern = headerVersion == null || _modernEraVersion(headerVersion)
+    boolean modern = _modernEraRequest()
     return jsonRpcResult(msg.id, [
         supportedVersions: supportedProtocolVersions(),
         capabilities: serverCapabilities(),
@@ -29716,184 +29759,201 @@ def handleResourcesRead(msg) {
     return jsonRpcError(msg.id, -32002, "Resource not found: ${uri}. Call resources/list for available URIs.", [uri: uri])
 }
 def handleToolsCall(msg) {
-    def toolName = msg.params?.name
-    def args = msg.params?.arguments ?: [:]
-    def gatewayConfig = getGatewayConfig()
-    def reactiveToolName = (gatewayConfig.containsKey(toolName) && args instanceof Map
-            && args.tool instanceof String && args.tool) ? args.tool : toolName
-    def requestState = msg.params?.requestState
-    if (!toolName) return jsonRpcError(msg.id, -32602, "Invalid params: tool name required")
-    if (requestState != null && !_modernEraRequest()) {
-        return jsonRpcError(msg.id, -32602,
-            "Invalid params: requestState requires MCP-Protocol-Version ${modernProtocolVersion()} or later.")
-    }
-    boolean eligible = _modernEraRequest() && _mrtrEligibleCall(toolName, reactiveToolName, args)
-    if (!eligible && requestState == null) return handleToolsCallLegacy(msg)
-    if (!eligible) {
-        return jsonRpcError(msg.id, -32602,
-            "Invalid params: requestState is not valid for this tool call.")
-    }
-    if (!(args instanceof Map)) {
-        return jsonRpcError(msg.id, -32602, "Invalid params: tool arguments must be an object")
-    }
-    Map rec = null
-    Map claim = null
-    String readSnapshotId = null
-    String stateId = requestState?.toString()
-    boolean rejoined = false
-    def sliceResult = null
-    Map executionArgs = null
-    long reqT0 = now()
-    try {
-        def binding = _mrtrBinding(toolName, reactiveToolName, args)
-        if (stateId == null) {
-            _mrtrValidateAccess(toolName, reactiveToolName, args)
-            String leafName = reactiveToolName?.toString()
-            boolean validPureRoute = toolName == leafName ||
-                (settings.useGateways != false &&
-                    gatewayConfig[toolName]?.tools?.contains(leafName))
-            if (validPureRoute && leafName == "hub_create_backup") {
-                _requireCreateBackupConfirm(_mrtrLeafArguments(toolName?.toString(), leafName, args as Map))
+    return { wrapped ->
+        def toolName = msg.params?.name
+        def args = msg.params?.arguments ?: [:]
+        def gatewayConfig = getGatewayConfig()
+        def reactiveToolName = (gatewayConfig.containsKey(toolName) && args instanceof Map
+                && args.tool instanceof String && args.tool) ? args.tool : toolName
+        def requestState = msg.params?.requestState
+        if (!toolName) return jsonRpcError(msg.id, -32602, "Invalid params: tool name required")
+        if (!_modernEraRequest()) {
+            if (requestState != null) {
+                return jsonRpcError(msg.id, -32602,
+                    "Invalid params: requestState requires MCP-Protocol-Version ${modernProtocolVersion()} or later.")
             }
-            boolean readLeaf = _mrtrReadTools().contains(leafName)
-            if (readLeaf) {
-                Map readArgs = _mrtrCopyMap(args as Map)
-                readArgs.__reqT0 = reqT0
-                if (_deviceSnapshotRead(leafName, _mrtrLeafArguments(toolName?.toString(), leafName, args as Map))) {
-                    readSnapshotId = java.util.UUID.randomUUID().toString()
+            return handleToolsCallLegacy(msg)
+        }
+        if (!(args instanceof Map)) {
+            return jsonRpcError(msg.id, -32602, "Invalid params: tool arguments must be an object")
+        }
+        String leafName = reactiveToolName?.toString()
+        boolean validRoute = toolName == leafName || (settings.useGateways != false &&
+            gatewayConfig[toolName]?.tools?.contains(leafName))
+        if (requestState == null && (!validRoute || !(_mrtrLeafArguments(toolName?.toString(), leafName, args as Map) instanceof Map))) {
+            return handleToolsCallLegacy(msg)
+        }
+        Map rec = null
+        Map claim = null
+        String readSnapshotId = null
+        String stateId = requestState?.toString()
+        boolean rejoined = false
+        def sliceResult = null
+        Map executionArgs = null
+        long reqT0 = now()
+        try {
+            def binding = _mrtrBinding(toolName, reactiveToolName, args)
+            boolean write = _isActualWriteCall(toolName, leafName, args)
+            if (stateId == null) {
+                def leafArgs = _mrtrLeafArguments(toolName?.toString(), leafName, args as Map)
+                if (!write) {
+                    Map readArgs = _mrtrCopyMap(args as Map)
+                    if (toolName != leafName || _budgetAwareTools().contains(leafName)) readArgs.__reqT0 = reqT0
+                    if (_deviceSnapshotRead(leafName, leafArgs) && _mrtrReadContinuationActive()) {
+                        readSnapshotId = java.util.UUID.randomUUID().toString()
+                    }
+                    def readResult = _executeWithDeviceReadContext(toolName, readArgs,
+                        readSnapshotId ? [id: readSnapshotId, fresh: true] : null)
+                    if (readResult == null) readResult = [isError: true, error: "Tool ${leafName} returned no result".toString(), tool: leafName]
+                    if (!(readResult instanceof Map && readResult.status == "in_progress")) {
+                        return _renderToolResult(msg.id, toolName, reactiveToolName, args, readResult, false)
+                    }
+                } else {
+                    _mrtrValidateAccess(toolName, reactiveToolName, args, true)
+                    if (leafName == "hub_create_backup") _requireCreateBackupConfirm(leafArgs)
                 }
-                def readResult = _executeWithDeviceReadContext(toolName, readArgs,
-                    readSnapshotId ? [id: readSnapshotId, fresh: true] : null)
-                if (!(readResult instanceof Map && readResult.status == "in_progress")) {
-                    return _renderToolResult(msg.id, toolName, reactiveToolName, args, readResult, false)
+                Map audit = write ? _writeAuditContext(msg, toolName, reactiveToolName, args, "modern") : null
+                def reservation = _mrtrReserve(toolName, reactiveToolName, binding, !write,
+                    readSnapshotId, write && _mrtrBackgroundWrite(leafName, leafArgs), audit)
+                if (reservation.accepted != true) {
+                    _writeAuditLog(audit, "refused", [reason: reservation.refusal?.status ?: "refused"])
+                    return _renderToolResult(msg.id, toolName, reactiveToolName, args,
+                        reservation.refusal, true)
+                }
+                stateId = reservation.stateId?.toString()
+                if (audit != null && reservation.rejoined != true) _writeAuditLog(audit + [writeId: stateId], "started", [:])
+                rejoined = reservation.rejoined == true
+                if (!write) {
+                    return jsonRpcResult(msg.id, _mrtrPendingResult(stateId, rejoined, reactiveToolName,
+                        "the read is still fetching in the background"))
                 }
             }
-            def reservation = readSnapshotId ? _mrtrReserve(toolName, reactiveToolName, binding, readSnapshotId) :
-                _mrtrReserve(toolName, reactiveToolName, binding)
-            if (reservation.accepted != true) {
+            claim = _mrtrClaimWithWait(stateId, toolName, reactiveToolName,
+                binding, reqT0, _mrtrBackgroundTools().contains(leafName))
+            rec = claim.record as Map
+            if (claim.outcome == "terminal") {
+                if (rec.terminalResult instanceof Map && rec.terminalResult.__slowReadReplay == true && rec.read == true) {
+                    Map replayArgs = _mrtrCopyMap(args as Map)
+                    if (toolName != leafName || _budgetAwareTools().contains(leafName)) replayArgs.__reqT0 = reqT0
+                    def replayed = _executeWithDeviceReadContext(toolName, replayArgs,
+                        rec.readSnapshotId ? [id: rec.readSnapshotId, fresh: false] : null)
+                    if (replayed instanceof Map && replayed.status == "in_progress") {
+                        throw new IllegalArgumentException("Invalid or expired requestState")
+                    }
+                    return _renderToolResult(msg.id, toolName, reactiveToolName, args, replayed, false)
+                }
                 return _renderToolResult(msg.id, toolName, reactiveToolName, args,
-                    reservation.refusal, true)
+                    _mrtrMarkRejoined(rec.terminalResult, rejoined), rec.terminalIsError == true)
             }
-            stateId = reservation.stateId?.toString()
-            rejoined = reservation.rejoined == true
-            if (readLeaf) {
+            if (claim.outcome == "in_progress") {
                 return jsonRpcResult(msg.id, _mrtrPendingResult(stateId, rejoined, reactiveToolName,
-                    "the read is still fetching in the background"))
+                    "another request currently owns the running slice"))
             }
-        }
-        claim = _mrtrClaimWithWait(stateId, toolName, reactiveToolName,
-            binding, reqT0, reactiveToolName?.toString())
-        rec = claim.record as Map
-        if (claim.outcome == "terminal") {
-            if (rec.terminalResult instanceof Map && rec.terminalResult.__slowReadReplay == true
-                    && _mrtrReadTools().contains(rec.leafTool?.toString())) {
-                Map replayArgs = _mrtrCopyMap(args as Map)
-                replayArgs.__reqT0 = reqT0
-                def replayed = _executeWithDeviceReadContext(toolName, replayArgs,
-                    rec.readSnapshotId ? [id: rec.readSnapshotId, fresh: false] : null)
-                if (replayed instanceof Map && replayed.status == "in_progress") {
-                    throw new IllegalArgumentException("Invalid or expired requestState")
-                }
-                return _renderToolResult(msg.id, toolName, reactiveToolName, args, replayed, false)
+            executionArgs = (rec.nextArguments instanceof Map)
+                ? _mrtrCopyMap(rec.nextArguments as Map)
+                : _mrtrCopyMap(args as Map)
+            boolean detached = rec.background == true
+            if (detached) {
+                executionArgs.remove("__reqT0")
+                def leafExecutionArgs = _mrtrLeafArguments(toolName?.toString(),
+                    reactiveToolName?.toString(), executionArgs)
+                if (leafExecutionArgs instanceof Map) leafExecutionArgs.remove("__reqT0")
+            } else if (_budgetAwareTools().contains(reactiveToolName?.toString())) {
+                executionArgs.__reqT0 = reqT0
             }
-            return _renderToolResult(msg.id, toolName, reactiveToolName, args,
-                _mrtrMarkRejoined(rec.terminalResult, rejoined), rec.terminalIsError == true)
-        }
-        if (claim.outcome == "in_progress") {
-            return jsonRpcResult(msg.id, _mrtrPendingResult(stateId, rejoined, reactiveToolName,
-                "another request currently owns the running slice"))
-        }
-        executionArgs = (rec.nextArguments instanceof Map)
-            ? _mrtrCopyMap(rec.nextArguments as Map)
-            : _mrtrCopyMap(args as Map)
-        boolean detached = _mrtrDetachedWorkerTools().contains(reactiveToolName?.toString())
-        if (detached) {
-            executionArgs.remove("__reqT0")
-            def leafExecutionArgs = _mrtrLeafArguments(toolName?.toString(),
-                reactiveToolName?.toString(), executionArgs)
-            if (leafExecutionArgs instanceof Map) leafExecutionArgs.remove("__reqT0")
-        } else if (_budgetAwareTools().contains(reactiveToolName?.toString())) {
-            executionArgs.__reqT0 = reqT0
-        }
-        _mrtrValidateAccess(toolName, reactiveToolName, executionArgs, false)
-        if (detached) {
-            Map scheduled = _mrtrScheduleSlice(stateId, rec, claim, executionArgs)
-            if (scheduled.accepted == true) {
-                Map observed = _mrtrObserveScheduled(stateId, claim, reqT0,
-                    reactiveToolName?.toString())
-                if (observed.outcome == "terminal") {
-                    Map terminalRec = observed.record as Map
-                    return _renderToolResult(msg.id, toolName, reactiveToolName, executionArgs,
-                        _mrtrMarkRejoined(terminalRec.terminalResult, rejoined), terminalRec.terminalIsError == true)
+            _mrtrValidateAccess(toolName, reactiveToolName, executionArgs, false)
+            if (detached) {
+                Map scheduled = _mrtrScheduleSlice(stateId, rec, claim, executionArgs)
+                if (scheduled.accepted == true) {
+                    Map observed = _mrtrObserveScheduled(stateId, claim, reqT0)
+                    if (observed.outcome == "terminal") {
+                        Map terminalRec = observed.record as Map
+                        return _renderToolResult(msg.id, toolName, reactiveToolName, executionArgs,
+                            _mrtrMarkRejoined(terminalRec.terminalResult, rejoined), terminalRec.terminalIsError == true)
+                    }
+                    return jsonRpcResult(msg.id, _mrtrPendingResult(stateId, rejoined, reactiveToolName,
+                        "the background worker was still running when this request's wait budget ran out"))
                 }
+                return _renderToolResult(msg.id, toolName, reactiveToolName, executionArgs,
+                    _mrtrMarkRejoined(scheduled.failure, rejoined), true)
+            }
+            sliceResult = _mrtrExecuteSlice(stateId, rec, executionArgs)
+            Map completion = _mrtrCommitSlice(stateId, rec, claim, executionArgs, sliceResult)
+            if (completion.outcome == "continued") {
                 return jsonRpcResult(msg.id, _mrtrPendingResult(stateId, rejoined, reactiveToolName,
-                    "the background worker was still running when this request's wait budget ran out"))
+                    "this slice finished with work remaining"))
             }
             return _renderToolResult(msg.id, toolName, reactiveToolName, executionArgs,
-                _mrtrMarkRejoined(scheduled.failure, rejoined), true)
-        }
-        sliceResult = _mrtrExecuteSlice(stateId, rec, executionArgs)
-        Map completion = _mrtrCommitSlice(stateId, rec, claim, executionArgs, sliceResult)
-        if (completion.outcome == "continued") {
-            return jsonRpcResult(msg.id, _mrtrPendingResult(stateId, rejoined, reactiveToolName,
-                "this slice finished with work remaining"))
-        }
-        return _renderToolResult(msg.id, toolName, reactiveToolName, executionArgs,
-            _mrtrMarkRejoined(completion.result, rejoined), completion.isError == true)
-    } catch (IllegalArgumentException e) {
-        if (rec instanceof Map && claim?.outcome == "claimed") {
-            _mrtrAbandon(stateId, rec, claim, "validation_error")
-        }
-        mcpLog("error", "server", "Validation error in ${reactiveToolName}: ${e.message}", null,
-            [details: _toolLogDetails(reactiveToolName, toolName, args, [error: e.message])])
-        return _renderValidationError(msg.id, toolName, reactiveToolName, args, e.message, rejoined, rec)
-    } catch (Exception e) {
-        mcpLog("error", "server", "MRTR tool execution error in ${reactiveToolName}: ${e.message}", null,
-            [details: _toolLogDetails(reactiveToolName, toolName, args, [error: e.message]),
-             stackTrace: _exceptionStack(e)])
-        if (e instanceof IllegalStateException && sliceResult instanceof Map &&
-                e.message?.startsWith("requestState ownership was lost")) {
-            def orphaned = [:] + (_mrtrAggregateTerminal(rec, sliceResult) as Map)
-            String lostNote = "The operation ran, but its continuation record was lost before the result " +
-                "could be stored, so this requestState cannot replay it. Inspect the target before any follow-up."
-            Map remainder = (executionArgs instanceof Map)
-                ? _mrtrContinuation(reactiveToolName?.toString(), executionArgs, sliceResult, rec) : null
-            if (remainder != null) {
-                orphaned.success = false
-                orphaned.isError = true
-                if (sliceResult.remainingRuleIds instanceof List) orphaned.remainingRuleIds = sliceResult.remainingRuleIds
-                if (sliceResult.__mrtrContinue instanceof Map) {
-                    Map lostCheckpoint = (sliceResult.__mrtrContinue.checkpoint instanceof Map)
-                        ? sliceResult.__mrtrContinue.checkpoint as Map : null
-                    orphaned.remove("__mrtrContinue")
-                    orphaned.tool = reactiveToolName
-                    orphaned.error = "Tool error: ${reactiveToolName} paused at its ${sliceResult.__mrtrContinue.kind} " +
-                        "checkpoint and the continuation record was lost, so the operation cannot finish.".toString()
-                    if (lostCheckpoint != null) _mrtrCleanupRecord([checkpoint: lostCheckpoint])
-                }
-                lostNote += " The work after this slice did not run and will not run from this requestState; " +
-                    "results record what did. Start a fresh call for only the unfinished items. " +
-                    "Do not repeat the whole operation."
+                _mrtrMarkRejoined(completion.result, rejoined), completion.isError == true)
+        } catch (IllegalArgumentException e) {
+            if (rec instanceof Map && claim?.outcome == "claimed") {
+                _mrtrAbandon(stateId, rec, claim, "validation_error")
             }
-            orphaned.note = ((orphaned.note ? orphaned.note + " " : "") + lostNote).toString()
+            mcpLog("error", "server", "Validation error in ${reactiveToolName}: ${e.message}", null,
+                [details: _toolLogDetails(reactiveToolName, toolName, args, [error: e.message])])
+            return _renderValidationError(msg.id, toolName, reactiveToolName, args, e.message, rejoined, rec)
+        } catch (Exception e) {
+            mcpLog("error", "server", "MRTR tool execution error in ${reactiveToolName}: ${e.message}", null,
+                [details: _toolLogDetails(reactiveToolName, toolName, args, [error: e.message]),
+                 stackTrace: _exceptionStack(e)])
+            if (e instanceof IllegalStateException && sliceResult instanceof Map &&
+                    e.message?.startsWith("requestState ownership was lost")) {
+                def orphaned = [:] + (_mrtrAggregateTerminal(rec, sliceResult) as Map)
+                String lostNote = "The operation ran, but its continuation record was lost before the result " +
+                    "could be stored, so this requestState cannot replay it. Inspect the target before any follow-up."
+                Map remainder = (executionArgs instanceof Map)
+                    ? _mrtrContinuation(reactiveToolName?.toString(), executionArgs, sliceResult, rec) : null
+                if (remainder != null) {
+                    orphaned.success = false
+                    orphaned.isError = true
+                    if (sliceResult.remainingRuleIds instanceof List) orphaned.remainingRuleIds = sliceResult.remainingRuleIds
+                    if (sliceResult.__mrtrContinue instanceof Map) {
+                        Map lostCheckpoint = (sliceResult.__mrtrContinue.checkpoint instanceof Map)
+                            ? sliceResult.__mrtrContinue.checkpoint as Map : null
+                        orphaned.remove("__mrtrContinue")
+                        orphaned.tool = reactiveToolName
+                        orphaned.error = "Tool error: ${reactiveToolName} paused at its ${sliceResult.__mrtrContinue.kind} " +
+                            "checkpoint and the continuation record was lost, so the operation cannot finish.".toString()
+                        if (lostCheckpoint != null) _mrtrCleanupRecord([checkpoint: lostCheckpoint])
+                    }
+                    lostNote += " The work after this slice did not run and will not run from this requestState; " +
+                        "results record what did. Start a fresh call for only the unfinished items. " +
+                        "Do not repeat the whole operation."
+                }
+                orphaned.note = ((orphaned.note ? orphaned.note + " " : "") + lostNote).toString()
+                return _renderToolResult(msg.id, toolName, reactiveToolName, args,
+                    _mrtrMarkRejoined(orphaned, rejoined), _isFailureResult(orphaned))
+            }
+            def failure = _mrtrFailureWithLedger(rec, reactiveToolName, "Tool error: ${e.message}".toString())
+            if (rec instanceof Map && claim?.outcome == "claimed") {
+                _mrtrCleanupRecord(rec)
+                _mrtrStoreTerminal(stateId, rec, claim, failure, true, _threwOutcome(e))
+            }
             return _renderToolResult(msg.id, toolName, reactiveToolName, args,
-                _mrtrMarkRejoined(orphaned, rejoined), _isFailureResult(orphaned))
+                _mrtrMarkRejoined(failure, rejoined), true)
+        } catch (Error fatal) {
+            _mrtrSettleFatal(stateId, rec, claim, fatal)
+            throw fatal
         }
-        def failure = _mrtrFailureWithLedger(rec, reactiveToolName, "Tool error: ${e.message}".toString())
-        if (rec instanceof Map && claim?.outcome == "claimed") {
-            _mrtrCleanupRecord(rec)
-            _mrtrStoreTerminal(stateId, rec, claim, failure, true)
-        }
-        return _renderToolResult(msg.id, toolName, reactiveToolName, args,
-            _mrtrMarkRejoined(failure, rejoined), true)
-    }
+    }.call(null)
+}
+private void _mrtrSettleFatal(String stateId, Map rec, Map claim, Throwable fatal) {
+    try {
+        if (!(rec instanceof Map) || claim?.outcome != "claimed") return
+        synchronized (WRITE_RESERVATION_LOCK) { if (MRTR_WORK_ITEMS.get(claim.claimId?.toString()) != null) return }
+        def failure = _mrtrFailureWithLedger(rec, rec.leafTool,
+            "Tool error: the call ended on ${fatal.class.simpleName} before it produced a result. Read the target before repeating it.".toString())
+        failure.outcomeUnknown = true
+        _mrtrCleanupRecord(rec)
+        _mrtrStoreTerminalOrLog(stateId, rec, claim, failure, rec.leafTool)
+    } catch (Throwable ignored) { }
 }
 private Map _mrtrPendingResult(String stateId, boolean rejoined = false, leafTool = null, String reason = null) {
     Map pending = [resultType: "input_required", requestState: stateId]
     if (rejoined) pending.rejoined = true
+    boolean write = _mrtrPromote(stateId)
     if (leafTool != null) {
         String leaf = leafTool.toString()
-        boolean write = _mrtrWriteTools().contains(leaf)
         mcpLog("info", "mrtr", "${leaf}: returned requestState ${stateId}${rejoined ? ' to a rejoined duplicate call' : ''}" +
             " (${reason ?: 'work still running'}). The hub keeps working; a continuing client repeats the identical call " +
             "with that state" + (write ? ", and the server resumes a paused write itself after ~${_mrtrAutoContinueDelaySeconds()}s if none does" : "") +
@@ -29901,18 +29961,44 @@ private Map _mrtrPendingResult(String stateId, boolean rejoined = false, leafToo
     }
     return pending
 }
+private boolean _mrtrPromote(String stateId) {
+    synchronized (WRITE_RESERVATION_LOCK) {
+        def rec = _writeStateMapLocked("mrtrRequests").get(stateId)
+        if (!(rec instanceof Map)) return false
+        if (rec.read == true) {
+            rec.handedOut = true
+            return false
+        }
+        if (rec.transient == true) {
+            Map held = [:] + (rec as Map)
+            held.remove("transient")
+            _mrtrPutLocked(stateId, held)
+        }
+        return true
+    }
+}
 private def _mrtrMarkRejoined(result, boolean rejoined) {
     if (!rejoined || !(result instanceof Map)) return result
     return ([:] + (result as Map)) + [rejoined: true]
 }
-private Map _mrtrFailureWithLedger(Map rec, leafTool, String error) {
+private Map _mrtrFailureWithLedger(Map rec, leafTool, String error, boolean refused = false) {
     def failure = [success: false, isError: true, tool: _externalToolName(leafTool as String), error: error]
-    _mrtrAttachLedger(failure, rec)
+    _mrtrAttachLedger(failure, rec, refused)
     return failure
 }
-private void _mrtrAttachLedger(Map failure, Map rec) {
+private void _mrtrAttachLedger(Map failure, Map rec, boolean refused = false) {
     if (!(rec instanceof Map && rec.aggregate instanceof Map && !rec.aggregate.isEmpty())) return
     failure.aggregate = _mrtrCopyMap(rec.aggregate as Map)
+    List tailKey = [hub_call_device_command: ["commands", "remainingCommands"], hub_call_rule: ["ruleId", "remainingRuleIds"],
+                    hub_create_driver: ["installs", "installsRemaining"], hub_update_driver: ["updates", "updatesRemaining"]][rec.leafTool]
+    def leaf = (refused && tailKey && rec.nextArguments instanceof Map)
+        ? _mrtrLeafArguments(rec.outerTool?.toString(), rec.leafTool?.toString(), rec.nextArguments as Map) : null
+    if (leaf instanceof Map && leaf[tailKey[0]] instanceof List) {
+        failure[tailKey[1]] = leaf[tailKey[0]]
+        failure.note = "aggregate records earlier checkpointed slices; this refusal ran nothing, and ${tailKey[1]} " +
+            "is what did not run. Once the refusal is resolved, send only that in a new call.".toString()
+        return
+    }
     failure.note = "aggregate records earlier checkpointed slices. The failing slice may " +
         "also have changed the hub before the error; inspect the target and deferred " +
         "finalization before deciding on a follow-up. Do not repeat the whole operation."
@@ -29967,7 +30053,7 @@ def handleToolsCallLegacy(msg) {
         ])
         return _renderValidationError(msg.id, toolName, reactiveToolName, args, e.message)
     } catch (Exception e) {
-        if (audit != null && outcome == null) outcome = [outcome: "unknown", error: "tool threw ${e.class.simpleName}".toString()]
+        if (audit != null && outcome == null) outcome = _threwOutcome(e)
         mcpLog("error", "server", "Tool execution error in ${reactiveToolName}: ${e.message}", null, [
             details: _toolLogDetails(reactiveToolName, toolName, args, [error: e.message]),
             stackTrace: _exceptionStack(e)
@@ -30048,6 +30134,7 @@ private Map _writeTargetSummary(String leaf, String outer, args) {
         return [:]
     }
 }
+private Map _threwOutcome(Exception e) { [outcome: "unknown", error: "tool threw ${e.class.simpleName}".toString()] }
 private Map _writeOutcome(result) {
     try {
         if (!(result instanceof Map)) return [outcome: "completed"]
@@ -30115,24 +30202,27 @@ def _budgetAwareTools() {
             "hub_import_native_app", "hub_call_device_command",
             "hub_get_logs", "hub_get_info",
             "hub_report_issue", "hub_get_custom_rule",
-            "hub_get_device", "hub_list_devices", "hub_get_device_health", "hub_list_libraries",
+            "hub_get_device", "hub_list_devices", "hub_get_device_health",
             "hub_list_rules", "hub_get_rule"] as Set
 }
-def _mrtrWriteTools() {
-    return ["hub_set_native_app", "hub_set_rule", "hub_call_rule",
-            "hub_clone_native_app", "hub_import_native_app",
-            "hub_create_driver", "hub_update_driver", "hub_delete_item",
-            "hub_manage_virtual_device", "hub_update_device",
-            "hub_restore_backup", "hub_create_backup"] as Set
+private Set _mrtrBackgroundTools() {
+    return ["hub_get_device", "hub_list_devices", "hub_get_device_health", "hub_list_rules", "hub_get_rule",
+            "hub_set_native_app", "hub_set_rule", "hub_create_driver", "hub_update_driver", "hub_delete_item",
+            "hub_manage_virtual_device", "hub_update_device", "hub_restore_backup", "hub_create_backup"] as Set
 }
-def _mrtrReadTools() {
-    return ["hub_get_logs", "hub_get_info",
-            "hub_report_issue", "hub_get_custom_rule", "hub_get_device", "hub_list_devices",
-            "hub_get_device_health", "hub_list_libraries", "hub_list_rules", "hub_get_rule"] as Set
-}
-private Set _mrtrSnapshotReadTools() { ["hub_get_device", "hub_list_devices", "hub_get_device_health", "hub_list_rules", "hub_get_rule"] as Set }
 private boolean _deviceSnapshotRead(leaf, leafArgs) {
-    return _mrtrSnapshotReadTools().contains(leaf?.toString()) && !(leafArgs instanceof Map && leafArgs.waitFor != null)
+    String name = leaf?.toString()
+    return _mrtrBackgroundTools().contains(name) && getReadOnlyToolNames().contains(name) &&
+        !(leafArgs instanceof Map && leafArgs.waitFor != null)
+}
+private boolean _mrtrBackgroundWrite(String leaf, leafArgs) {
+    if (!_mrtrBackgroundTools().contains(leaf) || getReadOnlyToolNames().contains(leaf) || !(leafArgs instanceof Map)) return false
+    if (leaf == "hub_delete_item") return leafArgs.type?.toString() == "driver"
+    if (leaf == "hub_restore_backup") {
+        return (leafArgs.scope == null || leafArgs.scope.toString() == "source") &&
+            (leafArgs.backupKey?.toString()?.startsWith("rm-rule_") || leafArgs.containsKey('sourceFile'))
+    }
+    return true
 }
 private def _executeWithDeviceReadContext(tool, Map args, Map context, boolean bpsChecked = false) {
     Map previous = deviceReadContext
@@ -30144,40 +30234,12 @@ private def _executeWithDeviceReadContext(tool, Map args, Map context, boolean b
 def _mrtrReadContinuationActive() {
     return (_isCloudRequest() ? _relayBudgetMs() : _lanBudgetMs()) > 0L
 }
-private Set _mrtrDetachedWorkerTools() {
-    return ["hub_set_native_app", "hub_set_rule",
-            "hub_create_driver", "hub_update_driver", "hub_delete_item",
-            "hub_manage_virtual_device", "hub_update_device", "hub_restore_backup", "hub_create_backup"] as Set
-}
-def _mrtrEligibleCall(outerToolName, leafToolName, args) {
-    String leaf = leafToolName?.toString()
-    boolean eligibleLeaf = _mrtrWriteTools().contains(leaf) ||
-        (_mrtrReadTools().contains(leaf) && _mrtrReadContinuationActive())
-    if (!eligibleLeaf || !(args instanceof Map)) return false
-    String outer = outerToolName?.toString()
-    if (outer != leaf && (settings.useGateways == false ||
-            !(getGatewayConfig()[outer]?.tools?.contains(leaf)))) return false
-    def leafArgs = _mrtrLeafArguments(outerToolName?.toString(), leaf, args as Map)
-    if (!(leafArgs instanceof Map)) return false
-    if (_isRuleReadCall(leaf, leafArgs)) return false
-    if (leaf == 'hub_set_native_app' && _isNativeAppSchemaOnlyCall(leafArgs)) return false
-    if (leaf == "hub_delete_item") return leafArgs.type?.toString() == "driver"
-    if (leaf == "hub_restore_backup") {
-        return (leafArgs.scope == null || leafArgs.scope.toString() == "source") &&
-            (leafArgs.backupKey?.toString()?.startsWith("rm-rule_") || leafArgs.containsKey('sourceFile'))
-    }
-    if (leaf == "hub_call_rule") {
-        def ids = leafArgs.ruleId
-        def idCount = (ids instanceof List) ? ids.size() : (ids == null ? 0 : 1)
-        return leafArgs.action in ["stop", "start", "pause", "resume"] && idCount > 1
-    }
-    return true
-}
 private boolean _isActualWriteCall(outerToolName, leafToolName, args) {
     String outer = outerToolName?.toString()
     String leaf = leafToolName?.toString()
     if (!leaf) return false
     if (getGatewayConfig().containsKey(outer) && leaf == outer) return false
+    if (getGatewayConfig().containsKey(outer) && !getGatewayConfig()[outer].tools?.contains(leaf)) return false
     def leafArgs = (args instanceof Map) ? _mrtrLeafArguments(outer, leaf, args as Map) : null
     def safeArgs = (leafArgs instanceof Map) ? leafArgs : [:]
     if (leaf == "hub_get_metrics") return safeArgs.recordSnapshot == true
@@ -30191,22 +30253,21 @@ private boolean _isActualWriteCall(outerToolName, leafToolName, args) {
 private long _writeLeaseMs() { 3L * 60L * 1000L }
 private long _packageDeployRecoveryMs() { 10L * 60L * 1000L }
 private def _writeStateDurableRead(String stateKey) {
-    if (stateKey == "mrtrRequests") return atomicState.mrtrRequests
+    if (stateKey == "mrtrRequests") {
+        if (atomicState.mrtrRequests != null) atomicState.remove("mrtrRequests")
+        return null
+    }
     return atomicState.packageDeployInFlight
 }
 private void _writeStateDurableWrite(String stateKey, value) {
-    if (stateKey == "mrtrRequests") atomicState.mrtrRequests = value
-    else atomicState.packageDeployInFlight = value
+    if (stateKey != "mrtrRequests") atomicState.packageDeployInFlight = value
 }
 private Map _writeStateMapLocked(String stateKey) {
     def cached = WRITE_STATE_CACHE[stateKey]
     if (cached instanceof Map) return cached
     def stored = _writeStateDurableRead(stateKey)
     Map loaded = [:]
-    if (stored instanceof Map) {
-        loaded = _mrtrCopyMap(stored as Map)
-        WRITE_STATE_DURABLE_MAPS.add(stateKey)
-    }
+    if (stored instanceof Map) loaded = _mrtrCopyMap(stored as Map)
     WRITE_STATE_CACHE.put(stateKey, loaded)
     return loaded
 }
@@ -30219,25 +30280,10 @@ private def _writeStateValueLocked(String stateKey) {
 }
 private void _writeStateSetLocked(String stateKey, value) {
     WRITE_STATE_CACHE.put(stateKey, value)
-    if (value instanceof Map) WRITE_STATE_DURABLE_MAPS.add(stateKey)
     _writeStateDurableWrite(stateKey, value)
-}
-private void _writeStatePutLocked(String stateKey, String entryId, Map rec) {
-    Map cached = _writeStateMapLocked(stateKey)
-    cached.put(entryId, rec)
-    if (!WRITE_STATE_DURABLE_MAPS.contains(stateKey)) {
-        _writeStateSetLocked(stateKey, cached)
-        return
-    }
-    try {
-        atomicState.updateMapValue(stateKey, entryId, rec)
-    } catch (Exception ignored) {
-        _writeStateDurableWrite(stateKey, cached)
-    }
 }
 private void _writeStateCacheInvalidate() {
     WRITE_STATE_CACHE.clear()
-    WRITE_STATE_DURABLE_MAPS.clear()
 }
 private boolean _packageMarkerHasTerminalEvidenceLocked(marker) {
     if (!(marker instanceof Map) || marker.requestId == null) return false
@@ -30287,8 +30333,7 @@ private List _activeWritesLocked() {
     long at = now()
     def active = []
     _writeStateMapLocked("mrtrRequests").values().each { rec ->
-        if (rec instanceof Map && rec.status == "active" &&
-                !_mrtrReadTools().contains(rec.leafTool?.toString()) &&
+        if (rec instanceof Map && rec.status == "active" && rec.read != true &&
                 (_writeExecutionLiveLocked(rec.claimId) ||
                  (rec.expiresAt != null && (rec.expiresAt as Long) > at))) {
             active << [tool: rec.leafTool, startedAt: rec.startedAt, transport: "mrtr"]
@@ -30395,20 +30440,32 @@ private Map _mrtrCheckpointArguments(Map executionArgs) {
 private Map _mrtrWithLeafArguments(Map rec, Map outerArgs, Map nextLeafArgs) {
     if (rec.outerTool?.toString() == rec.leafTool?.toString()) return nextLeafArgs
     def next = _mrtrCopyMap(outerArgs)
+    next.remove("__reqT0")
     next.args = nextLeafArgs
     return next
+}
+private Map _callGate(String toolName, args) {
+    Map a = (args instanceof Map) ? args as Map : [:]
+    boolean readShaped = _isDeviceReplaceOptionsOnlyCall(toolName, a) || _isDeviceSwapReviewCall(toolName, a) || _isRuleReadCall(toolName, a)
+    boolean read = readShaped || getReadOnlyToolNames().contains(toolName)
+    boolean keyed = !read && !(toolName in ['hub_get_tool_guide', 'hub_update_mcp_settings']) &&
+        !(toolName == 'hub_set_native_app' && _isNativeAppSchemaOnlyCall(args)) && !(toolName == 'hub_update_package' && a.dryRun == true)
+    return [read: read, readShaped: readShaped, keyed: keyed]
+}
+private void _requireMaster(String toolName, Map gate) {
+    if (gate.read && settings.enableRead == false) {
+        throw new IllegalArgumentException("Read tools are disabled. Enable 'Read Tools' in MCP Rule Server app settings to use ${toolName}${gate.readShaped ? ' for this read operation' : ''}.")
+    }
+    if (!gate.read && settings.enableWrite == false) {
+        throw new IllegalArgumentException("Write tools are disabled. Enable 'Write Tools' in MCP Rule Server app settings to use ${toolName}.")
+    }
 }
 private void _mrtrValidateAccess(outerToolName, leafToolName, Map outerArgs, boolean checkKey = true) {
     String outer = outerToolName?.toString()
     String leaf = leafToolName?.toString()
     def leafArgs = _mrtrLeafArguments(outer, leaf, outerArgs)
-    boolean readLeaf = _mrtrReadTools().contains(leaf)
-    if (readLeaf && settings.enableRead == false) {
-        throw new IllegalArgumentException("Read tools are disabled. Enable 'Read Tools' in MCP Rule Server app settings to use ${leaf}.")
-    }
-    if (!readLeaf && settings.enableWrite == false) {
-        throw new IllegalArgumentException("Write tools are disabled. Enable 'Write Tools' in MCP Rule Server app settings to use ${leaf}.")
-    }
+    Map gate = _callGate(leaf, leafArgs)
+    _requireMaster(leaf, gate)
     if ((settings.disabled_gateways ?: []).contains(outer)) {
         throw new IllegalArgumentException("${outer} is disabled in Advanced settings (Per-tool Overrides). Re-enable it in MCP Rule Server app settings.")
     }
@@ -30419,7 +30476,7 @@ private void _mrtrValidateAccess(outerToolName, leafToolName, Map outerArgs, boo
     if (clientDenial != null) throw new IllegalArgumentException(clientDenial)
     if (outer != leaf) _rejectUnknownArgs(outer, outerArgs)
     _rejectUnknownArgs(leaf, leafArgs)
-    if (checkKey && !readLeaf && settings.enableMandatoryBPS != false) {
+    if (checkKey && gate.keyed && settings.enableMandatoryBPS != false) {
         String bpsSection = _bpsSectionForTool(leaf)
         def bpsKey = hubBpsKeyFromArgs(leafArgs)
         if (!hubBpsKeyAccepted(bpsSection, bpsKey)) {
@@ -30474,9 +30531,8 @@ def _mrtrTerminalTtlMs() { 10L * 60L * 1000L }
 def _mrtrReadTerminalTtlMs() { _logsJsonSnapshotTtlMs() }
 def _mrtrMaxRecords() { 16 }
 def _mrtrMaxContinuationSlices() { 8 }
-def _mrtrContentionWaitMs(String leafTool = null) {
+def _mrtrContentionWaitMs(boolean detached = false) {
     boolean cloud = _isCloudRequest()
-    boolean detached = _mrtrDetachedWorkerTools().contains(leafTool)
     long cap = cloud ? (detached ? 4500L : 4000L) : 6000L
     long budget = cloud ? _relayBudgetMs() : _lanBudgetMs()
     if (budget <= 0L) return cap
@@ -30486,8 +30542,8 @@ def _mrtrContentionWaitMs(String leafTool = null) {
     }
     return Math.max(1L, Math.min(cap, (budget / 2L) as Long))
 }
-def _mrtrScheduleObserveWaitMs(String leafTool = null) {
-    if (!_isCloudRequest()) return _mrtrContentionWaitMs(leafTool)
+def _mrtrScheduleObserveWaitMs() {
+    if (!_isCloudRequest()) return _mrtrContentionWaitMs(true)
     long cap = 3500L
     long budget = _relayBudgetMs()
     if (budget <= 0L) return cap
@@ -30495,8 +30551,8 @@ def _mrtrScheduleObserveWaitMs(String leafTool = null) {
     return Math.max(1L, Math.min(cap, budget - headroom))
 }
 private void _mrtrPutLocked(String stateId, Map rec) {
-    _writeStatePutLocked("mrtrRequests", stateId, rec)
-    _mrtrScheduleCleanupLocked((rec.expiresAt ?: now()) as Long)
+    _writeStateMapLocked("mrtrRequests").put(stateId, rec)
+    if (rec.transient != true) _mrtrScheduleCleanupLocked((rec.expiresAt ?: now()) as Long)
 }
 private Map _mrtrCleanupScheduleLocked() {
     String appKey = _stateOwnerKey()
@@ -30544,12 +30600,11 @@ private void _mrtrScheduleCleanupLocked(long expiry) {
 }
 private void _mrtrScheduleNextCleanupLocked() {
     Map hint = _mrtrCleanupScheduleLocked()
-    Map records = _writeStateMapLocked("mrtrRequests")
+    Map records = _writeStateMapLocked("mrtrRequests").findAll { k, v -> v?.transient != true }
     hint.checked = true
     hint.remove("waitingOnLive")
     if (records.isEmpty()) {
         hint.remove("retryAt")
-        hint.remove("compactRetryAt")
         _mrtrPublishCleanupCheckLocked(hint)
         return
     }
@@ -30563,7 +30618,6 @@ private void _mrtrScheduleNextCleanupLocked() {
         }
         earliest = Math.min(earliest, expiry)
     }
-    if (hint.compactRetryAt != null) earliest = Math.min(earliest, hint.compactRetryAt as Long)
     if (earliest != Long.MAX_VALUE) _mrtrScheduleCleanupLocked(earliest)
     _mrtrPublishCleanupCheckLocked(hint)
 }
@@ -30624,33 +30678,7 @@ def _runMrtrCleanupBody() {
     }
 }
 private void _mrtrSetLocked(Map records) {
-    try {
-        _writeStateDurableWrite("mrtrRequests", records)
-    } catch (Exception persistErr) {
-        _writeStateCacheInvalidate()
-        throw persistErr
-    }
     WRITE_STATE_CACHE.put("mrtrRequests", records)
-    WRITE_STATE_DURABLE_MAPS.add("mrtrRequests")
-}
-private Map _mrtrRecoverTerminalEvidenceLocked(String stateId, Map rec) {
-    def evidence = MRTR_TERMINAL_EVIDENCE[stateId]
-    if (!(evidence instanceof Map)) return null
-    if (evidence.expiresAt == null || (evidence.expiresAt as Long) <= now()) {
-        MRTR_TERMINAL_EVIDENCE.remove(stateId)
-        return null
-    }
-    def terminal = evidence.record
-    if (!(terminal instanceof Map) || terminal.status != "terminal") return null
-    if (rec == null) return null
-    if (rec.status == "terminal") return rec
-    if (rec.status != "active") return null
-    if (rec.claimId?.toString() != evidence.claimId?.toString()) return null
-    if (rec.claimedGeneration != evidence.generation) return null
-    if ((rec.generation ?: 0) != evidence.generation) return null
-    def repaired = [:] + (terminal as Map)
-    _mrtrPutLocked(stateId, repaired)
-    return repaired
 }
 private void _mrtrSweepTerminalEvidenceLocked() {
     long at = now()
@@ -30659,9 +30687,9 @@ private void _mrtrSweepTerminalEvidenceLocked() {
             (entry.value.expiresAt as Long) <= at
     }.collect { it.key }.each { MRTR_TERMINAL_EVIDENCE.remove(it) }
     if (MRTR_TERMINAL_EVIDENCE.size() <= _mrtrMaxRecords()) return
-    def durableIds = _writeStateMapLocked("mrtrRequests").keySet() as Set
+    def recordIds = _writeStateMapLocked("mrtrRequests").keySet() as Set
     def removable = MRTR_TERMINAL_EVIDENCE.entrySet().findAll {
-        !durableIds.contains(it.key)
+        !recordIds.contains(it.key)
     }.sort { a, b ->
         long av = (a.value?.expiresAt ?: 0L) as Long
         long bv = (b.value?.expiresAt ?: 0L) as Long
@@ -30691,9 +30719,6 @@ private List _mrtrSweepLocked() {
     def kept = [:]
     def cleanup = []
     stored.each { k, v ->
-        def recovered = _mrtrRecoverTerminalEvidenceLocked(k?.toString(),
-            v instanceof Map ? v as Map : null)
-        if (recovered instanceof Map) v = recovered
         boolean executing = v instanceof Map && v.status == "active" &&
             _writeExecutionLiveLocked(v.claimId)
         if (v instanceof Map && (executing ||
@@ -30703,10 +30728,9 @@ private List _mrtrSweepLocked() {
             cleanup << (([:] + (v as Map)) + [stateId: k?.toString()])
         }
     }
-    Set readSet = _mrtrReadTools()
     [true, false].each { boolean readClass ->
         int cap = readClass ? _mrtrMaxReadRecords() : _mrtrMaxRecords()
-        def sameClass = kept.entrySet().findAll { readSet.contains(it.value?.leafTool?.toString()) == readClass }
+        def sameClass = kept.entrySet().findAll { (it.value?.read == true) == readClass }
         if (sameClass.size() <= cap) return
         def removable = sameClass.findAll { it.value?.status != "active" }.sort { a, b ->
             long av = (a.value?.updatedAt ?: a.value?.startedAt ?: 0L) as Long
@@ -30719,30 +30743,6 @@ private List _mrtrSweepLocked() {
         _mrtrSetLocked(kept)
     }
     _mrtrSweepWorkItemsLocked()
-    Map hint = _mrtrCleanupScheduleLocked()
-    if (((hint.compactRetryAt ?: 0L) as Long) <= at) {
-        Map compacted = null
-        kept.each { k, v ->
-            if (v.status == "terminal" && v.containsKey("terminalResult") && v.containsKey("aggregate")) {
-                if (compacted == null) compacted = [:] + kept
-                Map terminal = [:] + (v as Map)
-                terminal.remove("aggregate")
-                compacted.put(k, terminal)
-            }
-        }
-        if (compacted != null) {
-            try {
-                _mrtrSetLocked(compacted)
-                hint.remove("compactRetryAt")
-            } catch (Exception compactErr) {
-                hint.compactRetryAt = at + 60000L
-                _mrtrScheduleCleanupLocked(at + 60000L)
-                _cleanupError("mrtr", "Terminal record compaction deferred for 60 seconds: ${_cleanupFailureDetail(compactErr)}")
-            }
-        } else {
-            hint.remove("compactRetryAt")
-        }
-    }
     return cleanup
 }
 private Map _mrtrFindActiveLocked(leafTool, Map binding) {
@@ -30763,9 +30763,8 @@ private Map _mrtrFindActiveLocked(leafTool, Map binding) {
 def _mrtrMaxReadRecords() { 8 }
 private boolean _mrtrMakeRoomLocked(boolean readLeaf = false) {
     def stored = _writeStateMapLocked("mrtrRequests")
-    Set readSet = _mrtrReadTools()
     int cap = readLeaf ? _mrtrMaxReadRecords() : _mrtrMaxRecords()
-    def sameClass = stored.entrySet().findAll { readSet.contains(it.value?.leafTool?.toString()) == readLeaf }
+    def sameClass = stored.entrySet().findAll { (it.value?.read == true) == readLeaf }
     if (sameClass.size() < cap) return true
     def removable = sameClass.findAll { it.value?.status != "active" }.sort { a, b ->
         long av = (a.value?.updatedAt ?: a.value?.startedAt ?: 0L) as Long
@@ -30778,9 +30777,9 @@ private boolean _mrtrMakeRoomLocked(boolean readLeaf = false) {
     int removeCount = Math.max(1, sameClass.size() - cap + 1)
     removable.take(Math.min(removeCount, removable.size())).each { kept.remove(it.key) }
     _mrtrSetLocked(kept)
-    return kept.count { k, v -> readSet.contains(v?.leafTool?.toString()) == readLeaf } < cap
+    return kept.count { k, v -> (v?.read == true) == readLeaf } < cap
 }
-def _mrtrReserve(outerTool, leafTool, Map binding, String readSnapshotId = null) {
+def _mrtrReserve(outerTool, leafTool, Map binding, boolean readLeaf, String readSnapshotId = null, boolean background = false, Map audit = null) {
     List cleanup = []
     Map outcome
     synchronized (WRITE_RESERVATION_LOCK) {
@@ -30790,7 +30789,6 @@ def _mrtrReserve(outerTool, leafTool, Map binding, String readSnapshotId = null)
         if (duplicate != null) {
             outcome = [accepted: true, stateId: duplicate.stateId, rejoined: true]
         } else {
-            boolean readLeaf = _mrtrReadTools().contains(leafTool?.toString())
             def capacityRefusal = readLeaf ? null : _writeCapacityRefusalLocked()
             if (capacityRefusal != null) {
                 outcome = [accepted: false, refusal: capacityRefusal]
@@ -30810,9 +30808,12 @@ def _mrtrReserve(outerTool, leafTool, Map binding, String readSnapshotId = null)
                     argDigest: binding.argDigest,
                     startedAt: at, updatedAt: at, expiresAt: at + _mrtrActiveTtlMs(),
                     client: binding.client, clientLabel: callerClient?.label,
-                    rounds: 0, generation: 0
+                    rounds: 0, generation: 0, transient: true
                 ]
+                if (readLeaf) rec.read = true
+                if (background) rec.background = true
                 if (readSnapshotId) rec.readSnapshotId = readSnapshotId
+                if (audit != null) rec.audit = audit
                 _mrtrPutLocked(stateId, rec)
                 outcome = [accepted: true, stateId: stateId]
             }
@@ -30868,10 +30869,10 @@ def _mrtrClaim(String stateId, outerTool, leafTool, Map binding) {
     return outcome
 }
 private Map _mrtrClaimWithWait(String stateId, outerTool, leafTool, Map binding,
-                               long requestStartedAt, String waitClass = null) {
+                               long requestStartedAt, boolean detached = false) {
     Map claim = _mrtrClaim(stateId, outerTool, leafTool, binding)
     if (claim.outcome != "in_progress") return claim
-    long deadline = requestStartedAt + _mrtrContentionWaitMs(waitClass)
+    long deadline = requestStartedAt + _mrtrContentionWaitMs(detached)
     long remainingBudget = Math.max(0L, deadline - now())
     while (claim.outcome == "in_progress") {
         long remaining = Math.min(remainingBudget, Math.max(0L, deadline - now()))
@@ -30888,11 +30889,10 @@ private Map _mrtrClaimWithWait(String stateId, outerTool, leafTool, Map binding,
     }
     return claim
 }
-private Map _mrtrObserveScheduled(String stateId, Map claim, long requestStartedAt,
-                                  String waitClass = null) {
+private Map _mrtrObserveScheduled(String stateId, Map claim, long requestStartedAt) {
     String claimId = claim?.claimId?.toString()
     Integer generation = claim?.generation as Integer
-    long deadline = requestStartedAt + _mrtrScheduleObserveWaitMs(waitClass)
+    long deadline = requestStartedAt + _mrtrScheduleObserveWaitMs()
     Map observed = [outcome: "in_progress"]
     long remainingBudget = Math.max(0L, deadline - now())
     while (true) {
@@ -30945,9 +30945,13 @@ private Map _mrtrContinuation(String leafTool, Map executionArgs, result, Map re
             && !result.remainingRuleIds.isEmpty()) {
         def retryIds = []
         retryIds.addAll(result.remainingRuleIds)
-        if (result.failedRuleIds instanceof List) retryIds.addAll(result.failedRuleIds)
+        if (result.failedRuleIds instanceof List && leafArgs.action != "actions") retryIds.addAll(result.failedRuleIds)
         nextLeaf.ruleId = retryIds.unique()
         kind = "call_rule"
+    } else if (leafTool == "hub_call_device_command" && result.remainingCommands instanceof List
+            && !result.remainingCommands.isEmpty()) {
+        nextLeaf.commands = result.remainingCommands
+        kind = "device_commands"
     } else if (leafTool == "hub_create_driver" && result.status == "in_progress" &&
             result.installsRemaining instanceof List && !result.installsRemaining.isEmpty()) {
         nextLeaf.installs = result.installsRemaining
@@ -30956,7 +30960,7 @@ private Map _mrtrContinuation(String leafTool, Map executionArgs, result, Map re
             result.updatesRemaining instanceof List && !result.updatesRemaining.isEmpty()) {
         nextLeaf.updates = result.updatesRemaining
         kind = "driver_updates"
-    } else if (_mrtrReadTools().contains(leafTool) && result.status == "in_progress") {
+    } else if (rec.read == true && result.status == "in_progress") {
         kind = "slow_read"
     }
     if (kind == null) return null
@@ -31015,7 +31019,7 @@ private Map _mrtrCommitSlice(String stateId, Map rec, Map claim, Map executionAr
                     error: "The ${leaf} read did not finish within ${_mrtrMaxContinuationSlices()} continuation slices.",
                     note: leaf == "hub_get_device_health" ?
                         "The health check may still be running, including any requested identify LED blink. Do not automatically retry: that starts another health check. This requestState only replays this timeout. Wait for the hub's probes to settle before deciding whether to run fewer probes." :
-                        _mrtrSnapshotReadTools().contains(leaf) ?
+                        rec.readSnapshotId ?
                         "No hub state was changed. The background read may still be running. Start a fresh call with a smaller selection; if this repeats, inspect hub performance." :
                         "No hub state was changed. The log fetch is still running and its result is cached once it lands; repeat the identical call. If this repeats, inspect the hub's Logs page for a slow or failing fetch.",
                     mrtr: [continued: true, rounds: ((rec.rounds ?: 0) as Integer) + 1, startedAt: rec.startedAt]
@@ -31047,25 +31051,29 @@ private Map _mrtrCommitSlice(String stateId, Map rec, Map claim, Map executionAr
                     if (unreached) capped.remainingRuleIds = unreached
                 }
                 capped.partial = banked.any { it instanceof Map && it.success == true }
-                def reissue = (((capped.failedRuleIds ?: []) as List) +
+                boolean runs = _mrtrLeafArguments(rec.outerTool?.toString(), leaf, executionArgs)?.action == "actions"
+                def reissue = ((((runs ? [] : capped.failedRuleIds) ?: []) as List) +
                                ((capped.remainingRuleIds ?: []) as List)).unique { it?.toString() }
                 if (!reissue.isEmpty()) {
                     capped.note = "The completed slices remain committed. Re-issue ${reissue} " +
-                        "to finish: that is the failed rules plus the ones never reached. " +
+                        (runs ? "to run the rules never reached; read each failed rule's results[] note before running it again. "
+                              : "to finish: that is the failed rules plus the ones never reached. ") +
                         "results[] shows what each rule actually did."
                 }
             } else if (!cappedAgg.isEmpty()) {
                 def merged = [:] + cappedAgg
                 _mrtrMergeAggregate(merged, merged.kind?.toString(), result)
                 capped.aggregate = merged
+                def rows = [merged.results, merged.installs, merged.updates].find { it instanceof List }
+                if (!(rows instanceof List) || rows.any { it instanceof Map && it.success == true }) capped.partial = true
                 capped.note = "The completed slices remain committed. aggregate carries what " +
                     "each slice did" +
                     (merged.backup != null ? " and a rollback handle in aggregate.backup" : "") +
                     ", so a follow-up can resume from there rather than re-running the whole " +
                     "operation."
             }
-            if (continuation.kind in ["driver_installs", "driver_updates"]) {
-                capped.putAll(result.subMap(["installsRemaining", "updatesRemaining", "resume"]))
+            if (continuation.kind in ["driver_installs", "driver_updates", "device_commands"]) {
+                capped.putAll(result.subMap(["installsRemaining", "updatesRemaining", "remainingCommands", "resume"]))
                 capped.note = "aggregate records completed work. Inspect the remaining-work fields " +
                     "and resume guidance before submitting a new call with only that remainder. " +
                     "This requestState now replays the terminal continuation_limit result."
@@ -31087,20 +31095,25 @@ private Map _mrtrCommitSlice(String stateId, Map rec, Map claim, Map executionAr
         if (stored == null) {
             throw new IllegalStateException("requestState ownership was lost before its continuation checkpoint could be stored")
         }
-        if (_mrtrWriteTools().contains(stored.leafTool?.toString())) {
+        if (stored.read != true) {
             _mrtrScheduleAutoContinue(stateId, stored)
         }
         return [outcome: "continued"]
     }
-    def terminal = _mrtrAggregateTerminal(rec, result)
+    def terminal = _mrtrAggregateTerminal(rec, result, stateId)
     boolean isError = _isFailureResult(terminal)
     if (!_mrtrStoreTerminal(stateId, rec, claim, terminal, isError)) {
         throw new IllegalStateException("requestState ownership was lost before its terminal result could be stored")
     }
     return [outcome: "terminal", result: terminal, isError: isError]
 }
-private def _mrtrAggregateTerminal(Map rec, result) {
+private def _mrtrAggregateTerminal(Map rec, result, String stateId = null) {
     if (!(result instanceof Map)) return result
+    if (((rec.rounds ?: 0) as Integer) == 0 && stateId != null) {
+        def live = null
+        synchronized (WRITE_RESERVATION_LOCK) { live = _writeStateMapLocked("mrtrRequests").get(stateId) }
+        if (live instanceof Map && live.transient == true && live.handedOut != true) return result
+    }
     def out = [:] + (result as Map)
     def aggregate = (rec.aggregate instanceof Map) ? rec.aggregate as Map : [:]
     switch (aggregate.kind?.toString()) {
@@ -31131,9 +31144,26 @@ private def _mrtrAggregateTerminal(Map rec, result) {
             int driverCount = out.get(driverField).size()
             int driverSucceeded = out.get(driverField).count { it?.success == true }
             out.success = out.success == true && driverSucceeded == driverCount
+            if (driverSucceeded > 0 && driverSucceeded < driverCount) out.partial = true else out.remove("partial")
             String driverVerb = driverField == "installs" ? "installed" : "updated"
             out.message = out.success ? "All ${driverCount} driver(s) ${driverVerb} successfully." :
                 "${driverSucceeded} of ${driverCount} driver(s) ${driverVerb} successfully."
+            break
+        case "device_commands":
+            out.results = ((aggregate.results instanceof List) ? aggregate.results : []) +
+                ((out.results instanceof List) ? out.results : [])
+            def cmdFailed = out.results.findAll { it instanceof Map && it.success == false }
+            ["failedDeviceIds", "partial", "error", "note", "stoppedEarly", "remainingCommands"].each { out.remove(it) }
+            out.count = out.results.size()
+            out.failedCount = cmdFailed.size()
+            out.sentCount = out.count - out.failedCount
+            out.success = cmdFailed.isEmpty()
+            if (cmdFailed) {
+                out.failedDeviceIds = cmdFailed.collect { it.deviceId }
+                if (cmdFailed.size() < out.count) out.partial = true
+                out.error = "${out.failedCount} of ${out.count} device command(s) failed; ${out.sentCount} were sent. See results[] for the per-device cause.".toString()
+                out.note = _deviceBatchFailureNote()
+            }
             break
     }
     out.remove("status")
@@ -31142,7 +31172,7 @@ private def _mrtrAggregateTerminal(Map rec, result) {
                 startedAt: rec.startedAt]
     return out
 }
-private boolean _mrtrStoreTerminal(String stateId, Map originalRec, Map claim, result, boolean isError) {
+private boolean _mrtrStoreTerminal(String stateId, Map originalRec, Map claim, result, boolean isError, Map auditOutcome = null) {
     synchronized (WRITE_RESERVATION_LOCK) {
         def rec = _mrtrOwnedRecordLocked(stateId, claim)
         if (rec == null) {
@@ -31156,7 +31186,7 @@ private boolean _mrtrStoreTerminal(String stateId, Map originalRec, Map claim, r
             rec.remove("claimId")
             rec.remove("claimedGeneration")
             rec.remove("claimedAt")
-            boolean readLeaf = _mrtrReadTools().contains(rec.leafTool?.toString())
+            boolean readLeaf = rec.read == true
             rec.terminalResult = (readLeaf && !isError)
                 ? [__slowReadReplay: true, tool: rec.leafTool] : result
             rec.remove("aggregate")
@@ -31178,6 +31208,10 @@ private boolean _mrtrStoreTerminal(String stateId, Map originalRec, Map claim, r
                 expiresAt: rec.expiresAt, record: [:] + rec
             ])
             _mrtrSweepTerminalEvidenceLocked()
+            if (rec.audit instanceof Map) {
+                _writeAuditLog((rec.audit as Map) + [writeId: stateId], "finished",
+                    (auditOutcome ?: _writeOutcome(result)) + [durationMs: (rec.finishedAt as Long) - ((rec.startedAt ?: rec.finishedAt) as Long)])
+            }
             return true
         } finally {
             _mrtrReleaseExecutionLocked(claim?.claimId)
@@ -31271,7 +31305,7 @@ def _runMrtrSliceBody(Map job = [:]) {
         mcpLog("error", "mrtr", "Detached write worker failed for ${rec.leafTool}: ${workerErr.message}")
         def failure = _mrtrFailureWithLedger(rec, rec.leafTool, "Tool error: ${workerErr.message}".toString())
         _mrtrCleanupRecord(rec)
-        _mrtrStoreTerminalOrLog(stateId, rec, claim, failure, rec.leafTool)
+        _mrtrStoreTerminalOrLog(stateId, rec, claim, failure, rec.leafTool, _threwOutcome(workerErr))
     } finally {
         _keepRequestSettings(null)
         mrtrWorkerSliceStartedAt = previousWorkerStart
@@ -31294,19 +31328,23 @@ private void _mrtrNoteIfUnstorable(Map result, boolean stored) {
 def _mrtrAutoContinueDelaySeconds() { 5 }
 def _mrtrRecentOperations(int limit = 10) {
     Map stored
-    synchronized (WRITE_RESERVATION_LOCK) { stored = [:] + _writeStateMapLocked("mrtrRequests") }
-    Set writes = _mrtrWriteTools()
+    long at = now()
+    synchronized (WRITE_RESERVATION_LOCK) {
+        stored = _writeStateMapLocked("mrtrRequests").findAll { k, v -> v instanceof Map &&
+            (v.expiresAt == null || (v.expiresAt as Long) > at || (v.status == "active" && _writeExecutionLiveLocked(v.claimId))) }
+    }
     List rows = []
     stored.each { k, v ->
         if (!(v instanceof Map)) return
         Map rec = v as Map
         String leaf = rec.leafTool?.toString()
-        if (!writes.contains(leaf)) return
+        if (rec.read == true) return
         if (callerClient != null && rec.client?.toString() != callerClient.id.toString()) return
         String status = rec.status?.toString()
         String phase
         if (status == "terminal") {
-            phase = rec.terminalIsError == true ? "finished_with_error" : "finished"
+            phase = rec.terminalIsError == true ? "finished_with_error" :
+                (rec.terminalResult instanceof Map && rec.terminalResult.status == "in_progress" ? "accepted" : "finished")
         } else if (status == "active") {
             phase = (rec.claimId != null) ? "running" : "paused_resuming"
         } else {
@@ -31344,6 +31382,15 @@ private void _mrtrScheduleAutoContinue(String stateId, Map rec) {
     }
     mcpLog("error", "mrtr",
         "Server-side continuation of ${rec.leafTool} is not scheduled; the checkpoint waits for a client requestState until it expires")
+}
+private void _mrtrRearmAutoContinue() {
+    Map paused = [:]
+    synchronized (WRITE_RESERVATION_LOCK) {
+        _writeStateMapLocked("mrtrRequests").each { k, v ->
+            if (v instanceof Map && v.status == "active" && v.claimId == null && v.read != true) paused.put(k.toString(), [:] + (v as Map))
+        }
+    }
+    paused.each { String stateId, Map rec -> _mrtrScheduleAutoContinue(stateId, rec) }
 }
 def runMrtrAutoContinue(Map job = [:]) { _loadGuardTimed { _runMrtrAutoContinueBody(job) } }
 def _runMrtrAutoContinueBody(Map job = [:]) {
@@ -31399,7 +31446,7 @@ def _runMrtrAutoContinueBody(Map job = [:]) {
     mcpLog("info", "mrtr", "Server-side continuation of ${leaf} at generation ${generation}: no client request resumed it")
     try {
         _mrtrValidateAccess(rec.outerTool, leaf, executionArgs, false)
-        if (_mrtrDetachedWorkerTools().contains(leaf)) {
+        if (rec.background == true) {
             _mrtrScheduleSlice(stateId, rec, claim, executionArgs)
             return
         }
@@ -31408,14 +31455,17 @@ def _runMrtrAutoContinueBody(Map job = [:]) {
     } catch (IllegalArgumentException e) {
         mcpLog("warn", "mrtr", "Server-side continuation of ${leaf} refused: ${e.message}")
         String reason = e.message?.trim() ? e.message : "${leaf} refused the continuation without a reason".toString()
-        def refusal = _mrtrFailureWithLedger(rec, leaf, reason)
+        def refusal = _mrtrFailureWithLedger(rec, leaf, reason, true)
         _mrtrCleanupRecord(rec)
         _mrtrStoreTerminalOrLog(stateId, rec, claim, refusal, leaf)
     } catch (Exception e) {
         mcpLog("error", "mrtr", "Server-side continuation of ${leaf} failed: ${e.message}")
         def failure = _mrtrFailureWithLedger(rec, leaf, "Tool error: ${e.message}".toString())
         _mrtrCleanupRecord(rec)
-        _mrtrStoreTerminalOrLog(stateId, rec, claim, failure, leaf)
+        _mrtrStoreTerminalOrLog(stateId, rec, claim, failure, leaf, _threwOutcome(e))
+    } catch (Error fatal) {
+        _mrtrSettleFatal(stateId, rec, claim, fatal)
+        throw fatal
     }
 }
 private void _mrtrLogBackgroundCommit(String stateId, Map rec, Map completion) {
@@ -31429,14 +31479,15 @@ private void _mrtrLogBackgroundCommit(String stateId, Map rec, Map completion) {
             "the result is retained for requestState ${stateId} and any waiting or later identical call receives it")
     }
 }
-private void _mrtrStoreTerminalOrLog(String stateId, Map rec, Map claim, Map failure, leafTool) {
-    if (!_mrtrStoreTerminal(stateId, rec, claim, failure, true)) {
+private void _mrtrStoreTerminalOrLog(String stateId, Map rec, Map claim, Map failure, leafTool, Map auditOutcome = null) {
+    if (!_mrtrStoreTerminal(stateId, rec, claim, failure, true, auditOutcome)) {
         mcpLog("error", "mrtr", "${leafTool} failure could not be stored for its requestState; a continuation " +
             "will report expiry instead: ${failure.error ?: failure.__deviceValidation}")
     }
 }
 private void _mrtrAbandon(String stateId, Map originalRec, Map claim, String reason) {
     Map cleanup = null
+    Map finished = null
     synchronized (WRITE_RESERVATION_LOCK) {
         def rec = _mrtrOwnedRecordLocked(stateId, claim)
         if (rec == null) {
@@ -31455,9 +31506,16 @@ private void _mrtrAbandon(String stateId, Map originalRec, Map claim, String rea
             cleanup = [:] + rec
             rec.remove("checkpoint")
             _mrtrPutLocked(stateId, rec)
+            if (rec.audit instanceof Map) {
+                finished = (rec.audit as Map) + [writeId: stateId, outcome: ((rec.rounds ?: 0) as Integer) > 0 ? "partial" : "failed",
+                    durationMs: (rec.updatedAt as Long) - ((rec.startedAt ?: rec.updatedAt) as Long)]
+            }
         } finally {
             _mrtrReleaseExecutionLocked(claim?.claimId)
         }
+    }
+    if (finished != null) {
+        _writeAuditLog(finished, "finished", [outcome: finished.outcome, error: "validation refused the call", durationMs: finished.durationMs])
     }
     if (cleanup != null) _mrtrCleanupRecord(cleanup)
 }
@@ -31491,6 +31549,10 @@ private void _mrtrMergeAggregate(Map aggregate, String kind, result) {
             def banked = _mrtrBankRuleResults(aggregate, result)
             aggregate.results = banked.results
             aggregate.ruleIds = banked.ruleIds
+            break
+        case "device_commands":
+            aggregate.results = ((aggregate.results instanceof List) ? aggregate.results : []) +
+                ((result.results instanceof List) ? result.results : [])
             break
         case "driver_installs":
         case "driver_updates":
@@ -31571,7 +31633,7 @@ private def _renderValidationError(id, toolName, reactiveToolName, args, String 
     String joint = text =~ /[.!?]\s*$/ ? ' ' : '. '
     def failure = [success: false, isError: true, tool: _externalToolName(reactiveToolName as String),
                    error: hint ? "${text}${joint}${hint}".toString() : text, __validation: true]
-    _mrtrAttachLedger(failure, rec)
+    _mrtrAttachLedger(failure, rec, true)
     return _renderToolResult(id, toolName, reactiveToolName, args,
         _mrtrMarkRejoined(failure, rejoined), true)
 }
@@ -32717,7 +32779,7 @@ def getToolDefinitions() {
         ]]
     }
     def transformed = applyDescriptionTransform(baseTools + gatewayTools, false)
-    Set writeLeaves = _mrtrWriteTools()
+    Set writeLeaves = _mrtrBackgroundTools() - readOnlyNames
     boolean modern = _modernEraRequest() as boolean
     return transformed.collect { tool ->
         String name = tool.name as String
@@ -32796,31 +32858,11 @@ def executeTool(toolName, args, boolean bpsChecked = false) {
             throw new IllegalArgumentException("opToken was removed: slow writes now continue automatically via standard MCP requestState, which also provides the idempotent replay opToken used to. Remove the opToken argument and update your client's tool catalog. See hub_get_tool_guide(section='slow_ops').")
         }
         def isGatewayName = getGatewayConfig().containsKey(toolName)
-        if (!isGatewayName) {
-            boolean isReadShapedWrite = _isDeviceReplaceOptionsOnlyCall(toolName, args) || _isDeviceSwapReviewCall(toolName, args) || _isRuleReadCall(toolName, args)
-            if (isReadShapedWrite) {
-                if (settings.enableRead == false) {
-                    throw new IllegalArgumentException("Read tools are disabled. Enable 'Read Tools' in MCP Rule Server app settings to use ${toolName} for this read operation.")
-                }
-            } else if (getReadOnlyToolNames().contains(toolName)) {
-                if (settings.enableRead == false) {
-                    throw new IllegalArgumentException("Read tools are disabled. Enable 'Read Tools' in MCP Rule Server app settings to use ${toolName}.")
-                }
-            } else if (settings.enableWrite == false) {
-                throw new IllegalArgumentException("Write tools are disabled. Enable 'Write Tools' in MCP Rule Server app settings to use ${toolName}.")
-            }
-        }
+        Map gate = isGatewayName ? null : _callGate(toolName as String, args)
+        if (gate != null) _requireMaster(toolName as String, gate)
         String clientDenial = _clientToolDenial(toolName as String, args)
         if (clientDenial != null) throw new IllegalArgumentException(clientDenial)
-        if (!isGatewayName && settings.enableMandatoryBPS != false
-                && !getReadOnlyToolNames().contains(toolName)
-                && !(toolName in ['hub_get_tool_guide', 'hub_update_mcp_settings'])
-                && !_isDeviceReplaceOptionsOnlyCall(toolName, args ?: [:])
-                && !_isDeviceSwapReviewCall(toolName, args ?: [:])
-                && !_isRuleReadCall(toolName, args ?: [:])
-                && !(toolName == 'hub_set_native_app' && _isNativeAppSchemaOnlyCall(args))
-                && !(toolName == 'hub_update_package' && args instanceof Map && args.dryRun == true)
-                && !bpsChecked) {
+        if (gate?.keyed && settings.enableMandatoryBPS != false && !bpsChecked) {
             String bpsSection = _bpsSectionForTool(toolName)
             def bpsKey = hubBpsKeyFromArgs(args)
             if (!hubBpsKeyAccepted(bpsSection, bpsKey)) {
@@ -36248,8 +36290,8 @@ The radio firmware-flash `action` values (the bullet above summarizes these as "
 - `success:false` with the hub's error (for example a compile error) means nothing was saved. Fix the source and retry.
 - hub_create_driver: send driver creates one at a time, waiting for one to finish before sending the next. To create several, use `installs[]`, which runs its entries in order.
 - `success:false` saying the install is unverified, or that the request failed: the outcome is unknown. Check hub_list_apps(scope='types'), hub_list_drivers or hub_list_libraries before retrying, because saving the same definition again creates a duplicate at a new id.
-- hub_create_driver bulk mode: `installs=[{source|sourceFile|importUrl}, ...]`, which cannot be combined with the single-item fields. Items run in order and continue past failures. Each item reports its own `driverId`, `success`, `version` and `error`, and the top-level `success` is true only when every item succeeded. An entry with an unknown key is refused alone, before anything is saved for it. If the call stops at the time budget, it returns `status:"in_progress"` with `installsRemaining`; send only those again.
-- Slow writes: MCP 2026-07-28 clients automatically continue hub_create_driver and can replay its retained terminal response. hub_create_app, hub_create_library and older clients can lose the response on a transport drop while the hub still commits the write, so check the list tool before retrying. See the slow_ops section.
+- hub_create_driver bulk mode: `installs=[{source|sourceFile|importUrl}, ...]`, which cannot be combined with the single-item fields. Items run in order and continue past failures. Each item reports its own `driverId`, `success`, `version` and `error`, and the top-level `success` is true only when every item succeeded, with `partial: true` when some did and some did not. An entry with an unknown key is refused alone, before anything is saved for it. A 2026-07-28 client continues a long batch automatically, up to 8 continuation slices; one still unfinished then ends in `continuation_limit`, which names what did not run. On a 2025-11-25 client a call that stops at the time budget returns `status:"in_progress"` with `installsRemaining`; send only those again.
+- Slow writes: a 2026-07-28 client continues every call automatically and can replay its retained terminal response. A 2025-11-25 client can lose the response on a transport drop while the hub still commits the write, so check the list tool before retrying. See the slow_ops section.
 
 
 ### hub_update_app / hub_update_driver / hub_update_library — expectedVersion (optimistic lock)
@@ -36264,7 +36306,7 @@ Every tool except the frozen custom-rule tools rejects arguments outside its sch
 
 Use it when a read-modify-write spans turns, or when another agent may edit the same code. The source backup is still taken on a conflict. It is not taken in importUrl mode (the item's history lives where that URL is published); inline source and sourceFile updates keep it.
 
-hub_update_driver bulk mode: `updates=[{driverId, sourceFile|source|importUrl|resave, expectedVersion?}, ...]`. It cannot be combined with the single-driver fields, including a top-level `expectedVersion`. Items run in order and continue past failures. A lock mismatch on one item gives that item `conflict:true`, and a thrown error gives `error` plus `errorClass`. The top-level `success` is true only when every item succeeded. If the call stops at the time budget, it returns `status:"in_progress"` with `updatesRemaining`; send only those again, in the same order.
+hub_update_driver bulk mode: `updates=[{driverId, sourceFile|source|importUrl|resave, expectedVersion?}, ...]`. It cannot be combined with the single-driver fields, including a top-level `expectedVersion`. Items run in order and continue past failures. A lock mismatch on one item gives that item `conflict:true`, and a thrown error gives `error` plus `errorClass`. The top-level `success` is true only when every item succeeded, with `partial: true` when some did and some did not. A 2026-07-28 client continues a long batch automatically, up to 8 continuation slices; one still unfinished then ends in `continuation_limit`, which names what did not run. On a 2025-11-25 client a call that stops at the time budget returns `status:"in_progress"` with `updatesRemaining`; send only those again, in the same order.
 
 ### hub_update_app / hub_update_driver / hub_update_library — source modes and large sources
 
@@ -36290,7 +36332,7 @@ A malformed `waitFor` spec is rejected before the command fires, so the device i
 - **Batch entries return no state snapshot.** Confirm with hub_list_devices `deviceIds` + `waitFor`: one call to fire, one to confirm each target state (a waitFor applies one condition to every listed device).
 - **What it does NOT change.** The hub still actuates the devices one at a time, so they do not all move simultaneously. What disappears is the protocol overhead, not the hub's own work.
 - **Entries are independent.** Mixed devices and mixed commands. A bad entry (unknown id, unsupported command) is reported in its own `results[]` slot and the remaining entries are still sent; `success` is true only when every entry was sent. A partly-failed batch carries `failedDeviceIds` plus `partial: true` -- re-send ONLY those ids, because the successful entries have already actuated. Malformed input -- a missing deviceId, a `parameters` value that is neither an array nor a string, more than 20 entries -- is rejected before anything is sent, so a bad request never actuates part of a batch.
-- **A very large batch of slow bridged devices can stop early.** As the request nears the relay time budget the batch returns `stoppedEarly: true` with `remainingCommands` -- the untried tail, verbatim. Re-send exactly that in a new call; the attempted entries already went.
+- **A very large batch of slow bridged devices can outlast the relay time budget.** A 2026-07-28 client continues it automatically, up to 8 continuation slices; one still unfinished then ends in `continuation_limit`, which names what did not run. On a 2025-11-25 client the batch returns `stoppedEarly: true` with `remainingCommands` -- the untried tail, verbatim. Re-send exactly that in a new call; the attempted entries already went.
 - **Groups and scenes are better for a set you command repeatedly** -- one device to command, with the hub doing the fan-out. `commands` is for the set nobody defined in advance: the arbitrary collection of devices a spoken sentence resolves to, which cannot be anticipated as a group without predicting the sentence.
 
 ### hub_call_device_swap
@@ -36458,7 +36500,7 @@ If the hub's Devices page cannot be read while validating a `replace` or `add`, 
 - `enableWrite` -- would disable this tool's own write path mid-session.
 - `enableDeveloperMode` -- lockout protection; must stay UI-only to disable.
 - `disabled_tools` / `disabled_gateways` -- could self-disable this tool.
-- `protectedAppIds`, `enforceOriginValidation`, `additionalAllowedOrigins` -- protections an agent must not weaken.
+- `protectedAppIds`, `additionalAllowedOrigins` -- protections an agent must not weaken.
 
 A setting the page shows only while another is on (`hubToolNumber` under `enableHubToolNumber`) is accepted once that one is on.
 
@@ -36527,7 +36569,7 @@ Deploys every declared library bundle + app from the manifest at `ref`, saving t
 
 **selectedDevices** is the MCP device-access scope. Pass {"mode":"replace"|"add"|"remove", "ids":[<device id strings>], "allowEmpty":<bool>} -- or a bare array as shorthand for replace ({"selectedDevices":["42","108"]} == {mode:"replace", ids:["42","108"]}). 'replace' sets the authorized set to exactly ids; 'add' unions ids with the current set (safest for "grant one device" -- no need to re-enumerate the whole list); 'remove' subtracts ids. For replace/add every id is validated against the full hub device list (discover ids via hub_list_devices(scope='all'), each carries an mcpAuthorized flag) -- one unknown id rejects the whole batch and nothing is written; 'remove' does not validate (removing an absent/since-deleted id is a no-op). Refuses to empty the scope unless allowEmpty:true.
 
-**UI-only settings** (hub_update_mcp_settings refuses them): enableWrite (would disable this tool's own write path mid-session), enableDeveloperMode (lockout protection -- must stay UI-only to disable), disabled_tools/disabled_gateways (could self-disable this tool), protectedAppIds, enforceOriginValidation and additionalAllowedOrigins (protections an agent must not weaken).
+**UI-only settings** (hub_update_mcp_settings refuses them): enableWrite (would disable this tool's own write path mid-session), enableDeveloperMode (lockout protection -- must stay UI-only to disable), disabled_tools/disabled_gateways (could self-disable this tool), protectedAppIds and additionalAllowedOrigins (protections an agent must not weaken).
 ''',
         virtual_devices: '''## Virtual Device Types
 
@@ -36823,7 +36865,7 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 - The batch result always carries `count` (entries attempted), `sentCount`, `failedCount` and a per-entry `results[]`. Any failure adds `failedDeviceIds`, `error` and `note`. A result with `success: false` (a failed entry or an early stop) is sent with `isError: true`. An entry's `deviceId` may be a string or an integer.
 
 - Batch entries return NO state snapshot, and waitFor is not accepted with `commands`. To confirm, follow with hub_list_devices using deviceIds + waitFor (multi-device convergence): one batch to fire, one poll to confirm -- two round trips for a group that shares a target state (one poll per target state otherwise).
-- A very large batch of slow bridged devices can stop early at the relay time budget: the result carries stoppedEarly:true with remainingCommands, the untried tail verbatim, to re-send in a new call; it is `success: false` and flagged `isError: true` even when no entry failed.
+- A very large batch of slow bridged devices can outlast the relay time budget: a 2026-07-28 client continues it automatically (up to 8 continuation slices; one still unfinished then ends in `continuation_limit`, which names what did not run); on a 2025-11-25 client the result carries stoppedEarly:true with remainingCommands, the untried tail verbatim, to re-send in a new call; it is `success: false` and flagged `isError: true` even when no entry failed.
 - For a set commanded repeatedly, a group or scene beats both: one device to command and the hub fans out. `commands` is for the ad-hoc set that was never defined in advance.
 
 **hub_list_devices:**
@@ -37034,7 +37076,7 @@ Rule runtime control surface (hub_list_rules = Read master; hub_call_rule and th
   - **status** precedence is disabled > stopped > paused > active; the booleans stay independent (a paused rule disabled later reads disabled:true, paused:true, status:"disabled").
   - **unknown**: when /hub2/appsList cannot be read, every rule is unknown, the list is unfiltered (deleted rules may linger) and the result carries **statusNote**; when one rule's entry lacks data, only that rule is unknown.
   - For one rule's state call hub_get_rule. Button Rules, Basic Rules and other classic apps (Room Lighting, Notifier, Button Controllers) are listed, with their disabled flag, by hub_list_apps (scope='instances'; nameFilter matches the app type too, so 'Button Rule' finds Button Rules), and Visual Rules by hub_get_visual_rule.
-- **hub_call_rule** — run, stop, start, pause or resume one or more rules (ruleId takes an id or an array): Rule Machine rules and Button Rules, and Visual Rules for pause, resume and (Visual Rule Builder 2.0 only) actions. Each rule is acted on in turn, with per-rule results and failedRuleIds/remainingRuleIds on a partial batch; see hub_call_rule below.
+- **hub_call_rule** — run, stop, start, pause or resume one or more rules (ruleId takes an id or an array): Rule Machine rules and Button Rules, and Visual Rules for pause, resume and (Visual Rule Builder 2.0 only) actions. Each rule is acted on in turn, with per-rule results and failedRuleIds on a partial batch (and remainingRuleIds for a 2025-11-25 client the time budget stopped); see hub_call_rule below.
 - **hub_set_rule_private_boolean** — set the private boolean of one or more Rule Machine rules in one RMUtils dispatch (ruleId takes an id or an array; Boolean or lowercase "true"/"false" only); hub_get_rule reads it as health.privateBoolean. Each rule's flag is read back for up to two seconds after the dispatch; a rule whose flag does not show the value returns success:false with `unconfirmedRuleIds`. A call naming a disabled rule is refused whole before the dispatch, since a disabled rule ignores it. It is the only rule tool that dispatches through RMUtils, so the per-app load limiter can refuse it; a refusal changes nothing, and resetting the app runtime statistics (hub_delete_logs(mode='appRuntimeStats', confirm=true)) then retrying clears it.
 - Every id is checked before anything is dispatched: an id with no app, or an app that is not a rule (the Rule Machine parent app, a Basic Rule, any other app), refuses the whole call, a batch included; a lookup that fails refuses it too, with success:false. The refusal names the tools that list each kind of rule id.
 
@@ -37426,11 +37468,11 @@ Devices become unassigned (not deleted); the result reports `devicesUnassigned`.
 ''',
         slow_ops: '''## Slow operations
 
-The cloud relay can end a request while the hub keeps working; a modern client continues the call by itself. Each slow-operation response (`in_progress`, `continuation_limit`, `too_many_writes_in_flight`, `slow_read_timeout`) says what to do next.
+The cloud relay can end a request while the hub keeps working. A 2026-07-28 client continues every tool call by itself until it finishes or reaches the 8-slice cap, where a write returns `continuation_limit` naming what did not run and a read returns `slow_read_timeout`. A client may also stop after its own retry limit. A 2025-11-25 client gets no continuation: a few long calls hand back their unfinished part (`in_progress`, `installsRemaining`, `remainingCommands`, `remainingRuleIds`) for a follow-up call, and any other call that runs past the relay loses its response. Each slow-operation response (`in_progress`, `continuation_limit`, `too_many_writes_in_flight`, `slow_read_timeout`) says what to do next.
 
 - Make tool calls one at a time: wait for each call to return or fail before sending the next. Parallel calls are not supported: a read that overlaps a write may fail or describe the hub from before the change, and parallel writes are refused once the hub's write cap is full. A call that returned `in_progress` has returned: continuing it, or reading `hub_get_info` to check on it, is the next call. Split a large Rule Machine change batch.
 - The hub's per-app load limiter refuses an app's calls ("generates excessive hub load") once this app's busy time plus that of the app or device it calls (its own a second time when it calls itself) passes uptime x the hub's threshold. The server watches its own busy time and resets the hub's app runtime statistics before that point. When a call is refused anyway and the automatic reset is on, the statistics are reset and, once the reset answers, a refused read or retry-safe write is repeated once unless half the request's time budget is spent; any other write is not repeated, because it may have run some steps first -- check its target before calling it again. A device command the limiter drops can still report success, so the early reset is what protects device commands; read the device back to confirm. The reset clears the Logs > App Stats tab for every app, not only this one, and restarts every app's limiter count; Device Stats are not touched. The guard watches only this app's own total, so a busy app or device it calls can still trip the limiter first. The automatic reset can be turned off under Advanced settings ("Reset the hub's app runtime statistics automatically", default on) and only runs while the Write master is on. To reset the statistics by hand, use hub_delete_logs(mode='appRuntimeStats', confirm=true); it returns this app's App Stats row before and after.
-- A write that fails with no result body, or whose response is lost, may still be running on the hub or may already have finished. Wait about 15 seconds. A continuation write from a 2026-07-28 client shows in `recentWrites` in `hub_get_info`, and an identical repeat while it is still active joins it instead of running it twice. Every other write leaves started and finished records in `hub_get_logs(mode="mcp", component="write")`, each carrying the JSON-RPC id you sent and the outcome (completed, failed, partial, accepted or unknown). A missing record does not prove the write never ran: read the target before repeating it, because repeating a finished write performs it again.
+- A write that fails with no result body, or whose response is lost, may still be running on the hub or may already have finished. Wait about 15 seconds. Every write from a 2026-07-28 client shows in `recentWrites` in `hub_get_info` while it runs and for about ten minutes after it finishes (up to 10 of the last 16 writes from all clients together, so newer writes by others can push it out sooner; a restart empties it; `accepted` means background work such as a package deploy was started, not finished), and an identical repeat while it is still active joins it instead of running it twice. Every write, from either protocol revision, leaves started and finished records in `hub_get_logs(mode="mcp", component="write")`, each carrying the tool's target, the JSON-RPC id you sent and the outcome (completed, failed, partial, accepted or unknown). A missing record does not prove the write never ran: read the target before repeating it, because repeating a finished write performs it again.
 '''
     ]
 }
