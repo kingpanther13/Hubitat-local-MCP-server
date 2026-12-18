@@ -1055,7 +1055,7 @@ private String _bugReportScrubSecrets(String text) {
         def scrubEquals = { String part ->
             part.replaceAll(/(?i)${start}(${pwKeys})=${lead}(?:${v}|[,;](?=\S))++/, '$1=<redacted>')
                 .replaceAll(/(?i)${start}(${named}|authorization|cookie)=${lead}${value}/, '$1=<redacted>')
-                .replaceAll(/(?i)${start}(signature|sig|auth|key)=${lead}(?=${v}{0,15}?(?:[0-9+\/=_~]|\.${v})|${v}{16})${value}/, '$1=<redacted>')
+                .replaceAll(/(?i)${start}(signature|sig|auth|key)=${lead}(?=${v}{0,15}?(?:[0-9+\/=_~]|(?![a-zA-Z])${v}${v})|${v}{16})${value}/, '$1=<redacted>')
         }
         // A `?` after an earlier `=` may sit in a form value (q=why?&password=P@ss#1), so `#` ends nothing
         // there. The cost: url=https://host/x?token=abc#frag loses #frag.

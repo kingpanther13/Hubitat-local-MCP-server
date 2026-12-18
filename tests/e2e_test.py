@@ -16265,6 +16265,8 @@ def updated() {}
             "lockCodes:\rab4839214 next55\n"
             "lock codes:\r4839215\r4839216\rnext56\n"
             "pin: 4839217,\r4839218 next57\n"
+            # A short key= value with a mark inside it is redacted.
+            "key=fakeLtr-wd next58\n"
             "https://h.example/y?auth=fakeLetters&mode=on\n"
             "statusCode: 404\n"
             '{\n  "name": "lockCodes",\n  "dataType": "JSON_OBJECT",\n  "value": "fake28Code"\n}\n'
@@ -16376,7 +16378,7 @@ def updated() {}
                          '{"passcode":<redacted>} next51', "lock codes: <redacted> next52",
                          '{"name":"lockCode","value":"<redacted>"}] next53',
                          "lockCodes:\n2026-12-15 08:00 jammed next54",
-                         "next55", "next56", "next57",
+                         "next55", "next56", "next57", "key=<redacted> next58",
                          'pin="<redacted>"', "y?auth=<redacted>&mode=on", "rtsp://e2e:<redacted>@192.0.2.5/stream",
                          "rtsp://e2e:<redacted>@cam/x", '{"userPin":"<redacted>"}', "alarmCode=<redacted>",
                          '"parameters":[1,"<redacted>","E2E guest"]', "setCode(2, <redacted>, E2E guest)",
@@ -16409,7 +16411,8 @@ def updated() {}
                        "4839205", "4839206", "4839207", "4839208", "4839209",
                        "4839210", "4839211", "fake48x", "fake49x", "fake50x",
                        "fake51x", "4839212", "fake52x", "4839213", "4839214",
-                       "4839215", "4839216", "4839217", "4839218"):
+                       "4839215", "4839216", "4839217", "4839218",
+                       "fakeLtr-wd"):
             assert leaked not in report, (
                 f"credential {leaked!r} survived into the private-mode report: {report!r}")
 

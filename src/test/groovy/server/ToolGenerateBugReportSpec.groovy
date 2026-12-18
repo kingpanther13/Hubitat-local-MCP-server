@@ -2341,6 +2341,9 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'clientSecret: rotated',
             // A generic key in the = form needs a credential-shaped value.
             '/devices?key=status&limit=5',
+            'set key=status.',
+            '(key=status)',
+            '/x?key=on&auth=none',
             'sort by key=label, then',
             'auth=bob',
             '/x?auth=none&key=status',
@@ -2750,6 +2753,10 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'signature=fake_Sig'             | 'fake_Sig'      | 'signature=<redacted>'
         'key=abcdefghijklmnopq'          | 'abcdefghijklmnopq' | 'key=<redacted>'
         '/x?key=fakeK1&mode=on'          | 'fakeK1'        | '/x?key=<redacted>&mode=on'
+        // A short value with a mark inside it is no plain word.
+        'key=fakeK-wd tail'              | 'fakeK-wd'      | 'key=<redacted> tail'
+        '/x?key=ab!cd&mode=on'           | 'ab!cd'         | '/x?key=<redacted>&mode=on'
+        'key=me@x'                       | 'me@x'          | 'key=<redacted>'
         // In a URL query, auth and the signature names take any value; key still needs the shape.
         '/x?auth=secretword&mode=on'     | 'secretword'    | '/x?auth=<redacted>&mode=on'
         '/x?mode=on&sig=secretword'      | 'secretword'    | '/x?mode=on&sig=<redacted>'
