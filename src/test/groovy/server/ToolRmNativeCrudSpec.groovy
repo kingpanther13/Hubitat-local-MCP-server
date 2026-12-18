@@ -2880,22 +2880,44 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
          "hub_export_custom_rule", "hub_import_custom_rule", "hub_clone_custom_rule"].every { names.contains(it) }
     }
 
-    def "custom_* visibility: engine OFF hides all 8 custom_* tools whatever the Read master says (read=#read)"() {
+    def "custom_* visibility: read-only mode (engine OFF + Read master ON) shows read subset only"() {
+        // When enableCustomRuleEngine=false AND the Read master is ON, only the 3 read
+        // tools should be visible; the 5 write/structural tools must be hidden.
+        // (list + diagnostics folded into hub_get_custom_rule, which stays visible.)
         given:
         settingsMap.enableCustomRuleEngine = false
-        settingsMap.enableRead = read
+        settingsMap.enableRead = true
         settingsMap.useGateways = false
 
         when:
-        def names = script.getToolDefinitions()*.name as Set
+        def tools = script.getToolDefinitions()
+        def names = tools*.name as Set
+
+        then: "read subset is visible"
+        ["hub_get_custom_rule", "hub_update_custom_rule",
+         "hub_test_custom_rule"].every { names.contains(it) }
+
+        and: "write/structural subset is hidden"
+        ["hub_create_custom_rule", "hub_delete_custom_rule", "hub_export_custom_rule",
+         "hub_import_custom_rule", "hub_clone_custom_rule"].every { !names.contains(it) }
+    }
+
+    def "custom_* visibility: full-hide mode (engine OFF + Read master OFF) hides all 8 custom_* tools"() {
+        // When the engine is OFF and the Read master is OFF (customEngineMode=off),
+        // no custom_* tools should appear.
+        given:
+        settingsMap.enableCustomRuleEngine = false
+        settingsMap.enableRead = false
+        settingsMap.useGateways = false
+
+        when:
+        def tools = script.getToolDefinitions()
+        def names = tools*.name as Set
 
         then: "all 8 custom_* tools are hidden"
         ["hub_get_custom_rule", "hub_create_custom_rule", "hub_update_custom_rule",
          "hub_delete_custom_rule", "hub_test_custom_rule",
          "hub_export_custom_rule", "hub_import_custom_rule", "hub_clone_custom_rule"].every { !names.contains(it) }
-
-        where:
-        read << [true, false]
     }
 
     def "hub_get_custom_rule (list mode) includes source: mcp_custom_engine on every rule"() {
@@ -2934,59 +2956,141 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         result.name == "My Rule"
     }
 
-    def "hub_update_custom_rule while the engine is on updates the enabled field"() {
+    def "hub_update_custom_rule read-only mode: enabled field allowed"() {
+        // In read-only mode, updating only the 'enabled' field must succeed.
+        // The gate allows 'enabled' (and nothing else structural).
         given:
-        settingsMap.enableCustomRuleEngine = true
         def app = new support.TestChildApp(id: 55L, label: "Toggle Me")
         app.ruleData = [id: "55", name: "Toggle Me", enabled: true, triggers: [], conditions: [], actions: []]
         childAppsList << app
 
         when:
-        def result = script.toolUpdateRule("55", [enabled: false])
+        def result = script.toolUpdateRule("55", [enabled: false], "readonly")
 
-        then:
+        then: "update succeeds with only the enabled field"
         result.success == true
         result.ruleId == "55"
     }
 
-    def "executeTool refuses every custom_* tool while the engine is off, whatever the Read master says (#tool, read=#read)"() {
+    def "hub_update_custom_rule read-only mode: structural field rejected with legacy hint"() {
+        // In read-only mode, passing triggers (or any non-enabled structural field)
+        // must throw IllegalArgumentException that names the offending fields
+        // and includes the legacy/redirect hint.
         given:
-        settingsMap.enableCustomRuleEngine = false
-        settingsMap.enableRead = read
+        def app = new support.TestChildApp(id: 55L, label: "Toggle Me")
+        app.ruleData = [id: "55", name: "Toggle Me", enabled: true, triggers: [], conditions: [], actions: []]
+        childAppsList << app
 
         when:
-        script.executeTool(tool, [name: "x", triggers: [[type: "time", time: "00:00"]], actions: [[type: "log", message: "y"]]])
+        script.toolUpdateRule("55", [triggers: [[type: "device_event"]]], "readonly")
 
-        then: "the engine refusal, naming the toggle and the native alternative"
+        then: "structural change rejected in read-only mode"
         def ex = thrown(IllegalArgumentException)
-        ex.message.contains("belongs to the legacy custom rule engine, which is off")
-        ex.message.contains("Enable Custom Rule Engine (legacy)")
+        ex.message.contains("read-only mode")
+        ex.message.contains("triggers")
         ex.message.contains("hub_manage_rule_machine")
-
-        where:
-        tool                     | read
-        "hub_create_custom_rule" | true
-        "hub_create_custom_rule" | false
-        "hub_get_custom_rule"    | true
-        "hub_get_custom_rule"    | false
     }
 
-    def "hub_search_tools offers custom_* tools only while the engine is on (engine=#engine)"() {
+    def "executeTool rejects write tool hub_create_custom_rule when customEngineMode is readonly"() {
+        // Engine OFF + Read master ON => readonly mode. Write tools (create/delete/
+        // export/import/clone) must be blocked at the executeTool dispatch gate,
+        // not just inside toolCreateRule. This ensures the gate fires even when
+        // the tool is reached via the top-level switch directly.
         given:
-        settingsMap.enableCustomRuleEngine = engine
+        settingsMap.enableCustomRuleEngine = false
         settingsMap.enableRead = true
+
+        when:
+        script.executeTool("hub_create_custom_rule", [name: "x",
+            triggers: [[type: "time", time: "00:00"]],
+            actions: [[type: "log", message: "y"]]])
+
+        then: "write tool blocked with read-only mode message"
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains("read-only mode")
+        ex.message.contains("hub_manage_native_rules_and_apps")
+    }
+
+    def "hub_search_tools filters write custom_* tools in readonly mode"() {
+        // Engine OFF + Read master ON => readonly mode. hub_search_tools must not
+        // surface write/structural custom_* tools (create/delete/export/import/clone)
+        // even though they live in the cached full corpus. Read-subset tools
+        // (hub_get_custom_rule, hub_update_custom_rule, hub_test_custom_rule) must
+        // still appear in results.
+        given:
+        settingsMap.enableCustomRuleEngine = false
+        settingsMap.enableRead = true
+        // stateMap is cleared by setup() so corpus rebuilds fresh this test
 
         when:
         def result = script.toolSearchTools([query: "custom create rule", maxResults: 10])
         def resultNames = result.results*.tool as Set
+
+        then: "write tools are filtered out of search results"
+        !resultNames.contains("hub_create_custom_rule")
+        !resultNames.contains("hub_delete_custom_rule")
+        !resultNames.contains("hub_export_custom_rule")
+        !resultNames.contains("hub_import_custom_rule")
+        !resultNames.contains("hub_clone_custom_rule")
+
+        and: "only tools from the visible count are searched"
+        result.totalToolsSearched < script.buildToolSearchCorpus().size()
+    }
+
+    def "hub_search_tools filters all custom_* tools in off mode"() {
+        // Engine OFF + Read master OFF => off mode. hub_search_tools must not surface
+        // ANY custom_* tools -- the full set of 8 must be excluded from scoring.
+        given:
+        settingsMap.enableCustomRuleEngine = false
+        settingsMap.enableRead = false
+
+        when: "searching for a query that would normally surface hub_get_custom_rule (list mode)"
+        def result = script.toolSearchTools([query: "custom list rules", maxResults: 10])
+        def resultNames = result.results*.tool as Set
+
+        then: "no custom_* tools appear in off-mode search results"
+        resultNames.every { !it.contains("custom_rule") }
+
+        and: "visible corpus is smaller than full corpus by at least 8 (the hidden custom_* set)"
         def fullCorpusSize = script.buildToolSearchCorpus().size()
+        result.totalToolsSearched <= fullCorpusSize - 8
+    }
 
-        then:
-        resultNames.any { it.contains("custom_rule") } == engine
-        engine || result.totalToolsSearched <= fullCorpusSize - 8
+    def "executeTool rejects hub_create_custom_rule when customEngineMode is off"() {
+        // Engine OFF + Read master OFF => off mode. All custom_* tools must be
+        // blocked at the executeTool gate with a message that names both the engine
+        // and the Read master and points to the native Rule Machine alternative.
+        given:
+        settingsMap.enableCustomRuleEngine = false
+        settingsMap.enableRead = false
 
-        where:
-        engine << [false, true]
+        when:
+        script.executeTool("hub_create_custom_rule", [name: "x",
+            triggers: [[type: "time", time: "00:00"]],
+            actions: [[type: "log", message: "y"]]])
+
+        then: "off-mode gate fires naming the engine + Read master and the native alternative"
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains("Custom Rule Engine")
+        ex.message.contains("Read master")
+        ex.message.contains("hub_manage_native_rules_and_apps")
+    }
+
+    def "executeTool rejects hub_get_custom_rule in off mode (read tools also blocked)"() {
+        // In off mode (engine OFF + Read master OFF) even read-only custom_* tools are
+        // blocked -- the entire engine is off. This is different from readonly mode where
+        // the read subset is allowed. With Read OFF, hub_get_custom_rule (a read tool) is
+        // stopped at the central master gate before the custom-engine gate is reached.
+        given:
+        settingsMap.enableCustomRuleEngine = false
+        settingsMap.enableRead = false
+
+        when:
+        script.executeTool("hub_get_custom_rule", [:])
+
+        then: "read tool blocked by the Read master in full-off mode"
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains("Read tools are disabled")
     }
 
     @spock.lang.Unroll

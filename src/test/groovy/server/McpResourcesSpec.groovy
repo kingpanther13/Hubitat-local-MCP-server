@@ -66,10 +66,7 @@ class McpResourcesSpec extends ToolSpecBase {
 
     // ---- resources/list --------------------------------------------------
 
-    def "resources/list returns the context resources plus every served tool-guide section, with cache hints (custom engine #engine)"() {
-        given:
-        settingsMap.enableCustomRuleEngine = engine
-
+    def "resources/list returns the context resources plus every tool-guide section, with cache hints"() {
         when:
         def response = dispatch([jsonrpc: '2.0', id: 3, method: 'resources/list', params: [:]])
 
@@ -82,9 +79,9 @@ class McpResourcesSpec extends ToolSpecBase {
         byUri['hubitat://context-summary'].mimeType == 'text/plain'
         byUri['hubitat://context'].mimeType == 'application/json'
 
-        and: 'one guide resource per served section, none extra; the legacy engine section only while it is on'
+        and: 'one guide resource per getToolGuideSections() key, none extra'
         def guideUris = resources.findAll { it.uri.startsWith('hubitat://guide/') }
-        (guideUris.collect { it.uri - 'hubitat://guide/' } as Set) == ((script.getToolGuideSections().keySet() as Set) - (engine ? [] : ['rules']))
+        (guideUris.collect { it.uri - 'hubitat://guide/' } as Set) == (script.getToolGuideSections().keySet() as Set)
         guideUris.every { it.mimeType == 'text/markdown' }
         resources.size() == guideUris.size() + 2
 
@@ -94,9 +91,6 @@ class McpResourcesSpec extends ToolSpecBase {
         and: 'SEP-2549 cache hints, same policy as tools/list'
         response.result.ttlMs instanceof Number && response.result.ttlMs > 0
         response.result.cacheScope == 'private'
-
-        where:
-        engine << [false, true]
     }
 
     def "resources/list is empty when the Read master is off -- both mirrored tools are read tools"() {
@@ -114,9 +108,6 @@ class McpResourcesSpec extends ToolSpecBase {
     // ---- resources/read: guide sections ---------------------------------
 
     def "resources/read returns a guide section verbatim as text/markdown"() {
-        given: 'the legacy engine on, so no line naming its tools is left out'
-        settingsMap.enableCustomRuleEngine = true
-
         when:
         def response = dispatch([jsonrpc: '2.0', id: 5, method: 'resources/read',
                                  params: [uri: 'hubitat://guide/performance']])
@@ -129,44 +120,6 @@ class McpResourcesSpec extends ToolSpecBase {
         content.text == script.getToolGuideSections().performance
         response.result.ttlMs instanceof Number && response.result.ttlMs > 0
         response.result.cacheScope == 'private'
-    }
-
-    def "the served guide and its schema name the legacy engine's tools only while it is on (engine #engine)"() {
-        given:
-        settingsMap.enableCustomRuleEngine = engine
-        def legacy = ~/hub_[a-z_]+_custom_rule|hub_list_captured_states|hub_delete_captured_state/
-
-        when:
-        def sections = ['best_practice_reference', 'backup', 'performance'].collectEntries { [(it): script.toolGetToolGuide(it).content as String] }
-        def full = script.toolGetToolGuide(null).content as String
-        def guideTool = script.getAllToolDefinitions().find { it.name == 'hub_get_tool_guide' }
-
-        then:
-        sections.values().every { (it =~ legacy).find() == engine }
-        sections.best_practice_reference.contains('hub_create_custom_rule -> rules') == engine
-        sections.performance.contains('`hub_list_bundles`, `hub_list_dashboards`, `hub_list_rules`, `hub_list_backups`') == !engine
-        !(full =~ legacy).find() || engine
-        guideTool.inputSchema.properties.section.enum.contains('rules') == engine
-
-        where:
-        engine << [false, true]
-    }
-
-    def "the legacy engine's guide section is served only while that engine is on (engine #engine)"() {
-        given:
-        settingsMap.enableCustomRuleEngine = engine
-
-        when:
-        def resource = dispatch([jsonrpc: '2.0', id: 9, method: 'resources/read', params: [uri: 'hubitat://guide/rules']])
-        def tool = script.toolGetToolGuide('rules')
-
-        then:
-        (resource.error == null) == engine
-        tool.success == engine
-        engine || !tool.availableSections.contains('rules')
-
-        where:
-        engine << [false, true]
     }
 
     def "a guide resource serves exactly what hub_get_tool_guide serves, acknowledgment keys included -- #section"() {

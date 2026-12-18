@@ -45,7 +45,7 @@ def toolSearchTools(args) {
     // Apply the SAME visibility filter that getToolDefinitions() uses so that
     // hub_search_tools never surfaces tools the LLM cannot actually invoke. Both
     // consume getHiddenToolNames() -- the single source of truth covering the
-    // Read/Write masters, the legacy custom-engine toggle, and the #114 advanced overrides --
+    // Read/Write masters, the custom-engine mode, and the #114 advanced overrides --
     // so the catalog and the search corpus cannot drift (this also closes the
     // pre-#113 gap where built-in-app-gated tools leaked into search).
     def searchHideByName = getHiddenToolNames()
@@ -303,7 +303,7 @@ def toolGetToolGuide(section, cursor = null, Map apiDocs = null) {
         return (apiDocs.platformApiPage != null) ? _platformApiPage(apiDocs.platformApiPage.toString(), cursor)
                                                     : _platformApiSearch(apiDocs.platformApiSearch.toString(), cursor)
     }
-    def sections = _servedGuideSections()
+    def sections = getToolGuideSections()
     def subSections = getToolGuideSubSections()
 
     if (section) {
@@ -313,7 +313,7 @@ def toolGetToolGuide(section, cursor = null, Map apiDocs = null) {
             // Sub-keys of an oversized parent (issue #392): advertise them on the parent's own
             // response so the next call can be the narrow one, without a trip to the schema.
             if (subSections.containsKey(key)) result.subSections = subSections[key].keySet().toList()
-            return _withGuidePage(result, _guideSectionServed(key, sections.get(key)), cursor)
+            return _withGuidePage(result, _guideSectionServed(key, sections[key]), cursor)
         }
         def sub = guideSubSectionLookup(key)
         if (sub) {
@@ -340,7 +340,7 @@ def toolGetToolGuide(section, cursor = null, Map apiDocs = null) {
     // of tripping the size guard -- the caller gets real content plus the whole key space to
     // narrow with, and nextCursor when it wants the rest. Keys are served per section only.
     def fullGuide = "Acknowledgment keys are published only when a single section is read.\n\n" +
-        _legacyGuideStripped(sections.collect { k, v -> v }.join("\n\n---\n\n"))
+        sections.collect { k, v -> v }.join("\n\n---\n\n")
     def result = [
         success: true,
         section: "full",
@@ -469,7 +469,7 @@ def _getAllToolDefinitions_partDiscovery() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    section: [type: "string", description: "One section key from the enum. Omit to get the key list plus the first page of the full guide.", enum: ["set_rule_reference", "set_native_app_reference", "device_authorization", "best_practice_reference", "tool_access", "hub_admin_write", "hub_admin_write_overview", "hub_admin_write_destructive", "hub_admin_write_radios", "hub_admin_write_devices", "hub_admin_write_code", "hub_admin_write_system", "virtual_devices", "update_device", "rules", "backup", "file_manager", "performance", "performance_overview", "performance_devices", "performance_diagnostics", "builtin_app_tools", "builtin_app_tools_overview", "builtin_app_tools_apps", "builtin_app_tools_rules", "builtin_app_tools_crud", "visual_rule_reference", "variables", "dashboards", "bundles", "rooms", "slow_ops"] - (_customEngineOn() ? [] : ["rules"])],
+                    section: [type: "string", description: "One section key from the enum. Omit to get the key list plus the first page of the full guide.", enum: ["set_rule_reference", "set_native_app_reference", "device_authorization", "best_practice_reference", "tool_access", "hub_admin_write", "hub_admin_write_overview", "hub_admin_write_destructive", "hub_admin_write_radios", "hub_admin_write_devices", "hub_admin_write_code", "hub_admin_write_system", "virtual_devices", "update_device", "rules", "backup", "file_manager", "performance", "performance_overview", "performance_devices", "performance_diagnostics", "builtin_app_tools", "builtin_app_tools_overview", "builtin_app_tools_apps", "builtin_app_tools_rules", "builtin_app_tools_crud", "visual_rule_reference", "variables", "dashboards", "bundles", "rooms", "slow_ops"]],
                     cursor: [type: "string", description: "Continue a paged payload: pass the prior call's nextCursor. Omit otherwise -- a cursor is rejected on a payload that fit one response."],
                     platformApiSearch: [type: "string", description: "[[FLAT_TRIM]]Instead of a section: search the hub's Groovy API docs, e.g. 'eventsBetween'.[[/FLAT_TRIM]]"],
                     platformApiPage: [type: "string", description: "[[FLAT_TRIM]]Instead of a section: one API docs class page by pageId.[[/FLAT_TRIM]]"]

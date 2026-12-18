@@ -2664,7 +2664,6 @@ class ToolManageLogsSpec extends ToolSpecBase {
 
     def "hub_get_logs filters by ruleId"() {
         given:
-        settingsMap.enableCustomRuleEngine = true
         seedDebugLogHistory([
             entries: [
                 [timestamp: 1L, level: 'info', component: 'rules', message: 'r42a', ruleId: '42'],
@@ -2680,40 +2679,6 @@ class ToolManageLogsSpec extends ToolSpecBase {
         then:
         result.count == 2
         result.entries*.message == ['r42a', 'r42b']
-    }
-
-    def "hub_get_logs refuses a ruleId while the legacy engine is off before any tab is read"() {
-        given:
-        settingsMap.enableRead = true
-
-        when:
-        script.toolGetHubLogs([mode: ['past', 'devices'], ruleId: '42'])
-
-        then:
-        def e = thrown(IllegalArgumentException)
-        e.message.contains('ruleId is for legacy custom rules')
-        hubGet.calls.isEmpty()
-    }
-
-    def "hub_get_logs mcp mode refuses a ruleId while the legacy engine is off, before reading the log (useGateways=#useGateways)"() {
-        given:
-        settingsMap.useGateways = useGateways
-        settingsMap.enableRead = true
-        seedDebugLogHistory([entries: [[timestamp: 1L, level: 'info', component: 'rules', message: 'r42', ruleId: '42']],
-                             config: [logLevel: 'debug', maxEntries: 100]])
-
-        when:
-        def response = mcpDriver.callTool('hub_get_logs', [mode: 'mcp', ruleId: '42'])
-
-        then:
-        response.result.isError == true
-        def err = mcpDriver.parseInner(response).error
-        err.contains('ruleId is for legacy custom rules')
-        err.contains("mode='past' and appId")
-        !err.contains('r42')
-
-        where:
-        useGateways << [true, false]
     }
 
     def "hub_get_logs filters by component substring"() {

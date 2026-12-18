@@ -308,7 +308,6 @@ class HandleToolsCallReactiveBpsSpec extends ToolSpecBase {
         script._reactiveBpsWarning('hub_call_device_command', [:], 'Write tools are disabled. Enable ...') == null
         script._reactiveBpsWarning('hub_call_device_command', [:], 'Mandatory best-practice acknowledgment is enabled ...') == null
         script._reactiveBpsWarning('hub_delete_device', [:], 'hub_delete_device is disabled in Advanced settings ...') == null
-        script._reactiveBpsWarning('hub_get_custom_rule', [:], 'hub_get_custom_rule belongs to the legacy custom rule engine, which is off. Turn on ...') == null
     }
 
     def "_reactiveBpsWarning returns null when the error already points at the guide (idempotent)"() {

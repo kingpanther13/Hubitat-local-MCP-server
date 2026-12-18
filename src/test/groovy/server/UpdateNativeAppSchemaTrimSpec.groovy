@@ -337,8 +337,7 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
     }
 
     def "hub_get_tool_guide section enum stays in lockstep with getToolGuideSections() (#296 reachability guard)"() {
-        given: 'the advertised section enum on hub_get_tool_guide, and the served section + sub-section maps (legacy engine on, so its section is served)'
-        settingsMap.enableCustomRuleEngine = true
+        given: 'the advertised section enum on hub_get_tool_guide, and the served section + sub-section maps'
         def guideDef = script.getAllToolDefinitions().find { it.name == 'hub_get_tool_guide' }
         def enumKeys = (guideDef.inputSchema.properties.section.enum as List) as Set
         def sectionKeys = script.getToolGuideSections().keySet() as Set

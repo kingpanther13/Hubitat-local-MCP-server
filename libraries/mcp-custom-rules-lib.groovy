@@ -147,13 +147,25 @@ def toolCreateRule(args) {
     ]
 }
 
-def toolUpdateRule(ruleId, args) {
+def toolUpdateRule(ruleId, args, String customEngineMode = "full") {
     def childApp = getChildAppById(ruleId)
     if (!childApp) {
         def redirect = findRuleAppRedirect(ruleId, "write")
         def msg = "Rule not found: ${ruleId}"
         if (redirect) msg += ". ${redirect}"
         throw new IllegalArgumentException(msg)
+    }
+
+    // Read-only mode gate: only the 'enabled' field may be updated when the
+    // Custom Rule Engine toggle is OFF (engine in read-only mode). Any
+    // structural field (triggers, conditions, actions, name, etc.) requires
+    // the engine to be fully enabled.
+    if (customEngineMode == "readonly") {
+        // Fields in args besides 'enabled' (ruleId is passed as a separate param, not in args)
+        def structuralKeys = (args?.keySet() ?: []).findAll { it != "enabled" && it != "ruleId" }
+        if (!structuralKeys.isEmpty()) {
+            throw new IllegalArgumentException("In read-only mode (Custom Rule Engine toggle OFF), only the 'enabled' field can be updated. Structural fields provided: ${structuralKeys.sort().join(', ')}. To modify rule structure (triggers/conditions/actions), turn ON the Custom Rule Engine toggle in MCP server settings. The custom rule engine is legacy -- for new rule structure work, use hub_manage_rule_machine hub_set_rule instead.")
+        }
     }
 
     // Normalize and validate any provided triggers
@@ -738,7 +750,7 @@ def _getAllToolDefinitions_partCustomRules() {
         // Rule Management
         [
             name: "hub_get_custom_rule",
-            description: "Read MCP custom-engine automation rules. Omit ruleId to LIST all rules (summaries; supports cursor pagination). Provide ruleId for one rule's full detail. Add detailed=true (requires ruleId) for comprehensive diagnostics (config + execution history + recent logs + errors).[[FLAT_TRIM]] The custom MCP rule engine is legacy; for new rule work prefer native Rule Machine via hub_manage_native_rules_and_apps.[[/FLAT_TRIM]]",
+            description: "Read MCP custom-engine automation rules. Omit ruleId to LIST all rules (summaries; supports cursor pagination). Provide ruleId for one rule's full detail. Add detailed=true (requires ruleId) for comprehensive diagnostics (config + execution history + recent logs + errors).[[FLAT_TRIM]] When the Custom Rule Engine toggle is OFF this operates read-only -- you can list/inspect existing custom rules, but create/modify/delete are hidden. The custom MCP rule engine is legacy; for new rule work prefer native Rule Machine via hub_manage_native_rules_and_apps.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [

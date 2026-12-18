@@ -217,7 +217,6 @@ class ToolAppsDriversSpec extends ToolSpecBase {
 
     def "hub_list_apps falls back to MCP child apps when hub API throws"() {
         given: 'hub API unavailable'
-        settingsMap.enableCustomRuleEngine = true
         enableRead()
         hubGet.register('/hub2/userAppTypes') { params ->
             throw new RuntimeException('endpoint not available')
@@ -232,47 +231,9 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         result.apps == []
     }
 
-    def "hub_list_apps fallback with the hub list unreadable while the custom rule engine is #label"() {
-        given: 'hub API unavailable and one legacy rule installed'
-        settingsMap.enableCustomRuleEngine = engine
-        enableRead()
-        childAppsList << new support.TestChildApp(id: 7L, label: 'Legacy rule')
-        hubGet.register('/hub2/userAppTypes') { params ->
-            throw new RuntimeException('endpoint not available')
-        }
-
-        when:
-        def result = script.toolListHubApps([:])
-
-        then: 'off: a failure with a recovery note; on: the legacy child apps'
-        result.success == (engine ? null : false)
-        engine ? result.apps*.id == ['7'] : result.error.contains('Could not read the hub\'s app list (endpoint not available)')
-        engine ? result.source == 'mcp_only' : (result.note.contains('Hub Security credentials') && !result.error.contains('Retry'))
-
-        where:
-        label | engine
-        'off' | false
-        'on'  | true
-    }
-
-    def "hub_list_apps reports an empty hub response as a failure"() {
-        given:
-        enableRead()
-        hubGet.register('/hub2/userAppTypes') { params -> '' }
-
-        when:
-        def result = script.toolListHubApps([:])
-
-        then:
-        result.success == false
-        result.error.contains('empty app list')
-        result.note.contains('Hub Security credentials')
-    }
-
     @spock.lang.Unroll
     def "hub_list_apps via dispatch falls back to MCP child apps envelope when hub API throws (useGateways=#useGateways)"() {
         given:
-        settingsMap.enableCustomRuleEngine = true
         settingsMap.useGateways = useGateways
         enableRead()
         hubGet.register('/hub2/userAppTypes') { params ->

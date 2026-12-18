@@ -354,7 +354,7 @@ Call a gateway with no arguments to see full parameter schemas. Call with `tool=
 | `hub_get_memory_history` | Free OS memory and CPU load history with summary stats (Read master) |
 | `hub_get_device_health` | The hub's Troubleshooting Center findings (silent devices, low battery) and network probes (ping, gateway ping, traceroute, speedtest) |
 | `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices) or Zigbee (channel, PAN ID, devices). `radio`: "zwave" or "zigbee"; omit for both. |
-| `hub_list_captured_states` | List saved device state snapshots (only while the legacy engine is on) |
+| `hub_list_captured_states` | List saved device state snapshots |
 
 Monitoring tools are gated by the Read master (ON by default). The network config read is available through `hub_get_info` (`includeNetwork=true`); the automatic-backup schedule is included in `hub_list_backups` (hub scopes).
 
@@ -385,8 +385,8 @@ Monitoring tools are gated by the Read master (ON by default). The network confi
 
 | Tool | Description |
 |------|-------------|
-| `hub_get_custom_rule` | Full custom-engine rule details (triggers, conditions, actions). Omit `ruleId` to list all custom-engine rules with status; pass `detailed=true` for comprehensive diagnostics on a specific rule. Only while the legacy engine is on. |
-| `hub_test_custom_rule` | Dry-run a custom-engine rule without executing actions. Only while the legacy engine is on. |
+| `hub_get_custom_rule` | Full custom-engine rule details (triggers, conditions, actions). Omit `ruleId` to list all custom-engine rules with status; pass `detailed=true` for comprehensive diagnostics on a specific rule. |
+| `hub_test_custom_rule` | Dry-run a custom-engine rule without executing actions |
 | `hub_list_rules` | List the Rule Machine 5.x rules with their live status via the official `hubitat.helper.RMUtils` API (Button Rules: `hub_list_apps`; Visual Rules: `hub_get_visual_rule`) |
 | `hub_get_rule` | Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken state and broken rows by native id, paused/stopped, private boolean, disabled actions, block structure and live subscription/job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. |
 | `hub_get_visual_rule` | List Visual Rules Builder rules (omit `appId`) or read one rule's full JSON definition + format (`classic` whenNodes/thenNodes/elseNodes or `graph` nodes/edges). |
@@ -398,7 +398,7 @@ Monitoring tools are gated by the Read master (ON by default). The network confi
 
 | Tool | Description |
 |------|-------------|
-| `hub_list_variables` | List all hub variables (type, connector, Hub Mesh sharing) and, while the legacy custom rule engine is on, its rule engine variables |
+| `hub_list_variables` | List all hub variables (type, connector, Hub Mesh sharing) and rule engine variables |
 | `hub_get_variable` | Get a variable value and metadata; `includeDependents=true` also lists the apps that reference a hub variable (in-use registry) |
 
 </details>
@@ -416,7 +416,7 @@ Monitoring tools are gated by the Read master (ON by default). The network confi
 ##### Write-bearing gateways (15)
 
 <details>
-<summary><b>hub_manage_custom_rules</b> (8) — Custom rule administration (legacy engine; listed only while it is on)</summary>
+<summary><b>hub_manage_custom_rules</b> (8) — Custom rule administration</summary>
 
 | Tool | Description |
 |------|-------------|
@@ -454,7 +454,7 @@ Monitoring tools are gated by the Read master (ON by default). The network confi
 
 | Tool | Description |
 |------|-------------|
-| `hub_list_variables` | List all hub variables (type, connector, Hub Mesh sharing) and, while the legacy custom rule engine is on, its rule engine variables (also in `hub_read_variables`) |
+| `hub_list_variables` | List all hub variables (type, connector, Hub Mesh sharing) and rule engine variables (also in `hub_read_variables`) |
 | `hub_get_variable` | Get a variable value and metadata; `includeDependents=true` lists the apps that reference it — a pre-delete/rename preview; `includeHistory=true` adds its changes from the last 24 hours (also in `hub_read_variables`) |
 | `hub_set_variable` | Set a variable value (the hub checks it against the type), add to a Number/Decimal hub variable, or rename a hub variable |
 | `hub_create_variable` | Create a new hub variable |
@@ -539,7 +539,7 @@ Read tools are gated by the Read master; the delete and set-level writes by the 
 </details>
 
 <details>
-<summary><b>hub_manage_diagnostics</b> (7) — Diagnostics, memory, radio details, and garbage collection; plus the legacy engine's captured states while it is on</summary>
+<summary><b>hub_manage_diagnostics</b> (7) — Diagnostics, memory, radio details, and state capture</summary>
 
 | Tool | Description |
 |------|-------------|
@@ -548,8 +548,8 @@ Read tools are gated by the Read master; the delete and set-level writes by the 
 | `hub_call_gc` | Force JVM garbage collection; returns before/after free memory (Write master) |
 | `hub_get_device_health` | The hub's Troubleshooting Center findings (silent devices, low battery) and network probes (ping, gateway ping, traceroute, speedtest) (also in `hub_read_diagnostics`) |
 | `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices) or Zigbee (channel, PAN ID, devices). `radio`: "zwave" or "zigbee"; omit for both. (also in `hub_read_diagnostics`, `hub_manage_radio`) |
-| `hub_list_captured_states` | List saved device state snapshots (also in `hub_read_diagnostics`). Only while the legacy engine is on. |
-| `hub_delete_captured_state` | Delete a captured device state snapshot. Omit `stateId` to delete all snapshots. Only while the legacy engine is on. |
+| `hub_list_captured_states` | List saved device state snapshots (also in `hub_read_diagnostics`) |
+| `hub_delete_captured_state` | Delete a captured device state snapshot. Omit `stateId` to delete all snapshots. |
 
 </details>
 
@@ -652,8 +652,6 @@ Easy Dashboards are the hub's touch-friendly device dashboards (classic child ap
 ### Rule Engine
 
 Create automations via natural language — the AI translates your request into rules with triggers, conditions, and actions. You can also manage rules through the Hubitat web UI.
-
-This is the legacy custom rule engine, and it is off by default. Turn on **Enable Custom Rule Engine (legacy)** in the app settings to use it. While it is off the server neither shows nor touches it: the `custom_*` tools, the `hub_manage_custom_rules` gateway and the captured-state tools are not listed and a call to them is refused, and rule-engine variables are left out of the variable tools. Legacy rules already installed keep running as installed apps. Prefer native Rule Machine for new rules.
 
 <details>
 <summary><b>Supported Triggers</b> (6 types)</summary>
@@ -912,7 +910,7 @@ Requests use the fixed loopback address inside the hub, never the LAN or cloud e
 
 - **`hub_list_devices` with `format='detailed'`** — reads each listed device individually; page it with `limit`/`cursor` (20-30 per page). Summary, ids and context formats come from one Devices-page read and need no paging for speed; narrow with `labelFilter`/`capabilityFilter`/`roomFilter` and project with `fields=[...]` to keep responses small.
 - **Duration triggers** — Maximum of 2 hours (7200 seconds)
-- **Captured states** (legacy custom rule engine, only while it is on) — Default limit of 20 (configurable 1-100 in settings)
+- **Captured states** — Default limit of 20 (configurable 1-100 in settings)
 - **Tool responses** — about 99KB maximum on the LAN and through Hubitat Cloud alike. Use pagination for large device lists.
 - No real-time event streaming (MCP responses only)
 - Sunrise/sunset times are recalculated daily
@@ -955,7 +953,7 @@ Alternatively, the app's Device Access section has a **Bypass Device Allowlist**
 <details>
 <summary><b>Rules not triggering</b></summary>
 
-- Check that "Enable Custom Rule Engine (legacy)" is on in app settings
+- Check that "Enable Rule Engine" is on in app settings
 - Enable "Debug Logging" and check Hubitat Logs
 - Verify the trigger device is selected for MCP access
 - For duration-based triggers, ensure the condition stays true for the full duration

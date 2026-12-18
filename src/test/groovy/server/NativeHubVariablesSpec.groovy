@@ -4,7 +4,6 @@ import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import spock.lang.Shared
 import support.HubHttpException
-import support.TestChildApp
 import support.TestLocation
 import support.ToolSpecBase
 
@@ -495,7 +494,6 @@ class NativeHubVariablesSpec extends ToolSpecBase {
 
     def 'deleting a hub variable also deletes a same-name rule-engine variable and keeps the others'() {
         given:
-        settingsMap.enableCustomRuleEngine = true
         seed('Counter')
         stateMap.ruleVariables = [Counter: 'old rule value', other: 'kept']
         when:
@@ -515,7 +513,6 @@ class NativeHubVariablesSpec extends ToolSpecBase {
 
     def 'deleting a hub variable without a same-name rule-engine variable reports ruleEngineCopyDeleted false'() {
         given:
-        settingsMap.enableCustomRuleEngine = true
         seed('Counter')
         stateMap.ruleVariables = [other: 'kept']
         when:
@@ -524,42 +521,6 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         result.success
         result.ruleEngineCopyDeleted == false
         stateMap.ruleVariables == [other: 'kept']
-    }
-
-    def 'while the legacy engine is off, deleting a hub variable leaves its rules and same-name variable untouched'() {
-        given:
-        seed('Counter')
-        stateMap.ruleVariables = [Counter: 'old rule value']
-        def ruleReads = []
-        def rule = new TestChildApp(id: 11L, label: 'Uses Counter')
-        rule.metaClass.getRuleData = { -> ruleReads << 11L; [id: '11', actions: [[type: 'set_variable', variableName: 'Counter']]] }
-        childAppsList << rule
-        when:
-        def result = script.toolDeleteHubVariable([confirm: true, name: 'Counter'])
-        then:
-        result.success
-        result.containsKey('ruleEngineCopyDeleted') && result.ruleEngineCopyDeleted == null
-        result.brokenConsumers == null
-        result.consumerScanError == null
-        ruleReads == []
-        result.coverageNote == "Checked the hub's in-use registry. Apps that do not register Hub Variable use with the hub, such as webCoRE pistons, are not covered."
-        stateMap.ruleVariables == [Counter: 'old rule value']
-    }
-
-    def 'while the legacy engine is on, a failed rule scan is reported as consumerScanError'() {
-        given:
-        settingsMap.enableCustomRuleEngine = true
-        seed('Counter')
-        def rule = new TestChildApp(id: 11L, label: 'Uses Counter')
-        rule.metaClass.getRuleData = { -> [id: '11', actions: [[type: 'set_variable', variableName: 'Counter']]] }
-        rule.metaClass.getId = { -> throw new RuntimeException('rule unreadable') }
-        childAppsList << rule
-        when:
-        def result = script.toolDeleteHubVariable([confirm: true, name: 'Counter'])
-        then:
-        result.success
-        result.consumerScanError == 'rule unreadable'
-        result.coverageNote.contains("and this server's own rules")
     }
 
     def 'a hub delete that does not land leaves the same-name rule-engine variable alone'() {

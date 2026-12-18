@@ -1314,7 +1314,6 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
     @spock.lang.Unroll
     def "hub_list_captured_states via dispatch returns entries sorted newest-first (useGateways=#useGateways)"() {
         given:
-        settingsMap.enableCustomRuleEngine = true
         settingsMap.useGateways = useGateways
         atomicStateMap.capturedDeviceStates = [
             older: [devices: [[id: '1', name: 'D1']], timestamp: 1000L, deviceCount: 1],
@@ -1331,25 +1330,6 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
         inner.count == 2
         inner.capturedStates[0].stateId == 'newer'
         inner.capturedStates[1].stateId == 'older'
-
-        where:
-        useGateways << [true, false]
-    }
-
-    def "while the legacy engine is off its captured-state tools are unlisted and a stale call is refused (useGateways=#useGateways)"() {
-        given:
-        settingsMap.useGateways = useGateways
-        atomicStateMap.capturedDeviceStates = [kept: [devices: [], timestamp: 1000L, deviceCount: 0]]
-
-        when:
-        def hidden = script.getHiddenToolNames()
-        def response = mcpDriver.callTool('hub_delete_captured_state', [stateId: 'kept'])
-
-        then:
-        hidden.containsAll(['hub_list_captured_states', 'hub_delete_captured_state'])
-        response.result.isError == true
-        mcpDriver.parseInner(response).error.contains("Turn on 'Enable Custom Rule Engine (legacy)'")
-        atomicStateMap.capturedDeviceStates.containsKey('kept')
 
         where:
         useGateways << [true, false]
@@ -1440,7 +1420,6 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
     @spock.lang.Unroll
     def "hub_delete_captured_state via dispatch removes the specified entry (useGateways=#useGateways)"() {
         given:
-        settingsMap.enableCustomRuleEngine = true
         settingsMap.useGateways = useGateways
         atomicStateMap.capturedDeviceStates = [
             keep: [devices: [], timestamp: 1000L, deviceCount: 0],
@@ -1498,7 +1477,6 @@ class ToolManageDiagnosticsSpec extends ToolSpecBase {
     @spock.lang.Unroll
     def "hub_delete_captured_state delete-all via dispatch empties state and returns count (useGateways=#useGateways)"() {
         given:
-        settingsMap.enableCustomRuleEngine = true
         settingsMap.useGateways = useGateways
         atomicStateMap.capturedDeviceStates = [
             a: [devices: [], timestamp: 1000L, deviceCount: 0],

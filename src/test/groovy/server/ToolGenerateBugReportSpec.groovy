@@ -246,7 +246,6 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
     @Unroll
     def "retained errors honor explicit caller scope #scope"() {
         given:
-            settingsMap.enableCustomRuleEngine = true
         seedLogs([])
         script.mcpLog('error', 'server', 'matching retained failure', '42',
             [details: [tool: 'hub_set_rule', appId: '123']])
@@ -305,7 +304,6 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
 
     def "default invocation returns success with split env counts and a [bug] title"() {
         given:
-            settingsMap.enableCustomRuleEngine = true
         sharedLocation.hub = new TestHub(hardwareID: '000D')
         hubGet.register('/hub/details/json') { params -> '{"hardwareVersion":"C-8 Pro"}' }
         seedLogs([])
@@ -372,7 +370,6 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
 
     def "generated report never contains a leaked library marker"() {
         given:
-            settingsMap.enableCustomRuleEngine = true
         sharedLocation.hub = new TestHub()
         seedLogs([])
 
@@ -385,7 +382,6 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
 
     def "env summary uses 'Rules in legacy custom rule engine' (not 'Custom MCP rules') so users don't read it as 'MCP can't see my RM rules'"() {
         given:
-            settingsMap.enableCustomRuleEngine = true
         sharedLocation.hub = new TestHub()
         seedLogs([])
 
@@ -399,7 +395,6 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
 
     def "env summary shows non-zero customMcpRuleCount when child apps are present"() {
         given:
-            settingsMap.enableCustomRuleEngine = true
         sharedLocation.hub = new TestHub()
         childAppsList << new TestChildApp(id: 1L, label: 'Rule A')
         childAppsList << new TestChildApp(id: 2L, label: 'Rule B')
@@ -800,7 +795,6 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
 
     def "log scoping anchored on ruleId keeps entries whose ruleId matches"() {
         given:
-            settingsMap.enableCustomRuleEngine = true
         sharedLocation.hub = new TestHub()
         long anchor = 1_700_000_000_000L
         seedLogs([
@@ -965,7 +959,6 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
 
     def "ruleId pointing at a real custom MCP rule renders the related-rule section"() {
         given:
-            settingsMap.enableCustomRuleEngine = true
         sharedLocation.hub = new TestHub()
         seedLogs([])
         def child = new TestChildApp(id: 42L, label: 'My Test Rule')
@@ -992,7 +985,6 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
 
     def "ruleId with no matching child app omits the related-rule section entirely"() {
         given:
-            settingsMap.enableCustomRuleEngine = true
         sharedLocation.hub = new TestHub()
         seedLogs([])
 
@@ -1007,7 +999,6 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
 
     def "ruleId matching a child whose getRuleData throws renders a 'lookup failed' section instead of nulls"() {
         given:
-            settingsMap.enableCustomRuleEngine = true
         sharedLocation.hub = new TestHub()
         seedLogs([])
         def child = new TestChildApp(id: 77L, label: 'Native-RM-style child')
@@ -1164,7 +1155,6 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
 
     def "settings section renders configured values and marks unset ones as default"() {
         given:
-            settingsMap.enableCustomRuleEngine = true
         sharedLocation.hub = new TestHub()
         seedLogs([])
         settingsMap.enableDeveloperMode = true
@@ -1801,7 +1791,6 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
     @Unroll
     def "hub_report_issue via dispatch renders Related Custom MCP Rule section when ruleId resolves (useGateways=#useGateways)"() {
         given:
-            settingsMap.enableCustomRuleEngine = true
         settingsMap.useGateways = useGateways
         sharedLocation.hub = new TestHub()
         seedLogs([])
@@ -2507,7 +2496,6 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
 
     def "a numeric setting the accessor overrides prints the effective value and names the raw one"() {
         given:
-            settingsMap.enableCustomRuleEngine = true
         sharedLocation.hub = new TestHub()
         seedLogs([])
         settingsMap.loopGuardMax = 0
@@ -2520,45 +2508,16 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         result.report.contains('- **Cloud-relay budget (ms):** 6000 (default)')
     }
 
-    def "the legacy engine's lines appear only while that engine is on (engine #engine)"() {
+    def "the engine line reports the resolved mode alongside the raw toggle"() {
         given:
-        settingsMap.enableCustomRuleEngine = engine
         sharedLocation.hub = new TestHub()
         seedLogs([])
 
         when:
         def result = script.toolGenerateBugReport(baseArgs())
 
-        then:
-        result.report.contains('- **Legacy custom rule engine:** on') == engine
-        result.report.contains('**Rules in legacy custom rule engine:**') == engine
-        result.report.contains('- **Max captured states:**') == engine
-        result.report.contains('- **Loop guard max executions:**') == engine
-
-        where:
-        engine << [false, true]
-    }
-
-    def "while the legacy engine is off a ruleId is refused before the report is built (useGateways=#useGateways)"() {
-        given:
-        settingsMap.enableCustomRuleEngine = false
-        settingsMap.useGateways = useGateways
-        sharedLocation.hub = new TestHub()
-        seedLogs([])
-        childAppsList << new TestChildApp(id: 42L, label: 'Legacy rule')
-
-        when:
-        def response = mcpDriver.callTool('hub_report_issue', baseArgs([ruleId: '42']))
-
-        then:
-        response.result.isError == true
-        def err = mcpDriver.parseInner(response).error
-        err.contains('ruleId is for legacy custom rules')
-        err.contains('nativeAppId')
-        hubGet.calls.empty
-
-        where:
-        useGateways << [true, false]
+        then: 'the toggle is off by default yet the read custom_* tools are still served'
+        result.report.contains('- **Legacy custom rule engine:** readonly (toggle unset)')
     }
 
     def "the settings section names the tools actually hidden from this client"() {
@@ -2624,7 +2583,6 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
 
     def "the settings snapshot prints the capped captured-state limit next to the configured one"() {
         given:
-            settingsMap.enableCustomRuleEngine = true
         sharedLocation.hub = new TestHub()
         seedLogs([])
         settingsMap.maxCapturedStates = 500

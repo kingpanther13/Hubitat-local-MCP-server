@@ -67,22 +67,6 @@ class HandleGatewaySpec extends ToolSpecBase {
         ex.message.contains('hub_list_rooms')
     }
 
-    def "an unknown tool's Available list names only visible sub-tools (legacy engine #engine)"() {
-        given:
-        settingsMap.enableCustomRuleEngine = engine
-
-        when:
-        script.handleGateway('hub_read_diagnostics', 'hub_list_files', [:])
-
-        then:
-        def ex = thrown(IllegalArgumentException)
-        ex.message.contains('hub_get_metrics')
-        ex.message.contains('hub_list_captured_states') == engine
-
-        where:
-        engine << [false, true]
-    }
-
     def "using a gateway name as a tool fails"() {
         // handleGateway's defensive recursive-call guard
         // ("Cannot call a gateway from within a gateway") is unreachable
@@ -162,10 +146,10 @@ class HandleGatewaySpec extends ToolSpecBase {
     }
 
     def "missing-param pre-check falls through to the canonical refusal for a custom-engine-hidden sub-tool"() {
-        // The third hiding source getHiddenToolNames() folds in (the legacy engine's tools while it
-        // is off). The fourth, dev-mode-only, has no gateway member today (hub_update_package is
-        // top-level), so it has no gateway surface to pin.
-        given: 'engine OFF; every custom_rule tool is hidden'
+        // The third hiding source getHiddenToolNames() folds in (readonly mode hides the
+        // write-side custom_rule tools). The fourth, dev-mode-only, has no gateway member
+        // today (hub_update_package is top-level), so it has no gateway surface to pin.
+        given: 'engine OFF + Read master ON = readonly mode; hub_delete_custom_rule is hidden'
         settingsMap.enableCustomRuleEngine = false
 
         when:
@@ -173,7 +157,7 @@ class HandleGatewaySpec extends ToolSpecBase {
 
         then: "the custom-engine refusal, not hub_delete_custom_rule's parameter schema"
         def e = thrown(IllegalArgumentException)
-        e.message.contains("Turn on 'Enable Custom Rule Engine (legacy)'")
+        e.message.contains('not available in read-only mode')
     }
 
     def "missing two required parameters reports 'parameters' plural (count-aware)"() {

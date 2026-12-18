@@ -3978,8 +3978,8 @@ def toolDeleteDevice(args) {
         }
     }
 
-    // Step 5: Check if any legacy custom rules reference this device (only while that engine is on)
-    if (_customEngineOn()) try {
+    // Step 5: Check if any MCP rules reference this device
+    try {
         def childApps = getChildApps()
         def referencingRules = []
         // Recursive search for device ID references without serializing to JSON
@@ -3992,24 +3992,19 @@ def toolDeleteDevice(args) {
             if (obj instanceof Collection) return obj.any { containsDeviceRef(it) }
             return obj.toString() == deviceId
         }
-        int unreadable = 0
         childApps?.each { childApp ->
             try {
                 def ruleData = childApp.getRuleData()
                 if (ruleData && containsDeviceRef(ruleData)) {
                     referencingRules << [id: ruleData.id, name: ruleData.name ?: "Unnamed"]
                 }
-            } catch (Exception e) { unreadable++ }
+            } catch (Exception e) { /* skip rule */ }
         }
         if (referencingRules) {
             warnings << "REFERENCED BY ${referencingRules.size()} MCP RULE(S): ${referencingRules.collect { "${it.name} (ID: ${it.id})" }.join(', ')}. These rules WILL BREAK after deletion."
         }
-        if (unreadable) {
-            warnings << "COULD NOT CHECK ${unreadable} legacy custom rule(s) for references to this device; deletion may break them. Review them with hub_get_custom_rule before proceeding."
-        }
     } catch (Exception e) {
         mcpLog("debug", "hub-admin", "Could not check MCP rules for device ${deviceId}: ${e.message}")
-        warnings << "COULD NOT CHECK which legacy custom rules use this device (${e.message}); deletion may break them. Review them with hub_get_custom_rule before proceeding."
     }
 
     // Step 6: Full audit log BEFORE deletion

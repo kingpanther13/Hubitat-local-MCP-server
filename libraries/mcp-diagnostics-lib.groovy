@@ -783,7 +783,6 @@ private TimeZone _hubTimeZone() {
 }
 
 def toolGetHubLogs(args) {
-    _refuseLegacyRuleId(args, "Read a native rule's logs with mode='past' and appId.")
     Map modeArgs = _logsModeArgs()
     List allModeArgs = modeArgs.values().flatten().unique()
     List modes = args.mode instanceof List ? args.mode*.toString().unique() : [args.mode == null ? "past" : args.mode.toString()]
@@ -3014,7 +3013,7 @@ def _getAllToolDefinitions_partDiagnostics() {
                     sortBy: [type: "string", enum: ["pct", "count", "total", "stateSize", "name"], description: "devices and apps only: row order, default pct (% busy)."],
                     limit: [type: "integer", description: "Max rows; 0 = all."],
                     component: [type: "string", description: "mcp: component substring."],
-                    ruleId: [type: "string", description: "mcp: legacy custom rule id; only while that engine is on."],
+                    ruleId: [type: "string", description: "mcp: custom rule id."],
                     cursor: [type: "string", description: "\"\" for the first page, then nextCursor."],
                     pageSize: [type: "integer", description: "Rows per page, 1-100."]
                 ]
