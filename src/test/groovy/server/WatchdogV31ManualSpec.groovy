@@ -401,6 +401,15 @@ class WatchdogV31ManualSpec extends WatchdogSpec {
         sent.headers == ['MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/list']
         body.method == 'tools/list'
         body.params._meta == ['io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': [:]]
+
+        when: 'the server refuses the peer check'
+        script.metaClass.peerPost = { String a, String t, String j ->
+            '{"jsonrpc":"2.0","id":1,"error":{"code":-32020,"message":"Header mismatch: the MCP-Protocol-Version header is required"}}' }
+        Map refused = script.peerEndpointStatus()
+
+        then: 'its reason carries the refusal, so the cause is not hidden'
+        refused.available == false
+        refused.reason.contains('did not answer tools/list: Header mismatch')
     }
 
     def "the watchdog deletes no app whose code it cannot read"() {

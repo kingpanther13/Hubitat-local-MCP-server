@@ -107,11 +107,8 @@ private String _effectiveBackupSetting(String key) {
 // The MRTR records (mrtrRequests), held here only, and a write-through snapshot of
 // atomicState.packageDeployInFlight: every atomicState access is a hub DB round trip, and one
 // tool call reads these keys many times over (the scheduled-worker observation re-reads the
-// records every 250ms). Touched only while holding WRITE_RESERVATION_LOCK.
+// records every WORKER_POLL_MS). Touched only while holding WRITE_RESERVATION_LOCK.
 @groovy.transform.Field static final Map WRITE_STATE_CACHE = new java.util.HashMap()
-// Keys already proven to hold a durable Map. atomicState.updateMapValue requires one
-// to be there, which every per-entry write path used to re-check with its own read.
-@groovy.transform.Field static final Set WRITE_STATE_DURABLE_MAPS = new java.util.HashSet()
 
 // Memo of the tool-search corpus fingerprint, kept OUTSIDE the lock-guarded block above:
 // unlike those, it is deliberately unsynchronized. Computing it walks the whole catalog,
@@ -3030,7 +3027,7 @@ def handleToolsCall(msg) {
                         return _renderToolResult(msg.id, toolName, reactiveToolName, args, readResult, false)
                     }
                 } else {
-                    _mrtrValidateAccess(toolName, reactiveToolName, args, true, true)
+                    _mrtrValidateAccess(toolName, reactiveToolName, args, true)
                     if (leafName == "hub_create_backup") _requireCreateBackupConfirm(leafArgs)
                 }
                 Map audit = write ? _writeAuditContext(msg, toolName, reactiveToolName, args, "modern") : null
@@ -3099,7 +3096,7 @@ def handleToolsCall(msg) {
                 executionArgs.__reqT0 = reqT0
             }
 
-            _mrtrValidateAccess(toolName, reactiveToolName, executionArgs, false, rec.read != true)
+            _mrtrValidateAccess(toolName, reactiveToolName, executionArgs, false)
             if (detached) {
                 Map scheduled = _mrtrScheduleSlice(stateId, rec, claim, executionArgs)
                 if (scheduled.accepted == true) {
@@ -3177,8 +3174,25 @@ def handleToolsCall(msg) {
             }
             return _renderToolResult(msg.id, toolName, reactiveToolName, args,
                 _mrtrMarkRejoined(failure, rejoined), true)
+        } catch (Error fatal) {
+            _mrtrSettleFatal(stateId, rec, claim, fatal)
+            throw fatal
         }
     }.call(null)
+}
+
+// An Error skips catch(Exception). Left alone the claim stays live: the write holds its slot and every
+// identical retry rejoins it until the code reloads. A scheduled worker settles its own claim.
+private void _mrtrSettleFatal(String stateId, Map rec, Map claim, Throwable fatal) {
+    try {
+        if (!(rec instanceof Map) || claim?.outcome != "claimed") return
+        synchronized (WRITE_RESERVATION_LOCK) { if (MRTR_WORK_ITEMS.get(claim.claimId?.toString()) != null) return }
+        def failure = _mrtrFailureWithLedger(rec, rec.leafTool,
+            "Tool error: the call ended on ${fatal.class.simpleName} before it produced a result. Read the target before repeating it.".toString())
+        failure.outcomeUnknown = true
+        _mrtrCleanupRecord(rec)
+        _mrtrStoreTerminalOrLog(stateId, rec, claim, failure, rec.leafTool)
+    } catch (Throwable ignored) { }
 }
 
 // A state-only continuation is invisible to anyone reading the hub log unless it is said
@@ -3570,6 +3584,8 @@ private boolean _isActualWriteCall(outerToolName, leafToolName, args) {
     if (!leaf) return false
     // A gateway call with no selected leaf returns its catalog and mutates nothing.
     if (getGatewayConfig().containsKey(outer) && leaf == outer) return false
+    // A leaf the gateway does not hold is refused by the dispatcher and runs nothing.
+    if (getGatewayConfig().containsKey(outer) && !getGatewayConfig()[outer].tools?.contains(leaf)) return false
 
     def leafArgs = (args instanceof Map) ? _mrtrLeafArguments(outer, leaf, args as Map) : null
     def safeArgs = (leafArgs instanceof Map) ? leafArgs : [:]
@@ -3606,17 +3622,13 @@ private void _writeStateDurableWrite(String stateKey, value) {
 
 // Map-shaped keys, snapshotted detached from the durable value the way a fresh
 // atomicState read returns one. The returned map is the live snapshot: read it
-// freely, but route every mutation through the put/set helpers below so
-// atomicState follows.
+// freely, but route every mutation through the set helper below.
 private Map _writeStateMapLocked(String stateKey) {
     def cached = WRITE_STATE_CACHE[stateKey]
     if (cached instanceof Map) return cached
     def stored = _writeStateDurableRead(stateKey)
     Map loaded = [:]
-    if (stored instanceof Map) {
-        loaded = _mrtrCopyMap(stored as Map)
-        WRITE_STATE_DURABLE_MAPS.add(stateKey)
-    }
+    if (stored instanceof Map) loaded = _mrtrCopyMap(stored as Map)
     WRITE_STATE_CACHE.put(stateKey, loaded)
     return loaded
 }
@@ -3633,34 +3645,13 @@ private def _writeStateValueLocked(String stateKey) {
 
 private void _writeStateSetLocked(String stateKey, value) {
     WRITE_STATE_CACHE.put(stateKey, value)
-    if (value instanceof Map && stateKey != "mrtrRequests") WRITE_STATE_DURABLE_MAPS.add(stateKey)
     _writeStateDurableWrite(stateKey, value)
 }
 
-// One entry of a map-shaped key. atomicState.updateMapValue needs a Map already at
-// the key, so the first entry — and any hub that rejects the shortcut — persists the
-// snapshot itself instead. The record is stored by reference: a caller must not
-// mutate it after handing it over, the same contract the durable write already
-// implied.
-private void _writeStatePutLocked(String stateKey, String entryId, Map rec) {
-    Map cached = _writeStateMapLocked(stateKey)
-    cached.put(entryId, rec)
-    if (!WRITE_STATE_DURABLE_MAPS.contains(stateKey)) {
-        _writeStateSetLocked(stateKey, cached)
-        return
-    }
-    try {
-        atomicState.updateMapValue(stateKey, entryId, rec)
-    } catch (Exception ignored) {
-        _writeStateDurableWrite(stateKey, cached)
-    }
-}
-
-// Reload these two keys from atomicState on next access. Other coordination statics
-// survive this cache-only reset; it does not model a full class reload by itself.
+// Drops the cache: packageDeployInFlight reloads from atomicState on next access, and the MRTR
+// records, which live only here, are gone. Other coordination statics survive this reset.
 private void _writeStateCacheInvalidate() {
     WRITE_STATE_CACHE.clear()
-    WRITE_STATE_DURABLE_MAPS.clear()
 }
 
 // Caller holds WRITE_RESERVATION_LOCK. A package marker is terminal only when
@@ -3859,6 +3850,8 @@ private Map _mrtrCheckpointArguments(Map executionArgs) {
 private Map _mrtrWithLeafArguments(Map rec, Map outerArgs, Map nextLeafArgs) {
     if (rec.outerTool?.toString() == rec.leafTool?.toString()) return nextLeafArgs
     def next = _mrtrCopyMap(outerArgs)
+    // This round's budget clock: the gateway would hand a stored one to every later slice.
+    next.remove("__reqT0")
     next.args = nextLeafArgs
     return next
 }
@@ -3887,7 +3880,7 @@ private void _requireMaster(String toolName, Map gate) {
 
 // checkKey=false on continuations: their stored args carry the initial call's key, which may
 // have rotated since; the initial call already passed the gate.
-private void _mrtrValidateAccess(outerToolName, leafToolName, Map outerArgs, boolean checkKey = true, boolean write = true) {
+private void _mrtrValidateAccess(outerToolName, leafToolName, Map outerArgs, boolean checkKey = true) {
     String outer = outerToolName?.toString()
     String leaf = leafToolName?.toString()
     def leafArgs = _mrtrLeafArguments(outer, leaf, outerArgs)
@@ -4651,6 +4644,9 @@ private Map _mrtrCommitSlice(String stateId, Map rec, Map claim, Map executionAr
                 def merged = [:] + cappedAgg
                 _mrtrMergeAggregate(merged, merged.kind?.toString(), result)
                 capped.aggregate = merged
+                // The write log calls a failure without partial "failed", which reads as safe to repeat.
+                def rows = merged.results
+                if (!(rows instanceof List) || rows.any { it instanceof Map && it.success == true }) capped.partial = true
                 capped.note = "The completed slices remain committed. aggregate carries what " +
                     "each slice did" +
                     (merged.backup != null ? " and a rollback handle in aggregate.backup" : "") +
@@ -4851,7 +4847,7 @@ private Map _mrtrScheduleSlice(String stateId, Map rec, Map claim, Map execution
     try {
         runInMillis(WORKER_START_DELAY_MS, "runMrtrSlice", [overwrite: false,
             data: [stateId: stateId, claimId: claimId, generation: generation]])
-        // Queued work is protected by its claim + TTL (in memory until the record is promoted). Mark it JVM-live
+        // Queued work is protected by its claim + TTL. Mark it JVM-live
         // only while the worker is actually executing, so a scheduler/JVM loss can
         // expire safely instead of pinning the global write slot forever.
         synchronized (WRITE_RESERVATION_LOCK) {
@@ -5043,7 +5039,7 @@ private void _mrtrRearmAutoContinue() {
     Map paused = [:]
     synchronized (WRITE_RESERVATION_LOCK) {
         _writeStateMapLocked("mrtrRequests").each { k, v ->
-            if (v instanceof Map && v.status == "active" && v.claimId == null) paused.put(k.toString(), [:] + (v as Map))
+            if (v instanceof Map && v.status == "active" && v.claimId == null && v.read != true) paused.put(k.toString(), [:] + (v as Map))
         }
     }
     paused.each { String stateId, Map rec -> _mrtrScheduleAutoContinue(stateId, rec) }
@@ -5107,7 +5103,7 @@ def _runMrtrAutoContinueBody(Map job = [:]) {
     Map executionArgs = _mrtrCopyMap(rec.nextArguments as Map)
     mcpLog("info", "mrtr", "Server-side continuation of ${leaf} at generation ${generation}: no client request resumed it")
     try {
-        _mrtrValidateAccess(rec.outerTool, leaf, executionArgs, false, rec.read != true)
+        _mrtrValidateAccess(rec.outerTool, leaf, executionArgs, false)
         if (rec.background == true) {
             _mrtrScheduleSlice(stateId, rec, claim, executionArgs)
             return
@@ -5127,6 +5123,9 @@ def _runMrtrAutoContinueBody(Map job = [:]) {
         def failure = _mrtrFailureWithLedger(rec, leaf, "Tool error: ${e.message}".toString())
         _mrtrCleanupRecord(rec)
         _mrtrStoreTerminalOrLog(stateId, rec, claim, failure, leaf)
+    } catch (Error fatal) {
+        _mrtrSettleFatal(stateId, rec, claim, fatal)
+        throw fatal
     }
 }
 
@@ -5267,8 +5266,8 @@ private Map _mrtrBankRuleResults(Map aggregate, resultLike) {
     def priorIds = (aggregate?.ruleIds instanceof List) ? aggregate.ruleIds as List : []
     def roundIds = (resultLike instanceof Map && resultLike.ruleIds instanceof List)
         ? resultLike.ruleIds as List : []
-    // Dedupe by string, matching the collapse below. priorIds is read back from atomicState
-    // while roundIds arrives live, so a serializer handing back "12" for 12 would leave
+    // Dedupe by string, matching the collapse below. priorIds comes from the stored record
+    // while roundIds arrives live, so a "12" beside a 12 would leave
     // results with N rows and ruleIds with N+1 -- and ruleIds.size() now decides whether the
     // terminal keeps its top-level ruleId, so the drift would strip a legitimately single-rule
     // envelope's field. Both test layers already normalize with toString/str before comparing.
@@ -5276,8 +5275,8 @@ private Map _mrtrBankRuleResults(Map aggregate, resultLike) {
             ruleIds: (priorIds + roundIds).unique { it?.toString() }]
 }
 
-// A rule that failed in an earlier slice is RE-QUEUED for retry alongside the remaining
-// ids, so it lands in results[] twice: the banked failure and the retry's outcome. Keep
+// A toggle that failed in an earlier slice is RE-QUEUED for retry alongside the remaining
+// ids (a failed run is not), so it lands in results[] twice: the banked failure and the retry's outcome. Keep
 // the LAST entry per ruleId -- a rule's final attempt is its actual state -- otherwise a
 // rule that succeeded on retry still poisons success/partial/failedRuleIds. A retry refused
 // before dispatch (dispatched:false) changed nothing, so the earlier row, which may record a

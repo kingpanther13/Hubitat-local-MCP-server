@@ -2416,6 +2416,25 @@ class MrtrContinuationSpec extends ToolSpecBase {
         stored.keySet().intersect(['canonicalArgs', 'originalArgs', 'importJson']).isEmpty()
     }
 
+    def "a 2025-11-25 request that carries requestState is refused before any tool runs"() {
+        given:
+        settingsMap.enableWrite = true
+        def ran = 0
+        script.metaClass.toolRunRmRule = { Map a -> ran++; [success: true] }
+
+        when:
+        mcpDriver.pushHeaders(['MCP-Protocol-Version': '2025-11-25'])
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 31, method: 'tools/call', params: [name: 'hub_call_rule',
+            arguments: [ruleId: [41, 42], action: 'stop'], requestState: 'mrtr-anything-1234567890']])
+        script.handleMcpRequest()
+        def refused = mcpDriver.parseResponseJson() as Map
+
+        then:
+        refused.error.code == -32602
+        refused.error.message.contains('requestState requires MCP-Protocol-Version 2026-07-28 or later')
+        ran == 0
+    }
+
     def "unknown and expired requestState fail without dispatching a write"() {
         given:
         settingsMap.enableWrite = true
@@ -2840,6 +2859,10 @@ class MrtrContinuationSpec extends ToolSpecBase {
         outcome.result.remainingCommands == [[deviceId: '3', command: 'on']]
         outcome.result.note.contains('remainder')
         outcome.result.mrtr?.continued == true
+
+        and: 'entries were sent, so the write is partial and its record must not read as safe to repeat'
+        outcome.result.partial == true
+        script._writeOutcome(outcome.result).outcome == 'partial'
     }
 
     def "an all-SUCCESS batch at the continuation cap is still partial"() {
@@ -3684,9 +3707,11 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
     private List autoContinueJobs() { runInCalls.findAll { it[1] == 'runMrtrAutoContinue' } }
 
-    def "the server resumes a paused synchronous multi-rule write inline"() {
+    @spock.lang.Unroll
+    def "the server resumes a paused synchronous multi-rule write inline (#shape call)"() {
         given:
         settingsMap.enableWrite = true
+        settingsMap.useGateways = (shape == 'gateway')
         def ranWith = []
         script.metaClass.toolRunRmRule = { Map a ->
             ranWith << new LinkedHashMap(a)
@@ -3694,19 +3719,23 @@ class MrtrContinuationSpec extends ToolSpecBase {
                 ? [success: false, partial: true, ruleIds: [81, 82], results: [[success: true, ruleId: 81]], remainingRuleIds: [82]]
                 : [success: true, partial: false, ruleIds: [82], results: [[success: true, ruleId: 82]]]
         }
-        def args = [ruleId: [81, 82], action: 'stop']
+        String tool = shape == 'gateway' ? 'hub_manage_rule_machine' : 'hub_call_rule'
+        def leaf = [ruleId: [81, 82], action: 'stop']
+        def args = shape == 'gateway' ? [tool: 'hub_call_rule', args: leaf] : leaf
 
         when:
-        def first = modernCall('hub_call_rule', args)
+        def first = modernCall(tool, args)
         String stateId = first.result.requestState
+        Map stored = new LinkedHashMap(mrtrRecords()[stateId].nextArguments as Map)
         def jobs = autoContinueJobs()
         script.runMrtrAutoContinue(new LinkedHashMap(jobs[0][2].data as Map))
-        def replay = modernCall('hub_call_rule', args, stateId)
+        def replay = modernCall(tool, args, stateId)
         def inner = mcpDriver.parseInner(replay)
 
-        then:
+        then: 'no slice inherits round 1 budget clock, at the gateway level or the leaf level'
         first.result.resultType == 'input_required'
         jobs.size() == 1
+        !stored.containsKey('__reqT0')
         ranWith.size() == 2
         ranWith[1].ruleId == [82]
         !ranWith[1].containsKey('__reqT0')
@@ -3714,13 +3743,19 @@ class MrtrContinuationSpec extends ToolSpecBase {
         inner.success == true
         inner.results*.ruleId == [81, 82]
         inner.mrtr.rounds == 2
+
+        where:
+        shape << ['flat', 'gateway']
     }
 
     def "a settings save schedules the server's resume of a paused write again"() {
-        given: 'a paused write whose resume job initialize() is about to cancel'
+        given: 'a paused write whose resume job initialize() is about to cancel, and a paused read the server never resumes'
         settingsMap.enableWrite = true
         script.metaClass.toolRunRmRule = pausingMultiRuleWrite()
         String stateId = modernCall('hub_call_rule', [ruleId: [93, 94], action: 'stop']).result.requestState
+        mrtrRecords().put('mrtr-paused-read-0000000001', [status: 'active', read: true, generation: 1,
+            outerTool: 'hub_get_logs', leafTool: 'hub_get_logs', nextArguments: [mode: 'jobs'],
+            startedAt: script.now(), expiresAt: script.now() + 60000L])
         runInCalls.clear()
 
         when:

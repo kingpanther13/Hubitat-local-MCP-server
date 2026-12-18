@@ -609,7 +609,9 @@ after an uncertain outcome; arbitrary-duration completion is not supported.
 MRTR records live in the app class's memory only, never in `atomicState`: no tool call needs to
 survive a hub restart or code reload. Idle active records have a three-minute TTL.
 Executing MRTR claims retain protection beyond it;
-a hard-killed worker can leave a live marker stranded until class reload. Write terminal records
+a hard-killed worker can leave a live marker stranded until class reload. A `java.lang.Error` that
+escapes a write on a request or server-continuation path is settled instead: the record becomes a
+terminal failure logged as `unknown`, and its write slot is freed. Write terminal records
 have a ten-minute TTL but may be evicted earlier under record pressure. These are finite replay
 and safety contracts, not proof of restart recovery or eventual completion.
 
@@ -630,7 +632,8 @@ the write. A guessed age cutoff cannot safely
 distinguish a slow write from a killed worker, so this change does not add one.
 
 At the eight-owner-slice cap, `continuation_limit` is terminal. Its aggregate records completed
-work and its remaining-work fields identify the exact unprocessed suffix.
+work and its remaining-work fields identify the exact unprocessed suffix. When a completed slice
+changed the hub the result carries `partial: true`, so the write log records `partial`, not `failed`.
 Inspect that outcome before submitting a **new** smaller call containing only the remainder;
 replaying the old state only replays the terminal error.
 

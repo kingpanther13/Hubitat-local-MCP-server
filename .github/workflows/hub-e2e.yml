@@ -550,20 +550,21 @@ jobs:
         # normal destructive-ops gateway; the probe below then captures the post-reboot state.
         run: |
           set -euo pipefail
+          # The server refuses a request without its protocol headers and _meta; mcp_modern.sh sends them.
+          source .github/scripts/mcp_modern.sh
           echo "Sending hub_reboot to the test hub..."
-          RESP=$(curl -sS --max-time 60 -X POST "$MCP_URL" -H "Content-Type: application/json" \
-            -d '{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"hub_manage_destructive_ops","arguments":{"tool":"hub_reboot","args":{"confirm":true}}}}' || true)
+          RESP=$(modern_post "$MCP_URL" '{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"hub_manage_destructive_ops","arguments":{"tool":"hub_reboot","args":{"confirm":true}}}}' -sS --max-time 60 || true)
           echo "reboot response head: $(printf '%s' "$RESP" | head -c 300 | tr '\n' ' ')"
-          if printf '%s' "$RESP" | grep -qiE "SAFETY CHECK|BACKUP REQUIRED|Write tools are disabled"; then
-            echo "::error::hub_reboot was REFUSED by the destructive-ops gate -- see response above."
+          if printf '%s' "$RESP" | grep -qiE "SAFETY CHECK|BACKUP REQUIRED|Write tools are disabled" \
+              || printf '%s' "$RESP" | jq -e '.error' >/dev/null 2>&1; then
+            echo "::error::hub_reboot was REFUSED -- see response above."
             exit 1
           fi
           echo "Waiting 60s for the hub to go down, then polling for recovery (up to ~8 min)..."
           sleep 60
           attempt=1
-          until curl -sS --fail --max-time 20 -X POST "$MCP_URL" -H "Content-Type: application/json" \
-              -d '{"jsonrpc":"2.0","id":100,"method":"tools/call","params":{"name":"hub_get_info","arguments":{}}}' \
-              | jq -e '.result.content[0].text' >/dev/null 2>&1; do
+          until modern_post "$MCP_URL" '{"jsonrpc":"2.0","id":100,"method":"tools/call","params":{"name":"hub_get_info","arguments":{}}}' \
+              -sS --fail --max-time 20 | jq -e '.result.content[0].text' >/dev/null 2>&1; do
             if [ "$attempt" -ge 32 ]; then
               echo "::error::Test hub did not come back within ~8 min of the reboot."
               exit 1

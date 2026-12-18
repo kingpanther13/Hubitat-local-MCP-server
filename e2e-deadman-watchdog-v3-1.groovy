@@ -887,7 +887,11 @@ Map peerEndpointStatus() {
         def answer = _parseJsonBody(peerPost(id, token, '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":' +
             '{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'))
         def tools = (answer instanceof Map && answer.result instanceof Map) ? answer.result.tools : null
-        if (!(tools instanceof List)) return [available: false, appId: id, reason: "the MCP server endpoint did not answer tools/list"]
+        if (!(tools instanceof List)) {
+            // The server's own refusal says why (a missing header, a disabled master); it carries no token.
+            def refusal = (answer instanceof Map && answer.error instanceof Map) ? answer.error.message?.toString() : null
+            return [available: false, appId: id, reason: "the MCP server endpoint did not answer tools/list" + (refusal ? ": ${refusal.take(200)}" : "")]
+        }
         if (!tools.any { it?.name in ["hub_manage_code", "hub_update_app"] })
             return [available: false, appId: id, reason: "the MCP server lists no code-update tool"]
         return [available: true, appId: id]

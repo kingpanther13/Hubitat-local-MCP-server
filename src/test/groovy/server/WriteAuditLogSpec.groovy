@@ -110,6 +110,60 @@ class WriteAuditLogSpec extends ToolSpecBase {
         'null result'          | 'unknown'   | { Map a -> null }                                                      | { it == 'tool returned no result' }
     }
 
+    @spock.lang.Unroll
+    def "a modern write result #label is recorded as #expected"() {
+        given:
+        settingsMap.useGateways = false
+        script.metaClass.toolSetVariable = stub
+
+        when:
+        modernCall('hub_set_variable', [name: 'AuditVar', value: '1'])
+        def records = writeRecords()
+        def finished = records.find { it.details.phase == 'finished' }
+
+        then:
+        records*.details*.phase == ['started', 'finished']
+        finished.details.transport == 'modern'
+        finished.details.outcome == expected
+        script._activeWrites().isEmpty()
+
+        where:
+        label                   | expected    | stub
+        'success'               | 'completed' | { Map a -> [success: true] }
+        'background requestId'  | 'accepted'  | { Map a -> [success: true, status: 'in_progress', requestId: 'r1'] }
+        'partial flag'          | 'partial'   | { Map a -> [success: false, partial: true] }
+        'isError'               | 'failed'    | { Map a -> [isError: true, error: 'x'] }
+        'failed after applying' | 'partial'   | { Map a -> [success: false, error: 'x', applied: ['darkMode']] }
+        'validation throw'      | 'failed'    | { Map a -> throw new IllegalArgumentException('name is required') }
+        'outcomeUnknown'        | 'unknown'   | { Map a -> [success: false, outcomeUnknown: true, error: 'x'] }
+        'state readback error'  | 'unknown'   | { Map a -> [success: true, stateError: 'readback timed out'] }
+    }
+
+    def "an Error that escapes a modern write closes it as unknown and frees its slot"() {
+        given:
+        settingsMap.useGateways = false
+        settingsMap.maxConcurrentWrites = 1
+        script.metaClass.toolSetVariable = { Map a -> throw new StackOverflowError() }
+        script.metaClass.toolCreateVariable = { Map a -> [success: true] }
+
+        when:
+        modernCall('hub_set_variable', [name: 'AuditVar', value: '1'])
+
+        then:
+        thrown(StackOverflowError)
+
+        when:
+        def records = writeRecords()
+        def next = modernCall('hub_create_variable', [name: 'AfterError', type: 'string', value: 'v'])
+
+        then: 'the write is closed, not left running, and the next write is not refused at the cap'
+        records*.details*.phase == ['started', 'finished']
+        records[1].details.outcome == 'unknown'
+        (script._mrtrRecentOperations() as List).find { it.tool == 'hub_set_variable' }.status == 'finished_with_error'
+        next.result.resultType == 'complete'
+        !next.result.isError
+    }
+
     def "an Error that escapes the tool records an unknown outcome and still releases the lease"() {
         given:
         settingsMap.useGateways = false
@@ -199,14 +253,17 @@ class WriteAuditLogSpec extends ToolSpecBase {
         script.metaClass.toolGetVariable = { Map a -> [name: a.name, value: '1'] }
         script.metaClass.toolCreateVariable = { Map a -> [success: true] }
 
-        when:
+        when: 'a read, a catalog call, and a tool name the read gateway does not hold, in either era'
         mcpDriver.callTool('hub_read_variables', [tool: 'hub_get_variable', args: [name: 'AuditVar']])
         mcpDriver.callTool('hub_manage_variables', [:])
+        mcpDriver.callTool('hub_read_variables', [tool: 'hub_get_mcp_settings', args: [:]])
+        modernCall('hub_read_variables', [tool: 'hub_get_mcp_settings', args: [:]])
 
         then:
         writeRecords().isEmpty()
 
         when:
+        mcpDriver.pushHeaders(['MCP-Protocol-Version': '2025-11-25'])
         mcpDriver.callTool('hub_manage_variables', [tool: 'hub_create_variable', args: [name: 'GwVar', type: 'string', value: 'v']])
         def records = writeRecords()
 

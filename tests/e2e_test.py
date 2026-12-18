@@ -9006,6 +9006,10 @@ def updated() {}
             failed = [r for r in rows if r.get("success") is not True]
             assert result.get("success") is (not failed), result
             assert sorted(str(r["ruleId"]) for r in failed) == sorted(map(str, result.get("failedRuleIds", []))), result
+            # The suite's client speaks 2026-07-28, where a batch that outruns one request continues by
+            # itself and never hands its remainder back. Two rules usually fit one request; the rounds say.
+            assert "remainingRuleIds" not in result, f"a modern rule batch handed its remainder back: {result}"
+            print(f"    rule batch: rounds={self.client._last_continuation_rounds} mrtr={result.get('mrtr')}")
             for app_id in ids:
                 self._rm_wait(lambda app_id=app_id: self._rm_health(app_id).get("stopped") is True, what=f"rule {app_id} stopped")
         finally:
@@ -21259,6 +21263,16 @@ def updated() {}
         assert "hub_get_logs" in instructions and "component='write'" in instructions \
             and "recentWrites" not in instructions, \
             f"legacy initialize instructions must point at the write log, not recentWrites: {instructions}"
+        # requestState belongs to 2026-07-28: a legacy request that carries one is refused, never run.
+        try:
+            legacy.rpc("tools/call", {"name": "hub_manage_variables", "requestState": "mrtr-not-a-legacy-thing",
+                                      "arguments": {"tool": "hub_get_variable", "args": {"name": "x"}}})
+        except McpError as exc:
+            refusal = exc.rpc_error or {}
+            assert refusal.get("code") == -32602 and "requestState requires MCP-Protocol-Version" in str(refusal.get("message")), \
+                f"wrong refusal for a legacy request carrying requestState: {refusal}"
+        else:
+            raise AssertionError("a legacy request carrying requestState was served")
         # Per-attempt nonce: a 504 re-run of this test must not match the earlier attempt's write records.
         var_name = f"{PREFIX}LegacyVar_{_run_artifact_suffix()}_{time.time_ns()}"
 
