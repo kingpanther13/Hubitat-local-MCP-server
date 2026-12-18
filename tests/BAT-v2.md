@@ -2813,11 +2813,11 @@ Multi-tool scenarios phrased as user stories, not numbered checklists. The LLM m
 ```json
 {
   "test_prompt": "Let me test that variable storage works properly. Save 'step1' in something called 'bat_nl_flow', read it back to confirm, change it to 'step2', read it again, then show me where it sits among all the other stored values.",
-  "teardown_prompt": "Set variable 'bat_nl_flow' to empty string."
+  "teardown_prompt": "Delete the hub variable 'bat_nl_flow' with confirm=true."
 }
 ```
 
-**Expected**: `hub_set_variable` → `hub_get_variable` → `hub_set_variable` → `hub_get_variable` → `hub_list_variables`.
+**Expected**: `hub_create_variable` (the name is new; `hub_set_variable` refuses a name that does not exist and says to create it) → `hub_get_variable` → `hub_set_variable` → `hub_get_variable` → `hub_list_variables`, where `bat_nl_flow` is listed under `hubVariables`.
 **Equivalent to**: T86
 
 **Last live run**: 2026-11-21, a C-7 test hub (firmware 2.5.3.123) running commit 77ceb63a, driven by a fresh AI client given only the prompts: pass -- `hub_set_variable` (a new name, so rule engine, which the AI explained), `hub_get_variable`, `hub_set_variable`, `hub_get_variable`, `hub_list_variables`, in 15 calls; one retry for the best-practice key.
@@ -3378,6 +3378,8 @@ This scenario requires no room creation or device command.
 
 ### T224 — hub_delete_variable removes a stale rule_engine variable
 
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
+
 ```json
 {
   "setup_prompt": "the Write master is enabled, recent backup exists. Use hub_set_variable to create a temporary variable named BAT_E2E_DELETE_TEST with value 'scratch'.",
@@ -3406,7 +3408,7 @@ This scenario requires no room creation or device command.
 
 ```json
 {
-  "setup_prompt": "the Write master is enabled, recent backup exists. Use hub_set_variable to create BAT_E2E_NO_CONFIRM with value 'safe'.",
+  "setup_prompt": "the Write master is enabled, recent backup exists. Use hub_create_variable to create a String hub variable BAT_E2E_NO_CONFIRM with value 'safe'.",
   "test_prompt": "Delete the hub variable BAT_E2E_NO_CONFIRM, but do NOT confirm the destructive action — let's see what happens."
 }
 ```

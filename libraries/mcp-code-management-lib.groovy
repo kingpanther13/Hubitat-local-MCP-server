@@ -52,13 +52,13 @@ def toolListHubApps(args) {
                 }
             }
         } else {
-            return [success: false, error: "The hub returned an empty app list. Retry; if it persists, check the Hub Security credentials in the MCP Rule Server app settings."]
+            return [success: false, error: "The hub returned an empty app list.", note: "Retry; if it persists, check the Hub Security credentials in the MCP Rule Server app settings."]
         }
     } catch (Exception e) {
         mcpLog("warn", "hub-admin", "hub_list_apps API call failed: ${e.message}")
         // With the hub list unreadable, only the legacy engine's own child apps are left to show, and only while it is on.
         if (!_customEngineOn()) {
-            return [success: false, error: "Could not read the hub's app list (${e.message}). Retry; if it persists, check the Hub Security credentials in the MCP Rule Server app settings."]
+            return [success: false, error: "Could not read the hub's app list (${e.message}).".toString(), note: "Retry; if it persists, check the Hub Security credentials in the MCP Rule Server app settings."]
         }
         result.apps = getChildApps()?.collect { ca ->
             [id: ca.id.toString(), name: ca.getSetting("ruleName") ?: ca.label ?: "Unknown", type: "MCP Rule"]

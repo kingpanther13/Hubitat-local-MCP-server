@@ -247,7 +247,7 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         then: 'off: a failure with a recovery note; on: the legacy child apps'
         result.success == (engine ? null : false)
         engine ? result.apps*.id == ['7'] : result.error.contains('Could not read the hub\'s app list (endpoint not available)')
-        engine ? result.source == 'mcp_only' : result.error.contains('Hub Security credentials')
+        engine ? result.source == 'mcp_only' : (result.note.contains('Hub Security credentials') && !result.error.contains('Retry'))
 
         where:
         label | engine
@@ -266,6 +266,7 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         then:
         result.success == false
         result.error.contains('empty app list')
+        result.note.contains('Hub Security credentials')
     }
 
     @spock.lang.Unroll
