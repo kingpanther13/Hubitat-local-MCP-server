@@ -404,6 +404,37 @@ class RadioGatewaySpec extends ToolSpecBase {
         r.error
     }
 
+    def "a Z-Wave enable whose answer times out reports the radio's state read back"() {
+        given:
+        hubGet.register('/hub/zwave/enable/true') { p -> throw new RuntimeException('Read timed out') }
+        hubGet.register('/hub/zwaveDetails/json') { p -> "{\"enabled\":${radioOn}}" }
+
+        when:
+        def r = script.toolSetZwave([enabled: true])
+
+        then:
+        r.success == landed
+        landed ? (r.enabled == true && r.note.contains('zwaveJSReady')) : r.error.contains('Read timed out')
+
+        where:
+        radioOn | landed
+        true    | true
+        false   | false
+    }
+
+    def "a Z-Wave enable the hub refuses with an HTTP status is a failure without a state read"() {
+        given:
+        hubGet.register('/hub/zwave/enable/true') { p -> throw new FakeHttpException(500) }
+        hubGet.register('/hub/zwaveDetails/json') { p -> '{"enabled":true}' }
+
+        when:
+        def r = script.toolSetZwave([enabled: true])
+
+        then:
+        r.success == false
+        !hubGet.calls.any { it.path == '/hub/zwaveDetails/json' }
+    }
+
     def "a hub fault on a destructive reset returns success:false (no fabricated 'unpaired')"() {
         given:
         enableWrite()

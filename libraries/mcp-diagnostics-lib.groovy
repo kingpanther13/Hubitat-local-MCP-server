@@ -2191,6 +2191,12 @@ def toolSetZwave(args) {
                         note: "Disabling the radio may require a hub reboot to fully take effect. Verify with hub_get_radio_details(radio='zwave').",
                         response: resp]
             } catch (Exception e) {
+                // Turning Z-Wave JS on can outlast the read timeout; the radio's own state says whether it landed.
+                def after = _httpStatusOf(e) == null ? _radioGetSafe("/hub/zwaveDetails/json") : null
+                if (after instanceof Map && after.enabled == enabled) {
+                    return [success: true, radio: "zwave", enabled: enabled, message: "Z-Wave radio ${enabled ? 'enabled' : 'disabled'}.",
+                            note: "The hub answered late and the radio may still be starting; zwaveJSReady in hub_get_radio_details(radio='zwave') turns true when it is ready."]
+                }
                 mcpLogError("hub-admin", "Z-Wave enable/disable failed", e)
                 return [success: false, error: "Z-Wave enable/disable failed: ${e.message}", note: "Check Hub Security credentials."]
             }
