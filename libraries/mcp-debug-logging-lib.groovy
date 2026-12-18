@@ -1,6 +1,7 @@
 library(name: "McpDebugLoggingLib", namespace: "mcp", author: "kingpanther13", description: "MCP debug-log + bug-report tool implementations (hub_get_logs MCP modes/hub_set_log_level/hub_report_issue) for the MCP Rule Server; #include'd by the main app. Gateway entries and dispatch cases stay in the app; tool definitions, implementations, domain helpers, and per-tool metadata live here.")
 
 def toolGetDebugLogs(args) {
+    _refuseLegacyRuleId(args, "Read a native rule's logs with mode='past' and appId.")
     initDebugLogs()
 
     if (args.limit != null && !_isWholeNumberIn(args.limit, 0L, Integer.MAX_VALUE)) {
@@ -187,6 +188,7 @@ def toolGenerateBugReport(args) {
     if (blankArg(args.title) || blankArg(args.expected) || blankArg(args.actual)) {
         throw new IllegalArgumentException("title, expected and actual are required")
     }
+    _refuseLegacyRuleId(args, "Pass a native Rule Machine rule as nativeAppId.")
     def issueType = _bugReportNormalizeIssueType(args.issueType)
     def privacyMode = args.privacyMode?.toString()?.toLowerCase() == "public" ? "public" : "private"
     // Public mode is a hard withhold: a caller cannot opt raw content back in.
@@ -364,7 +366,8 @@ private Map _bugReportEnvironmentSummary(args, String privacyMode, Map identity)
         // consolidation, the default) vs flat (every tool advertised individually). A client's
         // failure mode can differ by mode, so a bug report must carry it.
         toolMode: (settings.useGateways == false) ? "flat" : "gateway",
-        customMcpRuleCount: getChildApps()?.size() ?: 0,
+        // The legacy engine's rules are counted only while that engine is on.
+        customMcpRuleCount: _customEngineOn() ? (getChildApps()?.size() ?: 0) : null,
         nativeRm: _bugReportNativeRmStatus(),
         deviceCount: selectedDevices?.size() ?: 0,
         connection: _isCloudRequest() ? "cloud" : "local",
@@ -374,6 +377,13 @@ private Map _bugReportEnvironmentSummary(args, String privacyMode, Map identity)
         llmModel: _bugReportField(args.llmModel) ?: "Not provided",
         settingsLines: _bugReportSettingsLines(privacyMode)
     ]
+}
+
+// ruleId names a legacy custom rule, so it is refused while that engine is off.
+private void _refuseLegacyRuleId(args, String nativeHint) {
+    if (args?.ruleId != null && !_customEngineOn()) {
+        throw new IllegalArgumentException("ruleId is for legacy custom rules, and the legacy custom rule engine is off. ${nativeHint}")
+    }
 }
 
 // The client's own self-report on THIS request (initialize, or the per-request _meta), not the
@@ -390,55 +400,59 @@ private String _bugReportClientLine(Map client) {
 
 private List _bugReportSettingsLines(String privacyMode) {
     // A settings read reaching the hub (hidden-tool resolution, origin hosts) can fail; a report
-    // that loses the whole snapshot is still worth filing.
+    // that loses the whole snapshot is still worth filing. The body runs in a closure, whose class
+    // holds its strings: the app class sits at the JVM's constant-pool limit.
     try {
-        def eff = { raw, fallback -> raw == null ? "${fallback} (default)" : raw.toString() }
-        // A numeric setting can be overridden by its own accessor (an out-of-range or zero value
-        // falling back), so print what the engine will actually use and name the raw value when the
-        // two differ -- a report showing only the raw value explains the wrong behaviour.
-        def effNum = { raw, effective ->
-            if (raw == null) return "${effective} (default)".toString()
-            return raw.toString() == effective.toString() ? effective.toString() : "${effective} (configured ${raw})".toString()
-        }
-        def nameList = { raw -> (raw ?: []).collect { it.toString() } }
-        def disabledGateways = nameList(settings.disabled_gateways)
-        def disabledTools = nameList(settings.disabled_tools)
-        def hiddenTools = (getHiddenToolNames() ?: []).collect { it.toString() }.sort()
-        def extraOrigins = _configuredExtraOriginHosts()
-        // Hub Security is reported as a BOOLEAN only -- the username and password stay out of
-        // every report, private mode included. Every line below is posture without a locator
-        // (no hostname, no token, no id), which is why the block stays in public mode.
-        return [
-            "- **Read tools:** ${eff(settings.enableRead, true)}",
-            "- **Write tools:** ${eff(settings.enableWrite, true)}",
-            "- **Developer mode:** ${eff(settings.enableDeveloperMode, false)}",
-            "- **Best-practice ack required:** ${eff(settings.enableMandatoryBPS, true)}",
-            "- **Legacy custom rule engine:** ${getCustomEngineMode()} (toggle ${settings.enableCustomRuleEngine == null ? 'unset' : settings.enableCustomRuleEngine.toString()})",
-            "- **Bypass device allowlist:** ${eff(settings.bypassDeviceAllowlist, false)}",
-            "- **Hub security enabled:** ${eff(settings.hubSecurityEnabled, false)}",
-            "- **Hub security retired (firmware cutoff):** ${state.hubSecurityRetired == true}",
-            "- **Tool mode (useGateways):** ${settings.useGateways == null ? 'gateway (default)' : (settings.useGateways == false ? 'flat' : 'gateway')}",
-            "- **MCP log level (UI setting):** ${settings.mcpLogLevel == null ? 'not set (effective level above)' : settings.mcpLogLevel.toString()}",
-            "- **MCP traffic logging:** ${eff(settings.debugLogging, false)}",
-            "- **Disabled gateways:** ${disabledGateways ? disabledGateways.join(', ') : 'none (default)'}",
-            "- **Disabled tools:** ${disabledTools ? disabledTools.join(', ') : 'none (default)'}",
-            "- **Tools hidden from this client:** ${hiddenTools ? hiddenTools.join(', ') : 'none'}",
-            "- **Enforce Origin validation:** ${eff(settings.enforceOriginValidation, false)}",
-            "- **Extra allowed origins:** ${privacyMode == 'public' ? "${extraOrigins.size()} configured" : (extraOrigins ? extraOrigins.join(', ') : 'none (default)')}",
-            "- **Max concurrent writes:** ${effNum(settings.maxConcurrentWrites, _maxConcurrentWrites())}",
-            "- **Cloud-relay budget (ms):** ${effNum(settings.relayBudgetMs, _relayBudgetMs())}",
-            "- **LAN budget (ms):** ${effNum(settings.lanBudgetMs, _lanBudgetMs())}",
-            "- **Reset app runtime statistics automatically:** ${eff(settings.autoResetAppRuntimeStats, true)}${settings.enableWrite == false ? ' (inactive: Write tools are off)' : ''}",
-            "- **Back up native apps before edits:** ${eff(settings.backupBeforeRuleEdits, true)}",
-            "- **Back up before every native app edit:** ${eff(settings.backupEveryRuleWrite, false)}",
-            "- **Backup storage budget (MB):** ${effNum(settings.backupBudgetMb, _itemBackupBudgetMb())}",
-            "- **Hide access tokens in responses:** ${eff(settings.redactAccessTokens, false)}",
-            "- **Hide credentials in responses:** ${eff(_redactsCredentials(), true)}",
-            "- **Keep recent errors for bug reports:** ${eff(settings.retainReportErrors, false)}",
-            "- **Max captured states:** ${effNum(settings.maxCapturedStates, getMaxCapturedStates())}",
-            "- **Loop guard max executions:** ${effNum(settings.loopGuardMax, settings.loopGuardMax ?: 30)}",
-            "- **Loop guard window (sec):** ${effNum(settings.loopGuardWindowSec, settings.loopGuardWindowSec ?: 60)}"
-        ]
+        return { unused ->
+            def eff = { raw, fallback -> raw == null ? "${fallback} (default)" : raw.toString() }
+            // A numeric setting can be overridden by its own accessor (an out-of-range or zero value
+            // falling back), so print what the engine will actually use and name the raw value when the
+            // two differ -- a report showing only the raw value explains the wrong behaviour.
+            def effNum = { raw, effective ->
+                if (raw == null) return "${effective} (default)".toString()
+                return raw.toString() == effective.toString() ? effective.toString() : "${effective} (configured ${raw})".toString()
+            }
+            def nameList = { raw -> (raw ?: []).collect { it.toString() } }
+            def disabledGateways = nameList(settings.disabled_gateways)
+            def disabledTools = nameList(settings.disabled_tools)
+            def hiddenTools = (getHiddenToolNames() ?: []).collect { it.toString() }.sort()
+            def extraOrigins = _configuredExtraOriginHosts()
+            // Hub Security is reported as a BOOLEAN only -- the username and password stay out of
+            // every report, private mode included. Every line below is posture without a locator
+            // (no hostname, no token, no id), which is why the block stays in public mode.
+            return [
+                "- **Read tools:** ${eff(settings.enableRead, true)}",
+                "- **Write tools:** ${eff(settings.enableWrite, true)}",
+                "- **Developer mode:** ${eff(settings.enableDeveloperMode, false)}",
+                "- **Best-practice ack required:** ${eff(settings.enableMandatoryBPS, true)}",
+                "- **Bypass device allowlist:** ${eff(settings.bypassDeviceAllowlist, false)}",
+                "- **Hub security enabled:** ${eff(settings.hubSecurityEnabled, false)}",
+                "- **Hub security retired (firmware cutoff):** ${state.hubSecurityRetired == true}",
+                "- **Tool mode (useGateways):** ${settings.useGateways == null ? 'gateway (default)' : (settings.useGateways == false ? 'flat' : 'gateway')}",
+                "- **MCP log level (UI setting):** ${settings.mcpLogLevel == null ? 'not set (effective level above)' : settings.mcpLogLevel.toString()}",
+                "- **MCP traffic logging:** ${eff(settings.debugLogging, false)}",
+                "- **Disabled gateways:** ${disabledGateways ? disabledGateways.join(', ') : 'none (default)'}",
+                "- **Disabled tools:** ${disabledTools ? disabledTools.join(', ') : 'none (default)'}",
+                "- **Tools hidden from this client:** ${hiddenTools ? hiddenTools.join(', ') : 'none'}",
+                "- **Enforce Origin validation:** ${eff(settings.enforceOriginValidation, false)}",
+                "- **Extra allowed origins:** ${privacyMode == 'public' ? "${extraOrigins.size()} configured" : (extraOrigins ? extraOrigins.join(', ') : 'none (default)')}",
+                "- **Max concurrent writes:** ${effNum(settings.maxConcurrentWrites, _maxConcurrentWrites())}",
+                "- **Cloud-relay budget (ms):** ${effNum(settings.relayBudgetMs, _relayBudgetMs())}",
+                "- **LAN budget (ms):** ${effNum(settings.lanBudgetMs, _lanBudgetMs())}",
+                "- **Reset app runtime statistics automatically:** ${eff(settings.autoResetAppRuntimeStats, true)}${settings.enableWrite == false ? ' (inactive: Write tools are off)' : ''}",
+                "- **Back up native apps before edits:** ${eff(settings.backupBeforeRuleEdits, true)}",
+                "- **Back up before every native app edit:** ${eff(settings.backupEveryRuleWrite, false)}",
+                "- **Backup storage budget (MB):** ${effNum(settings.backupBudgetMb, _itemBackupBudgetMb())}",
+                "- **Hide access tokens in responses:** ${eff(settings.redactAccessTokens, false)}",
+                "- **Hide credentials in responses:** ${eff(_redactsCredentials(), true)}",
+                "- **Keep recent errors for bug reports:** ${eff(settings.retainReportErrors, false)}"
+            ] + (!_customEngineOn() ? [] : [
+                "- **Legacy custom rule engine:** on",
+                "- **Max captured states:** ${effNum(settings.maxCapturedStates, getMaxCapturedStates())}",
+                "- **Loop guard max executions:** ${effNum(settings.loopGuardMax, settings.loopGuardMax ?: 30)}",
+                "- **Loop guard window (sec):** ${effNum(settings.loopGuardWindowSec, settings.loopGuardWindowSec ?: 60)}"
+            ])
+        }.call(null) as List
     } catch (Throwable e) {
         return ["- **Settings:** unavailable (${e.class.simpleName}: ${e.message})".toString()]
     }
@@ -581,7 +595,7 @@ private Map _bugReportNativeRmStatus() {
 }
 
 private Map _bugReportRuleInfo(args) {
-    if (!args.ruleId) return null
+    if (!args.ruleId || !_customEngineOn()) return null
     try {
         def childApp = getChildAppById(args.ruleId)
         if (!childApp) return null
@@ -770,8 +784,7 @@ private String _bugReportBuildMarkdown(Map params) {
 - **Protocol version:** ${env.protocolVersion}
 - **MCP log level:** ${env.logLevel}
 - **Tool mode:** ${env.toolMode}
-- **Rules in legacy custom rule engine:** ${env.customMcpRuleCount}
-- ${env.nativeRm.installed == false ? "**Native Rule Machine:** not installed (Rule Machine not detected on this hub)" : "**Native Rule Machine rules:** ${env.nativeRm.count}${env.nativeRm.error ? ' (RMUtils failure — count may be inaccurate)' : ''}"}
+${env.customMcpRuleCount != null ? "- **Rules in legacy custom rule engine:** ${env.customMcpRuleCount}\n" : ''}- ${env.nativeRm.installed == false ? "**Native Rule Machine:** not installed (Rule Machine not detected on this hub)" : "**Native Rule Machine rules:** ${env.nativeRm.count}${env.nativeRm.error ? ' (RMUtils failure — count may be inaccurate)' : ''}"}
 - **Devices exposed to MCP:** ${env.deviceCount}
 - **LLM / client:** ${env.llmClient}
 - **Model:** ${env.llmModel}

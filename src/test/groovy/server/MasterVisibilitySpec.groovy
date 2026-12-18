@@ -66,20 +66,30 @@ class MasterVisibilitySpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "getCustomEngineMode is '#expected' for engine=#engine read=#read"() {
+    def "the legacy engine's tools are listed only while it is on, whatever the Read master says (engine=#engine read=#read gateways=#gateways)"() {
         given:
         if (engine == null) settingsMap.remove('enableCustomRuleEngine') else settingsMap.enableCustomRuleEngine = engine
-        if (read == null) settingsMap.remove('enableRead') else settingsMap.enableRead = read
+        settingsMap.enableRead = read
+        settingsMap.enableWrite = true
+        settingsMap.useGateways = gateways
 
-        expect: "engine ON => full; else readonly when the Read master is on, off when it is off"
-        script.getCustomEngineMode() == expected
+        when:
+        def names = script.getToolDefinitions()*.name
+        def hidden = script.getHiddenToolNames()
+
+        then:
+        names.contains('hub_manage_custom_rules') == (engine == true && gateways)
+        names.any { it.endsWith('_custom_rule') } == (engine == true && !gateways && read)
+        hidden.contains('hub_get_custom_rule') == (engine != true || !read)
+        hidden.contains('hub_create_custom_rule') == (engine != true)
 
         where:
-        engine | read  || expected
-        true   | true  || "full"
-        true   | false || "full"
-        false  | true  || "readonly"
-        null   | null  || "readonly"
-        false  | false || "off"
+        engine | read  | gateways
+        true   | true  | true
+        true   | true  | false
+        false  | true  | true
+        false  | true  | false
+        null   | true  | false
+        false  | false | false
     }
 }

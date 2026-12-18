@@ -45,7 +45,7 @@ def toolSearchTools(args) {
     // Apply the SAME visibility filter that getToolDefinitions() uses so that
     // hub_search_tools never surfaces tools the LLM cannot actually invoke. Both
     // consume getHiddenToolNames() -- the single source of truth covering the
-    // Read/Write masters, the custom-engine mode, and the #114 advanced overrides --
+    // Read/Write masters, the legacy custom-engine toggle, and the #114 advanced overrides --
     // so the catalog and the search corpus cannot drift (this also closes the
     // pre-#113 gap where built-in-app-gated tools leaked into search).
     def searchHideByName = getHiddenToolNames()
@@ -303,7 +303,7 @@ def toolGetToolGuide(section, cursor = null, Map apiDocs = null) {
         return (apiDocs.platformApiPage != null) ? _platformApiPage(apiDocs.platformApiPage.toString(), cursor)
                                                     : _platformApiSearch(apiDocs.platformApiSearch.toString(), cursor)
     }
-    def sections = getToolGuideSections()
+    def sections = _servedGuideSections()
     def subSections = getToolGuideSubSections()
 
     if (section) {
@@ -313,7 +313,7 @@ def toolGetToolGuide(section, cursor = null, Map apiDocs = null) {
             // Sub-keys of an oversized parent (issue #392): advertise them on the parent's own
             // response so the next call can be the narrow one, without a trip to the schema.
             if (subSections.containsKey(key)) result.subSections = subSections[key].keySet().toList()
-            return _withGuidePage(result, _guideSectionServed(key, sections[key]), cursor)
+            return _withGuidePage(result, _guideSectionServed(key, sections.get(key)), cursor)
         }
         def sub = guideSubSectionLookup(key)
         if (sub) {

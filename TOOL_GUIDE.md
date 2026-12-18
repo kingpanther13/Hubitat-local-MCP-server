@@ -733,7 +733,7 @@ NOTE: this section describes the LEGACY custom MCP rule engine (custom_* tools).
 
 ### hub_get_custom_rule
 
-Read-only inspect of an existing custom rule. It stays usable when the Custom Rule Engine toggle is OFF (read-only mode): you can still list and inspect existing custom rules, while create/modify/delete are hidden.
+Read-only inspect of an existing custom rule. Like every custom-rule tool, it is listed only while the Custom Rule Engine toggle is ON.
 
 If a custom-rule tool that takes a rule id (get, export, clone, update, delete, test) is given the id of a Hubitat built-in rule app (Rule Machine, Room Lighting, Basic Rules, Visual Rules Builder), its "Rule not found" error names the app type and points at the native tool: hub_get_app_config to read it, hub_set_rule(operation='update') or hub_set_rule(operation='form') to modify it, hub_delete_native_app to delete it, and, for Rule Machine only, hub_call_rule to run it. The hint is best-effort: if the hub's app list can't be read, you get a plain "Rule not found".
 
@@ -753,7 +753,6 @@ Updates an existing MCP custom-engine rule in place; only the fields you supply 
 - Replacing `triggers`/`conditions`/`actions` overwrites that whole array -- it is **not** a merge. If you only want to tweak part of a rule, get the current rule via `hub_get_custom_rule` first, then send back the full modified array.
 - For the trigger/condition/action structure, see the Triggers / Conditions / Actions reference above in this same section (Rule Structure Reference).
 - Verify changes after updating.
-- **Read-only mode (Custom Rule Engine toggle OFF):** only the `enabled` field is accepted. Structural changes (`triggers`, `conditions`, `actions`, `name`) require the toggle to be ON.
 
 ### hub_test_custom_rule
 
@@ -903,7 +902,7 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 **Cursor pagination.** List tools that take `cursor` return the whole list when it is omitted, subject to the guard. These always return one page: `hub_list_backups` (scope=source), with `hasMore: true` and `nextCursor` when more backups follow; `hub_list_drivers(include='all')`, whose full catalog is too large for one response; and `hub_list_devices` in `format='context'` when `limit` is unset. Pass `cursor: ""` for the first page, then pass each returned `nextCursor` until it is absent. A malformed or out-of-range cursor is rejected as a validation error. Page sizes:
 - 25: `hub_list_hpm_packages`.
 - 50: `hub_list_apps` (pages the filtered set), `hub_list_drivers`, `hub_list_libraries`, `hub_list_bundles`, `hub_list_dashboards`, `hub_list_rules`, `hub_get_custom_rule` (list mode), `hub_list_captured_states`, `hub_list_backups` (scope=source, newest first), `hub_list_devices` in `format='context'` when `limit` is unset (the other formats are unpaged until a `cursor` or a positive `limit` is given), and `hub_get_device_health` (Troubleshooting Center findings, via `troubleshootingCursor`).
-- 100: `hub_list_variables` (hubVariables; ruleVariables stay whole), `hub_list_files`, `hub_list_rooms`, `hub_get_device` (relationships.appsUsing, via `dependentsCursor`), `hub_get_logs` (50 per tab when several are listed), and `hub_get_memory_history`.
+- 100: `hub_list_variables` (hubVariables; ruleVariables, listed only while the legacy custom rule engine is on, stay whole), `hub_list_files`, `hub_list_rooms`, `hub_get_device` (relationships.appsUsing, via `dependentsCursor`), `hub_get_logs` (50 per tab when several are listed), and `hub_get_memory_history`.
 - `hub_get_device` and `hub_get_tool_guide` page oversized responses automatically.
 
 ### hub_get_radio_details (read-only Z-Wave/Zigbee/Matter radio surface)
@@ -951,6 +950,7 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 - Cursor mode pages within the limit-filtered entries; with limit=0 + cursor it pages the FULL ring buffer (every history row, not just a limit-filtered window). Pass "" for the first page and iterate nextCursor (page size 100)
 
 **hub_list_captured_states (list saved device-state snapshots):**
+- The legacy custom rule engine's captures; this tool and hub_delete_captured_state are listed only while that engine is on.
 - Storage limit is configurable (default 20; `maxCapturedStates` setting). When the store is full, the oldest snapshot is auto-deleted to make room for a new capture.
 - The response reports `maxLimit` (the retention cap) and, when near/at the cap, a `warning` field: "Approaching limit" within 4 slots of the cap, "At maximum capacity" once full (the next capture will evict the oldest).
 - **Cursor pagination:** page size 50. Omit the cursor for an unbounded list; for paging pass an empty string for the first page and iterate `nextCursor`.
@@ -963,7 +963,7 @@ Use after hub_list_files to fetch a named file (config, backup, exported rule/ap
 
 With the opt-in advanced setting "Keep recent errors for bug reports" (off by default), reports include up to ten recent server errors kept in app state (they survive native log rollover), in a section ahead of the native log history. With it off, reports read errors from the native log history only. On a bug report with no `failingTool`, the newest retained error inside the report's log window that names a tool supplies it for the title and the prefilled form field only; the result marks it `failingToolSource: "retained_error"`, and the log scope stays whatever the caller passed. Privacy controls also apply to retained errors; hub_delete_logs(mode='mcp') clears them.
 
-Rule routing: a legacy custom MCP rule-engine rule id goes in the `ruleId` param; a native Rule Machine rule/app goes in the `nativeAppId` param. They are different engines -- do not cross them (each scopes the report's logs to its own engine).
+Rule routing: a legacy custom MCP rule-engine rule id goes in the `ruleId` param; a native Rule Machine rule/app goes in the `nativeAppId` param. They are different engines -- do not cross them (each scopes the report's logs to its own engine). While the legacy custom rule engine is off, `ruleId` is refused.
 
 Issue-type routing: `issueType` picks the GitHub issue template behind `submitUrl` -- `bug` opens the bug-report template, `enhancement` the feature template, `agent_behavior` the agent-behavior template -- and sets the report heading and the title prefix (`[bug]` / `[feature]` / `[agent-behavior]`) with it. Filing a feature request as a bug lands the user on the wrong form, so pick the type before you call.
 
@@ -1431,7 +1431,7 @@ When the hub cannot complete a write, the result is `success:false` with `error`
 
 ### hub_get_variable
 
-The returned `source` field says which one matched (the hub-variable namespace is searched first, then rule-engine variables). For hub variables it also returns metadata: `type`, plus `deviceId`/`attribute` when a connector is linked. A plain get makes no hub request.
+The returned `source` field says which one matched (the hub-variable namespace is searched first, then, while the legacy custom rule engine is on, its rule-engine variables). For hub variables it also returns metadata: `type`, plus `deviceId`/`attribute` when a connector is linked. A plain get makes no hub request.
 
 **`includeDependents=true` — which apps reference a HUB variable, plus its details.** Opt-in (off by default) because it reads the hub's Hub Variables page; that one read also adds the same connector and Hub Mesh fields as `hub_list_variables` (`connectorType`/`connectorLabel`, `meshShared`, `linked`/`sourceHubName`), or `detailsError` when the page cannot be read. Run it before renaming or deleting a hub variable to see what would break — the same registry that gates `hub_delete_variable`'s reference-safety refusal (deleting anyway needs `force=true`).
 
@@ -1450,7 +1450,7 @@ The hub records each hub-variable change as a location event named `variable:<na
 
 For an existing hub variable the tool sends the value to the hub's Hub Variables page, which checks it against the variable's type and refuses it when it does not fit: the result is `success:false` with the hub's reason in `error` (for example "The value does not match the variable type.", followed by what a Number, Decimal or Boolean takes) and nothing is changed. The value is text, a number, or `true`/`false`; the tool itself refuses null, a JSON object or a JSON array before anything is sent (a DateTime also takes a `{date, time}` map). The hub stores the text as sent, so the tool sends one canonical form: Number a whole number in the 64-bit (Java Long) range (`"+7"` is sent as `7`, and `5.0` or `"5.0"` as `5`, as `hub_create_variable` does; a fraction is refused by the hub), Decimal plain digits (`1e3` as `1000`, `0.0000001` as is; the exponent form only when the plain digits would exceed the hub's 1024-character limit), Boolean `true`/`false` in any case, String any text. A DateTime keeps its kind (see "DateTime kinds"), hub-local with offsets ignored and seconds dropped: a date-and-time variable takes `2026-03-05T08:15` or `{date, time}`, a date-only one `2026-03-05` or `{date}` (stored as `2026-03-05T99:99:99.999-9999`), a time-only one `08:15` or `{time}` (stored as `9999-99-99T08:15:00.000` plus the hub zone's current offset). Each also takes its own stored form, so a value read with `hub_get_variable` can be written back unchanged. A value of another kind is refused rather than changing the kind.
 
-The write carries the stored text the tool read just before it; if another write changed the variable in between, the hub changes nothing and the result says so: read the variable again, then retry. The result's `value` is what the tool sent, in the variable's type as `hub_get_variable` returns it: a Number or Decimal is a JSON number and a Boolean a JSON boolean (`"+7"` comes back as `7`), a String or DateTime the stored text. If the variable was deleted or renamed after the tool's first read, the result says it no longer exists and nothing is changed. A variable linked from another hub over Hub Mesh is changed on its source hub, so a set on the mirror fails and changes nothing. A name that is not a hub variable is stored as a rule-engine variable.
+The write carries the stored text the tool read just before it; if another write changed the variable in between, the hub changes nothing and the result says so: read the variable again, then retry. The result's `value` is what the tool sent, in the variable's type as `hub_get_variable` returns it: a Number or Decimal is a JSON number and a Boolean a JSON boolean (`"+7"` comes back as `7`), a String or DateTime the stored text. If the variable was deleted or renamed after the tool's first read, the result says it no longer exists and nothing is changed. A variable linked from another hub over Hub Mesh is changed on its source hub, so a set on the mirror fails and changes nothing. A name that is not a hub variable is refused, or, while the legacy custom rule engine is on, stored as its rule-engine variable.
 
 ### hub_set_variable: increment
 
@@ -1514,12 +1514,12 @@ The read-back must show the requested kind. "DateTime kinds" above shows how the
 
 Useful for sweeping orphaned `BAT_E2E_*` artifacts after CI runs, removing stale lease variables, or general cleanup.
 
-DESTRUCTIVE, no undo; requires `confirm=true` plus a backup <24h. Detects whether the name is a hub variable or a rule_engine variable. Deleting a hub variable also deletes its connector device when one exists (`connectorDeleted` in the response), and a rule-engine variable of the same name if there is one (`ruleEngineCopyDeleted:true`; otherwise `false`), so the name is gone from both stores. A hub variable delete that may have landed drops every caller's kept `hub_set_rule` or `hub_set_native_app` form page of every app (a variable selector on any page lists it): reopen a form in progress once the delete's call returns. A delete made any other way (the hub's own UI, another app) drops nothing.
+DESTRUCTIVE, no undo; requires `confirm=true` plus a backup <24h. Detects whether the name is a hub variable or a rule_engine variable. Deleting a hub variable also deletes its connector device when one exists (`connectorDeleted` in the response), and, while the legacy custom rule engine is on, a rule-engine variable of the same name if there is one (`ruleEngineCopyDeleted:true`; otherwise `false`; absent while that engine is off), so the name is gone from both stores. A hub variable delete that may have landed drops every caller's kept `hub_set_rule` or `hub_set_native_app` form page of every app (a variable selector on any page lists it): reopen a form in progress once the delete's call returns. A delete made any other way (the hub's own UI, another app) drops nothing.
 
 **Why the reference-safety refusal matters:** deleting a variable something still uses silently breaks it — null lookups → false conditions, and a literal `%varname%` left in substitutions. Without `force=true` the tool refuses when:
 - the hub's own in-use registry marks a hub variable as used (what Settings → Hub Variables shows in orange; Rule Machine and other registering apps appear there). This includes apps that use the variable's connector device, and the refusal names each app as `label (id=N)`;
 - that registry cannot be read, since unknown is not the same as unused. The refusal includes the reason, and a forced delete returns it in `platformInUseError`;
-- one of this server's child rules names the variable, quoted or as a `%name%` substitution.
+- while the legacy custom rule engine is on, one of its rules names the variable, quoted or as a `%name%` substitution.
 
 Apps that never register their use, such as webCoRE pistons, cannot be seen by any of these checks; the response's `coverageNote` says so and `platformInUse` reports what the registry said. Pass `force=true` to proceed anyway after acknowledging the breakage.
 

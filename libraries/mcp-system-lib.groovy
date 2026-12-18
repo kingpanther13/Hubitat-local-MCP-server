@@ -252,13 +252,14 @@ def toolGetHubInfo(args = null) {
         }
     }
     info.mcpDeviceCount = reachable.size()
-    info.mcpRuleCount = getChildApps()?.size() ?: 0
+    boolean engineOn = _customEngineOn()
+    if (engineOn) info.mcpRuleCount = getChildApps()?.size() ?: 0
     info.mcpLogEntries = logHistory.entries == null ? null : logHistory.entries.size()
     if (logHistory.error) {
         info.mcpLogReadError = logHistory.error
         info.mcpLogReadRetryable = logHistory.retryable
     }
-    info.mcpCapturedStates = countCapturedStates()
+    if (engineOn) info.mcpCapturedStates = countCapturedStates()
     // Last hub_create_backup epoch (millis): lets a client decide whether a fresh backup is
     // actually needed (the destructive-confirm gate's 24h window reads this same state key) --
     // e2e uses it to skip per-run backups, a hub-heavy op that adds to the busy time the per-app load limiter counts.

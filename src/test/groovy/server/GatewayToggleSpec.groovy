@@ -366,61 +366,45 @@ class GatewayToggleSpec extends ToolSpecBase {
         names.contains('hub_list_devices')
     }
 
-    def "useGateways=false + enableCustomRuleEngine=false (readonly): write-side custom_* tools hidden"() {
-        // Same shape as the Write-master test above, but for the readonly customEngineMode
-        // path: read tools stay visible, write/structural tools are removed.
+    def "useGateways=false: every custom_* tool is listed only while the legacy engine is on (engine #engine)"() {
         given:
         settingsMap.useGateways = false
-        settingsMap.enableCustomRuleEngine = false
+        settingsMap.enableCustomRuleEngine = engine
 
         when:
         def names = script.getToolDefinitions()*.name as Set
+        def custom = ['hub_get_custom_rule', 'hub_create_custom_rule', 'hub_update_custom_rule', 'hub_delete_custom_rule',
+                      'hub_test_custom_rule', 'hub_export_custom_rule', 'hub_import_custom_rule', 'hub_clone_custom_rule']
 
-        then: 'write/structural custom_* tools are removed'
-        !names.contains('hub_create_custom_rule')
-        !names.contains('hub_delete_custom_rule')
-        !names.contains('hub_export_custom_rule')
-        !names.contains('hub_import_custom_rule')
-        !names.contains('hub_clone_custom_rule')
+        then: 'the Read master is on either way, so only the engine toggle decides'
+        custom.every { names.contains(it) == engine }
+        names.contains('hub_list_captured_states') == engine
 
-        and: 'read-side custom_* tools remain (hub_get_custom_rule now also serves list + diagnostics modes)'
-        names.contains('hub_get_custom_rule')
-        names.contains('hub_test_custom_rule')
+        where:
+        engine << [false, true]
     }
 
-    def "useGateways=true + enableCustomRuleEngine=false (readonly): gateway sub-tool catalogs shrink to read-only tools"() {
-        // Pins the unified-hideByName invariant: a name in hideByName must be filtered
-        // out of every gateway sub-tool catalog AND the input-schema enum, not just
-        // out of flat-mode base-tool placement. Previously two parallel lists
-        // (hideByName + hideGatewaySubTools) could drift; now hideByName is the single
-        // source of truth. Regression guard against a future refactor splitting them
-        // back apart and silently advertising sub-tools that fail at executeTool.
+    def "useGateways=true: the custom-rule gateway is listed only while the legacy engine is on (engine #engine)"() {
+        // getHiddenToolNames() is the single source for the gateway catalogs and the search corpus, so
+        // hiding every sub-tool drops the gateway too.
         given:
         settingsMap.useGateways = true
-        settingsMap.enableCustomRuleEngine = false  // customEngineMode = readonly
+        settingsMap.enableCustomRuleEngine = engine
 
         when:
         def tools = script.getToolDefinitions()
         def rulesAdmin = tools.find { it.name == 'hub_manage_custom_rules' }
+        def diagnostics = tools.find { it.name == 'hub_manage_diagnostics' }
 
-        then: 'gateway entry still appears (hub_test_custom_rule remains visible)'
-        rulesAdmin != null
+        then:
+        (rulesAdmin != null) == engine
+        diagnostics.inputSchema.properties.tool.enum.contains('hub_delete_captured_state') == engine
 
-        and: 'write/structural sub-tools are removed from the catalog prose'
-        !rulesAdmin.description.contains('hub_delete_custom_rule')
-        !rulesAdmin.description.contains('hub_export_custom_rule')
-        !rulesAdmin.description.contains('hub_import_custom_rule')
-        !rulesAdmin.description.contains('hub_clone_custom_rule')
+        and: 'a gateway whose only hidden sub-tools are the legacy ones keeps its full introduction'
+        engine || diagnostics.description != 'Diagnostics gateway.'
 
-        and: 'and from the input-schema tool enum (clients should not be offered them)'
-        def toolEnum = rulesAdmin.inputSchema.properties.tool.enum as Set
-        !toolEnum.contains('hub_delete_custom_rule')
-        !toolEnum.contains('hub_export_custom_rule')
-        !toolEnum.contains('hub_import_custom_rule')
-        !toolEnum.contains('hub_clone_custom_rule')
-
-        and: 'the surviving read sub-tool is still offered'
-        toolEnum.contains('hub_test_custom_rule')
+        where:
+        engine << [false, true]
     }
 
     def "device gateway introductions do not promise write operations when Write is disabled"() {

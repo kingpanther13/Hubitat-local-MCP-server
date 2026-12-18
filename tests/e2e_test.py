@@ -18626,7 +18626,22 @@ def updated() {}
 
     @test("developer_mode")
     def test_t223_update_mcp_settings_reconnect_hint(self) -> None:
-        """T223: response message includes a client-reconnect hint."""
+        """T223: response message includes a client-reconnect hint. While the custom engine is
+        off the server neither lists nor touches it; turned back on, its surface returns."""
+        def legacy_surface() -> tuple[set, set]:
+            tools = self.client.list_tools().get("tools", [])
+            names = {t.get("name") for t in tools}
+            members = {m for t in tools
+                       for m in (((t.get("inputSchema") or {}).get("properties") or {}).get("tool") or {}).get("enum", [])}
+            return names, members
+
+        def refusal(name: str, args: dict) -> str:
+            try:
+                result = self.client.call_tool(name, args, flat=True)
+            except McpToolError as exc:
+                return exc.content_text
+            raise AssertionError(f"{name} ran while the custom engine was off: {str(result)[:300]}")
+
         try:
             result = self.client.call_tool("hub_manage_mcp", {
                 "tool": "hub_update_mcp_settings",
@@ -18636,6 +18651,19 @@ def updated() {}
             msg = result.get("message") or ""
             assert "reconnect" in msg.lower(), f"message missing 'reconnect' hint: {msg}"
             assert "tool schemas" in msg, f"message missing 'tool schemas' phrase: {msg}"
+
+            names, members = legacy_surface()
+            assert "hub_manage_custom_rules" not in names, "custom-rule gateway listed while the engine is off"
+            leaked = sorted(n for n in names | members if n.endswith("_custom_rule") or "captured_state" in n)
+            assert not leaked, f"legacy tools listed while the engine is off: {leaked}"
+            stale = refusal("hub_manage_custom_rules", {"tool": "hub_get_custom_rule", "args": {}})
+            assert "Enable Custom Rule Engine (legacy)" in stale, f"stale gateway call not refused: {stale[:300]}"
+            variables = self.client.call_tool("hub_list_variables", {})
+            assert "ruleVariables" not in variables and "totalRuleVariables" not in variables, \
+                f"rule-engine variables listed while the engine is off: {sorted(variables)}"
+            report = refusal("hub_report_issue", {"title": "e2e T223", "expected": "x", "actual": "y", "ruleId": "1"})
+            assert "ruleId is for legacy custom rules" in report and "nativeAppId" in report, \
+                f"hub_report_issue ruleId not refused: {report[:300]}"
         finally:
             # Restore in a finally so an assertion failure above cannot leave the custom
             # engine OFF and cascade "…tools are disabled" through the rest of the suite.
@@ -18644,6 +18672,12 @@ def updated() {}
                 "args": {"settings": {"enableCustomRuleEngine": True}, "confirm": True},
             })
             assert restore.get("success") is True
+
+        names, members = legacy_surface()
+        assert "hub_manage_custom_rules" in names, "custom-rule gateway missing once the engine is back on"
+        assert "hub_get_custom_rule" in members, "hub_get_custom_rule missing once the engine is back on"
+        assert "ruleVariables" in self.client.call_tool("hub_list_variables", {}), \
+            "rule-engine variables missing once the engine is back on"
 
     @test("developer_mode")
     def test_update_mcp_settings_enable_read_allowlisted(self) -> None:

@@ -50,6 +50,7 @@ class ToolGuidePaginationSpec extends ToolSpecBase {
 
     def "walking nextCursor through dispatch reassembles the guide, every page inside the real cap"() {
         given:
+        settingsMap.enableCustomRuleEngine = true  // the whole guide, the legacy engine's section included
         def pages = []
         def cursor = null
         def guard = 0
@@ -128,6 +129,7 @@ class ToolGuidePaginationSpec extends ToolSpecBase {
 
     def "every section and sub-section returns whole in one response, under the real guard"() {
         given:
+        settingsMap.enableCustomRuleEngine = true  // the whole guide, the legacy engine's section included
         def keys = (script.getToolGuideSections().keySet() as List) +
                    script.getToolGuideSubSections().values().collectMany { it.keySet().toList() }
 

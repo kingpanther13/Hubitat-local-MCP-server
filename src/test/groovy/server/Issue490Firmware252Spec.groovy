@@ -1607,6 +1607,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
     @Unroll
     def "hub_list_variables type filter keeps one hub type and drops rule-engine variables (type=#type)"() {
         given:
+        settingsMap.enableCustomRuleEngine = true
         settingsMap.enableRead = true
         stateMap.ruleVariables = [r: 1]
         script.metaClass.getAllGlobalVars = { -> [n: [type: 'integer', value: 1], s: [type: 'string', value: 'x']] }

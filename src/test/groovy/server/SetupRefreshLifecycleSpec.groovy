@@ -134,6 +134,7 @@ class SetupRefreshLifecycleSpec extends ToolSpecBase {
 
     def "in-use refresh retains only successful operations so failed work is retried"() {
         given:
+        settingsMap.enableCustomRuleEngine = true
         atomicStateMap.inUseHubVars = ['old']
         script.metaClass.getAllGlobalVars = { -> [needed: [name: 'needed'], old: [name: 'old']] }
         def consumer = new TestChildApp(id: 11L, label: 'Needs variable')

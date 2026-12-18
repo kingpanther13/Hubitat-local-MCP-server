@@ -57,14 +57,14 @@ def toolListHubApps(args) {
         }
     } catch (Exception e) {
         mcpLog("warn", "hub-admin", "hub_list_apps API call failed: ${e.message}")
-        // Fallback: return MCP child apps as the only apps we can enumerate
-        def childApps = getChildApps()
-        result.apps = childApps?.collect { ca ->
+        // Fallback: the legacy engine's child apps are the only apps left to list, and only while it is on.
+        boolean engineOn = _customEngineOn()
+        result.apps = (engineOn ? getChildApps()?.collect { ca ->
             [id: ca.id.toString(), name: ca.getSetting("ruleName") ?: ca.label ?: "Unknown", type: "MCP Rule"]
-        } ?: []
+        } : null) ?: []
         result.count = result.apps.size()
-        result.source = "mcp_only"
-        result.note = "Hub internal API unavailable (${e.message}). Showing only MCP Rule Server apps. This may require Hub Security credentials or a firmware update."
+        if (engineOn) result.source = "mcp_only"
+        result.note = "Hub internal API unavailable (${e.message}).${engineOn ? ' Showing only MCP Rule Server apps.' : ''} This may require Hub Security credentials or a firmware update."
     }
 
     if (args?.nameFilter && result.apps instanceof List) {

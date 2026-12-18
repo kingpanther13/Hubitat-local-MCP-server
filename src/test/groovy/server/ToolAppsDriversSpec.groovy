@@ -217,6 +217,7 @@ class ToolAppsDriversSpec extends ToolSpecBase {
 
     def "hub_list_apps falls back to MCP child apps when hub API throws"() {
         given: 'hub API unavailable'
+        settingsMap.enableCustomRuleEngine = true
         enableRead()
         hubGet.register('/hub2/userAppTypes') { params ->
             throw new RuntimeException('endpoint not available')
@@ -231,9 +232,33 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         result.apps == []
     }
 
+    def "hub_list_apps fallback lists no legacy child apps while the custom rule engine is #label"() {
+        given: 'hub API unavailable and one legacy rule installed'
+        settingsMap.enableCustomRuleEngine = engine
+        enableRead()
+        childAppsList << new support.TestChildApp(id: 7L, label: 'Legacy rule')
+        hubGet.register('/hub2/userAppTypes') { params ->
+            throw new RuntimeException('endpoint not available')
+        }
+
+        when:
+        def result = script.toolListHubApps([:])
+
+        then:
+        result.apps*.id == ids
+        result.source == source
+        result.note.contains('MCP Rule Server') == engine
+
+        where:
+        label | engine | ids   | source
+        'off' | false  | []    | null
+        'on'  | true   | ['7'] | 'mcp_only'
+    }
+
     @spock.lang.Unroll
     def "hub_list_apps via dispatch falls back to MCP child apps envelope when hub API throws (useGateways=#useGateways)"() {
         given:
+        settingsMap.enableCustomRuleEngine = true
         settingsMap.useGateways = useGateways
         enableRead()
         hubGet.register('/hub2/userAppTypes') { params ->

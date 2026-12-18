@@ -28,6 +28,12 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         appExecutor.getLocation() >> sharedLocation
     }
 
+    // Most cases here cover the legacy engine's rule variables, which exist only while it is on;
+    // the engine-off cases set it back themselves.
+    def setup() {
+        settingsMap.enableCustomRuleEngine = true
+    }
+
     def cleanup() {
         sharedLocation.timeZone = TimeZone.getTimeZone('UTC')
     }
@@ -2767,6 +2773,59 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
         where:
         useGateways << [true, false]
+    }
+
+    def "while the legacy engine is off hub_list_variables leaves rule-engine variables out (useGateways=#useGateways)"() {
+        given:
+        settingsMap.enableCustomRuleEngine = false
+        settingsMap.useGateways = useGateways
+        script.metaClass.getAllGlobalVars = { ->
+            ['temp_setpoint': [name: 'temp_setpoint', type: 'integer', value: 72, deviceId: 305, attribute: 'variable']]
+        }
+        stateMap.ruleVariables = [last_motion: '2026-04-21T10:00:00']
+
+        when:
+        def response = mcpDriver.callTool('hub_list_variables', [:])
+
+        then:
+        !response.result.isError
+        def inner = mcpDriver.parseInner(response)
+        inner.hubVariables*.name == ['temp_setpoint']
+        !inner.containsKey('ruleVariables')
+        !inner.containsKey('totalRuleVariables')
+        inner.total == 1
+
+        where:
+        useGateways << [true, false]
+    }
+
+    def "while the legacy engine is off a rule-engine variable is neither read, set nor deleted"() {
+        given:
+        settingsMap.enableCustomRuleEngine = false
+        enableWrite()
+        script.metaClass.getAllGlobalVars = { -> [:] }
+        script.metaClass.getGlobalVar = { String n -> null }
+        script.metaClass.setGlobalVar = { String name, Object value -> false }
+        stateMap.ruleVariables = [last_motion: 'x']
+
+        when:
+        script.toolGetVariable([name: 'last_motion'])
+        then:
+        def getErr = thrown(IllegalArgumentException)
+        getErr.message.contains('Variable not found: last_motion')
+
+        when:
+        script.toolSetVariable([name: 'last_motion', value: 'y'])
+        then:
+        def setErr = thrown(IllegalArgumentException)
+        setErr.message.contains('Hub variable not found: last_motion')
+
+        when:
+        script.toolDeleteHubVariable([name: 'last_motion', confirm: true])
+        then:
+        def delErr = thrown(IllegalArgumentException)
+        !delErr.message.contains('rule_engine')
+        stateMap.ruleVariables == [last_motion: 'x']
     }
 
     @spock.lang.Unroll

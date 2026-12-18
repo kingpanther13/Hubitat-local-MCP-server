@@ -146,10 +146,10 @@ class HandleGatewaySpec extends ToolSpecBase {
     }
 
     def "missing-param pre-check falls through to the canonical refusal for a custom-engine-hidden sub-tool"() {
-        // The third hiding source getHiddenToolNames() folds in (readonly mode hides the
-        // write-side custom_rule tools). The fourth, dev-mode-only, has no gateway member
-        // today (hub_update_package is top-level), so it has no gateway surface to pin.
-        given: 'engine OFF + Read master ON = readonly mode; hub_delete_custom_rule is hidden'
+        // The third hiding source getHiddenToolNames() folds in (the legacy engine's tools while it
+        // is off). The fourth, dev-mode-only, has no gateway member today (hub_update_package is
+        // top-level), so it has no gateway surface to pin.
+        given: 'engine OFF; every custom_rule tool is hidden'
         settingsMap.enableCustomRuleEngine = false
 
         when:
@@ -157,7 +157,7 @@ class HandleGatewaySpec extends ToolSpecBase {
 
         then: "the custom-engine refusal, not hub_delete_custom_rule's parameter schema"
         def e = thrown(IllegalArgumentException)
-        e.message.contains('not available in read-only mode')
+        e.message.contains("Turn on 'Enable Custom Rule Engine (legacy)'")
     }
 
     def "missing two required parameters reports 'parameters' plural (count-aware)"() {

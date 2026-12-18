@@ -19,6 +19,8 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
     def setup() {
         // Retained-error reporting is an opt-in advanced setting; these specs cover it switched on.
         settingsMap.retainReportErrors = true
+        // Most cases cover the legacy engine's ruleId scoping and counts, which exist only while it is on.
+        settingsMap.enableCustomRuleEngine = true
     }
 
     def cleanup() {
@@ -2508,16 +2510,45 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         result.report.contains('- **Cloud-relay budget (ms):** 6000 (default)')
     }
 
-    def "the engine line reports the resolved mode alongside the raw toggle"() {
+    def "the legacy engine's lines appear only while that engine is on (engine #engine)"() {
         given:
+        settingsMap.enableCustomRuleEngine = engine
         sharedLocation.hub = new TestHub()
         seedLogs([])
 
         when:
         def result = script.toolGenerateBugReport(baseArgs())
 
-        then: 'the toggle is off by default yet the read custom_* tools are still served'
-        result.report.contains('- **Legacy custom rule engine:** readonly (toggle unset)')
+        then:
+        result.report.contains('- **Legacy custom rule engine:** on') == engine
+        result.report.contains('**Rules in legacy custom rule engine:**') == engine
+        result.report.contains('- **Max captured states:**') == engine
+        result.report.contains('- **Loop guard max executions:**') == engine
+
+        where:
+        engine << [false, true]
+    }
+
+    def "while the legacy engine is off a ruleId is refused before the report is built (useGateways=#useGateways)"() {
+        given:
+        settingsMap.enableCustomRuleEngine = false
+        settingsMap.useGateways = useGateways
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+        childAppsList << new TestChildApp(id: 42L, label: 'Legacy rule')
+
+        when:
+        def response = mcpDriver.callTool('hub_report_issue', baseArgs([ruleId: '42']))
+
+        then:
+        response.result.isError == true
+        def err = mcpDriver.parseInner(response).error
+        err.contains('ruleId is for legacy custom rules')
+        err.contains('nativeAppId')
+        hubGet.calls.empty
+
+        where:
+        useGateways << [true, false]
     }
 
     def "the settings section names the tools actually hidden from this client"() {

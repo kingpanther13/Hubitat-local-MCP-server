@@ -398,7 +398,7 @@ Monitoring tools are gated by the Read master (ON by default). The network confi
 
 | Tool | Description |
 |------|-------------|
-| `hub_list_variables` | List all hub variables (type, connector, Hub Mesh sharing) and rule engine variables |
+| `hub_list_variables` | List all hub variables (type, connector, Hub Mesh sharing) and, while the legacy custom rule engine is on, its rule engine variables |
 | `hub_get_variable` | Get a variable value and metadata; `includeDependents=true` also lists the apps that reference a hub variable (in-use registry) |
 
 </details>
@@ -416,7 +416,7 @@ Monitoring tools are gated by the Read master (ON by default). The network confi
 ##### Write-bearing gateways (15)
 
 <details>
-<summary><b>hub_manage_custom_rules</b> (8) — Custom rule administration</summary>
+<summary><b>hub_manage_custom_rules</b> (8) — Custom rule administration (legacy engine; listed only while it is on)</summary>
 
 | Tool | Description |
 |------|-------------|
@@ -454,7 +454,7 @@ Monitoring tools are gated by the Read master (ON by default). The network confi
 
 | Tool | Description |
 |------|-------------|
-| `hub_list_variables` | List all hub variables (type, connector, Hub Mesh sharing) and rule engine variables (also in `hub_read_variables`) |
+| `hub_list_variables` | List all hub variables (type, connector, Hub Mesh sharing) and, while the legacy custom rule engine is on, its rule engine variables (also in `hub_read_variables`) |
 | `hub_get_variable` | Get a variable value and metadata; `includeDependents=true` lists the apps that reference it — a pre-delete/rename preview; `includeHistory=true` adds its changes from the last 24 hours (also in `hub_read_variables`) |
 | `hub_set_variable` | Set a variable value (the hub checks it against the type), add to a Number/Decimal hub variable, or rename a hub variable |
 | `hub_create_variable` | Create a new hub variable |
@@ -652,6 +652,8 @@ Easy Dashboards are the hub's touch-friendly device dashboards (classic child ap
 ### Rule Engine
 
 Create automations via natural language — the AI translates your request into rules with triggers, conditions, and actions. You can also manage rules through the Hubitat web UI.
+
+This is the legacy custom rule engine, and it is off by default. Turn on **Enable Custom Rule Engine (legacy)** in the app settings to use it. While it is off the server neither shows nor touches it: the `custom_*` tools, the `hub_manage_custom_rules` gateway and the captured-state tools are not listed and a call to them is refused, and rule-engine variables are left out of the variable tools. Legacy rules already installed keep running as installed apps. Prefer native Rule Machine for new rules.
 
 <details>
 <summary><b>Supported Triggers</b> (6 types)</summary>
@@ -953,7 +955,7 @@ Alternatively, the app's Device Access section has a **Bypass Device Allowlist**
 <details>
 <summary><b>Rules not triggering</b></summary>
 
-- Check that "Enable Rule Engine" is on in app settings
+- Check that "Enable Custom Rule Engine (legacy)" is on in app settings
 - Enable "Debug Logging" and check Hubitat Logs
 - Verify the trigger device is selected for MCP access
 - For duration-based triggers, ensure the condition stays true for the full duration

@@ -336,6 +336,7 @@ class DebugLogRingSpec extends ToolSpecBase {
 
     def "cold native recovery deduplicates migrated rows and rejects other app envelopes"() {
         given:
+        settingsMap.enableCustomRuleEngine = true
         settingsMap.mcpLogLevel = 'debug'
         script.mcpLog('debug', 'server', 'retained', '42', [duration: 17, details: [tool: 'hub_get_info']])
         def rows = nativeRows()

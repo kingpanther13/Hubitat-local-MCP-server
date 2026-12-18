@@ -494,6 +494,7 @@ class NativeHubVariablesSpec extends ToolSpecBase {
 
     def 'deleting a hub variable also deletes a same-name rule-engine variable and keeps the others'() {
         given:
+        settingsMap.enableCustomRuleEngine = true
         seed('Counter')
         stateMap.ruleVariables = [Counter: 'old rule value', other: 'kept']
         when:
@@ -513,6 +514,7 @@ class NativeHubVariablesSpec extends ToolSpecBase {
 
     def 'deleting a hub variable without a same-name rule-engine variable reports ruleEngineCopyDeleted false'() {
         given:
+        settingsMap.enableCustomRuleEngine = true
         seed('Counter')
         stateMap.ruleVariables = [other: 'kept']
         when:
@@ -521,6 +523,18 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         result.success
         result.ruleEngineCopyDeleted == false
         stateMap.ruleVariables == [other: 'kept']
+    }
+
+    def 'while the legacy engine is off, deleting a hub variable leaves a same-name rule-engine variable untouched'() {
+        given:
+        seed('Counter')
+        stateMap.ruleVariables = [Counter: 'old rule value']
+        when:
+        def result = script.toolDeleteHubVariable([confirm: true, name: 'Counter'])
+        then:
+        result.success
+        !result.containsKey('ruleEngineCopyDeleted') || result.ruleEngineCopyDeleted == null
+        stateMap.ruleVariables == [Counter: 'old rule value']
     }
 
     def 'a hub delete that does not land leaves the same-name rule-engine variable alone'() {

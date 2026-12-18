@@ -411,27 +411,42 @@ class ToolCustomRuleLifecycleSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
-    def "BUG-15: readonly mode does not block the hub_manage_custom_rules gateway (substring gate must not trip on the gateway name)"() {
-        given: "readonly mode (Custom Rule Engine OFF + Read master ON), gateway mode"
+    def "while the legacy engine is off its gateway and every leaf are refused before any child app is touched (#tool)"() {
+        given:
         settingsMap.enableCustomRuleEngine = false
         settingsMap.enableRead = true
         settingsMap.useGateways = true
+        def child = new TestChildApp(id: 42L, label: 'Legacy rule')
+        childAppsList << child
 
-        when: "the GATEWAY is dispatched -- its name 'hub_manage_custom_rules' contains the substring '_custom_rule'"
-        def gatewayErr = null
-        try { script.executeTool('hub_manage_custom_rules', [tool: 'hub_get_custom_rule', args: [:]]) }
-        catch (Exception e) { gatewayErr = e }
+        when:
+        script.executeTool(tool, args)
 
-        then: "the gateway reaches handleGateway -- the _custom_rule gate must NOT fire on the gateway name (it ends with _custom_rules, plural)"
-        gatewayErr?.message?.contains('not available in read-only mode') != true
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains('belongs to the legacy custom rule engine, which is off')
+        e.message.contains("Turn on 'Enable Custom Rule Engine (legacy)'")
+        childAppsList == [child]
 
-        when: "a WRITE leaf is dispatched in the same readonly mode"
-        def leafErr = null
-        try { script.executeTool('hub_create_custom_rule', [name: 'x', triggers: [], actions: []]) }
-        catch (Exception e) { leafErr = e }
+        where:
+        tool                      | args
+        'hub_manage_custom_rules' | [tool: 'hub_get_custom_rule', args: [:]]
+        'hub_get_custom_rule'     | [ruleId: '42']
+        'hub_create_custom_rule'  | [name: 'x', triggers: [], actions: []]
+        'hub_delete_custom_rule'  | [ruleId: '42', confirm: true]
+    }
 
-        then: "the write leaf IS still gated (endsWith still matches the leaf tools)"
-        leafErr instanceof IllegalArgumentException
-        leafErr.message.contains('not available in read-only mode')
+    def "while the legacy engine is on the gateway reaches its sub-tool"() {
+        given:
+        settingsMap.enableCustomRuleEngine = true
+        settingsMap.enableRead = true
+        settingsMap.useGateways = true
+
+        when:
+        def result = script.executeTool('hub_manage_custom_rules', [tool: 'hub_get_custom_rule', args: [:]])
+
+        then:
+        notThrown(Exception)
+        result != null
     }
 }

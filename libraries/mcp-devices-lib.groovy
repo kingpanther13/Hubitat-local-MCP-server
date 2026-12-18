@@ -3978,8 +3978,8 @@ def toolDeleteDevice(args) {
         }
     }
 
-    // Step 5: Check if any MCP rules reference this device
-    try {
+    // Step 5: Check if any legacy custom rules reference this device (only while that engine is on)
+    if (_customEngineOn()) try {
         def childApps = getChildApps()
         def referencingRules = []
         // Recursive search for device ID references without serializing to JSON
