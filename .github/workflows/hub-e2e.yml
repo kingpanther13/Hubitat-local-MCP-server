@@ -556,7 +556,7 @@ jobs:
           RESP=$(modern_post "$MCP_URL" '{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"hub_manage_destructive_ops","arguments":{"tool":"hub_reboot","args":{"confirm":true}}}}' -sS --max-time 60 || true)
           echo "reboot response head: $(printf '%s' "$RESP" | head -c 300 | tr '\n' ' ')"
           if printf '%s' "$RESP" | grep -qiE "SAFETY CHECK|BACKUP REQUIRED|Write tools are disabled" \
-              || printf '%s' "$RESP" | jq -e '.error' >/dev/null 2>&1; then
+              || printf '%s' "$RESP" | jq -e '.error or .result.isError == true' >/dev/null 2>&1; then
             echo "::error::hub_reboot was REFUSED -- see response above."
             exit 1
           fi
