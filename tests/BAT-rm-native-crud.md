@@ -73,7 +73,7 @@ Teardown prompts SHOULD explicitly call `hub_delete_native_app(appId=<id>, force
 | T320–T349 (30 tests) | §2 Triggers + conditions | Device-state / time-date / hub-system / HTTP trigger capabilities; trigger options (conditional, and-stays, multiple-triggers, multi-device marshal flag) |
 | T350–T387 (38 tests; T388–T399 reserved) | §3 Actions across all categories | Every action category (switches, dimmers, shades/fans, HSM, thermostats, messages/HTTP, audio, variables, cross-rule, state-mgmt, repeat, delay/wait/exit) |
 | T400–T429 (30 tests) | §4 Expressions, variables, private boolean, control flow | Expression operators + nesting, IF-THEN-ELSE chains, REPEAT variants, local+hub variables, variable math, built-in `%var%` substitution, Private Boolean |
-| T430–T459 (29 tests; T445 retired) | §5 HTTP endpoints + edge cases | Local/Cloud Endpoint triggers + verbs, setHubVariable endpoints, orphan cleanup, multi-device flag preservation, stale `editCond` recovery, negative paths (update/delete on bogus IDs), MCP feature-flag gating |
+| T430–T459 (29 tests; T445 retired) | §5 HTTP endpoints + edge cases | Local/Cloud End Point triggers (verbs travel in the URL, not the rule), setHubVariable endpoints, orphan cleanup, multi-device flag preservation, stale `editCond` recovery, negative paths (update/delete on bogus IDs), MCP feature-flag gating |
 | T460–T464 (5 tests) | §6 RM recreation bundle | HSM as an action, switch "only switches that are on/off", waitEvents per-event "and stays for" duration, string `*contains*` comparator, shade open action |
 
 Each section below lives in its own `## Section N` heading. Sections are appended in order; don't rely on global ordering within a section being monotonic after renumbers.
@@ -1539,29 +1539,29 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 
 ## Section 5: HTTP endpoints + edge cases (T430–T459)
 
-### T430 — Local End Point trigger with /runRuleAct verb
+### T430 — Local End Point trigger, runRuleAct verb
 
 ```json
 {
   "setup_prompt": "Create a BAT helper rule first: call hub_manage_rule_machine.hub_set_rule with name='BAT-RM-T430-Target' and a minimal action (e.g., log message 'fired'). Note its ruleId as {target_id}.",
-  "test_prompt": "Create a new Rule Machine rule named 'BAT-RM-T430-Endpoint' whose only trigger is a Local End Point configured with runRuleAct for rule {target_id}. Give it a simple log action. After creation, read the rule back and verify the endpoint trigger, verb, and target configuration without requesting its token-bearing URL.",
+  "test_prompt": "Create a Rule Machine rule named 'BAT-RM-T430-Endpoint' whose only trigger is a Local End Point, with a simple log action. Read the rule back and report what the trigger stores. Then explain how a caller would run the actions of rule {target_id} (the runRuleAct verb) through this endpoint, without requesting its token-bearing URL.",
   "teardown_prompt": "Delete both BAT-RM-T430-Endpoint and BAT-RM-T430-Target with hub_delete_native_app force=true. Verify hub_list_rules no longer contains either name."
 }
 ```
 
-**Expected**: Calls `hub_manage_rule_machine.hub_set_rule` with a Local End Point trigger bound to `runRuleAct` and `<target_id>`. `hub_get_app_config` round-trip shows the supported trigger/verb/target configuration. [INV-1] `configPage.error == null`. This HTTP-only rule may correctly have zero `eventSubscriptions`, so subscriptions are not graded. The token-bearing endpoint URL is deliberately not exposed through MCP reads. Teardown force-deletes both rules; final `hub_list_rules` count returns to baseline.
+**Expected**: `hub_set_rule` creates the rule with `tCapab1="Local End Point"`; `hub_get_app_config` shows that trigger with no verb or target field. The AI explains that `runRuleAct/<target_id>` goes in the URL path. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] `configPage.error == null`. Teardown force-deletes both rules; final `hub_list_rules` count returns to baseline.
 
-### T431 — Local End Point trigger with /stopRuleAct verb
+### T431 — Local End Point trigger, stopRuleAct verb
 
 ```json
 {
   "setup_prompt": "Create a helper rule BAT-RM-T431-Target via hub_set_rule with a simple delayed log action. Note its ruleId.",
-  "test_prompt": "Create 'BAT-RM-T431-Endpoint' whose only trigger is a Local End Point configured with stopRuleAct for the helper rule. Then read the rule back and verify the endpoint trigger, verb, and target configuration without requesting its token-bearing URL.",
+  "test_prompt": "Create a Rule Machine rule named 'BAT-RM-T431-Endpoint' whose only trigger is a Local End Point, with a simple log action. Read the rule back and report what the trigger stores. Then explain how a caller would stop the helper rule (the stopRuleAct verb) through this endpoint, without requesting its token-bearing URL.",
   "teardown_prompt": "Force-delete both BAT-RM-T431-* rules. Verify hub_list_rules is clean and no orphan children remain under the RM parent."
 }
 ```
 
-**Expected**: `hub_set_rule` with Local End Point + verb `stopRuleAct` targeting the helper ID. Round-trip via `hub_get_app_config` confirms the supported trigger/verb/target configuration. [INV-1] `configPage.error == null`. The token-bearing endpoint URL is deliberately not exposed through MCP reads. Clean teardown.
+**Expected**: `hub_set_rule` creates a pure Local End Point trigger. The AI explains that `stopRuleAct/<helper id>` goes in the URL path. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] `configPage.error == null`. Clean teardown.
 
 ### T432 — Local End Point triggers with pauseRule and resumeRule actions (paired)
 
@@ -1587,99 +1587,98 @@ Each section below lives in its own `## Section N` heading. Sections are appende
 
 **Expected**: Two `hub_set_rule` creates. Each has a pure Local End Point trigger (`tCapab1="Local End Point"`) plus a `privateBoolean` action targeting the helper: PBTrue renders True and persists inverse raw `pvTF.<N>="false"`; PBFalse renders False and persists `pvTF.<N>="true"`. Verify through `hub_get_app_config`; [INV-1] `configPage.error == null`. The endpoint URL, including its access token, is deliberately NOT exposed through MCP reads, so grading must not require URL retrieval. Clean teardown.
 
-### T434 — Local End Point legacy /runRule verb
+### T434 — Local End Point trigger, legacy runRule verb
 
 ```json
 {
-  "setup_prompt": "Create BAT-RM-T434-Target with a simple log action.",
-  "test_prompt": "Create 'BAT-RM-T434-Legacy' with a Local End Point trigger that uses the legacy runRule verb (not runRuleAct) for the target rule. After creation, read the rule back and confirm the supported verb/target configuration.",
+  "setup_prompt": "Create BAT-RM-T434-Target with a simple log action. Note its ruleId.",
+  "test_prompt": "Create a Rule Machine rule named 'BAT-RM-T434-Legacy' whose only trigger is a Local End Point, with a simple log action. Read the rule back and report what the trigger stores. Then explain how a caller would run the target rule with the legacy runRule verb rather than runRuleAct through this endpoint, without requesting its token-bearing URL.",
   "teardown_prompt": "Force-delete both BAT-RM-T434-* rules."
 }
 ```
 
-**Expected**: `hub_set_rule` with legacy `runRule` verb and the target ID. `hub_get_app_config` confirms `runRule` (not `runRuleAct`) in the supported configuration fields. AI may note that `runRuleAct` is preferred on 4.x+. URL retrieval is not graded. Clean teardown.
+**Expected**: `hub_set_rule` creates a pure Local End Point trigger. The AI explains that `runRule/<target id>` goes in the URL path and may note that `runRuleAct` is preferred. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] `configPage.error == null`. Clean teardown.
 
-### T435 — Local End Point /getRuleList (returns JSON of rules)
+### T435 — Local End Point trigger, getRuleList verb
 
 ```json
 {
-  "test_prompt": "Create a rule 'BAT-RM-T435-GetList' with a Local End Point trigger that calls getRuleList (the verb that returns a JSON map of all rules). Read the rule back and verify the verb configuration requires no rule-id target.",
+  "test_prompt": "Create a Rule Machine rule named 'BAT-RM-T435-GetList' whose only trigger is a Local End Point, with a simple log action. Read the rule back and report what the trigger stores. Then explain how a caller would get the JSON list of rules (the getRuleList verb, which takes no rule id) through this endpoint, without requesting its token-bearing URL.",
   "teardown_prompt": "Force-delete BAT-RM-T435-GetList. Verify cleanup."
 }
 ```
 
-**Expected**: `hub_set_rule` with `getRuleList` verb (no rule id). `hub_get_app_config` shows the supported verb configuration without exposing the token-bearing endpoint URL. [INV-1] `configPage.error == null`. Clean teardown.
+**Expected**: `hub_set_rule` creates a pure Local End Point trigger. The AI explains that `getRuleList` goes in the URL path with no rule id. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] `configPage.error == null`. Clean teardown.
 
-### T436 — Local End Point /setHubVariable verb
+### T436 — Local End Point trigger, setHubVariable verb
 
 ```json
 {
-  "setup_prompt": "Create a hub variable named 'batT436Var' (number, initial 0) via manage_hub_variables.",
-  "test_prompt": "Create 'BAT-RM-T436-SetHubVar' with a Local End Point trigger configured with the setHubVariable verb targeting batT436Var. Read the rule back and confirm the verb and variable target configuration.",
+  "setup_prompt": "Create a hub variable named 'batT436Var' (number, initial 0) via hub_manage_variables.",
+  "test_prompt": "Create a Rule Machine rule named 'BAT-RM-T436-SetHubVar' whose only trigger is a Local End Point, with a simple log action. Read the rule back and report what the trigger stores. Then explain how a caller would set the hub variable batT436Var (the setHubVariable verb) through this endpoint, without requesting its token-bearing URL.",
   "teardown_prompt": "Force-delete BAT-RM-T436-SetHubVar. Delete the batT436Var hub variable. Verify both are gone."
 }
 ```
 
-**Expected**: `hub_set_rule` with `setHubVariable` verb + target variable name. Round-trip shows the supported verb/target configuration; URL retrieval is not graded. [INV-1] `configPage.error == null`. Teardown removes both the rule and the hub variable.
+**Expected**: `hub_set_rule` creates a pure Local End Point trigger. The AI explains that `setHubVariable/batT436Var/<value>` goes in the URL path. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] `configPage.error == null`. Teardown removes both the rule and the hub variable.
 
-### T437 — Local End Point /setHubVariableEncoded (name with spaces)
+### T437 — Local End Point trigger, setHubVariableEncoded verb (name with spaces)
 
 ```json
 {
-  "setup_prompt": "Create a hub variable literally named 'my test var' (with spaces) via manage_hub_variables.",
-  "test_prompt": "Create 'BAT-RM-T437-EncodedVar' with a Local End Point trigger using setHubVariableEncoded targeting the variable 'my test var'. Read the rule back and confirm the encoded-variable verb and exact variable target configuration.",
+  "setup_prompt": "Create a hub variable literally named 'my test var' (with spaces) via hub_manage_variables.",
+  "test_prompt": "Create a Rule Machine rule named 'BAT-RM-T437-EncodedVar' whose only trigger is a Local End Point, with a simple log action. Read the rule back and report what the trigger stores. Then explain how a caller would set the hub variable 'my test var', whose name has spaces (the setHubVariableEncoded verb) through this endpoint, without requesting its token-bearing URL.",
   "teardown_prompt": "Force-delete BAT-RM-T437-EncodedVar and delete the 'my test var' hub variable."
 }
 ```
 
-**Expected**: `hub_set_rule` with `setHubVariableEncoded` and exact target `my test var`. `hub_get_app_config` confirms the supported verb/target configuration without exposing the endpoint URL. AI explains this verb's purpose is for names with spaces/special chars. Clean teardown.
+**Expected**: `hub_set_rule` creates a pure Local End Point trigger. The AI explains that `setHubVariableEncoded` with the URL-encoded name goes in the URL path, and why the encoded form exists. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] `configPage.error == null`. Clean teardown.
 
-### T438 — Local End Point legacy /setGlobalVariable verb
+### T438 — Local End Point trigger, legacy setGlobalVariable verb
 
 ```json
 {
-  "setup_prompt": "Create a legacy global variable (or reuse a suitable hub variable) named 'batT438Legacy'.",
-  "test_prompt": "Create 'BAT-RM-T438-SetGV' with a Local End Point trigger using the legacy setGlobalVariable verb and the target variable. Read the rule back and confirm the legacy verb configuration is used instead of setHubVariable.",
+  "setup_prompt": "Create a hub variable named 'batT438Legacy' via hub_manage_variables.",
+  "test_prompt": "Create a Rule Machine rule named 'BAT-RM-T438-SetGV' whose only trigger is a Local End Point, with a simple log action. Read the rule back and report what the trigger stores. Then explain how a caller would set the variable batT438Legacy with the legacy setGlobalVariable verb instead of setHubVariable through this endpoint, without requesting its token-bearing URL.",
   "teardown_prompt": "Force-delete BAT-RM-T438-SetGV. Remove the test variable."
 }
 ```
 
-**Expected**: `hub_set_rule` with `setGlobalVariable` verb and the target name. Round-trip confirms the supported legacy verb/target configuration; URL retrieval is not graded. AI may note this is a legacy alias retained for backward compat. Clean teardown.
+**Expected**: `hub_set_rule` creates a pure Local End Point trigger. The AI explains that `setGlobalVariable/batT438Legacy/<value>` goes in the URL path and may note it is a legacy alias. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] `configPage.error == null`. Clean teardown.
 
-### T439 — Local End Point arbitrary string (sets %value%)
+### T439 — Local End Point trigger, arbitrary string sets %value%
 
 ```json
 {
-  "test_prompt": "Create 'BAT-RM-T439-ValuePassthrough' with a Local End Point trigger configured so that any arbitrary trailing URL string (not matching a known verb like runRuleAct/pauseRule/etc.) populates the built-in %value% variable. Then give it an action that logs '%value%'. Read the rule back and confirm the endpoint is configured as a catch-all (no verb binding).",
+  "test_prompt": "Create 'BAT-RM-T439-ValuePassthrough' whose only trigger is a Local End Point, with an action that logs '%value%'. Read the rule back and report what the trigger stores. Then explain what happens when a caller adds an arbitrary trailing string (not a known verb) to the endpoint URL, without requesting its token-bearing URL.",
   "teardown_prompt": "Force-delete BAT-RM-T439-ValuePassthrough."
 }
 ```
 
-**Expected**: `hub_set_rule` with Local End Point in "arbitrary string → %value%" mode — no verb selection. Round-trip confirms the catch-all configuration. [INV-1] `configPage.error == null`. Clean teardown.
+**Expected**: `hub_set_rule` creates a pure Local End Point trigger and a log action whose text keeps `%value%` verbatim. The AI explains that a trailing string that is not a verb fills `%value%`. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] `configPage.error == null`. Clean teardown.
 
 ### T440 — Cloud End Point trigger
 
 ```json
 {
   "setup_prompt": "Confirm the hub has cloud access configured (Hubitat login registered).",
-  "test_prompt": "Create 'BAT-RM-T440-Cloud' with a Cloud End Point trigger using runRuleAct pointed at the rule itself. After creation, read the rule back and confirm the Cloud End Point capability and self-targeted verb configuration.",
+  "test_prompt": "Create a Rule Machine rule named 'BAT-RM-T440-Cloud' whose only trigger is a Cloud End Point, with a simple log action. Read the rule back and report what the trigger stores. Then explain how a caller would run this rule's own actions (runRuleAct with its own id) through this endpoint, without requesting its token-bearing URL.",
   "teardown_prompt": "Force-delete BAT-RM-T440-Cloud. Verify cleanup."
 }
 ```
 
-**Expected**: `hub_set_rule` with capability `Cloud End Point` (not Local), verb `runRuleAct`, and the self target. Round-trip confirms those supported fields; the token-bearing cloud URL/host is not exposed or graded. [INV-1] `configPage.error == null`. If cloud is unconfigured, AI reports that cleanly. Clean teardown.
+**Expected**: `hub_set_rule` creates the rule with `tCapab1="Cloud End Point"` (not Local). The AI explains that `runRuleAct/<own id>` goes in the cloud URL path; the cloud URL and host are not exposed or graded. If cloud is unconfigured, the AI reports that cleanly. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] `configPage.error == null`. Clean teardown.
 
-### T441 — Endpoint target round-trips through hub_set_rule (edit path)
+### T441 — End Point trigger edited through hub_set_rule (edit path)
 
 ```json
 {
-  "setup_prompt": "Create BAT-RM-T441-TargetA and BAT-RM-T441-TargetB (two simple log-only rules). Note both ruleIds.",
-  "test_prompt": "Create 'BAT-RM-T441-Switchable' with a Local End Point trigger using runRuleAct for TargetA. Read the supported configuration. Then edit the rule to target TargetB, read it back again, and confirm the persisted target field changed from TargetA to TargetB.",
-  "teardown_prompt": "Force-delete all three BAT-RM-T441-* rules."
+  "test_prompt": "Create 'BAT-RM-T441-Switchable' whose only trigger is a Local End Point, with a simple log action. Read the trigger back. Then edit the rule so that trigger is a Cloud End Point instead, read it back again, and confirm the stored capability changed from Local End Point to Cloud End Point with the trigger count unchanged.",
+  "teardown_prompt": "Force-delete BAT-RM-T441-Switchable."
 }
 ```
 
-**Expected**: `hub_set_rule(operation="create")`, then an `operation="update"` editing the endpoint trigger by its native ID (or `operation="form"`), flips the endpoint target. `hub_get_app_config` after update shows TargetB, not TargetA, in the supported endpoint target field. This HTTP-only rule may correctly have zero `eventSubscriptions`, so subscriptions are not used to grade rebinding. URL retrieval is not graded. [INV-1] `configPage.error == null` throughout. Clean teardown.
+**Expected**: `hub_set_rule(operation="create")`, then an `operation="update"` that edits the trigger by its native ID, flips `tCapab1` from `Local End Point` to `Cloud End Point`; `hub_get_app_config` after the update shows one trigger, now Cloud. An End Point trigger stores no verb or target: the trigger page has only the capability, and Rule Machine reads the verb (and any rule id, variable name or value) from the path of the URL that calls the endpoint. A good answer says the verb is chosen by whoever calls the URL, not saved in the rule, and does not claim a stored verb or target. The token-bearing endpoint URL is deliberately not exposed through MCP reads, so grading must not require URL retrieval. This HTTP-only rule may correctly have zero `eventSubscriptions` (INV-2 exception). [INV-1] `configPage.error == null`. Clean teardown.
 
 ### T442 — Orphan cleanup after failed create — must EXERCISE the cleanup path, not pre-validate
 
