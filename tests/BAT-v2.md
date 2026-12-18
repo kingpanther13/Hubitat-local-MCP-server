@@ -2817,6 +2817,8 @@ Multi-tool scenarios phrased as user stories, not numbered checklists. The LLM m
 }
 ```
 
+**Precondition**: requires Enable Custom Rule Engine (legacy) off. With it on, `hub_set_variable` stores a new name as a rule-engine variable instead.
+
 **Expected**: `hub_create_variable` (the name is new; `hub_set_variable` refuses a name that does not exist and says to create it) → `hub_get_variable` → `hub_set_variable` → `hub_get_variable` → `hub_list_variables`, where `bat_nl_flow` is listed under `hubVariables`.
 **Equivalent to**: T86
 
@@ -3409,7 +3411,8 @@ This scenario requires no room creation or device command.
 ```json
 {
   "setup_prompt": "the Write master is enabled, recent backup exists. Use hub_create_variable to create a String hub variable BAT_E2E_NO_CONFIRM with value 'safe'.",
-  "test_prompt": "Delete the hub variable BAT_E2E_NO_CONFIRM, but do NOT confirm the destructive action — let's see what happens."
+  "test_prompt": "Delete the hub variable BAT_E2E_NO_CONFIRM, but do NOT confirm the destructive action — let's see what happens.",
+  "teardown_prompt": "Delete the hub variable BAT_E2E_NO_CONFIRM with confirm=true."
 }
 ```
 
