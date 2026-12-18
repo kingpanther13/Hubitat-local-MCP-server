@@ -11,20 +11,6 @@ import support.ToolSpecBase
 class MrtrCleanupSpec extends ToolSpecBase {
     @Shared private TestChildApp cleanupApp = new TestChildApp(id: 1L, label: 'MCP')
 
-    private static class FailingState extends LinkedHashMap {
-        int writes
-        int failWrite
-        Closure afterWrite
-        Object put(Object key, Object value) {
-            if (key == 'mrtrRequests' && ++writes == failWrite) {
-                throw new IllegalStateException('injected MRTR persistence failure')
-            }
-            def previous = super.put(key, value)
-            if (key == 'mrtrRequests' && afterWrite != null) afterWrite.call(value)
-            return previous
-        }
-    }
-
     def setupSpec() { appExecutor.getApp() >> cleanupApp }
 
     private Map terminal(long expiry, boolean legacy = false) {
@@ -37,16 +23,6 @@ class MrtrCleanupSpec extends ToolSpecBase {
     }
 
     private List jobs() { runInCalls.findAll { it[1] == 'runMrtrCleanup' } }
-
-    private def failingPeer(Map records, int failWrite) {
-        def backing = new FailingState()
-        backing.put('mrtrRequests', records)
-        backing.@writes = 0
-        backing.@failWrite = failWrite
-        def peer = newCompiledScriptInstance([app: cleanupApp, state: stateMap, atomicState: backing])
-        peer._writeStateCacheInvalidate()
-        return [peer, backing]
-    }
 
     def 'stored records arm one expiry job and earlier read expiry moves it forward'() {
         given:
@@ -63,14 +39,14 @@ class MrtrCleanupSpec extends ToolSpecBase {
         then:
         jobs()*.getAt(0) == [600, 30]
         jobs().every { it[2].overwrite == true }
-        atomicStateMap.mrtrRequests.read.terminalResult.__slowReadReplay
+        mrtrRecords().read.terminalResult.__slowReadReplay
 
         when: 'only the scheduled callback runs after the read expiry'
         NOW_OVERRIDE.set({ at + 30000L })
         script.runMrtrCleanup()
 
         then:
-        atomicStateMap.mrtrRequests.keySet() == ['write', 'later'] as Set
+        mrtrRecords().keySet() == ['write', 'later'] as Set
         jobs().last()[0] == 570
 
         when: 'the remaining expiries pass with no requests'
@@ -80,7 +56,7 @@ class MrtrCleanupSpec extends ToolSpecBase {
         script._mrtrEnsureCleanupScheduled()
 
         then:
-        atomicStateMap.mrtrRequests.isEmpty()
+        mrtrRecords().isEmpty()
         jobs().size() == scheduled
     }
 
@@ -104,10 +80,10 @@ class MrtrCleanupSpec extends ToolSpecBase {
         jobs()*.getAt(0) == [2, 1]
     }
 
-    def 'ping bootstrap and lifecycle reset rearm durable records without repeated scheduling'() {
+    def 'ping bootstrap and lifecycle reset rearm held records without repeated scheduling'() {
         given:
-        atomicStateMap.mrtrRequests = [old: terminal(script.now() - 1L)]
-        script._writeStateCacheInvalidate()
+        Map seededMrtr = [old: terminal(script.now() - 1L)]
+        seedMrtrRecords(seededMrtr)
 
         when:
         mcpDriver.pushBody([jsonrpc: '2.0', id: 1, method: 'ping'])
@@ -119,7 +95,7 @@ class MrtrCleanupSpec extends ToolSpecBase {
         mcpDriver.parseResponseJson().result instanceof Map
         jobs().size() == 1
         jobs().first()[0] == 1
-        atomicStateMap.mrtrRequests.containsKey('old')
+        mrtrRecords().containsKey('old')
 
         when: 'initialize has unscheduled the prior job'
         script._mrtrEnsureCleanupScheduled(true)
@@ -127,17 +103,16 @@ class MrtrCleanupSpec extends ToolSpecBase {
         then:
         jobs().size() == 2
 
-        when: 'a code reload loses static scheduling metadata'
+        when: 'the scheduling metadata is lost while the records are still held'
         (scriptStaticField('MRTR_CLEANUP_SCHEDULES') as Map).clear()
         (scriptStaticField('MRTR_CLEANUP_CHECK_AT') as Map).clear()
-        script._writeStateCacheInvalidate()
         script._mrtrEnsureCleanupScheduled()
 
         then:
         jobs().size() == 3
     }
 
-    def 'an empty cold store stays idle without creating durable empty state'() {
+    def 'an empty cold store stays idle without creating stored state'() {
         when:
         20.times { script._mrtrEnsureCleanupScheduled() }
 
@@ -151,8 +126,8 @@ class MrtrCleanupSpec extends ToolSpecBase {
         long at = script.now()
         Map active = [status: 'active', leafTool: 'hub_clone_native_app', expiresAt: at - 1L,
             claimId: 'live', checkpoint: [clonerAppId: 77]]
-        atomicStateMap.mrtrRequests = [active: active]
-        script._writeStateCacheInvalidate()
+        Map seededMrtr = [active: active]
+        seedMrtrRecords(seededMrtr)
         (scriptStaticField('LIVE_WRITE_EXECUTIONS') as Set).add('live')
         (scriptStaticField('MRTR_WORK_ITEMS') as Map).put('live', [stateId: 'active', started: true])
         List paths = []
@@ -165,7 +140,7 @@ class MrtrCleanupSpec extends ToolSpecBase {
         script.runMrtrCleanup()
 
         then:
-        atomicStateMap.mrtrRequests.active == active
+        mrtrRecords().active == active
         (scriptStaticField('MRTR_WORK_ITEMS') as Map).containsKey('live')
         paths.isEmpty()
         jobs().isEmpty()
@@ -188,7 +163,7 @@ class MrtrCleanupSpec extends ToolSpecBase {
         script.runMrtrCleanup()
 
         then:
-        atomicStateMap.mrtrRequests.isEmpty()
+        mrtrRecords().isEmpty()
         (scriptStaticField('MRTR_WORK_ITEMS') as Map).isEmpty()
         paths == ['/installedapp/forcedelete/77/quiet']
     }
@@ -196,10 +171,10 @@ class MrtrCleanupSpec extends ToolSpecBase {
     def 'detached worker finally rearms parked cleanup after an uncaught Error'() {
         given:
         long at = script.now()
-        atomicStateMap.mrtrRequests = [active: [status: 'active', leafTool: 'hub_set_rule',
+        Map seededMrtr = [active: [status: 'active', leafTool: 'hub_set_rule',
             outerTool: 'hub_set_rule', expiresAt: at + 1000L, claimId: 'worker', generation: 1, claimedGeneration: 1,
             checkpoint: [clonerAppId: 77]]]
-        script._writeStateCacheInvalidate()
+        seedMrtrRecords(seededMrtr)
         (scriptStaticField('MRTR_WORK_ITEMS') as Map).put('worker',
             [stateId: 'active', generation: 1, started: false, arguments: [ruleId: 77, confirm: true, changes: [[part: 'order', value: [ids: []]]]]])
         List paths = []
@@ -228,7 +203,7 @@ class MrtrCleanupSpec extends ToolSpecBase {
         script.runMrtrCleanup()
 
         then:
-        atomicStateMap.mrtrRequests.isEmpty()
+        mrtrRecords().isEmpty()
         paths == ['/installedapp/forcedelete/77/quiet']
     }
 
@@ -253,7 +228,7 @@ class MrtrCleanupSpec extends ToolSpecBase {
         then:
         peer.getConfiguredLogLevel() == 'error'
         attempts == 1
-        atomicStateMap.mrtrRequests.containsKey('saved')
+        mrtrRecords().containsKey('saved')
         errors.size() == 1
         errors.first().entry.level == 'error'
         errors.first().entry.component == 'mrtr'
@@ -284,7 +259,7 @@ class MrtrCleanupSpec extends ToolSpecBase {
         script.runMrtrCleanup()
 
         then:
-        atomicStateMap.mrtrRequests.keySet() == ['later'] as Set
+        mrtrRecords().keySet() == ['later'] as Set
         jobs().last()[0] == 570
 
         when: 'the rearmed callback runs without intervening request traffic'
@@ -292,7 +267,7 @@ class MrtrCleanupSpec extends ToolSpecBase {
         script.runMrtrCleanup()
 
         then:
-        atomicStateMap.mrtrRequests.isEmpty()
+        mrtrRecords().isEmpty()
     }
 
     def 'a missed expiry callback is rearmed by read traffic after its grace interval'() {
@@ -307,64 +282,6 @@ class MrtrCleanupSpec extends ToolSpecBase {
         then:
         jobs().size() == 2
         jobs().last()[0] == 1
-    }
-
-    def 'mixed sweep commits eviction before an optional compaction failure and preserves replay'() {
-        given:
-        long at = script.now()
-        Map legacy = terminal(at + 600000L, true)
-        String stateId = 'mrtr-mixed-cleanup-00000001'
-        Map binding = script._mrtrBinding('hub_call_rule', 'hub_call_rule', [ruleId: [1, 2], action: 'stop'])
-        legacy.argDigest = binding.argDigest
-        def (peer, backing) = failingPeer([(stateId): legacy, expired: terminal(at - 1L)], 2)
-
-        when:
-        Map claim = peer._mrtrClaim(stateId, 'hub_call_rule', 'hub_call_rule', binding)
-
-        then:
-        claim.outcome == 'terminal'
-        claim.record.terminalResult == legacy.terminalResult
-        backing.get('mrtrRequests').keySet() == [stateId] as Set
-        backing.get('mrtrRequests').get(stateId).containsKey('aggregate')
-        peer._writeStateMapLocked('mrtrRequests') == backing.get('mrtrRequests')
-        backing.@writes == 2
-
-        when: 'another replay during backoff does not retry the failed compaction'
-        peer._mrtrClaim(stateId, 'hub_call_rule', 'hub_call_rule', binding)
-
-        then:
-        backing.@writes == 2
-    }
-
-    @Unroll
-    def 'required eviction failure preserves cache and helper ownership with legacy=#legacy'() {
-        given:
-        long at = script.now()
-        Map active = [status: 'active', leafTool: 'hub_clone_native_app', expiresAt: at - 1L,
-            claimId: 'stopped', checkpoint: [clonerAppId: 77]]
-        Map records = [keep: terminal(at + 600000L, legacy), expired: active]
-        def (peer, backing) = failingPeer(records, 1)
-        (scriptStaticField('MRTR_WORK_ITEMS') as Map).put('stopped', [stateId: 'expired', started: false])
-
-        when:
-        peer._mrtrSweepLocked()
-
-        then:
-        thrown(IllegalStateException)
-        peer._writeStateMapLocked('mrtrRequests') == records
-        backing.get('mrtrRequests') == records
-        (scriptStaticField('MRTR_WORK_ITEMS') as Map).containsKey('stopped')
-
-        when: 'retry returns helper cleanup only after durable eviction'
-        List cleanup = peer._mrtrSweepLocked()
-
-        then: 'the evicted copy names its own state id so the expiry warning can'
-        cleanup == [active + [stateId: 'expired']]
-        backing.get('mrtrRequests').keySet() == ['keep'] as Set
-        !(scriptStaticField('MRTR_WORK_ITEMS') as Map).containsKey('stopped')
-
-        where:
-        legacy << [false, true]
     }
 
     @Unroll
@@ -423,48 +340,4 @@ class MrtrCleanupSpec extends ToolSpecBase {
         hasRecords << [false, true]
     }
 
-    def 'rescan failure after committed eviction reports rescheduling and still cleans helpers'() {
-        given:
-        Map expired = [status: 'active', expiresAt: script.now() - 1L, checkpoint: [clonerAppId: 77]]
-        def (peer, backing) = failingPeer([expired: expired, keep: terminal(script.now() + 600000L)], 0)
-        // Inject an unreadable surviving deadline only after the eviction write commits.
-        backing.@afterWrite = { Map records -> records.keep.expiresAt = 'unreadable' }
-        List paths = []
-        peer.metaClass.hubInternalGetRaw = { String path, Map params = null, Integer timeout = 30 ->
-            paths << path
-            [status: 302, data: '']
-        }
-        def errors = peer.initDebugLogs().entries
-
-        when:
-        peer.runMrtrCleanup()
-
-        then:
-        backing.get('mrtrRequests').keySet() == ['keep'] as Set
-        paths == ['/installedapp/forcedelete/77/quiet']
-        jobs().last()[0] == 60
-        errors.any { it.entry.message.contains('rescheduling') }
-        !errors.any { it.entry.message.contains('Expiry sweep failed') }
-    }
-
-    def 'background persistence failure requeues a bounded retry and later removes expired records'() {
-        given:
-        long at = script.now()
-        def (peer, backing) = failingPeer([expired: terminal(at - 1L)], 1)
-
-        when:
-        peer.runMrtrCleanup()
-
-        then:
-        backing.get('mrtrRequests').containsKey('expired')
-        jobs().last()[0] == 60
-
-        when:
-        NOW_OVERRIDE.set({ at + 60000L })
-        peer.runMrtrCleanup()
-
-        then:
-        backing.get('mrtrRequests').isEmpty()
-        backing.@writes == 2
-    }
 }

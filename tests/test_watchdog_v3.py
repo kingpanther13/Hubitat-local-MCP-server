@@ -992,6 +992,27 @@ def test_a_worker_that_went_silent_stops_the_wait_and_names_where(module):
     assert hub.count("hub_set_package_deployment") == 0
 
 
+def test_requests_carry_the_protocol_headers_and_meta_the_server_requires(module, monkeypatch):
+    # The server refuses a request without its version header (except initialize) and a modern
+    # request without params._meta, so the watchdog's probe would fail against current builds.
+    sent = []
+
+    def urlopen(request, timeout):
+        sent.append((dict(request.header_items()), module.json.loads(request.data)))
+        return io.BytesIO(b'{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{}"}]}}')
+
+    monkeypatch.setattr(module.urllib.request, "urlopen", urlopen)
+    transport = module.Transport()
+    transport.rpc("https://hub.invalid/mcp", "tools/call", {"name": "hub_get_info", "arguments": {}})
+    transport.rpc("https://hub.invalid/mcp", "initialize", {"protocolVersion": "2025-11-25"})
+    (call_headers, call_body), (init_headers, init_body) = sent
+    assert call_headers["Mcp-protocol-version"] == "2026-07-28"
+    assert call_headers["Mcp-method"] == "tools/call" and call_headers["Mcp-name"] == "hub_get_info"
+    assert call_body["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] == "2026-07-28"
+    assert call_body["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"] == {}
+    assert "Mcp-protocol-version" not in init_headers and "_meta" not in init_body["params"]
+
+
 def test_a_json_rpc_error_carries_the_hubs_message(module, monkeypatch):
     body = b'{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Invalid params: ref"}}'
     monkeypatch.setattr(module.urllib.request, "urlopen", lambda request, timeout: io.BytesIO(body))

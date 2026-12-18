@@ -1470,12 +1470,15 @@ private Map _createDriversBulk(args) {
 
     def successCount = itemResults.count { it.success == true }
     mcpLog("info", "hub-admin", "Bulk driver install: ${successCount}/${itemResults.size()} succeeded")
-    return [
+    Map out = [
         success: allSucceeded,
         message: allSucceeded ? "All ${itemResults.size()} driver(s) installed successfully." : "${successCount} of ${itemResults.size()} driver(s) installed successfully.",
         installs: itemResults,
         lastBackup: formatTimestamp(state.lastBackupTimestamp)
     ]
+    // Some installed and some did not: the write changed the hub, so it is not a plain failure.
+    if (successCount > 0 && !allSucceeded) out.partial = true
+    return out
 }
 
 def toolCreateApp(args) {
@@ -2299,12 +2302,14 @@ def toolUpdateDriverCode(args) {
 
         def successCount = itemResults.count { it.success == true }
         mcpLog("info", "hub-admin", "Bulk hub_update_driver: ${successCount}/${itemResults.size()} succeeded")
-        return [
+        Map out = [
             success: allSucceeded,
             message: allSucceeded ? "All ${itemResults.size()} driver(s) updated successfully." : "${successCount} of ${itemResults.size()} driver(s) updated successfully.",
             updates: itemResults,
             lastBackup: formatTimestamp(state.lastBackupTimestamp)
         ]
+        if (successCount > 0 && !allSucceeded) out.partial = true
+        return out
     }
 
     // Single-driver mode: gate already fired above, dispatch to Inner directly.

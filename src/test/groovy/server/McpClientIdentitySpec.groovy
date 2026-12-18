@@ -33,7 +33,7 @@ class McpClientIdentitySpec extends ToolSpecBase {
 
     // ---- helpers ----
 
-    private void driveLegacyInitialize(Map clientInfo, String requested = '2025-06-18') {
+    private void driveLegacyInitialize(Map clientInfo, String requested = '2025-11-25') {
         def params = [protocolVersion: requested]
         if (clientInfo != null) params.clientInfo = clientInfo
         mcpDriver.pushBody([jsonrpc: '2.0', id: 1, method: 'initialize', params: params])
@@ -72,8 +72,8 @@ class McpClientIdentitySpec extends ToolSpecBase {
         client.name == 'claude-ai'
         client.version == '1.4.0'
         client.title == 'Claude'
-        client.requestedProtocolVersion == '2025-06-18'
-        client.protocolVersion == '2025-06-18'
+        client.requestedProtocolVersion == '2025-11-25'
+        client.protocolVersion == '2025-11-25'
         client.era == 'legacy'
         client.source == 'local'
         client.wrapper == false
@@ -111,25 +111,25 @@ class McpClientIdentitySpec extends ToolSpecBase {
         def client = script.mcpClientIdentity().client
         client.name == null
         client.version == null
-        client.protocolVersion == '2025-06-18'
+        client.protocolVersion == '2025-11-25'
         client.era == 'legacy'
     }
 
     def "clientInfo sent as a String is tolerated and the response is normal"() {
         when:
         mcpDriver.pushBody([jsonrpc: '2.0', id: 9, method: 'initialize',
-                            params: [protocolVersion: '2025-06-18', clientInfo: 'claude-ai']])
+                            params: [protocolVersion: '2025-11-25', clientInfo: 'claude-ai']])
         script.handleMcpRequest()
 
         then: 'the handshake answered normally'
         def response = mcpDriver.parseResponseJson()
         response.error == null
-        response.result.protocolVersion == '2025-06-18'
+        response.result.protocolVersion == '2025-11-25'
 
         and: 'the unusable clientInfo is ignored, not read and not rethrown'
         def client = script.mcpClientIdentity().client
         client.name == null
-        client.protocolVersion == '2025-06-18'
+        client.protocolVersion == '2025-11-25'
     }
 
     def "a request over the cloud relay reports source cloud"() {
@@ -187,11 +187,11 @@ class McpClientIdentitySpec extends ToolSpecBase {
 
     // ---- per-request derivation ----
 
-    def "a headerless tools call names nobody and states no protocol version"() {
+    def "a legacy tools call names nobody and states the negotiated header version"() {
         given:
         script.metaClass.getRooms = { -> [] }
 
-        when: 'a plain tools/call, which carries no clientInfo and no header of its own'
+        when: 'a plain legacy tools/call, which carries no clientInfo, only the negotiated version header'
         mcpDriver.callTool('hub_list_rooms', [:])
 
         then: 'a legacy client names itself at the handshake only, so this request names nobody'
@@ -199,7 +199,7 @@ class McpClientIdentitySpec extends ToolSpecBase {
         client.name == null
         client.version == null
         client.era == 'legacy'
-        client.protocolVersion == null
+        client.protocolVersion == '2025-11-25'
         client.requestedProtocolVersion == null
         client.wrapper == false
     }
@@ -256,7 +256,7 @@ class McpClientIdentitySpec extends ToolSpecBase {
     def "a malformed member never names the client"() {
         when: 'the envelope is rejected at dispatch, so its clientInfo speaks for nothing'
         mcpDriver.pushBody([jsonrpc: '1.0', id: 3, method: 'initialize',
-                            params: [protocolVersion: '2025-06-18',
+                            params: [protocolVersion: '2025-11-25',
                                      clientInfo: [name: 'bogus-client', version: '1.0']]])
         script.handleMcpRequest()
 

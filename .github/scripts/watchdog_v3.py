@@ -46,6 +46,13 @@ class Unreadable(OSError):
     """The hub answered but could not read what was asked. Retryable; the message is safe to print."""
 
 
+MODERN_META = {
+    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+    "io.modelcontextprotocol/clientCapabilities": {},
+    "io.modelcontextprotocol/clientInfo": {"name": "e2e-watchdog-v3", "version": "1"},
+}
+
+
 class Transport:
     def __init__(self, timeout=60):
         self.timeout = timeout
@@ -57,8 +64,17 @@ class Transport:
             timeout = min(timeout, self.deadline - time.monotonic())
             if timeout <= 0:
                 raise OSError("The time budget for this step is spent")
+        headers = {"Content-Type": "application/json"}
+        if method != "initialize":
+            # The MCP server refuses any request but the legacy initialize without a version header;
+            # a 2026-07-28 request also carries its version and capabilities in params._meta. The
+            # watchdog ignores both.
+            params = {**params, "_meta": MODERN_META}
+            headers.update({"MCP-Protocol-Version": "2026-07-28", "Mcp-Method": method})
+            if method == "tools/call" and params.get("name"):
+                headers["Mcp-Name"] = params["name"]
         body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
-        request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+        request = urllib.request.Request(url, data=body, headers=headers)
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 result = json.load(response)
@@ -91,7 +107,7 @@ class Transport:
 
     def probe(self, url):
         result = self.rpc(url, "initialize", {
-            "protocolVersion": "2025-03-26", "capabilities": {},
+            "protocolVersion": "2025-11-25", "capabilities": {},
             "clientInfo": {"name": "e2e-watchdog-v3", "version": "1"},
         })
         if not result.get("serverInfo"):
