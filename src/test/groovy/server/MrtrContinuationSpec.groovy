@@ -2508,6 +2508,23 @@ class MrtrContinuationSpec extends ToolSpecBase {
         out.failedRuleIds == null
     }
 
+    def "a driver batch that installed some entries across slices ends partial; an all-failed one does not"() {
+        when:
+        def mixed = script._mrtrAggregateTerminal(
+            [aggregate: [kind: 'driver_installs', installs: [[success: true, driverId: '1']]]],
+            [success: false, installs: [[success: false, error: 'bad source']]])
+        def allFailed = script._mrtrAggregateTerminal(
+            [aggregate: [kind: 'driver_installs', installs: [[success: false, error: 'x']]]],
+            [success: false, installs: [[success: false, error: 'y']]])
+
+        then:
+        mixed.success == false
+        mixed.partial == true
+        script._writeOutcome(mixed).outcome == 'partial'
+        !allFailed.containsKey('partial')
+        script._writeOutcome(allFailed).outcome == 'failed'
+    }
+
     def "a call_rule rule still failing after its retry keeps the terminal verdict failed"() {
         given: 'the negative pin -- collapsing to the LAST outcome must not hide a real failure'
         Map rec = [aggregate: [kind: 'call_rule', results: [[ruleId: 12, success: false]], ruleIds: [12]]]
@@ -4339,6 +4356,21 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
         expect:
         (script._mrtrRecentOperations() as List)*.status == ['accepted']
+    }
+
+    def "recentWrites drops a finished write once its record has expired, swept or not"() {
+        given: 'a fast write is swept only by the next write, so its expired record can still be in memory'
+        long t = script.now()
+        seedMrtrRecords([
+            'mrtr-expired-0000000001': [status: 'terminal', outerTool: 'hub_set_variable', leafTool: 'hub_set_variable',
+                terminalIsError: false, terminalResult: [success: true], startedAt: t - 900000L, updatedAt: t - 900000L,
+                expiresAt: t - 300000L, rounds: 0],
+            'mrtr-fresh-00000000001': [status: 'terminal', outerTool: 'hub_create_variable', leafTool: 'hub_create_variable',
+                terminalIsError: false, terminalResult: [success: true], startedAt: t, updatedAt: t,
+                expiresAt: t + 600000L, rounds: 0]])
+
+        expect:
+        (script._mrtrRecentOperations() as List)*.tool == ['hub_create_variable']
     }
 
     def "recentWrites cuts a long error so ten finished writes cannot push hub_get_info past the response limit"() {

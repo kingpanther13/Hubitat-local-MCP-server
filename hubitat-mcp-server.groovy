@@ -3170,7 +3170,7 @@ def handleToolsCall(msg) {
             def failure = _mrtrFailureWithLedger(rec, reactiveToolName, "Tool error: ${e.message}".toString())
             if (rec instanceof Map && claim?.outcome == "claimed") {
                 _mrtrCleanupRecord(rec)
-                _mrtrStoreTerminal(stateId, rec, claim, failure, true)
+                _mrtrStoreTerminal(stateId, rec, claim, failure, true, _threwOutcome(e))
             }
             return _renderToolResult(msg.id, toolName, reactiveToolName, args,
                 _mrtrMarkRejoined(failure, rejoined), true)
@@ -3319,7 +3319,7 @@ def handleToolsCallLegacy(msg) {
         ])
         return _renderValidationError(msg.id, toolName, reactiveToolName, args, e.message)
     } catch (Exception e) {
-        if (audit != null && outcome == null) outcome = [outcome: "unknown", error: "tool threw ${e.class.simpleName}".toString()]
+        if (audit != null && outcome == null) outcome = _threwOutcome(e)
         mcpLog("error", "server", "Tool execution error in ${reactiveToolName}: ${e.message}", null, [
             details: _toolLogDetails(reactiveToolName, toolName, args, [error: e.message]),
             stackTrace: _exceptionStack(e)
@@ -3414,6 +3414,9 @@ private Map _writeTargetSummary(String leaf, String outer, args) {
         return [:]
     }
 }
+
+// A tool that threw may have changed the hub first, so its write is unknown, not failed.
+private Map _threwOutcome(Exception e) { [outcome: "unknown", error: "tool threw ${e.class.simpleName}".toString()] }
 
 // Outcome of a write that produced a result. A paused remainder envelope (status
 // in_progress with no background requestId) committed some steps and returned the rest to
@@ -4645,7 +4648,7 @@ private Map _mrtrCommitSlice(String stateId, Map rec, Map claim, Map executionAr
                 _mrtrMergeAggregate(merged, merged.kind?.toString(), result)
                 capped.aggregate = merged
                 // The write log calls a failure without partial "failed", which reads as safe to repeat.
-                def rows = merged.results
+                def rows = [merged.results, merged.installs, merged.updates].find { it instanceof List }
                 if (!(rows instanceof List) || rows.any { it instanceof Map && it.success == true }) capped.partial = true
                 capped.note = "The completed slices remain committed. aggregate carries what " +
                     "each slice did" +
@@ -4747,6 +4750,7 @@ private def _mrtrAggregateTerminal(Map rec, result, String stateId = null) {
             int driverCount = out.get(driverField).size()
             int driverSucceeded = out.get(driverField).count { it?.success == true }
             out.success = out.success == true && driverSucceeded == driverCount
+            if (driverSucceeded > 0 && driverSucceeded < driverCount) out.partial = true else out.remove("partial")
             String driverVerb = driverField == "installs" ? "installed" : "updated"
             out.message = out.success ? "All ${driverCount} driver(s) ${driverVerb} successfully." :
                 "${driverSucceeded} of ${driverCount} driver(s) ${driverVerb} successfully."
@@ -4776,7 +4780,7 @@ private def _mrtrAggregateTerminal(Map rec, result, String stateId = null) {
 }
 
 // Adds offset to every index written as token + digits + "]" in text.
-private boolean _mrtrStoreTerminal(String stateId, Map originalRec, Map claim, result, boolean isError) {
+private boolean _mrtrStoreTerminal(String stateId, Map originalRec, Map claim, result, boolean isError, Map auditOutcome = null) {
     synchronized (WRITE_RESERVATION_LOCK) {
         def rec = _mrtrOwnedRecordLocked(stateId, claim)
         if (rec == null) {
@@ -4822,7 +4826,7 @@ private boolean _mrtrStoreTerminal(String stateId, Map originalRec, Map claim, r
             _mrtrSweepTerminalEvidenceLocked()
             if (rec.audit instanceof Map) {
                 _writeAuditLog((rec.audit as Map) + [writeId: stateId], "finished",
-                    _writeOutcome(result) + [durationMs: (rec.finishedAt as Long) - ((rec.startedAt ?: rec.finishedAt) as Long)])
+                    (auditOutcome ?: _writeOutcome(result)) + [durationMs: (rec.finishedAt as Long) - ((rec.startedAt ?: rec.finishedAt) as Long)])
             }
             return true
         } finally {
@@ -4930,7 +4934,7 @@ def _runMrtrSliceBody(Map job = [:]) {
         mcpLog("error", "mrtr", "Detached write worker failed for ${rec.leafTool}: ${workerErr.message}")
         def failure = _mrtrFailureWithLedger(rec, rec.leafTool, "Tool error: ${workerErr.message}".toString())
         _mrtrCleanupRecord(rec)
-        _mrtrStoreTerminalOrLog(stateId, rec, claim, failure, rec.leafTool)
+        _mrtrStoreTerminalOrLog(stateId, rec, claim, failure, rec.leafTool, _threwOutcome(workerErr))
     } finally {
         _keepRequestSettings(null)
         mrtrWorkerSliceStartedAt = previousWorkerStart
@@ -4967,7 +4971,12 @@ def _mrtrAutoContinueDelaySeconds() { 5 }
 // Records outlive completion by ten minutes, so this covers the recent past, newest first.
 def _mrtrRecentOperations(int limit = 10) {
     Map stored
-    synchronized (WRITE_RESERVATION_LOCK) { stored = [:] + _writeStateMapLocked("mrtrRequests") }
+    long at = now()
+    synchronized (WRITE_RESERVATION_LOCK) {
+        // An expired record stays in memory until the next write sweeps it; it is no longer a recent write.
+        stored = _writeStateMapLocked("mrtrRequests").findAll { k, v -> v instanceof Map &&
+            (v.expiresAt == null || (v.expiresAt as Long) > at || (v.status == "active" && _writeExecutionLiveLocked(v.claimId))) }
+    }
     List rows = []
     stored.each { k, v ->
         if (!(v instanceof Map)) return
@@ -5122,7 +5131,7 @@ def _runMrtrAutoContinueBody(Map job = [:]) {
         mcpLog("error", "mrtr", "Server-side continuation of ${leaf} failed: ${e.message}")
         def failure = _mrtrFailureWithLedger(rec, leaf, "Tool error: ${e.message}".toString())
         _mrtrCleanupRecord(rec)
-        _mrtrStoreTerminalOrLog(stateId, rec, claim, failure, leaf)
+        _mrtrStoreTerminalOrLog(stateId, rec, claim, failure, leaf, _threwOutcome(e))
     } catch (Error fatal) {
         _mrtrSettleFatal(stateId, rec, claim, fatal)
         throw fatal
@@ -5145,8 +5154,8 @@ private void _mrtrLogBackgroundCommit(String stateId, Map rec, Map completion) {
 
 // The detached and server-side paths have no caller to hand a failure to; if the record
 // was lost as well, the hub log is the only place the failure can still be found.
-private void _mrtrStoreTerminalOrLog(String stateId, Map rec, Map claim, Map failure, leafTool) {
-    if (!_mrtrStoreTerminal(stateId, rec, claim, failure, true)) {
+private void _mrtrStoreTerminalOrLog(String stateId, Map rec, Map claim, Map failure, leafTool, Map auditOutcome = null) {
+    if (!_mrtrStoreTerminal(stateId, rec, claim, failure, true, auditOutcome)) {
         mcpLog("error", "mrtr", "${leafTool} failure could not be stored for its requestState; a continuation " +
             "will report expiry instead: ${failure.error ?: failure.__deviceValidation}")
     }
@@ -12031,7 +12040,7 @@ The radio firmware-flash `action` values (the bullet above summarizes these as "
 - `success:false` with the hub's error (for example a compile error) means nothing was saved. Fix the source and retry.
 - hub_create_driver: send driver creates one at a time, waiting for one to finish before sending the next. To create several, use `installs[]`, which runs its entries in order.
 - `success:false` saying the install is unverified, or that the request failed: the outcome is unknown. Check hub_list_apps(scope='types'), hub_list_drivers or hub_list_libraries before retrying, because saving the same definition again creates a duplicate at a new id.
-- hub_create_driver bulk mode: `installs=[{source|sourceFile|importUrl}, ...]`, which cannot be combined with the single-item fields. Items run in order and continue past failures. Each item reports its own `driverId`, `success`, `version` and `error`, and the top-level `success` is true only when every item succeeded. An entry with an unknown key is refused alone, before anything is saved for it. A 2026-07-28 client continues a long batch automatically, up to 8 continuation slices; one still unfinished then ends in `continuation_limit`, which names what did not run. On a 2025-11-25 client a call that stops at the time budget returns `status:"in_progress"` with `installsRemaining`; send only those again.
+- hub_create_driver bulk mode: `installs=[{source|sourceFile|importUrl}, ...]`, which cannot be combined with the single-item fields. Items run in order and continue past failures. Each item reports its own `driverId`, `success`, `version` and `error`, and the top-level `success` is true only when every item succeeded, with `partial: true` when some did and some did not. An entry with an unknown key is refused alone, before anything is saved for it. A 2026-07-28 client continues a long batch automatically, up to 8 continuation slices; one still unfinished then ends in `continuation_limit`, which names what did not run. On a 2025-11-25 client a call that stops at the time budget returns `status:"in_progress"` with `installsRemaining`; send only those again.
 - Slow writes: a 2026-07-28 client continues every call automatically and can replay its retained terminal response. A 2025-11-25 client can lose the response on a transport drop while the hub still commits the write, so check the list tool before retrying. See the slow_ops section.
 
 
@@ -12047,7 +12056,7 @@ Every tool except the frozen custom-rule tools rejects arguments outside its sch
 
 Use it when a read-modify-write spans turns, or when another agent may edit the same code. The source backup is still taken on a conflict. It is not taken in importUrl mode (the item's history lives where that URL is published); inline source and sourceFile updates keep it.
 
-hub_update_driver bulk mode: `updates=[{driverId, sourceFile|source|importUrl|resave, expectedVersion?}, ...]`. It cannot be combined with the single-driver fields, including a top-level `expectedVersion`. Items run in order and continue past failures. A lock mismatch on one item gives that item `conflict:true`, and a thrown error gives `error` plus `errorClass`. The top-level `success` is true only when every item succeeded. A 2026-07-28 client continues a long batch automatically, up to 8 continuation slices; one still unfinished then ends in `continuation_limit`, which names what did not run. On a 2025-11-25 client a call that stops at the time budget returns `status:"in_progress"` with `updatesRemaining`; send only those again, in the same order.
+hub_update_driver bulk mode: `updates=[{driverId, sourceFile|source|importUrl|resave, expectedVersion?}, ...]`. It cannot be combined with the single-driver fields, including a top-level `expectedVersion`. Items run in order and continue past failures. A lock mismatch on one item gives that item `conflict:true`, and a thrown error gives `error` plus `errorClass`. The top-level `success` is true only when every item succeeded, with `partial: true` when some did and some did not. A 2026-07-28 client continues a long batch automatically, up to 8 continuation slices; one still unfinished then ends in `continuation_limit`, which names what did not run. On a 2025-11-25 client a call that stops at the time budget returns `status:"in_progress"` with `updatesRemaining`; send only those again, in the same order.
 
 ### hub_update_app / hub_update_driver / hub_update_library — source modes and large sources
 

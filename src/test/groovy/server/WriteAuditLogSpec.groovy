@@ -135,6 +135,7 @@ class WriteAuditLogSpec extends ToolSpecBase {
         'isError'               | 'failed'    | { Map a -> [isError: true, error: 'x'] }
         'failed after applying' | 'partial'   | { Map a -> [success: false, error: 'x', applied: ['darkMode']] }
         'validation throw'      | 'failed'    | { Map a -> throw new IllegalArgumentException('name is required') }
+        'runtime throw'         | 'unknown'   | { Map a -> throw new IllegalStateException('hub said no') }
         'outcomeUnknown'        | 'unknown'   | { Map a -> [success: false, outcomeUnknown: true, error: 'x'] }
         'state readback error'  | 'unknown'   | { Map a -> [success: true, stateError: 'readback timed out'] }
     }
