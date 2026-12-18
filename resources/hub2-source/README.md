@@ -707,3 +707,7 @@ pause/resume naming collision.
 - Rule Machine registers no subscription or scheduled job for some triggers: Local or Cloud End Point,
   Private Boolean, "Rule paused", and a trigger listed in `state.disabledTriggers`. A write therefore relies on
   Rule Machine's own verdict (`broken()` false; installed after a create), not on a subscription count.
+- A Local or Cloud End Point trigger stores only `tCapab<N>`. The caller picks the verb by adding it to the URL
+  after `/trigger`, before `?access_token=`: `/runRuleAct=<id>&<id>`, `/stopRuleAct=…`, `/getRuleList`,
+  `/setHubVariable=<name>:<value>`, `/setHubVariableEncoded=…`, or a bare string that sets `%value%`
+  (Hubitat's Rule Machine docs, "Using Rule Machine from HTTP requests").
