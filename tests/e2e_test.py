@@ -7987,7 +7987,17 @@ def updated() {}
     iconUrl: "", iconX2Url: "")
 
 preferences {
-    page(name: "mainPage", title: "Own name", install: true, uninstall: true) {
+    page(name: "mainPage")
+    page(name: "second")
+}
+
+def mainPage() {
+    // The first render after a Done that saved note "fail" throws, so the update's read-back fails.
+    if (state.failUntil && now() < state.failUntil) {
+        state.remove("failUntil")
+        throw new IllegalStateException("main page broke")
+    }
+    dynamicPage(name: "mainPage", title: "Own name", install: true, uninstall: true) {
         section {
             input "note", "text", title: "Note", required: false
             label title: "Name", required: false
@@ -7995,7 +8005,6 @@ preferences {
             href "second", title: "Second", page: "second"
         }
     }
-    page(name: "second")
 }
 
 def second() {
@@ -8004,7 +8013,10 @@ def second() {
 }
 
 def installed() {}
-def updated() { if (note == "self") app.updateLabel("Named self") }
+def updated() {
+    if (note == "self") app.updateLabel("Named self")
+    if (note == "fail") state.failUntil = now() + 15000
+}
 """
 
     @test("native_apps")
@@ -8116,6 +8128,20 @@ def updated() { if (note == "self") app.updateLabel("Named self") }
                 f"the failed link should keep the label report: {broken}"
             form = self._native_app_form(own_name, {"kind": "open"})
             assert lost or self._native_app_field(form, "label").get("value") == "Own Name Four", f"the failed link lost the name: {form['fields']}"
+            # So does an update whose read-back fails after its Done.
+            repaired_before = repairs()
+            unread = self._native_app("update", {"fields": {"note": "fail", "label": "Own Name Five", "mode[mode]": [mode_id]}}, own_name, refused=True)
+            lost = unread.get("fieldsNotLanded") == ["label"]
+            assert "reading it back failed" in str(unread.get("error")) and "main page broke" in str(unread.get("error")) \
+                and (unread.get("labelRestored") is True) == ("posted again on its own" in str(unread.get("note"))) \
+                and lost == ("put back the label" in str(unread.get("error"))) \
+                and (not repairs() - repaired_before or unread.get("labelRestored") is True or lost), \
+                f"the failed read-back should keep the label report: {unread}"
+            deadline = time.monotonic() + 30
+            while not self._native_app("form", {"steps": [{"kind": "open"}]}, own_name, tolerant=True).get("success") and time.monotonic() < deadline:
+                time.sleep(2)
+            form = self._native_app_form(own_name, {"kind": "open"})
+            assert lost or self._native_app_field(form, "label").get("value") == "Own Name Five", f"the failed read-back lost the name: {form['fields']}"
             # An app that names itself in updated() keeps that name over the old one posted with the modes.
             saved = self._native_app("update", {"fields": {"note": "self", "mode[mode]": []}}, own_name)
             assert saved.get("success") is True, f"a self-naming app's mode write: {saved}"

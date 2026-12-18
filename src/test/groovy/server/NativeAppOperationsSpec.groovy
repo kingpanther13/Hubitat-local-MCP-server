@@ -1668,6 +1668,35 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'not landing' | false
     }
 
+    @Unroll
+    def 'an update whose Done fails after its mode write still reports the label check: #label'() {
+        given:
+        existing(75L, 'Group-2.1')
+        Map opts = [defaultFields: true, modeMap: ['1': 'Day', '2': 'Night']]
+        Map stale = page(75L, [], opts + [label: 'Old G'])
+        Map kept = page(75L, [], opts + [label: 'G'])
+        pages['/installedapp/configure/json/75'] = [page(75L, [], opts + [label: 'G'])]
+        pages['/installedapp/statusJson/75'] = [[installedApp: stale.app], [installedApp: (restored ? kept : stale).app]]
+        postFailure = { String path, Map body -> if (body._action_update == 'Done') throw new IllegalStateException('relay dropped') }
+
+        when:
+        def result = update(75L, [fields: ['mode[mode]': ['1']]])
+
+        then:
+        !result.success && result.partial == true
+        result.error.contains('relay dropped')
+        result.error.count('put back the label') == (restored ? 0 : 1)
+        result.labelRestored == (restored ? true : null)
+        result.fieldsNotLanded == (restored ? null : ['label'])
+        result.note.contains('the label was posted again on its own') == restored
+        result.note.contains('Some fields may already be saved')
+
+        where:
+        label         | restored
+        'restored'    | true
+        'not landing' | false
+    }
+
     def 'an update whose label check fails after the post still reports the defaults that post sent'() {
         given:
         existing(75L, 'Group-2.1')
