@@ -12,7 +12,7 @@ lane, and a local `./gradlew test` all validate against these bytes.
 
 | Path | Upstream path | Dialect | Covers |
 |---|---|---|---|
-| `2025-06-18/schema.json` | `schema/2025-06-18/schema.json` | draft-07 | The legacy era — `initialize`, `ping`/`EmptyResult`, legacy `tools/list` + `tools/call`, the JSON-RPC envelopes |
+| `2025-11-25/schema.json` | `schema/2025-11-25/schema.json` | 2020-12 | The legacy era (the one legacy revision the server serves) — `initialize`, `ping`/`EmptyResult`, legacy `tools/list` + `tools/call`, resources, the JSON-RPC envelopes |
 | `2026-07-28/schema.json` | `schema/2026-07-28/schema.json` | 2020-12 | The final 2026-07-28 revision — `server/discover`/`DiscoverResult`, `resultType`, the `ttlMs`/`cacheScope` cache hints, and the `-32020` / `-32022` error envelopes |
 
 The directory names mirror upstream's published revision directories. The modern schema is pinned
@@ -22,13 +22,13 @@ to the immutable `2026-07-28` tag rather than following the moving `schema/draft
 
 Source repository: <https://github.com/modelcontextprotocol/modelcontextprotocol>
 
-### `2025-06-18/schema.json`
+### `2025-11-25/schema.json`
 
-- URL: <https://raw.githubusercontent.com/modelcontextprotocol/modelcontextprotocol/35ccd9fd63501a68b733fe3ad9e187f62c7ac839/schema/2025-06-18/schema.json>
-- Last upstream commit touching the file: `35ccd9fd63501a68b733fe3ad9e187f62c7ac839` (2025-09-24, *"Clarify purpose of `maxTokens` param for sampling (#1538)"*)
-- Retrieved: 2026-07-26
-- 108236 bytes, `sha256 b3db8f1ca839bc5171ceb4ba013fdf240c5a8a13d4653bb1bdf21f94677aa220`
-- Declares `"$schema": "http://json-schema.org/draft-07/schema#"`; internal refs are `#/definitions/…`
+- URL: <https://raw.githubusercontent.com/modelcontextprotocol/modelcontextprotocol/c4c367f9f58296a7053f5c78a52fd02bfbb56a49/schema/2025-11-25/schema.json>
+- Last upstream commit touching the file: `c4c367f9f58296a7053f5c78a52fd02bfbb56a49` (2026-07-27, *"schema: fix 2025-11-25 NumberSchema min/max/default to number in generated JSON"*)
+- Retrieved: 2026-12-17
+- 174323 bytes, `sha256 268a5f82ba70fd7e4b6dc4aa1e64f116f74b4d0edcb69dc046829c79dd4e97e7`
+- Declares `"$schema": "https://json-schema.org/draft/2020-12/schema"`; internal refs are `#/$defs/…`
 
 ### `2026-07-28/schema.json`
 
@@ -55,8 +55,8 @@ new MCP revision.
 From the repo root:
 
 ```bash
-curl -sSfo src/test/resources/mcp-schema/2025-06-18/schema.json \
-  https://raw.githubusercontent.com/modelcontextprotocol/modelcontextprotocol/35ccd9fd63501a68b733fe3ad9e187f62c7ac839/schema/2025-06-18/schema.json
+curl -sSfo src/test/resources/mcp-schema/2025-11-25/schema.json \
+  https://raw.githubusercontent.com/modelcontextprotocol/modelcontextprotocol/c4c367f9f58296a7053f5c78a52fd02bfbb56a49/schema/2025-11-25/schema.json
 curl -sSfo src/test/resources/mcp-schema/2026-07-28/schema.json \
   https://raw.githubusercontent.com/modelcontextprotocol/modelcontextprotocol/2026-07-28/schema/2026-07-28/schema.json
 ```
@@ -82,18 +82,18 @@ schema — these files are never edited by hand.
 
 ## How the specs use them
 
-The MCP schemas are single documents keyed by type name, with **no root schema**: the legacy file
-has only `$schema` + `definitions`, the modern file only `$schema` + `$defs`. `McpSchemaValidator`
+The MCP schemas are single documents keyed by type name, with **no root schema**: each file has
+only `$schema` + `$defs`. `McpSchemaValidator`
 therefore splices a tiny wrapper document whose root is a `$ref` at the requested type and whose
 body is the vendored definitions map verbatim:
 
 ```json
-{ "$schema": "…", "$ref": "#/definitions/InitializeResult", "definitions": { … } }
+{ "$schema": "…", "$ref": "#/$defs/InitializeResult", "$defs": { … } }
 ```
 
 Every reference stays an internal JSON pointer, so nothing is resolved over the network. The
 validator also builds a **strict** variant that sets `additionalProperties: false` on one named
 definition — used to reproduce the MCP TypeScript SDK's `EmptyResultSchema` (`ResultSchema.strict()`),
 which rejects unknown keys and is what made a stray `resultType` on a legacy `ping` a client-side
-protocol error. Plain draft-07 can't express that on its own: the published `Result` carries
+protocol error. The published schema can't express that on its own: its `Result` carries
 `additionalProperties: {}` and accepts anything.

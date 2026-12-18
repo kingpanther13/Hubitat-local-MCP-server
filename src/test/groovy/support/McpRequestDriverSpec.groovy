@@ -72,7 +72,8 @@ class McpRequestDriverSpec extends ToolSpecBase {
 
         then:
         driver.scriptRequest.getJSON() == null
-        driver.scriptRequest.getHeaders() == [:]
+        // Back to the one header a negotiated 2025-11-25 client sends.
+        driver.scriptRequest.getHeaders() == ['Mcp-protocol-version': ['2025-11-25']]
         driver.lastRenderArgs == null
         driver.throwingRequest == null
         driver.throwingHeaders == null
@@ -104,7 +105,7 @@ class McpRequestDriverSpec extends ToolSpecBase {
         driver.pushHeaders(['Mcp-Method': [], 'Mcp-Name': ['a', 'b']])
 
         expect:
-        driver.scriptRequest.getHeaders() == ['Mcp-method': [], 'Mcp-name': ['a', 'b']]
+        driver.scriptRequest.getHeaders() == ['Mcp-protocol-version': ['2025-11-25'], 'Mcp-method': [], 'Mcp-name': ['a', 'b']]
     }
 
     @spock.lang.Unroll
@@ -155,7 +156,7 @@ class McpRequestDriverSpec extends ToolSpecBase {
         driver.pushHeaders(['Mcp-Method': 'ping'])
 
         then:
-        driver.scriptRequest.getHeaders() == ['Mcp-method': ['ping']]
+        driver.scriptRequest.getHeaders() == ['Mcp-protocol-version': ['2025-11-25'], 'Mcp-method': ['ping']]
         !driver.nullHeaders
         driver.throwingHeaders == null
     }
