@@ -2737,6 +2737,32 @@ class NativeFormsSpec extends ToolSpecBase {
         result.error.contains("could not be checked after its mode write (Hub timed out)")
     }
 
+    // A label repair's page error can quote a stored password, as a failed step's can.
+    def 'a label repair whose page error quotes a stored password is masked in the result and the log'() {
+        given:
+        model.defaultFields = true
+        model.modeMap = ['1': 'Day']
+        model.app.label = 'G'
+        assert open().success
+        script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30, boolean retry = false ->
+            calls << [path: path, query: query]
+            JsonOutput.toJson(path == '/installedapp/statusJson/42' ? [installedApp: [id: 42, version: 4, label: 'Old'],
+                appSettings: [[name: 'brokerPw', type: 'password', value: 'R18SECRETPW']], appState: [], eventSubscriptions: [], scheduledJobs: []] :
+                path == '/device/listJson' ? devices : model)
+        }
+        replies.addAll([[status: 200, data: JsonOutput.toJson([app: [id: 42, version: 4, label: 'G'], configPage: [name: 'edit', sections: []]])],
+            [status: 200, data: JsonOutput.toJson([configPage: [name: 'edit', error: 'For input string: "R18SECRETPW"', sections: []]])]])
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+        when:
+        def result = submit(['mode[mode]': ['1']])
+        then:
+        !result.success && result.fieldsNotLanded == ['label']
+        result.error.contains('For input string: "***redacted (password)***"')
+        !result.toString().contains('R18SECRETPW') && !records.toString().contains('R18SECRETPW')
+        records.any { it.level == 'error' && it.message.contains('***redacted (password)***') }
+    }
+
     def 'a kept page is stored compactly and restored as the page it was read from'() {
         given:
         model.defaultFields = true
