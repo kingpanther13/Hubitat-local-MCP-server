@@ -16261,6 +16261,10 @@ def updated() {}
             # A value ending in a backslash does not hide the next row; a date under a code label survives.
             '[{"name":"pin","value":"ab\\\\"},{"name":"lockCode","value":"4839213"}] next53\n'
             "lockCodes:\n2026-12-15 08:00 jammed next54\n"
+            # A lone carriage return breaks a line like a newline does.
+            "lockCodes:\rab4839214 next55\n"
+            "lock codes:\r4839215\r4839216\rnext56\n"
+            "pin: 4839217,\r4839218 next57\n"
             "https://h.example/y?auth=fakeLetters&mode=on\n"
             "statusCode: 404\n"
             '{\n  "name": "lockCodes",\n  "dataType": "JSON_OBJECT",\n  "value": "fake28Code"\n}\n'
@@ -16372,6 +16376,7 @@ def updated() {}
                          '{"passcode":<redacted>} next51', "lock codes: <redacted> next52",
                          '{"name":"lockCode","value":"<redacted>"}] next53',
                          "lockCodes:\n2026-12-15 08:00 jammed next54",
+                         "next55", "next56", "next57",
                          'pin="<redacted>"', "y?auth=<redacted>&mode=on", "rtsp://e2e:<redacted>@192.0.2.5/stream",
                          "rtsp://e2e:<redacted>@cam/x", '{"userPin":"<redacted>"}', "alarmCode=<redacted>",
                          '"parameters":[1,"<redacted>","E2E guest"]', "setCode(2, <redacted>, E2E guest)",
@@ -16403,7 +16408,8 @@ def updated() {}
                        "fake38x9", "fake39x9", "4839201", "4839202", "4839203", "4839204",
                        "4839205", "4839206", "4839207", "4839208", "4839209",
                        "4839210", "4839211", "fake48x", "fake49x", "fake50x",
-                       "fake51x", "4839212", "fake52x", "4839213"):
+                       "fake51x", "4839212", "fake52x", "4839213", "4839214",
+                       "4839215", "4839216", "4839217", "4839218"):
             assert leaked not in report, (
                 f"credential {leaked!r} survived into the private-mode report: {report!r}")
 

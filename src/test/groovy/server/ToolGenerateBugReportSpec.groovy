@@ -2370,6 +2370,8 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'lockCodes:\n2026-12-15 08:00 jammed',
             'lock codes:\n08:00 jammed',
             'lock codes:\n12/15/2026 jammed',
+            'lock codes:\r08:00 jammed',
+            'lockCodes:\rnothing was returned',
             'status  code: 404',
             '{"countryCode":"44"}',
             '{"code": 404}',
@@ -2660,6 +2662,9 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'value on the next line' | 'lockCodes:\n  1234,5678 tail'                                                           | ['1234', '5678']         | 'lockCodes:\n  <redacted> tail'
         'value under a spaced key'    | 'lock codes:\n  1234,5678 tail'                              | ['1234', '5678']         | 'lock codes:\n  <redacted> tail'
         'value under a hyphened key'  | 'lock-codes:\n  1234,5678 tail'                              | ['1234', '5678']         | 'lock-codes:\n  <redacted> tail'
+        'value after a lone CR'       | 'lockCodes:\rabc123 tail'                                   | ['abc123']               | 'lockCodes:\r<redacted> tail'
+        'spaced key, lone CR'         | 'lock codes:\r1234,5678 tail'                               | ['1234', '5678']         | 'lock codes:\r<redacted> tail'
+        'hyphened key, lone CR'       | 'lock-codes:\r1234,5678 tail'                               | ['1234', '5678']         | 'lock-codes:\r<redacted> tail'
         'two spaces in the key'       | 'lock  codes: {"1":{"code":"1234"}} tail'                    | ['1234']                 | 'lock  codes: <redacted> tail'
         'key as words'   | 'lock codes: {"1":{"name":"Front","code":"1234"}} tail'                                           | ['1234', 'Front']        | 'lock codes: <redacted> tail'
         'code elsewhere' | 'lockCodes: {"1":{"code":"7890"}} and the reply {"code": 404}'                                         | ['7890']                 | 'lockCodes: <redacted> and the reply {"code": 404}'
@@ -2678,6 +2683,8 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'lock codes:\n1234\n5678\ntail'                      | 'lock codes:\n<redacted>\ntail'
         'lock codes:\n- 1234\n- 5678\ntail'                  | 'lock codes:\n<redacted>\ntail'
         'lock codes:\n1. 1234\n2. 5678\n3. Reboot'           | 'lock codes:\n<redacted>\n3. Reboot'
+        'lock codes:\r1234\r5678\rtail'                      | 'lock codes:\r<redacted>\rtail'
+        'pin: 1234,\r5678 tail'                              | 'pin: <redacted> tail'
         'lockCodes: 1: 1234, 2: 5678 tail'                   | 'lockCodes: <redacted> tail'
         'user codes: 1=1234, 2=5678 tail'                    | 'user codes: <redacted> tail'
         'pin:\n1234, 5678 tail'                              | 'pin:\n<redacted> tail'
