@@ -138,6 +138,8 @@ tasks.named('compileTestGroovy') { dependsOn importSpecs }
 
 test {
     useJUnitPlatform()
+    // Specs load these at run time; undeclared, a library edit leaves tests up to date.
+    inputs.files(fileTree(repoRoot) { include '*.groovy', 'libraries/*.groovy' })
     // The sandbox loads `new File('hubitat-mcp-server.groovy')` / rule.groovy by RELATIVE path, so
     // the forked test JVM must run from the repo root, not this isolated project dir.
     workingDir = repoRoot
@@ -145,6 +147,8 @@ test {
     // hubitat.helper.RMUtils / .NetworkUtils — concurrent install/uninstall would race. (The
     // CURRENT_FEATURE static hand-off in the lane HarnessSpec/RuleHarnessSpec also depends on this.)
     maxParallelForks = 1
+    // As in the root build.
+    maxHeapSize = '1g'
     // Forward the same harness-debug flags the root build does, so this lane can exercise the
     // metaClass dual-wipe (HarnessSpec.checkMetaClassClean) and the gateway-toggle path under
     // Groovy 2.5 too. The workflow runs this lane with -PharnessStrictMetaClass=true.

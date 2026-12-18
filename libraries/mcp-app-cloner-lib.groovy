@@ -949,16 +949,17 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
     // The copy replaces the old rule only once it matches the backup: same triggers and actions, not broken.
     String mismatch = _rmNativeCopyMismatch(newId, snapshot)
     if (mismatch) {
-        def dropped
-        try { dropped = toolDeleteNativeApp([appId: newId, force: true, confirm: true])?.success == true } catch (Exception dropExc) {
+        // A setting the backup left out can leave the copy broken; with no original to fall back on, it is kept to be completed.
+        String leftOut = _rmRedactedSettings(snapshot).join(', ')
+        boolean keep = leftOut && !exists && mismatch.endsWith('broken')
+        def dropped = false
+        if (!keep) try { dropped = toolDeleteNativeApp([appId: newId, force: true, confirm: true])?.success == true } catch (Exception dropExc) {
             mcpLog("warn", "rm-native", "Restore of app ${savedId}: deleting the mismatched copy ${newId} threw (${dropExc.message})")
-            dropped = false
         }
         def failed = [success: false, type: "rm-rule", ruleId: savedId, originalRuleId: savedId, restoredVia: "nativeImport", backupFile: fileName,
-                      error: "The App Cloner copy of the backup does not match it: ${mismatch}.".toString(),
-                      note: ((dropped ? "The copy was deleted" : "The copy is app ${newId}, left disabled; delete it with hub_delete_native_app") +
-                          (exists ? ", and rule ${savedId} was not changed." : ".") +
-                          (exists ? " Pass preserveRuleId:true to restore by settings replay instead." : "")).toString()]
+                      error: "The App Cloner copy of the backup does not match it: ${mismatch}.${leftOut ? " The backup does not hold the value of ${leftOut}, which can be why." : ''}".toString(),
+                      note: (keep ? "The copy is app ${newId}, left disabled. To complete it, enable it with hub_set_app_disabled(disabled=false), which also lets its triggers run, set ${leftOut} (a setting's number is its action's id) with hub_set_rule(operation:'form') from page selectActions or in the Hubitat UI (operation:'update' refuses a broken rule), then check its health with hub_get_rule. Do not retry the restore, which would create another copy." : (dropped ? "The copy was deleted" : "The copy is app ${newId}, left disabled; delete it with hub_delete_native_app") +
+                          (exists ? ", and rule ${savedId} was not changed. Pass preserveRuleId:true to restore by settings replay instead." : ".")).toString()]
         if (!dropped) { failed.partial = true; failed.importedAppId = newId }
         return failed
     }
@@ -1058,12 +1059,12 @@ void _rmRecordNativeRestore(String backupKey, Integer newId, boolean keepDisable
     }
 }
 
-// The live typed settings without the password rows a snapshot never stored.
+// The live typed settings without the secret rows a snapshot never stored.
 private List _rmUnredactedSettings(Long id, List redacted) {
     _rmNativeCurrentSettings(id).findAll { !(it.name in redacted) }
 }
 
-// Password-typed settings a snapshot left out; empty for snapshots taken before redaction.
+// The secret settings a snapshot left out (an older one also lists valToken.<n>); empty for one taken before redaction.
 private List _rmRedactedSettings(Map snapshot) {
     snapshot?.redactedSettings instanceof List ? snapshot.redactedSettings.collect { it.toString() } : []
 }
