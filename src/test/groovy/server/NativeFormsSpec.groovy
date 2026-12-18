@@ -1176,22 +1176,28 @@ class NativeFormsSpec extends ToolSpecBase {
     }
 
     @Unroll
-    def 'a link that fails after a lost label still reports the label: #error'() {
+    def 'a link that fails after a #outcome label still reports the label: #error'() {
         given:
         ownNameFields()
         String link = open().controls.find { it.kind == 'href' }.controlId
-        labelStored('Porch', ['My App', 'My App', 'My App'])
+        labelStored('Porch', stored)
         replies << failure
         when:
         def result = submit(['mode[mode]': ['1']], link)
         then:
         !result.success
         result.error.contains(error)
-        result.error.contains("put back the label 'My App'")
+        result.error.contains("put back the label 'My App'") == (outcome == 'lost')
+        result.error.count("put back the label") == (outcome == 'lost' ? 1 : 0)
+        result.fieldsNotLanded == (outcome == 'lost' ? ['label'] : null)
+        result.labelRestored == (outcome == 'restored' ? true : null)
+        (result.note?.contains('the label was posted again on its own') == true) == (outcome == 'restored')
         where:
-        error                              | failure
-        'Native form rejected the request' | [status: 200, data: JsonOutput.toJson([status: 'error'])]
-        'Read timed out'                   | { -> throw new SocketTimeoutException('Read timed out') }
+        outcome    | error                              | stored                         | failure
+        'lost'     | 'Native form rejected the request' | ['My App', 'My App', 'My App'] | [status: 200, data: JsonOutput.toJson([status: 'error'])]
+        'lost'     | 'Read timed out'                   | ['My App', 'My App', 'My App'] | { -> throw new SocketTimeoutException('Read timed out') }
+        'restored' | 'Native form rejected the request' | ['My App', 'Porch']            | [status: 200, data: JsonOutput.toJson([status: 'error'])]
+        'restored' | 'Read timed out'                   | ['My App', 'Porch']            | { -> throw new SocketTimeoutException('Read timed out') }
     }
 
     @Unroll

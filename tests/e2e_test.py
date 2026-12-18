@@ -7995,7 +7995,12 @@ preferences {
             href "second", title: "Second", page: "second"
         }
     }
-    page(name: "second", title: "Second") { section { paragraph "second" } }
+    page(name: "second")
+}
+
+def second() {
+    if (note == "break") throw new IllegalStateException("second page broke")
+    dynamicPage(name: "second", title: "Second") { section { paragraph "second" } }
 }
 
 def installed() {}
@@ -8093,6 +8098,24 @@ def updated() { if (note == "self") app.updateLabel("Named self") }
             form = self._native_app_form(own_name, {"kind": "open"})
             assert self._native_app_field(form, "label").get("value") == "Own Name Three" \
                 and self._native_app_field(form, "mode[mode]").get("value") == [mode_id], f"the link lost the name or the modes: {form['fields']}"
+            # A link that fails after its mode write still reports what the label check did, as a link that works does.
+            # The server logs each repair at warn, so where the MCP log keeps warnings the reply must report one it shows.
+            def repairs() -> set:
+                logs = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {
+                    "mode": "mcp", "pattern": f"App {own_name}: the hub's mode write left the label", "limit": 100}})
+                return {(e.get("timestamp"), e.get("message")) for e in logs.get("entries") or []}
+
+            repaired_before = repairs()
+            broken = self._native_app("form", {"steps": [self._native_app_step(
+                form, {"note": "break", "label": "Own Name Four", "mode[mode]": []}, self._rm_control(form, kind="href"))]}, own_name, refused=True)
+            lost = broken.get("fieldsNotLanded") == ["label"]
+            assert "second page broke" in str(broken.get("error")) \
+                and (broken.get("labelRestored") is True) == ("posted again on its own" in str(broken.get("note"))) \
+                and lost == ("put back the label" in str(broken.get("error"))) \
+                and (not repairs() - repaired_before or broken.get("labelRestored") is True or lost), \
+                f"the failed link should keep the label report: {broken}"
+            form = self._native_app_form(own_name, {"kind": "open"})
+            assert lost or self._native_app_field(form, "label").get("value") == "Own Name Four", f"the failed link lost the name: {form['fields']}"
             # An app that names itself in updated() keeps that name over the old one posted with the modes.
             saved = self._native_app("update", {"fields": {"note": "self", "mode[mode]": []}}, own_name)
             assert saved.get("success") is True, f"a self-naming app's mode write: {saved}"

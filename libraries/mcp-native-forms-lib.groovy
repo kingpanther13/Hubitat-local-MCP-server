@@ -921,8 +921,8 @@ private Map _nfExecute(Long id, Map plan) {
             Map pressed
             try { pressed = _nfExecute(id, plan + [body: body, relabel: null]) }
             catch (Exception failed) {
-                // A timeout or HTTP error loses the label report as a refused page does.
-                if (!saved.labelLost) throw failed
+                // A caller that keeps labelSeen reports the label beside the failure; for any other, the error says it.
+                if (!saved.labelLost || plan.labelSeen instanceof Map) throw failed
                 throw new IllegalStateException("${failed.message ?: failed} ${_nfLabelLostError(saved.labelLost)}".toString(), failed)
             }
             return saved.findAll { k, v -> k in ['labelRestored', 'labelLost'] } + pressed
@@ -932,7 +932,9 @@ private Map _nfExecute(Long id, Map plan) {
         if (control.params != null) body["params_for${control.name}".toString()] = _nfEncode(groovy.json.JsonOutput.toJson(control.params))
     }
     Map model = _nfPost('/installedapp/update/json', body, plan)
-    [model: model, posted: true] + (plan.relabel ? _nfRelabel(id, plan, model) : [:])
+    Map label = plan.relabel ? _nfRelabel(id, plan, model) : [:]
+    if (plan.labelSeen instanceof Map) plan.labelSeen.putAll(label.findAll { k, v -> k in ['labelRestored', 'labelLost'] })
+    [model: model, posted: true] + label
 }
 
 // _nfExecute, adding the plan's defaults reports to posted and rejected once the hub took its page post, even when
@@ -1042,6 +1044,8 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
     Long createdId = null
     Map navigation = null
     Map labelOutcome = [:]
+    // The label outcome of the submit in progress, filled before its Done, Next or link is sent.
+    Map stepLabel = [:]
     Map context = _nfKept(NATIVE_FORM_CONTEXTS[key])
     Map backup = null
     Map pageLock = null
@@ -1074,12 +1078,13 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 // A submit that writes can change what any caller's page of this app shows; this caller's page is kept
                 // again below. A link to another app writes nothing here.
                 if (plan.control?.kind != 'local_app') _nfForgetApp(id, true)
-                Map answer = _nfRun(id, plan + [lock: pageLock, locals: _rmIsEditableRuleType(nativeApp?.appType?.namespace, nativeApp?.appType?.name)], defaultsPosted, defaultsNotPosted)
+                stepLabel = [:]
+                Map answer = _nfRun(id, plan + [lock: pageLock, locals: _rmIsEditableRuleType(nativeApp?.appType?.namespace, nativeApp?.appType?.name), labelSeen: stepLabel], defaultsPosted, defaultsNotPosted)
                 model = answer.model
                 if (answer.navigation) navigation = answer.navigation
                 if (answer.createdId != null) createdId = answer.createdId
                 if (answer.createdMismatch) throw new IllegalStateException(answer.createdMismatch)
-                if (answer.labelRestored || answer.labelLost) labelOutcome = answer.findAll { k, v -> k in ['labelRestored', 'labelLost'] }
+                if (stepLabel) labelOutcome = stepLabel
             }
             if (!navigation) navigation = _nfNavigation(id, model)
             if (model.location || navigation) {
@@ -1122,8 +1127,8 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
             error = "The form failed, and its error text could not be masked (${unmasked.class.name}), so it is left out.".toString()
         }
         _nfLogFailure("${toolName} form failed for app ${id}: ${error}".toString(), failure, mask)
-        // What an earlier step did to the label, kept beside the failure's own error and note.
-        Map labelled = _nfLabelReport(labelOutcome)
+        // What this or an earlier step did to the label, kept beside the failure's own error and note.
+        Map labelled = _nfLabelReport(stepLabel ?: labelOutcome)
         String note = ([unread ? _nfUncheckedNote(unread) : null, labelled.note] - null).join(' ')
         if (labelled.error) labelled.error = ([error, labelled.error] - null).join(' ')
         _nfFitPageless([success: false, (idKey): id, partial: attempted, completed: completed, error: error,
