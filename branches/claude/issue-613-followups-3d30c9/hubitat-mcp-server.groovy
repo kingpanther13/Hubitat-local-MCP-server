@@ -6334,7 +6334,7 @@ private String _bugReportScrubSecrets(String text) {
         String flat = /(?:(?<!\\)"[^"\\]*+(?:\\[\s\S][^"\\]*+)*+"|(?<!\\)\\"(?:\\{4}|\\{3}"|(?!\\")[^\n])*+\\"|\\{3}"(?:\\{8}|\\{7}"|(?!\\{3}")[^\n])*+\\{3}"|\\"(?:(?!\\")[^\n])*+\\"|\\"|(?<=[\[{:, ])'[^'\n]*+'(?=[ \t]*[,:\]}])|[^\[\]{}"])/
         String inner = /[\[{](?:${flat}|[\[{]${flat}*+[\]}])*+[\]}]/
         out = out.replaceAll(/${lockCodesKey}(?:[\[{](?:${flat}|${inner})*+[\]}]|\{(?:[^}]*+\})*+(?:(?<!\})[\s\S]*+)?|\[(?:[^\]]*+\])*+(?:(?<!\])[\s\S]*+)?)/, '$1<redacted>')
-        out = out.replaceAll(/(?i)${start}((?:lock_?codes\\*["']?[ \t]*[:=][ \t]*|lock${gap}codes\\*["']?[ \t]*[:=][ \t]*+(?:\r?\n\s*+(?!\d++[.:\/-]\d))?+(?!\d{1,9}[.)](?!\S))(?=\S{0,64}?\d)))${notFlag}(?![\[{"'\\]|<redacted>)\S++/, '$1<redacted>')
+        out = out.replaceAll(/(?i)${start}((?:lock_?codes\\*["']?[ \t]*[:=][ \t]*|lock${gap}codes\\*["']?[ \t]*[:=][ \t]*+(?:(?:\r\n?|\n)\s*+(?!\d++[.:\/-]\d))?+(?!\d{1,9}[.)](?!\S))(?=\S{0,64}?\d)))${notFlag}(?![\[{"'\\]|<redacted>)\S++/, '$1<redacted>')
         String codeKeys = /[a-z0-9]*?${codeWords}${gap}(?:codes?|pins?(?:_?codes?)?)|(?-i:[a-zA-Z][a-zA-Z0-9]*(?:Pin|(?<=[a-z0-9])PIN))(?:_?codes?|s)?/
         String rowName = /(?:pins?(?:${gap}codes?)?|pass${gap}codes?|password|passwd|pwd|${codeKeys}|[a-z0-9][a-z0-9_]*_pins?)/
         String rowValue = /(?:(\2")(?:\2\\(?:\2\\|\2"|[^\\"\n])|(?!\2")[^\n])*+(\2")?|[^\s,}\]\\"]++)/
@@ -6385,8 +6385,8 @@ private String _bugReportScrubSecrets(String text) {
         String codeMark = /(?:[-*+][ \t]++|\d{1,3}(?:[.)](?=[ \t])|[:=])[ \t]*+)/
         String joiner = /[ \t]*+(?:[,;&]|and\b)[ \t]*+/
         out = out.replaceAll(/${lockCodesKey}${codeMark}${codeNumber}/, '$1<redacted>')
-        out = out.replaceAll(/${lockCodesKey}<redacted>(?:(?:${joiner}|[ \t]*+)(?:\r?\n[ \t]*+)?+${codeMark}?+${codeNumber})++/, '$1<redacted>')
-        out = out.replaceAll(/(?i)${pinName}(\\?["']?[ \t]*[:=]\s*+<redacted>)(?:${joiner}(?:\r?\n[ \t]*+)?+${codeNumber})++/, '$1$2')
+        out = out.replaceAll(/${lockCodesKey}<redacted>(?:(?:${joiner}|[ \t]*+)(?:(?:\r\n?|\n)[ \t]*+)?+${codeMark}?+${codeNumber})++/, '$1<redacted>')
+        out = out.replaceAll(/(?i)${pinName}(\\?["']?[ \t]*[:=]\s*+<redacted>)(?:${joiner}(?:(?:\r\n?|\n)[ \t]*+)?+${codeNumber})++/, '$1$2')
         out = out.replaceAll(/(?i)((?:Proxy-)?Authorization:[ \t]*(?:Bearer|Basic|Digest|Token)[ \t]+)[^\s"']+/, '$1<redacted>')
         out = out.replaceAll(/(?i)((?:Proxy-)?Authorization:[ \t]*)(?!(?:Bearer|Basic|Digest|Token)\b)[^\s"']+/, '$1<redacted>')
         out = out.replaceAll(/(?i)((?:Set-)?Cookie:[ \t]*)[^"'\r\n]+/, '$1<redacted>')
