@@ -11782,7 +11782,7 @@ def _guideSectionForTool(toolName) {
 def _reactiveBpsWarning(toolName, args, errorText) {
     def txt = (errorText ?: '').toString()
     if (txt.contains('get_tool_guide')) return null
-    if (txt =~ /(?i)tools are disabled|Developer Mode tools are disabled|disabled in Advanced settings|^Mandatory best-practice/) return null
+    if (txt =~ /(?i)tools are disabled|Developer Mode tools are disabled|disabled in Advanced settings|^Mandatory best-practice|legacy custom rule engine, which is off/) return null
     // Gateway-ENVELOPE errors: the sub-tool never ran (handleGateway rejected the call before
     // dispatch), so the resolved sub-tool's section is irrelevant -- the caller must fix the
     // gateway call, not read the tool guide. Stay quiet, same as the config refusals above.

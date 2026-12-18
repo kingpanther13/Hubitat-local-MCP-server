@@ -18658,6 +18658,9 @@ def updated() {}
             assert not leaked, f"legacy tools listed while the engine is off: {leaked}"
             stale = refusal("hub_manage_custom_rules", {"tool": "hub_get_custom_rule", "args": {}})
             assert "Enable Custom Rule Engine (legacy)" in stale, f"stale gateway call not refused: {stale[:300]}"
+            stale_read = refusal("hub_read_rules", {"tool": "hub_get_custom_rule", "args": {}})
+            assert "Enable Custom Rule Engine (legacy)" in stale_read and 'section="rules"' not in stale_read, \
+                f"stale legacy sub-tool call not refused cleanly: {stale_read[:300]}"
             variables = self.client.call_tool("hub_list_variables", {})
             assert "ruleVariables" not in variables and "totalRuleVariables" not in variables, \
                 f"rule-engine variables listed while the engine is off: {sorted(variables)}"
