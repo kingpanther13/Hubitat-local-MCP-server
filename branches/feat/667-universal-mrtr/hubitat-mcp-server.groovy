@@ -55,7 +55,6 @@ private String _effectiveBackupSetting(String key) {
 @groovy.transform.Field static final Set ITEM_BACKUP_LEGACY_PENDING = new java.util.HashSet()
 @groovy.transform.Field static final Map ITEM_BACKUP_LOCK_STATE = new java.util.HashMap()
 @groovy.transform.Field static final Map WRITE_STATE_CACHE = new java.util.HashMap()
-@groovy.transform.Field static final Set WRITE_STATE_DURABLE_MAPS = new java.util.HashSet()
 @groovy.transform.Field static volatile String TOOL_SEARCH_CORPUS_FP = null
 @groovy.transform.Field static final Map TOOL_SEARCH_INDEX = new java.util.HashMap()
 @groovy.transform.Field static final Map TOOL_METADATA_CACHE = new java.util.HashMap()
@@ -29806,7 +29805,7 @@ def handleToolsCall(msg) {
                         return _renderToolResult(msg.id, toolName, reactiveToolName, args, readResult, false)
                     }
                 } else {
-                    _mrtrValidateAccess(toolName, reactiveToolName, args, true, true)
+                    _mrtrValidateAccess(toolName, reactiveToolName, args, true)
                     if (leafName == "hub_create_backup") _requireCreateBackupConfirm(leafArgs)
                 }
                 Map audit = write ? _writeAuditContext(msg, toolName, reactiveToolName, args, "modern") : null
@@ -29858,7 +29857,7 @@ def handleToolsCall(msg) {
             } else if (_budgetAwareTools().contains(reactiveToolName?.toString())) {
                 executionArgs.__reqT0 = reqT0
             }
-            _mrtrValidateAccess(toolName, reactiveToolName, executionArgs, false, rec.read != true)
+            _mrtrValidateAccess(toolName, reactiveToolName, executionArgs, false)
             if (detached) {
                 Map scheduled = _mrtrScheduleSlice(stateId, rec, claim, executionArgs)
                 if (scheduled.accepted == true) {
@@ -29928,8 +29927,22 @@ def handleToolsCall(msg) {
             }
             return _renderToolResult(msg.id, toolName, reactiveToolName, args,
                 _mrtrMarkRejoined(failure, rejoined), true)
+        } catch (Error fatal) {
+            _mrtrSettleFatal(stateId, rec, claim, fatal)
+            throw fatal
         }
     }.call(null)
+}
+private void _mrtrSettleFatal(String stateId, Map rec, Map claim, Throwable fatal) {
+    try {
+        if (!(rec instanceof Map) || claim?.outcome != "claimed") return
+        synchronized (WRITE_RESERVATION_LOCK) { if (MRTR_WORK_ITEMS.get(claim.claimId?.toString()) != null) return }
+        def failure = _mrtrFailureWithLedger(rec, rec.leafTool,
+            "Tool error: the call ended on ${fatal.class.simpleName} before it produced a result. Read the target before repeating it.".toString())
+        failure.outcomeUnknown = true
+        _mrtrCleanupRecord(rec)
+        _mrtrStoreTerminalOrLog(stateId, rec, claim, failure, rec.leafTool)
+    } catch (Throwable ignored) { }
 }
 private Map _mrtrPendingResult(String stateId, boolean rejoined = false, leafTool = null, String reason = null) {
     Map pending = [resultType: "input_required", requestState: stateId]
@@ -30221,6 +30234,7 @@ private boolean _isActualWriteCall(outerToolName, leafToolName, args) {
     String leaf = leafToolName?.toString()
     if (!leaf) return false
     if (getGatewayConfig().containsKey(outer) && leaf == outer) return false
+    if (getGatewayConfig().containsKey(outer) && !getGatewayConfig()[outer].tools?.contains(leaf)) return false
     def leafArgs = (args instanceof Map) ? _mrtrLeafArguments(outer, leaf, args as Map) : null
     def safeArgs = (leafArgs instanceof Map) ? leafArgs : [:]
     if (leaf == "hub_get_metrics") return safeArgs.recordSnapshot == true
@@ -30248,10 +30262,7 @@ private Map _writeStateMapLocked(String stateKey) {
     if (cached instanceof Map) return cached
     def stored = _writeStateDurableRead(stateKey)
     Map loaded = [:]
-    if (stored instanceof Map) {
-        loaded = _mrtrCopyMap(stored as Map)
-        WRITE_STATE_DURABLE_MAPS.add(stateKey)
-    }
+    if (stored instanceof Map) loaded = _mrtrCopyMap(stored as Map)
     WRITE_STATE_CACHE.put(stateKey, loaded)
     return loaded
 }
@@ -30264,25 +30275,10 @@ private def _writeStateValueLocked(String stateKey) {
 }
 private void _writeStateSetLocked(String stateKey, value) {
     WRITE_STATE_CACHE.put(stateKey, value)
-    if (value instanceof Map && stateKey != "mrtrRequests") WRITE_STATE_DURABLE_MAPS.add(stateKey)
     _writeStateDurableWrite(stateKey, value)
-}
-private void _writeStatePutLocked(String stateKey, String entryId, Map rec) {
-    Map cached = _writeStateMapLocked(stateKey)
-    cached.put(entryId, rec)
-    if (!WRITE_STATE_DURABLE_MAPS.contains(stateKey)) {
-        _writeStateSetLocked(stateKey, cached)
-        return
-    }
-    try {
-        atomicState.updateMapValue(stateKey, entryId, rec)
-    } catch (Exception ignored) {
-        _writeStateDurableWrite(stateKey, cached)
-    }
 }
 private void _writeStateCacheInvalidate() {
     WRITE_STATE_CACHE.clear()
-    WRITE_STATE_DURABLE_MAPS.clear()
 }
 private boolean _packageMarkerHasTerminalEvidenceLocked(marker) {
     if (!(marker instanceof Map) || marker.requestId == null) return false
@@ -30439,6 +30435,7 @@ private Map _mrtrCheckpointArguments(Map executionArgs) {
 private Map _mrtrWithLeafArguments(Map rec, Map outerArgs, Map nextLeafArgs) {
     if (rec.outerTool?.toString() == rec.leafTool?.toString()) return nextLeafArgs
     def next = _mrtrCopyMap(outerArgs)
+    next.remove("__reqT0")
     next.args = nextLeafArgs
     return next
 }
@@ -30458,7 +30455,7 @@ private void _requireMaster(String toolName, Map gate) {
         throw new IllegalArgumentException("Write tools are disabled. Enable 'Write Tools' in MCP Rule Server app settings to use ${toolName}.")
     }
 }
-private void _mrtrValidateAccess(outerToolName, leafToolName, Map outerArgs, boolean checkKey = true, boolean write = true) {
+private void _mrtrValidateAccess(outerToolName, leafToolName, Map outerArgs, boolean checkKey = true) {
     String outer = outerToolName?.toString()
     String leaf = leafToolName?.toString()
     def leafArgs = _mrtrLeafArguments(outer, leaf, outerArgs)
@@ -31062,6 +31059,8 @@ private Map _mrtrCommitSlice(String stateId, Map rec, Map claim, Map executionAr
                 def merged = [:] + cappedAgg
                 _mrtrMergeAggregate(merged, merged.kind?.toString(), result)
                 capped.aggregate = merged
+                def rows = merged.results
+                if (!(rows instanceof List) || rows.any { it instanceof Map && it.success == true }) capped.partial = true
                 capped.note = "The completed slices remain committed. aggregate carries what " +
                     "each slice did" +
                     (merged.backup != null ? " and a rollback handle in aggregate.backup" : "") +
@@ -31378,7 +31377,7 @@ private void _mrtrRearmAutoContinue() {
     Map paused = [:]
     synchronized (WRITE_RESERVATION_LOCK) {
         _writeStateMapLocked("mrtrRequests").each { k, v ->
-            if (v instanceof Map && v.status == "active" && v.claimId == null) paused.put(k.toString(), [:] + (v as Map))
+            if (v instanceof Map && v.status == "active" && v.claimId == null && v.read != true) paused.put(k.toString(), [:] + (v as Map))
         }
     }
     paused.each { String stateId, Map rec -> _mrtrScheduleAutoContinue(stateId, rec) }
@@ -31436,7 +31435,7 @@ def _runMrtrAutoContinueBody(Map job = [:]) {
     Map executionArgs = _mrtrCopyMap(rec.nextArguments as Map)
     mcpLog("info", "mrtr", "Server-side continuation of ${leaf} at generation ${generation}: no client request resumed it")
     try {
-        _mrtrValidateAccess(rec.outerTool, leaf, executionArgs, false, rec.read != true)
+        _mrtrValidateAccess(rec.outerTool, leaf, executionArgs, false)
         if (rec.background == true) {
             _mrtrScheduleSlice(stateId, rec, claim, executionArgs)
             return
@@ -31454,6 +31453,9 @@ def _runMrtrAutoContinueBody(Map job = [:]) {
         def failure = _mrtrFailureWithLedger(rec, leaf, "Tool error: ${e.message}".toString())
         _mrtrCleanupRecord(rec)
         _mrtrStoreTerminalOrLog(stateId, rec, claim, failure, leaf)
+    } catch (Error fatal) {
+        _mrtrSettleFatal(stateId, rec, claim, fatal)
+        throw fatal
     }
 }
 private void _mrtrLogBackgroundCommit(String stateId, Map rec, Map completion) {
