@@ -1,6 +1,8 @@
 library(name: "McpVariablesLib", namespace: "mcp", author: "kingpanther13", description: "Hub variable + connector tool implementations (list/get/set/create/delete variables, connectors) plus the hub-variable in-use registration for the MCP Rule Server; #include'd by the main app. Gateway entries and dispatch cases stay in the app; tool definitions, implementations, domain helpers, and per-tool metadata live here.")
 
 private boolean _refreshHubVarInUseRegistrations() {
+    // While the legacy engine is off its rules are not read, so its registrations stay as they are.
+    if (!_customEngineOn()) return true
     Set<String> currentVars = [] as Set
     Set<String> hubVarNames
     try {
@@ -9,8 +11,6 @@ private boolean _refreshHubVarInUseRegistrations() {
         mcpLogError("hub-vars", "Hub variable inventory failed -- in-use safety registrations remain stale until setup retries", e)
         return false
     }
-    // While the legacy engine is off its rules are not read, so its registrations stay as they are.
-    if (!_customEngineOn()) return true
     if (hubVarNames) {
         try {
             getChildApps()?.each { child ->
@@ -1305,8 +1305,8 @@ def toolSetVariable(Map args) {
 }
 
 // Value-write leg. An existing hub variable is written only as a hub variable: a write the hub refuses
-// is a failure, never a silent rule_engine copy. Any other name keeps the legacy rule_engine fallback the
-// custom rule engine reads.
+// is a failure, never a silent rule_engine copy. Any other name falls back to a rule_engine variable
+// while the legacy engine is on, and is refused while it is off.
 private Map _setVariableValueLeg(name, value) {
     def hubVar = null
     try { hubVar = getGlobalVar(name) } catch (Exception e) {
@@ -1316,14 +1316,20 @@ private Map _setVariableValueLeg(name, value) {
                 note: "Nothing was changed; retry. See hub_get_tool_guide(section='variables')."]
     }
     if (hubVar != null) return _setHubVariableValue(name.toString(), hubVar, value)
+    String writeError = null
     try {
         if (setGlobalVar(name, value)) {
             return [success: true, name: name, value: value, source: "hub"]
         }
     } catch (Exception e) {
         mcpLog("debug", "hub-vars", "setGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
+        writeError = e.message ?: e.class.simpleName
     }
     if (!_customEngineOn()) {
+        if (writeError != null) {
+            return [success: false, name: name, error: "hub_set_variable: could not write '${name}' (${writeError}); nothing was changed.",
+                    note: "Retry; if it persists, check the name with hub_list_variables."]
+        }
         throw new IllegalArgumentException("Hub variable not found: ${name}. Create it with hub_create_variable.")
     }
     if (!state.ruleVariables) state.ruleVariables = [:]
@@ -1477,6 +1483,7 @@ def toolDeleteHubVariable(args) {
     // A child rule that references the variable silently breaks once it is gone (null lookups make
     // conditions false, %name% stays as literal text), so such a delete needs force=true.
     def consumers = []
+    String consumerScanError = null
     try {
         // Word-boundary match: the JSON-quoted name or a %name% substitution, so a
         // var named `temp` doesn't match rules referencing `temperature` etc.
@@ -1492,10 +1499,10 @@ def toolDeleteHubVariable(args) {
             }
         }
     } catch (Exception e) {
-        // Defensive: if the scan itself errors, fall through to apply normal force gate
-        // rather than blocking deletion entirely. Log so investigators know the scan
-        // didn't run.
-        mcpLog("debug", "hub-vars", "hub_delete_variable: getChildApps() scan failed: ${e.class.simpleName}: ${e.message}")
+        // A failed scan falls through to the normal force gate rather than blocking the delete;
+        // the result names it as consumerScanError, as platformInUseError names a registry failure.
+        consumerScanError = e.message ?: e.class.simpleName
+        mcpLog("warn", "hub-vars", "hub_delete_variable: getChildApps() scan failed: ${e.class.simpleName}: ${e.message}")
     }
     // Rule Machine and the other apps that register Hub Variable use with the hub are
     // not MCP children, so ask the hub itself. Unreadable means unknown, not unused.
@@ -1622,6 +1629,7 @@ def toolDeleteHubVariable(args) {
             brokenConsumers: consumers ?: null,
             platformInUse: platformInUse,
             platformInUseError: registryError,
+            consumerScanError: consumerScanError,
             coverageNote: _hubVarDeleteCoverageNote(engineOn),
             note: unlinkNote ?: ((hadConnector && _hubVarsNoConnectorLeft()) ? _hubVarsLastConnectorNote() : null)
         ]
@@ -1641,7 +1649,8 @@ def toolDeleteHubVariable(args) {
         consumerNote = " (forced; ${cc} ${cc == 1 ? 'rule' : 'rules'} now broken: ${consumers.collect { "id=${it.id}" }.join(', ')})"
     }
     mcpLog("warn", "developer-mode", "hub_delete_variable: removed '${varName}' (previous value: ${auditValue})${consumerNote}")
-    return [success: true, name: varName, deleted: true, source: "rule_engine", previousValue: previousValue, brokenConsumers: consumers ?: null]
+    return [success: true, name: varName, deleted: true, source: "rule_engine", previousValue: previousValue, brokenConsumers: consumers ?: null,
+            consumerScanError: consumerScanError]
 }
 
 String _hubVarDeleteCoverageNote(boolean engineOn) {
@@ -1723,7 +1732,7 @@ def _getAllToolDefinitions_partVariables() {
         ],
         [
             name: "hub_delete_variable",
-            description: "Permanently delete a variable (DESTRUCTIVE — no undo). Auto-detects whether the target is a hub variable (also deletes its connector device when one exists, and a rule_engine variable of the same name) or, while the legacy custom rule engine is on, a rule_engine variable. Gated on the Write master + confirm=true + a recent backup.[[FLAT_TRIM]]\n\n**Reference safety:** for a hub variable the tool first reads the hub's own in-use registry (what Settings > Hub Variables shows in orange, covering Rule Machine and other registering apps) and refuses when it is in use or when the registry cannot be read. While the legacy custom rule engine is on, it also scans that engine's rules for the name, quoted or as a %name% substitution. Apps that never register use, such as webCoRE pistons, are not covered (see `coverageNote`). To proceed anyway, pass `force=true` after acknowledging the breakage; `brokenConsumers` then lists the affected child rules.\n\nA hub variable delete that may have landed drops every kept hub_set_rule or hub_set_native_app form page, so reopen a form in progress once this call returns (see Native Rule Forms in hub_get_tool_guide section='set_rule_reference').\n\nIf the transport drops, verify whether the variable still exists before retrying.[[/FLAT_TRIM]]",
+            description: "Permanently delete a variable (DESTRUCTIVE — no undo). Auto-detects whether the target is a hub variable (also deletes its connector device when one exists, and, while the legacy custom rule engine is on, a rule_engine variable of the same name) or, while that engine is on, a rule_engine variable. Gated on the Write master + confirm=true + a recent backup.[[FLAT_TRIM]]\n\n**Reference safety:** for a hub variable the tool first reads the hub's own in-use registry (what Settings > Hub Variables shows in orange, covering Rule Machine and other registering apps) and refuses when it is in use or when the registry cannot be read. While the legacy custom rule engine is on, it also scans that engine's rules for the name, quoted or as a %name% substitution. Apps that never register use, such as webCoRE pistons, are not covered (see `coverageNote`). To proceed anyway, pass `force=true` after acknowledging the breakage; while the legacy engine is on, `brokenConsumers` then lists its affected rules, and `consumerScanError` says when that scan could not run.\n\nA hub variable delete that may have landed drops every kept hub_set_rule or hub_set_native_app form page, so reopen a form in progress once this call returns (see Native Rule Forms in hub_get_tool_guide section='set_rule_reference').\n\nIf the transport drops, verify whether the variable still exists before retrying.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [

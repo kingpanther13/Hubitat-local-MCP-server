@@ -60,7 +60,7 @@ MCP can create and delete virtual devices (switches, sensors, buttons, dimmers, 
 
 ## Automation Rules
 
-Prefer the **native** rule engines for new automations: Visual Rules Builder (`hub_set_visual_rule` — one clean JSON write) and Rule Machine (`hub_set_rule` — the full authoring surface), both in the `hub_manage_rule_machine` gateway. The MCP-native custom rule engine (`hub_*_custom_rule` tools, via the `hub_manage_custom_rules` / `hub_read_rules` gateways) is **legacy**: still supported, but don't reach for it first. See `hub_get_tool_guide(section='rules')` for the custom-rule reference and `section='set_rule_reference'` / `section='visual_rule_reference'` for the native surfaces.
+Prefer the **native** rule engines for new automations: Visual Rules Builder (`hub_set_visual_rule` — one clean JSON write) and Rule Machine (`hub_set_rule` — the full authoring surface), both in the `hub_manage_rule_machine` gateway. The MCP-native custom rule engine (`hub_*_custom_rule` tools, via the `hub_manage_custom_rules` / `hub_read_rules` gateways) is **legacy** and off by default: its tools, its captured states and the guide's `rules` section appear only while **Enable Custom Rule Engine (legacy)** is on, so don't reach for it first. While it is on, see `hub_get_tool_guide(section='rules')` for the custom-rule reference and `section='set_rule_reference'` / `section='visual_rule_reference'` for the native surfaces.
 
 ### Other classic apps (Room Lighting, Button Controllers, Groups, Notifier, ...)
 
@@ -111,9 +111,9 @@ All of these live in write-bearing gateways (`hub_manage_destructive_ops`, `hub_
 Each domain has its own gateway pair — call the gateway with no args for its sub-tool catalog, or find a tool with `hub_search_tools`:
 
 - **Rooms**: `hub_manage_rooms` / `hub_read_rooms`
-- **Diagnostics & logs**: `hub_read_diagnostics` (pure-read), `hub_manage_logs`, `hub_manage_diagnostics`, `hub_manage_radio`
+- **Diagnostics & logs**: `hub_read_diagnostics` (pure-read), `hub_manage_logs`, `hub_manage_diagnostics`, `hub_manage_radio`. The captured-state tools and `hub_get_logs`' `ruleId` belong to the legacy custom rule engine and work only while it is on
 - **Files**: `hub_manage_files` / `hub_read_files` — files live at `http://<HUB_IP>/local/<filename>`
-- **Hub variables**: `hub_manage_variables` / `hub_read_variables`
+- **Hub variables**: `hub_manage_variables` / `hub_read_variables`. The legacy custom rule engine's own rule variables are listed and written only while that engine is on
 - **Apps, drivers, libraries, bundles, HPM state**: `hub_read_apps_code` (read), `hub_manage_code` (write). Source code is automatically backed up before modify/delete operations.
 - **Backups**: `hub_manage_backup` — list, restore, and delete hub-database and code backups (create is the flat core tool `hub_create_backup`)
 - **Native rules & classic apps**: `hub_manage_native_rules_and_apps`, `hub_manage_rule_machine`

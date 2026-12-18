@@ -2682,6 +2682,19 @@ class ToolManageLogsSpec extends ToolSpecBase {
         result.entries*.message == ['r42a', 'r42b']
     }
 
+    def "hub_get_logs refuses a ruleId while the legacy engine is off before any tab is read"() {
+        given:
+        settingsMap.enableRead = true
+
+        when:
+        script.toolGetHubLogs([mode: ['past', 'devices'], ruleId: '42'])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains('ruleId is for legacy custom rules')
+        hubGet.calls.isEmpty()
+    }
+
     def "hub_get_logs mcp mode refuses a ruleId while the legacy engine is off, before reading the log (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways

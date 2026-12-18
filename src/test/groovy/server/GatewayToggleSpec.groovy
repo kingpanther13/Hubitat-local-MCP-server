@@ -400,11 +400,26 @@ class GatewayToggleSpec extends ToolSpecBase {
         (rulesAdmin != null) == engine
         diagnostics.inputSchema.properties.tool.enum.contains('hub_delete_captured_state') == engine
 
-        and: 'a gateway whose only hidden sub-tools are the legacy ones keeps its full introduction'
-        engine || diagnostics.description != 'Diagnostics gateway.'
-
         where:
         engine << [false, true]
+    }
+
+    def "while the legacy engine is unset, gateways that hold or reference its tools keep their configured introductions"() {
+        given:
+        settingsMap.useGateways = true
+        settingsMap.remove('enableCustomRuleEngine')
+        def config = script.getGatewayConfig()
+
+        def gateways = ['hub_manage_rule_machine', 'hub_manage_radio', 'hub_read_diagnostics']
+
+        when:
+        def hidden = script.getHiddenToolNames() as Set
+        def intros = gateways.collectEntries { gw -> [(gw): script._visibleGatewayIntro(gw, config, hidden, script.getToolDisplayMeta())] }
+        def byName = script.getToolDefinitions().collectEntries { [(it.name): it] }
+
+        then:
+        gateways.every { gw -> intros[gw] == config[gw].description }
+        gateways.every { gw -> !(byName[gw].description as String).contains("${script.getToolDisplayMeta()[gw].title} gateway.\n\n".toString()) }
     }
 
     def "device gateway introductions do not promise write operations when Write is disabled"() {

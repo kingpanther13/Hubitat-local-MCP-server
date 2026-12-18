@@ -53,6 +53,9 @@ class SetupRefreshLifecycleSpec extends ToolSpecBase {
     }
 
     def "real initialization records completion on the first request and does not repeat"() {
+        given: 'the in-use refresh reads the hub variables only while the legacy engine is on'
+        settingsMap.enableCustomRuleEngine = true
+
         when:
         def first = mcpDriver.callTool('hub_get_tool_guide', [section: 'rooms'])
 
@@ -74,6 +77,7 @@ class SetupRefreshLifecycleSpec extends ToolSpecBase {
 
     def "failed variable inventory remains retryable without rebuilding setup on every request"() {
         given:
+        settingsMap.enableCustomRuleEngine = true
         script.metaClass.getAllGlobalVars = { ->
             inventoryReads++
             if (inventoryReads == 1) throw new RuntimeException('temporary inventory failure')
@@ -120,6 +124,7 @@ class SetupRefreshLifecycleSpec extends ToolSpecBase {
 
     def "a lifecycle initialization failure invalidates an already-current marker"() {
         given:
+        settingsMap.enableCustomRuleEngine = true
         stateMap.setupVersion = script.currentVersion()
         setFresh(true)
         script.metaClass.getAllGlobalVars = { -> throw new RuntimeException('inventory unavailable') }
@@ -172,13 +177,40 @@ class SetupRefreshLifecycleSpec extends ToolSpecBase {
 
     def "empty inventory does not discard a failed stale-registration removal"() {
         given:
+        settingsMap.enableCustomRuleEngine = true
         atomicStateMap.inUseHubVars = ['old']
-        script.metaClass.removeInUseGlobalVar = { String name -> throw new RuntimeException('remove unavailable') }
+        def removed = []
+        script.metaClass.removeInUseGlobalVar = { String name -> removed << name; throw new RuntimeException('remove unavailable') }
 
         when:
         script._refreshHubVarInUseRegistrations()
 
         then:
+        removed == ['old']
+        atomicStateMap.inUseHubVars == ['old']
+    }
+
+    def "while the legacy engine is off the in-use refresh reads and changes nothing"() {
+        given:
+        atomicStateMap.inUseHubVars = ['old']
+        boolean inventoryRead = false
+        def registryCalls = []
+        script.metaClass.getAllGlobalVars = { -> inventoryRead = true; [needed: [name: 'needed']] }
+        script.metaClass.addInUseGlobalVar = { String name -> registryCalls << "add ${name}"; true }
+        script.metaClass.removeInUseGlobalVar = { String name -> registryCalls << "remove ${name}"; true }
+        def ruleReads = []
+        def consumer = new TestChildApp(id: 11L, label: 'Needs variable')
+        consumer.metaClass.getRuleData = { -> ruleReads << 11L; [:] }
+        childAppsList << consumer
+
+        when:
+        def ok = script._refreshHubVarInUseRegistrations()
+
+        then:
+        ok == true
+        !inventoryRead
+        ruleReads == []
+        registryCalls == []
         atomicStateMap.inUseHubVars == ['old']
     }
 }

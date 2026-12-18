@@ -89,6 +89,9 @@ class GuideAcknowledgmentKeySpec extends ToolSpecBase {
     }
 
     def "a gated section or sub-section serves its key on top -- #section"() {
+        given: 'the legacy engine on, so no line naming its tools is left out'
+        settingsMap.enableCustomRuleEngine = true
+
         when:
         def content = script.toolGetToolGuide(section).content as String
         def lines = content.readLines()
@@ -123,6 +126,9 @@ class GuideAcknowledgmentKeySpec extends ToolSpecBase {
     }
 
     def "an ungated section is served verbatim -- #section"() {
+        given: 'the legacy engine on, so no line naming its tools is left out'
+        settingsMap.enableCustomRuleEngine = true
+
         expect:
         script.toolGetToolGuide(section).content == rawBody(section)
 

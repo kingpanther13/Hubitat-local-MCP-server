@@ -232,7 +232,7 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         result.apps == []
     }
 
-    def "hub_list_apps fallback lists no legacy child apps while the custom rule engine is #label"() {
+    def "hub_list_apps fallback with the hub list unreadable while the custom rule engine is #label"() {
         given: 'hub API unavailable and one legacy rule installed'
         settingsMap.enableCustomRuleEngine = engine
         enableRead()
@@ -244,15 +244,28 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         when:
         def result = script.toolListHubApps([:])
 
-        then:
-        result.apps*.id == ids
-        result.source == source
-        result.note.contains('MCP Rule Server') == engine
+        then: 'off: a failure with a recovery note; on: the legacy child apps'
+        result.success == (engine ? null : false)
+        engine ? result.apps*.id == ['7'] : result.error.contains('Could not read the hub\'s app list (endpoint not available)')
+        engine ? result.source == 'mcp_only' : result.error.contains('Hub Security credentials')
 
         where:
-        label | engine | ids   | source
-        'off' | false  | []    | null
-        'on'  | true   | ['7'] | 'mcp_only'
+        label | engine
+        'off' | false
+        'on'  | true
+    }
+
+    def "hub_list_apps reports an empty hub response as a failure"() {
+        given:
+        enableRead()
+        hubGet.register('/hub2/userAppTypes') { params -> '' }
+
+        when:
+        def result = script.toolListHubApps([:])
+
+        then:
+        result.success == false
+        result.error.contains('empty app list')
     }
 
     @spock.lang.Unroll

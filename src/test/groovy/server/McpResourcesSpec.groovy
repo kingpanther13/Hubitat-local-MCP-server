@@ -114,6 +114,9 @@ class McpResourcesSpec extends ToolSpecBase {
     // ---- resources/read: guide sections ---------------------------------
 
     def "resources/read returns a guide section verbatim as text/markdown"() {
+        given: 'the legacy engine on, so no line naming its tools is left out'
+        settingsMap.enableCustomRuleEngine = true
+
         when:
         def response = dispatch([jsonrpc: '2.0', id: 5, method: 'resources/read',
                                  params: [uri: 'hubitat://guide/performance']])
@@ -126,6 +129,27 @@ class McpResourcesSpec extends ToolSpecBase {
         content.text == script.getToolGuideSections().performance
         response.result.ttlMs instanceof Number && response.result.ttlMs > 0
         response.result.cacheScope == 'private'
+    }
+
+    def "the served guide and its schema name the legacy engine's tools only while it is on (engine #engine)"() {
+        given:
+        settingsMap.enableCustomRuleEngine = engine
+        def legacy = ~/hub_[a-z_]+_custom_rule|hub_list_captured_states|hub_delete_captured_state/
+
+        when:
+        def sections = ['best_practice_reference', 'backup', 'performance'].collectEntries { [(it): script.toolGetToolGuide(it).content as String] }
+        def full = script.toolGetToolGuide(null).content as String
+        def guideTool = script.getAllToolDefinitions().find { it.name == 'hub_get_tool_guide' }
+
+        then:
+        sections.values().every { (it =~ legacy).find() == engine }
+        sections.best_practice_reference.contains('hub_create_custom_rule -> rules') == engine
+        sections.performance.contains('`hub_list_bundles`, `hub_list_dashboards`, `hub_list_rules`, `hub_list_backups`') == !engine
+        !(full =~ legacy).find() || engine
+        guideTool.inputSchema.properties.section.enum.contains('rules') == engine
+
+        where:
+        engine << [false, true]
     }
 
     def "the legacy engine's guide section is served only while that engine is on (engine #engine)"() {

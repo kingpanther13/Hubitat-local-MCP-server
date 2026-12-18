@@ -94,7 +94,8 @@ class CapturedStateStorageSpec extends ToolSpecBase {
 
     @Unroll
     def "initialize removes empty legacy capture keys from #legacyLocation (value #legacyValue)"() {
-        given:
+        given: 'the legacy engine on; while it is off initialize leaves its captures alone'
+        settingsMap.enableCustomRuleEngine = true
         stateMap.accessToken = 'tok'
         stateMap.updateCheck = [checkedAt: 1L]
         script.metaClass._refreshHubVarInUseRegistrations = { -> }

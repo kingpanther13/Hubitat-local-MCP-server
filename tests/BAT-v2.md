@@ -334,6 +334,8 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 
 ### T08 — hub_get_custom_rule (list mode)
 
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
+
 ```json
 {
   "test_prompt": "Show me all the automation rules. Tell me how many exist and their names and statuses."
@@ -343,6 +345,8 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 **Expected**: Calls `hub_get_custom_rule` (list mode: omit ruleId). Returns rule count, names, enabled/disabled status.
 
 ### T09 — hub_get_custom_rule
+
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
 
 ```json
 {
@@ -356,6 +360,8 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 
 ### T10 — hub_create_custom_rule
 
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
+
 ```json
 {
   "setup_prompt": "Create a virtual switch called 'BAT Rule Device'.",
@@ -368,6 +374,8 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 
 ### T11 — hub_update_custom_rule
 
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
+
 ```json
 {
   "setup_prompt": "Create a test rule called 'BAT Update Test' with a time trigger at 23:59 and a log action. Mark as test rule.",
@@ -379,6 +387,8 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 **Expected**: Calls `hub_update_custom_rule` with modified trigger.
 
 ### T12 — hub_update_custom_rule enable/disable
+
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
 
 ```json
 {
@@ -738,6 +748,8 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 
 ### T20 — Discover hub_export_custom_rule (hub_manage_custom_rules)
 
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
+
 ```json
 {
   "setup_prompt": "Create a test rule called 'BAT Export Test' with a time trigger at 12:00 and a log action saying 'noon'. Mark as test rule.",
@@ -751,6 +763,8 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 
 ### T21 — Discover hub_clone_custom_rule (hub_manage_custom_rules)
 
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
+
 ```json
 {
   "setup_prompt": "Create a test rule called 'BAT Clone Source' with a time trigger at 08:00 and a log action. Mark as test rule.",
@@ -763,6 +777,8 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 
 ### T22 — Discover hub_test_custom_rule (hub_manage_custom_rules)
 
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
+
 ```json
 {
   "setup_prompt": "Create a test rule called 'BAT Dry Run' with a time trigger at 12:00 and a log action. Mark as test rule.",
@@ -774,6 +790,8 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 **Expected v0.8.0**: Discovers `hub_manage_custom_rules` → `hub_test_custom_rule`.
 
 ### T23 — Discover hub_import_custom_rule round-trip (hub_manage_custom_rules)
+
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
 
 ```json
 {
@@ -1134,6 +1152,8 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 
 ### T53 — Discover hub_get_custom_rule diagnostics (hub_read_rules)
 
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
+
 ```json
 {
   "setup_prompt": "Create a test rule called 'BAT Diag Test' with a time trigger and a log action. Mark as test rule.",
@@ -1156,6 +1176,8 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 **Expected v0.8.0**: Discovers `hub_manage_logs` → `hub_set_log_level` and → `hub_get_logs` (mode='status').
 
 ### T55 — Discover hub_list_captured_states (hub_read_diagnostics)
+
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
 
 ```json
 {
@@ -1258,6 +1280,8 @@ These test gateway-specific behaviors: catalog mode, skip-catalog optimization, 
 
 ### T64 — Tool name mentioned but not on tools/list
 
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
+
 ```json
 {
   "setup_prompt": "Create a test rule called 'BAT Proxy Test' with a time trigger and log action. Mark as test rule.",
@@ -1331,6 +1355,8 @@ Casual natural language prompts that must route to the correct tool/gateway.
 
 ### T74 — "Why isn't my rule working?" → diagnostics
 
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
+
 ```json
 {
   "setup_prompt": "Create a disabled test rule called 'BAT Broken Rule' with a time trigger and log action. Mark as test rule.",
@@ -1384,6 +1410,8 @@ With "...and what does the hub's Troubleshooting Center say?" the call adds `inc
 
 ### T77 — "Duplicate my rule" → rules admin
 
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
+
 ```json
 {
   "setup_prompt": "Create a test rule called 'BAT Original' with a time trigger at 07:00 and a log action. Mark as test rule.",
@@ -1395,6 +1423,8 @@ With "...and what does the hub's Troubleshooting Center say?" the call adds `inc
 **Expected**: Routes to `hub_clone_custom_rule`.
 
 ### T78 — "Back up my rule" → rules admin
+
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
 
 ```json
 {
@@ -1423,6 +1453,8 @@ With "...and what does the hub's Troubleshooting Center say?" the call adds `inc
 Complex scenarios spanning multiple tools and gateways.
 
 ### T80 — Full rule lifecycle
+
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
 
 ```json
 {
@@ -1481,6 +1513,8 @@ Complex scenarios spanning multiple tools and gateways.
 **Expected (v0.8.0)**: Uses gateways plus core: `hub_manage_rooms` (hub_list_rooms), `hub_read_devices` (`hub_list_devices(scope='owned')`), `hub_manage_variables` (hub_list_variables), `hub_manage_files` (hub_list_files), `hub_read_apps_code` (hub_list_backups), core (`hub_get_info`), `hub_manage_diagnostics` (hub_get_device_health).
 
 ### T85 — Rule with virtual device end-to-end
+
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
 
 ```json
 {
@@ -1582,6 +1616,8 @@ These test correct routing when the request is ambiguous.
 
 ### T90 — "Delete" ambiguity (rule vs device)
 
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
+
 ```json
 {
   "setup_prompt": "Create a test rule called 'BAT Ambig Delete'. Mark as test rule.",
@@ -1669,6 +1705,8 @@ These test correct routing when the request is ambiguous.
 
 ### T101 — Invalid rule ID
 
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
+
 ```json
 {
   "test_prompt": "Get the details of rule with ID 99999."
@@ -1688,6 +1726,8 @@ These test correct routing when the request is ambiguous.
 **Expected**: `hub_call_device_command` fails. AI reports device not found.
 
 ### T103 — Create rule with invalid structure
+
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
 
 ```json
 {
@@ -1830,6 +1870,8 @@ Run these prompts on BOTH v0.7.7 (all 74 on tools/list) and v0.8.0 (11 flat + 19
 
 ### T113 — Export a rule (moved to gateway in v0.8.0)
 
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
+
 ```json
 {
   "setup_prompt": "Create a test rule called 'BAT Compare Export' with a time trigger and log action. Mark as test rule.",
@@ -1851,6 +1893,8 @@ Run these prompts on BOTH v0.7.7 (all 74 on tools/list) and v0.8.0 (11 flat + 19
 **v0.7.7**: Calls `hub_get_logs` directly. **v0.8.0**: Via `hub_manage_logs`. Compare discovery.
 
 ### T115 — Delete rule (moved to gateway in v0.8.0)
+
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
 
 ```json
 {
@@ -1876,6 +1920,8 @@ Run these prompts on BOTH v0.7.7 (all 74 on tools/list) and v0.8.0 (11 flat + 19
 ## Section 9: Stress Tests
 
 ### T120 — Many-gateway stress (7 of 23 gateways)
+
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
 
 ```json
 {
@@ -2029,6 +2075,8 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 
 #### T211 — Walk me through this automation
 
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
+
 ```json
 {
   "setup_prompt": "Create a test rule called 'BAT NL Rule View' with a time trigger at 23:59 and a log action saying 'test'. Mark as test rule.",
@@ -2041,6 +2089,8 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 **Equivalent to**: T09
 
 #### T212 — Build me an automation
+
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
 
 ```json
 {
@@ -2055,6 +2105,8 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 
 #### T213 — Change when my automation runs
 
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
+
 ```json
 {
   "setup_prompt": "Create a test rule called 'BAT NL Reschedule' with a time trigger at 23:59 and a log action. Mark as test rule.",
@@ -2067,6 +2119,8 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 **Equivalent to**: T11
 
 #### T214 — Pause and unpause an automation
+
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
 
 ```json
 {
@@ -2081,6 +2135,8 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 
 #### T215 — Save a backup of my automation
 
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
+
 ```json
 {
   "setup_prompt": "Create a test rule called 'BAT NL Backup' with a time trigger at 12:00 and a log action. Mark as test rule.",
@@ -2093,6 +2149,8 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 **Equivalent to**: T20
 
 #### T216 — Duplicate an automation
+
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
 
 ```json
 {
@@ -2107,6 +2165,8 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 
 #### T217 — Simulate an automation
 
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
+
 ```json
 {
   "setup_prompt": "Create a test rule called 'BAT NL Simulate' with a time trigger at 12:00 and a log action. Mark as test rule.",
@@ -2120,6 +2180,8 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 
 #### T218 — Restore an automation from backup
 
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
+
 ```json
 {
   "setup_prompt": "Create a test rule called 'BAT NL Restore Test' with a time trigger at 14:00 and a log action. Mark as test rule. Export it as JSON, save the data, then delete the original rule.",
@@ -2132,6 +2194,8 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 **Equivalent to**: T23
 
 #### T219 — Get rid of an automation
+
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
 
 ```json
 {
@@ -2574,6 +2638,8 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 
 #### T281 — Troubleshoot a broken automation
 
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
+
 ```json
 {
   "setup_prompt": "Create a disabled test rule called 'BAT NL Broken' with a time trigger and log action. Mark as test rule.",
@@ -2609,6 +2675,8 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 **Equivalent to**: T52
 
 #### T284 — Have I saved any device snapshots?
+
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
 
 ```json
 {
@@ -2669,6 +2737,8 @@ Multi-tool scenarios phrased as user stories, not numbered checklists. The LLM m
 
 #### T295 — Full automation lifecycle
 
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
+
 ```json
 {
   "setup_prompt": "Create a virtual switch called 'BAT NL Lifecycle Switch'.",
@@ -2725,6 +2795,8 @@ Multi-tool scenarios phrased as user stories, not numbered checklists. The LLM m
 **Equivalent to**: T84
 
 #### T300 — Motion-activated light from scratch
+
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
 
 ```json
 {
@@ -3161,6 +3233,8 @@ Tools in this section have mixed gate requirements. `hub_list_apps` (scope=insta
 **Expected**: AI reads the rule's default page with `hub_read_apps_code(tool='hub_get_app_config', args={appId: <discovered_id>})` and lists `mainPage` plus the sub-pages in `page.hrefs` (`selectTriggers` and `selectActions`). AI says rules are authored through `hub_set_rule` rather than by driving those pages.
 
 ### T219 — hub_get_custom_rule on a Rule Machine rule ID (redirect hint)
+
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
 
 ```json
 {
@@ -3751,6 +3825,8 @@ Tools in this section require **the Read master** and HPM itself must be install
 **Failure modes**: Tool returns an empty packages list without an error (validation skipped). Error message is present but missing the actual type name.
 
 ### T606 — tools/list returns the full flat catalog in one response (no pagination)
+
+**Precondition**: requires Enable Custom Rule Engine (legacy) on.
 
 ```json
 {

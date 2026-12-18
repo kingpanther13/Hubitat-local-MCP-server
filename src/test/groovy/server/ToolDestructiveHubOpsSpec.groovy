@@ -1,5 +1,6 @@
 package server
 
+import support.TestChildApp
 import support.ToolSpecBase
 
 /**
@@ -907,6 +908,40 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         result.success == true
         !hubGet.calls.any { it.path == '/hub2/hubMeshJson' }
         !result.warnings.any { it.contains('LINKED MESH DEVICE') }
+    }
+
+    def "hub_delete_device checks legacy custom rules for the device only while that engine is #label"() {
+        given:
+        enableWrite()
+        settingsMap.enableCustomRuleEngine = engine
+        def lookupCalls = 0
+        hubGet.register('/device/fullJson/56') { params ->
+            lookupCalls++
+            lookupCalls == 1
+                ? '{"device":{"id":56,"label":"Plain Switch","name":"Generic Switch","deviceTypeName":"Virtual Switch","deviceNetworkId":"mcp-virtual-56"},"commands":[]}'
+                : '{"device":null}'
+        }
+        hubGet.register('/device/forceDelete/56/yes') { params -> 'ok' }
+        def ruleReads = []
+        def uses = new TestChildApp(id: 21L, label: 'Uses switch')
+        uses.metaClass.getRuleData = { -> ruleReads << 21; [id: '21', name: 'Uses switch', triggers: [[deviceId: '56']]] }
+        def broken = new TestChildApp(id: 22L, label: 'Broken rule')
+        broken.metaClass.getRuleData = { -> ruleReads << 22; throw new RuntimeException('rule unreadable') }
+        childAppsList << uses << broken
+
+        when:
+        def result = script.toolDeleteDevice([deviceId: '56', confirm: true])
+
+        then:
+        result.success == true
+        ruleReads == (engine ? [21, 22] : [])
+        result.warnings.any { it.contains('REFERENCED BY 1 MCP RULE(S): Uses switch (ID: 21)') } == (engine == true)
+        result.warnings.any { it.contains('COULD NOT CHECK 1 legacy custom rule(s)') } == (engine == true)
+
+        where:
+        engine | label
+        true   | 'on'
+        null   | 'unset'
     }
 
     @spock.lang.Unroll

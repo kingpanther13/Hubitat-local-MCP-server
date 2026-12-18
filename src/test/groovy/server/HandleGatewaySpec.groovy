@@ -67,6 +67,22 @@ class HandleGatewaySpec extends ToolSpecBase {
         ex.message.contains('hub_list_rooms')
     }
 
+    def "an unknown tool's Available list names only visible sub-tools (legacy engine #engine)"() {
+        given:
+        settingsMap.enableCustomRuleEngine = engine
+
+        when:
+        script.handleGateway('hub_read_diagnostics', 'hub_list_files', [:])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('hub_get_metrics')
+        ex.message.contains('hub_list_captured_states') == engine
+
+        where:
+        engine << [false, true]
+    }
+
     def "using a gateway name as a tool fails"() {
         // handleGateway's defensive recursive-call guard
         // ("Cannot call a gateway from within a gateway") is unreachable

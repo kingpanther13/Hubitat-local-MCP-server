@@ -28,12 +28,6 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         appExecutor.getLocation() >> sharedLocation
     }
 
-    // Most cases here cover the legacy engine's rule variables, which exist only while it is on;
-    // the engine-off cases set it back themselves.
-    def setup() {
-        settingsMap.enableCustomRuleEngine = true
-    }
-
     def cleanup() {
         sharedLocation.timeZone = TimeZone.getTimeZone('UTC')
     }
@@ -107,6 +101,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "hub_list_variables returns both hub and rule-engine variables with correct total"() {
         given: 'hub exposes two variables — one connector-backed, one not'
+            settingsMap.enableCustomRuleEngine = true
         script.metaClass.getAllGlobalVars = { ->
             [
                 'temp_setpoint': [name: 'temp_setpoint', type: 'integer', value: 72,    deviceId: 305, attribute: 'variable'],
@@ -156,6 +151,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "hub_list_variables falls back to rule variables when the hub API throws"() {
         given:
+            settingsMap.enableCustomRuleEngine = true
         script.metaClass.getAllGlobalVars = { ->
             throw new RuntimeException('Hub variable API not available')
         }
@@ -172,6 +168,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "hub_list_variables returns empty collections when no variables are defined"() {
         given:
+            settingsMap.enableCustomRuleEngine = true
         script.metaClass.getAllGlobalVars = { -> [:] }
 
         when:
@@ -202,6 +199,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "hub_list_variables reads no page when there are no hub variables"() {
         given:
+            settingsMap.enableCustomRuleEngine = true
         script.metaClass.getAllGlobalVars = { -> [:] }
         stateMap.ruleVariables = [counter: 5]
 
@@ -215,6 +213,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "hub_list_variables cursor pages hubVariables while ruleVariables stays in full (#174)"() {
         given: '150 hub vars + 5 rule vars'
+            settingsMap.enableCustomRuleEngine = true
         def allVars = (0..<150).collectEntries { i -> ["var_${String.format('%03d', i)}".toString(), [name: "var_${i}".toString(), type: 'integer', value: i, deviceId: null, attribute: null]] }
         script.metaClass.getAllGlobalVars = { -> allVars }
         stateMap.ruleVariables = [a: 1, b: 2, c: 3, d: 4, e: 5]
@@ -315,6 +314,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "hub_get_variable falls back to rule-engine value when hub API throws"() {
         given:
+            settingsMap.enableCustomRuleEngine = true
         script.metaClass.getGlobalVar = { String name ->
             throw new RuntimeException('Not supported')
         }
@@ -377,6 +377,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "rule-engine variables preserve data keys and false zero null values on both write paths"() {
         given:
+            settingsMap.enableCustomRuleEngine = true
         script.metaClass.setGlobalVar = { String name, Object value -> false }
         script.metaClass.getGlobalVar = { String name -> null }
         stateMap.ruleVariables = [untouched: 'keep']
@@ -412,6 +413,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "hub_set_variable falls back to rule engine when setGlobalVar returns false (var not found)"() {
         given: 'the name is not a hub variable, and setGlobalVar returns false for it'
+            settingsMap.enableCustomRuleEngine = true
         script.metaClass.getGlobalVar = { String n -> null }
         script.metaClass.setGlobalVar = { String name, Object value -> false }
 
@@ -429,6 +431,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "hub_set_variable falls back to rule engine when setGlobalVar throws for a name that is not a hub variable"() {
         given:
+            settingsMap.enableCustomRuleEngine = true
         script.metaClass.getGlobalVar = { String n -> null }
         script.metaClass.setGlobalVar = { String name, Object value ->
             throw new RuntimeException('Hub variable API unavailable')
@@ -893,6 +896,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "hub_delete_variable removes an existing rule_engine variable and reports the previous value"() {
         given:
+            settingsMap.enableCustomRuleEngine = true
         enableWrite()
         stateMap.ruleVariables = [scratch_var: 'to-be-removed', keep_me: 42]
 
@@ -966,6 +970,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "hub_delete_variable throws when variable exists in neither hub nor rule_engine namespace"() {
         given:
+            settingsMap.enableCustomRuleEngine = true
         enableWrite()
         script.metaClass.getGlobalVar = { String n -> null }
         stateMap.ruleVariables = [:]
@@ -998,6 +1003,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         // Pin the filtered-copy implementation; map identity does not establish
         // whether Hubitat persists state at the end of an execution.
         given:
+            settingsMap.enableCustomRuleEngine = true
         enableWrite()
         stateMap.ruleVariables = [target_var: 'will-go', sibling: 'stays']
         def originalMapRef = stateMap.ruleVariables
@@ -1019,6 +1025,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         // name. Without force=true, deletion would null-out the consumer's lookup and
         // silently break the rule. The tool must surface the breakage and require opt-in.
         given:
+            settingsMap.enableCustomRuleEngine = true
         enableWrite()
         stateMap.ruleVariables = [shared_var: 'in-use']
 
@@ -1054,6 +1061,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     // Both-ways pending (orchestrator).
     def "hub_delete_variable refuses when 2 child rule apps reference the variable (plural)"() {
         given:
+            settingsMap.enableCustomRuleEngine = true
         enableWrite()
         stateMap.ruleVariables = [shared_var: 'in-use']
 
@@ -1089,6 +1097,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "hub_delete_variable proceeds with force=true and reports brokenConsumers"() {
         given:
+            settingsMap.enableCustomRuleEngine = true
         enableWrite()
         stateMap.ruleVariables = [shared_var: 'in-use']
         def consumer = new support.TestChildApp(id: 42L, label: 'Acknowledged Breakage')
@@ -1115,6 +1124,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "hub_delete_variable proceeds normally when no child rules reference the variable"() {
         given: 'a child rule that does NOT mention the variable being deleted'
+            settingsMap.enableCustomRuleEngine = true
         enableWrite()
         stateMap.ruleVariables = [orphan_var: 'safe-to-delete']
         def unrelated = new support.TestChildApp(id: 7L, label: 'Unrelated Rule')
@@ -2440,6 +2450,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "hub_get_variable includeDependents is ignored for a rule-engine variable (no dependents fields, no page read)"() {
         given:
+            settingsMap.enableCustomRuleEngine = true
         script.metaClass.getGlobalVar = { String n -> null }
         stateMap.ruleVariables = [onlyRule: 'x']
 
@@ -2611,6 +2622,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "hub_get_variable includeHistory is ignored for a rule-engine variable (no history fields, no read)"() {
         given:
+            settingsMap.enableCustomRuleEngine = true
         script.metaClass.getGlobalVar = { String n -> null }
         stateMap.ruleVariables = [onlyRule: 'x']
 
@@ -2641,6 +2653,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "hub_delete_variable refuses when a child rule uses the variable only as a %name% substitution"() {
         given:
+            settingsMap.enableCustomRuleEngine = true
         enableWrite()
         stateMap.ruleVariables = [Temp: 20]
         def consumer = new support.TestChildApp(id: 7L, label: 'Announces Temp')
@@ -2661,6 +2674,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "in-use refresh registers vars referenced by child rules"() {
         given: 'two hub vars on the hub'
+            settingsMap.enableCustomRuleEngine = true
         script.metaClass.getAllGlobalVars = { ->
             [shared_var: [name: 'shared_var', type: 'String', value: 'x'],
              unused_var: [name: 'unused_var', type: 'String', value: 'y']]
@@ -2691,6 +2705,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "in-use refresh removes registrations for vars no longer referenced"() {
         given: 'previous run registered two vars'
+            settingsMap.enableCustomRuleEngine = true
         atomicStateMap.inUseHubVars = ['old_a', 'old_b']
         script.metaClass.getAllGlobalVars = { ->
             [old_a: [name: 'old_a'], old_b: [name: 'old_b'], still_used: [name: 'still_used']]
@@ -2716,6 +2731,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
     def "in-use refresh clears all registrations when there are no hub vars at all"() {
         given:
+            settingsMap.enableCustomRuleEngine = true
         atomicStateMap.inUseHubVars = ['stale']
         script.metaClass.getAllGlobalVars = { -> [:] }
 
@@ -2753,6 +2769,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     @spock.lang.Unroll
     def "hub_list_variables via dispatch returns hub + rule vars (useGateways=#useGateways)"() {
         given:
+            settingsMap.enableCustomRuleEngine = true
         settingsMap.useGateways = useGateways
         script.metaClass.getAllGlobalVars = { ->
             ['temp_setpoint': [name: 'temp_setpoint', type: 'integer', value: 72, deviceId: 305, attribute: 'variable']]
@@ -2831,6 +2848,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     @spock.lang.Unroll
     def "hub_list_variables via dispatch returns empty collections when no vars (useGateways=#useGateways)"() {
         given:
+            settingsMap.enableCustomRuleEngine = true
         settingsMap.useGateways = useGateways
         script.metaClass.getAllGlobalVars = { -> [:] }
 
@@ -2937,9 +2955,32 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
+    def "while the legacy engine is off, a hub write that throws is reported as a failure, not a missing name (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        script.metaClass.getGlobalVar = { String n -> null }
+        script.metaClass.setGlobalVar = { String name, Object value -> throw new RuntimeException('variable store busy') }
+
+        when:
+        def response = mcpDriver.callTool('hub_set_variable', [name: 'vacation_mode', value: true])
+
+        then:
+        response.error == null
+        response.result.isError
+        def inner = mcpDriver.parseInner(response)
+        inner.success == false
+        inner.error == "hub_set_variable: could not write 'vacation_mode' (variable store busy); nothing was changed."
+        !inner.error.contains('not found')
+        stateMap.ruleVariables == null
+
+        where:
+        useGateways << [true, false]
+    }
+
     @spock.lang.Unroll
     def "hub_set_variable via dispatch falls back to rule_engine when hub var missing (useGateways=#useGateways)"() {
         given:
+            settingsMap.enableCustomRuleEngine = true
         settingsMap.useGateways = useGateways
         script.metaClass.getGlobalVar = { String n -> null }
         script.metaClass.setGlobalVar = { String name, Object value -> false }
@@ -2963,6 +3004,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     @spock.lang.Unroll
     def "hub_delete_variable via dispatch removes rule var (useGateways=#useGateways)"() {
         given:
+            settingsMap.enableCustomRuleEngine = true
         settingsMap.useGateways = useGateways
         enableWrite()
         stateMap.ruleVariables = [scratch_var: 'to-be-removed', keep_me: 42]
@@ -3041,6 +3083,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     @spock.lang.Unroll
     def "hub_delete_variable via dispatch refuses on consumer ref without force (useGateways=#useGateways)"() {
         given:
+            settingsMap.enableCustomRuleEngine = true
         settingsMap.useGateways = useGateways
         enableWrite()
         stateMap.ruleVariables = [shared_var: 'in-use']

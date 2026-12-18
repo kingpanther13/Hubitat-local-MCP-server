@@ -1465,14 +1465,12 @@ def initialize() {
     try { unsubscribe() }
     catch (Exception e) { setupComplete = false; mcpLog("warn", "hub-vars", "unsubscribe() of retired variable subscriptions failed: ${e.message} -- retried on the next setup") }
 
-    // Issue #96 gap 1: register addInUseGlobalVar for every hub variable
-    // referenced by any child rule. Hubitat then warns users before they
-    // delete/rename a variable that would break a rule. Diff against the
-    // previously-tracked set so we removeInUseGlobalVar for vars no
-    // longer referenced (rule edited away from the var, rule deleted).
+    // Issue #96 gap 1: while the legacy engine is on, register addInUseGlobalVar for every hub
+    // variable its rules reference, so Hubitat warns before a delete or rename breaks one. The
+    // diff against the tracked set drops vars no longer referenced. While off it does nothing.
     if (!_refreshHubVarInUseRegistrations()) setupComplete = false
-    // Shed persisted legacy payloads even when no rule accesses captures again.
-    if (state.containsKey("capturedDeviceStates") || atomicState.containsKey("capturedDeviceStates")) {
+    // While the legacy engine is on, shed persisted capture payloads even when no rule reads them again.
+    if (_customEngineOn() && (state.containsKey("capturedDeviceStates") || atomicState.containsKey("capturedDeviceStates"))) {
         countCapturedStates()
     }
     if (setupComplete) {
@@ -6246,9 +6244,11 @@ def getGatewayConfig() {
 
 // The legacy custom-rule engine is off unless its toggle is explicitly on. While off the server
 // neither shows nor touches it: its tools and gateway, child apps, rule variables and captured states.
+// Installed rules still call getVariableValue/setRuleVariable on this parent while they run.
 def _customEngineOn() { settings.enableCustomRuleEngine == true }
 
-// The legacy engine's tools and gateway. Frozen, they keep their undeclared arguments (hub_create_custom_rule's localVariables).
+// The legacy engine's tools and gateway: hidden and refused while it is off, and, being frozen,
+// exempt from the undeclared-argument check (hub_create_custom_rule's localVariables).
 private boolean _isLegacyEngineTool(String name) {
     return name.endsWith("_custom_rule") || name in ["hub_manage_custom_rules", "hub_list_captured_states", "hub_delete_captured_state"]
 }
@@ -6574,7 +6574,7 @@ def handleGateway(gatewayName, toolName, toolArgs, reqT0 = null, boolean bpsChec
     }
 
     if (!config.tools.contains(toolName)) {
-        throw new IllegalArgumentException("Unknown tool '${_externalToolName(toolName as String)}' in ${_externalToolName(gatewayName as String)}. Available: ${config.tools.collect { _externalToolName(it as String) }.join(', ')}")
+        throw new IllegalArgumentException("Unknown tool '${_externalToolName(toolName as String)}' in ${_externalToolName(gatewayName as String)}. Available: ${(config.tools - getHiddenToolNames()).collect { _externalToolName(it as String) }.join(', ')}")
     }
 
     // Defensive: unreachable with current configs — gateway names and tool
@@ -6636,7 +6636,7 @@ def handleGateway(gatewayName, toolName, toolArgs, reqT0 = null, boolean bpsChec
     def required = requiredParamsByTool()[toolName]
     if (required) {
         def missing = required.findAll { !safeArgs.containsKey(it) }
-        // A sub-tool hidden by the masters / custom-engine mode / dev-mode / #114
+        // A sub-tool hidden by the masters / legacy engine toggle / dev-mode / #114
         // overrides must fall through to executeTool's canonical refusal -- returning
         // the missing-param hint here would leak the full parameter schema of a tool
         // the caller isn't allowed to use (the catalog surface above already filters
@@ -6806,12 +6806,13 @@ private String _visibleGatewayIntro(String gatewayName, Map gatewayConfig, Set h
     String description = config.description?.toString() ?: ''
     // The descriptions leave the legacy engine out, so its tools hidden while it is off narrow nothing.
     boolean engineOn = _customEngineOn()
-    boolean narrowed = config.tools.any { hidden.contains(it) && (engineOn || !_isLegacyEngineTool(it as String)) }
+    def narrows = { tool -> hidden.contains(tool) && (engineOn || !_isLegacyEngineTool(tool as String)) }
+    boolean narrowed = config.tools.any(narrows)
     if (!narrowed) {
         // An unchanged read gateway can still promise writes through another gateway.
         narrowed = description.findAll(/hub_[a-z0-9_]+/).any { reference ->
             def referencedGateway = gatewayConfig.get(reference)
-            referencedGateway ? referencedGateway.tools.any { hidden.contains(it) } : hidden.contains(reference)
+            referencedGateway ? referencedGateway.tools.any(narrows) : narrows(reference)
         }
     }
     if (narrowed) {
@@ -6821,7 +6822,7 @@ private String _visibleGatewayIntro(String gatewayName, Map gatewayConfig, Set h
 }
 
 // When a feature toggle is off, its tools are REMOVED from tools/list — not just gated
-// at call time. The hide rules live in getHiddenToolNames();
+// at call time. The hide rules live in getHiddenToolNames().
 // useGateways=false additionally flattens the catalog (every tool individually) and
 // hides hub_search_tools, whose only purpose is finding gateway-hidden tools. Null/unset
 // useGateways preserves gateway behavior so existing installs are unaffected on update.
@@ -11695,7 +11696,23 @@ Set _bpsGatedSections() {
 
 // A guide section as served: the key(s) it publishes on top (its own if gated, its gated parent's
 // if a sub-section, one per gated sub-section if a parent), then the body.
+// While the legacy engine is off, the served guide leaves out the lines that point at its tools.
+String _legacyGuideStripped(String body) {
+    if (body == null || _customEngineOn()) return body
+    boolean skipping = false
+    List kept = []
+    for (String line : body.split("\n", -1)) {
+        if (line.startsWith("**hub_list_captured_states")) skipping = true
+        else if (skipping && !line.trim()) skipping = false
+        if (skipping || line ==~ /- hub_[a-z_]+_custom_rule -> rules/ || line.startsWith("- hub_delete_custom_rule auto-backs up") ||
+                line.startsWith("- Restore via: hub_read_file → hub_import_custom_rule")) continue
+        kept << line.replace("`hub_get_custom_rule` (list mode), `hub_list_captured_states`, ", "")
+    }
+    return kept.join("\n")
+}
+
 String _guideSectionServed(String key, String body) {
+    body = _legacyGuideStripped(body)
     Set gated = _bpsGatedSections()
     def registry = getToolGuideSubSections()
     List lines = []
@@ -13055,12 +13072,12 @@ The read-back must show the requested kind. "DateTime kinds" above shows how the
 
 Useful for sweeping orphaned `BAT_E2E_*` artifacts after CI runs, removing stale lease variables, or general cleanup.
 
-DESTRUCTIVE, no undo; requires `confirm=true` plus a backup <24h. Detects whether the name is a hub variable or a rule_engine variable. Deleting a hub variable also deletes its connector device when one exists (`connectorDeleted` in the response), and, while the legacy custom rule engine is on, a rule-engine variable of the same name if there is one (`ruleEngineCopyDeleted:true`; otherwise `false`; absent while that engine is off), so the name is gone from both stores. A hub variable delete that may have landed drops every caller's kept `hub_set_rule` or `hub_set_native_app` form page of every app (a variable selector on any page lists it): reopen a form in progress once the delete's call returns. A delete made any other way (the hub's own UI, another app) drops nothing.
+DESTRUCTIVE, no undo; requires `confirm=true` plus a backup <24h. Detects whether the name is a hub variable or, while the legacy custom rule engine is on, a rule_engine variable. Deleting a hub variable also deletes its connector device when one exists (`connectorDeleted` in the response), and, while the legacy custom rule engine is on, a rule-engine variable of the same name if there is one (`ruleEngineCopyDeleted:true`; otherwise `false`; absent while that engine is off), so while it is on the name is gone from both stores. A hub variable delete that may have landed drops every caller's kept `hub_set_rule` or `hub_set_native_app` form page of every app (a variable selector on any page lists it): reopen a form in progress once the delete's call returns. A delete made any other way (the hub's own UI, another app) drops nothing.
 
 **Why the reference-safety refusal matters:** deleting a variable something still uses silently breaks it — null lookups → false conditions, and a literal `%varname%` left in substitutions. Without `force=true` the tool refuses when:
 - the hub's own in-use registry marks a hub variable as used (what Settings → Hub Variables shows in orange; Rule Machine and other registering apps appear there). This includes apps that use the variable's connector device, and the refusal names each app as `label (id=N)`;
 - that registry cannot be read, since unknown is not the same as unused. The refusal includes the reason, and a forced delete returns it in `platformInUseError`;
-- while the legacy custom rule engine is on, one of its rules names the variable, quoted or as a `%name%` substitution.
+- while the legacy custom rule engine is on, one of its rules names the variable, quoted or as a `%name%` substitution. A forced delete lists those rules in `brokenConsumers`; `consumerScanError` says when the scan could not run.
 
 Apps that never register their use, such as webCoRE pistons, cannot be seen by any of these checks; the response's `coverageNote` says so and `platformInUse` reports what the registry said. Pass `force=true` to proceed anyway after acknowledging the breakage.
 

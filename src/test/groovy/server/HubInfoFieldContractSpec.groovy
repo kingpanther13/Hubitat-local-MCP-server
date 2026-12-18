@@ -1,6 +1,7 @@
 package server
 
 import spock.lang.Shared
+import support.TestChildApp
 import support.TestHub
 import support.TestLocation
 import support.ToolSpecBase
@@ -60,6 +61,32 @@ class HubInfoFieldContractSpec extends ToolSpecBase {
         then:
         result.containsKey('customRuleEngineEnabled')
         result.customRuleEngineEnabled == true
+    }
+
+    def "getHubInfo reports the legacy engine's rule and capture counts only while it is #label"() {
+        given:
+        settingsMap.enableCustomRuleEngine = engine
+        sharedLocation.hub = new TestHub()
+        childAppsList << new TestChildApp(id: 11L, label: 'Legacy rule')
+        def counted = []
+        script.metaClass.countCapturedStates = { -> counted << true; 3 }
+
+        when:
+        def result = script.toolGetHubInfo()
+
+        then:
+        result.containsKey('mcpRuleCount') == (engine == true)
+        result.containsKey('mcpCapturedStates') == (engine == true)
+        if (engine) {
+            assert result.mcpRuleCount == 1
+            assert result.mcpCapturedStates == 3
+        }
+        counted.size() == (engine ? 1 : 0)
+
+        where:
+        engine | label
+        true   | 'on'
+        null   | 'unset'
     }
 
     def "getHubInfo includes developerModeEnabled=true when enableDeveloperMode is true"() {

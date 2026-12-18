@@ -18664,6 +18664,22 @@ def updated() {}
             report = refusal("hub_report_issue", {"title": "e2e T223", "expected": "x", "actual": "y", "ruleId": "1"})
             assert "ruleId is for legacy custom rules" in report and "nativeAppId" in report, \
                 f"hub_report_issue ruleId not refused: {report[:300]}"
+            logs = refusal("hub_get_logs", {"mode": "mcp", "ruleId": "1"})
+            assert "ruleId is for legacy custom rules" in logs, f"hub_get_logs ruleId not refused: {logs[:300]}"
+            missing = refusal("hub_set_variable", {"name": f"{PREFIX}NO_SUCH_VAR_T223", "value": "x"})
+            assert "Hub variable not found" in missing or "nothing was changed" in missing, \
+                f"hub_set_variable on an unknown name not refused: {missing[:300]}"
+            guide = refusal("hub_get_tool_guide", {"section": "rules"})
+            assert "Unknown section: rules" in guide, f"guide 'rules' section served while the engine is off: {guide[:300]}"
+            captured = refusal("hub_delete_captured_state", {"stateId": "e2e-t223"})
+            assert "Enable Custom Rule Engine (legacy)" in captured, f"stale captured-state call not refused: {captured[:300]}"
+            gateways = {t.get("name"): t for t in self.client.list_tools().get("tools", [])}
+            guide_enum = (((gateways.get("hub_get_tool_guide") or {}).get("inputSchema") or {})
+                          .get("properties") or {}).get("section", {}).get("enum", [])
+            assert "rules" not in guide_enum, "hub_get_tool_guide still offers the 'rules' section while the engine is off"
+            rm_description = (gateways.get("hub_manage_rule_machine") or {}).get("description") or ""
+            assert "hub_manage_rule_machine" in gateways and not rm_description.split("\n\n")[0].strip().endswith(" gateway."), \
+                f"hub_manage_rule_machine collapsed to its one-line form while the engine is off: {rm_description[:200]}"
         finally:
             # Restore in a finally so an assertion failure above cannot leave the custom
             # engine OFF and cascade "…tools are disabled" through the rest of the suite.

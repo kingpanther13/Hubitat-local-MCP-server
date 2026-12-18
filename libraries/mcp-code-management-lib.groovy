@@ -52,19 +52,20 @@ def toolListHubApps(args) {
                 }
             }
         } else {
-            result.apps = []
-            result.note = "Empty response from hub API"
+            return [success: false, error: "The hub returned an empty app list. Retry; if it persists, check the Hub Security credentials in the MCP Rule Server app settings."]
         }
     } catch (Exception e) {
         mcpLog("warn", "hub-admin", "hub_list_apps API call failed: ${e.message}")
-        // Fallback: the legacy engine's child apps are the only apps left to list, and only while it is on.
-        boolean engineOn = _customEngineOn()
-        result.apps = (engineOn ? getChildApps()?.collect { ca ->
+        // With the hub list unreadable, only the legacy engine's own child apps are left to show, and only while it is on.
+        if (!_customEngineOn()) {
+            return [success: false, error: "Could not read the hub's app list (${e.message}). Retry; if it persists, check the Hub Security credentials in the MCP Rule Server app settings."]
+        }
+        result.apps = getChildApps()?.collect { ca ->
             [id: ca.id.toString(), name: ca.getSetting("ruleName") ?: ca.label ?: "Unknown", type: "MCP Rule"]
-        } : null) ?: []
+        } ?: []
         result.count = result.apps.size()
-        if (engineOn) result.source = "mcp_only"
-        result.note = "Hub internal API unavailable (${e.message}).${engineOn ? ' Showing only MCP Rule Server apps.' : ''} This may require Hub Security credentials or a firmware update."
+        result.source = "mcp_only"
+        result.note = "Hub internal API unavailable (${e.message}). Showing only MCP Rule Server apps. This may require Hub Security credentials or a firmware update."
     }
 
     if (args?.nameFilter && result.apps instanceof List) {

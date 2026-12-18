@@ -441,12 +441,14 @@ class ToolCustomRuleLifecycleSpec extends ToolSpecBase {
         settingsMap.enableCustomRuleEngine = true
         settingsMap.enableRead = true
         settingsMap.useGateways = true
+        childAppsList << new TestChildApp(id: 31L, label: 'Porch rule', ruleData: [id: '31', name: 'Porch rule', enabled: true, triggers: [], conditions: [], actions: []])
 
         when:
         def result = script.executeTool('hub_manage_custom_rules', [tool: 'hub_get_custom_rule', args: [:]])
 
         then:
-        notThrown(Exception)
-        result != null
+        result.count == 1
+        result.rules*.id == ['31']
+        result.rules*.name == ['Porch rule']
     }
 }
