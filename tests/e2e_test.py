@@ -16440,6 +16440,8 @@ def updated() {}
             # auth and sig take any value after =, and a URL password may hold an angle bracket.
             "auth=fakeCmc next62\nsig=fakeCmd next63\n"
             "https://e2e:fake<Cme>x@h.example/z next64\n"
+            # An open quoted code ends at a lone carriage return, as at any line break.
+            'setCode(6, "48,fakeCmf\rafter the code next65\n'
             "https://h.example/y?auth=fakeLetters&mode=on\n"
             "statusCode: 404\n"
             '{\n  "name": "lockCodes",\n  "dataType": "JSON_OBJECT",\n  "value": "fake28Code"\n}\n'
@@ -16557,7 +16559,7 @@ def updated() {}
                          'setCode(5, "<redacted>", "E2E guest") next59',
                          '[1,"<redacted>","E2E guest"]} next60',
                          "auth=<redacted> next62", "sig=<redacted> next63",
-                         "https://e2e:<redacted>@h.example/z next64",
+                         "https://e2e:<redacted>@h.example/z next64", "after the code next65",
                          'pin="<redacted>"', "y?auth=<redacted>&mode=on", "rtsp://e2e:<redacted>@192.0.2.5/stream",
                          "rtsp://e2e:<redacted>@cam/x", '{"userPin":"<redacted>"}', "alarmCode=<redacted>",
                          '"parameters":[1,"<redacted>","E2E guest"]', "setCode(2, <redacted>, E2E guest)",
@@ -16591,7 +16593,7 @@ def updated() {}
                        "4839210", "4839211", "fake48x", "fake49x", "fake50x",
                        "fake51x", "4839212", "fake52x", "4839213", "4839214",
                        "4839215", "4839216", "4839217", "4839218",
-                       "fakeLtr-wd", "fakeCma", "fakeCmb", "fakeCmc", "fakeCmd", "Cme"):
+                       "fakeLtr-wd", "fakeCma", "fakeCmb", "fakeCmc", "fakeCmd", "Cme", "fakeCmf"):
             assert leaked not in report, (
                 f"credential {leaked!r} survived into the private-mode report: {report!r}")
 

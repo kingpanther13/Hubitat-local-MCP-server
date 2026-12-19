@@ -506,13 +506,11 @@ private String _bugReportProse(String text) {
             List cs = open != null ? fenceContainers : containers
             int pos = 0
             int col = 0
-            int matched = 0
-            for (Object c in cs) {
-                // A blank line continues every list item; skip it without rescanning its spaces.
-                if (blank && c != -1) {
-                    matched++
-                    continue
-                }
+            // A blank line continues every list item up to the first blockquote, so none is walked.
+            int quote = blank ? cs.indexOf(-1) : 0
+            int matched = !blank ? 0 : quote < 0 ? cs.size() : quote
+            List walked = blank ? [] : cs
+            for (Object c in walked) {
                 // Read no further than this container needs: the whole indent each time would be quadratic.
                 List ws = _mdSkipSpace(line, pos, col, c == -1 ? col + 4 : c as int)
                 if (c == -1) {
@@ -1007,7 +1005,7 @@ private String _bugReportScrubSecrets(String text) {
         String colon = /\s*+:\s*+/
         String codeWords = "(?:lock|user|alarm|access|door|master|admin|guest|entry|security|keypad|arm|disarm|unlock|hsm)"
         String lockCodesKey = /(?i)${start}((?:[a-z0-9]*?${codeWords}${gap}(?:codes|pins|pin_?codes)|pass${gap}codes|pins|pin${gap}codes)(?:\\*["']${colon}|\\*["']?[ \t]*[:=]\s*+))/
-        out = out.replaceAll(/${lockCodesKey}((\\*)(["']))(?:(?!(?<!\\)\3\4)[^\n])*+((?<!\\)\3\4)?/, '$1$2<redacted>$5')
+        out = out.replaceAll(/${lockCodesKey}((\\*)(["']))(?:(?!(?<!\\)\3\4)[^\r\n])*+((?<!\\)\3\4)?/, '$1$2<redacted>$5')
         // A quoted string inside is one unit, so a brace or bracket in a name does not end the value.
         // It may be in single quotes where it fills a key or a value, or in JSON escaped once or twice,
         // where a quote or backslash inside it carries more backslashes than its closing quote.
@@ -1024,7 +1022,7 @@ private String _bugReportScrubSecrets(String text) {
         // code, pin-code). The cost: a board pin (ledPin: 13) is hidden.
         String codeKeys = /[a-z0-9]*?${codeWords}${gap}(?:codes?|pins?(?:_?codes?)?)|(?-i:[a-zA-Z][a-zA-Z0-9]*(?:Pin|(?<=[a-z0-9])PIN))(?:_?codes?|s)?/
         String rowName = /(?:pins?(?:${gap}codes?)?|pass${gap}codes?|password|passwd|pwd|${codeKeys}|[a-z0-9][a-z0-9_]*_pins?)/
-        String rowValue = /(?:(\2")(?:\2\\(?:\2\\|\2"|[^\\"\n])|(?!\2")[^\n])*+(\2")?|[^\s,}\]\\"]++)/
+        String rowValue = /(?:(\2")(?:\2\\(?:\2\\|\2"|[^\\"\r\n])|(?!\2")[^\r\n])*+(\2")?|[^\s,}\]\\"]++)/
         out = out.replaceAll(/(?i)((?<!\\)(\\*)"name\2"${colon}\2"${rowName}\2"(?:(?!\2"(?:current)?value\2"\s*+:)[^{}]){0,256}+\2"(?:current)?value\2"${colon})${rowValue}/, '$1$3<redacted>$4')
         out = out.replaceAll(/(?i)((?<!\\)(\\*)"(?:current)?value\2"${colon})(?!\2"<redacted>)${rowValue}(?=(?:(?!\2"name\2")[^{}]){0,256}+\2"name\2"${colon}\2"${rowName}\2")/, '$1$3<redacted>$4')
         // A lock's setCode takes the code as its second argument, in a device command's parameters (a
@@ -1036,9 +1034,9 @@ private String _bugReportScrubSecrets(String text) {
         def codeValue = { int n, String bare ->
             String level = "\\" + (n + 1)
             String close = level + "\\" + (n + 2)
-            /(?:((\\*+)(["']))(?!<redacted>)(?:${level}\\(?:${level}\\|${close}|[^\\"'\n])|(?!${close})[^\n])++|(\\*+["']?)(?!<redacted>)${bare}++)/
+            /(?:((\\*+)(["']))(?!<redacted>)(?:${level}\\(?:${level}\\|${close}|[^\\"'\r\n])|(?!${close})[^\r\n])++|(\\*+["']?)(?!<redacted>)${bare}++)/
         }
-        String listCode = codeValue(3, /[^,\]\\"'\n]/)
+        String listCode = codeValue(3, /[^,\]\\"'\r\n]/)
         String paramsLead = /"parameters\2"${colon}(?:\\*+"[ \t]*+)?${codeArg}/
         out = out.replaceAll(/(?i)((?<!\\)(\\*)"command\2"${colon}\2"setCode\2"(?:(?!\2"parameters\2")[^{}]){0,256}+\2${paramsLead})${listCode}/, '$1$3$6<redacted>')
         out = out.replaceAll(/(?i)((?<!\\)(\\*)${paramsLead})${listCode}(?=(?:(?!\2"command\2")[^{}]){0,256}+\2"command\2"${colon}\2"setCode\2")/, '$1$3$6<redacted>')

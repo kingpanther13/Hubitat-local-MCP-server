@@ -1653,9 +1653,9 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         given:
         script._bugReportProse('warm-up')
 
-        when: 'every blank line continues all 2,000 open items'
+        when: 'every blank line continues all 10,000 open items'
         long started = System.currentTimeMillis()
-        script._bugReportProse(('- ' * 2000) + 'x\n' + ((' ' * 20) + '\n') * 2000)
+        script._bugReportProse(('- ' * 10000) + 'x\n' + ((' ' * 20) + '\n') * 20000)
 
         then:
         System.currentTimeMillis() - started < 5000
@@ -2696,6 +2696,10 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'value after a lone CR'       | 'lockCodes:\rabc123 tail'                                   | ['abc123']               | 'lockCodes:\r<redacted> tail'
         'spaced key, lone CR'         | 'lock codes:\r1234,5678 tail'                               | ['1234', '5678']         | 'lock codes:\r<redacted> tail'
         'hyphened key, lone CR'       | 'lock-codes:\r1234,5678 tail'                               | ['1234', '5678']         | 'lock-codes:\r<redacted> tail'
+        'open setCode call, lone CR'  | 'setCode(1, "48,fakeCr1\rnext line, kept'                    | ['fakeCr1']              | 'setCode(1, "<redacted>\rnext line, kept'
+        'open setCode JSON, lone CR'  | '{"command":"setCode","parameters":[1,"48,fakeCr2\rnext line' | ['fakeCr2']             | '[1,"<redacted>\rnext line'
+        'open lockCodes, lone CR'     | 'lockCodes:"12,fakeCr3\rnext line'                          | ['fakeCr3']              | 'lockCodes:"<redacted>\rnext line'
+        'open device row, lone CR'    | '{"name":"pin","value":"12 fakeCr4\rnext line'              | ['fakeCr4']              | '"value":"<redacted>\rnext line'
         'two spaces in the key'       | 'lock  codes: {"1":{"code":"1234"}} tail'                    | ['1234']                 | 'lock  codes: <redacted> tail'
         'key as words'   | 'lock codes: {"1":{"name":"Front","code":"1234"}} tail'                                           | ['1234', 'Front']        | 'lock codes: <redacted> tail'
         'code elsewhere' | 'lockCodes: {"1":{"code":"7890"}} and the reply {"code": 404}'                                         | ['7890']                 | 'lockCodes: <redacted> and the reply {"code": 404}'
