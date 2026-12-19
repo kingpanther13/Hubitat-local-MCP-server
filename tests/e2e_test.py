@@ -6139,8 +6139,13 @@ class TestRunner:
                                  "navigationSelection": [dash_id, "99999999"]}}})
         assert nulls.get("success") is True and "navigationSelection 99999999 is not shown" in str(nulls.get("warnings")), \
             f"the update did not name the navigation id the hub does not have: {nulls}"
-        after_nulls = self._read_dashboard(dash_id)
-        assert after_nulls.get("localOnly") is True and after_nulls.get("dashboardPin") == got.get("dashboardPin"), \
+        # Read unmasked: any stored PIN reads as the same marker while masking is on.
+        try:
+            self._mcp_settings({"redactCredentials": False})
+            after_nulls = self._read_dashboard(dash_id)
+        finally:
+            self._mcp_settings({"redactCredentials": True})
+        assert after_nulls.get("localOnly") is True and after_nulls.get("dashboardPin") == "4321", \
             f"a null localOnly or PIN changed the stored one: {after_nulls}"
         assert after_nulls.get("navigationSelection") == dash_id, f"the navigation id did not take: {after_nulls}"
 
@@ -16922,10 +16927,10 @@ def updated() {}
     @test("system_tools")
     def test_list_libraries(self) -> None:
         result = self.client.call_tool("hub_list_libraries")
-        libs = result if isinstance(result, list) else result.get("libraries", [])
-        assert isinstance(libs, list), "hub_list_libraries did not return a list"
         # An unreadable library list is success:false, never an empty list.
         assert isinstance(result, dict) and result.get("success") is not False, f"hub_list_libraries failed: {result}"
+        libs = result.get("libraries")
+        assert isinstance(libs, list), f"hub_list_libraries returned no libraries list: {result}"
         for lib in libs:
             assert "id" in lib and "name" in lib, "library summary missing id/name"
             assert "usedByAppTypes" in lib and "usedByDeviceTypes" in lib and "lastModified" in lib, f"library row lacks the hub's usedBy fields: {lib}"

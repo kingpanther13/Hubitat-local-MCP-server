@@ -2954,7 +2954,7 @@ class ToolDashboardSpec extends ToolSpecBase {
         r.id == '881'                            // the copy WAS created; only the layout write failed
         r.type == 'legacy'
         r.error.toLowerCase().contains('layout could not be written')
-        r.note != null
+        r.note.contains('leave out a key it refuses as unknown')
     }
 
     def "copy legacy: an unreadable source device list fails before the copy is created"() {
