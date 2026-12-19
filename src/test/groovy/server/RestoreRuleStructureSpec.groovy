@@ -910,6 +910,46 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         rec.replays.isEmpty()
     }
 
+    // A backup whose Required Expression was left ending in AND.
+    private String unfinishedExport() {
+        groovy.json.JsonOutput.toJson([deviceReplacements: [:], appReplacements: ["100": [appLabel: "r"]], appData: ["100": [
+            state: [capabsfalse: ["4": "A is on"], eval: ["0": ["4", "AND"]]], appSettings: [[name: "useST", type: "bool", value: "true"]]]]])
+    }
+
+    def "an unfinished backup does not replace a rule that is still there"() {
+        given:
+        def rec = nativeStubs()
+
+        when:
+        script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(nativeExport: unfinishedExport()), false)
+
+        then:
+        def refusal = thrown(IllegalArgumentException)
+        refusal.message.contains("unfinished native rule model (Native expression 0: ")
+        refusal.message.contains("nothing was restored")
+        rec.imports.isEmpty()
+        rec.deletes.isEmpty()
+    }
+
+    def "a deleted rule that was unfinished is recreated and says what to repair"() {
+        given:
+        nativeStubs()
+        hubGet.register('/installedapp/configure/json/100') { params -> throw new RuntimeException("404") }
+        hubGet.register('/hub2/appsList') { params -> '{"apps":[{"data":{"id":21,"type":"Rule Machine","installed":true},"children":[{"data":{"id":300,"type":"Rule-5.1","installed":true},"children":[]}]}]}' }
+        atomicStateMap.parentAppIds = [rule_machine: 21]
+        hubGet.register('/installedapp/configure/json/21') { params -> '{"app":{"id":21},"configPage":{"sections":[]},"childApps":[{"id":300}]}' }
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(nativeExport: unfinishedExport()))
+
+        then:
+        out.success == true
+        out.ruleId == 200
+        out.structuralIssues.size() == 1
+        out.structuralIssues[0].startsWith("Native expression 0: ")
+        out.note.contains("repair what structuralIssues lists")
+    }
+
     def "a deleted rule whose backup already has a copy returns it even when restoring in place"() {
         given:
         def rec = nativeStubs()

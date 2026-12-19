@@ -604,7 +604,7 @@ private Map _nfMaskPage(Map pub, Map pageMask) {
     })
     pub.controls = pub.controls.collect { scrub(it, ['title', 'confirmation']) }
     pub.page = scrub(pub.page, ['title'])
-    pub.messages = _ruleSecretsMasked(pub.messages, mask)
+    pub.messages = _ruleSecretsMasked(pub.messages, _ruleLockOnPage(mask, [pub.get('fields')*.name, pub.messages]))
     pub.unsupported = _ruleSecretsMasked(pub.unsupported, mask)
     pub
 }
@@ -877,7 +877,7 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
         }
     }
     // Cancel posts no label check: the caller gives the page's changes up.
-    Map relabel = body.containsKey('mode[mode]') && body.containsKey('label') && control?.value != 'Cancel' ? [field: label, value: body.label] : null
+    Map relabel = body.containsKey('mode[mode]') && body.containsKey('label') && control?.value != 'Cancel' ? [field: label, value: body.label, supplied: supplied.containsKey('label')] : null
     [body: body, control: control, reload: reloadPath, defaults: defaults, rejected: rejected, envelope: context.envelope, relabel: relabel]
     }.call(null)
 }
@@ -933,7 +933,7 @@ private Map _nfExecute(Long id, Map plan) {
     }
     Map model = _nfPost('/installedapp/update/json', body, plan)
     Map label = plan.relabel ? _nfRelabel(id, plan, model) : [:]
-    if (plan.labelSeen instanceof Map) plan.labelSeen.putAll(label.findAll { k, v -> k in ['labelRestored', 'labelLost'] })
+    if (plan.relabel && plan.labelSeen instanceof Map) plan.labelSeen.putAll([posted: _nfLabelMasked(_nfLabelText(plan.relabel.field, plan.relabel.value), plan), supplied: plan.relabel.supplied] + label.findAll { k, v -> k in ['labelRestored', 'labelLost'] })
     [model: model, posted: true] + label
 }
 
@@ -999,6 +999,13 @@ private String _nfLabelRestoredNote() { "The hub's mode write put back an older 
 private String _nfLabelLostError(Map lost) {
     if (lost.unchecked) return ("The app's name could not be checked after its mode write (${lost.unchecked}): read the app and set its label again if it is not '${lost.posted}'." + (lost.note ? " ${lost.note}" : '')).toString()
     "The hub's mode write put back the label '${lost.shown}', and posting '${lost.posted}' again on its own did not change it.".toString()
+}
+
+// The label outcome so far, with a step's check added. A lost label is settled only by a check of that label or of a new
+// one the caller sent: the page shows the older label after a loss, so the next mode write posts and confirms that one.
+private Map _nfLabelSettled(Map earlier, Map step) {
+    if (!step || (earlier.labelLost && !step.supplied && step.posted != earlier.labelLost.posted)) return earlier
+    step.labelLost || step.labelRestored || earlier.labelLost ? step : earlier
 }
 
 // The label outcome of a form workflow's submits, as result keys.
@@ -1087,7 +1094,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 if (answer.navigation) navigation = answer.navigation
                 if (answer.createdId != null) createdId = answer.createdId
                 if (answer.createdMismatch) throw new IllegalStateException(answer.createdMismatch)
-                if (stepLabel) labelOutcome = stepLabel
+                labelOutcome = _nfLabelSettled(labelOutcome, stepLabel)
             }
             if (!navigation) navigation = _nfNavigation(id, model)
             if (model.location || navigation) {
@@ -1131,7 +1138,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
         }
         _nfLogFailure("${toolName} form failed for app ${id}: ${error}".toString(), failure, mask)
         // What this or an earlier step did to the label, kept beside the failure's own error and note.
-        Map labelled = _nfLabelReport(stepLabel ?: labelOutcome)
+        Map labelled = _nfLabelReport(_nfLabelSettled(labelOutcome, stepLabel))
         String note = ([unread ? _nfUncheckedNote(unread) : null, labelled.note] - null).join(' ')
         if (labelled.error) labelled.error = ([error, labelled.error] - null).join(' ')
         _nfFitPageless([success: false, (idKey): id, partial: attempted, completed: completed, error: error,

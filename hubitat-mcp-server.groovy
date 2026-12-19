@@ -10608,7 +10608,7 @@ private Map _appStatusLists(Object subscriptions, Object jobs) {
 // (cpVal<n>.<action>, found by the action's cCmd.<action>), so all of them are masked by name, and one of four digits
 // or more, a PIN, is masked in page text and labels too. A lock or keypad action keeps its PIN when its command is
 // changed, so a parameter of four digits or more is masked on any of them. commands: the command of each such action,
-// whose printed parameters can hold a PIN the settings no longer do. settings: the app's setting name -> value.
+// whose printed parameters can hold a PIN the settings no longer do. actions: their ids. settings: the app's setting name -> value.
 private Map _ruleLockParams(Map settings) {
     // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->
@@ -10619,8 +10619,21 @@ private Map _ruleLockParams(Map settings) {
             String action = k.toString() ==~ /cpVal\d+\.\d+/ ? k.toString().replaceFirst(/.*\./, '') : null
             action && (action in codeActions || (action in lockActions && v?.toString() ==~ /\d{4,}/))
         }.collect { k, v -> k.toString() }
-        [names: names, codes: names.collect { settings.get(it)?.toString() }.findAll { it ==~ /\d{4,}/ },
+        [names: names, actions: codeActions + lockActions, codes: names.collect { settings.get(it)?.toString() }.findAll { it ==~ /\d{4,}/ },
          commands: (codeActions + lockActions).collect { (settings.get('cCmd.' + it) ?: 'setCode').toString() }.unique()]
+    }.call(null)
+}
+
+// lock, plus plainParameters when the action open in page's editor is not a lock action, so its Parameters line holds no
+// PIN. Its id comes from its command field, and its Editing line must not still print a command that can hold one.
+private Map _ruleLockOnPage(Map lock, Object page) {
+    if (!lock.commands) return lock
+    return { wrapped ->
+        String text = page.toString()
+        def field = text =~ /\bcCmd\.(\d+)/
+        def editing = text =~ /Editing: (\w+)\(/
+        boolean plain = field.find() && editing.find() && !(field.group(1) in lock.actions) && !editing.group(1).contains('Code') && !(editing.group(1) in lock.commands)
+        plain ? lock + [plainParameters: true] : lock
     }.call(null)
 }
 
@@ -10695,9 +10708,10 @@ private Object _ruleSecretsMasked(Object value, Map lock) {
         }
         // A setCode(...) text can print a PIN the settings no longer hold, so any number of four or more digits in it is
         // masked. In a rule with a lock action so is one in that action's command, in any command named for a code (the
-        // text keeps the old command until the action is saved) and in the editor's Parameters line. Before the codes
-        // below, whose marker holds a ')'.
-        String printed = lock.commands ? '(?:\\w*Code\\w*\\(|Parameters:' + lock.commands.collect { '|\\b' + java.util.regex.Pattern.quote(it) + '\\(' }.join('') + ')[^)]*' : 'setCode\\([^)]*'
+        // text keeps the old command until the action is saved) and in the editor's Parameters line, unless
+        // _ruleLockOnPage found another action open. Before the codes below, whose marker holds a ')'. A command name is
+        // tried once, from its first letter, so a long word stays linear.
+        String printed = lock.commands ? '(?:(?<!\\w)(?=\\w*Code)\\w++\\(' + (lock.plainParameters ? '' : '|Parameters:') + lock.commands.collect { '|\\b' + java.util.regex.Pattern.quote(it) + '\\(' }.join('') + ')[^)]*' : 'setCode\\([^)]*'
         if (credentials) text = text.replaceAll(printed) { it.replaceAll(/(?<![\w.])\d{4,}(?![\w.])/, marker) }
         // In page text, where a PIN sits among other words, and as a whole label (Rule Machine's Edit parameter list).
         if (credentials && (key == 'label' || text =~ /\s/)) lock.codes.each { code -> text = text.replaceAll('(?<![\\w.])' + java.util.regex.Pattern.quote(code) + '(?![\\w.])', marker) }
@@ -12659,6 +12673,7 @@ Reads the saved source from one backup -- use it to inspect or diff a prior vers
 - To restore an edited copy, read the backup with hub_get_backup (or hub_read_file for its full JSON), save a separate unindexed File Manager JSON file with hub_write_file, then pass `sourceFile` instead of `backupKey`. This accepts complete `native-rule-edit-v1` snapshots for their existing original rule; `preserveRuleId` must be true or omitted. Already indexed files require their `backupKey`. The copy is read without changing or indexing it. No device substitution is performed: the caller edits the nativeExport payload and keeps its device references, typed settings and compiled configuration consistent. Target identity, referenced devices, structure and recovered state still undergo native verification. A missing device refuses restoration before mutation; inspect the saved configuration and fix the copy or edit the existing rule.
 - Older snapshots use their original restore path. A settings-only replay cannot reconstruct missing actions or triggers; inspect partial results and missing rows. Do not treat a successful settings write as proof of full recovery.
 - A deleted rule cannot retain its old ID. Native import creates a new rule from an available export; `preserveRuleId:false` also explicitly selects replacement. Check the returned `ruleId` and update references when it changes. Missing devices or an unusable export can prevent complete restoration.
+- A backup of a rule left unfinished (an expression ending in AND, an IF without END-IF) is refused while its rule exists, in place or as a replacement. A deleted rule is still recreated as it was: `structuralIssues` lists what to repair with hub_set_rule(operation='update').
 
 - `scope=hub_local` (`fileName`) and `scope=hub_cloud` (`path` + `cloudBackupPassword`) -- restore the WHOLE hub DB and REBOOT the hub. A full local backup (`fullBackup:true`) never goes to the database restore: it runs the full-restore flow the web UI uses (the archive is read off the hub, uploaded to the full-restore endpoint, then restored).
 - `scope=hub_uploaded` -- fetch a backup from `backupUrl` and restore it (open-world). The fetched file decides the route: a `.tar.gz` full backup runs the full-restore flow, a `.lzf` database backup the database restore, and anything else is refused. `fullRestore` needs a full backup and is refused with a `.lzf` URL. The URL's size is read first with a one-byte range request (or the declared length of a host that ignores it): a backup over 16 MB (8 MB for a `.lzf` URL), or one whose size the host does not report, is refused before it is fetched. The URL may not point at this hub (loopback or its own address) except a File Manager file under `/local/<file name>` on the hub's web port (a percent-encoded name works), which is read through the File Manager with its listed size; it must use a host name or a dotted-quad IPv4 address. A size check that fails names its reason (an HTTP status, a DNS failure). A full local backup whose size the hub's list does not give is refused rather than downloaded.

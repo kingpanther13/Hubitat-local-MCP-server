@@ -1225,6 +1225,67 @@ class NativeFormsSpec extends ToolSpecBase {
         'restored' | ['Old porch', 'Porch']
     }
 
+    // After a loss the page shows the older label, so a mode write that names none posts and confirms that one.
+    @Unroll
+    def 'a lost label stays reported until a later step confirms it or a new one: #second, then #last'() {
+        given:
+        ownNameFields()
+        assert open().success
+        labelStored('Porch', ['My App', 'My App', 'My App'])
+        labelStored(second.label ?: 'My App', stored)
+        when:
+        def result = script.toolCallAppForm([appId: 42, steps: [
+            [kind: 'submit', expectPage: 'edit', fields: ['mode[mode]': ['1']]],
+            [kind: 'submit', expectPage: 'edit', fields: ['mode[mode]': ['1']] + second]] +
+            (last == 'a failed step' ? [[kind: 'submit', expectPage: 'elsewhere']] : []), confirm: true])
+        then:
+        result.completed.size() == 2
+        result.success == (!lost && last == 'the end')
+        result.fieldsNotLanded == (lost ? ['label'] : null)
+        (result.error?.contains("posting 'Porch' again on its own did not change it") == true) == lost
+        result.labelRestored == (!lost && stored.size() > 1 ? true : null)
+        where:
+        second               | stored                  | lost  | last
+        [label: 'Porch']     | ['Porch']               | false | 'the end'
+        [label: 'Porch']     | ['Porch']               | false | 'a failed step'
+        [label: 'Back door'] | ['Back door']           | false | 'the end'
+        [label: 'Porch']     | ['My App', 'Porch']     | false | 'the end'
+        [:]                  | ['My App']              | true  | 'the end'
+        [:]                  | ['My App']              | true  | 'a failed step'
+        [:]                  | ['Other', 'My App']     | true  | 'the end'
+    }
+
+    def 'a label the hub could not read back is no failure once a later mode write finds it right'() {
+        given:
+        ownNameFields()
+        assert open().success
+        replies << renderedWithLabel('Porch', 5)
+        statusReads << null
+        labelStored('Porch', ['Porch'])
+        when:
+        def result = script.toolCallAppForm([appId: 42, steps: [[kind: 'submit', expectPage: 'edit', fields: ['mode[mode]': ['1']]]] + later, confirm: true])
+        then:
+        result.success == !later.isEmpty()
+        (result.error?.contains('could not be checked after its mode write') == true) == later.isEmpty()
+        result.fieldsNotLanded == (later ? null : ['label'])
+        !result.containsKey('labelRestored')
+        where:
+        later << [[], [[kind: 'submit', expectPage: 'edit', fields: ['mode[mode]': ['1']]]]]
+    }
+
+    def 'a restored label is still reported after a later mode write that finds it right'() {
+        given:
+        ownNameFields()
+        assert open().success
+        labelStored('Porch', ['My App', 'Porch', 'Porch'])
+        when:
+        def result = script.toolCallAppForm([appId: 42, steps: [
+            [kind: 'submit', expectPage: 'edit', fields: ['mode[mode]': ['1']]],
+            [kind: 'submit', expectPage: 'edit', fields: ['mode[mode]': ['1']]]], confirm: true])
+        then:
+        result.success && result.labelRestored == true
+    }
+
     def 'a mode write sent with Cancel is one post with no label check'() {
         given:
         ownNameFields()
@@ -1729,6 +1790,19 @@ class NativeFormsSpec extends ToolSpecBase {
         'lock'       | 'deleteCode'
     }
 
+    // A command name was tried from each of its letters, so 'Code' repeated over 1,600 characters took a second.
+    @spock.lang.Timeout(10)
+    def 'a long word in a rule with a lock action is masked without rescanning it from every letter'() {
+        given:
+        Map lock = [names: [], codes: [], commands: ['deleteCode']]
+        expect:
+        script._ruleSecretsMasked([word], lock) == [word]
+        script._ruleSecretsMasked(["${word}(3, 735102) on Front door".toString()], lock) == ["${word}(3, ***redacted (password)***) on Front door".toString()]
+        script._ruleSecretsMasked(["\u00e9Code(735102)"], lock) == ["\u00e9Code(***redacted (password)***)"]
+        where:
+        word << ['Code' * 8000, 'a' * 32000 + 'Code']
+    }
+
     def 'the Parameters line of an action that is on no lock stays readable'() {
         given:
         model.settings['myCapab.3'] = 'SwitchLevel'
@@ -1737,6 +1811,24 @@ class NativeFormsSpec extends ToolSpecBase {
         model.configPage.sections[0].input << [element: 'paragraph', description: 'Parameters: 2700']
         expect:
         open().messages.contains('Parameters: 2700')
+    }
+
+    @spock.lang.Unroll
+    def 'in a rule with a lock action, the Parameters line of #what'() {
+        given:
+        model.settings.putAll(['myCapab.5': 'Lock', 'cCmd.5': 'deleteCode', 'myCapab.3': 'SwitchLevel', 'cCmd.3': 'setLevel'])
+        model.configPage.sections[0].input << [element: 'input', name: "cCmd.${open}".toString(), type: 'text', title: 'Command']
+        if (editing) model.configPage.sections[0].input << [element: 'paragraph', description: "Editing: ${editing}(2700) on Lamp".toString()]
+        model.configPage.sections[0].input << [element: 'paragraph', description: 'Parameters: 2700']
+        expect:
+        this.open().messages.contains('Parameters: 2700') == readable
+        where:
+        what                                                         | open | editing      | readable
+        'another action stays readable'                              | 3    | 'setLevel'   | true
+        'the lock action is masked'                                  | 5    | 'deleteCode' | false
+        'an action whose text still prints a code command is masked' | 3    | 'setCode'    | false
+        "an action whose text prints the lock's command is masked"   | 3    | 'deleteCode' | false
+        'an action the page does not name is masked'                 | 3    | null         | false
     }
 
     def 'with Hide passwords and credentials off, a stored password reads as stored'() {

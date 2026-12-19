@@ -675,7 +675,7 @@ def toolGetAppConfig(args) {
         // A rule's page repeats its HTTP action URLs, custom action parameters and local variables (the locals table in a
         // control's title too), so they are masked there as in settings.
         Map lock = _ruleLockParams(parsed.settings instanceof Map ? parsed.settings : [:])
-        result.page = _ruleSecretsMasked(result.page, lock)
+        result.page = _ruleSecretsMasked(result.page, _ruleLockOnPage(lock, [result.page, result.controls]))
         if (result.controls != null) result.controls = _ruleSecretsMasked(result.controls, lock)
         // One App Status read serves includeSettings, includeStatus, the page-text check and a page error.
         Map fetched = [:]

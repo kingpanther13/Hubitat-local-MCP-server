@@ -907,6 +907,8 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
         mcpLog("info", "rm-native", "Restore of app ${savedId}: device(s) ${deadDevices} no longer exist, so the App Cloner import is skipped for the settings replay")
         return [fallback: "device(s) ${deadDevices.join(', ')} named by the App Cloner export no longer exist".toString()]
     }
+    // A rule that is still there is not replaced by an unfinished one; a deleted rule comes back as it was, and the result says so.
+    List unfinished = _rmUnfinishedModel(savedId.toLong(), parsed?.appData?.get(savedId.toString()), exists)
     Integer hint = exists ? savedId : null
     // The cloner opens from an existing rule under the parent. When the deleted rule was the only one, an empty
     // rule is created as that seed and removed once the import has run.
@@ -1053,7 +1055,9 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
         (reenableFailed ? " Re-enable app(s) ${reenableFailed} with hub_set_app_disabled(disabled=false)." : "") +
         (liveDisabled ? " Rule ${savedId} was disabled, so app ${newId} is left disabled too." : "") +
         (stopFailed ? " App ${newId} is enabled and may be running: stop it now with hub_call_rule(action='stop')." : "") +
-        (copyDisabled ? stopLater : "")).toString()
+        (copyDisabled ? stopLater : "") +
+        (unfinished ? " The rule was unfinished when it was backed up and still is: repair what structuralIssues lists with hub_set_rule(operation='update')." : "")).toString()
+    if (unfinished) out.structuralIssues = unfinished
     _rmReportPasswords(out, snapshot, newId)
     return out
 }
@@ -1062,32 +1066,35 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
 // model, settings and local variables; older snapshots compare trigger and action ids only);
 // otherwise why not. Unreadable counts as a mismatch, since the old rule goes next.
 String _rmNativeCopyMismatch(Integer copyId, Map snapshot) {
-    def snap = [:]
-    (snapshot?.statusJson?.appState ?: []).each { if (it instanceof Map && it.name != null) snap.put(it.name.toString(), it.value) }
-    def copy = _rmReadRuleState(copyId)
-    if (!copy) return "app ${copyId}'s state could not be read".toString()
-    if (copy.broken == true) return "app ${copyId} reads as broken".toString()
-    if (snapshot.captureFormat == 'native-rule-edit-v1') {
-        try {
-            Map payload = _rmDecodeRuleExport(_ndId(snapshot.ruleId).toString().toInteger(), snapshot.nativeExport)
-            Map data = payload.appData.find { key, value -> key.toString() == snapshot.ruleId.toString() }.value as Map
-            def expected = _rmNativeModelSignature(data.state)
-            def actual = _rmNativeModelSignature(copy).findAll { key, value -> expected.containsKey(key) }
-            if (_rmNativeComparable(actual) != _rmNativeComparable(expected)) return 'the compiled native configuration differs from recovery'
-            List redacted = _rmRedactedSettings(snapshot)
-            if (_rmNativeComparable(_rmNativeSettingsSignature(_rmNativeCurrentSettings(copyId.toLong()).findAll { !(it.name in redacted) })) != _rmNativeComparable(_rmNativeSettingsSignature(data.appSettings))) return 'the native settings differ from recovery'
-            // Imported copies are staged disabled, so verify persisted locals without executing app code.
-            def locals = _rmNativeLocalSignature(copy)
-            if (_rmNativeComparable(locals) != _rmNativeComparable(_rmNativeLocalSignature(data.state))) return 'the native local variables differ from recovery'
-            return null
-        } catch (Exception failure) { return "the native recovery configuration could not be verified: ${failure.message}".toString() }
-    }
-    def keys = { m -> (m instanceof Map) ? (m as Map).keySet().collect { it.toString() }.sort() : [] }
-    def list = { l -> (l instanceof List) ? (l as List).collect { it.toString() } : [] }
-    def problems = []
-    if (keys(copy.capabstrue) != keys(snap.capabstrue)) problems << "triggers ${keys(copy.capabstrue)} vs the backup's ${keys(snap.capabstrue)}".toString()
-    if (list(copy.actionList) != list(snap.actionList)) problems << "actions ${list(copy.actionList)} vs the backup's ${list(snap.actionList)}".toString()
-    return problems ? problems.join("; ") : null
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        def snap = [:]
+        (snapshot?.statusJson?.appState ?: []).each { if (it instanceof Map && it.name != null) snap.put(it.name.toString(), it.value) }
+        def copy = _rmReadRuleState(copyId)
+        if (!copy) return "app ${copyId}'s state could not be read".toString()
+        if (copy.broken == true) return "app ${copyId} reads as broken".toString()
+        if (snapshot.captureFormat == 'native-rule-edit-v1') {
+            try {
+                Map payload = _rmDecodeRuleExport(_ndId(snapshot.ruleId).toString().toInteger(), snapshot.nativeExport)
+                Map data = payload.appData.find { key, value -> key.toString() == snapshot.ruleId.toString() }.value as Map
+                def expected = _rmNativeModelSignature(data.state)
+                def actual = _rmNativeModelSignature(copy).findAll { key, value -> expected.containsKey(key) }
+                if (_rmNativeComparable(actual) != _rmNativeComparable(expected)) return 'the compiled native configuration differs from recovery'
+                List redacted = _rmRedactedSettings(snapshot)
+                if (_rmNativeComparable(_rmNativeSettingsSignature(_rmNativeCurrentSettings(copyId.toLong()).findAll { !(it.name in redacted) })) != _rmNativeComparable(_rmNativeSettingsSignature(data.appSettings))) return 'the native settings differ from recovery'
+                // Imported copies are staged disabled, so verify persisted locals without executing app code.
+                def locals = _rmNativeLocalSignature(copy)
+                if (_rmNativeComparable(locals) != _rmNativeComparable(_rmNativeLocalSignature(data.state))) return 'the native local variables differ from recovery'
+                return null
+            } catch (Exception failure) { return "the native recovery configuration could not be verified: ${failure.message}".toString() }
+        }
+        def keys = { m -> (m instanceof Map) ? (m as Map).keySet().collect { it.toString() }.sort() : [] }
+        def list = { l -> (l instanceof List) ? (l as List).collect { it.toString() } : [] }
+        def problems = []
+        if (keys(copy.capabstrue) != keys(snap.capabstrue)) problems << "triggers ${keys(copy.capabstrue)} vs the backup's ${keys(snap.capabstrue)}".toString()
+        if (list(copy.actionList) != list(snap.actionList)) problems << "actions ${list(copy.actionList)} vs the backup's ${list(snap.actionList)}".toString()
+        return problems ? problems.join("; ") : null
+    }.call(null)
 }
 
 // Record on the backup entry the app a native restore created (and whether it is meant to stay
@@ -1243,6 +1250,17 @@ private String _rmRestoredRuleName(List plan, Map identity) {
     label
 }
 
+// What is left unfinished in a backed-up rule's model (data: its App Cloner state and settings). refuse: throw on any.
+private List _rmUnfinishedModel(Long id, Object data, boolean refuse) {
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        if (!(data?.state instanceof Map)) return []
+        List unfinished = _ndStructuralIssues(data.state, data.appSettings.any { it.name == 'useST' && it.value?.toString() == 'true' }) + _nmValidateStructure(id, data.state).structuralIssues
+        if (unfinished && refuse) throw new IllegalArgumentException("Recovery contains an unfinished native rule model (${unfinished.join('; ')}), so nothing was restored. Use an older backup, or repair the rule itself with hub_set_rule(operation='update').")
+        unfinished
+    }.call(null)
+}
+
 private Map _rmRestoreNativeEdit(Map snapshot, String sourceBackupKey) {
     Long id = _ndId(snapshot.ruleId)
     Map payload = _rmDecodeRuleExport(id.toString().toInteger(), snapshot.nativeExport)
@@ -1254,8 +1272,7 @@ private Map _rmRestoreNativeEdit(Map snapshot, String sourceBackupKey) {
         target.parentAppId?.toString() != identity.parentAppInstalledAppId?.toString()) throw new IllegalArgumentException('Recovery target must be the original native rule under its original parent')
     if (target.disabled == true) throw new IllegalArgumentException('Enable the native rule before restoring its configuration')
     Map expectedState = data.state as Map
-    List unfinished = _ndStructuralIssues(expectedState, data.appSettings.any { it.name == 'useST' && it.value?.toString() == 'true' }) + _nmValidateStructure(id, expectedState).structuralIssues
-    if (unfinished) throw new IllegalArgumentException("Recovery contains an unfinished native rule model (${unfinished.join('; ')}), so nothing was restored. Use an older backup, or repair the rule itself with hub_set_rule(operation='update').")
+    _rmUnfinishedModel(id, data, true)
     List plan = _rmNativeSettingPlan(data.appSettings)
     List redacted = _rmRedactedSettings(snapshot)
     def deviceIds = payload.deviceReplacements.keySet().collect { it.toString() }

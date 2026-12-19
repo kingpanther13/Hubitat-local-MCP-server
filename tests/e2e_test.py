@@ -4269,8 +4269,10 @@ class TestRunner:
                     "deviceId": lock_id, "command": "lock", "waitFor": {"attribute": "lockCodes", "expectedValue": "4321"}},
                     "Cannot wait for a value of lockCodes")
                 # A rule's setCode action lists its parameters, the PIN among them, as the editor's choices.
-                rule_id, rule = self._rm_rule("LockCode", [self._rm_custom_action(
-                    lock_id, "setCode", {1: ("number", 1), 2: ("string", "739182"), 3: ("string", "Guest")}, ("Lock", "capability.lock"))])
+                rule_id, rule = self._rm_rule("LockCode", [
+                    self._rm_custom_action(
+                        lock_id, "setCode", {1: ("number", 1), 2: ("string", "739182"), 3: ("string", "Guest")}, ("Lock", "capability.lock")),
+                    self._rm_custom_action(self._ensure_perm_fixture("dimmer"), "setLevel", {1: ("number", 2700)})])
                 try:
                     action = str(rule["actions"][0]["id"])
                     form = self._rm_open_action(rule_id, action)
@@ -4278,6 +4280,13 @@ class TestRunner:
                     assert labels == ["1", "***redacted (password)***", "Guest"], labels
                     page = self.client.call_tool("hub_get_app_config", {"appId": str(rule_id), "pageName": "doActPage"})
                     assert "739182" not in json.dumps([rule, form, page]), "a lock code reached a response"
+                    assert "Parameters: ***redacted" not in json.dumps([form, page]) and "Parameters: 1, " in json.dumps(page), page
+                    # Another action's parameters stay readable beside it.
+                    lamp = self._rm_open_action(rule_id, str(rule["actions"][1]["id"]))
+                    page = self.client.call_tool("hub_get_app_config", {"appId": str(rule_id), "pageName": "doActPage"})
+                    for shown in (lamp, page):
+                        assert "Parameters: 2700" in json.dumps(shown) and "739182" not in json.dumps(shown), shown
+                    form = self._rm_open_action(rule_id, action)
                     # Until the action is saved its text still shows the code being replaced.
                     form = self._rm_submit(rule_id, form, fields={"editParam": "2"})
                     form = self._rm_submit(rule_id, form, fields={"cpVal2." + action: "826419"})
@@ -10848,6 +10857,11 @@ def updated() {}
             # That update's backup holds the half-built rule, so it is refused whole.
             restore_error = str(self._rm_restore(repaired["backup"]["backupKey"], refused=True).get("error"))
             assert "unfinished native rule model" in restore_error and "nothing was restored" in restore_error, restore_error
+            # Nor does it replace the rule with a copy, which would delete the repaired one.
+            half_key, kept = repaired["backup"]["backupKey"], self._rm_snapshot(app_id)
+            copy_error = str(self._rm_restore(half_key, refused=True, preserveRuleId=False).get("error"))
+            assert "unfinished native rule model" in copy_error and "nothing was restored" in copy_error, copy_error
+            assert self._rm_snapshot(app_id) == kept, "a refused restore changed the rule"
             # An IF's own expression left half built is refused and repaired the same way.
             built = self._rm_update(app_id, [native_change("action", type="condActs", subtype="getIfThen", fields=[], expression=[changed]),
                                              native_change("terminator", subtype="endIf")])
@@ -10871,6 +10885,15 @@ def updated() {}
                 assert added["actions"][-1]["value"]["method"] == "getLogMsg", added["actions"]
                 assert added["expressions"][expression_id] == [changed], added["expressions"]
                 assert marker in self._rm_page(app_id), marker
+            assert self._rm_health(app_id)["ok"] is True, self._rm_health(app_id)
+            # Once the rule is deleted that backup is the only copy, so it comes back as it was and says what to repair.
+            self._delete_native(app_id)
+            recreated = self._rm_restore(half_key)
+            app_id = int(recreated["ruleId"])
+            assert any("Native expression 0" in i for i in recreated["structuralIssues"]), recreated
+            assert "repair what structuralIssues lists" in recreated["note"], recreated
+            assert self._native_rule_document(app_id)["expressions"]["0"] == [changed, "AND"], recreated
+            self._rm_update(app_id, [native_change("required", tokens=[changed])])
             assert self._rm_health(app_id)["ok"] is True, self._rm_health(app_id)
         finally:
             self._delete_native(app_id)
