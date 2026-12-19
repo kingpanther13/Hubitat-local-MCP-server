@@ -969,7 +969,10 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
     return { wrapped ->
     String idKey = toolName == 'hub_set_rule' ? 'ruleId' : 'appId'
     def rawId = args.get(idKey)
-    if (args.keySet().any { !(it in [idKey, 'steps', 'optionsFor', 'controlsFor', 'confirm', 'bestPracticeKey']) } || _exactIntId(rawId) == null) throw new IllegalArgumentException("A positive ${idKey} is required".toString())
+    List validKeys = [idKey, 'steps', 'optionsFor', 'controlsFor', 'confirm', 'bestPracticeKey']
+    List unknownArgs = args.keySet().findAll { !(it in validKeys) }.collect { it.toString() }
+    if (unknownArgs) throw new IllegalArgumentException("Unknown args property: ${unknownArgs.join(', ')}. Valid: ${validKeys.join(', ')}.".toString())
+    if (_exactIntId(rawId) == null) throw new IllegalArgumentException("A positive ${idKey} is required".toString())
     if (!(args.steps instanceof List) || args.steps.size() < 1 || args.steps.size() > 16) throw new IllegalArgumentException('Provide 1 through 16 open/submit steps')
     List optionsFor = args.optionsFor ?: [], controlsFor = args.controlsFor ?: []
     if (!(optionsFor instanceof List) || optionsFor.size() > 32 || optionsFor.any { !(it instanceof String) }) throw new IllegalArgumentException('optionsFor must contain at most 32 field names')

@@ -23,6 +23,7 @@ import support.ToolSpecBase
  *   GET  /app/ruleBuilderPause/<id>/<bool>       -> {success}
  *   GET  /installedapp/forcedelete/<id>/quiet    -> delete (verified via /installedapp/json)
  *   GET  /installedapp/json/<id>                 -> {id,name,type,disabled,user} (existence + type check)
+ *   GET  /installedapp/statusJson/<id>           -> {appState:[{name,value}], eventSubscriptions, scheduledJobs}
  *
  * Mocking: hubInternalGet routes through the harness hubGet.register; hubInternalGetRaw and
  * hubInternalPostJson are purely dynamic main-file methods, stubbed per-test on script.metaClass
@@ -1217,8 +1218,10 @@ class ToolVisualRulesSpec extends ToolSpecBase {
         hubGet.register('/app/ruleBuilder20Json/9') { params -> json(graphState) }
         hubGet.register('/app/ruleBuilderJson/9') { params -> json([graphAppState: true]) }
         hubGet.register('/app/ruleBuilderPause/9/true') { params -> graphState.rulePaused = true; '{"success":true}' }
+        // A Visual Rule's paused flag is read from the rule's own JSON, never from the status page,
+        // so the status page says the opposite here: health reading it would report false.
         hubGet.register('/installedapp/statusJson/9') { params ->
-            json([appState: [[name: 'paused', value: true]], eventSubscriptions: [[name: 'switch']], scheduledJobs: []])
+            json([appState: [[name: 'paused', value: false]], eventSubscriptions: [[name: 'switch']], scheduledJobs: []])
         }
 
         when:

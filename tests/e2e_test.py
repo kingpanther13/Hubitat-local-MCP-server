@@ -16303,7 +16303,25 @@ def updated() {}
             "for the switch event without any further interaction from the agent, because every "
             "required field was supplied on the very first call."
         )
-        assert len(long_expected) > 150, "the wrap assertion needs prose longer than the wrap width"
+        assert len(long_expected) > 150, "the no-wrap assertion needs prose longer than the old wrap width"
+
+        # A bad argument is refused before anything is gathered. A misspelt privacyMode once fell
+        # back to private, which includes the raw logs and the pasted sections.
+        base = {"title": "E2E refusal probe", "expected": "n/a", "actual": "n/a"}
+        for bad, needle in (
+            ({"privacyMode": "publik"}, "privacyMode must be 'private' or 'public'"),
+            ({"logWindowSeconds": "abc"}, "logWindowSeconds must be a positive whole number"),
+            ({"logWindowSeconds": -5}, "logWindowSeconds must be a positive whole number"),
+            ({"issueType": "bogus"}, "issueType must be bug, enhancement or agent_behavior"),
+            ({"issueType": "fakeEcho12345"}, "issueType must be bug, enhancement or agent_behavior"),
+            ({"includeRawLogs": "false"}, "includeRawLogs must be the JSON boolean true or false"),
+            ({"includeRawLogs": 0}, "includeRawLogs must be the JSON boolean true or false"),
+            ({"includeUnrelatedRecentLogs": "yes"},
+             "includeUnrelatedRecentLogs must be the JSON boolean true or false"),
+        ):
+            refusal = self._expect_tool_refusal("hub_report_issue", {**base, **bad}, needle)
+            # The refusal reaches the hub log, so it must not repeat what was pasted into the argument.
+            assert "fakeEcho12345" not in refusal, f"the refusal repeats the bad value: {refusal}"
         # A pasted payload that carries its own bare ``` line -- the rendered block must open on a
         # LONGER backtick run, or the paste would close the block early.
         verbatim = 'hub_set_rule({"appId": 1}) ->\n```\nHTTP 500 Internal error\n```'
@@ -16348,15 +16366,97 @@ def updated() {}
             "X-Client-Secret: fakeShort!\n"
             "x-api-key: fakeLowKey\n"
             "X-Request-Token: missing\n"
+            # Spaced separators, a short credential-shaped colon value, URL userinfo and a PIN.
+            "password = fakeSpaced11x\n"
+            "clientSecret : fakeSp12\n"
+            "token: fk13Lk\n"
+            "https://e2euser:fakeUrlPw14@h.example/x\n"
+            "lockCode=fake15Pin&slot=2\n"
+            "pin: 9753\n"
+            # A lock's lockCodes value goes whole: each code sits under a bare "code" key.
+            'lockCodes: {"1":{"name":"E2E door","code":"fake18Code"}} then it jammed\n'
+            # The value after an unquoted credential ends at the next field; a generic key needs a
+            # credential shape; a quoted flag word and prose survive.
+            "token=fake16x,deviceId=5\n"
+            "https://h.example/x?token=fake17x#frag\n"
+            "password=P@ss#fake19x\n"
+            # A device read prints a lock's codes as the value of a {name, dataType, value} row.
+            '{"name":"lockCodes","dataType":"JSON_OBJECT","value":"{\\"1\\":{\\"code\\":\\"fake20Code\\"}}"}\n'
+            "/devices?key=status&limit=5\n"
+            '{"signature":"none"}\n'
+            "token: expired\n"
+            "pin: high\n"
+            # A lockCodes list, a URL password holding # or @, compound PIN/code keys and setCode's code.
+            "lockCodes=[fake21a, fake21b] next21\n"
+            'lockCodes: {\\"1\\":{\\"name\\":\\"x\\\\\\"}}y\\",\\"code\\":\\"fake33x9\\"}} next34\n'
+            "rtsp://e2e:fake22#x@192.0.2.5/stream\n"
+            "rtsp://e2e:fake23@x/y@cam/x\n"
+            '{"userPin":"fake24x9"}\n'
+            "alarmCode=fake25x9\n"
+            '{"command":"setCode","parameters":[1,"fake26x9","E2E guest"]}\n'
+            "setCode(2, fake27x9, E2E guest)\n"
+            '{"command":"setCode","parameters":"[3,\\"fake29x9\\",\\"E2E guest\\"]"}\n'
+            "curl -d 'user=e2e&password=fa#fake30x9'\n"
+            '{"userPIN":"fake31x9"} "passcode":"fa1#fake32x9"\n'
+            "if (token == null) next33\n"
+            # A lockCodes value on the next line, escaped setCode quotes, a key written as words, a
+            # digit far into a quoted PIN, and a letters-only auth value in a URL query.
+            'lockCodes:\n{"1":{"name":"E2E","code":"fake34x9"}} next35\n'
+            'setCode(4, \\"fake35x9\\")\n'
+            "lock code: fake36x9 next36\n"
+            f'pin="{"a" * 65} fake37x9"\n'
+            # The same keys as words, with the value on the next line or two spaces in the key.
+            "lock codes:\n  fake38x9 next38\n"
+            "lock  code=fake39x9 next39\n"
+            "PIN:\n  4839201 next40\n"
+            "lock codes:\n1. next41\n"
+            # A list of codes with spaces, bullets or brackets, where only the first one once went.
+            "lock codes: 4839202, 4839203 next42\n"
+            "pin:\n4839204, 4839205 next43\n"
+            "user codes:\n- 4839206\n- 4839207\nnext44\n"
+            '{"pins":["4839208","4839209"],"next":45}\n'
+            # A line break after a JSON colon, a `?` in an earlier form value, and a literal placeholder.
+            '{"name":"pin","value":\n"4839210"} next46\n'
+            '{"command":\n"setCode","parameters":[1,"4839211"]} next47\n'
+            '{"password":\n"fake48x"} next48\n'
+            "q=what?&password=P@ss#fake49x next49\n"
+            "password=<redacted>fake50x next50\n"
+            # More value glued to a PIN by a mark goes with it.
+            '{"passcode":1234#fake51x} next51\n'
+            "lock codes: 4839212, 1234#fake52x next52\n"
+            # A value ending in a backslash does not hide the next row; a date under a code label survives.
+            '[{"name":"pin","value":"ab\\\\"},{"name":"lockCode","value":"4839213"}] next53\n'
+            "lockCodes:\n2026-12-15 08:00 jammed next54\n"
+            # A lone carriage return breaks a line like a newline does.
+            "lockCodes:\rab4839214 next55\n"
+            "lock codes:\r4839215\r4839216\rnext56\n"
+            "pin: 4839217,\r4839218 next57\n"
+            # A short key= value with a mark inside it is redacted.
+            "key=fakeLtr-wd next58\n"
+            # A quoted setCode code goes whole; a URL's fragment is no part of the value before it.
+            'setCode(5, "48,fakeCma, x", "E2E guest") next59\n'
+            '{"command":"setCode","parameters":[1,"48,fakeCmb","E2E guest"]} next60\n'
+            "/devices?key=status#details next61\n"
+            # auth and sig take any value after =, and a URL password may hold an angle bracket.
+            "auth=fakeCmc next62\nsig=fakeCmd next63\n"
+            "https://e2e:fake<Cme>x@h.example/z next64\n"
+            # An open quoted code ends at a lone carriage return, as at any line break.
+            'setCode(6, "48,fakeCmf\rafter the code next65\n'
+            "https://h.example/y?auth=fakeLetters&mode=on\n"
+            "statusCode: 404\n"
+            '{\n  "name": "lockCodes",\n  "dataType": "JSON_OBJECT",\n  "value": "fake28Code"\n}\n'
             # Truncated escaped JSON whose value holds an escaped quote, at the end of the text.
             r'{\"clientSecret\":\"ab\\\"fakeTrunc7'
         )
         result = _report({
             "issueType": "bug",
-            "title": "E2E report-shape probe",
+            # A line break in the title becomes one space in the heading and the suggested title.
+            "title": "E2E report-shape probe\nsecond line",
             "expected": long_expected,
             "actual": "addTrigger returned an error",
             "stepsToReproduce": "1. call hub_set_rule with a switch trigger",
+            # Named, so a retained error from an earlier test cannot supply the title's prefix.
+            "failingTool": "hub_set_rule",
             "llmClient": "hubitat-e2e-suite",
             "llmModel": "n/a (automated suite)",
             "verbatimToolCalls": verbatim,
@@ -16401,9 +16501,13 @@ def updated() {}
             assert marker in report, f"report missing {marker!r}: {report[:800]!r}"
         assert "## Verbatim Tool Calls\n````text\n" in report, \
             f"verbatim fence did not escalate past the pasted ```: {report!r}"
-        expected_block = report.split("### Expected\n", 1)[1].split("\n### Actual", 1)[0]
-        too_long = [line for line in expected_block.split("\n") if len(line) > 100]
-        assert not too_long, f"expected prose was not wrapped at 100 chars: {too_long!r}"
+        # GitHub renders every line break, so the prose fields are never re-wrapped.
+        assert f"### Expected\n{long_expected}\n" in report, \
+            f"expected prose was re-wrapped: {report[:1500]!r}"
+        assert report.startswith("# Bug Report: E2E report-shape probe second line\n"), \
+            f"a title line break was not flattened in the heading: {report[:200]!r}"
+        assert result.get("suggestedTitle") == "[bug] hub_set_rule: E2E report-shape probe second line", \
+            f"a title line break was not flattened in suggestedTitle: {result.get('suggestedTitle')!r}"
         assert "access_token=<redacted>" in report, (
             f"the pasted access_token was not redacted: {report!r}")
         assert "Authorization: Bearer <redacted>" in report, (
@@ -16435,7 +16539,38 @@ def updated() {}
             f"a short X- header credential was not redacted: {report!r}")
         for kept in ("{includeToken: true,responseStatusCode=401}", 'includeToken=true,status="401"'):
             assert kept in report, f"a flag and the field after it were redacted as a credential: {report!r}"
-        # Also a short quoted value after a prose key, an escaped-quote value after `=`, a header
+        for redacted in ("password = <redacted>", "clientSecret : <redacted>", "token: <redacted>",
+                         "https://e2euser:<redacted>@h.example/x", "lockCode=<redacted>&slot=2",
+                         "pin: <redacted>", "lockCodes: <redacted> then it jammed", "token=<redacted>,deviceId=5",
+                         '"value":"<redacted>"}', "token=<redacted>#frag",
+                         "lockCodes=<redacted> next21", "lockCodes: <redacted> next34",
+                         "lockCodes:\n<redacted> next35", r'setCode(4, \"<redacted>\")',
+                         "lock code: <redacted> next36", "lock codes:\n  <redacted> next38",
+                         "lock  code=<redacted> next39", "PIN:\n  <redacted> next40",
+                         "lock codes: <redacted> next42", "pin:\n<redacted> next43",
+                         "user codes:\n<redacted>\nnext44", '{"pins":<redacted>,"next":45}',
+                         '"value":\n"<redacted>"} next46', '[1,"<redacted>"]} next47',
+                         '{"password":\n"<redacted>"} next48', "q=what?&password=<redacted> next49",
+                         "password=<redacted> next50",
+                         '{"passcode":<redacted>} next51', "lock codes: <redacted> next52",
+                         '{"name":"lockCode","value":"<redacted>"}] next53',
+                         "lockCodes:\n2026-12-15 08:00 jammed next54",
+                         "next55", "next56", "next57", "key=<redacted> next58",
+                         'setCode(5, "<redacted>", "E2E guest") next59',
+                         '[1,"<redacted>","E2E guest"]} next60',
+                         "auth=<redacted> next62", "sig=<redacted> next63",
+                         "https://e2e:<redacted>@h.example/z next64", "after the code next65",
+                         'pin="<redacted>"', "y?auth=<redacted>&mode=on", "rtsp://e2e:<redacted>@192.0.2.5/stream",
+                         "rtsp://e2e:<redacted>@cam/x", '{"userPin":"<redacted>"}', "alarmCode=<redacted>",
+                         '"parameters":[1,"<redacted>","E2E guest"]', "setCode(2, <redacted>, E2E guest)",
+                         r'"parameters":"[3,\"<redacted>\",\"E2E guest\"]"', "user=e2e&password=<redacted>'",
+                         '{"userPIN":"<redacted>"} "passcode":"<redacted>"'):
+            assert redacted in report, f"{redacted!r} missing from the report: {report!r}"
+        for kept in ("/devices?key=status&limit=5", '{"signature":"none"}', "token: expired", "pin: high",
+                     "statusCode: 404", "if (token == null) next33", "/devices?key=status#details next61", "lock codes:\n1. next41"):
+            assert kept in report, f"{kept!r} was redacted as a credential: {report!r}"
+
+        # A short quoted value after a prose key, an escaped-quote value after `=`, a header
         # value inside an inline object (the rest of the object survives), a bare Api-Key, a
         # padded password whose status code survives, and a header value whose closing bracket
         # ends a sentence.
@@ -16447,10 +16582,44 @@ def updated() {}
         for leaked in ("fakeCapSecret654", "apedLEAK", "fakeFlagLeak1", "sk-fake12", "fakeUnclosed1",
                        "fakeEqFlag2", "fakeAuthQ3", "fakeEscEq4", "fakeHdr5x9", "sk-fake6",
                        "fakeTrunc7", "fakeB64PadValue19", "fakePad401x", "fakeUnclosed8",
-                       "fakeBrkLead9", "fakeBrkTail10", "fakeShort!", "fakeLowKey"):
+                       "fakeBrkLead9", "fakeBrkTail10", "fakeShort!", "fakeLowKey",
+                       "fakeSpaced11x", "fakeSp12", "fk13Lk", "fakeUrlPw14", "fake15Pin",
+                       "fake16x", "fake17x", "fake18Code", "fake19x", "fake20Code", "fake21a", "fake21b",
+                       "fake22", "fake23", "fake24x9", "fake25x9", "fake26x9", "fake27x9", "fake28Code",
+                       "fake29x9", "fake30x9", "fake31x9", "fake32x9", "fake33x9",
+                       "fake34x9", "fake35x9", "fake36x9", "fake37x9", "fakeLetters",
+                       "fake38x9", "fake39x9", "4839201", "4839202", "4839203", "4839204",
+                       "4839205", "4839206", "4839207", "4839208", "4839209",
+                       "4839210", "4839211", "fake48x", "fake49x", "fake50x",
+                       "fake51x", "4839212", "fake52x", "4839213", "4839214",
+                       "4839215", "4839216", "4839217", "4839218",
+                       "fakeLtr-wd", "fakeCma", "fakeCmb", "fakeCmc", "fakeCmd", "Cme", "fakeCmf"):
             assert leaked not in report, (
                 f"credential {leaked!r} survived into the private-mode report: {report!r}")
 
+        # An unclosed fence in a prose field is closed at the end of that field, so the next
+        # heading stays outside any code block.
+        fenced = _report({
+            "issueType": "bug",
+            "title": "E2E unclosed-fence probe",
+            "expected": "the payload\n```json\n{\"a\": 1}",
+            # A fence opened in a blockquote ends where the quote does; the column-0 fence line after
+            # it opens a new top-level fence, which must be closed before the next heading.
+            "actual": "the rest vanished\n> ```\n> quoted output\n```\nmore",
+            # Mid-paragraph, "2." is text, so the fence after it is top-level.
+            "stepsToReproduce": "Then:\n2. file the report\n   ```\nlast",
+        })
+        assert fenced.get("success") is True, f"unclosed-fence hub_report_issue failed: {fenced}"
+        fenced_report = fenced.get("report") or ""
+        head = fenced_report.split("### Actual", 1)[0]
+        assert "### Actual" in fenced_report and head.count("\n```") % 2 == 0, (
+            f"'### Actual' sits inside the unclosed fence: {fenced_report[:1200]!r}")
+        assert '{"a": 1}\n```\n\n### Actual' in fenced_report, (
+            f"the unclosed fence was not closed right before '### Actual': {fenced_report[:1200]!r}")
+        assert "> quoted output\n```\nmore\n```\n\n### Steps to Reproduce" in fenced_report, (
+            f"a fence opened after a blockquote was not closed before the next heading: {fenced_report[:1600]!r}")
+        assert "2. file the report\n   ```\nlast\n   ```\n" in fenced_report, (
+            f"a fence after a mid-paragraph '2.' was not closed: {fenced_report[:2000]!r}")
         # A long paste once overflowed the hub's stack inside the scrubber, so the call failed;
         # a long dotted run was rescanned from every dot. Each is about 10-20 KB here. A long
         # hyphenated run and a long escaped-JSON value overflowed the stack the same way.
@@ -16461,8 +16630,12 @@ def updated() {}
         long_result = _report({
             "issueType": "bug",
             "title": "E2E long-paste probe",
-            "expected": "a long paste is scrubbed",
-            "actual": "the call failed",
+            # A fence line inside an HTML block is text: a closer there would open a code block.
+            "expected": "a long paste is scrubbed\n<pre>\n```\n</pre>",
+            # An HTML comment left open would hide the rest of the report.
+            "stepsToReproduce": "<!-- note",
+            # An underlined heading ends its paragraph, so "2." opens a list and its fence ends with it.
+            "actual": "The call\n===\n2. failed\n   ```\nlast",
             # Agent-supplied fields reach the report, title, submit URL and result, so a
             # credential in one is scrubbed there too, before a backtick is flattened to a space.
             "llmClient": "hubitat-e2e-suite password=fakeField1",
@@ -16470,6 +16643,8 @@ def updated() {}
             "failingTool": "hub_set_rule token=`fakeField3`",
             # A value on the line after its key is joined to it by flattening, so it is caught after.
             "nativeAppId": "12 password:\nfakeField4x",
+            # An id that names no custom rule is printed with the failed lookup.
+            "ruleId": "0\n## Forged password=fakeField5",
             "verbatimToolCalls": "hub_get_logs({}) -> long output",
             "clientLogs": long_paste,
         })
@@ -16481,8 +16656,16 @@ def updated() {}
             f"a credential after a long dotted run survived: {long_report[-600:]!r}")
         from urllib.parse import unquote_plus
         field_blob = json.dumps(long_result) + unquote_plus(long_result.get("submitUrl") or "")
-        leaked_fields = [f"fakeField{i}" for i in range(1, 5) if f"fakeField{i}" in field_blob]
+        leaked_fields = [f"fakeField{i}" for i in range(1, 6) if f"fakeField{i}" in field_blob]
         assert not leaked_fields, f"agent-supplied fields leaked {leaked_fields}: {field_blob[:800]!r}"
+        assert "- **Rule ID:** 0 ## Forged password=<redacted>\n" in long_report, (
+            f"an unknown ruleId was not flattened and scrubbed: {long_report[-1500:]!r}")
+        assert "2. failed\n   ```\nlast\n\n" in long_report, (
+            f"a fence its list item already closed got a second closer: {long_report[:1500]!r}")
+        assert "<pre>\n```\n</pre>\n\n### Actual" in long_report, (
+            f"a fence line inside <pre> was given a closer: {long_report[:1500]!r}")
+        assert "### Steps to Reproduce\n<!-- note\n-->\n" in long_report, (
+            f"an open HTML comment was not closed: {long_report[:1500]!r}")
         assert long_result.get("failingTool") == "hub_set_rule token=<redacted>", (
             f"failingTool was not scrubbed: {long_result.get('failingTool')!r}")
 

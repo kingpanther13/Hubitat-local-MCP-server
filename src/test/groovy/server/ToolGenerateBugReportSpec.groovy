@@ -521,8 +521,99 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'agent-behavior'    || 'agent_behavior' | 'agent_behavior.yml'
         'tool_description'  || 'agent_behavior' | 'agent_behavior.yml'
         'BUG'               || 'bug'            | 'bug_report.yml'
-        'garbage'           || 'bug'            | 'bug_report.yml'
         null                || 'bug'            | 'bug_report.yml'
+    }
+
+    @Unroll
+    def "a bad #arg is refused before anything is gathered: #value"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+        boolean gathered = false
+        script.metaClass.getDebugLogReadResult = { Map a -> gathered = true; [entries: []] }
+
+        when:
+        script.toolGenerateBugReport(baseArgs([(arg): value]))
+
+        then: 'the message names the argument and what it takes'
+        def e = thrown(IllegalArgumentException)
+        e.message.startsWith("${arg} must be")
+        e.message.contains(valid)
+        !gathered
+
+        where:
+        arg                          | value     | valid
+        // A misspelt mode once fell back to private, which includes the raw logs.
+        'privacyMode'                | 'publik'  | "'private' or 'public'"
+        'privacyMode'                | ''        | "'private' or 'public'"
+        'issueType'                  | 'bogus'   | 'bug, enhancement or agent_behavior'
+        'issueType'                  | 'garbage' | 'bug, enhancement or agent_behavior'
+        'issueType'                  | ''        | 'bug, enhancement or agent_behavior'
+        'includeRawLogs'             | 'false'   | "the JSON boolean true or false."
+        'includeRawLogs'             | 'yes'     | "the JSON boolean true or false."
+        'includeRawLogs'             | 0         | "the JSON boolean true or false."
+        'includeUnrelatedRecentLogs' | 'true'    | "the JSON boolean true or false."
+        'logWindowSeconds'           | 'abc'     | 'positive whole number'
+        'logWindowSeconds'           | '30'      | 'positive whole number'
+        'logWindowSeconds'           | -5        | 'positive whole number'
+        'logWindowSeconds'           | 0         | 'positive whole number'
+        'logWindowSeconds'           | 30.5      | 'positive whole number'
+        'logWindowSeconds'           | 30.0      | 'positive whole number'
+        'logWindowSeconds'           | 2147483648L | 'positive whole number'
+    }
+
+    @Unroll
+    def "a refusal does not repeat the bad #arg value"() {
+        given: 'the dispatcher writes a refusal to the hub log, and a bare password has no label to scrub by'
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        script.toolGenerateBugReport(baseArgs([(arg): 'hunter2']))
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        !e.message.contains('hunter2')
+
+        where:
+        arg << ['privacyMode', 'issueType', 'includeRawLogs', 'includeUnrelatedRecentLogs', 'logWindowSeconds']
+    }
+
+    @Unroll
+    def "a valid #arg is accepted: #value"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([(arg): value]))
+
+        then:
+        result.success
+
+        where:
+        arg                          | value
+        'privacyMode'                | 'PUBLIC'
+        'privacyMode'                | 'Private'
+        'includeRawLogs'             | false
+        'includeUnrelatedRecentLogs' | true
+        'logWindowSeconds'           | 30
+        'logWindowSeconds'           | 86400L
+        'logWindowSeconds'           | 1
+        'logWindowSeconds'           | Integer.MAX_VALUE
+        'privacyMode'                | ' public '
+        'issueType'                  | ' bug '
+    }
+
+    def "privacyMode in any case selects the matching mode"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        expect:
+        script.toolGenerateBugReport(baseArgs([privacyMode: 'PUBLIC'])).privacyMode == 'public'
+        script.toolGenerateBugReport(baseArgs([privacyMode: null])).privacyMode == 'private'
+        script.toolGenerateBugReport(baseArgs([privacyMode: ' public'])).privacyMode == 'public'
     }
 
     // ---------- URL encoding ----------
@@ -714,6 +805,17 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'token=abc123', 'password: hunter22', 'clientSecret: fakeAbcdef1234567890', 'X-Client-Secret: abc123)def',
             'Authorization: Bearer abc', 'Cookie: a=b; c=d', 'password="abc next', '{\\"clientSecret\\":\\"ab\\"}',
             'secret: \'abc\'', 'clientSecret: true,YWJjZGVmZ2hpamtsbW5vcA==', 'api_key=<redacted>x',
+            'password = hunter2', 'https://u:p4ss@h/x', 'pin: 1234', '"pinCode":"1234"', 'token=abc1,deviceId=5',
+            'lockCodes: {"1":{"code":"1234"}}', '"lockCodes":"{\\"1\\":{}}"', 'https://:p4ss@h',
+            '{"name":"lockCodes","dataType":"JSON_OBJECT","value":"{\\"1\\":{\\"code\\":\\"1234\\"}}"}',
+            'lockCodes=[1234, 5678] next', 'rtsp://admin:P@ss/w0rd@cam/x', 'rtsp://admin:abc#123@192.0.2.5/s',
+            '"userPin":"1234"', 'alarmCode=1234', 'master_pin: 4321', '{"name":"userCode","value":"5521"}',
+            '{"command":"setCode","parameters":[1,"4821","Guest"]}', 'setCode(1, 4821, Guest)',
+            '{"parameters":["2","4823","Bob"],"command":"setCode"}',
+            'lockCodes: {"1":{"name":"}}","code":"1234"}} tail', '{"value":"1358",\n "name":"pin"}',
+            '{"name":"pin","value":\n"1357"}', 'q=what?&password=P@ss#1&x=1', 'https://h/x?token=abc1#frag', '(token=abc1) next',
+            '/x?key=status#details', '/x?token=abc1#key=a-b', 'setCode(1, "48, 21", "Guest")', 'setCode(1, "48,21',
+            '{token=abc1}', '[password=abc1]', 'password=abc1. Next', 'password=<redacted>tail', '<a href=/x?token=abc1>go</a>',
         ]
     }
 
@@ -763,6 +865,41 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         then:
         result.suggestedTitle == '[bug] short title'
         !result.suggestedTitle.endsWith('...')
+    }
+
+    @Unroll
+    def "a line break in the title becomes one space everywhere it is used: #label"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([title: title]))
+        String url = URLDecoder.decode(result.submitUrl as String, 'UTF-8')
+
+        then:
+        result.report.startsWith('# Bug Report: line one line two\n')
+        result.suggestedTitle == '[bug] line one line two'
+        url.contains('title=[bug] line one line two&')
+
+        where:
+        label  | title
+        'LF'   | 'line one\nline two'
+        'CRLF' | 'line one\r\nline two'
+        'run'  | 'line one\r\n\n\rline two'
+    }
+
+    def "a title credential split across lines is still redacted once joined"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([title: 'login fails password:\nfakeTitle42x']))
+
+        then:
+        result.suggestedTitle == '[bug] login fails password: <redacted>'
+        !result.report.contains('fakeTitle42x')
     }
 
     // ---------- log scoping ----------
@@ -983,7 +1120,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         !result.report.contains('**Last Triggered:** Never')
     }
 
-    def "ruleId with no matching child app omits the related-rule section entirely"() {
+    def "ruleId with no matching child app is named in a lookup-failed section"() {
         given:
         sharedLocation.hub = new TestHub()
         seedLogs([])
@@ -993,7 +1130,9 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
 
         then:
         !result.report.contains('## Related Custom MCP Rule')
-        !result.report.contains('## Related Rule (lookup failed)')
+        result.report.contains('## Related Rule (lookup failed)')
+        result.report.contains('**Rule ID:** 999')
+        result.report.contains('no custom MCP rule has this id')
         result.success == true
     }
 
@@ -1355,80 +1494,184 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         !result.report.contains('_Not provided_')
     }
 
-    // ---------- word wrap ----------
+    // ---------- prose fields ----------
 
-    def "_bugReportWrap breaks a long line at word boundaries without exceeding the width"() {
-        given:
-        def line = ('word ' * 60).trim()
-
-        when:
-        def wrapped = script._bugReportWrap(line)
-
-        then:
-        line.length() > 290
-        wrapped.split('\n').size() > 2
-        wrapped.split('\n').every { it.length() <= 100 }
-
-        and: 'wrapping only replaces the chosen spaces, so no text is lost'
-        wrapped.replaceAll('\n', ' ') == line
-    }
-
-    def "_bugReportWrap preserves blank lines and existing line breaks"() {
-        expect:
-        script._bugReportWrap('first\n\nsecond') == 'first\n\nsecond'
-        script._bugReportWrap('  indented short line') == '  indented short line'
-        script._bugReportWrap(null) == null
-    }
-
-    def "_bugReportWrap never breaks a single word longer than the width"() {
-        given:
-        def word = 'z' * 150
-
-        expect:
-        script._bugReportWrap(word) == word
-    }
-
-    def "_bugReportWrap leaves lines inside a fenced block untouched"() {
-        given:
-        def fenced = '```\n' + ('x' * 300) + '\n```'
-
-        expect:
-        script._bugReportWrap(fenced) == fenced
-    }
-
-    def "an indented preformatted line is left unwrapped"() {
-        given:
-        sharedLocation.hub = new TestHub()
-        seedLogs([])
-        def indented = '    ' + ('alpha ' * 24) + 'ab'
-
-        when:
-        def result = script.toolGenerateBugReport(baseArgs([actual: indented]))
-
-        then: 'the words would wrap on their own; the leading indent is what marks it preformatted'
-        indented.length() == 150
-        result.report.contains(indented)
-    }
-
-    def "report wraps expected, actual and stepsToReproduce but not the title"() {
-        given:
+    def "the prose fields keep their own line breaks and are never re-wrapped"() {
+        given: 'GitHub renders every single newline, so a re-wrap leaves ragged lines and splits unindented code'
         sharedLocation.hub = new TestHub()
         seedLogs([])
         def longTitle = 'T' * 130
         def longProse = ('alpha ' * 60).trim()
+        def code = 'def x = [' + ('item, ' * 30) + 'last]'
 
         when:
         def result = script.toolGenerateBugReport(baseArgs([
             title            : longTitle,
             expected         : longProse,
-            actual           : longProse,
-            stepsToReproduce : longProse,
+            actual           : code,
+            stepsToReproduce : 'first\n\nsecond',
         ]))
 
-        then: 'the title stays on one line; the prose fields are wrapped'
+        then:
         result.report.contains('# Bug Report: ' + longTitle)
-        !result.report.contains(longProse)
-        result.report.split('\n').findAll { it.startsWith('alpha ') }.every { it.length() <= 100 }
+        result.report.contains('### Expected\n' + longProse + '\n')
+        result.report.contains('### Actual\n' + code + '\n')
+        result.report.contains('### Steps to Reproduce\nfirst\n\nsecond\n')
+    }
+
+    def "_bugReportProse turns CRLF and CR into LF"() {
+        expect:
+        script._bugReportProse('a\r\nb\rc') == 'a\nb\nc'
+        script._bugReportProse(null) == null
+    }
+
+    @Unroll
+    def "_bugReportProse closes a fence or HTML block the field leaves open: #label"() {
+        expect:
+        script._bugReportProse(text) == expected
+
+        where:
+        label                        | text                                   | expected
+        'unclosed backticks'         | 'see\n```json\n{"a":1}'                | 'see\n```json\n{"a":1}\n```'
+        'unclosed tildes'            | '~~~~\nx'                              | '~~~~\nx\n~~~~'
+        'a longer run opens'         | '````\n```\nx'                         | '````\n```\nx\n````'
+        'indented three spaces'      | '   ```\nx'                            | '   ```\nx\n   ```'
+        'closed stays as is'         | '```\nx\n```\nafter'                   | '```\nx\n```\nafter'
+        'longer closer closes'       | '```\nx\n`````'                         | '```\nx\n`````'
+        'other char does not close'  | '```\nx\n~~~'                           | '```\nx\n~~~\n```'
+        'closer with text is content'| '```\nx\n``` y'                         | '```\nx\n``` y\n```'
+        'four-space indent is code'  | '    ```\nx'                           | '    ```\nx'
+        'in a list item'             | '1. step\n    ```json\n    {}'          | '1. step\n    ```json\n    {}\n    ```'
+        'in a bullet item'           | '- ```\n  x'                            | '- ```\n  x\n  ```'
+        'in a blockquote'            | '> ```\n> x'                            | '> ```\n> x\n> ```'
+        'nested quote and list'      | '> 2) ~~~~\n>    x'                     | '> 2) ~~~~\n>    x\n>    ~~~~'
+        // A line outside the opener's container ends the fence there (no lazy continuation in code).
+        'list item left'             | '1. step\n    ```json\n{}'              | '1. step\n    ```json\n{}'
+        'bullet item left'           | '- ```\nx'                              | '- ```\nx'
+        'blockquote left'            | '> ```\nx'                              | '> ```\nx'
+        'quote and list left'        | '> 2) ~~~~\nx'                          | '> 2) ~~~~\nx'
+        // ... and a fence line there opens a new top-level fence, which needs its own closer.
+        'quote then outer fence'     | '> ```\n> quoted output\n```\nmore'    | '> ```\n> quoted output\n```\nmore\n```'
+        'bullet then outer fence'    | '- ```\n  x\n```\nmore'                 | '- ```\n  x\n```\nmore\n```'
+        'item then outer fence'      | '1. Call it:\n   ```json\n   {"appId": 1}\n```\nafter' | '1. Call it:\n   ```json\n   {"appId": 1}\n```\nafter\n```'
+        'list ended by a blank line' | '- a\n\n```\ncode\n    ```'             | '- a\n\n```\ncode\n    ```\n```'
+        'indented code after a list' | '1. call it\n\nOutput:\n\n    ```json\n    {}' | '1. call it\n\nOutput:\n\n    ```json\n    {}'
+        'lazy line keeps the item'   | '1. Call it:\nfoo\n   ```json\n   x'    | '1. Call it:\nfoo\n   ```json\n   x\n   ```'
+        'closed inside a quote'      | '> ```\n> x\n> ```\nafter'              | '> ```\n> x\n> ```\nafter'
+        'quoted fence line is content' | '```\n> ```'                          | '```\n> ```\n```'
+        'indented closer is content' | '```\nx\n    ```\nafter'                | '```\nx\n    ```\nafter\n```'
+        'list item closer closes'    | '1. a\n    ```\n    x\n    ```\nend'   | '1. a\n    ```\n    x\n    ```\nend'
+        'a dash with no space'       | '-```\nx'                               | '-```\nx'
+        'backtick in info string'    | '```a`b\nx'                            | '```a`b\nx'
+        'inline code only'           | 'call `f()` then'                       | 'call `f()` then'
+        // Mid-paragraph, only a non-empty bullet or a list starting at 1 opens a list.
+        'mid-paragraph 2.'           | 'Then:\n2. Call it:\n   ```json\n{}'    | 'Then:\n2. Call it:\n   ```json\n{}\n   ```'
+        'mid-paragraph 1.'           | 'Then:\n1. Call it:\n   ```json\n{}'    | 'Then:\n1. Call it:\n   ```json\n{}'
+        '2. after 1.'                | '1. a\n2. Call it:\n   ```json\n{}'     | '1. a\n2. Call it:\n   ```json\n{}'
+        '2. after a blank line'      | 'Then:\n\n2. Call it:\n   ```json\n{}'  | 'Then:\n\n2. Call it:\n   ```json\n{}'
+        'fence text after mid-paragraph 2.' | 'First:\n2. ```json\n   {}'      | 'First:\n2. ```json\n   {}'
+        'mid-paragraph empty bullet' | 'Then:\n-\n  ```\nx'                    | 'Then:\n-\n  ```\nx\n  ```'
+        'empty bullet, then text'    | '-\nfoo\n  ```\nx'                      | '-\nfoo\n  ```\nx\n  ```'
+        'a spaced horizontal rule'   | '- - -\ntext\n  ```json\n{}'            | '- - -\ntext\n  ```json\n{}\n  ```'
+        // A rule also ends a quote or an item, so the text after it is an ordinary paragraph.
+        'rule ends a quote'          | '> foo\n---\ntext\n2. x\n   ```\ny'     | '> foo\n---\ntext\n2. x\n   ```\ny\n   ```'
+        'rule ends an item'          | '- foo\n***\ntext\n2. x\n   ```\ny'     | '- foo\n***\ntext\n2. x\n   ```\ny\n   ```'
+        // An underlined heading ends its paragraph, so any number may start the next list.
+        'item after a === heading'   | 'Intro\n===\n2. item\n   ```\nout'      | 'Intro\n===\n2. item\n   ```\nout'
+        'item after a -- heading'    | 'Intro\n--\n2. item\n   ```\nout'       | 'Intro\n--\n2. item\n   ```\nout'
+        '=== with no paragraph'      | '===\n2. item\n   ```\nout'             | '===\n2. item\n   ```\nout\n   ```'
+        'nested bullets'             | '- - x\n    ```\n    y'                 | '- - x\n    ```\n    y\n    ```'
+        // A marker or an item takes only its own columns of a tab; the rest indents what follows.
+        'tab then code in a quote'   | '>\t  ```\n> x'                        | '>\t  ```\n> x'
+        'tab then fence in a quote'  | '>\t ```\n> x'                         | '>\t ```\n> x\n>\t ```'
+        'tab then code in an item'   | '-\t  ```\n\tx'                        | '-\t  ```\n\tx'
+        'two tabs after a bullet'    | '-\t\t```\n\tx'                        | '-\t\t```\n\tx'
+        'tabbed code under an item'  | '- a\n\n\t  ```\n\tx'                  | '- a\n\n\t  ```\n\tx'
+        'tabbed fence under an item' | '- a\n\n \t```\n\tx'                   | '- a\n\n \t```\n\tx\n \t```'
+        // A fence line inside an HTML block is text, so it gets no closer.
+        'fence in pre'               | '<pre>\n```\n</pre>'                   | '<pre>\n```\n</pre>'
+        'fence in a comment'         | '<!--\n```\n-->'                       | '<!--\n```\n-->'
+        'fence in a script'          | '<script>\n```\n</script>'             | '<script>\n```\n</script>'
+        'fence in a PHP tag'         | '<?php\n```\n?>'                       | '<?php\n```\n?>'
+        'fence in a declaration'     | '<!DOCTYPE\n```\n>'                    | '<!DOCTYPE\n```\n>'
+        'fence in CDATA'             | '<![CDATA[\n```\n]]>'                  | '<![CDATA[\n```\n]]>'
+        'fence in a block tag'       | '<details>\n```'                       | '<details>\n```'
+        'fence under a lone tag'     | '<redacted>\n```'                      | '<redacted>\n```'
+        'fence under a lone closing tag' | '</span>\n```'                         | '</span>\n```'
+        'fence in pre after text'    | 'text\n<pre>\n```\n</pre>'             | 'text\n<pre>\n```\n</pre>'
+        // The block ends at its own closer, at a blank line for a block tag, or with its container.
+        'fence after pre'            | '<pre>\na\n</pre>\n```'                | '<pre>\na\n</pre>\n```\n```'
+        'fence after one-line pre'   | '<pre>a</pre>\n```'                    | '<pre>a</pre>\n```\n```'
+        'fence after a block tag'    | '<details>\n\n```'                     | '<details>\n\n```\n```'
+        'fence after a quoted pre'   | '> <pre>\n```'                         | '> <pre>\n```\n```'
+        'quoted pre under text'      | 'text\n> a\n<pre>\n```\n</pre>'        | 'text\n> a\n<pre>\n```\n</pre>'
+        // These open no HTML block.
+        'lone tag mid-paragraph'     | 'text\n<redacted>\n```'                | 'text\n<redacted>\n```\n```'
+        'tag with text after it'     | '<redacted> x\n```'                    | '<redacted> x\n```\n```'
+        'pre as indented code'       | '    <pre>\n```'                       | '    <pre>\n```\n```'
+        'lowercase doctype'          | '<!doctype html\n```'                  | '<!doctype html\n```\n```'
+        'lone lowercase doctype'     | '<!doctype html'                       | '<!doctype html'
+        'tag on a lazy line'         | '> a\n<b>\n```'                        | '> a\n<b>\n```'
+        'tag then blank then fence'  | '> a\n<b>\n\n```'                      | '> a\n<b>\n\n```\n```'
+        'comment after an empty item' | '-\n <!--\nx'                          | '-\n <!--\nx\n -->'
+        // A comment or a raw-text tag left open would swallow the rest of the report too.
+        'open comment'               | '<!-- note'                            | '<!-- note\n-->'
+        'open pre'                   | '<pre class="x">\ncode'                | '<pre class="x">\ncode\n</pre>'
+        'open script'                | '<SCRIPT>\nx'                          | '<SCRIPT>\nx\n</SCRIPT>'
+        'open PHP tag'               | '<?php\nx'                             | '<?php\nx\n?>'
+        'open declaration'           | '<!DOCTYPE\nx'                         | '<!DOCTYPE\nx\n>'
+        'open CDATA'                 | '<![CDATA[\nx'                         | '<![CDATA[\nx\n]]>'
+        'open pre in an item'        | '- <pre>\n  x'                         | '- <pre>\n  x\n  </pre>'
+    }
+
+    @Unroll
+    def "a long prose field is read in linear time: #unit"() {
+        given:
+        script._bugReportProse('warm-up')
+
+        when:
+        long started = System.currentTimeMillis()
+        script._bugReportProse((unit * (50000 / unit.size())) + 'x')
+
+        then:
+        System.currentTimeMillis() - started < 5000
+
+        where:
+        unit << ['- ', '> ', '- - ', '-\n', '2. ', '```\n', '<a ', '<a b="', '<!--\n', '<pre>\n', '> <div>\n', ' a=']
+    }
+
+    def "an indented line under deeply nested list items is read in linear time"() {
+        when:
+        long started = System.currentTimeMillis()
+        script._bugReportProse(('- ' * 10000) + 'x\n' + (' ' * 20000) + 'y')
+
+        then:
+        System.currentTimeMillis() - started < 5000
+    }
+
+    def "blank lines under deeply nested list items are read in linear time"() {
+        given:
+        script._bugReportProse('warm-up')
+
+        when: 'every blank line continues all 10,000 open items'
+        long started = System.currentTimeMillis()
+        script._bugReportProse(('- ' * 10000) + 'x\n' + ((' ' * 20) + '\n') * 20000)
+
+        then:
+        System.currentTimeMillis() - started < 5000
+    }
+
+    def "an unclosed fence in a prose field leaves the rest of the report outside any code block"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([expected: 'the payload\n```json\n{"a":1}']))
+
+        then: 'the fence closes at the end of the field, before the next heading'
+        result.report.contains('{"a":1}\n```\n\n### Actual\n')
+        result.report.findAll(/(?m)^```/).size() % 2 == 0
     }
 
     // ---------- missingContext / preflight ----------
@@ -1870,6 +2113,28 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
+    @Unroll
+    def "hub_report_issue via dispatch refuses a misspelt privacyMode with an isError result (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def response = mcpDriver.callTool('hub_report_issue', baseArgs([privacyMode: 'publik']))
+
+        then: 'a typo must not fall back to private mode, which includes the raw logs'
+        response.error == null
+        response.result.isError == true
+        def inner = mcpDriver.parseInner(response)
+        inner.success == false
+        inner.error.contains("privacyMode must be 'private' or 'public'.")
+        !inner.containsKey('report')
+
+        where:
+        useGateways << [true, false]
+    }
+
     // ---------- secret scrubbing + withheld raw sections ----------
 
     def "access tokens and Authorization values are redacted out of the pasted sections"() {
@@ -2033,6 +2298,10 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'X-API-Key: Token@fakeGlCd'            | 'fakeGlCd'       | 'X-API-Key: <redacted>'
         // The cost: prose after one loses its next word.
         'X-Client-Secret: notyet setup'        | 'notyet'         | 'X-Client-Secret: <redacted> setup'
+        // A short value with a digit, and any 16+ character value, is credential-shaped.
+        'token: 401 then'                      | 'token: 401'     | 'token: <redacted> then'
+        'token: abcdefghijklmnopq'             | 'abcdefghijklmnopq' | 'token: <redacted>'
+        'pin: 5 then'                          | 'pin: 5'         | 'pin: <redacted> then'
     }
 
     @Unroll
@@ -2077,6 +2346,67 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'primary.key="id"',
             'data-key="row1"',
             '<div data-auth="admin">',
+            // A short value after a colon must look like a credential to go.
+            'token: expired',
+            'clientSecret: rotated',
+            // A generic key in the = form needs a credential-shaped value.
+            '/devices?key=status&limit=5',
+            'set key=status.',
+            '(key=status)',
+            '/x?key=on&auth=none',
+            // A URL's fragment is no part of the value before it.
+            '/x?key=status#details',
+            'https://h/x?auth=none#top',
+            'sort by key=label, then',
+            '/x?auth=none&key=status',
+            'signature=none',
+            // A quoted flag word holds no credential.
+            '"signature":"none"',
+            '{"password": "null"}',
+            "{'token':'true'}",
+            '{\\"signature\\":\\"none\\"}',
+            // A PIN needs a digit or a marker; a URL with no password has none to hide.
+            'pin: high',
+            // A code key with a head other than a lock or alarm word is no credential.
+            'statusCode: 404',
+            'errorCode=E42',
+            'zipCode: 90210',
+            'status code: 404',
+            'lock code: unset',
+            'lock codes: missing after a reboot',
+            'lockCodes:\nnothing was returned',
+            'lock codes:\nnothing was returned',
+            'lock codes:\n1. Open the lock page',
+            'lockCodes:\n2) Reboot the hub',
+            'pin:\n1. Open the lock page',
+            'user codes: missing after a reboot',
+            'user codes:\n1. Open the lock page',
+            'lock code:\n2026-12-15 08:00 jammed',
+            'lockCodes:\n2026-12-15 08:00 jammed',
+            'lock codes:\n08:00 jammed',
+            'lock codes:\n12/15/2026 jammed',
+            'lock codes:\r08:00 jammed',
+            'lockCodes:\rnothing was returned',
+            'status  code: 404',
+            '{"countryCode":"44"}',
+            '{"code": 404}',
+            '{"command":"setLevel","parameters":[1,"50"]}',
+            'lock.setLevel(1, 50)',
+            'ssh://git@host:22/repo',
+            'http://host:8080/x?id=5',
+            'GPIO pin=input',
+            'lockCode: unset',
+            'https://user@host/x',
+            'http://host:8080/x',
+            'token = getToken()',
+            // A comparison is not an assignment; a null lockCodes holds no code.
+            'if (token == null)',
+            'password == hunter2',
+            '{"lockCodes":null,"battery":90}',
+            '{\\"lockCodes\\":null,\\"battery\\":90}',
+            'setCode to update, 4821',
+            '{"name":"switch","value":"on"}',
+            '{\\"name\\":\\"switch\\",\\"dataType\\":\\"ENUM\\",\\"value\\":\\"on\\"}',
         ]
     }
 
@@ -2159,6 +2489,312 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'clientSecret=\\"abcUNCLOSED9'              | 'abcUNCLOSED9'       | 'clientSecret=\\"<redacted>'
         '{\\"clientSecret\\":\\"ab\\\\\\"cdLEAKT'      | 'cdLEAKT'            | '{\\"clientSecret\\":\\"<redacted>'
         '"api-key": "s3cretAK1"'                   | 's3cretAK1'          | '"api-key": "<redacted>"'
+        // Spaces around the separator after a named key.
+        'password = fakeSp1x'                      | 'fakeSp1x'           | 'password = <redacted>'
+        'password= hunterSp'                       | 'hunterSp'           | 'password= <redacted>'
+        'clientSecret : fakeSp2'                   | 'fakeSp2'            | 'clientSecret : <redacted>'
+        'token = fakeSp3'                          | 'fakeSp3'            | 'token = <redacted>'
+        // A short value after a colon, once it is credential-shaped.
+        'token: ab1Lk'                             | 'ab1Lk'              | 'token: <redacted>'
+        'clientSecret: fake_x'                     | 'fake_x'             | 'clientSecret: <redacted>'
+        // URL userinfo loses only the password.
+        'https://user:fakeUrlPw1@host/x'           | 'fakeUrlPw1'         | 'https://user:<redacted>@host/x'
+        'ftp://bob:fake:Pw2@h.example:21/f'        | 'fake:Pw2'           | 'ftp://bob:<redacted>@h.example:21/f'
+        'see (https://u:fakeUrlPw3@h/x) now'       | 'fakeUrlPw3'         | 'see (https://u:<redacted>@h/x) now'
+        // A PIN, lock code or passcode is often four digits.
+        'pin: 9753'                                | '9753'               | 'pin: <redacted>'
+        'PIN=8642'                                 | '8642'               | 'PIN=<redacted>'
+        'lockCode=7314&slot=2'                     | '7314'               | 'lockCode=<redacted>&slot=2'
+        'lock_code: 5190'                          | '5190'               | 'lock_code: <redacted>'
+        'lockcode = 6284'                          | '6284'               | 'lockcode = <redacted>'
+        '{"pinCode":"3916"}'                       | '3916'               | '{"pinCode":"<redacted>"}'
+        'pin_code: 4073'                           | '4073'               | 'pin_code: <redacted>'
+        'passcode: 2468'                           | '2468'               | 'passcode: <redacted>'
+        'passCode=fake+Pc'                         | 'fake+Pc'            | 'passCode=<redacted>'
+        'pass_code: 1357'                          | '1357'               | 'pass_code: <redacted>'
+        '{\\"pin\\":\\"8024\\"}'                 | '8024'               | '{\\"pin\\":\\"<redacted>\\"}'
+        // An unquoted = value crosses , and ; unless the next field follows, and # outside a URL query.
+        'password=hunter2;x9'                      | ';x9'                | 'password=<redacted>'
+        'password=P@ss#123'                        | '#123'               | 'password=<redacted>'
+        'DB_PASSWORD=Ab3#kd9!x'                    | 'kd9!x'              | 'DB_PASSWORD=<redacted>'
+        'token=abc1,secondHalf9'                   | 'secondHalf9'        | 'token=<redacted>'
+        // A URL with an empty user name still loses its password.
+        'https://:fakeEmptyU1@host/x'              | 'fakeEmptyU1'        | 'https://:<redacted>@host/x'
+        'redis://:fakeEmptyU2@h:6379'              | 'fakeEmptyU2'        | 'redis://:<redacted>@h:6379'
+        'https://u:fake<Lt1@h/x'                   | 'fake<Lt1'           | 'https://u:<redacted>@h/x'
+        'https://u:fake>Gt2@h/x'                   | 'fake>Gt2'           | 'https://u:<redacted>@h/x'
+        'https://u<b:fakeLt3@h/x'                  | 'fakeLt3'            | 'https://u<b:<redacted>@h/x'
+        'see <https://u:fakeLt4@h/x> now'          | 'fakeLt4'            | 'see <https://u:<redacted>@h/x> now'
+        // A password holding # / ? or @ runs to the last @ before whitespace or a quote.
+        'rtsp://admin:abc#123@192.0.2.5/stream'    | 'abc#123'            | 'rtsp://admin:<redacted>@192.0.2.5/stream'
+        // The cost: a URL with a port and an @ further on loses both, as nothing marks a user there.
+        'http://host:8080/x?mail=a@b'              | '8080/x'             | 'http://host:<redacted>@b'
+        'rtsp://admin:P@ss/w0rd@cam/x'             | 'w0rd'               | 'rtsp://admin:<redacted>@cam/x'
+        '"https://u:fake?Pw/5@h/x" next'           | 'fake?Pw'            | '"https://u:<redacted>@h/x" next'
+        // A compound PIN or lock/alarm code key.
+        '{"userPin":"8813"}'                       | '8813'               | '{"userPin":"<redacted>"}'
+        'masterPin: 4321'                          | '4321'               | 'masterPin: <redacted>'
+        'alarmCode=7719'                           | '7719'               | 'alarmCode=<redacted>'
+        '{"userCode":"6624"}'                      | '6624'               | '{"userCode":"<redacted>"}'
+        'user_pin: 3391'                           | '3391'               | 'user_pin: <redacted>'
+        'door_code=5502'                           | '5502'               | 'door_code=<redacted>'
+        'doorPin=1234'                             | '1234'               | 'doorPin=<redacted>'
+        '{"userPIN":"8814"}'                       | '8814'               | '{"userPIN":"<redacted>"}'
+        'HSMPIN=8815'                              | '8815'               | 'HSMPIN=<redacted>'
+        'userpin: 8816'                            | '8816'               | 'userpin: <redacted>'
+        'userPins: 8817'                           | '8817'               | 'userPins: <redacted>'
+        'userPinCode: 8818'                        | '8818'               | 'userPinCode: <redacted>'
+        '{"lockUserCode":"8819"}'                  | '8819'               | '{"lockUserCode":"<redacted>"}'
+        // Punctuation inside a PIN or passcode, and a space inside a quoted one.
+        'passcode=ab#1234'                         | '#1234'              | 'passcode=<redacted>'
+        'passcode: 12#34ab'                        | '34ab'               | 'passcode: <redacted>'
+        '"passcode":"hunter#22"'                   | '#22'                | '"passcode":"<redacted>"'
+        '"passcode":"Ab1,9&xyz"'                   | '9&xyz'              | '"passcode":"<redacted>"'
+        '"passcode":"12 3456"'                     | '3456'               | '"passcode":"<redacted>"'
+        // A # in a form body is part of the password; a password crosses what looks like a next field.
+        "curl -d 'user=bob&password=P@ss#124'"     | '#124'               | "curl -d 'user=bob&password=<redacted>'"
+        'password=;abc9'                           | 'abc9'               | 'password=<redacted>'
+        'password=foo,bar=baz7'                    | 'baz7'               | 'password=<redacted>'
+        'password=foo;bar:baz8'                    | 'baz8'               | 'password=<redacted>'
+        // setCode's second argument is the code.
+        '{"command":"setCode","parameters":[1,"4821","Guest"]}' | '4821' | '{"command":"setCode","parameters":[1,"<redacted>","Guest"]}'
+        '{"parameters":["2","4823","Bob"],"command":"setCode"}' | '4823' | '{"parameters":["2","<redacted>","Bob"],"command":"setCode"}'
+        '{\\"command\\":\\"setCode\\",\\"parameters\\":[3,\\"4824\\"]}' | '4824' | '{\\"command\\":\\"setCode\\",\\"parameters\\":[3,\\"<redacted>\\"]}'
+        '{"command": "setCode",\n  "parameters": [\n    1,\n    "4826",\n    "Guest"\n  ]}' | '4826' | '    1,\n    "<redacted>",\n    "Guest"\n  ]}'
+        '{"parameters": [\n    1,\n    "4827"\n  ],\n  "command": "setCode"}' | '4827' | '    1,\n    "<redacted>"\n  ],\n  "command": "setCode"}'
+        '{"command":"setCode","parameters":"[1,\\"4831\\",\\"Guest\\"]"}' | '4831' | '{"command":"setCode","parameters":"[1,\\"<redacted>\\",\\"Guest\\"]"}'
+        '{"parameters":"[1,\\"4832\\"]","command":"setCode"}' | '4832'    | '{"parameters":"[1,\\"<redacted>\\"]","command":"setCode"}'
+        '{"command":"setCode","parameters":\n [1,"4833"]}' | '4833'       | ' [1,"<redacted>"]}'
+        // JSON may break the line on either side of a colon.
+        '{"command":\n"setCode","parameters"\n:[1,"4851"]}' | '4851'      | '[1,"<redacted>"]}'
+        '{"parameters":[1,"4852"],"command"\n:\n"setCode"}' | '4852'      | '[1,"<redacted>"]'
+        '{"name":"pin","value":\n"4853"}'         | '4853'               | '"value":\n"<redacted>"}'
+        '{"value"\n:\n"4854","name":\n"pin"}'     | '4854'               | '"value"\n:\n"<redacted>"'
+        '{"password":\n"fakeNl1"}'                | 'fakeNl1'            | '{"password":\n"<redacted>"}'
+        '{\\"clientSecret\\":\n\\"fakeNl2\\"}'    | 'fakeNl2'            | '\\"clientSecret\\":\n\\"<redacted>\\"'
+        // More value glued to the digits by a mark goes with them.
+        '{"passcode":1234#fakeGl1}'               | 'fakeGl1'            | '{"passcode":<redacted>}'
+        '"pin": 1234@fakeGl2'                     | 'fakeGl2'            | '"pin": <redacted>'
+        '"pin":\n1234#fakeGl3'                    | 'fakeGl3'            | '"pin":\n<redacted>'
+        'PIN:\n1234#fakeGl4 next'                 | 'fakeGl4'            | 'PIN:\n<redacted> next'
+        'lock codes: 1234#a, 5678#fakeGl5 next'   | 'fakeGl5'            | 'lock codes: <redacted> next'
+        'PIN:\n4857! Then'                        | '4857'               | 'PIN:\n<redacted>! Then'
+        '{"pinCode":\n"4855"}'                    | '4855'               | '{"pinCode":\n"<redacted>"}'
+        '{"lockCodes"\n:\n{"1":{"code":"4856"}}}' | '4856'               | '{"lockCodes"\n:\n<redacted>}'
+        'setCode [1, 4834, Guest]'                 | '4834'               | 'setCode [1, <redacted>, Guest]'
+        'setCode(1, 4822, Guest)'                  | '4822'               | 'setCode(1, <redacted>, Guest)'
+        'lock.setCode(2,"4825","Bob")'             | '4825'               | 'lock.setCode(2,"<redacted>","Bob")'
+        'setCode(1, \\"4835\\")'                   | '4835'               | 'setCode(1, \\"<redacted>\\")'
+        'setCode(1, \\\\\\"4836\\\\\\", Bob)'      | '4836'               | 'setCode(1, \\\\\\"<redacted>\\\\\\", Bob)'
+        'setCode [\\"1\\", \\"4837\\"]'            | '4837'               | 'setCode [\\"1\\", \\"<redacted>\\"]'
+        // A quoted code goes whole, up to its own closing quote, whatever it holds.
+        '{"command":"setCode","parameters":[1,"48,fakeSc1","Guest"]}' | 'fakeSc1' | '[1,"<redacted>","Guest"]'
+        '{"parameters":[1,"48,fakeSc2","Guest"],"command":"setCode"}' | 'fakeSc2' | '[1,"<redacted>","Guest"]'
+        '{"command":"setCode","parameters":"[1,\\"48,fakeSc3\\",\\"Guest\\"]"}' | 'fakeSc3' | '[1,\\"<redacted>\\",\\"Guest\\"]'
+        '{"command":"setCode","parameters":[1,"48\\",fakeSc4","Guest"]}' | 'fakeSc4' | '[1,"<redacted>","Guest"]'
+        'setCode(1, "48, fakeSc5)", "Guest")'      | 'fakeSc5'            | 'setCode(1, "<redacted>", "Guest")'
+        'setCode(1, \'48 fakeSc6\', Guest)'        | 'fakeSc6'            | 'setCode(1, \'<redacted>\', Guest)'
+        'setCode(1, \\"48,fakeSc7\\", Bob)'        | 'fakeSc7'            | 'setCode(1, \\"<redacted>\\", Bob)'
+        'setCode(1, "48,fakeSc8'                   | 'fakeSc8'            | 'setCode(1, "<redacted>'
+        // Outside a URL, a # between letters is a mark inside the value.
+        'key=abc#fakeHsx tail'                     | 'fakeHsx'            | 'key=<redacted> tail'
+        '/x?token=fakeHsq#access_token=fakeHsf'    | 'fakeHsf'            | '/x?token=<redacted>#access_token=<redacted>'
+        // A code key written as words.
+        'lock code: 4838 now'                      | '4838'               | 'lock code: <redacted> now'
+        'lock  code=4839 now'                      | '4839'               | 'lock  code=<redacted> now'
+        'user \t pin: 4840 now'                    | '4840'               | 'user \t pin: <redacted> now'
+        'pin  code: 4841 now'                      | '4841'               | 'pin  code: <redacted> now'
+        'lock code:\n  4842 now'                   | '4842'               | 'lock code:\n  <redacted> now'
+        'PIN:\r\n4843.'                            | '4843'               | '<redacted>.'
+        'The front door code = 4839'               | '4839'               | 'The front door code = <redacted>'
+        'pin code: 4840'                           | '4840'               | 'pin code: <redacted>'
+        'alarm-code: 4841'                         | '4841'               | 'alarm-code: <redacted>'
+        'pass code: 4842'                          | '4842'               | 'pass code: <redacted>'
+        // A digit far into a quoted PIN.
+        'pin="' + 'a' * 65 + ' 4843"'              | '4843'               | 'pin="<redacted>"'
+    }
+
+    @Unroll
+    def "an unquoted = value ends at the next field or fragment: #payload"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([verbatimToolCalls: payload]))
+
+        then: 'the evidence after the credential survives'
+        result.report.contains(expected)
+        !result.report.contains(secret)
+
+        where:
+        payload                          | secret     | expected
+        'token=abc1,deviceId=5'          | 'abc1'     | 'token=<redacted>,deviceId=5'
+        '/x?token=abc1#frag'             | 'abc1'     | '/x?token=<redacted>#frag'
+        '/x?my_token=abc1#frag'          | 'abc1'     | '/x?my_token=<redacted>#frag'
+        'token=abc1,\\"deviceId\\":5'    | 'abc1'     | 'token=<redacted>,\\"deviceId\\":5'
+        '/x?a=1&token=abc1#frag'         | 'abc1'     | '&token=<redacted>#frag'
+        'token=abc1; next'               | 'abc1'     | 'token=<redacted>; next'
+        'token=abc1;next=1'              | 'abc1'     | 'token=<redacted>;next=1'
+        '/x?key=abc123#frag'             | 'abc123'   | '/x?key=<redacted>#frag'
+        'token=abc1&limit=5'             | 'abc1'     | 'token=<redacted>&limit=5'
+        'key=abc123,deviceId=5'          | 'abc123'   | 'key=<redacted>,deviceId=5'
+        // A flag word with more value glued on still crosses the comma: it is one credential.
+        'clientSecret=true,fakeGlued1'   | 'fakeGlued1' | 'clientSecret=<redacted>'
+        'token=none;fakeGlued2'          | 'fakeGlued2' | 'token=<redacted>'
+        // A `?` inside an earlier form value starts no URL, so a later `#` is part of the password.
+        'q=what?&password=P@ss#fakeH1'   | 'fakeH1'   | 'q=what?&password=<redacted>'
+        'a=b&q=c/d?&password=P#fakeH2&x=1' | 'fakeH2' | '&password=<redacted>&x=1'
+        // Text that starts with the placeholder is still a value.
+        'password=<redacted>fakeTail1'   | 'fakeTail1' | 'password=<redacted>'
+        'password=<redacted>,fakeTail2'  | 'fakeTail2' | 'password=<redacted>'
+        'token=<redacted>,deviceId=5'    | '<redacted>,<' | 'token=<redacted>,deviceId=5'
+    }
+
+    @Unroll
+    def "a lock's lockCodes value is redacted whole (#label)"() {
+        given: 'each user code sits under a bare "code" key, which no other rule takes'
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([verbatimToolCalls: payload]))
+
+        then: 'the key and the text after the value survive'
+        result.report.contains(expected)
+        secrets.every { !result.report.contains(it) }
+
+        where:
+        label            | payload                                                                                                   | secrets                  | expected
+        'raw'            | 'lockCodes: {"1":{"name":"Front door","code":"1234"},"2":{"name":"Guest","code":"5678"}} then it jammed' | ['1234', '5678', 'Guest'] | 'lockCodes: <redacted> then it jammed'
+        'JSON object'    | '{"lockCodes":{"1":{"name":"Front","code":"2345"}},"battery":90}'                                       | ['2345']                 | '{"lockCodes":<redacted>,"battery":90}'
+        'quoted JSON'    | '"lockCodes":"{\\"1\\":{\\"name\\":\\"Front\\",\\"code\\":\\"3456\\"}}", "lock":"locked"'           | ['3456']                 | '"lockCodes":"<redacted>", "lock":"locked"'
+        'escaped twice'  | '{\\"lockCodes\\":\\"{\\\\\\"1\\\\\\":{\\\\\\"code\\\\\\":\\\\\\"4567\\\\\\"}}\\",\\"lock\\":\\"locked\\"}' | ['4567']        | '{\\"lockCodes\\":\\"<redacted>\\",\\"lock\\":\\"locked\\"}'
+        '= over lines'   | 'lockCodes={\n  "1": {"code": "5678"}\n}\nnext line'                                                     | ['5678']                 | 'lockCodes=<redacted>\nnext line'
+        'open object'    | 'lockCodes: {"1":{"code":"6789"\n"2":{"code":"6790"'                                                    | ['6789', '6790']         | 'lockCodes: <redacted>'
+        'nested deeper'  | 'lockCodes: {"a":{"b":{"c":{"code":"1111"}}}}\n"2":{"code":"2222"}}\ntail'                               | ['1111', '2222']         | 'lockCodes: <redacted>\ntail'
+        'a list'         | 'lockCodes=[1234,5678] next'                                                                              | ['1234', '5678']         | 'lockCodes=<redacted> next'
+        'a spaced list'  | 'lockCodes=[1234, 5678] next'                                                                             | ['1234', '5678']         | 'lockCodes=<redacted> next'
+        'a Groovy map'   | 'lockCodes: [1:[name:Front Door, code:1234], 2:[name:Guest, code:5678]] tail'                            | ['1234', '5678', 'Door'] | 'lockCodes: <redacted> tail'
+        'list of objects'| 'lockCodes: [{"code":"1234"}, {"code":"5678"}] tail'                                                     | ['1234', '5678']         | 'lockCodes: <redacted> tail'
+        'list nested deeper' | 'lockCodes: [[[[1234]]], 5678] tail'                                                                  | ['1234', '5678']         | 'lockCodes: <redacted> tail'
+        'brace in a name'    | 'lockCodes: {"1":{"name":"}}","code":"1234"}} tail'                                                   | ['1234']                 | 'lockCodes: <redacted> tail'
+        'bracket in a name'  | 'lockCodes: [{"name":"a]b","code":"5678"}] tail'                                                      | ['5678']                 | 'lockCodes: <redacted> tail'
+        'escaped brace in a name' | '{\\"lockCodes\\":{\\"1\\":{\\"name\\":\\"}}\\",\\"code\\":\\"1234\\"}}} tail'                 | ['1234']                 | '{\\"lockCodes\\":<redacted>} tail'
+        'escaped quote in an escaped name' | 'lockCodes: {\\"1\\":{\\"name\\":\\"x\\\\\\"}}y\\",\\"code\\":\\"1234\\"}} tail' | ['1234'] | 'lockCodes: <redacted> tail'
+        'escaped quote, escaped twice' | 'lockCodes: {\\\\\\"1\\\\\\":{\\\\\\"name\\\\\\":\\\\\\"x\\\\\\\\\\\\\\"}}y\\\\\\",\\\\\\"code\\\\\\":\\\\\\"1234\\\\\\"}} tail' | ['1234'] | 'lockCodes: <redacted> tail'
+        'two escaped quotes in a name' | 'lockCodes: {\\"1\\":{\\"name\\":\\"x\\\\\\"}}y\\\\\\"}}\\",\\"code\\":\\"1234\\"}} tail' | ['1234'] | 'lockCodes: <redacted> tail'
+        'name ending in a backslash' | 'lockCodes: {\\"1\\":{\\"name\\":\\"}}x\\\\\\\\\\",\\"code\\":\\"1234\\"}} and {"code": 404}' | ['1234'] | 'lockCodes: <redacted> and {"code": 404}'
+        'single-quoted brace' | "lockCodes: {'1':{'name':'}}','code':'1234'}} tail"                                               | ['1234']                 | 'lockCodes: <redacted> tail'
+        'apostrophes in names' | "lockCodes: {1={name=O'Brien, code=1234}, 2={name=D'Arcy, code=5678}} tail"                      | ['1234', '5678']         | 'lockCodes: <redacted> tail'
+        'a bare value'   | 'lockCodes: abc123 next'                                                                                  | ['abc123']               | 'lockCodes: <redacted> next'
+        'object on the next line' | 'lockCodes:\n{"1":{"name":"Front","code":"1234"}} tail'                                  | ['1234', 'Front']        | 'lockCodes:\n<redacted> tail'
+        'string on the next line' | '"lockCodes":\r\n  "{\\"1\\":{\\"code\\":\\"1234\\"}}", "lock":"locked"'                | ['1234']                 | '  "<redacted>", "lock":"locked"'
+        'value on the next line' | 'lockCodes:\n  1234,5678 tail'                                                           | ['1234', '5678']         | 'lockCodes:\n  <redacted> tail'
+        'value under a spaced key'    | 'lock codes:\n  1234,5678 tail'                              | ['1234', '5678']         | 'lock codes:\n  <redacted> tail'
+        'value under a hyphened key'  | 'lock-codes:\n  1234,5678 tail'                              | ['1234', '5678']         | 'lock-codes:\n  <redacted> tail'
+        'value after a lone CR'       | 'lockCodes:\rabc123 tail'                                   | ['abc123']               | 'lockCodes:\r<redacted> tail'
+        'spaced key, lone CR'         | 'lock codes:\r1234,5678 tail'                               | ['1234', '5678']         | 'lock codes:\r<redacted> tail'
+        'hyphened key, lone CR'       | 'lock-codes:\r1234,5678 tail'                               | ['1234', '5678']         | 'lock-codes:\r<redacted> tail'
+        'open setCode call, lone CR'  | 'setCode(1, "48,fakeCr1\rnext line, kept'                    | ['fakeCr1']              | 'setCode(1, "<redacted>\rnext line, kept'
+        'open setCode JSON, lone CR'  | '{"command":"setCode","parameters":[1,"48,fakeCr2\rnext line' | ['fakeCr2']             | '[1,"<redacted>\rnext line'
+        'open lockCodes, lone CR'     | 'lockCodes:"12,fakeCr3\rnext line'                          | ['fakeCr3']              | 'lockCodes:"<redacted>\rnext line'
+        'open device row, lone CR'    | '{"name":"pin","value":"12 fakeCr4\rnext line'              | ['fakeCr4']              | '"value":"<redacted>\rnext line'
+        'two spaces in the key'       | 'lock  codes: {"1":{"code":"1234"}} tail'                    | ['1234']                 | 'lock  codes: <redacted> tail'
+        'key as words'   | 'lock codes: {"1":{"name":"Front","code":"1234"}} tail'                                           | ['1234', 'Front']        | 'lock codes: <redacted> tail'
+        'code elsewhere' | 'lockCodes: {"1":{"code":"7890"}} and the reply {"code": 404}'                                         | ['7890']                 | 'lockCodes: <redacted> and the reply {"code": 404}'
+    }
+
+    @Unroll
+    def "every code in a pasted list is redacted: #payload"() {
+        expect: 'the key, the words after the list and a number that is no code survive'
+        script._bugReportScrubSecrets(payload) == expected
+
+        where:
+        payload                                              | expected
+        'lock codes:\n  1234, 5678 tail'                     | 'lock codes:\n  <redacted> tail'
+        'lockCodes: 1234, 5678; 9012 tail'                   | 'lockCodes: <redacted> tail'
+        'lock codes: 1234 5678 and 9012 tail'                | 'lock codes: <redacted> tail'
+        'lock codes:\n1234\n5678\ntail'                      | 'lock codes:\n<redacted>\ntail'
+        'lock codes:\n- 1234\n- 5678\ntail'                  | 'lock codes:\n<redacted>\ntail'
+        'lock codes:\n1. 1234\n2. 5678\n3. Reboot'           | 'lock codes:\n<redacted>\n3. Reboot'
+        'lock codes:\r1234\r5678\rtail'                      | 'lock codes:\r<redacted>\rtail'
+        'pin: 1234,\r5678 tail'                              | 'pin: <redacted> tail'
+        'lockCodes: 1: 1234, 2: 5678 tail'                   | 'lockCodes: <redacted> tail'
+        'user codes: 1=1234, 2=5678 tail'                    | 'user codes: <redacted> tail'
+        'pin:\n1234, 5678 tail'                              | 'pin:\n<redacted> tail'
+        'PIN: 1234, 5678 and 9012 tail'                      | 'PIN: <redacted> tail'
+        'pins: 1234 5678 tail'                               | 'pins: <redacted> tail'
+        'passcodes: 1234, 5678 tail'                         | 'passcodes: <redacted> tail'
+        '{"pins":["1234","5678"],"battery":90}'              | '{"pins":<redacted>,"battery":90}'
+        '{"userCodes":{"1":{"code":"1234"}},"battery":90}'   | '{"userCodes":<redacted>,"battery":90}'
+        'PIN: 1234 500 errors, then 404'                     | 'PIN: <redacted> 500 errors, then 404'
+        'PIN: 1234, 2026-12-15 08:00'                        | 'PIN: <redacted>, 2026-12-15 08:00'
+        'lock codes: 1234\n2026-12-15 08:00 jammed'          | 'lock codes: <redacted>\n2026-12-15 08:00 jammed'
+        'lock codes: 1234, then 404'                         | 'lock codes: <redacted> then 404'
+    }
+
+    @Unroll
+    def "a lock code or PIN in a device attribute row is redacted (#label)"() {
+        given: 'a pasted device read prints each attribute as a {name, dataType, value} row'
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([verbatimToolCalls: payload]))
+
+        then:
+        result.report.contains(expected)
+        secrets.every { !result.report.contains(it) }
+
+        where:
+        label               | payload                                                                                                                  | secrets  | expected
+        'plain'             | '{"name":"lockCodes","dataType":"JSON_OBJECT","value":"{\\"1\\":{\\"name\\":\\"Front\\",\\"code\\":\\"1234\\"}}"}'      | ['1234'] | '{"name":"lockCodes","dataType":"JSON_OBJECT","value":"<redacted>"}'
+        'escaped'           | '{\\"name\\":\\"lockCodes\\",\\"dataType\\":\\"JSON_OBJECT\\",\\"value\\":\\"{\\\\\\"1\\\\\\":{\\\\\\"code\\\\\\":\\\\\\"2345\\\\\\"}}\\"}' | ['2345'] | '{\\"name\\":\\"lockCodes\\",\\"dataType\\":\\"JSON_OBJECT\\",\\"value\\":\\"<redacted>\\"}'
+        'pin'               | '{"name":"pin","value":"1357"}'                                                                                          | ['1357'] | '{"name":"pin","value":"<redacted>"}'
+        'value before name' | '{"value":"{\\"1\\":{\\"code\\":\\"4567\\"}}","dataType":"JSON_OBJECT","name":"lockCodes"}'                               | ['4567'] | '{"value":"<redacted>","dataType":"JSON_OBJECT","name":"lockCodes"}'
+        'numeric current'   | '{"name":"lockCode","currentValue":5678}'                                                                                | ['5678'] | '{"name":"lockCode","currentValue":<redacted>}'
+        'next to a switch'  | '{"name":"switch","value":"on"},{"name":"passcode","value":"2468"}'                                                     | ['2468'] | '{"name":"switch","value":"on"},{"name":"passcode","value":"<redacted>"}'
+        'compound code'     | '{"name":"userCode","value":"5521"}'                                                                                     | ['5521'] | '{"name":"userCode","value":"<redacted>"}'
+        'snake pin'         | '{"name":"master_pin","value":"5522"}'                                                                                   | ['5522'] | '{"name":"master_pin","value":"<redacted>"}'
+        'name, newline, value' | '{"name":"pin",\n"value":"1357"}'                                                                                    | ['1357'] | '{"name":"pin",\n"value":"<redacted>"}'
+        'value, newline, name' | '{"value":"1358",\n "name":"pin"}'                                                                                   | ['1358'] | '{"value":"<redacted>",\n "name":"pin"}'
+        'ends in a backslash'  | '{"name":"pin","value":"ab\\\\"},{"name":"lockCode","value":"1359"}'                                                 | ['1359'] | '{"name":"pin","value":"<redacted>"},{"name":"lockCode","value":"<redacted>"}'
+        'escaped, backslash'   | '{\\"name\\":\\"pin\\",\\"value\\":\\"ab\\\\\\\\\\"},{\\"name\\":\\"lockCode\\",\\"value\\":\\"1360\\"}' | ['1360'] | '{\\"name\\":\\"lockCode\\",\\"value\\":\\"<redacted>\\"}'
+        'backslash, value first' | '{"name":"pin","value":"ab\\\\"},{"value":"1361","name":"lockCode"}'                                               | ['1361'] | '{"value":"<redacted>","name":"lockCode"}'
+    }
+
+    @Unroll
+    def "a generic key in the = form needs a credential-shaped value: #payload"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([verbatimToolCalls: payload]))
+
+        then:
+        result.report.contains(expected)
+        !result.report.contains(secret)
+
+        where:
+        payload                          | secret          | expected
+        'key=abc123'                     | 'abc123'        | 'key=<redacted>'
+        'sig=Zx9fakeSig'                 | 'Zx9fakeSig'    | 'sig=<redacted>'
+        'auth=fakebob'                   | 'fakebob'       | 'auth=<redacted>'
+        'sig=fakesig tail'               | 'fakesig'       | 'sig=<redacted> tail'
+        'signature=fakesign,mode=on'     | 'fakesign'      | 'signature=<redacted>,mode=on'
+        'auth=fake.Auth'                 | 'fake.Auth'     | 'auth=<redacted>'
+        'signature=fake_Sig'             | 'fake_Sig'      | 'signature=<redacted>'
+        'key=abcdefghijklmnopq'          | 'abcdefghijklmnopq' | 'key=<redacted>'
+        '/x?key=fakeK1&mode=on'          | 'fakeK1'        | '/x?key=<redacted>&mode=on'
+        // A short value with a mark inside it is no plain word.
+        'key=fakeK-wd tail'              | 'fakeK-wd'      | 'key=<redacted> tail'
+        '/x?key=ab!cd&mode=on'           | 'ab!cd'         | '/x?key=<redacted>&mode=on'
+        'key=me@x'                       | 'me@x'          | 'key=<redacted>'
+        // In a URL query, auth and the signature names take any value; key still needs the shape.
+        '/x?auth=secretword&mode=on'     | 'secretword'    | '/x?auth=<redacted>&mode=on'
+        '/x?mode=on&sig=secretword'      | 'secretword'    | '/x?mode=on&sig=<redacted>'
     }
 
     @Unroll
@@ -2228,7 +2864,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
     @Unroll
     def "a long run of key-like characters is scrubbed in linear time: #shape"() {
         given:
-        String text = (unit * (20000 / unit.size())) + ' then token=s3cretQ9 here'
+        String text = (unit * (20000 / unit.size())) + tail + ' then token=s3cretQ9 here'
 
         // Warm up class loading and the JIT first, so elapsed measures the scan, not start-up.
         script._bugReportScrubSecrets('warm-up token=abc')
@@ -2243,12 +2879,54 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         out.endsWith('token=<redacted> here')
 
         where:
-        shape                         | unit
-        'dotted'                      | 'a.'
-        'hyphenated'                  | 'a-'
-        'underscore (already fast)'   | 'x_'
-        'one X- header name'          | 'X-a-'
-        'many X- header names'        | ' X-a'
+        shape                         | unit                              | tail
+        'dotted'                      | 'a.'                              | ''
+        'hyphenated'                  | 'a-'                              | ''
+        'underscore (already fast)'   | 'x_'                              | ''
+        'one X- header name'          | 'X-a-'                            | ''
+        'many X- header names'        | ' X-a'                            | ''
+        'dotted scheme to a URL'      | 'a.'                              | '://u:p@h'
+        'plus scheme to a URL'        | 'a+'                              | '://u:p@h'
+        'pin= repeats'                | 'pin='                            | ''
+        'token = repeats'             | 'token = '                        | ''
+        'device rows'                 | '{"name":"switch","value":"on"},' | ''
+        'row names with no value'     | '"name":"pin",'                   | ''
+        'row values with no name'     | '"value":"1",'                    | ''
+        'lockCodes lists'             | 'lockCodes:[1],'                  | ''
+        'setCode calls'               | 'setCode(1,'                      | ''
+        'setCode commands'            | '"command":"setCode",'            | ''
+        'setCode parameters'          | '"parameters":[1,'                | ''
+        'compound Pin heads'          | 'aP'                              | ''
+        'code keys'                   | 'userCode='                       | ''
+        'passcode fragments'          | 'passcode=#'                      | ''
+        'form passwords'              | 'user=b&password='                | ''
+        'setCode lists'               | 'setCode [1,'                     | ''
+        'quoted setCode calls'        | 'setCode(1,"4,'                   | '\n'
+        'quoted setCode parameters'   | '"parameters":[1,"4,'             | '\n'
+        'quoted setCode apostrophes'  | '"parameters":[1,\'4,'            | '\n'
+        'query fragments'             | '/x?key=a#b '                     | ''
+        'queries'                     | '?a=1&token='                     | ''
+        'code words'                  | 'userpin'                         | ''
+        'URL passwords'               | 'a://u:p@'                        | ''
+        'setCode backslashes'         | '\\'                            | 'setCode(1,' + ('\\' * 10000) + 'x)'
+        'lockCodes over lines'        | 'lockCodes:\n'                   | ''
+        'spaced lock codes'           | 'lock codes:'                     | ''
+        'spaces in a lock code key'   | 'lock   '                         | ''
+        'one run of spaces'           | ' '                               | ''
+        'pins over lines'             | 'pin:\n'                          | ''
+        'a list of lock codes'        | 'lock codes: 1234, '                | ''
+        'one long list of codes'      | '1234, '                            | 'lock codes: ' + ('1234, ' * 8000) + 'x'
+        'lock codes on their own lines' | '1. 1234\n'                       | 'lock codes:\n' + ('1. 1234\n' * 6000)
+        'pin lists'                   | 'pins:["a"],'                     | ''
+        'open quoted PINs'            | 'pin="a'                          | ''
+        'query signatures'            | '?sig=a&auth='                    | ''
+        'placeholders'                | 'password=<redacted>'             | ''
+        'codes with a tail'           | '1234#a, '                        | 'lock codes: ' + ('1234#a, ' * 6000) + 'x'
+        'pins with a tail'            | 'pin:\n1234#'                     | ''
+        'question marks'              | 'q=?'                             | ''
+        'keys before line breaks'     | '"password"\n'                    | ''
+        'one run of line breaks'      | '\n'                              | ''
+        'a key before line breaks'    | '\n'                              | '"password"' + ('\n' * 20000) + 'x'
     }
 
     @Unroll
@@ -2263,6 +2941,19 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         shape          | text                                                       | expected
         'quoted'       | 'password="' + ('a' * 20000) + '" here'                    | 'password="<redacted>" here'
         'escaped JSON' | '{\\"clientSecret\\":\\"' + ('a' * 20000) + '\\"}'          | '{\\"clientSecret\\":\\"<redacted>\\"}'
+        'lockCodes'    | 'lockCodes:"' + ('a' * 20000) + '" next'                   | 'lockCodes:"<redacted>" next'
+        'lockCodes object' | 'lockCodes: {"1":{"code":"' + ('a' * 20000) + '"}}'    | 'lockCodes: <redacted>'
+        'device row'   | '{"name":"lockCodes","value":"' + ('a' * 20000) + '"}'     | '{"name":"lockCodes","value":"<redacted>"}'
+        'lockCodes escaped name' | 'lockCodes: {\\"1\\":\\"' + ('a' * 20000) + '\\"} next' | 'lockCodes: <redacted> next'
+        'lockCodes escaped quotes' | 'lockCodes: {' + ('\\"x\\\\\\"' * 4000) + '} next'  | 'lockCodes: <redacted> next'
+        'lockCodes list' | 'lockCodes: ["' + ('a' * 20000) + '"] next'             | 'lockCodes: <redacted> next'
+        'lockCodes bare list' | 'lockCodes: [' + ('a' * 20000) + '] next'           | 'lockCodes: <redacted> next'
+        'setCode code' | '{"command":"setCode","parameters":[1,"' + ('a' * 20000) + '"]}' | '{"command":"setCode","parameters":[1,"<redacted>"]}'
+        'setCode call' | 'setCode(1, "' + ('4,\\"' * 5000) + '", Bob)'            | 'setCode(1, "<redacted>", Bob)'
+        'row name'     | '{"name":"' + ('a_' * 10000) + 'b","value":"on"}'          | '{"name":"' + ('a_' * 10000) + 'b","value":"on"}'
+        'PIN'          | 'pin="1' + ('a' * 20000) + '" here'                        | 'pin="<redacted>" here'
+        'PIN digit last' | 'pin="' + ('a ' * 10000) + '1" here'                    | 'pin="<redacted>" here'
+        'URL password' | 'https://u:' + ('a' * 20000) + '@h/x'                      | 'https://u:<redacted>@h/x'
     }
 
     def "a cookie header ends at the closing quote, so the command around it survives"() {
@@ -2343,6 +3034,28 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         then: 'an agent-supplied field lands in a markdown bullet, so it cannot open a section'
         result.report.contains('- **LLM / client:** Claude Code ## Environment')
         result.report.readLines().count { it == '## Environment' } == 1
+    }
+
+    @Unroll
+    def "a ruleId whose lookup fails is flattened and scrubbed (#label)"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        seedLogs([])
+        String ruleId = '42\n## Forged token=fakeRule1'
+        if (thrown) childAppsList << new Expando(id: ruleId, getRuleData: { -> throw new IllegalStateException("no rule: ${ruleId}") })
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([ruleId: ruleId, privacyMode: 'public']))
+
+        then:
+        result.report.contains('- **Rule ID:** 42 ## Forged token=<redacted>\n')
+        !result.report.contains('\n## Forged')
+        !result.report.contains('fakeRule1')
+
+        where:
+        label       | thrown
+        'not found' | false
+        'throws'    | true
     }
 
     def "a settings snapshot that throws renders one unavailable line instead of failing the report"() {
@@ -2548,37 +3261,6 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         result.preflight[0].contains('hub_set_log_level is not available to this client')
         result.preflight[0].contains("ask the user to raise it in the app's settings")
         !result.preflight[0].contains("hub_set_log_level(level='debug')")
-    }
-
-    // ---------- wrap edge cases ----------
-
-    def "_bugReportWrap collapses a space run straddling the break into one line break"() {
-        given: 'the run spans the wrap column, so both halves of it sit at a boundary'
-        def line = ('x' * 98) + (' ' * 5) + ('y' * 20)
-
-        when:
-        def wrapped = script._bugReportWrap(line)
-
-        then: 'one break, no blank line, no trailing space, no leading space'
-        wrapped == ('x' * 98) + '\n' + ('y' * 20)
-    }
-
-    def "_bugReportWrap wraps CRLF input at the same column as LF"() {
-        given:
-        def body = ('alpha ' * 30).trim()
-
-        expect:
-        script._bugReportWrap(body + '\r\n' + body) == script._bugReportWrap(body + '\n' + body)
-        !script._bugReportWrap(body + '\r\n' + body).contains('\r')
-    }
-
-    def "_bugReportWrap leaves a markdown table row unwrapped"() {
-        given:
-        def row = '| ' + ('cell | ' * 30)
-
-        expect:
-        row.length() > 100
-        script._bugReportWrap(row) == row
     }
 
     def "the settings snapshot prints the capped captured-state limit next to the configured one"() {
