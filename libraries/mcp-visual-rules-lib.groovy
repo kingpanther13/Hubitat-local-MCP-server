@@ -1155,6 +1155,11 @@ private Map _vrbNotVisualRuleError(Integer appId) {
                 note: "Call hub_get_visual_rule with no appId to list Visual Rules Builder rules, or hub_list_rules for Rule Machine rules."]
     }
     def info = existence.info
+    if (info.type?.toString()?.startsWith("Visual Rule Builder")) {
+        return [success: false, appId: appId, appName: info.name, appType: info.type,
+                error: "Visual Rule ${appId} ('${info.name}') has no readable definition: its state was cleared, or it was never saved.",
+                note: "Bring a cleared rule back with hub_restore_backup, or delete it with hub_delete_native_app."]
+    }
     return [success: false, appId: appId, appName: info.name, appType: info.type,
             error: "App ${appId} ('${info.name}') is type '${info.type}', not a Visual Rules Builder rule.",
             note: info.type?.toString()?.startsWith("Rule") ?
@@ -1742,6 +1747,9 @@ private Map _vrbRestoreFromSnapshot(Map snapshot, String fileName) {
             // "this id belongs to some other app now" (recreate is right) from "a VRB rule that
             // would not read" (recreating it leaves two live copies of the same rule).
             def installedType = existence.info?.type?.toString() ?: ""
+            // A 1.0 rule whose state was cleared answers {} and takes a save like a new one.
+            if (existing == null && installedType == "Visual Rule Builder 1.0" && hubInternalGet("/app/ruleBuilderJson/${savedId}")?.toString()?.trim() == "{}")
+                existing = [format: "classic", data: [:]]
             if (existing == null && installedType.startsWith("Visual Rule Builder")) {
                 return [success: false, type: "visual-rule", originalRuleId: savedId, backupFile: fileName,
                         error: "App ${savedId} still exists as a ${installedType} but its definition could not be read; nothing was written.",

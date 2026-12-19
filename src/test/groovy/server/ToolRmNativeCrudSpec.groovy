@@ -1781,6 +1781,8 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         problem                     | tool     | args                                                  || message
         'clone without an app'      | 'Clone'  | [confirm: true]                                       || 'appId is required'
         'clone of an unknown app'   | 'Clone'  | [appId: 999, confirm: true]                           || 'App 999 not found'
+        'a name with markup'        | 'Clone'  | [appId: 100, newName: 'Study <b>X</b>', confirm: true] || "'Study X'"
+        'a name of only markup'     | 'Import' | [jsonContent: FakeAppCloner.exportOf(100, 'X'), newName: '<b></b>', confirm: true] || 'cannot hold HTML markup'
         'import without an export'  | 'Import' | [confirm: true]                                       || 'jsonContent or fromFile'
         'import of a missing file'  | 'Import' | [fromFile: 'gone.json', confirm: true]                || "Cannot read fromFile 'gone.json'"
         'import of non-JSON'        | 'Import' | [jsonContent: 'not-json', confirm: true]              || 'not valid JSON'
@@ -2090,6 +2092,23 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         false | [:]                || 'Pass jsonContent'
     }
 
+    def "a failed save of an export whose token the reply hides does not point at a file"() {
+        given:
+        def cloner = fakeCloner()
+        settingsMap.redactAccessTokens = true
+        cloner.export = FakeAppCloner.exportOf(100, 'http://x/?access_token=abc')
+        script.metaClass.uploadHubFile = { String fn, byte[] bytes -> throw new IOException('File Manager is full') }
+
+        when:
+        def result = script.toolExportNativeApp([appId: 100, saveAs: 'x.json'])
+
+        then:
+        result.success == false
+        !result.containsKey('savedAs')
+        result.note.startsWith('No file was saved')
+        !result.note.contains('Pass the saved file')
+    }
+
     def "hub_export_native_app fails on the empty file the hub writes for a built-in parent app"() {
         given:
         def cloner = fakeCloner()
@@ -2169,6 +2188,43 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         'hubitat' | 'Visual Rule Builder' || "brings the rule's definition back"
         'hubitat' | 'Notifier'            || 'settings only'
         'someone' | 'Rule-5.1'            || 'settings only'
+    }
+
+    def "stateOnly clears nothing when a Visual Rule's backup holds no definition"() {
+        given:
+        enableWrite()
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> [backupKey: 'k', definitionMissing: true] }
+        script.metaClass.getAppByAppId = { id -> [id: id, appType: [namespace: 'hubitat', name: 'Visual Rule Builder 2.0']] }
+
+        when:
+        def result = script.toolDeleteNativeApp([appId: 100, stateOnly: true, confirm: true])
+
+        then:
+        result.success == false
+        result.note.startsWith('Nothing was cleared')
+        !hubGet.calls.any { it.path.contains('deleteState') }
+    }
+
+    @spock.lang.Unroll
+    def "a force delete promises a restore only where one works (#flags)"() {
+        given:
+        enableWrite()
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> [backupKey: 'k'] + flags }
+        script.metaClass.hubInternalGetRaw = { String path, Map q = null, Integer t = 30 -> [status: 302, location: '/installedapps', data: ''] }
+
+        when:
+        def result = script.toolDeleteNativeApp([appId: 100, force: true, confirm: true])
+
+        then:
+        result.success == true
+        result.note.contains(expected)
+        result.note.contains('comes back under a new id') == flags.isEmpty()
+
+        where:
+        flags                     || expected
+        [:]                       || "backupKey='k'"
+        [settingsOnly: true]      || 'reinstall the app from its code'
+        [definitionMissing: true] || 'cannot bring it back'
     }
 
     def "stateOnly clears nothing when its backup fails"() {

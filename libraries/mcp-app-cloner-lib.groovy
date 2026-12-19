@@ -95,6 +95,10 @@ private Map _appClonerStart(String op, Map args) {
     if (!importing && args?.appId == null) throw new IllegalArgumentException("appId is required")
     Map source = importing ? _appClonerReadUpload(args) : [id: normalizeRuleId(args.appId)]
     boolean stageDisabled = _booleanArg("stageDisabled", args?.stageDisabled)
+    String newName = args?.newName?.toString()?.trim()
+    // The page drops markup from a name, as the hub's own editor does.
+    String kept = newName ? _nfValue([name: 'newName', type: 'text', supported: true, multiple: false], newName) : newName
+    if (newName && kept != newName.replace('<', '&lt;')) throw new IllegalArgumentException("newName cannot hold HTML markup: the hub drops it, which would leave '${kept}'. Nothing was created.".toString())
     Map apps = _collectLiveApps()
     if (apps == null) return _appClonerRefused(op, new IllegalStateException("the hub's list of installed apps could not be read"))
     if (!importing) {
@@ -120,7 +124,7 @@ private Map _appClonerStart(String op, Map args) {
         return refused
     }
     [phase: "commit", op: op, clonerAppId: clonerAppId, sourceAppId: source.id, sourceLabel: source.label, sourceType: source.type,
-     parentAppId: parentAppId, newName: args?.newName?.toString()?.trim(), stageDisabled: stageDisabled] +
+     parentAppId: parentAppId, newName: newName, stageDisabled: stageDisabled] +
         (importing ? [contentLength: source.json.length()] : [:])
 }
 
@@ -207,7 +211,7 @@ private Map _appClonerCommit(Map cp) {
         result.error = "App ${found.newAppId} was created, but the hub did not confirm the ${cp.op} finished: ${broken}".toString()
     }
     result.note = ((importing ? "Imported '${_rmLabelName(label) ?: 'app'}' as new app ${found.newAppId}" : "Cloned app ${cp.sourceAppId} as new app ${found.newAppId}") +
-        (newName ? " (renamed to '${found.name}')" : "") +
+        (newName ? " (renamed to '${found.name?.toString()?.replace('&lt;', '<')}')" : "") +
         (found.newParentAppId != null ? " under app ${found.newParentAppId}, which the hub created for it" : "") +
         (broken ? ". Check the new app before using it, and delete it before trying again." :
             ". Use hub_set_rule for RM rules and hub_set_native_app for other classic apps." + (importing ? "" : " A copy of a stopped rule runs: stop it with hub_call_rule(action='stop')."))).toString()
@@ -253,7 +257,8 @@ def toolExportNativeApp(args) {
     Map result = [success: true, sourceAppId: appId, sourceLabel: source.label?.toString() ?: "app-${appId}".toString(),
                   contentLength: json.length(), jsonContent: json, note: "Pass jsonContent to hub_import_native_app to create the app again. ${leftover.note ?: ''}".toString().trim()]
     // The response hides access tokens after this returns, and an import refuses the marker.
-    if (_redactsAccessTokens() && _isRedactionMarker(_redactAccessTokens(json)))
+    boolean masked = _redactsAccessTokens() && _isRedactionMarker(_redactAccessTokens(json))
+    if (masked)
         result.note = "jsonContent has an access token hidden, so it cannot be imported. ${saveAs ? 'Pass the saved file to hub_import_native_app as fromFile' : 'Export again with saveAs, then import that file with fromFile'}. ${leftover.note ?: ''}".toString().trim()
     if (!saveAs && !_responseFitsSizeLimits(result, 0))
         result.note = "The export is too large to return here. Export again with saveAs, then import that file with fromFile. ${leftover.note ?: ''}".toString().trim()
@@ -274,6 +279,8 @@ def toolExportNativeApp(args) {
             if (!fits) {
                 result.remove('jsonContent')
                 result.note = "Free space with hub_list_files and hub_delete_file, then export again with saveAs. ${leftover.note ?: ''}".toString().trim()
+            } else if (masked) {
+                result.note = "No file was saved, and jsonContent has an access token hidden, so it cannot be imported. Export again with saveAs, and import that file with fromFile once savedAs names it. ${leftover.note ?: ''}".toString().trim()
             }
             result.putAll([success: false, partial: fits, error: ((fits ? "The export is in jsonContent, but it" : "The export is too large to return here, and it") + " could not be saved as '${saveAs}': ${fileErr.message}").toString()])
         }

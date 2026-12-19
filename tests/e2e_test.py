@@ -9066,6 +9066,8 @@ def updated() {}
                     ("hub_clone_native_app", {"appId": missing, "confirm": True}, f"App {missing} not found"),
                     ("hub_clone_native_app", {"appId": source, "stageDisabled": "true", "confirm": True},
                      "stageDisabled must be true or false"),
+                    ("hub_clone_native_app", {"appId": source, "newName": f"{PREFIX}<b>Markup</b>", "confirm": True},
+                     "cannot hold HTML markup"),
                     ("hub_export_native_app", {"appId": missing}, f"App {missing} not found"),
                     ("hub_export_native_app", {"sourceAppId": source}, "sourceAppId"),
                     ("hub_export_native_app", {"appId": source, "saveAs": "sub/e2e.json"}, "subfolder"),
@@ -12244,7 +12246,7 @@ def updated() {}
                 "scope": "source", "backupKey": cleared["backup"]["backupKey"], "confirm": True})
             if str(restored.get("ruleId") or app_id) != str(app_id):
                 self.created_native_app_ids.append(str(restored["ruleId"]))
-                app_id = restored["ruleId"]
+            assert str(restored.get("ruleId")) == str(app_id), f"the rule was not restored in place: {restored}"
             assert restored.get("success") is True and state_rows() >= before, restored
             assert self._rm_settings(app_id) == settings, "the restore changed the rule's settings"
             self._assert_rule_healthy(app_id)
@@ -12515,6 +12517,23 @@ def updated() {}
                 still_classic = self._get_visual_rule(app_id)
                 assert still_classic.get("thenNodes"), \
                     f"the refused classic edit must have left the actions in place: {still_classic}"
+                # A cleared 1.0 rule answers like an app that does not exist, so its restore has its own path.
+                cleared = self.client.call_tool("hub_delete_native_app", {
+                    "appId": app_id, "stateOnly": True, "confirm": True})
+                assert cleared.get("success") is True and cleared.get("mode") == "clearState", cleared
+                for tool, args in (("hub_get_visual_rule", {"appId": app_id}),
+                                   ("hub_delete_native_app", {"appId": app_id, "stateOnly": True, "confirm": True})):
+                    empty = self.client.call_tool_failure(tool, args)
+                    assert "no readable definition" in str(empty.get("error")), f"{tool} on a cleared rule: {empty}"
+                restored = self.client.call_tool("hub_restore_backup", {
+                    "scope": "source", "backupKey": cleared["backup"]["backupKey"], "confirm": True})
+                if str(restored.get("ruleId") or app_id) != str(app_id):
+                    self.created_native_app_ids.append(str(restored["ruleId"]))
+                assert restored.get("success") is True and str(restored.get("ruleId")) == str(app_id), \
+                    f"the cleared rule was not restored in place: {restored}"
+                back = self._get_visual_rule(app_id)
+                assert all(back.get(k) == still_classic.get(k) for k in ("name", "whenNodes", "thenNodes", "elseNodes")), \
+                    f"the restore changed the rule: {back} != {still_classic}"
 
             # HEALTH on a Visual Rule (issue #254): hub_get_rule must NOT reject a VRB
             # rule -- it reports the engine-native verdict. ruleFormat identifies which engine

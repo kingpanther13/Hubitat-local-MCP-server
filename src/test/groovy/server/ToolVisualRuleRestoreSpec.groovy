@@ -383,6 +383,23 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
         !snap.containsKey('vrbDefinition')
         !snap.containsKey('vrbRuleJson')
         !snap.containsKey('vrbRulePaused')
+        result.definitionMissing == true
+    }
+
+    def "a Visual Rule whose definition read fails is not backed up"() {
+        given:
+        stubUploads()
+        hubGet.register('/installedapp/configure/json/705') { params -> vrbChildConfigJson(705, 'Hall') }
+        hubGet.register('/installedapp/statusJson/705') { params -> vrbStatusJson(705) }
+        hubGet.register('/app/ruleBuilder20Json/705') { params -> throw new IOException('Read timed out') }
+
+        when:
+        script._rmBackupRuleSnapshot(705, 'pre-delete')
+
+        then:
+        def ex = thrown(IllegalStateException)
+        ex.message.contains('Read timed out')
+        uploads.isEmpty()
     }
 
     // ==================== restore: recreate golden path ====================
@@ -849,6 +866,39 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
         result.error.contains('still exists but could not be read')
         rawPaths.isEmpty()
         posts.isEmpty()
+    }
+
+    def "a 1.0 Visual Rule whose state was cleared is named as such and restored in place"() {
+        given: 'the hub answers {} for the cleared rule until it is saved again'
+        enableWrite()
+        def snapshot = vrbSnapshot(666, [appLabel: 'Hall light', vrbFormat: 'classic',
+                                         vrbRulePaused: false, vrbDefinition: classicDefinition()])
+        stubDownload(json(snapshot).getBytes('UTF-8'))
+        def savedState = [:]
+        hubGet.register('/installedapp/configure/json/666') { params -> throw new RuntimeException('Vue child') }
+        hubGet.register('/installedapp/json/666') { params -> json([id: 666, name: 'Hall light', type: 'Visual Rule Builder 1.0', disabled: false, user: false]) }
+        hubGet.register('/app/ruleBuilder20Json/666') { params -> GRAPH_NOT_FOUND }
+        hubGet.register('/app/ruleBuilderJson/666') { params -> json(savedState) }
+        registerVrbParent()
+        stubCreateChild(667)
+        stubPostJson { path, body -> savedState.putAll(new JsonSlurper().parseText(body) as Map); null }
+
+        when:
+        def read = script.toolGetVisualRule([appId: 666])
+        def result = script._rmRestoreFromBackup([type: 'rm-rule', fileName: 'mcp-rm-backup-666-t.json'])
+
+        then:
+        read.success == false
+        read.error.contains('has no readable definition')
+        read.note.contains('hub_restore_backup')
+
+        and:
+        result.success == true
+        result.ruleId == 666
+        result.recreated == false
+        rawPaths.isEmpty()
+        posts*.path == ['/app/ruleBuilderJson/666']
+        savedState.thenNodes[0].actionType == 'turnOff'
     }
 
     def "restore reports failure, not a recreate, when a VRB-typed original is FOUND but its rule read returns null"() {

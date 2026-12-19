@@ -1913,7 +1913,8 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
                 mcpLog("warn", "vrb", "Backup for Visual Rule ${ruleId}: no readable definition (never-saved shell?) -- snapshot is a husk; restore will refuse it")
             }
         } catch (Exception e) {
-            mcpLog("warn", "vrb", "Backup for Visual Rule ${ruleId}: definition capture failed -- ${e.message}")
+            // A failed read is not an empty rule: without the definition the caller's delete or clear could not be undone.
+            throw new IllegalStateException("Cannot back up Visual Rule ${ruleId}: its definition could not be read (${e.message})".toString(), e)
         }
         if (vrb != null) {
             snapshot.vrbFormat = vrb.format
@@ -2022,7 +2023,9 @@ private Map _rmWriteRuleSnapshotLocked(Integer ruleId, String reason, Map snapsh
     _publishUploadedItemBackup(backupKey, entry, protectedKey)
 
     mcpLog("info", "rm-native", "Backed up rule ${ruleId} (${reason}) to ${fileName} (${jsonBytes.length} bytes)")
-    return [backupKey: backupKey,
+    return (snapshot.appType == 'app' ? [settingsOnly: true] : [:]) +
+        (snapshot.appType == 'visual_rule' && !snapshot.vrbDefinition && !snapshot.vrbRuleJson ? [definitionMissing: true] : [:]) +
+        [backupKey: backupKey,
             baselineReused: false,
             rollbackScope: "Restoring this baseline returns rule ${ruleId} to its state at ${formatTimestamp(snapshot.timestamp as Long)}."] +
         entry + [retentionNote: _itemBackupRetentionNote()]
@@ -2663,6 +2666,9 @@ def toolDeleteNativeApp(args) {
     try {
         if (stateOnly) {
             def appType = getAppByAppId(appId as Long)?.appType
+            if (backup.definitionMissing) return [success: false, appId: appId, mode: "clearState", backup: backup,
+                error: "Visual Rule ${appId} has no readable definition, so its backup could not bring one back".toString(),
+                note: "Nothing was cleared. Read the rule with hub_get_visual_rule(appId=${appId}); to remove it, delete it.".toString()]
             // The hub answers HTTP 200 with plain text either way.
             String answer = null
             Exception lost = null
@@ -2687,7 +2693,9 @@ def toolDeleteNativeApp(args) {
                 appId: appId,
                 mode: "forcedelete",
                 backup: backup,
-                note: "App force-deleted. To restore, call hub_restore_backup with backupKey='${backup.backupKey}' (the app comes back under a new id).${_rmRetentionSuffix(backup)}"
+                note: ("App force-deleted. " + (backup.settingsOnly ? "hub_restore_backup cannot create this app type again: reinstall the app from its code, then set its settings from the backup (hub_get_backup shows them)." :
+                    backup.definitionMissing ? "The rule had no readable definition, so its backup cannot bring it back." :
+                    "To restore, call hub_restore_backup with backupKey='${backup.backupKey}' (the app comes back under a new id).") + _rmRetentionSuffix(backup)).toString()
             ]
         } else {
             def resp = _rmSoftDeleteApp(appId)
