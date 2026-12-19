@@ -700,8 +700,9 @@ pause/resume naming collision.
   written `\\t` and a quote inside a value `\\"`, which makes the file itself invalid JSON. Dropping one backslash from
   each escaped quote (a run of 4n+2 before it; a run of 4n ends the value) makes it parse and still import exactly.
 - App Cloner copies: without `settings[newName<id>]` a copy keeps the source's label text, status tag included.
-  Rule Machine adds nothing, so the copied tag is stale: a clone of a stopped rule runs (`stopped: false`) yet
-  still reads `<name> (Stopped)`. Rule Machine keeps the plain name in its `origLabel` setting, which the
+  Rule Machine stores that text as the copy's plain name (`origLabel`) and adds the tag of the copy's own state: a
+  clone of a paused rule reads `<name> (Paused) (Paused)`, and a clone of a stopped rule runs (`stopped: false`) yet
+  still reads `<name> (Stopped)`. Rule Machine keeps the source's plain name in its `origLabel` setting, which the
   source's configure/json `settings` and the export's `appData.<id>.appSettings` both carry; the server posts
   the label without its status tag as the copy's name. `state.paused` survives the copy. `state.stopped` does not: the copy runs.
 - App Cloner opens at `/installedapp/sysAppApi/appCloner/app/<sourceId>`, which answers 302 with a `Location` of
