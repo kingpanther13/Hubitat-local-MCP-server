@@ -17492,34 +17492,13 @@ def updated() {}
 
     def _delete_jobs_of_a_device_without_jobs(self) -> None:
         """Deleting every job of a device the hub lists none for is refused without a hub request
-        (the hub's own delete answers "done" for any id). The device is one of the server's devices
-        that owns no job in a current read of the whole jobs list; the leg is skipped only when every
-        such device has jobs, rather than deleting them."""
-        owners: set[str] = set()
-        args: dict = {"mode": "scheduledJobs", "fresh": True, "pageSize": 100}
-        while True:
-            page = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": args})
-            for _ in range(5):
-                if page.get("status") != "in_progress":
-                    break
-                time.sleep(2)
-                page = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": args})
-            assert isinstance(page.get("entries"), list), f"scheduledJobs read: {page}"
-            owners |= {str((job.get("owner") or {}).get("id")) for job in page["entries"]
-                       if (job.get("owner") or {}).get("type") == "device"}
-            cursor = page.get("nextCursor")
-            if not cursor:
-                break
-            args = {"mode": "scheduledJobs", "cursor": cursor, "pageSize": 100}
-        listed = self.client.call_tool("hub_list_devices", {"fields": ["id", "label"]})
-        devices = listed if isinstance(listed, list) else listed.get("devices", [])
-        candidates = [str(d.get("id")) for d in devices if isinstance(d, dict) and str(d.get("id")) not in owners]
-        if not candidates:
-            print("    every device of this server has scheduled jobs; skipping the no-jobs delete leg")
-            return
-        dev_id = candidates[0]
-        # Over the cloud a large Logs page can still be loading; a prompt repeat is served by that read.
-        result = self._delete_owner_jobs({"mode": "scheduledJobs", "deviceId": dev_id, "confirm": True})
+        (the hub's own delete answers "done" for any id). The device is the suite's own virtual switch,
+        so a confirmed delete can never remove another device's timer."""
+        args = {"mode": "scheduledJobs", "deviceId": self.get_test_switch_id(), "confirm": True}
+        result = self._delete_owner_jobs(args)
+        if result.get("success") is True:
+            # A new switch schedules its own logsOff, which that call deleted: now it owns no job.
+            result = self._delete_owner_jobs(args)
         assert result.get("success") is False and "lists no scheduled jobs" in str(result.get("error", "")) \
             and "deletedJobIds" not in result, f"a device with no jobs must be refused without a delete: {result}"
         assert "wait 5 seconds" in str(result.get("note", "")) and "fresh=true" in str(result.get("note", "")), \
@@ -18327,43 +18306,6 @@ def updated() {}
             and "section='bundles'" in str(refused.get("note")), \
             f"a zip the hub cannot fetch did not return the hub's reason: {refused}"
         print("    BUNDLE_INSTALL unfetchable zip refused with the hub's reason")
-
-    @test("system_tools", ephemeral_only=True)
-    def test_delete_logs_past_ephemeral(self) -> None:
-        """Deleting the hub's past logs leaves no row dated before the delete. Ephemeral lane only:
-        afterwards the hub writes no past-log rows until it reboots, and the disposable hub ends
-        with the run, while the shared test hub would keep running without past logs."""
-        # Past logs come newest first, so the newest rows give the mark; the whole log can pass the result cap.
-        before = self._read_past_logs(limit=20)
-        assert before, "the past log must hold a row before the delete"
-        mark = max(r.get("time") or "" for r in before)
-        assert mark, f"the past-log rows carry no time: {before[:3]}"
-        deleted = self.client.call_tool("hub_manage_logs", {"tool": "hub_delete_logs", "args": {"mode": "past", "confirm": True}})
-        assert deleted.get("success") is True and str(deleted.get("reply", "")).startswith("done"), f"past delete: {deleted}"
-        # The MCP log is rebuilt from the past log at its first read after an app update or reboot, so the note warns of that loss.
-        assert "rebuilt from the past log" in str(deleted.get("note")), f"past delete note: {deleted.get('note')}"
-        stale = [r for r in self._read_past_logs() if (r.get("time") or "") <= mark]
-        assert not stale, f"past-log rows dated at or before {mark} survived the delete: {stale[:5]}"
-
-    def _read_past_logs(self, limit: int = 0) -> list:
-        """The newest `limit` past-log rows (0 = every row), read page by page so no answer passes the
-        result cap; a read still in progress is repeated, as its answer asks."""
-        rows: list = []
-        cursor = ""
-        for _ in range(200):
-            args = {"mode": "past", "limit": limit, "cursor": cursor, "pageSize": 50}
-            result = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": args})
-            for _ in range(5):
-                if result.get("status") != "in_progress":
-                    break
-                time.sleep(2)
-                result = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": args})
-            assert isinstance(result.get("entries"), list), f"past logs: {result}"
-            rows.extend(result["entries"])
-            cursor = result.get("nextCursor")
-            if not cursor:
-                return rows
-        raise AssertionError(f"past logs still had pages after 200 reads ({len(rows)} rows)")
 
     def _listed_bundles(self) -> list:
         """hub_list_bundles' entries, asserting the listing itself succeeded so an absence
@@ -20896,7 +20838,7 @@ def updated() {}
                     print(f"  [WARN] could not reset permanent fixture {did} to off: {exc}")
 
     # -----------------------------------------------------------------------
-    # GROUP 12: error_verification (1 test)
+    # GROUP 12: error_verification (2 tests, the second on the ephemeral lane only)
     # -----------------------------------------------------------------------
 
     @test("error_verification")
@@ -20931,6 +20873,44 @@ def updated() {}
                 # Soft check: warn but don't fail
         except Exception as exc:
             print(f"    [WARN] Could not check hub logs: {exc}")
+
+    @test("error_verification", ephemeral_only=True)
+    def test_delete_logs_past_ephemeral(self) -> None:
+        """Deleting the hub's past logs leaves no row dated before the delete. Ephemeral lane only:
+        afterwards the hub writes no past-log rows until it reboots, and the disposable hub ends
+        with the run, while the shared test hub would keep running without past logs. Runs after
+        test_no_hub_errors, which reads the rows this deletes."""
+        # Past logs come newest first, so the newest rows give the mark; the whole log can pass the result cap.
+        before = self._read_past_logs(limit=20)
+        assert before, "the past log must hold a row before the delete"
+        mark = max(r.get("time") or "" for r in before)
+        assert mark, f"the past-log rows carry no time: {before[:3]}"
+        deleted = self.client.call_tool("hub_manage_logs", {"tool": "hub_delete_logs", "args": {"mode": "past", "confirm": True}})
+        assert deleted.get("success") is True and str(deleted.get("reply", "")).startswith("done"), f"past delete: {deleted}"
+        # The MCP log is rebuilt from the past log at its first read after an app update or reboot, so the note warns of that loss.
+        assert "rebuilt from the past log" in str(deleted.get("note")), f"past delete note: {deleted.get('note')}"
+        stale = [r for r in self._read_past_logs() if (r.get("time") or "") <= mark]
+        assert not stale, f"past-log rows dated at or before {mark} survived the delete: {stale[:5]}"
+
+    def _read_past_logs(self, limit: int = 0) -> list:
+        """The newest `limit` past-log rows (0 = every row), read page by page so no answer passes the
+        result cap; a read still in progress is repeated, as its answer asks."""
+        rows: list = []
+        cursor = ""
+        for _ in range(200):
+            args = {"mode": "past", "limit": limit, "cursor": cursor, "pageSize": 50}
+            result = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": args})
+            for _ in range(5):
+                if result.get("status") != "in_progress":
+                    break
+                time.sleep(2)
+                result = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": args})
+            assert isinstance(result.get("entries"), list), f"past logs: {result}"
+            rows.extend(result["entries"])
+            cursor = result.get("nextCursor")
+            if not cursor:
+                return rows
+        raise AssertionError(f"past logs still had pages after 200 reads ({len(rows)} rows)")
 
     # -----------------------------------------------------------------------
     # GROUP 13: protocol (modern discovery, resultType decoration, serverInfo _meta,

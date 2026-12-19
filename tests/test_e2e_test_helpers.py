@@ -3732,6 +3732,11 @@ def test_install_bundle_unfetchable_zip_runs_only_on_the_ephemeral_lane():
     assert ("test_install_bundle_unfetchable_zip" in registered) == (os.environ.get("E2E_LANE") == "ephemeral")
 
 
+def test_past_log_delete_runs_after_the_hub_error_check():
+    source = Path(et.__file__).read_text(encoding="utf-8")
+    assert source.index("def test_no_hub_errors(") < source.index("def test_delete_logs_past_ephemeral(")
+
+
 def test_delete_bundle_requires_the_id_on_a_clean_install(monkeypatch):
     _bundle_env(monkeypatch)
     hub = _BundleHub(report_id=False)
