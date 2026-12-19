@@ -523,13 +523,15 @@ private Map _nfPageMask(Long id, def nativeApp, Map lock, Map context, Map store
     [mask: (lock ?: [names: [], codes: []]) + [texts: hidden], unread: unread, unchecked: unchecked, fetched: fetched]
 }
 
-// mask with every stored secret App Status types added (see _appStatusSecrets): for a failure's text, which can quote
-// any stored value. unread says why it failed, and the log says so too.
+// mask with every stored secret App Status types (see _appStatusSecrets) and every stored lock code added: for a
+// failure's text, which can quote any stored value. unread says why it failed, and the log says so too.
 Map _nfFailureMask(Long id, Map mask, Map known = null, Map fetched = [:]) {
     Map hidden = [:] + (mask.texts ?: [:])
     String unread = _appStatusSecrets(id as Integer, fetched, hidden, known)
     if (unread) mcpLog('warn', 'rm-native', "app ${id}: stored secrets could not be checked against a failure's text (${unread})")
-    [mask: mask + [texts: hidden], unread: unread]
+    def rows = fetched.status instanceof Map ? fetched.status.appSettings : null
+    Map stored = rows instanceof List ? rows.findAll { it instanceof Map && it.name != null }.collectEntries { [(it.name.toString()): it.value] } : [:]
+    [mask: mask + [texts: hidden, codes: _nfPageLock(stored, mask).codes], unread: unread]
 }
 
 // What a client is told when App Status could not be read for a failure's text: it is masked only as far as it could be.

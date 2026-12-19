@@ -3339,10 +3339,10 @@ private Map _naUpdate(Long id, Map args) {
     List posted = []
     List notPosted = []
     Map seen = [:]
+    Map context
     try {
         // Before any render, since rendering runs app code; a refused call leaves this baseline, which the next write reuses for an hour.
         backup = _nfBackup(id, nativeApp, page, 'pre-native-update')
-        Map context
         String root = null
         String rendering = 'its default page'
         try {
@@ -3387,7 +3387,7 @@ private Map _naUpdate(Long id, Map args) {
         Map back
         try { back = _naReadBack(id, context, fields, subPage ? page : null) }
         catch (Exception failure) {
-            Map masked = _nfFailureLogged(id, "hub_set_native_app update: reading back app ${id} failed".toString(), failure)
+            Map masked = _nfFailureLogged(id, "hub_set_native_app update: reading back app ${id} failed".toString(), failure, context.lock)
             return _naFailureLabel([success: false, appId: id, fieldsUnverified: fields.keySet().collect { it.toString() }, backup: backup,
                     error: "App ${id} was updated, but reading it back failed: ${masked.error}".toString(),
                     note: ((uncommitted ? uncommitted + ' ' : '') + "Check it with hub_get_app_config(appId=${id}, includeSettings=true) before changing it again.${guide}${masked.unchecked ? ' ' + masked.unchecked : ''}").toString()], seen) + report
@@ -3410,14 +3410,15 @@ private Map _naUpdate(Long id, Map args) {
         return result
     } catch (IllegalArgumentException refused) {
         if (!attempted) throw refused
-        return _naFailureLabel(_naUpdateFailure(id, refused, backup, true, guide), seen) + _nfDefaultsReport(posted, notPosted)
+        return _naFailureLabel(_naUpdateFailure(id, refused, backup, true, guide, context?.lock), seen) + _nfDefaultsReport(posted, notPosted)
     } catch (Exception failure) {
-        return _naFailureLabel(_naUpdateFailure(id, failure, backup, attempted, guide), seen) + _nfDefaultsReport(posted, notPosted)
+        return _naFailureLabel(_naUpdateFailure(id, failure, backup, attempted, guide, context?.lock), seen) + _nfDefaultsReport(posted, notPosted)
     } finally { _nfForgetApp(id, attempted); _nfRelease(id) }
 }
 
-private Map _naUpdateFailure(Long id, Exception failure, Map backup, boolean attempted, String guide) {
-    Map masked = _nfFailureLogged(id, "hub_set_native_app update failed for app ${id}".toString(), failure)
+// lock: the first page's lock codes, as the failure can still quote one this update replaced.
+private Map _naUpdateFailure(Long id, Exception failure, Map backup, boolean attempted, String guide, Map lock) {
+    Map masked = _nfFailureLogged(id, "hub_set_native_app update failed for app ${id}".toString(), failure, lock)
     String recovery = attempted ? "Some fields may already be saved. Open the app with hub_set_native_app(operation:'form', appId:${id}, args:{steps:[{kind:'open'}]}, confirm:true) to see what it holds before retrying" +
         (backup?.backupKey ? "; hub_restore_backup(backupKey:'${backup.backupKey}') returns it to its state before this update." : '.') : 'Nothing was written.'
     [success: false, appId: id, partial: attempted, error: masked.error, backup: backup, note: (recovery + guide + (masked.unchecked ? ' ' + masked.unchecked : '')).toString()]

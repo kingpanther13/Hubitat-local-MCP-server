@@ -1808,6 +1808,35 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'a post, then the Done page' | true
     }
 
+    @Unroll
+    def 'a page error after an update replaced a lock code masks the old and the new code (#failing)'() {
+        given:
+        existing(76L)
+        Map before = page(76L, [input('note', 'text', [submitOnChange: true])])
+        before.settings = (before.settings ?: [:]) + ['cCmd.1': 'setCode', 'cpVal1.1': '735102']
+        Map after = page(76L, [input('note', 'text', [submitOnChange: true])])
+        after.settings = (after.settings ?: [:]) + ['cCmd.1': 'setCode', 'cpVal1.1': '482913']
+        Map broken = erroredPage(76L, 'code 735102 was replaced by 482913')
+        pages['/installedapp/configure/json/76'] = [before, broken]
+        replies['/installedapp/update/json'] = failing == 'read-back' ? [after, DONE] : [broken]
+        pages['/installedapp/statusJson/76'] = [appSettings: [[name: 'cCmd.1', type: 'enum', value: 'setCode'], [name: 'cpVal1.1', type: 'string', value: '482913']], appState: []]
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+
+        when:
+        def result = update(76L, [fields: [note: 'x']])
+
+        then:
+        !result.success
+        result.error.contains('code ***redacted (password)*** was replaced by ***redacted (password)***')
+        result.error.contains('reading it back failed') == (failing == 'read-back')
+        !(JsonOutput.toJson(result) + records).contains('735102')
+        !(JsonOutput.toJson(result) + records).contains('482913')
+
+        where:
+        failing << ['read-back', 'page the save renders']
+    }
+
     def 'a create whose read-back fails after its mode write still reports the label check'() {
         given:
         parentAt(48L, 'childGroups', 'Group-2.1')

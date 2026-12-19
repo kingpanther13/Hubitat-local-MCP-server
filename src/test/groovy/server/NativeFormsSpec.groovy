@@ -1589,6 +1589,19 @@ class NativeFormsSpec extends ToolSpecBase {
         !entry.extra.stackTrace.contains('R18S')
     }
 
+    def "a form whose first page fails masks a stored lock code its error quotes"() {
+        given:
+        model.configPage.error = 'For input string: "739182"'
+        statusRows([[name: 'cCmd.1', type: 'enum', value: 'setCode'], [name: 'cpVal1.1', type: 'string', value: '739182']])
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [message: message, extra: extra] }
+        when:
+        def result = open()
+        then:
+        result.error == 'Native form reported an error: For input string: "***redacted (password)***"; inspect the native editor and logs'
+        !records.toString().contains('739182')
+    }
+
     // Live: a form page quoting a password another page declares printed it in clear.
     @spock.lang.Unroll
     def "a form masks a password another page declares (#label)"() {

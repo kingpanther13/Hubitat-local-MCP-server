@@ -8041,7 +8041,7 @@ def mainPage() {
     // The first render after a Done that saved note "fail" throws, so the update's read-back fails.
     if (state.failUntil && now() < state.failUntil) {
         state.remove("failUntil")
-        throw new IllegalStateException("main page broke at http://u:E2EPAGEPW@h.example/")
+        throw new IllegalStateException("main page broke at http://u:E2EPAGEPW@h.example/ with code ${state.spent} then ${state.code}")
     }
     dynamicPage(name: "mainPage", title: "Own name", install: true, uninstall: true) {
         section {
@@ -8063,6 +8063,8 @@ def second() {
 def installed() {}
 def updated() {
     if (note == "self") app.updateLabel("Named self")
+    state.spent = state.code
+    state.code = settings["cpVal1.1"]
     if (note == "fail") state.failUntil = now() + 15000
 }
 """
@@ -8200,6 +8202,12 @@ def updated() {
             # The name the hub can put back here is a code the same save replaces, so it is no longer in the settings.
             saved = self._native_app("update", {"fields": {"cpVal1.1": "648205", "label": "Own Name Six", "mode[mode]": []}}, own_name)
             assert saved.get("success") is True and "739182" not in str(saved), f"a label that was a replaced lock code: {saved}"
+            # A page error after a save can quote the code that save replaced, and the new one.
+            replaced = self._native_app("update", {"fields": {"note": "fail", "cpVal1.1": "519374"}}, own_name, refused=True)
+            assert "reading it back failed" in str(replaced.get("error")) and "with code" in str(replaced.get("error")), replaced
+            deadline = time.monotonic() + 30
+            while not self._native_app("form", {"steps": [{"kind": "open"}]}, own_name, tolerant=True).get("success") and time.monotonic() < deadline:
+                time.sleep(2)
             # An app that names itself in updated() keeps that name over the old one posted with the modes.
             saved = self._native_app("update", {"fields": {"note": "self", "mode[mode]": [mode_id]}}, own_name)
             assert saved.get("success") is True, f"a self-naming app's mode write: {saved}"
@@ -8207,8 +8215,9 @@ def updated() {
             assert self._native_app_field(form, "label").get("value") == "Named self", f"the app's own name was overwritten: {form['fields']}"
             # Neither does the page error the failed read-back above quoted reach the reply or the log with its password.
             unmasked = [f"{where}: {text}" for where, text in (
-                ("repair log", str(repairs())), ("read-back reply", str(unread)), ("read-back log", str(logged(f"reading back app {own_name} failed"))))
-                if "E2EURLPW" in text or "E2EPAGEPW" in text or "739182" in text]
+                ("repair log", str(repairs())), ("read-back reply", str(unread)), ("read-back log", str(logged(f"reading back app {own_name} failed"))),
+                ("replaced-code reply", str(replaced)))
+                if "E2EURLPW" in text or any(code in text for code in ("E2EPAGEPW", "739182", "648205", "519374"))]
             assert not unmasked, f"a URL password or lock code was returned or logged: {unmasked}"
         finally:
             for app_id in instances:
