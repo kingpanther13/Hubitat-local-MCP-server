@@ -12,7 +12,7 @@ import support.ToolSpecBase
 class TransportAccessSpec extends ToolSpecBase {
 
     private static final Map INITIALIZE = [jsonrpc: '2.0', id: 1, method: 'initialize',
-                                           params: [protocolVersion: '2025-06-18']]
+                                           params: [protocolVersion: '2025-11-25']]
 
     @Unroll
     def "/mcp over #source with local=#local cloud=#cloud is #outcome"() {
@@ -35,7 +35,7 @@ class TransportAccessSpec extends ToolSpecBase {
             assert body.result == null
         } else {
             assert mcpDriver.lastRenderArgs.status == null
-            assert body.result.protocolVersion == '2025-06-18'
+            assert body.result.protocolVersion == '2025-11-25'
         }
 
         where:

@@ -439,7 +439,6 @@ private List _bugReportSettingsLines(String privacyMode) {
             "- **Disabled gateways:** ${disabledGateways ? disabledGateways.join(', ') : 'none (default)'}",
             "- **Disabled tools:** ${disabledTools ? disabledTools.join(', ') : 'none (default)'}",
             "- **Tools hidden from this client:** ${hiddenTools ? hiddenTools.join(', ') : 'none'}",
-            "- **Enforce Origin validation:** ${eff(settings.enforceOriginValidation, false)}",
             "- **Extra allowed origins:** ${privacyMode == 'public' ? "${extraOrigins.size()} configured" : (extraOrigins ? extraOrigins.join(', ') : 'none (default)')}",
             "- **Max concurrent writes:** ${effNum(settings.maxConcurrentWrites, _maxConcurrentWrites())}",
             "- **Cloud-relay budget (ms):** ${effNum(settings.relayBudgetMs, _relayBudgetMs())}",
