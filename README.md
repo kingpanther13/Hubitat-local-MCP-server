@@ -614,9 +614,9 @@ Reads (`hub_list_rules`, `hub_get_rule`, `hub_get_visual_rule`) are gated by the
 | `hub_set_native_app` | Create, update or drive the native forms of every other classic app, user and community apps included (`operation`: create/update/form). Omit operation for help; unconfirmed writes return argument schemas. |
 | `hub_set_app_disabled` | Enable or disable an installed app without deleting it. |
 | `hub_delete_native_app` | Delete a classic native app (auto-snapshot to File Manager before deleting). |
-| `hub_clone_native_app` | Clone an existing classic SmartApp via Hubitat's `appCloner` endpoint (deep: child apps + pause state copy; `stageDisabled` lands it disabled). Returns the new `appId`. |
+| `hub_clone_native_app` | Clone an existing classic SmartApp via Hubitat's `appCloner` endpoint (deep: child apps + pause state copy, and a stopped rule's copy runs; `stageDisabled` lands it disabled). Returns the new `appId`. |
 | `hub_export_native_app` | Export a classic SmartApp to JSON and persist it to File Manager (round-trippable with `hub_import_native_app`). |
-| `hub_import_native_app` | Import previously-exported app JSON into a new instance (lands ACTIVE; `stageDisabled` lands it disabled). Returns the new `appId`. |
+| `hub_import_native_app` | Import previously-exported app JSON into a new instance (keeps the original's pause state, so a paused rule's copy is enabled and paused, and a stopped rule's copy runs; `stageDisabled` lands it disabled). Returns the new `appId`. |
 | `hub_get_rule` | Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken state and broken rows by native id, paused/stopped, private boolean, disabled actions, block structure and live subscription/job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. (also in `hub_read_rules`) |
 
 Reads are gated by the Read master; create/update/delete by the Write master (with `confirm=true` + a recent backup). Both masters are ON by default. Native editor operations use returned controls; unsupported app variants remain explicit capability gaps. `hub_set_native_app` covers every other classic app: create a built-in app type, update a page's fields, or run the same native form steps on any app. RM actions, triggers, expressions and local variables use `hub_set_rule` rather than generic shortcut fields.
@@ -1028,6 +1028,7 @@ Have an idea or a feature request? [Open an issue](https://github.com/kingpanthe
 
 ## Version History
 
+- **v6.0.1** - fix: report the real outcome of End Point rules, rule exports, empty source reads and unknown variables. PRs: [#647](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/647)
 - **v6.0.0** - feat: universal MRTR for modern clients, protocol compliance and frozen legacy continuation. PRs: [#668](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/668)
 - **v5.4.8** - ci: stop a cancelled run's tests before its cleanup purges; fix: credential masking no longer hides on/off values or Rule Machine token positions. PRs: [#662](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/662), [#644](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/644)
 - **v5.4.7** - docs: shorten the parallel-calls rule in AGENTS.md and restore the wording cut to fit it; docs: REVIEW.MD flags new hand-written handling of what the hub returns; fix: rule reads show each line's current text after a device rename. PRs: [#664](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/664), [#666](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/666), [#640](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/640)

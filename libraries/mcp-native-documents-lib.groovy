@@ -719,13 +719,11 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
         if (!(subscriptions instanceof List) || !(jobs instanceof List)) throw new IllegalStateException('Native activation status is malformed')
         if (stopped && (jobs || subscriptions)) throw new IllegalStateException('Stopped native rule retained jobs or subscriptions')
         def persistedState = _nrState(id)
-        def actualTriggers = persistedState.capabstrue instanceof Map ? persistedState.capabstrue.findAll { key, value -> key.toString().isInteger() && key.toString().toInteger() > 0 && value?.toString()?.trim() } : [:]
         def requiredTokens = persistedState.eval instanceof Map ? _nmEntry(persistedState.eval, '0') : null
         // Native Done evaluates expression 0 into stPrimed before removing trigger subscriptions.
         boolean suppressed = !stopped && !paused && _nrHandle(id).getSetting('useST') == true &&
             persistedState.hasPredicate == true && requiredTokens instanceof List && !requiredTokens.isEmpty() &&
             persistedState.stPrimed == false
-        if (actualTriggers && !stopped && !paused && !suppressed && subscriptions.empty && jobs.empty) throw new IllegalStateException('Native triggers have no active subscriptions or scheduled jobs')
         if (created && getAppByAppId(id)?.installed != true) throw new IllegalStateException('Native rule is not installed after Done')
         // The same masking as hub_get_app_config's App Status lists: an app may pass credentials as subscription or job data.
         Map lists = _appStatusLists(subscriptions, jobs)

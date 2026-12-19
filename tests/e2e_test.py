@@ -8967,16 +8967,25 @@ def updated() {}
 
     @test("native_apps")
     def test_clone_stage_disabled(self) -> None:
-        # Clone and import can stage the copy disabled; the source stays enabled.
+        # Clone and import can stage the copy disabled; the source stays enabled. An unnamed clone of a paused
+        # rule keeps the source's name, with one (Paused) tag.
         source, _ = self._rm_rule("StageSrc", [native_log("stage source")])
         copies = []
+
+        def label(app: Any) -> str:
+            return self.client.call_tool("hub_get_app_config", {"appId": app})["app"]["label"]
         try:
+            paused = self.client.call_tool("hub_call_rule", {"ruleId": source, "action": "pause"})
+            assert paused.get("success") is True, paused
             clone = self.client.call_tool("hub_clone_native_app", {
-                "appId": source, "newName": f"{PREFIX}StagedClone_{_run_artifact_suffix()}", "stageDisabled": True, "confirm": True})
+                "appId": source, "stageDisabled": True, "confirm": True})
             if clone.get("newAppId"):
                 copies.append(str(clone["newAppId"]))
                 self.created_native_app_ids.append(copies[-1])
             assert clone.get("success") is True and copies[-1] in map(str, clone.get("stagedDisabled", [])), clone
+            assert "hub_call_rule(action='stop')" in clone.get("note", ""), f"the clone note does not say a stopped rule's copy runs: {clone}"
+            self._rm_wait(lambda: label(source).count("(Paused)") == 1 and label(copies[0]) == label(source),
+                          what="the unnamed clone's name")
             exported = self.client.call_tool("hub_export_native_app", {"appId": source})
             assert exported.get("success") is True and exported.get("jsonContent"), exported
             imported = self.client.call_tool("hub_import_native_app", {
@@ -9775,7 +9784,18 @@ def updated() {}
     @test("native_apps")
     def test_set_rule_trigger_mutations(self) -> None:
         # Edit a trigger in place, refuse an unknown id, delete and re-add in one batch, stop a batch
-        # at its first invalid trigger, and bind a Conditional Trigger to a condition.
+        # at its first invalid trigger, and bind a Conditional Trigger to a condition. A rule whose only triggers
+        # register no subscription or job (End Point URLs, Private Boolean, Rule paused) still creates and updates.
+        for label, triggers in (("EndPoints", [native_change("trigger", capability=capability, fields=[])
+                                               for capability in ("Local End Point", "Cloud End Point")]),
+                                ("PBTrigger", [native_change("trigger", capability="Private Boolean",
+                                                             fields=[native_field("tstate#", "enum", "true")])]),
+                                ("RPTrigger", [native_change("trigger", capability="Rule paused", fields=[])])):
+            unsubscribed, _ = self._rm_rule(label, triggers)
+            try:
+                self._rm_update(unsubscribed, [native_log("no subscription")])
+            finally:
+                self._delete_native(unsubscribed)
         switch = self._ensure_perm_fixture("switch_a")
         # A log action: under deferred deletes the rule outlives the test, still triggered by the shared switch.
         app_id, created = self._rm_rule("TrigMut", [self._rm_switch_trigger(switch), native_log("trigger mutations")])
@@ -11281,11 +11301,36 @@ def updated() {}
             assert [v for k, v in values.items() if k.startswith("onOffSwitch.")] == [[str(replacement)]], values
         finally:
             self._delete_native(app_id)
+        # A deleted rule whose trigger device is gone too comes back by settings replay, which says why the exact
+        # copy was not used; the rule was stopped or paused when it was backed up, so the recreated rule is too.
+        for action, flag in (("stop", "stopped"), ("pause", "paused")):
+            trigger, trigger_dni, _ = self._rm_disposable_switch(f"Restore{flag}")
+            rule_id, _ = self._rm_rule(f"Restore{flag}Rule", [self._rm_switch_trigger(trigger), native_log(f"{flag} restore")])
+            recreated = None
+            try:
+                toggled = self.client.call_tool("hub_call_rule", {"ruleId": rule_id, "action": action})
+                assert toggled.get("success") is True, toggled
+                self._rm_wait(lambda rid=rule_id, f=flag: self._rm_health(rid).get(f) is True, what=f"{flag} before the delete")
+                deleted = self.client.call_tool("hub_delete_native_app", {"appId": rule_id, "force": True, "confirm": True})
+                assert deleted.get("success") is True, deleted
+                self._untrack_native_app(rule_id)
+                self._rm_delete_device(trigger_dni)
+                restored = self.client.call_tool_result("hub_restore_backup", {
+                    "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True})
+                recreated = restored.get("ruleId")
+                if recreated:
+                    self.created_native_app_ids.append(str(recreated))
+                assert restored.get("restoredVia") == "settingsReplay" and restored.get("nativeImportSkipped"), restored
+                assert f"{action} it now" not in restored.get("note", ""), restored
+                assert self._rm_health(recreated).get(flag) is True, f"the replayed copy of a {flag} rule runs"
+            finally:
+                self._delete_native(recreated or rule_id)
 
     @test("native_apps")
     def test_rm_rule_restore_brings_back_a_removed_trigger(self) -> None:
         # In place, a deleted trigger comes back; as a copy (preserveRuleId false) the backup builds a
-        # new rule; a repeated restore reports the copy it already made.
+        # new rule; a repeated restore reports the copy it already made. The rule is stopped when it is
+        # backed up, so the copy is stopped too.
         switch = self._ensure_perm_fixture("switch_a")
         app_id, created = self._rm_rule("RestoreTrigger", [self._rm_switch_trigger(switch, "on"), self._rm_switch_trigger(switch, "off"),
                                                           native_log("trigger recovery")])
@@ -11296,6 +11341,8 @@ def updated() {}
             self._rm_refuse(app_id, [self._rm_switch_condition(switch), native_change("required", tokens=["999999"])])
             assert self._native_rule_document(app_id)["triggers"] == created["triggers"] \
                 and not self._native_rule_document(app_id).get("conditions"), "a refused batch wrote a row"
+            stopped = self.client.call_tool("hub_call_rule", {"ruleId": app_id, "action": "stop"})
+            assert stopped.get("success") is True, stopped
             removed = self._rm_update(app_id, [native_delete("trigger", max(created["triggers"], key=int))])
             # Rule Machine's row counter does not step back when its highest row is deleted, so a new
             # condition takes the next id after the deleted trigger, never the deleted trigger's own.
@@ -11311,9 +11358,15 @@ def updated() {}
             copy_id = str(copied["ruleId"])
             self._untrack_native_app(app_id)
             self.created_native_app_ids.append(copy_id)
-            assert len(self._native_rule_document(copy_id)["triggers"]) == 2
+            doc = self._native_rule_document(copy_id)
+            assert len(doc["triggers"]) == 2 and doc["health"]["stopped"] is True and doc["health"]["eventSubscriptionCount"] == 0, doc
             again = self._rm_restore(key)
             assert again.get("alreadyRestored") is True and str(again.get("ruleId")) == copy_id, again
+            # Once the copy runs, a repeated restore no longer reports the stopped rule as restored.
+            started = self.client.call_tool("hub_call_rule", {"ruleId": copy_id, "action": "start"})
+            assert started.get("success") is True, started
+            again = self._rm_restore(key, refused=True)
+            assert again.get("alreadyRestored") is True and "not confirmed stopped" in again.get("error", ""), again
         finally:
             self._delete_native(copy_id or app_id)
 
@@ -11370,14 +11423,21 @@ def updated() {}
     @test("native_apps")
     def test_rm_rule_restore_of_a_deleted_rule_uses_the_exact_copy(self) -> None:
         # Deleting a rule captures it; restoring that backup imports it as a new rule with its rows and settings.
-        # A Set Variable Token action's position (valToken) is no credential, so the copy brings it back.
+        # A Set Variable Token action's position (valToken) is no credential, so the copy brings it back. A paused
+        # rule's label tag makes the App Cloner ask for a file name, so this covers that prompt too.
         switch = self._ensure_perm_fixture("switch_a")
         names = self._ensure_perm_variables("sv_string", "sv_str_src")
-        app_id, _ = self._rm_rule("RestoreDeleted", [self._rm_switch_trigger(switch), native_log("deleted-rule marker"),
+        app_id, created = self._rm_rule("RestoreDeleted", [self._rm_switch_condition(switch), self._rm_switch_trigger(switch),
+            native_change("required", tokens=["1"]), native_log("deleted-rule marker"),
             native_change("action", type="modeActs", subtype="getSetVariable", fields=[
                 native_field("xVarV.#", "enum", names["sv_string"]), native_field("valStringOp.#", "enum", "Token"),
                 native_field("uVar2.#", "bool", True), native_field("xVar2.#", "enum", names["sv_str_src"]),
                 native_field("valDelim.#", "text", ","), native_field("valToken.#", "number", 2)])])
+        paused = self.client.call_tool("hub_call_rule", {"ruleId": app_id, "action": "pause"})
+        assert paused.get("success") is True, paused
+        self._rm_wait(lambda: self._rm_health(app_id).get("paused") is True, what="paused before the export")
+        exported = self.client.call_tool("hub_export_native_app", {"appId": app_id})
+        assert exported.get("success") is True and str(app_id) in json.loads(exported["jsonContent"])["appData"], exported
         deleted = self.client.call_tool("hub_delete_native_app", {"appId": app_id, "force": True, "confirm": True})
         assert deleted.get("success") is True, deleted
         self._untrack_native_app(app_id)
@@ -11409,7 +11469,13 @@ def updated() {}
             assert copy_values["logmsg." + log_id] == "deleted-rule marker"
             self._rm_assert_stored(copy_values, token_id, {"valStringOp": "Token", "valToken": 2})
             assert "valToken" not in json.dumps(restored.get("passwordsToReenter") or []), restored
-            assert doc["health"]["broken"] is False, doc
+            assert doc["health"]["broken"] is False and doc["health"]["paused"] is True, doc
+            def copy_label() -> str:
+                return self.client.call_tool("hub_get_app_config", {"appId": copy_id})["app"]["label"]
+            self._rm_wait(lambda: "(Paused)" in copy_label(), what="the copy's (Paused) tag")
+            label = copy_label()
+            assert label.count("(Paused)") == 1, f"the copy's name repeats Rule Machine's status tag: {label}"
+            assert doc["expressions"] == created["expressions"], (created["expressions"], doc["expressions"])
         finally:
             if copy_id:
                 self._delete_native(copy_id)
@@ -13939,6 +14005,8 @@ def updated() {}
             triggers = disabled_rows(read("selectTriggers"))
             assert len(triggers) == 1 and "turns on" in triggers[0], \
                 f"selectTriggers should list exactly the disabled trigger, not its legend: {triggers}"
+            # With its only trigger disabled the rule has no subscription, and an edit still succeeds.
+            self._rm_update(app_id, [native_log("disabled trigger edit")])
         finally:
             self._delete_native(app_id)
 
@@ -15919,6 +15987,16 @@ def updated() {}
         assert src.get("chunkLength", 0) <= 30000 and src.get("hasMore") is True \
             and src.get("totalLength", 0) > 30000, \
             f"hub_get_source default chunk: {({k: src.get(k) for k in ('chunkLength', 'hasMore', 'totalLength')})}"
+        # The hub answers success with no source for built-in code and for an app ID that does not exist, and HTTP 500
+        # for a driver ID that does not exist.
+        types = self.client.call_tool("hub_list_apps", {"scope": "types", "nameFilter": "Rule Machine"})
+        built_in = next(a for a in types.get("apps") or [] if a.get("isBuiltIn"))
+        for code_type, code_id, expected, recovery in (("app", built_in["id"], "built-in", "isBuiltIn=false"),
+                                                       ("app", 999999, "was found", "hub_list_apps"),
+                                                       ("driver", 999999, "No driver code with ID 999999 was found", "hub_list_drivers")):
+            refused = self.client.call_tool_failure("hub_get_source", {"type": code_type, "id": str(code_id)})
+            assert refused.get("success") is False and expected in refused.get("error", "") \
+                and recovery in refused.get("note", ""), refused
         name = f"{PREFIX}chunk.txt"
         try:
             wr = self.client.call_tool("hub_manage_files", {"tool": "hub_write_file", "args": {
