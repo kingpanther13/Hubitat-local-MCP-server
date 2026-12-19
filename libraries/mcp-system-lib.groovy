@@ -1070,6 +1070,10 @@ private _modeActivate(String modeName) {
         def available = location.modes?.collect { it.name }
         throw new IllegalArgumentException("Mode '${modeName}' not found. Available: ${available}")
     }
+    // The hub activates by name, also from its own Modes page, and takes the first mode with that name.
+    if (mode.id?.toString() == modeName && location.modes.count { it.name == mode.name } > 1) {
+        throw new IllegalArgumentException("Mode ${modeName} shares the name '${mode.name}' with another mode, and the hub can only activate by name. Nothing was changed. Rename one of them, then retry.")
+    }
     def previousMode = location.mode
     location.setMode(mode.name)
     return [success: true, action: "activate", previousMode: previousMode, newMode: mode.name,

@@ -16080,8 +16080,9 @@ def updated() {}
         # Modes named like another mode's id (the hub accepts them, and several of one name): an id
         # picks the mode with that id, and a create reports the NEW mode's id. A name the hub refuses
         # changes nothing. The id used as the name belongs to an anchor mode this test makes, so modes
-        # left by a run stopped midway are recognisable.
-        anchor_name, early_name = f"{PREFIX}ModeId", f"{PREFIX}ModeEarly"
+        # left by a run stopped midway are recognisable. A mode gets the anchor name only once no other
+        # mode is known to be named like its id, so the next run never takes the hub's own mode for a leftover.
+        anchor_name, early_name, new_name = f"{PREFIX}ModeId", f"{PREFIX}ModeEarly", f"{PREFIX}ModeNew"
         too_long = "x" * 600
 
         def listed() -> list:
@@ -16099,18 +16100,19 @@ def updated() {}
 
         modes = listed()
         anchors = {str(m["id"]) for m in modes if m.get("name") == anchor_name}
-        delete_made(modes, anchors | {anchor_name, early_name})
+        delete_made(modes, anchors | {anchor_name, early_name, new_name})
         modes = listed()
         known = {str(m.get("id")) for m in modes}
         taken = None
         try:
             # Made before the anchor, so it is listed before it: a lookup that takes the first match finds this one.
             early = str(mode("create", name=early_name).get("modeId"))
-            taken = str(mode("create", name=anchor_name).get("modeId"))
+            taken = str(mode("create", name=new_name).get("modeId"))
             made = {str(m["id"]): m.get("name") for m in listed() if str(m["id"]) not in known}
-            assert made == {early: early_name, taken: anchor_name}, f"the creates returned ids {early} and {taken}: {made}"
+            assert made == {early: early_name, taken: new_name}, f"the creates returned ids {early} and {taken}: {made}"
             if taken in {str(m.get("name")) for m in modes}:
                 raise SkipTest(f"this hub already has a mode named {taken}, the id the anchor mode got")
+            mode("rename", mode=taken, name=anchor_name)
             mode("rename", mode=early, name=taken)
             mode("rename", mode=taken, name=anchor_name)
             made = {str(m["id"]): str(m.get("name")) for m in listed() if str(m["id"]) not in known}
@@ -16120,13 +16122,15 @@ def updated() {}
             made = {str(m["id"]): str(m.get("name")) for m in listed() if str(m["id"]) not in known}
             assert new_id not in (early, taken) and made == {early: taken, taken: anchor_name, new_id: taken}, \
                 f"a second mode {taken!r} must return its own id, not {new_id}: {made}"
+            # The hub activates by name, so it cannot tell two modes of one name apart.
+            self._expect_tool_refusal("hub_manage_mode", {"action": "activate", "mode": new_id}, "shares the name")
             refused = self.client.call_tool_failure("hub_manage_mode", {"action": "create", "name": too_long})
             assert "Nothing was changed" in str(refused.get("note")), f"a refused create must say nothing changed: {refused}"
             assert {str(m.get("id")) for m in listed()} == known | set(made), "a refused create must leave the modes as they were"
         finally:
             # A failed delete stops here with the anchor still in place, so the next run can finish the job.
             try:
-                delete_made([m for m in listed() if str(m.get("id")) not in known], {anchor_name, early_name, taken, too_long})
+                delete_made([m for m in listed() if str(m.get("id")) not in known], {anchor_name, early_name, new_name, taken, too_long})
             except Exception as exc:
                 print(f"    [WARN] numeric-name mode cleanup failed: {exc}")
 

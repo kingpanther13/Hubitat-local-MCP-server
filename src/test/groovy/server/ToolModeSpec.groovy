@@ -235,6 +235,37 @@ class ToolModeSpec extends ToolSpecBase {
         sharedLocation.modeSetCalls == ['Away']
     }
 
+    def "hub_manage_mode activate by id #id is refused while two modes share the name"() {
+        given:
+        enableWrite()
+        sharedLocation.modes = [[id: 1, name: 'Day'], [id: 2, name: 'Night'], [id: 3, name: 'Night']]
+
+        when:
+        script.toolManageMode([action: 'activate', mode: id])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains("shares the name 'Night'")
+        ex.message.contains('Nothing was changed')
+        sharedLocation.modeSetCalls == []
+
+        where:
+        id << ['2', '3']
+    }
+
+    def "hub_manage_mode activate by a shared name still activates"() {
+        given:
+        enableWrite()
+        sharedLocation.modes = [[id: 2, name: 'Night'], [id: 3, name: 'Night']]
+
+        when:
+        def result = script.toolManageMode([action: 'activate', mode: 'Night'])
+
+        then:
+        result.success == true
+        sharedLocation.modeSetCalls == ['Night']
+    }
+
     def "hub_manage_mode #action picks the mode with that id over an earlier mode named like it"() {
         given:
         enableWrite()
