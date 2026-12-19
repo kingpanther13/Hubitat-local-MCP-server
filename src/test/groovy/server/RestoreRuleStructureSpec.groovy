@@ -22,6 +22,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         script.metaClass._rmClickAppButton = { Integer appId, String btn, String attr = null, String page = null, Map cache = null -> calls << btn; [status: 200] }
         // A settings-replay restore finishes with the app's page Done.
         script.metaClass._rmSubmitMainPageDone = { Integer appId -> calls << "Done"; [done: true] }
+        hubGet.register('/installedapp/configure/json/100/selectActions') { params -> '{"app":{"id":100},"configPage":{"name":"selectActions"},"settings":{}}' }
     }
 
     private Map snapshotState(Map st) {
@@ -122,6 +123,67 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         then:
         out.structureRestored == true
         flags == [[3, true], [2, true]]
+    }
+
+    @spock.lang.Unroll
+    def "removing an extra action keeps the condition of the Conditional Trigger with the same number (written back: #lands)"() {
+        given: "Rule Machine's delete of action 2 drops trigger 2's condition settings (live)"
+        Map stored = ['isCondTrig.2': [name: 'isCondTrig.2', type: 'bool', value: 'true', multiple: false], 'condTrig.2': [name: 'condTrig.2', type: 'enum', value: '1', multiple: false]]
+        hubGet.register('/installedapp/settings/100') { params -> groovy.json.JsonOutput.toJson([settings: stored.values()]) }
+        and: 'the delete stays pending, so the next render of the Actions page drops them again (live)'
+        Integer pending = null
+        Closure drop = { if (pending == 2) stored.clear() }
+        script.metaClass._rmDeleteAction = { Integer appId, Integer idx, boolean skip -> pending = idx; drop(); [success: true] }
+        Closure actionsPage = { params -> drop(); pending = null; '{"app":{"id":100},"configPage":{"name":"selectActions"},"settings":{}}' }
+        hubGet.register('/installedapp/configure/json/100/selectActions', actionsPage)
+        List written = []
+        script.metaClass._nrWriteSettings = { Long id, List rows ->
+            written.addAll(rows*.name)
+            if (!lands) return [success: false, error: 'setting rejected']
+            rows.each { stored.put(it.name, [name: it.name, type: it.type, value: it.value, multiple: false]) }
+            [success: true]
+        }
+        script.metaClass._rmOrderedActionIndices = { Integer appId -> [1, 2, 3] }
+        hubGet.register('/installedapp/statusJson/100') { params -> '{"appSettings":[],"appState":[]}' }
+        Map triggers = ['2': 'Switch A turns on']
+        def snap = snapshotState(actionList: ["1"], capabstrue: triggers)
+        liveStates([[actionList: ["1", "2", "3"], capabstrue: triggers], [actionList: ["1"], capabstrue: triggers]])
+
+        when:
+        def out = script._rmReconcileRuleStructure(100, snap)
+        actionsPage([:])
+
+        then: "action 3 shares no trigger's number, so nothing is written for it"
+        stored.keySet() == (lands ? ['isCondTrig.2', 'condTrig.2'] : []) as Set
+        written == ['isCondTrig.2', 'condTrig.2']
+        out.removedActions == ["3", "2"]
+        out.structureRestored == lands
+        lands || out.structureError.contains("removing action 2 also removed the condition of trigger 2, which has the same number, and it could not be put back: setting rejected (isCondTrig.2, condTrig.2)")
+
+        where:
+        lands << [true, false]
+    }
+
+    @spock.lang.Unroll
+    def "an Actions page that does not open after a removal is a problem only for a trigger's condition (shared number: #shared)"() {
+        given:
+        hubGet.register('/installedapp/settings/100') { params ->
+            groovy.json.JsonOutput.toJson([settings: [[name: 'isCondTrig.2', type: 'bool', value: 'true', multiple: false]]])
+        }
+        hubGet.register('/installedapp/configure/json/100/selectActions') { params -> throw new RuntimeException('page 500') }
+        Map triggers = [(shared ? '2' : '5'): 'Switch A turns on']
+        liveStates([[actionList: ["1", "2"], capabstrue: triggers], [actionList: ["1"], capabstrue: triggers]])
+
+        when:
+        def out = script._rmReconcileRuleStructure(100, snapshotState(actionList: ["1"], capabstrue: triggers))
+
+        then:
+        out.removedActions == ["2"]
+        out.structureRestored == !shared
+        !shared || out.structureError.contains('it could not be put back: page 500')
+
+        where:
+        shared << [true, false]
     }
 
     def "a balanced set removed part way names the open block"() {
@@ -846,6 +908,143 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         rec.imports.size() == 1
         rec.deletes.isEmpty()
         rec.replays.isEmpty()
+    }
+
+    // A backup whose Required Expression was left ending in AND.
+    private String unfinishedExport(List tokens = ["4", "AND"], Map devices = [:]) {
+        groovy.json.JsonOutput.toJson([deviceReplacements: devices, appReplacements: ["100": [appLabel: "r"]], appData: ["100": [
+            state: [capabsfalse: ["4": "A is on"], eval: ["0": tokens]], appSettings: [[name: "useST", type: "bool", value: "true"]]]]])
+    }
+
+    // With the device gone an older backup would go on to the settings replay.
+    @spock.lang.Unroll
+    def "an unfinished backup does not replace a rule that is still there (device gone: #deviceGone)"() {
+        given:
+        def rec = nativeStubs(deviceGone: deviceGone)
+
+        when:
+        script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(nativeExport: unfinishedExport(["4", "AND"], ["8": [:]])), false)
+
+        then:
+        def refusal = thrown(IllegalArgumentException)
+        refusal.message.contains("unfinished native rule model (Native expression 0: ")
+        refusal.message.contains("nothing was restored")
+        rec.imports.isEmpty()
+        rec.deletes.isEmpty()
+        rec.replays.isEmpty()
+
+        where:
+        deviceGone << [false, true]
+    }
+
+    // Without a usable App Cloner copy the backup's own App Status state is checked before the settings replay.
+    private Map unfinishedStatus(List tokens = ["4", "AND"], boolean rows = false) {
+        Map state = [capabsfalse: ["4": "A is on"], eval: ["0": tokens]]
+        [nativeExport: null, nativeExportSkipped: "the rule has a Required Expression",
+         statusJson: [appState: rows ? state.collect { k, v -> [name: k, value: v] } : state,
+                      appSettings: [[name: "useST", type: "bool", value: "true"], [name: "tstate1", type: "enum"]]]]
+    }
+
+    @spock.lang.Unroll
+    def "an unfinished backup with no App Cloner copy does not overwrite a rule that is still there (#appType, state rows: #rows)"() {
+        given:
+        def rec = nativeStubs()
+
+        when:
+        script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(unfinishedStatus(["4", "AND"], rows) + [appType: appType]), false)
+
+        then:
+        def refusal = thrown(IllegalArgumentException)
+        refusal.message.contains("unfinished native rule model (Native expression 0: ")
+        refusal.message.contains("nothing was restored")
+        rec.imports.isEmpty()
+        rec.deletes.isEmpty()
+        rec.replays.isEmpty()
+
+        where:
+        appType        | rows
+        "rule_machine" | false
+        "rule_machine" | true
+        "button_rule"  | false
+    }
+
+    def "a finished backup with no App Cloner copy is replayed"() {
+        given:
+        def rec = nativeStubs()
+        script.metaClass._rmSubmitMainPageDone = { Integer id -> [done: true] }
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(unfinishedStatus(["4"])), false)
+
+        then:
+        out.success == true
+        out.restoredVia == "settingsReplay"
+        !out.containsKey("structuralIssues")
+        rec.replays.size() == 1
+    }
+
+    def "a finished Required Expression does not stop the replacement"() {
+        given:
+        def rec = nativeStubs()
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(nativeExport: unfinishedExport(tokens)), false)
+
+        then:
+        out.success == true
+        !out.containsKey("structuralIssues")
+        rec.imports.size() == 1
+
+        where:
+        tokens << [["4"], []]
+    }
+
+    def "a retry says the copy an earlier restore made is still unfinished"() {
+        given:
+        def rec = nativeStubs()
+        def state = [actionList: [], capabsfalse: ["4": "A is on"], eval: ["0": tokens]]
+        hubGet.register('/app/ruleBuilderJson/200') { params -> groovy.json.JsonOutput.toJson(state) }
+        hubGet.register('/installedapp/settings/200') { params ->
+            if (unread) throw new IllegalStateException("HTTP 500")
+            '{"settings":[{"name":"useST","type":"bool","multiple":false,"value":"true"}]}'
+        }
+        hubGet.register('/installedapp/configure/json/100') { params -> throw new RuntimeException("404") }
+        hubGet.register('/hub2/appsList') { params -> '{"apps":[{"data":{"id":21,"type":"Rule Machine","installed":true},"children":[]}]}' }
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json", restoredAppId: 200], nativeSnapshot(nativeExport: unfinishedExport()))
+
+        then:
+        out.success == true && out.alreadyRestored == true
+        rec.imports.isEmpty()
+        out.structuralIssues?.size() == issues
+        out.note.contains("repair what structuralIssues lists") == (issues == 1)
+        out.note.contains("Whether it is finished could not be read: check its health with hub_get_rule.") == unread
+
+        where:
+        tokens       | unread | issues
+        ["4", "AND"] | false  | 1
+        ["4"]        | false  | null
+        ["4", "AND"] | true   | null
+    }
+
+    def "a deleted rule that was unfinished is recreated and says what to repair"() {
+        given:
+        nativeStubs()
+        hubGet.register('/installedapp/configure/json/100') { params -> throw new RuntimeException("404") }
+        hubGet.register('/hub2/appsList') { params -> '{"apps":[{"data":{"id":21,"type":"Rule Machine","installed":true},"children":[{"data":{"id":300,"type":"Rule-5.1","installed":true},"children":[]}]}]}' }
+        atomicStateMap.parentAppIds = [rule_machine: 21]
+        hubGet.register('/installedapp/configure/json/21') { params -> '{"app":{"id":21},"configPage":{"sections":[]},"childApps":[{"id":300}]}' }
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(nativeExport: unfinishedExport()))
+
+        then:
+        out.success == true
+        out.ruleId == 200
+        out.structuralIssues.size() == 1
+        out.structuralIssues[0].startsWith("Native expression 0: ")
+        out.note.contains("repair what structuralIssues lists")
     }
 
     def "a deleted rule whose backup already has a copy returns it even when restoring in place"() {

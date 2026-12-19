@@ -79,8 +79,8 @@ class NativeModelSpec extends ToolSpecBase {
 
     private Map authorForm(List descriptors) {
         List selectors = [
-            [name: 'rCapab_4', type: 'enum', multiple: false, options: ['Switch'], submitOnChange: true],
-            [name: 'tCapab4', type: 'enum', multiple: false, options: ['Switch'], submitOnChange: true],
+            [name: 'rCapab_4', type: 'enum', multiple: false, options: ['Switch', 'Variable'], submitOnChange: true],
+            [name: 'tCapab4', type: 'enum', multiple: false, options: ['Switch', 'Variable'], submitOnChange: true],
             [name: 'actType.1', type: 'enum', multiple: false, options: ['messageActs', 'delayActs', 'modeActs'], submitOnChange: true],
             [name: 'actSubType.1', type: 'enum', multiple: false, options: ['getLogMsg', 'getWaitEvents', 'getSetVariable'], submitOnChange: true]
         ]
@@ -245,6 +245,7 @@ class NativeModelSpec extends ToolSpecBase {
         'value' | true  | 'Boolean'
         ' bad'  | ''    | 'string'
         'bad%'  | ''    | 'string'
+        ''      | ''    | 'string'
         null    | ''    | 'string'
         'value' | -1L   | 'datetime'
         'value' | '2026-02-30T12:30:00.000-0500' | 'datetime'
@@ -285,6 +286,35 @@ class NativeModelSpec extends ToolSpecBase {
         '2026-01-01T12:30:00.000-0500' | 'datetime'
         '2026-01-01T99:99:99.999-9999' | 'datetime'
         '9999-99-99T12:30:00.000-0500' | 'datetime'
+    }
+
+    // Live: Rule Machine creates, sets and deletes locals named 1, 100 and 7up; the name check refused them.
+    @spock.lang.Unroll
+    def 'a local named #name, starting with a digit, is created, set and deleted'() {
+        when:
+        def created = script._nmLocal(42L, 'create', name, 1, 'integer')
+        def changed = script._nmLocal(42L, 'set', name, 2)
+        def removed = script._nmLocal(42L, 'delete', name)
+        then:
+        created.success && changed.success && changed.variable.value == 2 && removed.deleted
+        locals.isEmpty()
+        where:
+        name << ['1', '100', '7up']
+    }
+
+    def 'set and delete take any name the rule lists, and refuse one it does not'() {
+        given:
+        locals.put('odd-name', [name: 'odd-name', type: 'integer', value: 7])
+        when:
+        def changed = script._nmLocal(42L, 'set', 'odd-name', 8)
+        def removed = script._nmLocal(42L, 'delete', 'odd-name')
+        then:
+        changed.success && removed.deleted && locals.isEmpty()
+        when:
+        script._nmLocal(42L, 'set', 'odd-name', 9)
+        then:
+        def failure = thrown(IllegalArgumentException)
+        failure.message == 'Local variable does not exist'
     }
 
     def 'swallowed local write cannot report success and duplicate create cannot overwrite'() {
@@ -379,6 +409,76 @@ class NativeModelSpec extends ToolSpecBase {
         !settings.containsKey('tCapab_4')
     }
 
+    // Rule Machine's own exceptions can quote what it stores or was sent.
+    @spock.lang.Unroll
+    def 'a #kind change whose native failure quotes a stored secret or a URL password is masked in the result and the log'() {
+        given:
+        settings.put('httpPw', [type: 'password', value: 'R18SECRETPW'])
+        String text = 'For input string: "R18SECRETPW" at http://u:PW77@h.example/'
+        nativeRule.selectConditions = { Map params -> throw new NumberFormatException(text) }
+        nativeRule.selectTriggers = { -> throw new NumberFormatException(text) }
+        nativeRule.doActPage = { -> throw new NumberFormatException(text) }
+        nativeRule.appButtonHandler = { String name -> }
+        script.metaClass.hubInternalGet = { String path, Map query = null ->
+            List rows = settings.collect { name, row -> [name: name, type: row.type, value: row.value, multiple: row.multiple, deviceList: row.deviceList] }
+            if (path.startsWith('/installedapp/statusJson/')) return groovy.json.JsonOutput.toJson([appSettings: rows, appState: []])
+            path.startsWith('/app/ruleBuilderJson/') ? [broken: false] : [settings: rows]
+        }
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+        when:
+        def result = kind == 'action' ?
+            script._nmUpsertAction(42L, [type: 'messageActs', subtype: 'getLogMsg', fields: [[name: 'logmsg.#', type: 'text', value: 'hello']]]) :
+            script._nmUpsertCondition(42L, kind == 'trigger', [capability: 'Switch', fields: [[name: kind == 'trigger' ? 'tstate#' : 'state_#', type: 'enum', value: 'on']]])
+        then:
+        !result.success
+        result.error.contains('***redacted (password)***')
+        result.cleanupError.contains('***redacted (password)***')
+        !(result.toString() + records).contains('R18SECRETPW')
+        !(result.toString() + records).contains('PW77')
+        records.any { it.level == 'error' && it.message.startsWith("Native ${kind} change failed for rule 42: ") && it.extra?.stackTrace }
+        where:
+        kind << ['condition', 'trigger', 'action']
+    }
+
+    def 'an expression whose native check quotes a stored secret is masked, and one App Status could not check says so'() {
+        given:
+        settings.put('httpPw', [type: 'password', value: 'R18SECRETPW'])
+        nativeRule.checkTokens = { Object id -> throw new NumberFormatException('For input string: "R18SECRETPW" at http://u:PW77@h.example/') }
+        boolean readable = true
+        script.metaClass.hubInternalGet = { String path, Map query = null ->
+            List rows = settings.collect { name, row -> [name: name, type: row.type, value: row.value, multiple: row.multiple, deviceList: row.deviceList] }
+            if (!path.startsWith('/installedapp/statusJson/')) return [settings: rows]
+            if (!readable) throw new IllegalStateException('status down')
+            groovy.json.JsonOutput.toJson([appSettings: rows, appState: []])
+        }
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+        when:
+        def result = script._nmSetExpression(42L, '0', ['1'])
+        then:
+        !result.success
+        result.error == 'For input string: "***redacted (password)***" at http://u:***redacted (password)***@h.example/'
+        !records.toString().contains('R18SECRETPW') && !records.toString().contains('PW77')
+        records.any { it.level == 'error' && it.message.startsWith('Native expression 0 change failed for rule 42: ') && it.extra?.stackTrace }
+        when:
+        readable = false
+        result = script._nmSetExpression(42L, '0', ['1'])
+        then:
+        result.error.contains('http://u:***redacted (password)***@h.example/')
+        result.error.contains('Stored secrets could not be checked against this error text')
+    }
+
+    def 'a failed change of a lock code masks the code it replaces as well as the one sent'() {
+        given:
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> }
+        Map saved = ['cCmd.1': [type: 'enum', value: 'setCode'], 'cpVal2.1': [type: 'text', value: '482100']]
+        when:
+        String error = script._nmFailureLogged(42L, 'Native action change failed for rule 42', new IllegalStateException('was 482100, sent 999111'), saved, [[name: 'cpVal2.1', type: 'text', value: '999111']])
+        then:
+        error.startsWith('was ') && !error.contains('482100') && !error.contains('999111')
+    }
+
     // Live: a condition on a device labelled "**Broken Pipe**" was refused; only Rule Machine's status span marks a row.
     @spock.lang.Unroll
     def 'a #kind label is refused only for Rule Machine status span, not for a device label with asterisks (#label)'() {
@@ -442,6 +542,79 @@ class NativeModelSpec extends ToolSpecBase {
         'trigger'   | 'Lamp'                 | 'Lamp turns null'                    | false
     }
 
+    // Live: a condition and a trigger on a variable named nullCount, and a compare with the text null or BROKEN, were
+    // refused although their labels were right.
+    @spock.lang.Unroll
+    def 'a #kind naming #variable and comparing with #value compiles=#compiles when its label reads #label'() {
+        given:
+        List inputs = [[name: kind == 'trigger' ? 'xVar4' : 'xVar_4', type: 'enum', multiple: false, options: [nullCount: 'nullCount', BROKENlamp: 'BROKENlamp', plain: 'plain', '7': 'The null rule']],
+                       [name: kind == 'trigger' ? 'tstate4' : 'state_4', type: 'text', multiple: false]]
+        nativeRule.appButtonHandler = { String name -> }
+        nativeRule.selectConditions = { Map params ->
+            if (nativeState.hasAll == true) nativeState.capabsfalse.put('4', label)
+            authorForm(inputs)
+        }
+        nativeRule.selectTriggers = { ->
+            if (nativeState.hasAll == true) nativeState.capabstrue = ['4': label]
+            authorForm(inputs)
+        }
+        when:
+        def result = script._nmUpsertCondition(42L, kind == 'trigger', [capability: 'Variable', fields: [
+            [name: kind == 'trigger' ? 'xVar#' : 'xVar_#', type: 'enum', value: variable],
+            [name: kind == 'trigger' ? 'tstate#' : 'state_#', type: 'text', value: value]]])
+        then:
+        result.success == compiles
+        compiles || result.error == 'Native row did not compile a valid label'
+        where:
+        kind        | variable     | value    | label                             | compiles
+        'condition' | 'nullCount'  | '5'      | 'Variable nullCount is > 5'       | true
+        'trigger'   | 'nullCount'  | '5'      | 'Variable nullCount becomes > 5'  | true
+        'condition' | 'BROKENlamp' | '5'      | 'Variable BROKENlamp is > 5'      | true
+        'condition' | 'plain'      | 'null'   | "Variable plain is = 'null'"      | true
+        'condition' | 'plain'      | 'BROKEN' | "Variable plain is = 'BROKEN'"    | true
+        'condition' | 'nullCount'  | 'null'   | "Variable nullCount is = 'null'"  | true
+        'condition' | '7'          | '5'      | 'The null rule is > 5'            | true
+        'condition' | 'nullCount'  | '5'      | 'Variable nullCount is > null'    | false
+        'condition' | 'plain'      | 'null'   | "Variable null is = 'null'"       | false
+        'condition' | 'nullCount'  | 'null'   | "Variable nullCount is null = 'null'" | false
+        'condition' | 'nullCount'  | '5'      | 'Variable nullCount *BROKEN*'     | false
+    }
+
+    // Live: changing only the compared number of a condition on nullCount was refused, as the name was not among the
+    // fields sent.
+    @spock.lang.Unroll
+    def 'an edit of only the compared value of a #kind on nullCount compiles=#compiles when its label reads #label'() {
+        given:
+        String variable = kind == 'trigger' ? 'xVar4' : 'xVar_4'
+        String compared = kind == 'trigger' ? 'tstate4' : 'state_4'
+        settings.put(variable, [type: 'enum', value: 'nullCount'])
+        settings.put(compared, [type: 'number', value: 5])
+        settings.put('logmsg.4', [type: 'text', value: 'null'])
+        nativeState.ndx = 5
+        nativeState[kind == 'trigger' ? 'capabstrue' : 'capabsfalse'] = ['4': 'Variable nullCount is > 5']
+        List inputs = [[name: variable, type: 'enum', multiple: false, options: [nullCount: 'nullCount']], [name: compared, type: 'number', multiple: false]]
+        nativeRule.appButtonHandler = { String name -> }
+        nativeRule.selectConditions = { Map params ->
+            if (nativeState.hasAll == true) nativeState.capabsfalse = ['4': label]
+            authorForm(inputs)
+        }
+        nativeRule.selectTriggers = { ->
+            if (nativeState.hasAll == true) nativeState.capabstrue = ['4': label]
+            authorForm(inputs)
+        }
+        when:
+        def result = script._nmUpsertCondition(42L, kind == 'trigger', [id: '4', capability: 'Variable', fields: [
+            [name: kind == 'trigger' ? 'tstate#' : 'state_#', type: 'number', value: 6]]])
+        then:
+        result.success == compiles
+        where:
+        kind        | label                          | compiles
+        'condition' | 'Variable nullCount is > 6'    | true
+        'trigger'   | 'Variable nullCount is > 6'    | true
+        'condition' | 'Variable nullCount is > null' | false
+        'trigger'   | 'Variable nullCount is > null' | false
+    }
+
     @spock.lang.Unroll
     def 'a refused row id names the range it takes (allowZero=#allowZero)'() {
         when:
@@ -490,6 +663,32 @@ class NativeModelSpec extends ToolSpecBase {
         !ignored.success
     }
 
+    def 'an action write (#row) starts without what an editor left open keeps in the rule state'() {
+        given: 'the keys a C-7 keeps when the editor of an IF, While, Wait, END-IF or gated action is left open'
+        List left = ['hasDevice', 'hasCondition', 'editIf', 'hasWhileRule', 'needRuleButtons', 'needWaitButtons']
+        left.each { key -> nativeState.put(key, key == 'hasDevice' ? 'THEN' : true) }
+        if (row.id) {
+            nativeState.actions = ['1': [method: 'getLogMsg', cond: null]]
+            nativeState.actionList = ['1']
+        }
+        List seen = []
+        nativeRule.doActPage = { -> seen << nativeState.keySet().findAll { it in left }.toList(); authorForm([[name: 'logmsg.1', type: 'text', multiple: false]]) }
+        nativeRule.appButtonHandler = { String name ->
+            if (name == 'actionDone') {
+                nativeState.actions = ['1': [method: 'getLogMsg', indent: '']]
+                nativeState.actionList = ['1']
+            }
+        }
+        when:
+        def result = script._nmUpsertAction(42L, row + [type: 'messageActs', subtype: 'getLogMsg', fields: [[name: 'logmsg.#', type: 'text', value: 'hello']]])
+        then:
+        result.success
+        seen && seen.every { it == [] }
+        nativeState.keep == [unknown: true]
+        where:
+        row << [[:], [id: '1']]
+    }
+
     def 'new action commits through native context and verifies persisted inputs and compiled method'() {
         given:
         List contexts = []
@@ -508,6 +707,206 @@ class NativeModelSpec extends ToolSpecBase {
         contexts == ['N', 'N', 'N', 'N', 'N']
         settings['logmsg.1'].value == 'hello'
         nativeState.keep == [unknown: true]
+    }
+
+    // Rule Machine's Run Custom Action editor as a C-7 draws it: one open parameter at a time, its number counted in paramNdx.<action>.
+    // paramsDone is one flag for the whole rule. A new parameter closes on the render after its value lands, an edited
+    // one on doneParams. Returns the buttons pressed.
+    private List customActionEditor(String id) {
+        List buttons = []
+        String counter = "paramNdx.${id}".toString()
+        Closure stored = { int slot -> ['cpVal', 'xVar'].any { settings.containsKey("${it}${slot}.${id}".toString()) } }
+        nativeRule.removeSetting = { String name -> settings.remove(name) }
+        nativeRule.appButtonHandler = { String button ->
+            buttons << button
+            if (button == 'moreParams') { nativeState.put(counter, ((nativeState.get(counter) ?: 1) as int) + 1); nativeState.paramsDone = false }
+            if (button == 'doneParams') settings.remove('editParam')
+            if (button == 'cancelParam') nativeState.paramsDone = true
+            if (button == 'actionDone') {
+                nativeState.actions = (nativeState.actions ?: [:]) + [(id): [method: 'getDefinedAction']]
+                nativeState.actionList = ((nativeState.actionList ?: []) + [id]).unique()
+            }
+        }
+        nativeRule.doActPage = { ->
+            List inputs = [[name: "actType.${id}", type: 'enum', multiple: false, options: ['modeActs'], submitOnChange: true],
+                           [name: "actSubType.${id}", type: 'enum', multiple: false, options: ['getDefinedAction'], submitOnChange: true],
+                           [name: "cCmd.${id}", type: 'enum', multiple: false, options: ['setLevel', 'on'], submitOnChange: true]]
+            // Left by a saved action's editor that was not closed.
+            if (nativeState.hasDevice && nativeState.doActN == 'N') inputs = inputs.take(1)
+            int slot = (nativeState.get(counter) ?: 1) as int
+            if (settings.editParam) slot = settings.editParam.value as int
+            else if (stored.call(slot)) nativeState.paramsDone = true
+            if (settings["cCmd.${id}".toString()] && (settings.editParam || !nativeState.paramsDone)) {
+                inputs << [name: "cpType${slot}.${id}", type: 'enum', multiple: false, options: ['number', 'string'], submitOnChange: true]
+                if (settings.containsKey("cpType${slot}.${id}".toString())) {
+                    inputs << [name: "uVar${slot}.${id}", type: 'bool', multiple: false, submitOnChange: true]
+                    inputs << (settings["uVar${slot}.${id}".toString()]?.value == true ? [name: "xVar${slot}.${id}", type: 'enum', multiple: false, options: ['Level']]
+                                                                                      : [name: "cpVal${slot}.${id}", type: 'text', multiple: false])
+                }
+                if (settings.editParam) inputs << [name: 'doneParams', type: 'button']
+                else if (!settings.containsKey("cpType${slot}.${id}".toString())) inputs << [name: 'cancelParam', type: 'button']
+            } else if (settings["cCmd.${id}".toString()]) inputs << [name: 'moreParams', type: 'button']
+            nativeForm(inputs.collect { it + [name: it.name.toString()] })
+        }
+        buttons
+    }
+
+    private static final List COMMAND = [[name: 'cCmd.#', type: 'enum', value: 'setLevel']]
+
+    private List customParameter(int slot, String value) {
+        [[name: "cpType${slot}.#".toString(), type: 'enum', value: 'number'], [name: "cpVal${slot}.#".toString(), type: 'text', value: value]]
+    }
+
+    // A saved Run Custom Action, row 2, with parameters 1 and 2.
+    private void savedCustomAction() {
+        nativeState.putAll([actions: ['2': [method: 'getDefinedAction']], actionList: ['2'], actNdx: 3, paramsDone: true, 'paramNdx.2': 2])
+        settings.putAll(['actType.2': [type: 'enum', value: 'modeActs'], 'actSubType.2': [type: 'enum', value: 'getDefinedAction'],
+                         'cCmd.2': [type: 'enum', value: 'setLevel'], 'cpType1.2': [type: 'enum', value: 'number'], 'cpVal1.2': [type: 'text', value: '10'],
+                         'cpType2.2': [type: 'enum', value: 'number'], 'cpVal2.2': [type: 'text', value: '1']])
+    }
+
+    def 'a new custom action writes #count parameters numbered from 1 after an earlier action set paramsDone=#done, in any field order'() {
+        given:
+        nativeState.paramsDone = done
+        List buttons = customActionEditor('1')
+        when:
+        def result = script._nmUpsertAction(42L, [type: 'modeActs', subtype: 'getDefinedAction', fields:
+            (count..1).collectMany { customParameter(it, "${it}0".toString()) } + [[name: 'cCmd.#', type: 'enum', value: 'setLevel']]])
+        then:
+        result.success
+        (1..count).every { settings["cpVal${it}.1".toString()].value == "${it}0".toString() && settings["cpType${it}.1".toString()].value == 'number' }
+        buttons == ['moreParams'] * (count - 1) + ['actionDone']
+        where:
+        count | done
+        1     | true
+        2     | null
+        3     | true
+    }
+
+    def 'editing a custom action rewrites stored parameters, adds the next one and leaves the rest (#label)'() {
+        given:
+        savedCustomAction()
+        List buttons = customActionEditor('2')
+        when:
+        def result = script._nmUpsertAction(42L, [id: '2', type: 'modeActs', subtype: 'getDefinedAction', fields: fields])
+        then:
+        result.success
+        (1..3).collect { settings["cpVal${it}.2".toString()]?.value } == values
+        buttons == pressed
+        !settings.containsKey('editParam')
+        where:
+        label           | fields                                                      | values            | pressed
+        'both'          | customParameter(1, '11') + customParameter(2, '2')           | ['11', '2', null] | ['doneParams', 'doneParams', 'actionDone']
+        'second only'   | customParameter(2, '5')                                     | ['10', '5', null] | ['doneParams', 'actionDone']
+        'value only'    | [[name: 'cpVal1.#', type: 'text', value: '15']]             | ['15', '1', null] | ['doneParams', 'actionDone']
+        'a third added' | customParameter(3, '9')                                     | ['10', '1', '9']  | ['moreParams', 'actionDone']
+        'new command'   | [[name: 'cCmd.#', type: 'enum', value: 'on']]                       | ['10', '1', null] | ['actionDone']
+    }
+
+    def 'the first parameter added to a saved custom action is number 1, whatever the rule did before (paramsDone=#done, paramNdx=#counter)'() {
+        given:
+        savedCustomAction()
+        settings.keySet().removeAll { it.startsWith('cp') }
+        nativeState.paramsDone = done
+        if (counter) nativeState['paramNdx.2'] = counter
+        else nativeState.remove('paramNdx.2')
+        customActionEditor('2')
+        when:
+        def result = script._nmUpsertAction(42L, [id: '2', type: 'modeActs', subtype: 'getDefinedAction', fields: customParameter(1, '50')])
+        then:
+        result.success
+        settings['cpVal1.2'].value == '50' && !settings.containsKey('cpType2.2')
+        where:
+        done | counter
+        true | null
+        null | null
+        true | 2
+    }
+
+    def 'a hub variable and a value mix in one custom action, and an edit turns the variable back into a value'() {
+        given:
+        nativeState.paramsDone = true
+        nativeState.hasDevice = true
+        customActionEditor('1')
+        List variable = [[name: 'cpType1.#', type: 'enum', value: 'number'], [name: 'uVar1.#', type: 'bool', value: true], [name: 'xVar1.#', type: 'enum', value: 'Level']]
+        when:
+        def added = script._nmUpsertAction(42L, [type: 'modeActs', subtype: 'getDefinedAction', fields:
+            [[name: 'cCmd.#', type: 'enum', value: 'setLevel']] + variable + customParameter(2, '5')])
+        then:
+        added.success
+        settings['xVar1.1'].value == 'Level' && !settings.containsKey('cpVal1.1') && settings['cpVal2.1'].value == '5'
+
+        when:
+        def edited = script._nmUpsertAction(42L, [id: '1', type: 'modeActs', subtype: 'getDefinedAction', fields:
+            [[name: 'uVar1.#', type: 'bool', value: false], [name: 'cpVal1.#', type: 'text', value: '12']]])
+        then:
+        edited.success
+        settings['uVar1.1'].value == false && settings['cpVal1.1'].value == '12'
+    }
+
+    def 'a new custom action is refused before its commit and rolled back, naming what is wrong (#label)'() {
+        given:
+        nativeState.paramsDone = true
+        List buttons = customActionEditor('1')
+        when:
+        def result = script._nmUpsertAction(42L, [type: 'modeActs', subtype: 'getDefinedAction', fields: fields])
+        then:
+        !result.success && result.rolledBack
+        result.error.contains(error)
+        settings.isEmpty() && nativeState.paramsDone == true
+        !buttons.contains('actionDone')
+        where:
+        label                | fields                                                                                                | error
+        'starts at 2'        | COMMAND + customParameter(2, '9')                                                                     | "does not offer 'cpType2.1', it offers 'cpType1.1'"
+        'value with no type' | COMMAND + [[name: 'cpVal1.#', type: 'text', value: '9']]                                              | "does not offer 'cpVal1.1', it offers 'cpType1.1'"
+        'no command'         | customParameter(1, '9')                                                                               | "Native field 'cpType1.1'"
+        'misspelled command' | [[name: 'cmd.#', type: 'enum', value: 'on']] + customParameter(1, '9')                                | "Native field 'cmd.1'"
+        'type with no value' | COMMAND + [[name: 'cpType1.#', type: 'enum', value: 'number']]                                         | 'Parameter 1 has no value'
+        'variable, no name'  | COMMAND + [[name: 'cpType1.#', type: 'enum', value: 'number'], [name: 'uVar1.#', type: 'bool', value: true]] | 'Parameter 1 has no value'
+        'value and variable' | COMMAND + customParameter(1, '9') + [[name: 'uVar1.#', type: 'bool', value: true], [name: 'xVar1.#', type: 'enum', value: 'Level']] | 'uVar true and xVar, not both'
+    }
+
+    def 'an edit closes the new parameter a form left open before it opens a stored one'() {
+        given:
+        savedCustomAction()
+        List buttons = customActionEditor('2')
+        nativeState.paramsDone = false
+        nativeState['paramNdx.2'] = 3
+        when:
+        def result = script._nmUpsertAction(42L, [id: '2', type: 'modeActs', subtype: 'getDefinedAction', fields: customParameter(1, '11')])
+        then:
+        result.success
+        settings['cpVal1.2'].value == '11'
+        buttons.first() == 'cancelParam'
+    }
+
+    def 'an edit refused while a stored parameter is open leaves it closed and the rule as it was'() {
+        given:
+        savedCustomAction()
+        Map before = [:] + settings
+        customActionEditor('2')
+        when:
+        def result = script._nmUpsertAction(42L, [id: '2', type: 'modeActs', subtype: 'getDefinedAction', fields: [[name: 'cpType1.#', type: 'enum', value: 'bogus']]])
+        then:
+        !result.success && result.rolledBack && !result.partial
+        result.error.contains('cpType1.2')
+        settings == before
+    }
+
+    def 'a custom action parameter Rule Machine does not offer is refused with the one it offers, and the action is rolled back'() {
+        given:
+        savedCustomAction()
+        Map before = [:] + settings
+        List buttons = customActionEditor('2')
+        when:
+        def result = script._nmUpsertAction(42L, [id: '2', type: 'modeActs', subtype: 'getDefinedAction', fields: customParameter(1, '11') + customParameter(5, '9')])
+        then:
+        !result.success && result.rolledBack && !result.partial
+        result.error.startsWith("Rule Machine does not offer 'cpType5.2', it offers 'cpType3.2'. Number a new action's parameters from 1 without gaps")
+        settings == before
+        nativeState['paramNdx.2'] == 2
+        nativeState.paramsDone == true
+        buttons.last() == 'actionCancel'
     }
 
     def 'action editing reuses native address and swallowed commit cannot pass'() {
@@ -770,6 +1169,7 @@ class NativeModelSpec extends ToolSpecBase {
         settings.put('logmsg.1', [type: 'text', value: 'gated'])
         settings.put('rDev_2', [type: 'capability.switch', value: ['789'], deviceList: ['789': 'Lamp']])
         nativeRule.removeSetting = { String name -> settings.remove(name) }
+        nativeRule.getSetting = { String name -> settings[name]?.value }
         // Marked only while the committed action is still gated on condition 2, so an edit that dropped the gate would pass.
         nativeRule.thisActionLabel = { Object actionId -> nativeState.actions?.get(actionId?.toString())?.cond?.toString() == '2' ?
             "IF (<span class='text-hubitat-danger'>**Broken Condition**</span>) Log: 'gated'" : "Log: 'edited'" }
@@ -968,6 +1368,81 @@ class NativeModelSpec extends ToolSpecBase {
         nativeState.keep == [unknown: true]
     }
 
+    private void actionTwoBesideConditionalTriggerTwo() {
+        nativeState.actions = ['1': [method: 'getLogMsg'], '2': [method: 'getLogMsg']]
+        nativeState.actionList = ['1', '2']
+        nativeState.capabstrue = ['2': 'Switch A turns on - ONLY IF(Switch B is on)']
+        settings.put('logmsg.2', [type: 'text', value: 'owned'])
+        settings.put('isCondTrig.2', [type: 'bool', value: 'true'])
+        settings.put('condTrig.2', [type: 'enum', value: '1'])
+        nativeRule.selectActions = { Map params ->
+            nativeState.actions.remove(nativeState.delAct)
+            nativeState.actionList.remove(nativeState.delAct)
+            settings.keySet().findAll { it.endsWith('.2') }.each { settings.remove(it) }
+            nativeState.remove('delAct')
+        }
+    }
+
+    // Live: Rule Machine's delete of action 2 removes trigger 2's isCondTrig.2 and condTrig.2, so the trigger fired
+    // with its condition false.
+    def 'deleting an action keeps the condition of the Conditional Trigger with the same number'() {
+        given:
+        actionTwoBesideConditionalTriggerTwo()
+        when:
+        def result = script._nmDeleteRow(42L, 'action', '2')
+        then:
+        result.success && result.settingsVerified && !result.containsKey('error')
+        result.removedSettings == ['logmsg.2']
+        settings['isCondTrig.2'].value == 'true'
+        settings['condTrig.2'].value == '1'
+        !settings.containsKey('logmsg.2')
+    }
+
+    def 'an action delete that cannot put the trigger condition back is partial and names the trigger'() {
+        given:
+        actionTwoBesideConditionalTriggerTwo()
+        script.metaClass._nrWriteSettings = { Long id, List rows ->
+            rows.findAll { it.name != 'condTrig.2' }.each { settings.put(it.name, [type: it.type, value: it.value]) }
+            [success: false, error: 'condTrig.2 was refused']
+        }
+        when:
+        def result = script._nmDeleteRow(42L, 'action', '2')
+        then:
+        !result.success && result.partial && result.deleted && !result.settingsVerified
+        result.error.startsWith('Deleting action 2 also removed the condition of trigger 2')
+        result.error.contains('it could not be put back: condTrig.2 was refused (condTrig.2). Trigger 2 may now fire')
+    }
+
+    def 'a settings read that fails after an action delete reports the delete and the trigger condition (read #failing)'() {
+        given:
+        actionTwoBesideConditionalTriggerTwo()
+        int reads = 0
+        def served = script.metaClass.getMetaMethod('hubInternalGet', [String, Map] as Class[])
+        script.metaClass.hubInternalGet = { String path, Map query = null ->
+            if (path.startsWith('/installedapp/settings/') && ++reads == failing) throw new IllegalStateException('Hub timed out')
+            served.invoke(delegate, path, query)
+        }
+        when:
+        def result = script._nmDeleteRow(42L, 'action', '2')
+        then:
+        !result.success && result.partial && result.deleted && !result.settingsVerified
+        result.error.startsWith('Deleting action 2 also removed the condition of trigger 2')
+        result.error.contains('Hub timed out (isCondTrig.2, condTrig.2)')
+        where:
+        failing << [2, 3, 4]
+    }
+
+    def 'deleting an action clears condition settings no trigger holds any more'() {
+        given:
+        actionTwoBesideConditionalTriggerTwo()
+        nativeState.capabstrue = [:]
+        when:
+        def result = script._nmDeleteRow(42L, 'action', '2')
+        then:
+        result.success
+        !settings.keySet().any { it.endsWith('.2') }
+    }
+
     def 'deleting after a log edit accepts native derived quick on a surviving action'() {
         given:
         nativeState.actions = ['1': [method: 'getLogMsg', indent: ''], '2': [method: 'getLogMsg']]
@@ -983,6 +1458,24 @@ class NativeModelSpec extends ToolSpecBase {
         then:
         result.success && result.rowsPreserved
         nativeState.actions == ['1': [method: 'getLogMsg', indent: '', quick: true]]
+    }
+
+    // Live: removing an IF block from nested IFs made Rule Machine recompute nested on the remaining END-IF rows.
+    def 'deleting an IF accepts the nested flag Rule Machine recomputes on a surviving END-IF'() {
+        given:
+        nativeState.actions = ['1': [method: 'getIfThen', indent: ''], '2': [method: 'getIfThen', indent: '  '],
+                               '3': [method: 'getEndIf', indent: '', nested: true]]
+        nativeState.actionList = ['1', '2', '3']
+        nativeRule.selectActions = { Map params ->
+            nativeState.actions.remove(nativeState.delAct)
+            nativeState.actionList.remove(nativeState.delAct)
+            nativeState.actions['3'].remove('nested')
+            nativeState.remove('delAct')
+        }
+        when:
+        def result = script._nmDeleteRow(42L, 'action', '2')
+        then:
+        result.success && result.rowsPreserved
     }
 
     def 'native deletion still rejects any changed surviving action payload beyond top level quick'() {
