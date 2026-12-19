@@ -16310,8 +16310,8 @@ def updated() {}
         base = {"title": "E2E refusal probe", "expected": "n/a", "actual": "n/a"}
         for bad, needle in (
             ({"privacyMode": "publik"}, "privacyMode must be 'private' or 'public'"),
-            ({"logWindowSeconds": "abc"}, "logWindowSeconds must be a positive whole number"),
-            ({"logWindowSeconds": -5}, "logWindowSeconds must be a positive whole number"),
+            ({"logWindowSeconds": "abc"}, "logWindowSeconds must be a whole number of seconds, 0 or more"),
+            ({"logWindowSeconds": -5}, "logWindowSeconds must be a whole number of seconds, 0 or more"),
             ({"issueType": "bogus"}, "issueType must be bug, enhancement or agent_behavior"),
             ({"issueType": "fakeEcho12345"}, "issueType must be bug, enhancement or agent_behavior"),
             ({"includeRawLogs": "false"}, "includeRawLogs must be the JSON boolean true or false"),
@@ -16442,6 +16442,8 @@ def updated() {}
             "https://e2e:fake<Cme>x@h.example/z next64\n"
             # An open quoted code ends at a lone carriage return, as at any line break.
             'setCode(6, "48,fakeCmf\rafter the code next65\n'
+            # A short key= value that ends in a mark no sentence puts there is redacted.
+            "key=fakeCmg@ next66\n"
             "https://h.example/y?auth=fakeLetters&mode=on\n"
             "statusCode: 404\n"
             '{\n  "name": "lockCodes",\n  "dataType": "JSON_OBJECT",\n  "value": "fake28Code"\n}\n'
@@ -16560,6 +16562,7 @@ def updated() {}
                          '[1,"<redacted>","E2E guest"]} next60',
                          "auth=<redacted> next62", "sig=<redacted> next63",
                          "https://e2e:<redacted>@h.example/z next64", "after the code next65",
+                         "key=<redacted> next66",
                          'pin="<redacted>"', "y?auth=<redacted>&mode=on", "rtsp://e2e:<redacted>@192.0.2.5/stream",
                          "rtsp://e2e:<redacted>@cam/x", '{"userPin":"<redacted>"}', "alarmCode=<redacted>",
                          '"parameters":[1,"<redacted>","E2E guest"]', "setCode(2, <redacted>, E2E guest)",
@@ -16593,7 +16596,7 @@ def updated() {}
                        "4839210", "4839211", "fake48x", "fake49x", "fake50x",
                        "fake51x", "4839212", "fake52x", "4839213", "4839214",
                        "4839215", "4839216", "4839217", "4839218",
-                       "fakeLtr-wd", "fakeCma", "fakeCmb", "fakeCmc", "fakeCmd", "Cme", "fakeCmf"):
+                       "fakeLtr-wd", "fakeCma", "fakeCmb", "fakeCmc", "fakeCmd", "Cme", "fakeCmf", "fakeCmg"):
             assert leaked not in report, (
                 f"credential {leaked!r} survived into the private-mode report: {report!r}")
 

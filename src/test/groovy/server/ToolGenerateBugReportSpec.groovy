@@ -553,13 +553,12 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'includeRawLogs'             | 'yes'     | "the JSON boolean true or false."
         'includeRawLogs'             | 0         | "the JSON boolean true or false."
         'includeUnrelatedRecentLogs' | 'true'    | "the JSON boolean true or false."
-        'logWindowSeconds'           | 'abc'     | 'positive whole number'
-        'logWindowSeconds'           | '30'      | 'positive whole number'
-        'logWindowSeconds'           | -5        | 'positive whole number'
-        'logWindowSeconds'           | 0         | 'positive whole number'
-        'logWindowSeconds'           | 30.5      | 'positive whole number'
-        'logWindowSeconds'           | 30.0      | 'positive whole number'
-        'logWindowSeconds'           | 2147483648L | 'positive whole number'
+        'logWindowSeconds'           | 'abc'     | 'whole number of seconds, 0 or more'
+        'logWindowSeconds'           | '30'      | 'whole number of seconds, 0 or more'
+        'logWindowSeconds'           | -5        | 'whole number of seconds, 0 or more'
+        'logWindowSeconds'           | 30.5      | 'whole number of seconds, 0 or more'
+        'logWindowSeconds'           | 30.0      | 'whole number of seconds, 0 or more'
+        'logWindowSeconds'           | 2147483648L | 'whole number of seconds, 0 or more'
     }
 
     @Unroll
@@ -600,6 +599,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'logWindowSeconds'           | 30
         'logWindowSeconds'           | 86400L
         'logWindowSeconds'           | 1
+        'logWindowSeconds'           | 0
         'logWindowSeconds'           | Integer.MAX_VALUE
         'privacyMode'                | ' public '
         'issueType'                  | ' bug '
@@ -1071,6 +1071,24 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         result.logs.relevantCount == 2
         result.report.contains('anchor_entry')
         result.report.contains('edge_in')
+        !result.report.contains('just_before')
+    }
+
+    def "logWindowSeconds 0 keeps only the entries at the anchor's own timestamp"() {
+        given:
+        sharedLocation.hub = new TestHub()
+        long anchor = 1_700_000_000_000L
+        seedLogs([
+            logEntry(timestamp: anchor - 1, level: 'warn',  details: [tool: 'X'], message: 'just_before'),
+            logEntry(timestamp: anchor,     level: 'error', details: [tool: 'X'], message: 'anchor_entry'),
+        ])
+
+        when:
+        def result = script.toolGenerateBugReport(baseArgs([failingTool: 'X', logWindowSeconds: 0]))
+
+        then:
+        result.logs.relevantCount == 1
+        result.report.contains('anchor_entry')
         !result.report.contains('just_before')
     }
 
@@ -2353,6 +2371,11 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             '/devices?key=status&limit=5',
             'set key=status.',
             '(key=status)',
+            'is it key=status?',
+            '| key=status| on |',
+            '*key=status*',
+            '`key=status`',
+            '{\\"url\\":\\"/x?key=status\\"}',
             '/x?key=on&auth=none',
             // A URL's fragment is no part of the value before it.
             '/x?key=status#details',
@@ -2792,6 +2815,11 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'key=fakeK-wd tail'              | 'fakeK-wd'      | 'key=<redacted> tail'
         '/x?key=ab!cd&mode=on'           | 'ab!cd'         | '/x?key=<redacted>&mode=on'
         'key=me@x'                       | 'me@x'          | 'key=<redacted>'
+        // Nor is one that ends in a mark no sentence or markup puts there.
+        'key=fakepwa@ tail'              | 'fakepwa'       | 'key=<redacted> tail'
+        '/x?key=fakepwb$&mode=on'        | 'fakepwb'       | '/x?key=<redacted>&mode=on'
+        'key=fakepwc%,deviceId=5'        | 'fakepwc'       | 'key=<redacted>,deviceId=5'
+        'key=fakepwd-'                   | 'fakepwd'       | 'key=<redacted>'
         // In a URL query, auth and the signature names take any value; key still needs the shape.
         '/x?auth=secretword&mode=on'     | 'secretword'    | '/x?auth=<redacted>&mode=on'
         '/x?mode=on&sig=secretword'      | 'secretword'    | '/x?mode=on&sig=<redacted>'

@@ -202,8 +202,8 @@ def toolGenerateBugReport(args) {
             throw new IllegalArgumentException("${key} must be the JSON boolean true or false.")
         }
     }
-    if (args.logWindowSeconds != null && !_isWholeNumberIn(args.logWindowSeconds, 1L, Integer.MAX_VALUE)) {
-        throw new IllegalArgumentException("logWindowSeconds must be a positive whole number of seconds. Leave it out for 120.")
+    if (args.logWindowSeconds != null && !_isWholeNumberIn(args.logWindowSeconds, 0L, Integer.MAX_VALUE)) {
+        throw new IllegalArgumentException("logWindowSeconds must be a whole number of seconds, 0 or more. Leave it out for 120.")
     }
     // Public mode is a hard withhold: a caller cannot opt raw content back in.
     def includeRawLogs = privacyMode == "private" && args.includeRawLogs != false
@@ -1050,9 +1050,9 @@ private String _bugReportScrubSecrets(String text) {
         // goes whole. It ends at `&`, and at `#` only in a URL query (?token=abc1#frag): elsewhere, a form
         // body (user=bob&password=P@ss#1) included, `#` is part of a password. So a query is scrubbed
         // first, up to its `#`. A value opening with an escaped quote is left to the quoted rule.
-        // A digit, a marker (+ / = _ ~) or an inner dot, or 16+ characters, is the credential shape a
-        // bare key needs, as ?key=status is an ordinary parameter. Every other name takes any value
-        // but a flag.
+        // A bare key keeps a value of up to 15 letters, the last of which may be a sentence, bracket
+        // or markup mark instead, as ?key=status is an ordinary parameter. Every other name takes any
+        // value but a flag.
         String v = /[^&\s"',;]/
         // Only a whole placeholder is skipped: a value that merely starts with one is still taken.
         String lead = /${notFlag}(?!\\["']|<redacted>(?:(?![^&\s"'#])|[,;](?:(?!\S)|${nextField})))/
@@ -1060,7 +1060,7 @@ private String _bugReportScrubSecrets(String text) {
         def scrubEquals = { String part ->
             part.replaceAll(/(?i)${start}(${pwKeys})=${lead}(?:${v}|[,;](?=\S))++/, '$1=<redacted>')
                 .replaceAll(/(?i)${start}(${named}|authorization|cookie|signature|sig|auth)=${lead}${value}/, '$1=<redacted>')
-                .replaceAll(/(?i)${start}(key)=${lead}(?=${v}{0,15}?(?:[0-9+\/=_~]|(?![a-zA-Z])${v}${v})|${v}{16})${value}/, '$1=<redacted>')
+                .replaceAll(/(?i)${start}(key)=${lead}(?!(?:[a-z]{0,15}|[a-z]{0,14}[.!?:)\]}>*`|\\])(?!${v}))${value}/, '$1=<redacted>')
         }
         // A `?` after an earlier `=` may sit in a form value (q=why?&password=P@ss#1), so `#` ends nothing
         // there. The cost: url=https://host/x?token=abc#frag loses #frag.
