@@ -91,6 +91,19 @@ dependencies {
     // API directly, so staying on the older version is harmless.
     // Compatibility restriction is enforced by .github/renovate.json.
     testImplementation 'su.litvak.chromecast:api-v2:0.11.1'
+    // Its POM gives these four as version ranges, and every range costs a Maven Central
+    // version listing per run, which CI gets rate-limited on (HTTP 429) before any test runs.
+    // Each is pinned to the version it resolves to today, so the classpath is unchanged.
+    components {
+        withModule('su.litvak.chromecast:api-v2') {
+            allVariants {
+                withDependencies { deps ->
+                    Map pins = ['jmdns': '3.5.5', 'jackson-annotations': '2.22', 'jackson-databind': '2.22.1', 'slf4j-api': '2.0.17']
+                    deps.each { d -> if (pins[d.name]) d.version { require pins[d.name] } }
+                }
+            }
+        }
+    }
     // Required by Spock to Mock/Spy non-interface types (TestDevice, TestChildApp).
     // Spock 2.x can use either byte-buddy or cglib-nodep as its class-gen
     // backend; neither is a transitive dep of spock-core.
@@ -130,6 +143,8 @@ java {
 
 test {
     useJUnitPlatform()
+    // Specs load these at run time; undeclared, a library edit leaves tests up to date.
+    inputs.files(fileTree(projectDir) { include '*.groovy', 'libraries/*.groovy' })
     // Keep specs single-threaded. RMUtilsMock and NetworkUtilsMock inject static
     // metaclass methods on hubitat.helper.RMUtils / .NetworkUtils — concurrent
     // specs installing and uninstalling these at the same time would race.

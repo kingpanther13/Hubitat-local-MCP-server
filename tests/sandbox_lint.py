@@ -584,7 +584,7 @@ PERSISTED_STATE_INVENTORY = {
         "clientTokens", "nextClientTokenId", "retiredTokenHashes", "clientAccessEditing", "clientTokenNotice",
     },
     "atomicState": {
-        "mrtrRequests", "packageDeployInFlight", "lastSelfDeploy", "reportErrors",
+        "packageDeployInFlight", "lastSelfDeploy", "reportErrors",
         "hubSecurityCookie", "hubSecurityCookieExpiry",
         "debugLogGeneration", "parentAppIds", "inUseHubVars", "variableHistory",
         "hubVarsAppId", "predClearPending", "protectedAppsPolicy",
@@ -5031,9 +5031,9 @@ def check_logs_json_snapshot_guard() -> list[dict]:
     place: (1) the only hubInternalGet of "/logs/json" lives in _logsJsonFetchAndPublish, the
     single fetch implementation behind the JVM snapshot (invoked inline on an unbudgeted request
     and by the scheduled worker otherwise); (2) every tool whose implementation reads the
-    snapshot is listed in BOTH _mrtrReadTools() (so a modern client continues it through
-    requestState) and _budgetAwareTools() (so the leaf sees the request's __reqT0 clock and
-    hands back in_progress inside the relay budget). The raw-fetch scan matches either quote
+    snapshot is listed in _budgetAwareTools() (so the leaf sees the request's __reqT0 clock and
+    hands back in_progress inside the relay budget; a modern client then continues it through
+    requestState, as it does every tool). The raw-fetch scan matches either quote
     style of the "/logs/json" literal; an indirect fetch (a path built at runtime, or a call
     through _hubRequest) is outside what a source scan can see, and the runtime [hubrt] slow
     warning is the backstop for that."""
@@ -5078,12 +5078,11 @@ def check_logs_json_snapshot_guard() -> list[dict]:
             return None
         return set(re.findall(r'"([^"]+)"', m.group(1)))
 
-    read_set = set_literal("_mrtrReadTools")
     budget_set = set_literal("_budgetAwareTools")
-    if read_set is None or budget_set is None:
+    if budget_set is None:
         findings.append({"file": "hubitat-mcp-server.groovy", "line": 1, "severity": "error",
                          "rule": "logs-json-snapshot-guard", "source": "",
-                         "message": "Could not parse _mrtrReadTools() / _budgetAwareTools() set literals -- has their shape changed?"})
+                         "message": "Could not parse the _budgetAwareTools() set literal -- has its shape changed?"})
         return findings
     dispatch: dict[str, set[str]] = {}
     for src in sources.values():
@@ -5099,14 +5098,13 @@ def check_logs_json_snapshot_guard() -> list[dict]:
             if not tools:
                 findings.append({"file": rel, "line": line, "severity": "error",
                                  "rule": "logs-json-snapshot-guard", "source": "",
-                                 "message": f"`{fn}` reads the /logs/json snapshot but no executeTool case dispatches to it, so its tool name cannot be checked against _mrtrReadTools()/_budgetAwareTools()."})
+                                 "message": f"`{fn}` reads the /logs/json snapshot but no executeTool case dispatches to it, so its tool name cannot be checked against _budgetAwareTools()."})
                 continue
             for tool in sorted(tools):
-                missing = [n for n, members in (("_mrtrReadTools", read_set), ("_budgetAwareTools", budget_set)) if tool not in members]
-                if missing:
+                if tool not in budget_set:
                     findings.append({"file": rel, "line": line, "severity": "error",
                                      "rule": "logs-json-snapshot-guard", "source": "",
-                                     "message": f"`{tool}` ({fn}) reads the /logs/json snapshot but is missing from {' and '.join(missing)}() in hubitat-mcp-server.groovy -- without both, a relay-bound call of it cannot continue and 502s on a large hub."})
+                                     "message": f"`{tool}` ({fn}) reads the /logs/json snapshot but is missing from _budgetAwareTools() in hubitat-mcp-server.groovy -- without it, a relay-bound call of it cannot hand back in_progress and 502s on a large hub."})
     return findings
 
 def check_library_no_file_scope_block_comments() -> list[dict]:

@@ -3786,6 +3786,50 @@ def test_build_capacity_recovery_is_the_conformance_reset_seam(monkeypatch):
     assert reset("interface pin") is False
 
 
+@pytest.mark.parametrize("detail,limited", [
+    ("Tool error: app generates excessive hub load", True),
+    ("The hub's per-app load limiter refused this call twice", True),
+    ("HTTPStatusError: Server error '504 Gateway Timeout'", True),
+    ("InputRequiredRoundsExceededError: Server returned InputRequiredResult for more than 10 rounds", False),
+    ("slow fixture edit contained a failed mutation", False),
+    ("", False),
+])
+def test_only_limiter_evidence_triggers_the_proof_reset(detail, limited):
+    """A runtime-statistics reset and retry is for a limiter block, not any failed proof."""
+    import sdk_conformance_helpers as sch
+
+    assert sch.failure_shows_limiter(detail) is limited
+
+
+def test_proof_cleanup_waits_for_a_write_still_applying():
+    """A client that gave up leaves its write running; cleanup must not delete the fixture under it."""
+    import asyncio
+
+    import sdk_conformance_helpers as sch
+
+    rows = [[{"tool": "hub_set_rule", "status": "running"}, {"tool": "hub_call_rule", "status": "finished"}],
+            [{"tool": "hub_set_rule", "status": "paused_resuming"}],
+            [{"tool": "hub_set_rule", "status": "finished"}]]
+    slept = []
+
+    async def read():
+        return rows.pop(0)
+
+    async def sleep(seconds):
+        slept.append(seconds)
+
+    assert asyncio.run(sch.wait_for_running_writes(read, "hub_set_rule", sleep)) is True
+    assert slept == [3.0, 3.0]
+
+    async def always_running():
+        return [{"tool": "hub_set_rule", "status": "running"}]
+
+    slept.clear()
+    assert asyncio.run(sch.wait_for_running_writes(always_running, "hub_set_rule", sleep,
+                                                   timeout_s=6.0, interval_s=3.0)) is False
+    assert slept == [3.0, 3.0]
+
+
 @pytest.mark.parametrize("initial", ["on", "off"])
 @pytest.mark.parametrize("matches", [True, False])
 def test_poll_wall_clock_scenarios_use_observed_state_without_device_commands(monkeypatch, initial, matches):

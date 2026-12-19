@@ -1,9 +1,11 @@
 package server
 
+import support.HubHttpException
 import support.ToolSpecBase
 
 /**
- * Spec for the hub_read_apps_code gateway tools in libraries/mcp-code-management-lib.groovy:
+ * Spec for the hub_read_apps_code gateway tools: the list and source tools live in libraries/mcp-code-management-lib.groovy,
+ * the backup tools in libraries/mcp-item-backups-lib.groovy:
  *
  * - toolListHubApps       -> hub_list_apps(scope='types')
  * - toolListHubDrivers    -> hub_list_drivers
@@ -1061,56 +1063,57 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
-    def "hub_get_source app says no code was found when the hub answers nulls"() {
-        given:
+    @spock.lang.Unroll
+    def "hub_get_source via dispatch reports a missing #type code ID as not found (useGateways=#useGateways)"() {
+        given: "the hub's own answers: an app ID reads back as nulls, a driver ID as HTTP 500"
+        settingsMap.useGateways = useGateways
         enableRead()
-        hubGet.register('/app/ajax/code') { params -> '{"id":null,"name":null,"version":null,"source":null,"status":"success"}' }
+        hubGet.register("/${type}/ajax/code".toString()) { params ->
+            if (type == 'driver') throw new HubHttpException(500, 'Server Error')
+            '{"id":null,"name":null,"version":null,"source":null,"status":"success"}'
+        }
 
         when:
-        def result = script.toolGetSource([type: 'app', id: '999'])
+        def result = script.toolGetSource([type: type, id: '999999'])
+        def response = mcpDriver.callTool('hub_get_source', [type: type, id: '999999'])
 
         then:
-        result.success == false
-        result.error == 'No app code with ID 999 was found on the hub.'
-        result.note.contains("hub_list_apps(scope='types')")
-    }
-
-    def "hub_get_source driver points at hub_list_drivers when the hub answers a missing ID with HTTP 500"() {
-        given:
-        enableRead()
-        hubGet.register('/driver/ajax/code') { params -> throw new RuntimeException('status code: 500, reason phrase: Server Error') }
-
-        when:
-        def result = script.toolGetSource([type: 'driver', id: '999'])
-        def response = mcpDriver.callTool('hub_get_source', [type: 'driver', id: '999'])
-
-        then:
-        result.success == false
-        result.error.startsWith('Could not read driver ID 999 from the hub: ')
-        result.note.contains('check the ID with hub_list_drivers')
+        result == [success: false, type: type, id: '999999', error: "No ${type} code with ID 999999 was found on the hub.".toString(),
+                   note: "Find the ${type} code ID with ${listTool} and call again.".toString()]
+        response.error == null
         response.result.isError == true
-        mcpDriver.parseInner(response).note == result.note
+        mcpDriver.parseInner(response) == result
+
+        where:
+        type     | listTool                         | useGateways
+        'app'    | "hub_list_apps(scope='types')"   | true
+        'app'    | "hub_list_apps(scope='types')"   | false
+        'driver' | 'hub_list_drivers'               | true
+        'driver' | 'hub_list_drivers'               | false
     }
 
     @spock.lang.Unroll
-    def "hub_get_source via dispatch marks a missing code ID as an error (useGateways=#useGateways)"() {
+    def "hub_get_source via dispatch keeps an HTTP #status on a #type read as a read failure (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         enableRead()
-        hubGet.register('/app/ajax/code') { params -> '{"id":null,"name":null,"version":null,"source":null,"status":"success"}' }
+        hubGet.register("/${type}/ajax/code".toString()) { params -> throw new HubHttpException(status, 'Server Error') }
 
         when:
-        def response = mcpDriver.callTool('hub_get_source', [type: 'app', id: '999'])
+        def response = mcpDriver.callTool('hub_get_source', [type: type, id: '999999'])
 
         then:
         response.error == null
         response.result.isError == true
         def inner = mcpDriver.parseInner(response)
         inner.success == false
-        inner.error == 'No app code with ID 999 was found on the hub.'
+        inner.error.startsWith("Could not read ${type} ID 999999 from the hub: status code: ${status}")
+        inner.note.contains('Retry')
 
-        where:
-        useGateways << [true, false]
+        where: "only the driver read's 500 means not found"
+        type     | status | useGateways
+        'driver' | 404    | true
+        'app'    | 500    | false
     }
 
     @spock.lang.Unroll

@@ -610,12 +610,15 @@ class ToolDevicePreferencesSpec extends ToolSpecBase {
 
         then:
         exposed.value == expected
+        (exposed.redacted == true) == (expected == '***redacted (password)***')
 
         where:
-        name       | type   | stored  | expected
-        'alarmPin' | 'text' | '1111'  | '***redacted (password)***'
-        'lockCode' | 'text' | '2222'  | '***redacted (password)***'
-        'zipCode'  | 'text' | '02134' | '02134'
+        name          | type       | stored  | expected
+        'alarmPin'    | 'text'     | '1111'  | '***redacted (password)***'
+        'lockCode'    | 'text'     | '2222'  | '***redacted (password)***'
+        'zipCode'     | 'text'     | '02134' | '02134'
+        'usePassword' | 'bool'     | 'true'  | true
+        'usePassword' | 'password' | 'true'  | '***redacted (password)***'
     }
 
     def "empty multiple enum storage is a saved empty selection while explicit null remains null"() {

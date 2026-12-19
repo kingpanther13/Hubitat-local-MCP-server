@@ -95,10 +95,11 @@ class AppLifecycleMigrationSpec extends ToolSpecBase {
         return mcpLogCalls
     }
 
-    def "updated() sheds retired output-schema settings and state on repeated upgrades"() {
+    def "updated() sheds retired output-schema and Origin settings and state on repeated upgrades"() {
         given:
         stubUpdatedDeps()
         sharedAppStub.settingsStore.publishOutputSchemas = [type: 'bool', value: true]
+        sharedAppStub.settingsStore.enforceOriginValidation = [type: 'bool', value: false]
         sharedAppStub.settingsStore.enableRead = [type: 'bool', value: false]
         atomicStateMap.publishOutputSchemasForcedOff = true
         atomicStateMap.unrelatedState = 'keep'
@@ -109,6 +110,7 @@ class AppLifecycleMigrationSpec extends ToolSpecBase {
 
         then:
         !sharedAppStub.settingsStore.containsKey('publishOutputSchemas')
+        !sharedAppStub.settingsStore.containsKey('enforceOriginValidation')
         !atomicStateMap.containsKey('publishOutputSchemasForcedOff')
         sharedAppStub.settingsStore.enableRead == [type: 'bool', value: false]
         atomicStateMap.unrelatedState == 'keep'

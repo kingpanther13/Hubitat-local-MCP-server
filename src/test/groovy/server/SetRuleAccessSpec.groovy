@@ -35,7 +35,7 @@ class SetRuleAccessSpec extends ToolSpecBase {
         then:
         result != null
         writes.empty
-        !atomicStateMap.mrtrRequests
+        !mrtrRecords()
         where:
         request << [[:], [operation: 'read', ruleId: 42], [operation: 'create'],
                     [operation: 'update', confirm: false], [operation: 'form']]
@@ -93,7 +93,6 @@ class SetRuleAccessSpec extends ToolSpecBase {
 
     def 'MRTR continuation and write reservation classify the selected invocation'() {
         expect:
-        script._mrtrEligibleCall('hub_set_rule', 'hub_set_rule', request) == write
         script._isActualWriteCall('hub_set_rule', 'hub_set_rule', request) == write
         where:
         request                                    | write
@@ -108,9 +107,8 @@ class SetRuleAccessSpec extends ToolSpecBase {
         given:
         settingsMap.useGateways = true
         expect:
-        !script._mrtrEligibleCall('hub_manage_rule_machine', 'hub_set_rule', [args: [operation: 'read', ruleId: 42]])
+        !script._isActualWriteCall('hub_manage_rule_machine', 'hub_set_rule', [args: [operation: 'read', ruleId: 42]])
         !script._isActualWriteCall('hub_manage_rule_machine', 'hub_set_rule', [args: [operation: 'update']])
-        script._mrtrEligibleCall('hub_manage_rule_machine', 'hub_set_rule', [args: update()])
         script._isActualWriteCall('hub_manage_rule_machine', 'hub_set_rule', [args: update()])
     }
 

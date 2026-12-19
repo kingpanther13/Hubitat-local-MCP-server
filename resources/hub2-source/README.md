@@ -693,3 +693,26 @@ from runtime decoration. The regression cases therefore exercise ordinary litera
 markup and entities, with the exact marker inside (rather than at the end of) a
 name in synthetic reader coverage. They do not claim to repair Hubitat's native
 pause/resume naming collision.
+
+## App Cloner, code source and trigger wire observations (2026-12-12, platform 2.5.3.149)
+
+- App Cloner export: when the source app's label holds an apostrophe, the form refresh after
+  `exportRuleButton` carries a `fileName` text input ("File name for download") instead of
+  `filecontent`. Submitting `settings[fileName]` on page `main` returns the export. Rule Machine's
+  status tags hold an apostrophe in their markup (`<span class='text-hubitat-danger'>(Paused)</span>`),
+  so paused, stopped and Required Expression false rules all get this prompt.
+- App Cloner copies: without `settings[newName<id>]` a copy keeps the source's label text, status tag included.
+  Rule Machine adds nothing, so the copied tag is stale: a clone of a stopped rule runs (`stopped: false`) yet
+  still reads `<name> (Stopped)`. Rule Machine keeps the plain name in its `origLabel` setting, which the
+  source's configure/json `settings` and the export's `appData.<id>.appSettings` both carry, so the server
+  posts it as the copy's name. `state.paused` survives the copy. `state.stopped` does not: the copy runs.
+- `/app/ajax/code` and `/driver/ajax/code` answer `status:"success"` with an empty `source` for built-in code.
+  An app ID that does not exist (`99999`, `0`, `abc`) answers the same with `id:null`; a driver ID that does
+  not exist answers HTTP 500. No read answers an empty body or `status:"error"`.
+- Rule Machine registers no subscription or scheduled job for some triggers: Local or Cloud End Point,
+  Private Boolean, "Rule paused", and a trigger listed in `state.disabledTriggers`. A write therefore relies on
+  Rule Machine's own verdict (`broken()` false; installed after a create), not on a subscription count.
+- A Local or Cloud End Point trigger stores only `tCapab<N>`. The caller picks the verb by adding it to the URL
+  after `/trigger`, before `?access_token=`: `/runRuleAct=<id>&<id>`, `/stopRuleAct=…`, `/getRuleList`,
+  `/setHubVariable=<name>:<value>`, `/setHubVariableEncoded=…`, or a bare string that sets `%value%`
+  (Hubitat's Rule Machine docs, "Using Rule Machine from HTTP requests").
