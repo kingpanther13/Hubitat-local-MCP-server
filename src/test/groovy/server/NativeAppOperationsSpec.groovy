@@ -1837,6 +1837,25 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         failing << ['read-back', 'page the save renders']
     }
 
+    def 'a read-back error after an update replaced a password masks the old and the new one'() {
+        given:
+        existing(77L)
+        Map before = page(77L, [input('brokerPw', 'password')], [settings: [brokerPw: 'R18OLDPW']])
+        pages['/installedapp/configure/json/77'] = [before, erroredPage(77L, 'login R18OLDPW was replaced by R18NEWPW')]
+        pages['/installedapp/statusJson/77'] = [appSettings: [[name: 'brokerPw', type: 'password', value: 'R18NEWPW']], appState: []]
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+
+        when:
+        def result = update(77L, [fields: [brokerPw: 'R18NEWPW']])
+
+        then:
+        !result.success
+        result.error.contains('login ***redacted (password)*** was replaced by ***redacted (password)***')
+        !(JsonOutput.toJson(result) + records).contains('R18OLDPW')
+        !(JsonOutput.toJson(result) + records).contains('R18NEWPW')
+    }
+
     def 'a create whose read-back fails after its mode write still reports the label check'() {
         given:
         parentAt(48L, 'childGroups', 'Group-2.1')

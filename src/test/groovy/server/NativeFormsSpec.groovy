@@ -12,6 +12,7 @@ class NativeFormsSpec extends ToolSpecBase {
     List calls
     List replies
     List statusReads
+    List statusSettings
     List devices
 
     void setupSpec() {
@@ -23,6 +24,7 @@ class NativeFormsSpec extends ToolSpecBase {
         calls = []
         replies = []
         statusReads = []
+        statusSettings = []
         devices = [[id: 7, label: 'Fixture one'], [id: 8, label: 'Fixture two']]
         model = [
             app: [id: 42, version: 4], formAction: 'update', pageBreadcrumbs: '%5B%22main%22%5D',
@@ -52,7 +54,7 @@ class NativeFormsSpec extends ToolSpecBase {
         }
         script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30, boolean retry = false ->
             calls << [path: path, query: query]
-            if (path == '/installedapp/statusJson/42') return JsonOutput.toJson([installedApp: statusReads ? statusReads.remove(0) : model.app])
+            if (path == '/installedapp/statusJson/42') return JsonOutput.toJson([installedApp: statusReads ? statusReads.remove(0) : model.app, appSettings: statusSettings])
             JsonOutput.toJson(path == '/device/listJson' ? devices : model)
         }
         script.metaClass.hubInternalPostFormRaw = { String path, String encoded, int timeout = 420, boolean retry = false ->
@@ -1310,6 +1312,39 @@ class NativeFormsSpec extends ToolSpecBase {
         when                   | earlierStep
         'the mode write'       | false
         'the step before it'   | true
+    }
+
+    @Unroll
+    def 'a password in the app name is masked in the name check, its log and the page (#secret)'() {
+        given:
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << message }
+        ownNameFields()
+        model.app.label = 'Cam R18OLDPW'
+        if (secret == 'of another page') statusSettings = [[name: 'brokerPw', type: 'password', value: 'R18OLDPW'], [name: 'otherPw', type: 'password', value: 'R18NEWPW']]
+        else {
+            model.configPage.sections[0].input << [element: 'input', name: 'brokerPw', type: 'password', title: 'Password']
+            model.settings.brokerPw = 'R18OLDPW'
+            statusSettings = [[name: 'brokerPw', type: 'password', value: 'R18NEWPW']]
+        }
+        if (sameCall) statusReads.clear()
+        else assert open().success
+        labelStored('Cam R18NEWPW', ['Cam R18OLDPW', 'Cam R18OLDPW', 'Cam R18OLDPW'])
+        Map fields = ['mode[mode]': ['1'], label: 'Cam R18NEWPW'] + (secret == 'of another page' ? [:] : [brokerPw: 'R18NEWPW'])
+        when:
+        def result = script.toolCallAppForm([appId: 42, steps: (sameCall ? [[kind: 'open']] : []) +
+            [[kind: 'submit', expectPage: 'edit', fields: fields]], confirm: true])
+        then:
+        result.fieldsNotLanded == ['label']
+        result.error.contains("put back the label 'Cam ***redacted (password)***', and posting 'Cam ***redacted (password)***'")
+        records.any { it.contains("left the label 'Cam ***redacted (password)***' instead of 'Cam ***redacted (password)***'") }
+        !(JsonOutput.toJson(result.error) + records).contains('R18OLDPW')
+        !(JsonOutput.toJson(result.error) + records).contains('R18NEWPW')
+        where:
+        secret             | sameCall
+        'of another page'  | false
+        'the save replaces' | false
+        'the save replaces' | true
     }
 
     def 'a label the hub could not read back is no failure once a later mode write finds it right'() {

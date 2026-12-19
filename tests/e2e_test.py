@@ -8041,13 +8041,14 @@ def mainPage() {
     // The first render after a Done that saved note "fail" throws, so the update's read-back fails.
     if (state.failUntil && now() < state.failUntil) {
         state.remove("failUntil")
-        throw new IllegalStateException("main page broke at http://u:E2EPAGEPW@h.example/ with code ${state.spent} then ${state.code}")
+        throw new IllegalStateException("main page broke at http://u:E2EPAGEPW@h.example/ with code ${state.spent} then ${state.code}, login ${state.spentLogin} then ${state.login}")
     }
     dynamicPage(name: "mainPage", title: "Own name", install: true, uninstall: true) {
         section {
             input "note", "text", title: "Note", required: false
             input "cCmd.1", "text", title: "Command", required: false
             input "cpVal1.1", "text", title: "Code", required: false
+            input "brokerPw", "password", title: "Login", required: false
             label title: "Name", required: false
             mode title: "Modes", required: false
             href "second", title: "Second", page: "second"
@@ -8065,6 +8066,8 @@ def updated() {
     if (note == "self") app.updateLabel("Named self")
     state.spent = state.code
     state.code = settings["cpVal1.1"]
+    state.spentLogin = state.login
+    state.login = brokerPw
     if (note == "fail") state.failUntil = now() + 15000
 }
 """
@@ -8202,9 +8205,15 @@ def updated() {
             # The name the hub can put back here is a code the same save replaces, so it is no longer in the settings.
             saved = self._native_app("update", {"fields": {"cpVal1.1": "648205", "label": "Own Name Six", "mode[mode]": []}}, own_name)
             assert saved.get("success") is True and "739182" not in str(saved), f"a label that was a replaced lock code: {saved}"
-            # A page error after a save can quote the code that save replaced, and the new one.
-            replaced = self._native_app("update", {"fields": {"note": "fail", "cpVal1.1": "519374"}}, own_name, refused=True)
-            assert "reading it back failed" in str(replaced.get("error")) and "with code" in str(replaced.get("error")), replaced
+            # A name that holds a stored password is masked too, also once the same save replaces that password.
+            saved = self._native_app("update", {"fields": {"brokerPw": "E2EFIRSTPW", "label": "Cam E2EFIRSTPW", "mode[mode]": [mode_id]}}, own_name)
+            assert saved.get("success") is True and "E2EFIRSTPW" not in str(saved), f"a label that holds a password: {saved}"
+            saved = self._native_app("update", {"fields": {"brokerPw": "E2ENEXTPW", "label": "Own Name Seven", "mode[mode]": []}}, own_name)
+            assert saved.get("success") is True and "E2EFIRSTPW" not in str(saved), f"a label that held a replaced password: {saved}"
+            # A page error after a save can quote the code and the password that save replaced, and the new ones.
+            replaced = self._native_app("update", {"fields": {"note": "fail", "cpVal1.1": "519374", "brokerPw": "E2ELASTPW"}}, own_name, refused=True)
+            assert "reading it back failed" in str(replaced.get("error")) and "with code" in str(replaced.get("error")) \
+                and ", login" in str(replaced.get("error")), replaced
             deadline = time.monotonic() + 30
             while not self._native_app("form", {"steps": [{"kind": "open"}]}, own_name, tolerant=True).get("success") and time.monotonic() < deadline:
                 time.sleep(2)
@@ -8217,8 +8226,9 @@ def updated() {
             unmasked = [f"{where}: {text}" for where, text in (
                 ("repair log", str(repairs())), ("read-back reply", str(unread)), ("read-back log", str(logged(f"reading back app {own_name} failed"))),
                 ("replaced-code reply", str(replaced)))
-                if "E2EURLPW" in text or any(code in text for code in ("E2EPAGEPW", "739182", "648205", "519374"))]
-            assert not unmasked, f"a URL password or lock code was returned or logged: {unmasked}"
+                if "E2EURLPW" in text or any(code in text for code in (
+                    "E2EPAGEPW", "739182", "648205", "519374", "E2EFIRSTPW", "E2ENEXTPW", "E2ELASTPW"))]
+            assert not unmasked, f"a password or lock code was returned or logged: {unmasked}"
         finally:
             for app_id in instances:
                 try:
