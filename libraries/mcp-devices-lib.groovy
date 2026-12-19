@@ -3610,8 +3610,7 @@ private String _selectCreatedDevice(String deviceId) {
 // empty body even when the link silently no-ops (seen live while the mesh was still re-establishing a
 // recently-rebooted peer). So the read-back keys on the SOURCE pair and classifies three outcomes:
 // linked (success), a confirmed no-op (FAILURE), and an unreadable mesh list (the only warn-not-fail).
-// The id/name are passed literally: the platform HTTP layer encodes the path, so pre-encoding here
-// would double-encode.
+// Both are ids, so they go into the path as they are.
 private Map _createLinkedMeshDevice(String meshHubId, String meshDeviceId) {
     Map beforeJson = _meshJson()
     def beforeList = (beforeJson?.localLinkedDevices instanceof List) ? beforeJson.localLinkedDevices : null
@@ -3677,7 +3676,7 @@ private Map _createLinkedMeshDevice(String meshHubId, String meshDeviceId) {
     }
 
     // Read-back with a short backoff for propagation lag. `linked` is a tri-state -- true (proven
-    // linked), false (proven still unlinked = silent no-op), null (mesh list unreadable / inconclusive).
+    // linked), false (proven still unlinked), null (mesh list unreadable / inconclusive).
     Boolean linked = null
     String newId = null
     String newName = null
@@ -3710,32 +3709,12 @@ private Map _createLinkedMeshDevice(String meshHubId, String meshDeviceId) {
         if (attempt < 2) pauseExecution(500)
     }
 
-    // Outcome 2: confirmed silent no-op -- the hub accepted the GET but no link appeared.
-    if (linked == false) {
-        mcpLogError("device", "hub_create_device Hub Mesh link was a silent no-op (hub ${meshHubId}, device ${meshDeviceId}): source still in availableLinkedDevices with linkedLocally=false", null)
-        return [success: false, isError: true,
-                error: "Linking the shared device (hub ${meshHubId}, device ${meshDeviceId}) did not take: the hub accepted the request but the device is still unlinked (availableLinkedDevices shows linkedLocally=false).",
-                note: "This is usually transient: Hub Mesh takes time to re-establish a peer connection after that peer " +
-                      "reboots or updates, and a link briefly no-ops during that window before clearing itself. Wait a bit " +
-                      "and retry. Check the peer in hub_get_hub_mesh peers[] (offline=false, warning=null). If it persists, " +
-                      "confirm this hub holds the peer's mesh token: get it from the peer's OWN hub_get_hub_mesh(includeToken=true) " +
-                      "and store it with hub_update_hub_mesh(peerHubId, peerToken)."]
+    // Still unlinked is a failure, and so is a thrown GET the read-back could not settle.
+    if (linked == false || (linked == null && linkThrew != null)) {
+        return _meshLinkFailure("device", "the shared device (hub ${meshHubId}, device ${meshDeviceId})", "availableLinkedDevices", linked, linkThrew)
     }
 
-    // Outcome 3a: the GET errored AND the read-back could not prove it linked -- unknown, not a definite
-    // failure (the timeout may have fired after the hub applied it). Fail, but say it MAY have applied.
-    if (linked == null && linkThrew != null) {
-        return [success: false, isError: true,
-                error: "Hub call errored linking the shared device (hub ${meshHubId}, device ${meshDeviceId}): ${linkThrew}",
-                note: "The link MAY have applied (a read timeout can fire after the hub commits) -- verify with " +
-                      "hub_get_hub_mesh before retrying. If it did not take, this is usually transient: Hub Mesh takes " +
-                      "time to re-establish a peer connection after that peer reboots or updates. If it persists, confirm " +
-                      "the peer in hub_get_hub_mesh peers[] (offline=false, warning=null) and that this hub holds its mesh " +
-                      "token (store it with hub_update_hub_mesh(peerHubId, peerToken), read from the peer's OWN " +
-                      "hub_get_hub_mesh(includeToken=true))."]
-    }
-
-    // Outcome 3b: could not prove linked OR not-linked (mesh list unreadable / ambiguous) -- warn, don't fail.
+    // Could not prove linked OR not-linked (mesh list unreadable / ambiguous) -- warn, don't fail.
     def warnings = []
     if (linked == null) {
         warnings << "Sent the link request, but could not confirm it against hub_get_hub_mesh availableLinkedDevices (read-back lag or an unreadable mesh list). Verify with hub_get_hub_mesh."

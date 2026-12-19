@@ -2607,7 +2607,7 @@ DEVICE_GATE_EXEMPT = {
     "toolGetHubLogs": "hub-wide diagnostics by design; deviceId is a log filter and the identity probe returns a boolean only",
     "toolGetHubInfo": "reads the Devices page only with the allowlist bypassed (every device reachable) and returns a count, never device data; no caller-supplied device id",
     "toolListHubDrivers": "/device/drivers is the driver catalog, not a device",
-    "toolUpdateHubMesh": "the /device/ Hub Mesh endpoints (setHubMeshFullRefreshInterval, followModes, setHubMeshToken) configure HUB-WIDE mesh settings; no caller-supplied device id is involved",
+    "toolUpdateHubMesh": "the /device/ Hub Mesh endpoints are hub-wide settings and mesh maintenance with no caller-supplied device id; migrateAllLinkedDevices is administrative and keeps the hub's whole-hub scope behind confirm + backup",
 }
 
 

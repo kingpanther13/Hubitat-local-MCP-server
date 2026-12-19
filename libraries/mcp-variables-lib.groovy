@@ -289,6 +289,14 @@ private String _validateHubVarType(String type) {
     return match  // canonical casing
 }
 
+// One path segment, percent-encoded as the hub's own page does: the client leaves '/' as is, and _hubRequest
+// refuses a '?', so the segment is encoded here and sent with hubInternalGetEncoded.
+private String _hubVarPathSegment(String value) { java.net.URLEncoder.encode(value, 'UTF-8').replace('+', '%20') }
+
+def hubInternalGetEncoded(String path, int timeout = 30) {
+    _hubRequest('GET', path, [timeout: timeout, returnShape: 'text', encodedPath: true])
+}
+
 private Map _hubVarsNativeModel() {
     def raw = hubInternalGet("/hub2/variables")
     if (!raw?.toString()?.trim()) throw new IllegalStateException("Hub Variables returned an empty response")
@@ -352,6 +360,10 @@ private Map _hubVarsPostFailure(String tool, Exception e) {
     return _hubVarsNativeFailure(tool, e.message ?: e.class.simpleName, false, _hubVarsRefused(e))
 }
 
+private Map _hubVarsLookupFailure(String tool, String name, Exception e) {
+    return _hubVarsNativeFailure(tool, "could not read whether '${name}' is a hub variable: ${e.message ?: e.class.simpleName}", true)
+}
+
 private String _hubVarsModelError(Exception e) {
     return "Could not read the Hub Variables model: ${e.message ?: e.class.simpleName}"
 }
@@ -385,10 +397,9 @@ private Exception _hubVarsWithTypeHint(Exception e, String name, String type) {
     return new IllegalStateException("${e.message} ${hint}".toString(), e.cause)
 }
 
-// A 4xx answer means the hub refused the write, so nothing changed.
+// Whether the hub refused a _hubVarsNativePost, so nothing changed.
 private boolean _hubVarsRefused(Exception e) {
-    Integer status = _hubVarsStatus(e)
-    return status != null && status >= 400 && status < 500
+    return e.cause instanceof Exception && _hubRefused((Exception) e.cause)
 }
 
 // The HTTP status of a failed _hubVarsNativePost, or null when the hub gave none.
@@ -490,8 +501,7 @@ def toolCreateVariable(args) {
 // (success), a confirmed no-op (FAILURE), and an unreadable mesh list (the only warn-not-fail). A local
 // linked row's display `name` is DECORATED ("<name> on <peer>"); the bare source name is in
 // `sourceVarName`, so the confirmation signal is a localLinkedHubVariables row whose sourceVarName +
-// sourceHubId match this pair (NOT a name match). The id/name are passed literally: the platform HTTP
-// layer encodes the path, so pre-encoding here would double-encode.
+// sourceHubId match this pair (NOT a name match).
 private Map _createLinkedMeshVariable(String meshHubId, String meshName) {
     Map beforeJson = _meshJson()
     def availBefore = (beforeJson?.availableLinkedHubVariables instanceof List) ? beforeJson.availableLinkedHubVariables : null
@@ -540,14 +550,14 @@ private Map _createLinkedMeshVariable(String meshHubId, String meshName) {
     // a definite failure: capture it and let the read-back decide (like the no-op path).
     String linkThrew = null
     try {
-        hubInternalGet("/hub2/createLinkedHubVar/${meshHubId}/${meshName}", null, 30)
+        hubInternalGetEncoded("/hub2/createLinkedHubVar/${_hubVarPathSegment(meshHubId)}/${_hubVarPathSegment(meshName)}")
     } catch (Exception e) {
         mcpLogError("variables", "hub_create_variable Hub Mesh link GET errored (hub ${meshHubId}, variable ${meshName})", e)
         linkThrew = e.message ?: e.toString()
     }
 
     // Read-back with a short backoff. Tri-state `linked`: true (proven linked), false (proven still
-    // unlinked = silent no-op), null (could not decide -- mesh list unreadable). The link took if a
+    // unlinked), null (could not decide -- mesh list unreadable). The link took if a
     // localLinkedHubVariables row now mirrors this source OR the source's availableLinkedHubVariables
     // row is gone / flagged linkedLocally; it did NOT take if that row is still present-and-unlinked.
     Boolean linked = null
@@ -581,32 +591,15 @@ private Map _createLinkedMeshVariable(String meshHubId, String meshName) {
         if (attempt < 2) pauseExecution(500)
     }
 
-    // Outcome 2: confirmed silent no-op.
-    if (linked == false) {
-        mcpLogError("variables", "hub_create_variable Hub Mesh link was a silent no-op (hub ${meshHubId}, variable ${meshName}): source still in availableLinkedHubVariables with linkedLocally=false", null)
-        return [success: false, isError: true,
-                error: "Linking the shared variable (hub ${meshHubId}, name ${meshName}) did not take: the hub accepted the request but the variable is still unlinked (availableLinkedHubVariables shows linkedLocally=false).",
-                note: "This is usually transient: Hub Mesh takes time to re-establish a peer connection after that peer " +
-                      "reboots or updates, and a link briefly no-ops during that window before clearing itself. Wait a bit " +
-                      "and retry. Check the peer in hub_get_hub_mesh peers[] (offline=false, warning=null). If it persists, " +
-                      "confirm this hub holds the peer's mesh token: get it from the peer's OWN hub_get_hub_mesh(includeToken=true) " +
-                      "and store it with hub_update_hub_mesh(peerHubId, peerToken)."]
+    // A link that may have landed adds a local variable that kept pages' variable selectors do not list.
+    if (linked != false || linkThrew != null) _nfForgetAllApps(matchedLocalRow?.name?.toString() ?: meshName)
+
+    // Still unlinked is a failure, and so is a thrown GET the read-back could not settle.
+    if (linked == false || (linked == null && linkThrew != null)) {
+        return _meshLinkFailure("variables", "the shared variable (hub ${meshHubId}, name ${meshName})", "availableLinkedHubVariables", linked, linkThrew)
     }
 
-    // Outcome 3a: the GET errored AND the read-back could not prove it linked -- unknown, not a definite
-    // failure (the timeout may have fired after the hub applied it). Fail, but say it MAY have applied.
-    if (linked == null && linkThrew != null) {
-        return [success: false, isError: true,
-                error: "Hub call errored linking the shared variable (hub ${meshHubId}, name ${meshName}): ${linkThrew}",
-                note: "The link MAY have applied (a read timeout can fire after the hub commits) -- verify with " +
-                      "hub_get_hub_mesh before retrying. If it did not take, this is usually transient: Hub Mesh takes " +
-                      "time to re-establish a peer connection after that peer reboots or updates. If it persists, confirm " +
-                      "the peer in hub_get_hub_mesh peers[] (offline=false, warning=null) and that this hub holds its mesh " +
-                      "token (store it with hub_update_hub_mesh(peerHubId, peerToken), read from the peer's OWN " +
-                      "hub_get_hub_mesh(includeToken=true))."]
-    }
-
-    // Outcome 3b: could not prove linked OR not-linked (mesh list unreadable) -- warn, don't fail.
+    // Could not prove linked OR not-linked (mesh list unreadable) -- warn, don't fail.
     def warnings = []
     if (linked == null) {
         warnings << "Sent the link request, but could not confirm it against hub_get_hub_mesh (read-back lag or an unreadable mesh list). Verify with hub_get_hub_mesh."
@@ -788,7 +781,11 @@ private Map _createOneVariable(String name, String type, value) {
     Map body = [name: name, type: expectedType, value: text]
     if (dt != null) body.putAll(_dateTimeBody(dt))
     try { _hubVarsNativePost("create", body) }
-    catch (Exception e) { throw _hubVarsWithTypeHint(e, name, expectedType) }
+    catch (Exception e) {
+        if (!_hubVarsRefused(e)) _nfForgetAllApps(name)
+        throw _hubVarsWithTypeHint(e, name, expectedType)
+    }
+    _nfForgetAllApps(name)
 
     def created = null
     try { created = getGlobalVar(name) } catch (Exception e) {
@@ -831,61 +828,83 @@ private Map _createOneVariable(String name, String type, value) {
 
 def toolCreateConnector(args) {
     args = args ?: [:]
-    requireDestructiveConfirm(args.confirm)
-    def name = args.name?.toString()?.trim()
-    if (!name) throw new IllegalArgumentException("Variable name is required")
-    def requestedType = args.connectorType?.toString()?.trim()
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        requireDestructiveConfirm(args.confirm)
+        def name = args.name?.toString()?.trim()
+        if (!name) throw new IllegalArgumentException("Variable name is required")
+        def requestedType = args.connectorType?.toString()?.trim()
 
-    def existing
-    try { existing = getGlobalVar(name) }
-    catch (Exception e) { existing = null }
-    if (existing == null) {
-        throw new IllegalArgumentException("Hub variable '${name}' does not exist. Create it first with hub_create_variable.")
-    }
-    if (existing.deviceId != null) {
+        def existing
+        try { existing = getGlobalVar(name) }
+        catch (Exception e) { return _hubVarsLookupFailure("hub_create_connector", name, e) }
+        if (existing == null) {
+            throw new IllegalArgumentException("Hub variable '${name}' does not exist. Create it first with hub_create_variable.")
+        }
+        if (existing.deviceId != null) {
+            Map already = [
+                success: true,
+                name: name,
+                deviceId: existing.deviceId,
+                attribute: existing.attribute,
+                alreadyExists: true,
+                message: "Connector for '${name}' already exists (deviceId=${existing.deviceId})."
+            ]
+            if (!requestedType) return already
+            // Only the Hub Variables model names the existing connector's type.
+            def existingRow
+            try { existingRow = _hubVarsNativeRow(_hubVarsNativeModel(), name) }
+            catch (Exception e) {
+                return _hubVarsNativeFailure("hub_create_connector", "'${name}' already has a connector (deviceId=${existing.deviceId}), and its type could not be read to compare with '${requestedType}': ${e.message ?: e.class.simpleName}", true)
+            }
+            def offered = existingRow.connectorOptions
+            def offeredType = offered?.find { it?.toString()?.equalsIgnoreCase(requestedType) }
+            if (offered && !offeredType) {
+                throw new IllegalArgumentException("Unsupported connector type '${requestedType}' for '${name}'. The hub offers: ${offered.join(', ')}. See hub_get_tool_guide(section='variables').")
+            }
+            def existingType = existingRow.connectorType?.toString()
+            if (existingType?.equalsIgnoreCase(requestedType)) return already + [connectorType: existingType]
+            return _hubVarsFailureWithNote("hub_create_connector",
+                "'${name}' already has a '${existingType}' connector (deviceId=${existing.deviceId}), not '${offeredType ?: requestedType}'.",
+                "Nothing was changed. To change its type, delete the connector with hub_delete_connector, then create it again with connectorType='${offeredType ?: requestedType}'. The new connector is a new device, so apps that used the old one must be pointed at it.") +
+                [name: name, deviceId: existing.deviceId, connectorType: existingType]
+        }
+
+        def nativeModel
+        try { nativeModel = _hubVarsNativeModel() }
+        catch (Exception e) { return _hubVarsNativeFailure("hub_create_connector", _hubVarsModelError(e), true) }
+        def row
+        try { row = _hubVarsNativeRow(nativeModel, name) }
+        catch (Exception e) { return _hubVarsNativeFailure("hub_create_connector", e.message ?: e.class.simpleName, true) }
+        if (!(row.connectorOptions instanceof List) || row.connectorOptions.isEmpty()) {
+            return _hubVarsNativeFailure("hub_create_connector", "Hub Variables did not offer connector types for '${name}'", true)
+        }
+        def chosenType = requestedType ? (row.connectorOptions.find { it?.toString()?.equalsIgnoreCase(requestedType) } ?: requestedType)
+            : (row.connectorOptions.contains("Variable") ? "Variable" : row.connectorOptions[0].toString())
+        if (!row.connectorOptions.contains(chosenType)) {
+            throw new IllegalArgumentException("Unsupported connector type '${chosenType}' for '${name}'. The hub offers: ${row.connectorOptions.join(', ')}. See hub_get_tool_guide(section='variables').")
+        }
+        try { _hubVarsNativePost("createConnector", [name: name, connectorType: chosenType]) }
+        catch (Exception e) { return _hubVarsPostFailure("hub_create_connector", e) }
+
+        def after = null
+        try { after = getGlobalVar(name) } catch (Exception e) {
+            mcpLog("debug", "hub-vars", "hub_create_connector: post-write getGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
+        }
+        if (after?.deviceId == null) {
+            return _hubVarsNativeFailure("hub_create_connector", "the hub accepted the '${chosenType}' connector create, but '${name}' still has no deviceId.")
+        }
+
+        mcpLog("info", "hub-vars", "Created connector for '${name}' (deviceId=${after.deviceId}, attribute=${after.attribute}, capab=${chosenType})")
         return [
             success: true,
             name: name,
-            deviceId: existing.deviceId,
-            attribute: existing.attribute,
-            alreadyExists: true,
-            message: "Connector for '${name}' already exists (deviceId=${existing.deviceId})."
+            deviceId: after.deviceId,
+            attribute: after.attribute,
+            connectorType: chosenType,
+            message: "Connector created for '${name}' (deviceId=${after.deviceId})."
         ]
-    }
-
-    def nativeModel
-    try { nativeModel = _hubVarsNativeModel() }
-    catch (Exception e) { return _hubVarsNativeFailure("hub_create_connector", _hubVarsModelError(e), true) }
-    def row
-    try { row = _hubVarsNativeRow(nativeModel, name) }
-    catch (Exception e) { return _hubVarsNativeFailure("hub_create_connector", e.message ?: e.class.simpleName, true) }
-    if (!(row.connectorOptions instanceof List) || row.connectorOptions.isEmpty()) {
-        return _hubVarsNativeFailure("hub_create_connector", "Hub Variables did not offer connector types for '${name}'", true)
-    }
-    def chosenType = requestedType ?: (row.connectorOptions.contains("Variable") ? "Variable" : row.connectorOptions[0].toString())
-    if (!row.connectorOptions.contains(chosenType)) {
-        throw new IllegalArgumentException("Unsupported connector type '${chosenType}' for '${name}'. The hub offers: ${row.connectorOptions.join(', ')}. See hub_get_tool_guide(section='variables').")
-    }
-    try { _hubVarsNativePost("createConnector", [name: name, connectorType: chosenType]) }
-    catch (Exception e) { return _hubVarsPostFailure("hub_create_connector", e) }
-
-    def after = null
-    try { after = getGlobalVar(name) } catch (Exception e) {
-        mcpLog("debug", "hub-vars", "hub_create_connector: post-write getGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
-    }
-    if (after?.deviceId == null) {
-        return _hubVarsNativeFailure("hub_create_connector", "the hub accepted the '${chosenType}' connector create, but '${name}' still has no deviceId.")
-    }
-
-    mcpLog("info", "hub-vars", "Created connector for '${name}' (deviceId=${after.deviceId}, attribute=${after.attribute}, capab=${chosenType})")
-    return [
-        success: true,
-        name: name,
-        deviceId: after.deviceId,
-        attribute: after.attribute,
-        connectorType: chosenType,
-        message: "Connector created for '${name}' (deviceId=${after.deviceId})."
-    ]
+    }.call(null)
 }
 
 def toolRemoveConnector(args) {
@@ -896,7 +915,7 @@ def toolRemoveConnector(args) {
 
     def existing
     try { existing = getGlobalVar(name) }
-    catch (Exception e) { existing = null }
+    catch (Exception e) { return _hubVarsLookupFailure("hub_delete_connector", name, e) }
     if (existing == null) {
         throw new IllegalArgumentException("Hub variable '${name}' does not exist.")
     }
@@ -1036,10 +1055,7 @@ private Map _renameHubVariable(String name, newName, boolean force) {
     if (newName.toString() == name) throw new IllegalArgumentException("newName is the variable's current name; nothing to rename.")
     def hv
     try { hv = getGlobalVar(name) } catch (Exception e) {
-        mcpLog("warn", "hub-vars", "hub_set_variable: getGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
-        return [success: false, isError: true, name: name,
-                error: "hub_set_variable: could not read whether '${name}' is a hub variable: ${e.message ?: e.class.simpleName}",
-                note: "Nothing was changed; retry. See hub_get_tool_guide(section='variables')."]
+        return _hubVarsLookupFailure("hub_set_variable", name, e) + [name: name]
     }
     if (hv == null) throw new IllegalArgumentException("newName renames hub variables only; '${name}' is not a hub variable.")
     String target = newName.toString()
@@ -1242,12 +1258,11 @@ def toolSetVariable(Map args) {
 
         if (hasMeshShared) {
             boolean share = (args.meshShared == true)
-            // Name passed literally: the platform HTTP layer encodes the path, so pre-encoding double-encodes.
             // A throw is an UNKNOWN outcome (a read timeout can fire after the hub applied it), not proof the
             // change did not happen -- capture it and let the sharedHubVariables read-back classify.
             String meshThrew = null
             try {
-                hubInternalGet(share ? "/hub2/addVarToMesh/${name}" : "/hub2/removeVarFromMesh/${name}", null, 30)
+                hubInternalGetEncoded("/hub2/${share ? 'addVarToMesh' : 'removeVarFromMesh'}/${_hubVarPathSegment(name)}")
             } catch (Exception e) {
                 mcpLogError("variables", "hub_set_variable Hub Mesh ${share ? 'share' : 'unshare'} errored for '${name}'", e)
                 meshThrew = e.message ?: e.toString()
@@ -1460,9 +1475,7 @@ def toolDeleteHubVariable(args) {
     // is a key in app state. The child-rule scan applies to both.
     def hubVar = null
     try { hubVar = getGlobalVar(varName) }
-    catch (Exception e) {
-        mcpLog("debug", "hub-vars", "hub_delete_variable: getGlobalVar('${varName}') threw ${e.class.simpleName}: ${e.message}")
-    }
+    catch (Exception e) { return _hubVarsLookupFailure("hub_delete_variable", varName, e) }
     def isHubVar = (hubVar != null)
     def isRuleVar = state.ruleVariables?.containsKey(varName) ?: false
 
@@ -1679,7 +1692,7 @@ def _getAllToolDefinitions_partVariables() {
         ],
         [
             name: "hub_set_variable",
-            description: "Set an existing variable's value[[FLAT_TRIM]], add to a Number/Decimal hub variable with increment, or rename a hub variable with newName[[/FLAT_TRIM]]. For hub variables, the hub checks the value against the variable's type and refuses it, changing nothing, when it does not fit.[[FLAT_TRIM]] A DateTime keeps its kind: date-and-time takes 2026-02-04T14:00, date-only 2026-02-04, time-only 14:00 (hub-local; {date,time} and the stored form from hub_get_variable also work). A name that is not a hub variable falls back to the rule_engine namespace. Creating new hub variables requires hub_create_variable. meshShared shares/unshares a HUB variable over Hub Mesh (rule-only vars rejected); provide value, meshShared, or both; increment and newName each run alone — see hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
+            description: "Set an existing variable's value[[FLAT_TRIM]], add to a Number/Decimal hub variable with increment, or rename a hub variable with newName[[/FLAT_TRIM]].[[FLAT_TRIM]] For hub variables, the hub checks the value against the variable's type and refuses it, changing nothing, when it does not fit. A DateTime keeps its kind: date-and-time takes 2026-02-04T14:00, date-only 2026-02-04, time-only 14:00 (hub-local; {date,time} and the stored form from hub_get_variable also work). A name that is not a hub variable falls back to the rule_engine namespace. Creating new hub variables requires hub_create_variable. meshShared shares/unshares a HUB variable over Hub Mesh (rule-only vars rejected); provide value, meshShared, or both; increment and newName each run alone — see hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -1695,13 +1708,13 @@ def _getAllToolDefinitions_partVariables() {
         ],
         [
             name: "hub_create_variable",
-            description: "Create a new hub variable[[FLAT_TRIM]] (global variable visible to apps and Rule Machine)[[/FLAT_TRIM]], one at a time or several in one call.[[FLAT_TRIM]] Single form: name + type + value. Or LINK a variable a peer hub shares over Hub Mesh: meshSourceHubId + meshSourceName from hub_get_hub_mesh availableLinkedHubVariables[], instead of name/type/value/variables; see hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
+            description: "Create a new hub variable[[FLAT_TRIM]] (global variable visible to apps and Rule Machine)[[/FLAT_TRIM]], one at a time or several in one call.[[FLAT_TRIM]] Single form: name + type + value. Or LINK a variable a peer hub shares over Hub Mesh: meshSourceHubId + meshSourceName from hub_get_hub_mesh availableLinkedHubVariables[], instead of name/type/value/variables; see hub_get_tool_guide(section='variables'). A create or link that may have landed drops every kept hub_set_rule or hub_set_native_app form page, so reopen a form in progress once this call returns.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
-                    name: [type: "string", description: "New variable name, e.g. \"vacationMode\".[[FLAT_TRIM]] Omit when using variables or the Hub Mesh link form.[[/FLAT_TRIM]]"],
+                    name: [type: "string", description: "New variable name[[FLAT_TRIM]], e.g. \"vacationMode\". Omit when using variables or the Hub Mesh link form.[[/FLAT_TRIM]]"],
                     type: [type: "string", enum: ["Number", "Decimal", "String", "Boolean", "DateTime"], description: "Variable type.[[FLAT_TRIM]] Omit when using variables.[[/FLAT_TRIM]]"],
-                    value: [description: "Initial value: text, a number, or true/false that fits the type; not a JSON object or array.[[FLAT_TRIM]] DateTime is hub-local: 2026-02-04T14:00 makes a date-and-time variable, 2026-02-04 a date-only one, 14:00 a time-only one; {date,time} takes either or both and no other key. Offsets are ignored and seconds dropped. Omit when using variables.[[/FLAT_TRIM]]"],
+                    value: [description: "Initial value that fits the type: text, a number, or true/false; not a JSON object or array.[[FLAT_TRIM]] DateTime is hub-local: 2026-02-04T14:00 makes a date-and-time variable, 2026-02-04 a date-only one, 14:00 a time-only one; {date,time} takes either or both and no other key. Offsets are ignored and seconds dropped. Omit when using variables.[[/FLAT_TRIM]]"],
                     meshSourceHubId: [type: "string", description: "Hub Mesh: peer hubId.[[FLAT_TRIM]] From hub_get_hub_mesh availableLinkedHubVariables[]; send with meshSourceName, not name/type/value.[[/FLAT_TRIM]]"],
                     meshSourceName: [type: "string", description: "Hub Mesh: peer variable name.[[FLAT_TRIM]] From the same availableLinkedHubVariables[] row.[[/FLAT_TRIM]]"],
                     variables: [type: "array", description: "Bulk form: several variables in one call.", items: [
@@ -1709,31 +1722,31 @@ def _getAllToolDefinitions_partVariables() {
                         properties: [
                             name: [type: "string", description: "New variable name"],
                             type: [type: "string", enum: ["Number", "Decimal", "String", "Boolean", "DateTime"], description: "Variable type"],
-                            value: [description: "Initial value: text, a number, or true/false that fits the type"]
+                            value: [description: "Initial value[[FLAT_TRIM]]: text, a number, or true/false that fits the type[[/FLAT_TRIM]]"]
                         ],
                         required: ["name", "type", "value"]
                     ]],
-                    confirm: [type: "boolean", description: "REQUIRED: must be true to perform the creation"]
+                    confirm: [type: "boolean", description: "REQUIRED: must be true"]
                 ],
                 required: ["confirm"]
             ]
         ],
         [
             name: "hub_delete_variable",
-            description: "Permanently delete a variable (DESTRUCTIVE — no undo). Auto-detects whether the target is a hub variable (also deletes its connector device when one exists, and a rule_engine variable of the same name) or a rule_engine variable. Gated on the Write master + confirm=true + a recent backup.[[FLAT_TRIM]]\n\n**Reference safety:** for a hub variable the tool first reads the hub's own in-use registry (what Settings > Hub Variables shows in orange, covering Rule Machine and other registering apps) and refuses when it is in use or when the registry cannot be read. It also scans this server's child rules for the name, quoted or as a %name% substitution. Apps that never register use, such as webCoRE pistons, are not covered (see `coverageNote`). To proceed anyway, pass `force=true` after acknowledging the breakage; `brokenConsumers` then lists the affected child rules.\n\nA hub variable delete that may have landed drops every kept hub_set_rule or hub_set_native_app form page, so reopen a form in progress once this call returns (see Native Rule Forms in hub_get_tool_guide section='set_rule_reference').\n\nIf the transport drops, verify whether the variable still exists before retrying.[[/FLAT_TRIM]]",
+            description: "Permanently delete a variable (DESTRUCTIVE — no undo). Auto-detects whether the target is a hub variable (also deletes its connector device when one exists, and a rule_engine variable of the same name) or a rule_engine variable.[[FLAT_TRIM]] Gated on the Write master + confirm=true + a recent backup.\n\n**Reference safety:** for a hub variable the tool first reads the hub's own in-use registry (what Settings > Hub Variables shows in orange, covering Rule Machine and other registering apps) and refuses when it is in use or when the registry cannot be read. It also scans this server's child rules for the name, quoted or as a %name% substitution. Apps that never register use, such as webCoRE pistons, are not covered (see `coverageNote`). To proceed anyway, pass `force=true` after acknowledging the breakage; `brokenConsumers` then lists the affected child rules.\n\nA hub variable delete that may have landed drops every kept hub_set_rule or hub_set_native_app form page, so reopen a form in progress once this call returns (see Native Rule Forms in hub_get_tool_guide section='set_rule_reference').\n\nIf the transport drops, verify whether the variable still exists before retrying.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
                     name: [type: "string", description: "Variable name to delete"],
-                    confirm: [type: "boolean", description: "REQUIRED: must be true to confirm the deletion"],
-                    force: [type: "boolean", description: "OPTIONAL: must be true to proceed when the hub reports the variable in use, the in-use registry cannot be read, or a child rule references it. Without force, the tool refuses and says why."],
+                    confirm: [type: "boolean", description: "REQUIRED: true, with a backup <24h"],
+                    force: [type: "boolean", description: "true: delete even when the variable is in use or that cannot be checked.[[FLAT_TRIM]] Without it the tool refuses when the hub reports the variable in use, the in-use registry cannot be read, or a child rule references it.[[/FLAT_TRIM]]"],
                 ],
                 required: ["name", "confirm"]
             ]
         ],
         [
             name: "hub_create_connector",
-            description: "Create a virtual-device connector for an existing hub variable[[FLAT_TRIM]] so apps that only consume devices can read/write it. No-op if a connector already exists; see hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
+            description: "Create a virtual-device connector for an existing hub variable[[FLAT_TRIM]] so apps that only consume devices can read/write it. No-op if a connector already exists, unless connectorType names a different type: that is refused and nothing changes; see hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -1750,8 +1763,8 @@ def _getAllToolDefinitions_partVariables() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    name: [type: "string", description: "Hub-variable name whose connector device to remove, e.g. \"vacationMode\""],
-                    confirm: [type: "boolean", description: "REQUIRED: must be true to perform the deletion"],
+                    name: [type: "string", description: "Hub-variable name"],
+                    confirm: [type: "boolean", description: "REQUIRED: must be true"],
                     force: [type: "boolean", description: "Delete even if apps use it.[[FLAT_TRIM]] Needed when the hub lists apps using the connector or cannot say whether any do; affected apps return in brokenConsumers.[[/FLAT_TRIM]]"]
                 ],
                 required: ["name", "confirm"]

@@ -495,6 +495,39 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         result.note.contains('STALE local copy')
     }
 
+    @spock.lang.Unroll
+    def "hub_set_variable shares and unshares a name with reserved characters, encoded as the hub's page does (#name)"() {
+        given: 'the mesh read-back reflects the applied state'
+        script.metaClass.getGlobalVar = { String n -> [type: 'Boolean', value: true] }
+        boolean shared = false
+        hubGet.register("/hub2/addVarToMesh/${wire}".toString()) { params -> shared = true; '' }
+        hubGet.register("/hub2/removeVarFromMesh/${wire}".toString()) { params -> shared = false; '' }
+        hubGet.register('/hub2/hubMeshJson') { params ->
+            groovy.json.JsonOutput.toJson([sharedHubVariables: shared ? [[name: name]] : []])
+        }
+
+        when:
+        def sharedResult = script.toolSetVariable([name: name, meshShared: true])
+        def unsharedResult = script.toolSetVariable([name: name, meshShared: false])
+
+        then: 'both calls hit the encoded path and confirm against the read-back'
+        hubGet.calls*.path.findAll { !it.endsWith('hubMeshJson') } == ["/hub2/addVarToMesh/${wire}".toString(), "/hub2/removeVarFromMesh/${wire}".toString()]
+        sharedResult.success == true
+        sharedResult.meshShareConfirmed == true
+        unsharedResult.success == true
+        unsharedResult.meshShareConfirmed == true
+
+        where:
+        name          || wire
+        'vacationMode'|| 'vacationMode'
+        'BH_Q?'       || 'BH_Q%3F'
+        'BH_A/B'      || 'BH_A%2FB'
+        'two words'   || 'two%20words'
+        '50%'         || '50%25'
+        'No #1'       || 'No%20%231'
+        'a+b&c=d'     || 'a%2Bb%26c%3Dd'
+    }
+
     def "hub_set_variable share (meshShared=true) does NOT carry the unshare caution; unshare does"() {
         given: 'the mesh read-back reflects the applied state (so both legs confirm rather than fail)'
         script.metaClass.getGlobalVar = { String n -> [type: 'Boolean', value: true] }
@@ -888,6 +921,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     def "hub_delete_variable removes an existing rule_engine variable and reports the previous value"() {
         given:
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [scratch_var: 'to-be-removed', keep_me: 42]
 
         when:
@@ -993,6 +1027,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         // whether Hubitat persists state at the end of an execution.
         given:
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [target_var: 'will-go', sibling: 'stays']
         def originalMapRef = stateMap.ruleVariables
 
@@ -1014,6 +1049,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         // silently break the rule. The tool must surface the breakage and require opt-in.
         given:
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [shared_var: 'in-use']
 
         and: 'a child rule that references shared_var in a condition'
@@ -1049,6 +1085,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     def "hub_delete_variable refuses when 2 child rule apps reference the variable (plural)"() {
         given:
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [shared_var: 'in-use']
 
         and: 'two child rules each referencing shared_var'
@@ -1084,6 +1121,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     def "hub_delete_variable proceeds with force=true and reports brokenConsumers"() {
         given:
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [shared_var: 'in-use']
         def consumer = new support.TestChildApp(id: 42L, label: 'Acknowledged Breakage')
         consumer.ruleData = [
@@ -1110,6 +1148,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     def "hub_delete_variable proceeds normally when no child rules reference the variable"() {
         given: 'a child rule that does NOT mention the variable being deleted'
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [orphan_var: 'safe-to-delete']
         def unrelated = new support.TestChildApp(id: 7L, label: 'Unrelated Rule')
         unrelated.ruleData = [
@@ -1271,6 +1310,28 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         then:
         def ex = thrown(IllegalArgumentException)
         ex.message.contains('does not exist')
+    }
+
+    def "#tool says a failed variable lookup is a failed lookup, not a missing variable"() {
+        given:
+        enableWrite()
+        stateMap.ruleVariables = [counter: 5]
+        script.metaClass.getGlobalVar = { String n -> throw new IllegalStateException('SDK read unavailable') }
+
+        when:
+        def result = script."$method"([name: 'counter', confirm: true])
+
+        then: 'a rule_engine variable of the same name is not deleted in its place'
+        stateMap.ruleVariables == [counter: 5]
+        result.success == false
+        result.error == "${tool}: could not read whether 'counter' is a hub variable: SDK read unavailable".toString()
+        result.note.startsWith('Nothing was changed; retry.')
+
+        where:
+        tool                   | method
+        'hub_create_connector' | 'toolCreateConnector'
+        'hub_delete_connector' | 'toolRemoveConnector'
+        'hub_delete_variable'  | 'toolDeleteHubVariable'
     }
 
     def "hub_create_connector is a no-op when a connector already exists"() {
@@ -1778,22 +1839,32 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         result.warnings == null
     }
 
-    def "hub_create_variable mesh link passes the name segment LITERALLY (not pre-encoded -- the platform layer encodes the path)"() {
-        given: 'a non-ASCII name, a FRESH link (offered before, mirror appears after): the path segment reaches the HTTP layer literal, since pre-encoding double-encodes'
+    @spock.lang.Unroll
+    def "hub_create_variable mesh link encodes the name segment as the hub's page does (#meshName)"() {
+        given: 'a FRESH link (offered before, mirror appears after)'
         enableWrite()
         def done = false
-        hubGet.register('/hub2/createLinkedHubVar/HUB-A/café') { params -> done = true; '' }
+        hubGet.register("/hub2/createLinkedHubVar/HUB-A/${wire}".toString()) { params -> done = true; '' }
         hubGet.register('/hub2/hubMeshJson') { params ->
-            done ? '{"localLinkedHubVariables":[{"name":"café on Peer","sourceVarName":"café","sourceHubId":"HUB-A"}],"availableLinkedHubVariables":[]}'
-                 : '{"localLinkedHubVariables":[],"availableLinkedHubVariables":[{"hubId":"HUB-A","name":"café","linkedLocally":false}]}'
+            groovy.json.JsonOutput.toJson(done
+                ? [localLinkedHubVariables: [[name: "${meshName} on Peer".toString(), sourceVarName: meshName, sourceHubId: 'HUB-A']], availableLinkedHubVariables: []]
+                : [localLinkedHubVariables: [], availableLinkedHubVariables: [[hubId: 'HUB-A', name: meshName, linkedLocally: false]]])
         }
 
         when:
-        def result = script.toolCreateVariable([meshSourceHubId: 'HUB-A', meshSourceName: 'café', confirm: true])
+        def result = script.toolCreateVariable([meshSourceHubId: 'HUB-A', meshSourceName: meshName, confirm: true])
 
         then:
-        hubGet.calls.any { it.key == '/hub2/createLinkedHubVar/HUB-A/café' }
+        hubGet.calls*.path.contains("/hub2/createLinkedHubVar/HUB-A/${wire}".toString())
         result.success == true
+        result.name == "${meshName} on Peer".toString()
+
+        where:
+        meshName    || wire
+        'porchTemp' || 'porchTemp'
+        'café'      || 'caf%C3%A9'
+        'Q?'        || 'Q%3F'
+        'A/B'       || 'A%2FB'
     }
 
     // Item: linking an already-linked source must NOT issue a fresh GET nor claim a fresh success --
@@ -1934,8 +2005,9 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == true
         result.error.contains('did not take')
+        result.error.contains('availableLinkedHubVariables still shows linkedLocally=false')
+        !result.note.contains('MAY have applied')
         and: 'the note leads with the transient re-establish/retry guidance, with the peer-token store as the persistent-cause fallback'
         result.note.toLowerCase().contains('retry')
         result.note.toLowerCase().contains('re-establish')
@@ -1973,13 +2045,13 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == true
         result.error.contains('linking the shared variable')
+        result.error.contains('Hub API 500')
         result.note.contains('MAY have applied')
         result.note.contains('hub_get_hub_mesh')
     }
 
-    def "hub_create_variable mesh link FAILS definitively when the GET throws but the read-back proves it did not link"() {
+    def "hub_create_variable mesh link fails but says it may still land when the GET throws and the read-back shows it unlinked"() {
         given:
         enableWrite()
         hubGet.register('/hub2/createLinkedHubVar/HUB-A/porchTemp') { params -> throw new RuntimeException('Hub API 500') }
@@ -1995,8 +2067,9 @@ class ToolHubVariablesSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.isError == true
-        result.error.contains('did not take')
+        result.error.contains('Hub API 500; ')
+        result.error.contains('still shows linkedLocally=false')
+        result.note.contains('MAY have applied')
     }
 
     def "hub_create_variable mesh link rejects mixing with a create field"() {
@@ -2636,6 +2709,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
     def "hub_delete_variable refuses when a child rule uses the variable only as a %name% substitution"() {
         given:
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [Temp: 20]
         def consumer = new support.TestChildApp(id: 7L, label: 'Announces Temp')
         consumer.ruleData = [triggers: [], conditions: [],
@@ -2906,6 +2980,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         given:
         settingsMap.useGateways = useGateways
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [scratch_var: 'to-be-removed', keep_me: 42]
 
         when:
@@ -2984,6 +3059,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         given:
         settingsMap.useGateways = useGateways
         enableWrite()
+        script.metaClass.getGlobalVar = { String v -> null }
         stateMap.ruleVariables = [shared_var: 'in-use']
         def consumer = new support.TestChildApp(id: 99L, label: 'Rule Using Shared Var')
         consumer.ruleData = [

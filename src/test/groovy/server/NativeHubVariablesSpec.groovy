@@ -55,6 +55,7 @@ class NativeHubVariablesSpec extends ToolSpecBase {
                     variables[body.name].sdk.deviceId = 905
                     variables[body.name].sdk.attribute = 'variable'
                     variables[body.name].nativeRow.connectorId = 905
+                    variables[body.name].nativeRow.connectorType = body.connectorType
                 } else if (path == '/hub2/variables/removeConnector') {
                     variables[body.name].sdk.deviceId = null
                     variables[body.name].sdk.attribute = null
@@ -155,9 +156,12 @@ class NativeHubVariablesSpec extends ToolSpecBase {
                 connectorType: null, connectorOptions: ['Variable', 'Dimmer'], usedBy: usedBy, connectorUsedBy: connectorUsedBy]]
     }
 
-    private void seedConnector(String name) {
+    private void seedConnector(String name, String type = 'Variable') {
         variables[name].sdk.deviceId = 905
+        variables[name].sdk.attribute = 'variable'
         variables[name].nativeRow.connectorId = 905
+        variables[name].nativeRow.connectorLabel = name
+        variables[name].nativeRow.connectorType = type
     }
 
     private List posts() { requests.findAll { it.method == 'POST' } }
@@ -277,6 +281,68 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         removed.consumersUnknown == null
         variables.Counter.sdk.deviceId == null
         posts()[1] == [method: 'POST', path: '/hub2/variables/removeConnector', body: [name: 'Counter', acknowledgeUse: false]]
+    }
+
+    def 'a connector create for a variable that already has one: #label'() {
+        given:
+        seed('Counter')
+        seedConnector('Counter', 'Variable')
+        when:
+        def result = script.toolCreateConnector(args)
+        then:
+        posts().isEmpty()
+        result.success == succeeded
+        result.deviceId == 905
+        result.alreadyExists == (succeeded ? true : null)
+        result.connectorType == reportedType
+        succeeded || result.error == "hub_create_connector: 'Counter' already has a 'Variable' connector (deviceId=905), not 'Dimmer'."
+        succeeded || result.note.startsWith("Nothing was changed. To change its type, delete the connector with hub_delete_connector, then create it again with connectorType='Dimmer'.")
+        variables.Counter.nativeRow.connectorType == 'Variable'
+        where:
+        label                         | args                                                       | succeeded | reportedType
+        'no type asked for'           | [confirm: true, name: 'Counter']                           | true      | null
+        'the same type'               | [confirm: true, name: 'Counter', connectorType: 'Variable'] | true      | 'Variable'
+        'the same type in other case' | [confirm: true, name: 'Counter', connectorType: 'variable'] | true      | 'Variable'
+        'a different type'            | [confirm: true, name: 'Counter', connectorType: 'Dimmer']   | false     | 'Variable'
+        'a different type in other case' | [confirm: true, name: 'Counter', connectorType: 'dimmer'] | false    | 'Variable'
+    }
+
+    def 'a connector create sends the hub\'s own spelling of a type asked for in other case'() {
+        given:
+        seed('Counter')
+        when:
+        def result = script.toolCreateConnector([confirm: true, name: 'Counter', connectorType: 'dimmer'])
+        then:
+        result.success
+        result.connectorType == 'Dimmer'
+        posts()*.body == [[name: 'Counter', connectorType: 'Dimmer']]
+    }
+
+    def 'a connector create for a variable that already has one refuses a type the hub does not offer, before any write'() {
+        given:
+        seed('Counter')
+        seedConnector('Counter', 'Variable')
+        when:
+        script.toolCreateConnector([confirm: true, name: 'Counter', connectorType: 'Dimer'])
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message == "Unsupported connector type 'Dimer' for 'Counter'. The hub offers: Variable, Dimmer. See hub_get_tool_guide(section='variables')."
+        posts().isEmpty()
+        variables.Counter.nativeRow.connectorType == 'Variable'
+    }
+
+    def 'a connector create that cannot read the existing connector\'s type changes nothing'() {
+        given:
+        seed('Counter')
+        seedConnector('Counter')
+        modelBody = ''
+        when:
+        def result = script.toolCreateConnector([confirm: true, name: 'Counter', connectorType: 'Dimmer'])
+        then:
+        posts().isEmpty()
+        !result.success
+        result.error == "hub_create_connector: 'Counter' already has a connector (deviceId=905), and its type could not be read to compare with 'Dimmer': Hub Variables returned an empty response"
+        result.note.startsWith('Nothing was changed; retry.')
     }
 
     def 'removing a connector while another variable keeps one carries no last-connector note'() {
@@ -723,9 +789,10 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         posts()*.path == ['/hub2/variables/create', '/hub2/variables/remove']
     }
 
-    def 'via dispatch: an unoffered connectorType is a validation error with no POST'() {
+    def 'via dispatch: an unoffered connectorType is a validation error with no POST: #label'() {
         given:
         seed('Counter')
+        if (hasConnector) seedConnector('Counter', 'Variable')
         when:
         def response = mcpDriver.callTool('hub_create_connector', [confirm: true, name: 'Counter', connectorType: 'Volume'])
         then:
@@ -734,6 +801,27 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         def inner = mcpDriver.parseInner(response)
         inner.success == false
         inner.error.contains('The hub offers: Variable, Dimmer')
+        posts().isEmpty()
+        where:
+        label                       | hasConnector
+        'no connector yet'          | false
+        'a connector already there' | true
+    }
+
+    def 'via dispatch: a connector of another type is refused with no POST'() {
+        given:
+        seed('Counter')
+        seedConnector('Counter', 'Variable')
+        when:
+        def response = mcpDriver.callTool('hub_create_connector', [confirm: true, name: 'Counter', connectorType: 'Dimmer'])
+        then:
+        response.error == null
+        response.result.isError
+        def inner = mcpDriver.parseInner(response)
+        inner.success == false
+        inner.connectorType == 'Variable'
+        inner.error.contains("already has a 'Variable' connector")
+        inner.note.contains('hub_delete_connector')
         posts().isEmpty()
     }
 
@@ -1458,6 +1546,80 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         'it answered 500' | 'new'   | { new HttpFailure(500, '{"message":"boom"}') }     | []                       | []
         'no reply came'   | 'new'   | { new RuntimeException('Read timed out') }         | []                       | []
         'it was refused'  | 'taken' | null                                               | ['a|50', 'b|50', 'a|77'] | ['c|77']
+    }
+
+    def 'a create that may have landed drops every caller\'s kept form page of every app: #label'() {
+        given:
+        keepFormPages()
+        if (failure) {
+            script.metaClass.hubInternalPostJson = { String path, String json, int timeout = 420 ->
+                requests << [method: 'POST', path: path, body: new JsonSlurper().parseText(json)]
+                throw failure()
+            }
+        }
+        rejectNames << 'Bad"Name'
+        settingsMap.mcpLogLevel = 'error'
+        def entries = script.initDebugLogs().entries
+        entries.clear()
+        when:
+        try { call(script) } catch (IllegalArgumentException ignored) { }
+        then:
+        posts().size() == (written ? 1 : 0)
+        formMap('NATIVE_FORM_CONTEXTS').keySet() == kept as Set
+        formMap('NATIVE_FORM_OVERSIZED').keySet() == oversized as Set
+        !kept || !entries.any { it.entry.message.startsWith('Dropped') }
+        kept || entries.any { it.entry.level == 'info' && it.entry.message == "Dropped 3 kept form page(s) of every caller: a create, rename or delete of hub variable '${name}' may have landed".toString() }
+        cleanup:
+        ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_OVERSIZED'].each { formMap(it).clear() }
+        where:
+        label                    | name       | written | failure                                        | kept                     | oversized | call
+        'it landed'              | 'Fresh'    | true    | null                                           | []                       | []        | { s -> s.toolCreateVariable([confirm: true, name: 'Fresh', type: 'Number', value: 1]) }
+        'a bulk item landed'     | 'Fresh'    | true    | null                                           | []                       | []        | { s -> s.toolCreateVariable([confirm: true, variables: [[name: 'Fresh', type: 'Number', value: 1]]]) }
+        'it answered 500'        | 'Fresh'    | true    | { new HttpFailure(500, '{"message":"boom"}') } | []                       | []        | { s -> s.toolCreateVariable([confirm: true, name: 'Fresh', type: 'Number', value: 1]) }
+        'no reply came'          | 'Fresh'    | true    | { new RuntimeException('Read timed out') }     | []                       | []        | { s -> s.toolCreateVariable([confirm: true, name: 'Fresh', type: 'Number', value: 1]) }
+        'it was refused'         | 'Bad"Name' | true    | null                                           | ['a|50', 'b|50', 'a|77'] | ['c|77']  | { s -> s.toolCreateVariable([confirm: true, name: 'Bad"Name', type: 'Number', value: 1]) }
+        'it failed validation'   | 'Fresh'    | false   | null                                           | ['a|50', 'b|50', 'a|77'] | ['c|77']  | { s -> s.toolCreateVariable([confirm: true, name: 'Fresh', type: 'Nope', value: 1]) }
+    }
+
+    def 'a Hub Mesh link that may have landed drops every caller\'s kept form page of every app: #label'() {
+        given:
+        keepFormPages()
+        boolean done = false
+        script.metaClass.hubInternalGetEncoded = { String path, int timeout = 30 ->
+            requests << [method: 'GET', path: path]
+            assert path == '/hub2/createLinkedHubVar/HUB-A/porch%20temp'
+            if (takes) done = true
+            if (failure) throw failure
+            ''
+        }
+        meshJson = [sharedHubVariables: [], localLinkedHubVariables: [], availableLinkedHubVariables: [[hubId: 'HUB-A', name: 'porch temp', linkedLocally: false]]]
+        script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30 ->
+            assert path == '/hub2/hubMeshJson'
+            if (done && unreadableAfter) return 'not json'
+            JsonOutput.toJson(done
+                ? [localLinkedHubVariables: [[name: 'porch temp on Peer', sourceVarName: 'porch temp', sourceHubId: 'HUB-A']], availableLinkedHubVariables: []]
+                : meshJson)
+        }
+        if (alreadyLinked) meshJson = [localLinkedHubVariables: [[name: 'porch temp on Peer', sourceVarName: 'porch temp', sourceHubId: 'HUB-A']],
+                                       availableLinkedHubVariables: [[hubId: 'HUB-A', name: 'porch temp', linkedLocally: true]]]
+        when:
+        def result = script.toolCreateVariable([confirm: true, meshSourceHubId: 'HUB-A', meshSourceName: 'porch temp'])
+        then:
+        result.success == succeeded
+        (result.alreadyLinked == true) == alreadyLinked
+        formMap('NATIVE_FORM_CONTEXTS').keySet() == kept as Set
+        cleanup:
+        ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_OVERSIZED'].each { formMap(it).clear() }
+        where:
+        label                                       | takes | unreadableAfter | failure                                | succeeded | kept
+        'it linked'                                 | true  | false           | null                                   | true      | []
+        'it linked with no reply'                   | true  | false           | new RuntimeException('Read timed out') | true      | []
+        'the mesh list is unreadable afterwards'    | true  | true            | null                                   | true      | []
+        'no reply and an unreadable mesh list'      | true  | true            | new RuntimeException('Read timed out') | false     | []
+        'it was a silent no-op'                     | false | false           | null                                   | false     | ['a|50', 'b|50', 'a|77']
+        'no reply, and not linked yet'              | false | false           | new RuntimeException('Read timed out') | false     | []
+        'it was linked before the call'             | false | false           | null                                   | true      | ['a|50', 'b|50', 'a|77']
+        alreadyLinked = label == 'it was linked before the call'
     }
 
     def 'a rename\'s drop of the kept form pages is logged at the default log level'() {

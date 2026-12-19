@@ -404,14 +404,14 @@ void _nfForgetApp(Object id, Boolean all) {
     }
 }
 
-// Drops every caller's kept pages of every app: a renamed or deleted hub variable or mode leaves every selector of them stale.
+// Drops every caller's kept pages of every app: a created, renamed or deleted hub variable or mode leaves every selector of them stale.
 void _nfForgetAllApps(String name, String kind = 'hub variable', Object id = null) {
     int dropped = NATIVE_FORM_CONTEXTS.size()
     NATIVE_FORM_CONTEXTS.clear()
     NATIVE_FORM_OVERSIZED.clear()
     // Recorded past the log level, as the write audit records are, so the drop is on record at the default level.
-    // A failure to log must not turn the rename or delete that called this into an error.
-    if (dropped) { try { _mcpLogRecord(initDebugLogs(), "info", "rm-native", "Dropped ${dropped} kept form page(s) of every caller: a rename or delete of ${kind} '${name}'${id == null ? '' : " (id ${id})"} may have landed".toString(), null, null) } catch (Exception ignored) { } }
+    // A failure to log must not turn the write that called this into an error.
+    if (dropped) { try { _mcpLogRecord(initDebugLogs(), "info", "rm-native", "Dropped ${dropped} kept form page(s) of every caller: a create, rename or delete of ${kind} '${name}'${id == null ? '' : " (id ${id})"} may have landed".toString(), null, null) } catch (Exception ignored) { } }
 }
 
 private String _nfOneCallAdvice() {
