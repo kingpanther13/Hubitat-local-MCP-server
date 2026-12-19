@@ -23,11 +23,10 @@ set -euo pipefail
 : "${MCP_URL:?MCP_URL env var required (full cloud OAuth URL with access_token)}"
 : "${PR_RAW_BASE:?PR_RAW_BASE env var required (raw GitHub base for the PR head repo)}"
 : "${PR_HEAD_SHA_RESOLVED:?PR_HEAD_SHA_RESOLVED env var required (PR head SHA)}"
+source "$(dirname "${BASH_SOURCE[0]}")/mcp_modern.sh"
 
 mcp_call() {
-  curl -sS --max-time 120 -X POST "$MCP_URL" \
-    -H "Content-Type: application/json" \
-    --data-binary "$1"
+  modern_post "$MCP_URL" "$1" -sS --max-time 120
 }
 
 RPC=$(jq -nc \

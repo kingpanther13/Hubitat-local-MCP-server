@@ -9,4 +9,18 @@ package support
  * place to add tool-test-specific helpers later.
  */
 abstract class ToolSpecBase extends HarnessSpec {
+
+    /**
+     * Every MRTR continuation record the server holds. They live in the app class's memory only,
+     * never in atomicState.
+     */
+    protected Map mrtrRecords() {
+        return script._writeStateMapLocked('mrtrRequests') as Map
+    }
+
+    /** Replace the records the server holds with copies of these, as if it had made them. */
+    protected void seedMrtrRecords(Map records) {
+        script._writeStateCacheInvalidate()
+        script._writeStateMapLocked('mrtrRequests').putAll(script._mrtrCopyMap(records))
+    }
 }

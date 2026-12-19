@@ -74,9 +74,7 @@ RPC=$(jq -nc --arg id "$APP_ID" '{jsonrpc:"2.0",id:1,method:"tools/call",params:
 # Submit once; a relay timeout does not mean that the write failed.
 call_tool "$RPC" >/dev/null
 for attempt in 1 2 3 4 5; do
-  INFO=$(curl -sS --fail --max-time 30 -X POST "$MCP_URL" -H 'Content-Type: application/json' \
-    -H 'MCP-Protocol-Version: 2026-07-28' -H 'Mcp-Method: tools/call' -H 'Mcp-Name: hub_get_info' \
-    --data-binary '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"hub_get_info","arguments":{}}}' || true)
+  INFO=$(modern_post "$MCP_URL" '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"hub_get_info","arguments":{}}}' -sS --fail --max-time 30 || true)
   if printf '%s' "$INFO" | jq -e '.error == null and .result.isError != true and (.result.content[0].text | fromjson | .developerModeEnabled == true)' >/dev/null 2>&1; then
     echo "Watchdog updated from $GITHUB_SHA; main server verified Developer Mode ON."
     exit 0

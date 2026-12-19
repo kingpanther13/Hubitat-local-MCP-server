@@ -67,13 +67,6 @@
    {
     "input": [
      {
-      "name": "enforceOriginValidation",
-      "type": "bool",
-      "multiple": false,
-      "range": null,
-      "defaultValue": false
-     },
-     {
       "name": "additionalAllowedOrigins",
       "type": "text",
       "multiple": false,
