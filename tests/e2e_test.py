@@ -16705,7 +16705,7 @@ def updated() {}
                       if isinstance(v, list) and k.startswith(("shared", "localLinked", "availableLinked")))
         assert page.get("nextCursor") == ("50" if longest > 50 else None), \
             f"longest list has {longest} rows but nextCursor is {page.get('nextCursor')!r}"
-        for cursor, needle in (("abc", "nextcursor"), ("999999", "out of range")):
+        for cursor, needle in (("abc", "nextcursor"), ("999999", "start again with cursor=''")):
             try:
                 self.client.call_tool("hub_get_hub_mesh", {"cursor": cursor})
             except McpError as exc:

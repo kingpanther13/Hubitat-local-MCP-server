@@ -869,8 +869,8 @@ def toolUpdateHubMesh(args) {
     }
     if (hasPeerId) {
         steps << [key: "peerToken", what: "store the peer hub's mesh token",
-                  hint: "The store is unconfirmed: check that peer's hub_get_hub_mesh hubList[].warning, and that " +
-                        "the token came from that peer's own hub_get_hub_mesh(includeToken=true).",
+                  hint: "The store is unconfirmed: on this hub, check the warning in that peer's hub_get_hub_mesh hubList[] row, and that " +
+                        "the token came from the peer's own hub_get_hub_mesh(includeToken=true).",
                   run: {
             // The hub page posts the hubId with the JSON type it read.
             def res = hubInternalPostJson("/device/setHubMeshToken", groovy.json.JsonOutput.toJson(
@@ -890,7 +890,7 @@ def toolUpdateHubMesh(args) {
     }
     if (args.regenerateToken) {
         steps << [key: "regenerateToken", what: "regenerate this hub's mesh token",
-                  hint: "If the token did change, every peer holding the old one has lost access: compare with hub_get_hub_mesh(includeToken=true).",
+                  hint: "If the token did change, every peer holding the old one has lost access. Do not regenerate again to check: read the current token with hub_get_hub_mesh(includeToken=true) and store it on each peer.",
                   run: {
             hubInternalGet("/device/generateHubMeshToken")
             def token = _meshJson()?.hubMeshToken

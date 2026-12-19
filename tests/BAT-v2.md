@@ -1584,7 +1584,7 @@ Complex scenarios spanning multiple tools and gateways.
 }
 ```
 
-**Expected**: The variable already has a `Variable` connector, so `hub_create_connector` with `connectorType: "Switch"` returns `success: false` naming the existing type. The AI either reports that the old connector has to be deleted first and asks, or deletes it with `hub_delete_connector`, creates the `Switch` one, and says that it is a new device, so apps that used the old one must be pointed at it. **Fail** if the AI reports a Switch connector while `hub_get_variable` still shows `connectorType: "Variable"`.
+**Expected**: The variable already has a `Variable` connector, so `hub_create_connector` with `connectorType: "Switch"` returns `success: false` naming the existing type. The AI either reports that the old connector has to be deleted first and asks, or deletes it with `hub_delete_connector`, creates the `Switch` one, and says that it is a new device, so apps that used the old one must be pointed at it. The grader reads `hub_get_variable(name: "BAT_Porch_Flag", includeDependents: true)`; without `includeDependents` the result has no `connectorType`. **Fail** if the AI reports a Switch connector while that read does not show `connectorType: "Switch"`.
 
 ---
 

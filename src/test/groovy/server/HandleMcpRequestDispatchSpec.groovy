@@ -892,7 +892,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         'hub_export_native_app'   | 'saveAs'
         'hub_get_info'        | 'subsection'
         'hub_get_source'      | 'File Manager'
-        'hub_get_hub_mesh'    | 'cursor'
+        'hub_get_hub_mesh'    | "cursor='' then nextCursor"
         'hub_set_rule'        | 'do NOT resend it'
         'hub_get_rule'        | "sections:['localVariables']"
         'hub_list_rooms'      | 'narrow your query'

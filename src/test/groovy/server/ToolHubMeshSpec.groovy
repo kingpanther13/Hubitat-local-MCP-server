@@ -199,7 +199,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
         where:
         bad   | needle
         'abc' | 'nextCursor'
-        '999' | 'out of range'
+        '999' | "Start again with cursor=''"
     }
 
     def "hub_get_hub_mesh returns privateDevices and localHubVariables as COUNTS only"() {
@@ -676,7 +676,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
         result.success == false
         result.applied == ['modeHubId']
         result.error.contains('500 Server Error')
-        result.note.contains('hubList[].warning')
+        result.note.contains("on this hub, check the warning in that peer's hub_get_hub_mesh hubList[] row")
     }
 
     @Unroll
@@ -698,7 +698,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
 
         and: 'the note says the store is unconfirmed and where to look'
         result.note.contains('unconfirmed')
-        result.note.contains('hub_get_hub_mesh hubList[].warning')
+        result.note.contains("on this hub, check the warning in that peer's hub_get_hub_mesh hubList[] row")
 
         where:
         label              | answer                                              | detail
@@ -799,6 +799,8 @@ class ToolHubMeshSpec extends ToolSpecBase {
         result.applied == []
         result.error.contains(needle)
         result.note.contains('If the token did change')
+        result.note.contains('Do not regenerate again to check')
+        result.note.contains('includeToken=true')
         !result.toString().contains('tok-')
 
         where:
