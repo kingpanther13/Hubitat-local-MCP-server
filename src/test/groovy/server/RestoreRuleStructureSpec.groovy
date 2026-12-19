@@ -937,6 +937,52 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         deviceGone << [false, true]
     }
 
+    // Without a usable App Cloner copy the backup's own App Status state is checked before the settings replay.
+    private Map unfinishedStatus(List tokens = ["4", "AND"], boolean rows = false) {
+        Map state = [capabsfalse: ["4": "A is on"], eval: ["0": tokens]]
+        [nativeExport: null, nativeExportSkipped: "the rule has a Required Expression",
+         statusJson: [appState: rows ? state.collect { k, v -> [name: k, value: v] } : state,
+                      appSettings: [[name: "useST", type: "bool", value: "true"], [name: "tstate1", type: "enum"]]]]
+    }
+
+    @spock.lang.Unroll
+    def "an unfinished backup with no App Cloner copy does not overwrite a rule that is still there (#appType, state rows: #rows)"() {
+        given:
+        def rec = nativeStubs()
+
+        when:
+        script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(unfinishedStatus(["4", "AND"], rows) + [appType: appType]), false)
+
+        then:
+        def refusal = thrown(IllegalArgumentException)
+        refusal.message.contains("unfinished native rule model (Native expression 0: ")
+        refusal.message.contains("nothing was restored")
+        rec.imports.isEmpty()
+        rec.deletes.isEmpty()
+        rec.replays.isEmpty()
+
+        where:
+        appType        | rows
+        "rule_machine" | false
+        "rule_machine" | true
+        "button_rule"  | false
+    }
+
+    def "a finished backup with no App Cloner copy is replayed"() {
+        given:
+        def rec = nativeStubs()
+        script.metaClass._rmSubmitMainPageDone = { Integer id -> [done: true] }
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(unfinishedStatus(["4"])), false)
+
+        then:
+        out.success == true
+        out.restoredVia == "settingsReplay"
+        !out.containsKey("structuralIssues")
+        rec.replays.size() == 1
+    }
+
     def "a finished Required Expression does not stop the replacement"() {
         given:
         def rec = nativeStubs()

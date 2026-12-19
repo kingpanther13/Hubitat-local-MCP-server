@@ -1517,6 +1517,13 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
             nativeSkipped = "the backup holds none (${snapshot.nativeExportSkipped})".toString()
         }
 
+        // Nor does the settings replay overwrite a rule with an unfinished one; every backup holds the App Status state.
+        if (exists && savedAppType in ['rule_machine', 'button_rule']) {
+            def saved = snapshot.statusJson?.appState
+            if (saved instanceof List) saved = saved.findAll { it instanceof Map }.collectEntries { [(it.name): it.value] }
+            _rmUnfinishedModel(savedId.toLong(), [state: saved, appSettings: snapshot.statusJson?.appSettings], true)
+        }
+
         def ruleId
         if (exists) {
             ruleId = savedId

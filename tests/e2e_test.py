@@ -10865,6 +10865,13 @@ def updated() {}
             half_key, kept = repaired["backup"]["backupKey"], self._rm_snapshot(app_id)
             copy_error = str(self._rm_restore(half_key, refused=True, preserveRuleId=False).get("error"))
             assert "unfinished native rule model" in copy_error and "nothing was restored" in copy_error, copy_error
+            # Nor does a backup whose App Cloner export failed, which is restored by its settings.
+            file_name, original = self._rm_recovery_file(half_key)
+            bare = {k: v for k, v in json.loads(original).items() if k not in ("captureFormat", "nativeExport")}
+            assert self.client.call_tool("hub_write_file", {"fileName": file_name, "content": json.dumps(bare), "confirm": True}).get("success") is True
+            replay_error = str(self._rm_restore(half_key, refused=True, preserveRuleId=False).get("error"))
+            assert self.client.call_tool("hub_write_file", {"fileName": file_name, "content": original, "confirm": True}).get("success") is True
+            assert "unfinished native rule model" in replay_error and "nothing was restored" in replay_error, replay_error
             assert self._rm_snapshot(app_id) == kept, "a refused restore changed the rule"
             # An IF's own expression left half built is refused and repaired the same way.
             built = self._rm_update(app_id, [native_change("action", type="condActs", subtype="getIfThen", fields=[], expression=[changed]),
