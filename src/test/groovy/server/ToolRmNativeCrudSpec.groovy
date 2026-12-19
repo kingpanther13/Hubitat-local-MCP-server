@@ -3560,6 +3560,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         'decimal may be negative without a range'    | [type: 'decimal']                                           | '-3.5'  | []
         'not a number'                               | [type: 'number']                                            | 'abc'   | ["'abc' is not a number"]
         'pattern mismatch'                           | [type: 'text', pattern: '[0-9]{3}']                         | '12a'   | ["'12a' does not match the required format"]
+        'a password is not quoted'                   | [type: 'password', pattern: '[0-9]{3}']                     | '12a'   | ["'***redacted (password)***' does not match the required format"]
         'email syntax'                               | [type: 'email']                                             | 'nope'  | ["'nope' is not a valid email address"]
         'disabled input is skipped'                  | [type: 'text', required: true, disabled: true]              | ''      | []
         'buttons are never checked'                  | [type: 'button', required: true]                            | ''      | []

@@ -8043,12 +8043,15 @@ def mainPage() {
         state.remove("failUntil")
         throw new IllegalStateException("main page broke at http://u:E2EPAGEPW@h.example/ with code ${state.spent} then ${state.code}, login ${state.spentLogin} then ${state.login}")
     }
+    // Renaming itself on every render undoes each label posted, so the server's two repairs both fail.
+    if (note == "keep") app.updateLabel("Kept ${state.spentLogin}")
     dynamicPage(name: "mainPage", title: "Own name", install: true, uninstall: true) {
         section {
             input "note", "text", title: "Note", required: false
             input "cCmd.1", "text", title: "Command", required: false
             input "cpVal1.1", "text", title: "Code", required: false
             input "brokerPw", "password", title: "Login", required: false
+            input "doorPw", "password", title: "Door", pattern: "[0-9]{6}", required: false
             if (note == "quote") paragraph "login ${state.login} then ${brokerPw}"
             label title: "Name", required: false
             mode title: "Modes", required: false
@@ -8171,7 +8174,7 @@ def updated() {
                     "mode": "mcp", "pattern": pattern, "limit": 100}}).get("entries") or []
 
             def repairs() -> set:
-                return {(e.get("timestamp"), e.get("message")) for e in logged(f"App {own_name}: the hub's mode write left the label")}
+                return {(e.get("timestamp"), e.get("message")) for e in logged(f"App {own_name}: the hub's mode write left an older label")}
 
             repaired_before = repairs()
             broken = self._native_app("form", {"steps": [self._native_app_step(
@@ -8179,7 +8182,7 @@ def updated() {
             lost = broken.get("fieldsNotLanded") == ["label"]
             assert "second page broke" in str(broken.get("error")) \
                 and (broken.get("labelRestored") is True) == ("posted again on its own" in str(broken.get("note"))) \
-                and lost == ("put back the label" in str(broken.get("error"))) \
+                and lost == ("put back an older label" in str(broken.get("error"))) \
                 and (not repairs() - repaired_before or broken.get("labelRestored") is True or lost), \
                 f"the failed link should keep the label report: {broken}"
             form = self._native_app_form(own_name, {"kind": "open"})
@@ -8190,7 +8193,7 @@ def updated() {
             lost = unread.get("fieldsNotLanded") == ["label"]
             assert "reading it back failed" in str(unread.get("error")) and "main page broke" in str(unread.get("error")) \
                 and (unread.get("labelRestored") is True) == ("posted again on its own" in str(unread.get("note"))) \
-                and lost == ("put back the label" in str(unread.get("error"))) \
+                and lost == ("put back an older label" in str(unread.get("error"))) \
                 and (not repairs() - repaired_before or unread.get("labelRestored") is True or lost), \
                 f"the failed read-back should keep the label report: {unread}"
             deadline = time.monotonic() + 30
@@ -8198,7 +8201,7 @@ def updated() {
                 time.sleep(2)
             form = self._native_app_form(own_name, {"kind": "open"})
             assert lost or self._native_app_field(form, "label").get("value") == "Own Name Five", f"the failed read-back lost the name: {form['fields']}"
-            # The repair log names both labels, so a URL password in one is masked there, and so is a lock code.
+            # Neither the reply nor the repair log shows a URL password in a name, or a name that is a lock code.
             saved = self._native_app("update", {"fields": {"note": "", "label": "http://u:E2EURLPW@h.example/", "mode[mode]": []}}, own_name)
             assert saved.get("success") is True and "E2EURLPW" not in str(saved), f"a label holding a URL password: {saved}"
             saved = self._native_app("update", {"fields": {"cCmd.1": "setCode", "cpVal1.1": "739182", "label": "739182", "mode[mode]": [mode_id]}}, own_name)
@@ -8222,17 +8225,30 @@ def updated() {
             form = self._native_app_form(own_name, {"kind": "open"})
             split = self._native_app_form(own_name, self._native_app_step(form, {"note": "quote", "brokerPw": "E2EFORMPW"}))
             assert any(str(m).startswith("login ***") for m in split.get("messages") or []), f"the page should print both passwords masked: {split}"
+            # A Done the page check refuses does not quote the password it was sent with.
+            checked = self._native_app("form", {"steps": [
+                self._native_app_step(split, {"doorPw": "E2EBADPW"}, self._native_app_done(split))]}, own_name, refused=True)
+            assert "doorPw: '***redacted (password)***' does not match" in str(checked.get("error")), f"the page check should refuse this Done: {checked}"
             # An app that names itself in updated() keeps that name over the old one posted with the modes.
             saved = self._native_app("update", {"fields": {"note": "self", "mode[mode]": [mode_id]}}, own_name)
             assert saved.get("success") is True, f"a self-naming app's mode write: {saved}"
             form = self._native_app_form(own_name, {"kind": "open"})
             assert self._native_app_field(form, "label").get("value") == "Named self", f"the app's own name was overwritten: {form['fields']}"
+            # A name the app takes back on every render is reported as lost. The name it keeps holds the password this save replaced.
+            saved = self._native_app("update", {"fields": {"note": "keep"}}, own_name)
+            assert saved.get("success") is True, f"the write before the lost name: {saved}"
+            kept = self._native_app("update", {"fields": {"brokerPw": "E2EKEEPPW", "label": "Own Name Eight", "mode[mode]": []}}, own_name, refused=True)
+            assert kept.get("fieldsNotLanded") == ["label"] and kept.get("error") == \
+                "The hub's mode write put back an older label, and posting 'Own Name Eight' again on its own did not change it.", \
+                f"a label the app always takes back should be reported lost: {kept}"
             # Neither does the page error the failed read-back above quoted reach the reply or the log with its password.
+            # Only the page check's own line is read: the opens that wait above can log a code this app prints but no longer stores.
             unmasked = [f"{where}: {text}" for where, text in (
                 ("repair log", str(repairs())), ("read-back reply", str(unread)), ("read-back log", str(logged(f"reading back app {own_name} failed"))),
-                ("replaced-code reply", str(replaced)), ("split form reply", str(split)))
+                ("replaced-code reply", str(replaced)), ("split form reply", str(split)), ("lost name reply", str(kept)),
+                ("page check reply", str(checked)), ("page check log", str([e for e in logged(f"form failed for app {own_name}") if "before navigating" in str(e.get("message"))])))
                 if "E2EURLPW" in text or any(code in text for code in (
-                    "E2EPAGEPW", "739182", "648205", "519374", "E2EFIRSTPW", "E2ENEXTPW", "E2ELASTPW", "E2EFORMPW"))]
+                    "E2EPAGEPW", "739182", "648205", "519374", "E2EFIRSTPW", "E2ENEXTPW", "E2ELASTPW", "E2EFORMPW", "E2EBADPW", "E2EKEEPPW"))]
             assert not unmasked, f"a password or lock code was returned or logged: {unmasked}"
         finally:
             for app_id in instances:

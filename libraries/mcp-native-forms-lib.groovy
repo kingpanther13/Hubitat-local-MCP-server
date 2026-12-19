@@ -232,13 +232,13 @@ private void _nfWalk(Object node, Map fields, Map controls, List messages, List 
                 if (!exists && type != 'password' && current != null && current != '' && !(current instanceof Collection && current.isEmpty())) field.defaultValue = current
                 field.present = exists && current != null && current != '' && (!(current instanceof Collection) || !current.empty)
                 // The browser checks every stored value again on each navigation. Only the verdict is kept with
-                // the form: a secret's verdict does not repeat its value, and any verdict is bounded.
+                // the form, and it is bounded.
                 if (field.present && !device) {
                     Map checks = [:], storedValue = [:]
                     checks.put(name, [type: type, range: field.range, pattern: node.pattern])
                     storedValue.put(name, current)
                     List problems = _uiNavigationViolations(checks, storedValue)
-                    if (problems) field.navProblem = _appConfigIsSecretSetting(name, type, current, _nfRuleMachine(model)) ? 'the stored value fails the page check' : problems[0].problem.toString().take(200)
+                    if (problems) field.navProblem = problems[0].problem.toString().take(200)
                 }
                 field.options = _nfOptions(type == 'mode' ? model.modeMap : node.options)
                 if (device) {
@@ -897,8 +897,16 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
     // With the passwords this submit sends; a kept page does not say whether it is a rule's, so type alone decides there.
     Map lock = _nfPageLock(null, context.lock)
     _appConfigStoredSecrets(supplied, context.get('fields').collectEntries { name, field -> [(name): field.type] }, lock.texts, context.ruleMachine != false)
-    // A kept page holds no other password, and after this submit the hub no longer holds one it replaces.
-    if (context.ruleMachine == null && supplied.any { name, v -> _appConfigIsSecretSetting(name.toString(), context.get('fields').get(name)?.type, 'x', false) }) lock = _nfFailureMask(id, lock).mask
+    // A kept page holds no other password, and after this submit the hub no longer holds one it replaces, so it is read
+    // now or not replaced: the page could print it unmasked.
+    if (context.ruleMachine == null && supplied.any { name, v ->
+        Map field = context.get('fields').get(name)
+        field.present && _appConfigIsSecretSetting(name.toString(), field.type, 'x', false)
+    }) {
+        Map stored = _nfFailureMask(id, lock)
+        if (stored.unread) throw new IllegalStateException("Nothing was written: the password this replaces could not be read to mask it (App Status unreadable: ${stored.unread}). Retry, or open the page and submit in one call.".toString())
+        lock = stored.mask
+    }
     [body: body, control: control, reload: reloadPath, defaults: defaults, rejected: rejected, envelope: context.envelope, relabel: relabel, named: named, lock: lock]
     }.call(null)
 }
@@ -980,7 +988,8 @@ private String _nfLabelText(Map field, Object value) {
 // A failed read or repair is reported as an unchecked label, so the Done, Next or link that follows is still sent.
 private Map _nfRelabel(Long id, Map plan, Map answer) {
     String wanted = _nfLabelText(plan.relabel.field, plan.relabel.value)
-    // The older name can be a lock code or password this save replaced, so the page's are kept beside the answer's.
+    // The posted name or a page's error can hold a lock code or password this save replaced, so the page's are kept
+    // beside the answer's.
     plan = plan + [lock: _nfPageLock(answer.settings, plan.lock)]
     try { return _nfRelabelChecked(id, plan, answer, wanted) }
     catch (Exception unchecked) {
@@ -996,11 +1005,12 @@ private Map _nfRelabelChecked(Long id, Map plan, Map answer, String wanted) {
     Map app = _nfStoredApp(status)
     String shown = _nfLabelText(field, app?.trueLabel ?: app?.label)
     if (shown == wanted) return [:]
-    // Either name can hold a password of any of the app's pages, which the same App Status read types.
+    // The posted name can hold a password of any of the app's pages, which the same App Status read types. The older one is
+    // never quoted: it can come from several saves back (live) and hold a secret the hub no longer stores.
     plan.lock = _nfFailureMask(id, plan.lock, null, [status: status]).mask
     Map rendered = null
     for (int attempt = 1; attempt <= 2 && shown != wanted; attempt++) {
-        mcpLog('warn', 'rm-native', "App ${id}: the hub's mode write left the label '${_nfLabelMasked(shown, plan)}' instead of '${_nfLabelMasked(wanted, plan)}'; posting the label again (${attempt} of 2)")
+        mcpLog('warn', 'rm-native', "App ${id}: the hub's mode write left an older label; posting the label again (${attempt} of 2)")
         // The label alone, as a label posted with mode[mode] is the one that gets lost.
         Map repair = [:] + plan.envelope + _nfWire(field, plan.relabel.value)
         if (app?.containsKey('version')) repair.version = app.version
@@ -1011,10 +1021,10 @@ private Map _nfRelabelChecked(Long id, Map plan, Map answer, String wanted) {
     }
     Map page = rendered ?: answer
     Map current = answer.location == null && page.configPage instanceof Map ? [model: page + [app: (page.app ?: [:]) + app]] : [:]
-    (shown == wanted ? [labelRestored: true] : [labelLost: [posted: _nfLabelMasked(wanted, plan), shown: _nfLabelMasked(shown, plan)]]) + current
+    (shown == wanted ? [labelRestored: true] : [labelLost: [posted: _nfLabelMasked(wanted, plan)]]) + current
 }
 
-// A label as it is logged or reported: a URL password or credential parameter in it is masked as in any page text, and
+// A label as it is reported: a URL password or credential parameter in it is masked as in any page text, and
 // so are a lock code that is the whole label and a stored password.
 private String _nfLabelMasked(String label, Map plan) { _ruleSecretsMasked([label: label], plan.lock ?: [names: [], codes: []]).label }
 
@@ -1024,7 +1034,7 @@ private String _nfLabelRestoredNote() { "The hub's mode write put back an older 
 
 private String _nfLabelLostError(Map lost) {
     if (lost.unchecked) return ("The app's name could not be checked after its mode write (${lost.unchecked}): read the app and set its label again if it is not '${lost.posted}'." + (lost.note ? " ${lost.note}" : '')).toString()
-    "The hub's mode write put back the label '${lost.shown}', and posting '${lost.posted}' again on its own did not change it.".toString()
+    "The hub's mode write put back an older label, and posting '${lost.posted}' again on its own did not change it.".toString()
 }
 
 // The label outcome so far, with a step's check added. A lost label is settled only by a check of that label or of a new

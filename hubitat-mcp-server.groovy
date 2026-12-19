@@ -11403,22 +11403,24 @@ private List _uiNavigationViolations(Map schema, Map values) {
             return
         }
         def t = meta?.type?.toString()
+        // A problem reaches the reply, the log and a kept form page, so it never quotes a secret.
+        def shown = _appConfigIsSecretSetting(name, t, v) ? _appConfigRedactedMarker() : v
         if (t in ["number", "decimal"]) {
             def n
             try { n = new BigDecimal(v.toString().trim()) }
             catch (Exception notNumber) {
-                problems << [name: name, title: title, problem: "'${v}' is not a number".toString()]
+                problems << [name: name, title: title, problem: "'${shown}' is not a number".toString()]
                 return
             }
             def bounds = _uiRangeBounds(meta?.range)
             def min = bounds != null ? bounds.min : (t == "number" ? BigDecimal.ZERO : null)
-            if (min != null && n < min) problems << [name: name, title: title, problem: "${v} is below the minimum ${min}".toString()]
-            if (bounds?.max != null && n > bounds.max) problems << [name: name, title: title, problem: "${v} is above the maximum ${bounds.max}".toString()]
+            if (min != null && n < min) problems << [name: name, title: title, problem: "${shown} is below the minimum ${min}".toString()]
+            if (bounds?.max != null && n > bounds.max) problems << [name: name, title: title, problem: "${shown} is above the maximum ${bounds.max}".toString()]
             def step = (t == "number") ? BigDecimal.ONE : new BigDecimal("0.01")
             def base = min ?: BigDecimal.ZERO
             // BigDecimal.remainder, not %: Groovy 2.4's % does not support BigDecimal operands.
             if ((n - base).remainder(step).compareTo(BigDecimal.ZERO) != 0) {
-                problems << [name: name, title: title, problem: (t == "number" ? "${v} is not a whole number" : "${v} has more than two decimal places").toString()]
+                problems << [name: name, title: title, problem: (t == "number" ? "${shown} is not a whole number" : "${shown} has more than two decimal places").toString()]
             }
         } else if (meta?.pattern && !(t in ["textarea", "date", "time", "color", "bool", "enum", "mode"]) && !_isDevicePickerType(t)) {
             def matched
@@ -11429,9 +11431,9 @@ private List _uiNavigationViolations(Map schema, Map values) {
                 mcpLog("debug", "hub-admin", "pattern of ${name} not checked: ${badPattern.message}")
                 matched = true
             }
-            if (!matched) problems << [name: name, title: title, problem: "'${v}' does not match the required format".toString()]
+            if (!matched) problems << [name: name, title: title, problem: "'${shown}' does not match the required format".toString()]
         } else if (t == "email" && !(v.toString() ==~ _uiEmailPattern())) {
-            problems << [name: name, title: title, problem: "'${v}' is not a valid email address".toString()]
+            problems << [name: name, title: title, problem: "'${shown}' is not a valid email address".toString()]
         }
     }
     return problems

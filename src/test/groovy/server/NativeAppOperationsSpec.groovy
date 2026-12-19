@@ -1720,7 +1720,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.labelRestored == (restored ? true : null)
         result.fieldsNotLanded == (restored ? null : ['label'])
         restored ? result.note.contains("put back an older label, so the label was posted again on its own") :
-            result.error == "The hub's mode write put back the label 'Old G', and posting 'G' again on its own did not change it."
+            result.error == "The hub's mode write put back an older label, and posting 'G' again on its own did not change it."
 
         where:
         label         | restored
@@ -1745,7 +1745,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         !result.success && result.partial == true
         result.error.contains('relay dropped')
-        result.error.count('put back the label') == (restored ? 0 : 1)
+        result.error.count('put back an older label') == (restored ? 0 : 1)
         result.labelRestored == (restored ? true : null)
         result.fieldsNotLanded == (restored ? null : ['label'])
         result.note.contains('the label was posted again on its own') == restored
@@ -1773,9 +1773,9 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         then:
         !result.success
         'label' in result.fieldsNotLanded
-        result.error.contains("put back the label 'http://u:***redacted (password)***@h.example/'")
+        result.error.contains("put back an older label")
         !JsonOutput.toJson(result).contains('PW77') && !JsonOutput.toJson(result).contains('OLD77')
-        records.any { it.message.contains("the hub's mode write left the label") }
+        records.any { it.message.contains("the hub's mode write left an older label") }
         !records.toString().contains('PW77') && !records.toString().contains('OLD77')
         posts.find { it.body.label }?.body?.label == 'http://u:PW77@h.example/'
     }
@@ -1799,7 +1799,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         then:
         'label' in result.fieldsNotLanded
-        result.error.contains("put back the label '***redacted (password)***'")
+        result.error.contains("put back an older label")
         !JsonOutput.toJson(result).contains('735102') && !records.toString().contains('735102')
 
         where:
