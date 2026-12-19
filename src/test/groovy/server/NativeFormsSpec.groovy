@@ -12,7 +12,7 @@ class NativeFormsSpec extends ToolSpecBase {
     List calls
     List replies
     List statusReads
-    List statusSettings
+    def statusSettings
     List devices
 
     void setupSpec() {
@@ -54,7 +54,7 @@ class NativeFormsSpec extends ToolSpecBase {
         }
         script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30, boolean retry = false ->
             calls << [path: path, query: query]
-            if (path == '/installedapp/statusJson/42') return JsonOutput.toJson([installedApp: statusReads ? statusReads.remove(0) : model.app, appSettings: statusSettings])
+            if (path == '/installedapp/statusJson/42') return JsonOutput.toJson([installedApp: statusReads ? statusReads.remove(0) : model.app, appSettings: statusSettings instanceof Closure ? statusSettings() : statusSettings])
             JsonOutput.toJson(path == '/device/listJson' ? devices : model)
         }
         script.metaClass.hubInternalPostFormRaw = { String path, String encoded, int timeout = 420, boolean retry = false ->
@@ -1345,6 +1345,34 @@ class NativeFormsSpec extends ToolSpecBase {
         'of another page'  | false
         'the save replaces' | false
         'the save replaces' | true
+    }
+
+    @Unroll
+    def 'a password replaced in a later call than the open stays masked in #where'() {
+        given:
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [message, extra] }
+        ownNameFields()
+        model.configPage.sections[0].input << [element: 'input', name: 'brokerPw', type: 'password', title: 'Password']
+        model.settings.brokerPw = 'R18OLDPW'
+        assert open().success
+        Map after = new groovy.json.JsonSlurper().parseText(JsonOutput.toJson(model))
+        after.settings.brokerPw = 'R18NEWPW'
+        if (where == 'a page error') after.configPage.error = 'login R18OLDPW was replaced by R18NEWPW'
+        else after.configPage.sections[0].input << [element: 'paragraph', description: 'login R18OLDPW was replaced by R18NEWPW']
+        replies << [status: 200, data: JsonOutput.toJson(after)]
+        calls.clear()
+        // App Status holds the old password until the save.
+        statusSettings = { [[name: 'brokerPw', type: 'password', value: calls.any { it.path == '/installedapp/update/json' } ? 'R18NEWPW' : 'R18OLDPW']] }
+        assert !JsonOutput.toJson(cachedContexts()).contains('R18OLDPW')
+        when:
+        def result = script.toolCallAppForm([appId: 42, steps: [[kind: 'submit', expectPage: 'edit', fields: [brokerPw: 'R18NEWPW']]], confirm: true])
+        then:
+        JsonOutput.toJson(result).contains('login ***redacted (password)*** was replaced by ***redacted (password)***')
+        !(JsonOutput.toJson(result) + records).contains('R18OLDPW')
+        !(JsonOutput.toJson(result) + records).contains('R18NEWPW')
+        where:
+        where << ['a page error', 'the page text']
     }
 
     def 'a label the hub could not read back is no failure once a later mode write finds it right'() {

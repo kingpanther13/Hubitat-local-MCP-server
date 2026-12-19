@@ -8049,6 +8049,7 @@ def mainPage() {
             input "cCmd.1", "text", title: "Command", required: false
             input "cpVal1.1", "text", title: "Code", required: false
             input "brokerPw", "password", title: "Login", required: false
+            if (note == "quote") paragraph "login ${state.login} then ${brokerPw}"
             label title: "Name", required: false
             mode title: "Modes", required: false
             href "second", title: "Second", page: "second"
@@ -8217,6 +8218,10 @@ def updated() {
             deadline = time.monotonic() + 30
             while not self._native_app("form", {"steps": [{"kind": "open"}]}, own_name, tolerant=True).get("success") and time.monotonic() < deadline:
                 time.sleep(2)
+            # A form opened in one call and submitted in the next masks the password that submit replaces, too.
+            form = self._native_app_form(own_name, {"kind": "open"})
+            split = self._native_app_form(own_name, self._native_app_step(form, {"note": "quote", "brokerPw": "E2EFORMPW"}))
+            assert any(str(m).startswith("login ***") for m in split.get("messages") or []), f"the page should print both passwords masked: {split}"
             # An app that names itself in updated() keeps that name over the old one posted with the modes.
             saved = self._native_app("update", {"fields": {"note": "self", "mode[mode]": [mode_id]}}, own_name)
             assert saved.get("success") is True, f"a self-naming app's mode write: {saved}"
@@ -8225,9 +8230,9 @@ def updated() {
             # Neither does the page error the failed read-back above quoted reach the reply or the log with its password.
             unmasked = [f"{where}: {text}" for where, text in (
                 ("repair log", str(repairs())), ("read-back reply", str(unread)), ("read-back log", str(logged(f"reading back app {own_name} failed"))),
-                ("replaced-code reply", str(replaced)))
+                ("replaced-code reply", str(replaced)), ("split form reply", str(split)))
                 if "E2EURLPW" in text or any(code in text for code in (
-                    "E2EPAGEPW", "739182", "648205", "519374", "E2EFIRSTPW", "E2ENEXTPW", "E2ELASTPW"))]
+                    "E2EPAGEPW", "739182", "648205", "519374", "E2EFIRSTPW", "E2ENEXTPW", "E2ELASTPW", "E2EFORMPW"))]
             assert not unmasked, f"a password or lock code was returned or logged: {unmasked}"
         finally:
             for app_id in instances:

@@ -280,7 +280,7 @@ private boolean _nfRuleMachine(Map model) {
 
 // from: the parent page of a sub-page opened directly. A direct render carries no breadcrumb trail,
 // so the page's Done would have nowhere to return; the parent becomes the trail, as a link would make it.
-// earlier: the lock codes of the pages before it, as a name or text can still show a code a save replaced.
+// earlier: the lock codes and passwords of the pages before it, as a name or text can still show one a save replaced.
 private Map _nfContext(Long id, Map model, String from = null, Map earlier = null) {
     Closure body = { wrapped ->
     if (model.app?.id?.toString() != id.toString() || !(model.configPage instanceof Map)) throw new IllegalStateException('Native response does not identify the requested app and classic form')
@@ -341,7 +341,7 @@ private Map _nfCache(String key, Map context) {
     // Retain only execution descriptors, and those compactly (_nfKept restores them): a null or false entry is left out,
     // a field's name is its key, and a control's name, value and stateAttribute are in its controlId. Titles, messages,
     // values and option labels stay in the current response, except the app's label, which a mode[mode] submit posts again,
-    // and the lock codes and passwords that label is masked by.
+    // and the lock codes and passwords that label is masked by. _nfPrepare reads the other passwords when a submit replaces one.
     String label = context.get('fields').get('label')?.value?.toString() ?: ''
     Map texts = (context.lock?.texts ?: [:]).findAll { text, marker -> label.contains(text.toString()) }
     Map cached = [appId: context.appId, page: [name: context.page.name], envelope: context.envelope, expires: context.expires,
@@ -897,6 +897,8 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
     // With the passwords this submit sends; a kept page does not say whether it is a rule's, so type alone decides there.
     Map lock = _nfPageLock(null, context.lock)
     _appConfigStoredSecrets(supplied, context.get('fields').collectEntries { name, field -> [(name): field.type] }, lock.texts, context.ruleMachine != false)
+    // A kept page holds no other password, and after this submit the hub no longer holds one it replaces.
+    if (context.ruleMachine == null && supplied.any { name, v -> _appConfigIsSecretSetting(name.toString(), context.get('fields').get(name)?.type, 'x', false) }) lock = _nfFailureMask(id, lock).mask
     [body: body, control: control, reload: reloadPath, defaults: defaults, rejected: rejected, envelope: context.envelope, relabel: relabel, named: named, lock: lock]
     }.call(null)
 }
@@ -1108,6 +1110,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 }
                 if (step.get('expectPage') != context.page.name) throw new IllegalArgumentException('expectPage does not match the last returned native page')
                 Map plan = _nfPrepare(id, context, step.get('fields') ?: [:], step.activate, toolName)
+                pageLock = plan.lock
                 if (backup == null) backup = _nfBackup(id, nativeApp, context.page.name ?: null, 'pre-native-form')
                 attempted = true
                 // A submit that writes can change what any caller's page of this app shows; this caller's page is kept

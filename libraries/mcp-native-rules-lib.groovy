@@ -3416,7 +3416,7 @@ private Map _naUpdate(Long id, Map args) {
     } finally { _nfForgetApp(id, attempted); _nfRelease(id) }
 }
 
-// lock: the first page's lock codes, as the failure can still quote one this update replaced.
+// lock: the first page's lock codes and passwords, as the failure can still quote one this update replaced.
 private Map _naUpdateFailure(Long id, Exception failure, Map backup, boolean attempted, String guide, Map lock) {
     Map masked = _nfFailureLogged(id, "hub_set_native_app update failed for app ${id}".toString(), failure, lock)
     String recovery = attempted ? "Some fields may already be saved. Open the app with hub_set_native_app(operation:'form', appId:${id}, args:{steps:[{kind:'open'}]}, confirm:true) to see what it holds before retrying" +
