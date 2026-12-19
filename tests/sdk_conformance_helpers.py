@@ -385,6 +385,35 @@ async def find_exact_fixture_id_with_settle(
     return None
 
 
+_LIMITER_EVIDENCE = re.compile(r"excessive hub load|load limiter|\b50[234]\b", re.IGNORECASE)
+
+
+def failure_shows_limiter(detail: str | None) -> bool:
+    """Whether a failure carries evidence of the hub's per-app load limiter: its refusal text,
+    or relay 502/503/504s. Any other failure (a round limit, a wrong result) is not one."""
+    return bool(detail) and _LIMITER_EVIDENCE.search(detail) is not None
+
+
+async def wait_for_running_writes(
+    read_recent_writes: Callable[[], Awaitable[list[dict[str, Any]]]],
+    tool: str,
+    sleep: Callable[[float], Awaitable[None]],
+    timeout_s: float = 180.0,
+    interval_s: float = 3.0,
+) -> bool:
+    """Wait until no recentWrites row for `tool` is still running on the hub, so a cleanup does
+    not delete a fixture under a write that is still applying. True once settled."""
+    waited = 0.0
+    while True:
+        rows = await read_recent_writes()
+        if not any(row.get("tool") == tool and row.get("status") in ("running", "paused_resuming") for row in rows):
+            return True
+        if waited >= timeout_s:
+            return False
+        await sleep(interval_s)
+        waited += interval_s
+
+
 async def cleanup_preserving_primary(
     cleanup: Callable[[], Awaitable[None]],
     primary_error: BaseException | None,

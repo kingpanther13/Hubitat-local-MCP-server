@@ -48,6 +48,19 @@ jobs:
           # the runner's pre-installed temurin-11.
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v6.4.1
+      # Maven Central sometimes answers 429 to the version listings the build's ranged
+      # transitive dependencies need. Resolve and compile first, retrying only a resolution
+      # failure; the test step then runs from the Gradle cache and is never retried.
+      - name: Resolve dependencies (retried on a Maven Central error)
+        run: |
+          set -o pipefail
+          for attempt in 1 2 3 4; do
+            if ./gradlew testClasses --warning-mode all 2>&1 | tee "$RUNNER_TEMP/resolve.log"; then exit 0; fi
+            grep -qE "Could not resolve|Received status code (429|5[0-9][0-9])" "$RUNNER_TEMP/resolve.log" || exit 1
+            echo "::warning::dependency resolution failed (attempt $attempt of 4); retrying"
+            sleep $((attempt * 30))
+          done
+          exit 1
       - name: Run unit tests
         run: ./gradlew test --info --warning-mode all
           ${{ matrix.mode == 'strict' && '-PharnessStrictMetaClass=true' || '' }}

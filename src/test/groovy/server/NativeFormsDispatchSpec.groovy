@@ -24,8 +24,7 @@ class NativeFormsDispatchSpec extends ToolSpecBase {
         script._ndOperationSchema('form').properties.steps.items.properties.activate.type == 'string'
         !script.getReadOnlyToolNames().contains('hub_set_rule')
         !script.getIdempotentWriteToolNames().contains('hub_set_rule')
-        script._mrtrWriteTools().contains('hub_set_rule')
-        script._mrtrDetachedWorkerTools().contains('hub_set_rule')
+        script._mrtrBackgroundWrite('hub_set_rule', [operation: 'update'])
         script.getGatewayConfig().hub_manage_native_rules_and_apps.tools.contains('hub_set_rule')
         !script.getGatewayConfig().hub_read_rules.tools.contains('hub_set_rule')
         script._guideSectionForTool('hub_set_rule') == 'set_rule_reference'
