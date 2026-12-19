@@ -280,7 +280,8 @@ private boolean _nfRuleMachine(Map model) {
 
 // from: the parent page of a sub-page opened directly. A direct render carries no breadcrumb trail,
 // so the page's Done would have nowhere to return; the parent becomes the trail, as a link would make it.
-private Map _nfContext(Long id, Map model, String from = null) {
+// earlier: the lock codes of the pages before it, as a name or text can still show a code a save replaced.
+private Map _nfContext(Long id, Map model, String from = null, Map earlier = null) {
     Closure body = { wrapped ->
     if (model.app?.id?.toString() != id.toString() || !(model.configPage instanceof Map)) throw new IllegalStateException('Native response does not identify the requested app and classic form')
     Map page = model.configPage
@@ -308,10 +309,17 @@ private Map _nfContext(Long id, Map model, String from = null) {
     if (model.cancelButton != null) envelope._cancellable = model.cancelButton
     if (model.paramsForPage instanceof Map) envelope.paramsForPage = _nfEncode(groovy.json.JsonOutput.toJson(model.paramsForPage))
     Map context = [appId: id, page: [name: page.name ?: '', title: _nfText(page.title)], fields: fields, controls: controls, messages: messages.unique(),
-                   unsupported: unsupported.unique(), envelope: envelope, expires: now() + 300000L, ruleMachine: _nfRuleMachine(model)]
+                   unsupported: unsupported.unique(), envelope: envelope, expires: now() + 300000L, ruleMachine: _nfRuleMachine(model),
+                   lock: _nfPageLock(model.settings, earlier)]
     context
     }
     body.call(null)
+}
+
+// The lock-code parameters of settings (earlier's own when there are none), with earlier's codes added.
+private Map _nfPageLock(Object settings, Map earlier) {
+    Map lock = settings instanceof Map ? _ruleLockParams(settings) : (earlier ?: [names: [], codes: []])
+    lock + [codes: (lock.codes + (earlier?.codes ?: [])).unique()]
 }
 
 private String _nfReloadPath(Long id, Map context) {
@@ -330,9 +338,10 @@ private Map _nfCache(String key, Map context) {
     if (info.get('fields') > 256 || info.controls > 256) return _nfNotRetained(key, context, [reason: 'more than 256 fields or controls'] + info)
     // Retain only execution descriptors, and those compactly (_nfKept restores them): a null or false entry is left out,
     // a field's name is its key, and a control's name, value and stateAttribute are in its controlId. Titles, messages,
-    // values and option labels stay in the current response, except the app's label, which a mode[mode] submit posts again.
+    // values and option labels stay in the current response, except the app's label, which a mode[mode] submit posts again,
+    // and the lock codes that label is masked by.
     Map cached = [appId: context.appId, page: [name: context.page.name], envelope: context.envelope, expires: context.expires,
-                  fields: [:], controls: [:], backup: context.backup]
+                  fields: [:], controls: [:], backup: context.backup] + (context.lock?.codes ? [lock: [names: [], codes: context.lock.codes]] : [:])
     context.get('fields').each { name, field ->
         Map descriptor = field.findAll { k, v -> v != null && (v != false || k == 'defaultValue') && k in ['type', 'multiple', 'required', 'device', 'disabled', 'present', 'capability', 'ignore', 'range', 'min', 'max', 'step', 'pattern', 'defaultValue', 'appField', 'sidecars', 'navProblem'] }
         if (field.supported == false) descriptor.supported = false
@@ -879,7 +888,7 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
     // Cancel posts no label check: the caller gives the page's changes up.
     Map named = body.containsKey('label') && control?.value != 'Cancel' ? [field: label, value: body.label, supplied: supplied.containsKey('label')] : null
     Map relabel = body.containsKey('mode[mode]') ? named : null
-    [body: body, control: control, reload: reloadPath, defaults: defaults, rejected: rejected, envelope: context.envelope, relabel: relabel, named: named]
+    [body: body, control: control, reload: reloadPath, defaults: defaults, rejected: rejected, envelope: context.envelope, relabel: relabel, named: named, lock: context.lock]
     }.call(null)
 }
 
@@ -960,8 +969,8 @@ private String _nfLabelText(Map field, Object value) {
 // A failed read or repair is reported as an unchecked label, so the Done, Next or link that follows is still sent.
 private Map _nfRelabel(Long id, Map plan, Map answer) {
     String wanted = _nfLabelText(plan.relabel.field, plan.relabel.value)
-    // A first submit, a create and an update come without lock; the answer's settings name the lock codes.
-    if (answer.settings instanceof Map) plan = plan + [lock: _ruleLockParams(answer.settings)]
+    // The older name can be a lock code this save replaced, so the page's codes are kept beside the answer's.
+    plan = plan + [lock: _nfPageLock(answer.settings, plan.lock)]
     try { return _nfRelabelChecked(id, plan, answer, wanted) }
     catch (Exception unchecked) {
         // The repair page's error can quote a stored value, so it is masked as a failed step's is.
@@ -1070,6 +1079,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
         if (context && context.expires < now()) { NATIVE_FORM_CONTEXTS.remove(key); context = null }
         if (context && context.appId != id) context = null
         backup = args.steps[0].kind == 'open' ? null : context?.backup
+        pageLock = args.steps[0].kind == 'open' ? null : context?.lock
         args.steps.eachWithIndex { step, index ->
             Map model
             if (step.kind == 'open') {
@@ -1096,7 +1106,7 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 stepLabel = [:]
                 // After a loss, a label sent without a mode write is checked too, as it can settle it.
                 if (labelOutcome.labelLost && plan.named?.supplied) plan.relabel = plan.named
-                Map answer = _nfRun(id, plan + [lock: pageLock, locals: _rmIsEditableRuleType(nativeApp?.appType?.namespace, nativeApp?.appType?.name), labelSeen: stepLabel], defaultsPosted, defaultsNotPosted)
+                Map answer = _nfRun(id, plan + [locals: _rmIsEditableRuleType(nativeApp?.appType?.namespace, nativeApp?.appType?.name), labelSeen: stepLabel], defaultsPosted, defaultsNotPosted)
                 model = answer.model
                 if (answer.navigation) navigation = answer.navigation
                 if (answer.createdId != null) createdId = answer.createdId
@@ -1109,9 +1119,9 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 completed << [kind: step.kind, navigationEnded: true]
                 if (index + 1 < args.steps.size()) throw new IllegalStateException('Native navigation ended the form; remaining steps were not executed')
             } else {
-                context = _nfContext(id, model, step.kind == 'open' ? step.from : null)
+                context = _nfContext(id, model, step.kind == 'open' ? step.from : null, pageLock)
                 pageSettings = model.settings instanceof Map ? model.settings : [:]
-                pageLock = _ruleLockParams(pageSettings)
+                pageLock = context.lock
                 context.backup = backup
                 notRetained = _nfCache(key, context)
                 completed << [kind: step.kind, page: context.page.name] + (notRetained ? [retained: false] : [:])

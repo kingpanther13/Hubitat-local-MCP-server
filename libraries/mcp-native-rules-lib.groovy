@@ -2984,7 +2984,7 @@ private Map _naSave(Long id, Map context, Map supplied, String from, boolean exi
         Map answer = _nfRun(id, change + [labelSeen: labelSeen], posted, rejected)
         label = answer.findAll { k, v -> k in ['labelRestored', 'labelLost'] }
         changed = true
-        page = _nfContext(id, answer.model, from)
+        page = _nfContext(id, answer.model, from, context.lock)
         pending = [:]
     }
     String done = _naDone(page)
@@ -3369,7 +3369,7 @@ private Map _naUpdate(Long id, Map args) {
         boolean refused = false
         if (saved.done == '_action_previous|Done|') {
             // The sub-page's Done returns to its root page, whose own Done commits the app.
-            Map parent = _nfContext(id, saved.answer.model)
+            Map parent = _nfContext(id, saved.answer.model, null, context.lock)
             if (parent.controls.containsKey('_action_update|Done|')) {
                 Map commit = _nfPrepare(id, parent, [:], '_action_update|Done|', 'hub_set_native_app')
                 Map reply = _nfRun(id, commit, posted, notPosted)

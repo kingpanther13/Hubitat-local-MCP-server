@@ -8197,6 +8197,9 @@ def updated() {
             assert saved.get("success") is True and "E2EURLPW" not in str(saved), f"a label holding a URL password: {saved}"
             saved = self._native_app("update", {"fields": {"cCmd.1": "setCode", "cpVal1.1": "739182", "label": "739182", "mode[mode]": [mode_id]}}, own_name)
             assert saved.get("success") is True and "739182" not in str(saved), f"a label that is a lock code: {saved}"
+            # The name the hub can put back here is a code the same save replaces, so it is no longer in the settings.
+            saved = self._native_app("update", {"fields": {"cpVal1.1": "648205", "label": "Own Name Six", "mode[mode]": []}}, own_name)
+            assert saved.get("success") is True and "739182" not in str(saved), f"a label that was a replaced lock code: {saved}"
             # An app that names itself in updated() keeps that name over the old one posted with the modes.
             saved = self._native_app("update", {"fields": {"note": "self", "mode[mode]": [mode_id]}}, own_name)
             assert saved.get("success") is True, f"a self-naming app's mode write: {saved}"

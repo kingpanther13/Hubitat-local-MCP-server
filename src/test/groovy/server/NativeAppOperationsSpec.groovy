@@ -1780,6 +1780,34 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         posts.find { it.body.label }?.body?.label == 'http://u:PW77@h.example/'
     }
 
+    @Unroll
+    def 'a lock code an update replaces stays masked when the mode write puts it back as the name: #label'() {
+        given:
+        existing(75L, 'Group-2.1')
+        Map opts = [defaultFields: true, modeMap: ['1': 'Day', '2': 'Night'], label: '735102']
+        Map before = page(75L, [input('note', 'text', [submitOnChange: revealing])], opts)
+        Map after = page(75L, [input('note', 'text', [submitOnChange: revealing])], opts)
+        before.settings = (before.settings ?: [:]) + ['cCmd.1': 'setCode', 'cpVal1.1': '735102']
+        after.settings = (after.settings ?: [:]) + ['cCmd.1': 'setCode', 'cpVal1.1': '482913']
+        pages['/installedapp/configure/json/75'] = [before, after]
+        pages['/installedapp/statusJson/75'] = [installedApp: after.app]
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << message }
+
+        when:
+        def result = update(75L, [fields: [note: 'x', label: 'Porch', 'mode[mode]': ['1']]])
+
+        then:
+        'label' in result.fieldsNotLanded
+        result.error.contains("put back the label '***redacted (password)***'")
+        !JsonOutput.toJson(result).contains('735102') && !records.toString().contains('735102')
+
+        where:
+        label                        | revealing
+        'one post'                   | false
+        'a post, then the Done page' | true
+    }
+
     def 'a create whose read-back fails after its mode write still reports the label check'() {
         given:
         parentAt(48L, 'childGroups', 'Group-2.1')

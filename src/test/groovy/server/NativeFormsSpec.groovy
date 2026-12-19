@@ -1284,6 +1284,34 @@ class NativeFormsSpec extends ToolSpecBase {
         'lock code' | '735102'              | '482913'
     }
 
+    // The app's older name is a lock code that a save has just replaced.
+    @Unroll
+    def 'a lock code replaced by #when stays masked in the name check, its log and the page'() {
+        given:
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << message }
+        ownNameFields()
+        model.app.label = '735102'
+        model.settings.putAll(['cCmd.3': 'setCode', 'cpVal1.3': '735102'])
+        assert open().success
+        model.settings['cpVal1.3'] = '482913'
+        if (earlierStep) replies << renderedWithLabel('735102', 4)
+        labelStored('Porch', ['735102', '735102', '735102'])
+        when:
+        def result = script.toolCallAppForm([appId: 42, steps:
+            (earlierStep ? [[kind: 'submit', expectPage: 'edit', fields: [count: 3]]] : []) +
+            [[kind: 'submit', expectPage: 'edit', fields: ['mode[mode]': ['1'], label: 'Porch']]], confirm: true])
+        then:
+        result.fieldsNotLanded == ['label']
+        result.error.contains("put back the label '***redacted (password)***'")
+        records.any { it.contains("the hub's mode write left the label '***redacted (password)***' instead of 'Porch'") }
+        !JsonOutput.toJson(result).contains('735102') && !records.toString().contains('735102')
+        where:
+        when                   | earlierStep
+        'the mode write'       | false
+        'the step before it'   | true
+    }
+
     def 'a label the hub could not read back is no failure once a later mode write finds it right'() {
         given:
         ownNameFields()
