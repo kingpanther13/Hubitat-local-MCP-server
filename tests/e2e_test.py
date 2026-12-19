@@ -29,6 +29,7 @@ import re
 import sys
 import threading
 import time
+import urllib.parse
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -76,19 +77,31 @@ def _run_artifact_suffix(env: dict[str, str] | os._Environ[str] = os.environ) ->
 # server/discover advertises, what a modern MCP-Protocol-Version header is checked
 # against, and what a -32022 rejection hands back in data.supported.
 MODERN_PROTOCOL_VERSION = "2026-07-28"
-SUPPORTED_PROTOCOL_VERSIONS = [MODERN_PROTOCOL_VERSION, "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+SUPPORTED_PROTOCOL_VERSIONS = [MODERN_PROTOCOL_VERSION, "2025-11-25"]
+# The request metadata every 2026-07-28 request carries in params._meta: protocolVersion and
+# clientCapabilities are REQUIRED (missing either is 400 + -32602), clientInfo is a SHOULD.
+MODERN_REQUEST_META = {
+    "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSION,
+    "io.modelcontextprotocol/clientCapabilities": {},
+    "io.modelcontextprotocol/clientInfo": {"name": "hubitat-e2e", "version": "1.0"},
+}
 
-# Mirrors initializeProtocolVersions() / defaultProtocolVersion(): the handshake negotiates
-# every supported revision OLDER than the modern era (2026-07-28 or later). 2026-07-28 deleted
-# `initialize`, so a client that reaches it is legacy-era by construction and must never be handed
-# a version it cannot speak. Derived from the transport list above so the two cannot drift;
-# YYYY-MM-DD strings compare correctly as plain strings.
+
+def _with_modern_meta(params: dict | None) -> dict:
+    """A copy of params carrying the required modern _meta; keys a caller set win."""
+    out = dict(params or {})
+    out["_meta"] = {**MODERN_REQUEST_META, **(out.get("_meta") or {})}
+    return out
+
+# Mirrors initializeProtocolVersions() / defaultProtocolVersion(): the handshake negotiates the
+# supported legacy revision. 2026-07-28 deleted `initialize`, so a client that reaches it is
+# legacy-era by construction and must never be handed a version it cannot speak. Derived from the
+# transport list above so the two cannot drift; YYYY-MM-DD strings compare correctly as plain strings.
 INITIALIZE_PROTOCOL_VERSIONS = [v for v in SUPPORTED_PROTOCOL_VERSIONS if v < MODERN_PROTOCOL_VERSION]
 DEFAULT_PROTOCOL_VERSION = INITIALIZE_PROTOCOL_VERSIONS[0]
-# The revision the legacy_protocol group speaks on the wire. 2025-06-18 is the one that made
-# MCP-Protocol-Version REQUIRED on every POST, and it is what the shipping production clients
-# negotiate -- so it is the era gate's real-world case, not merely a supported one.
-LEGACY_PROTOCOL_VERSION = "2025-06-18"
+# The revision the legacy_protocol group speaks on the wire: the one legacy revision the server
+# still supports. Its clients send MCP-Protocol-Version on every request after the handshake.
+LEGACY_PROTOCOL_VERSION = "2025-11-25"
 
 MRTR_MIN_LOGICAL_SECONDS = 10.0
 MRTR_RELAY_LEG_CEILING_SECONDS = 9.5
@@ -653,8 +666,9 @@ class HubitatMcpClient:
         #   Cloud: https://cloud.hubitat.com/api/<UUID>/apps/<id>/mcp?access_token=...
         # In the cloud form, hub_url already includes /api/<UUID>/, so the
         # path under the app is just /apps/<id>/<endpoint> (no extra /api/).
-        # Detect cloud by the cloud.hubitat.com host marker and adjust.
-        if "cloud.hubitat.com" in self.hub_url:
+        # Detect cloud by the URL's host and adjust.
+        self.is_cloud = urllib.parse.urlparse(self.hub_url).hostname == "cloud.hubitat.com"
+        if self.is_cloud:
             self._app_path_prefix = f"{self.hub_url}/apps/{app_id}"
         else:
             self._app_path_prefix = f"{self.hub_url}/apps/api/{app_id}"
@@ -770,9 +784,8 @@ class HubitatMcpClient:
             "jsonrpc": "2.0",
             "id": self._request_id,
             "method": method,
+            "params": _with_modern_meta(params),
         }
-        if params is not None:
-            payload["params"] = params
 
         expected_headers = self._modern_headers(payload)
         if headers is None:
@@ -930,7 +943,7 @@ class HubitatMcpClient:
         """Use the stateless 2026-07-28 connection/capability entry point."""
         return self._send("server/discover")
 
-    def raw_request(self, payload: Any, headers: dict | None = None) -> requests.Response:
+    def raw_request(self, payload: Any, headers: dict | None = None, *, meta: bool = True) -> requests.Response:
         """POST a raw JSON-RPC body (single object, batch array, or notification)
         and return the raw requests.Response — no result-unwrapping, no
         error-raising. Retries transient 5xx/network flake like _send. Used by
@@ -942,9 +955,8 @@ class HubitatMcpClient:
         Omitting it derives the 2026-07-28 MCP-Protocol-Version / Mcp-Method /
         Mcp-Name headers from the single message. A batch therefore must provide its
         explicit modern routing headers. The cloud relay forwards these headers and
-        preserves the hub's status code, both probe-verified. Do NOT send an `Origin`
-        here: Origin handling is covered by the Spock matrix only, so the suite's own
-        hub connection can never depend on it.
+        preserves the hub's status code, both probe-verified. A single modern request gets
+        the required params._meta unless `meta=False` (the missing-metadata negative test).
         """
         if headers is None:
             assert isinstance(payload, dict), (
@@ -960,6 +972,9 @@ class HubitatMcpClient:
                 "raw E2E requests may use only 2026-07-28 or an unsupported-version "
                 "negative control; headerless and legacy revisions are forbidden"
             )
+        if (meta and isinstance(payload, dict) and payload.get("id") is not None
+                and headers.get("MCP-Protocol-Version") == MODERN_PROTOCOL_VERSION):
+            payload = {**payload, "params": _with_modern_meta(payload.get("params"))}
         time.sleep(REQUEST_GAP_SECONDS)   # same optional pacing as _send (see the limiter note there)
         last_exc: Exception | None = None
         for attempt in range(3):
@@ -1212,8 +1227,8 @@ class LegacyEraClient:
 
     Deliberately NOT a HubitatMcpClient subclass, and deliberately without any of its
     conveniences (gateway auto-routing, MRTR continuation, op timings, catalog maps).
-    The endpoint serves two eras and every currently shipping production client speaks
-    the legacy one, so the only way to keep proving that half of the contract is to put
+    The endpoint serves two eras and many shipping clients still speak the legacy
+    one (2025-11-25), so the only way to keep proving that half of the contract is to put
     the 2025 wire shape on the wire verbatim. Use it ONLY inside the legacy_protocol
     group -- the rest of the suite rides 2026-07-28 by contract (HubitatMcpClient._send
     asserts its own headers to keep it that way).
@@ -1224,8 +1239,8 @@ class LegacyEraClient:
         sent them would not be a legacy client, and the server must never require them
         of one.
       - MCP-Protocol-Version carries what `initialize` negotiated (REQUIRED on every POST
-        since 2025-06-18), which is never the modern revision. Before the handshake the
-        requests are headerless, which is what a pre-2025-06-18 client sends.
+        after the handshake), which is never the modern revision. Only the handshake itself
+        is headerless; the server refuses any other headerless request.
       - No params._meta protocol stamping.
       - Results are read VERBATIM and never expected to carry resultType: jsonRpcResult
         stamps it only on modern-era requests, because a legacy client parses an empty
@@ -4425,7 +4440,10 @@ class TestRunner:
                                       device_update_args(device_id, patch), f"{profile['path']} configuration edit")
             assert result.get("success") is True, f"Configuration edit failed: {result}"
             assert not result.get("errors"), f"Configuration edit reported success with rejected fields: {result}"
-            assert result.get("mrtr", {}).get("continued") is True, f"Device update bypassed MRTR: {result}"
+            # A fast update finishes in its first request and carries no continuation block;
+            # a continued one reports how it continued.
+            assert "mrtr" not in result or result["mrtr"].get("continued") is True, \
+                f"Device update reported a malformed continuation block: {result}"
             # Read back as requested: changed, or already that value before the save.
             changed = {row.get("property") for row in result.get("changes", [])} | set(result.get("unchanged", []))
             pane_fields = {"retryEnabled", "showOnHome", "defaultCurrentState"} & patch.keys()
@@ -5172,6 +5190,9 @@ class TestRunner:
 
     @test("virtual_device_lifecycle")
     def test_create_virtual_switch(self) -> None:
+        # Write ids already logged, so the records asserted below belong to this create alone.
+        prior_write_ids = {(e.get("details") or {}).get("writeId") for e in self.client.call_tool(
+            "hub_get_logs", {"mode": "mcp", "component": "write", "limit": 100}).get("entries", [])}
         cw = self._soft_write(
             lambda: self.client.call_tool("hub_manage_virtual_device", {
                 "action": "create",
@@ -5207,12 +5228,28 @@ class TestRunner:
                 self.created_device_dnis.append(found_dni)
         assert result.get("success") or result.get("id") or result.get("deviceId") or dni, \
             f"create virtual device failed: {result}"
-        assert result.get("mrtr", {}).get("continued") is True, f"Virtual-device creation bypassed MRTR: {result}"
-        # The first request reserves, claims and runs the write; a fast one completes there,
-        # so a client that never echoes requestState still gets the result.
+        # The first request reserves, claims and runs the write; a fast one completes there with
+        # the tool's own result and no continuation block, so a client that never echoes
+        # requestState still gets it.
+        assert "mrtr" not in result, f"a one-request create must carry no continuation block: {result}"
         assert create_rounds == 0, (
             "a fast virtual-device create should complete in its first request, saw "
             f"{create_rounds} continuation round(s)")
+        # A modern write that finished in one request is still on record for a client that lost
+        # the response: in recentWrites, and as a started/finished pair in the write log.
+        info = self.client.call_tool("hub_get_info", {})
+        rows = [r for r in info.get("recentWrites") or [] if r.get("tool") == "hub_manage_virtual_device"
+                and str(r.get("deviceId")) == str(self.virtual_switch_id)]
+        assert rows and rows[0].get("status") == "finished", f"recentWrites lacks the finished create: {info.get('recentWrites')}"
+        logs = self.client.call_tool("hub_get_logs", {"mode": "mcp", "component": "write", "limit": 100})
+        records = [e.get("details") or {} for e in logs.get("entries", [])
+                   if (e.get("details") or {}).get("tool") == "hub_manage_virtual_device"
+                   and (e.get("details") or {}).get("writeId") not in prior_write_ids]
+        finished = [d for d in records if d.get("phase") == "finished" and d.get("transport") == "modern"]
+        assert finished and finished[-1].get("outcome") == "completed", \
+            f"the modern create left no completed write record: {records}"
+        assert any(d.get("phase") == "started" and d.get("writeId") == finished[-1].get("writeId") for d in records), \
+            f"the finished modern write record has no started record with the same writeId: {records}"
 
     def _native_device_command(self, args: dict) -> dict:
         result = self.client.call_tool("hub_call_device_command", args)
@@ -8930,16 +8967,25 @@ def updated() {}
 
     @test("native_apps")
     def test_clone_stage_disabled(self) -> None:
-        # Clone and import can stage the copy disabled; the source stays enabled.
+        # Clone and import can stage the copy disabled; the source stays enabled. An unnamed clone of a paused
+        # rule keeps the source's name, with one (Paused) tag.
         source, _ = self._rm_rule("StageSrc", [native_log("stage source")])
         copies = []
+
+        def label(app: Any) -> str:
+            return self.client.call_tool("hub_get_app_config", {"appId": app})["app"]["label"]
         try:
+            paused = self.client.call_tool("hub_call_rule", {"ruleId": source, "action": "pause"})
+            assert paused.get("success") is True, paused
             clone = self.client.call_tool("hub_clone_native_app", {
-                "appId": source, "newName": f"{PREFIX}StagedClone_{_run_artifact_suffix()}", "stageDisabled": True, "confirm": True})
+                "appId": source, "stageDisabled": True, "confirm": True})
             if clone.get("newAppId"):
                 copies.append(str(clone["newAppId"]))
                 self.created_native_app_ids.append(copies[-1])
             assert clone.get("success") is True and copies[-1] in map(str, clone.get("stagedDisabled", [])), clone
+            assert "hub_call_rule(action='stop')" in clone.get("note", ""), f"the clone note does not say a stopped rule's copy runs: {clone}"
+            self._rm_wait(lambda: label(source).count("(Paused)") == 1 and label(copies[0]) == label(source),
+                          what="the unnamed clone's name")
             exported = self.client.call_tool("hub_export_native_app", {"appId": source})
             assert exported.get("success") is True and exported.get("jsonContent"), exported
             imported = self.client.call_tool("hub_import_native_app", {
@@ -8969,6 +9015,10 @@ def updated() {}
             failed = [r for r in rows if r.get("success") is not True]
             assert result.get("success") is (not failed), result
             assert sorted(str(r["ruleId"]) for r in failed) == sorted(map(str, result.get("failedRuleIds", []))), result
+            # The suite's client speaks 2026-07-28, where a batch that outruns one request continues by
+            # itself and never hands its remainder back. Two rules usually fit one request; the rounds say.
+            assert "remainingRuleIds" not in result, f"a modern rule batch handed its remainder back: {result}"
+            print(f"    rule batch: rounds={self.client._last_continuation_rounds} mrtr={result.get('mrtr')}")
             for app_id in ids:
                 self._rm_wait(lambda app_id=app_id: self._rm_health(app_id).get("stopped") is True, what=f"rule {app_id} stopped")
         finally:
@@ -9734,7 +9784,18 @@ def updated() {}
     @test("native_apps")
     def test_set_rule_trigger_mutations(self) -> None:
         # Edit a trigger in place, refuse an unknown id, delete and re-add in one batch, stop a batch
-        # at its first invalid trigger, and bind a Conditional Trigger to a condition.
+        # at its first invalid trigger, and bind a Conditional Trigger to a condition. A rule whose only triggers
+        # register no subscription or job (End Point URLs, Private Boolean, Rule paused) still creates and updates.
+        for label, triggers in (("EndPoints", [native_change("trigger", capability=capability, fields=[])
+                                               for capability in ("Local End Point", "Cloud End Point")]),
+                                ("PBTrigger", [native_change("trigger", capability="Private Boolean",
+                                                             fields=[native_field("tstate#", "enum", "true")])]),
+                                ("RPTrigger", [native_change("trigger", capability="Rule paused", fields=[])])):
+            unsubscribed, _ = self._rm_rule(label, triggers)
+            try:
+                self._rm_update(unsubscribed, [native_log("no subscription")])
+            finally:
+                self._delete_native(unsubscribed)
         switch = self._ensure_perm_fixture("switch_a")
         # A log action: under deferred deletes the rule outlives the test, still triggered by the shared switch.
         app_id, created = self._rm_rule("TrigMut", [self._rm_switch_trigger(switch), native_log("trigger mutations")])
@@ -11240,11 +11301,36 @@ def updated() {}
             assert [v for k, v in values.items() if k.startswith("onOffSwitch.")] == [[str(replacement)]], values
         finally:
             self._delete_native(app_id)
+        # A deleted rule whose trigger device is gone too comes back by settings replay, which says why the exact
+        # copy was not used; the rule was stopped or paused when it was backed up, so the recreated rule is too.
+        for action, flag in (("stop", "stopped"), ("pause", "paused")):
+            trigger, trigger_dni, _ = self._rm_disposable_switch(f"Restore{flag}")
+            rule_id, _ = self._rm_rule(f"Restore{flag}Rule", [self._rm_switch_trigger(trigger), native_log(f"{flag} restore")])
+            recreated = None
+            try:
+                toggled = self.client.call_tool("hub_call_rule", {"ruleId": rule_id, "action": action})
+                assert toggled.get("success") is True, toggled
+                self._rm_wait(lambda rid=rule_id, f=flag: self._rm_health(rid).get(f) is True, what=f"{flag} before the delete")
+                deleted = self.client.call_tool("hub_delete_native_app", {"appId": rule_id, "force": True, "confirm": True})
+                assert deleted.get("success") is True, deleted
+                self._untrack_native_app(rule_id)
+                self._rm_delete_device(trigger_dni)
+                restored = self.client.call_tool_result("hub_restore_backup", {
+                    "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True})
+                recreated = restored.get("ruleId")
+                if recreated:
+                    self.created_native_app_ids.append(str(recreated))
+                assert restored.get("restoredVia") == "settingsReplay" and restored.get("nativeImportSkipped"), restored
+                assert f"{action} it now" not in restored.get("note", ""), restored
+                assert self._rm_health(recreated).get(flag) is True, f"the replayed copy of a {flag} rule runs"
+            finally:
+                self._delete_native(recreated or rule_id)
 
     @test("native_apps")
     def test_rm_rule_restore_brings_back_a_removed_trigger(self) -> None:
         # In place, a deleted trigger comes back; as a copy (preserveRuleId false) the backup builds a
-        # new rule; a repeated restore reports the copy it already made.
+        # new rule; a repeated restore reports the copy it already made. The rule is stopped when it is
+        # backed up, so the copy is stopped too.
         switch = self._ensure_perm_fixture("switch_a")
         app_id, created = self._rm_rule("RestoreTrigger", [self._rm_switch_trigger(switch, "on"), self._rm_switch_trigger(switch, "off"),
                                                           native_log("trigger recovery")])
@@ -11255,6 +11341,8 @@ def updated() {}
             self._rm_refuse(app_id, [self._rm_switch_condition(switch), native_change("required", tokens=["999999"])])
             assert self._native_rule_document(app_id)["triggers"] == created["triggers"] \
                 and not self._native_rule_document(app_id).get("conditions"), "a refused batch wrote a row"
+            stopped = self.client.call_tool("hub_call_rule", {"ruleId": app_id, "action": "stop"})
+            assert stopped.get("success") is True, stopped
             removed = self._rm_update(app_id, [native_delete("trigger", max(created["triggers"], key=int))])
             # Rule Machine's row counter does not step back when its highest row is deleted, so a new
             # condition takes the next id after the deleted trigger, never the deleted trigger's own.
@@ -11270,9 +11358,15 @@ def updated() {}
             copy_id = str(copied["ruleId"])
             self._untrack_native_app(app_id)
             self.created_native_app_ids.append(copy_id)
-            assert len(self._native_rule_document(copy_id)["triggers"]) == 2
+            doc = self._native_rule_document(copy_id)
+            assert len(doc["triggers"]) == 2 and doc["health"]["stopped"] is True and doc["health"]["eventSubscriptionCount"] == 0, doc
             again = self._rm_restore(key)
             assert again.get("alreadyRestored") is True and str(again.get("ruleId")) == copy_id, again
+            # Once the copy runs, a repeated restore no longer reports the stopped rule as restored.
+            started = self.client.call_tool("hub_call_rule", {"ruleId": copy_id, "action": "start"})
+            assert started.get("success") is True, started
+            again = self._rm_restore(key, refused=True)
+            assert again.get("alreadyRestored") is True and "not confirmed stopped" in again.get("error", ""), again
         finally:
             self._delete_native(copy_id or app_id)
 
@@ -11329,14 +11423,21 @@ def updated() {}
     @test("native_apps")
     def test_rm_rule_restore_of_a_deleted_rule_uses_the_exact_copy(self) -> None:
         # Deleting a rule captures it; restoring that backup imports it as a new rule with its rows and settings.
-        # A Set Variable Token action's position (valToken) is no credential, so the copy brings it back.
+        # A Set Variable Token action's position (valToken) is no credential, so the copy brings it back. A paused
+        # rule's label tag makes the App Cloner ask for a file name, so this covers that prompt too.
         switch = self._ensure_perm_fixture("switch_a")
         names = self._ensure_perm_variables("sv_string", "sv_str_src")
-        app_id, _ = self._rm_rule("RestoreDeleted", [self._rm_switch_trigger(switch), native_log("deleted-rule marker"),
+        app_id, created = self._rm_rule("RestoreDeleted", [self._rm_switch_condition(switch), self._rm_switch_trigger(switch),
+            native_change("required", tokens=["1"]), native_log("deleted-rule marker"),
             native_change("action", type="modeActs", subtype="getSetVariable", fields=[
                 native_field("xVarV.#", "enum", names["sv_string"]), native_field("valStringOp.#", "enum", "Token"),
                 native_field("uVar2.#", "bool", True), native_field("xVar2.#", "enum", names["sv_str_src"]),
                 native_field("valDelim.#", "text", ","), native_field("valToken.#", "number", 2)])])
+        paused = self.client.call_tool("hub_call_rule", {"ruleId": app_id, "action": "pause"})
+        assert paused.get("success") is True, paused
+        self._rm_wait(lambda: self._rm_health(app_id).get("paused") is True, what="paused before the export")
+        exported = self.client.call_tool("hub_export_native_app", {"appId": app_id})
+        assert exported.get("success") is True and str(app_id) in json.loads(exported["jsonContent"])["appData"], exported
         deleted = self.client.call_tool("hub_delete_native_app", {"appId": app_id, "force": True, "confirm": True})
         assert deleted.get("success") is True, deleted
         self._untrack_native_app(app_id)
@@ -11368,7 +11469,13 @@ def updated() {}
             assert copy_values["logmsg." + log_id] == "deleted-rule marker"
             self._rm_assert_stored(copy_values, token_id, {"valStringOp": "Token", "valToken": 2})
             assert "valToken" not in json.dumps(restored.get("passwordsToReenter") or []), restored
-            assert doc["health"]["broken"] is False, doc
+            assert doc["health"]["broken"] is False and doc["health"]["paused"] is True, doc
+            def copy_label() -> str:
+                return self.client.call_tool("hub_get_app_config", {"appId": copy_id})["app"]["label"]
+            self._rm_wait(lambda: "(Paused)" in copy_label(), what="the copy's (Paused) tag")
+            label = copy_label()
+            assert label.count("(Paused)") == 1, f"the copy's name repeats Rule Machine's status tag: {label}"
+            assert doc["expressions"] == created["expressions"], (created["expressions"], doc["expressions"])
         finally:
             if copy_id:
                 self._delete_native(copy_id)
@@ -11963,6 +12070,53 @@ def updated() {}
             self._assert_rule_healthy(app_id)
         finally:
             self._delete_native(app_id)
+        self._mrtr_device_batch_continues()
+
+    def _mrtr_device_batch_continues(self) -> None:
+        """A device-command batch slower than one request continues by itself and sends each entry once.
+
+        A throwaway driver pauses 2.5 s per command, so four commands outrun one cloud request: the
+        batch pauses with its untried tail and continues through requestState. On a transport with
+        no request budget it runs in one request; the outcome is the same either way.
+        """
+        name = "Deadman Test Target Slow Switch"  # the prefix every purge sweeps, should cleanup not run
+        driver = self.client.call_tool("hub_manage_code", {"tool": "hub_create_driver", "args": {"confirm": True, "source":
+            f'metadata {{ definition(name: "{name}", namespace: "mcptest", author: "ci") {{ capability "Switch" }} }}\n'
+            'def on() { pauseExecution(2500); sendEvent(name: "switch", value: "on") }\n'
+            'def off() { pauseExecution(2500); sendEvent(name: "switch", value: "off") }\n'}})
+        assert driver.get("driverId"), f"creating the slow driver failed: {driver}"
+        dni = ""
+        try:
+            made = self.client.call_tool("hub_manage_virtual_device", {
+                "action": "create", "customDriver": {"namespace": "mcptest", "name": name},
+                "deviceLabel": f"{PREFIX}SlowSwitch", "confirm": True}).get("device") or {}
+            dni = str(made.get("deviceNetworkId") or "")
+            assert made.get("id") and dni, f"could not create the slow device: {made}"
+            commands = [{"deviceId": str(made["id"]), "command": c} for c in ("on", "off", "on", "off")]
+            result = self.client.call_tool("hub_call_device_command", {"commands": commands})
+            rounds = self.client._last_continuation_rounds
+            print(f"    device batch continuation: rounds={rounds} mrtr={result.get('mrtr')}")
+            assert result.get("success") is True and result.get("sentCount") == 4, f"the slow batch did not send all four: {result}"
+            assert [r.get("command") for r in result.get("results") or []] == ["on", "off", "on", "off"], result
+            assert "remainingCommands" not in result and "stoppedEarly" not in result, \
+                f"a modern batch must never hand its remainder back: {result}"
+            if self.client.is_cloud:
+                assert rounds >= 1 and (result.get("mrtr") or {}).get("continued") is True, \
+                    f"a 10 s batch over the relay should have continued: rounds={rounds} {result}"
+        finally:
+            # Best effort: a failed delete is reported, not raised, so it never replaces the result.
+            cleanup = [("hub_manage_code", {"tool": "hub_delete_item", "args": {
+                "type": "driver", "itemId": driver["driverId"], "confirm": True}})]
+            if dni:
+                cleanup.insert(0, ("hub_manage_virtual_device", {"action": "delete", "deviceNetworkId": dni, "confirm": True}))
+            for tool, args in cleanup:
+                try:
+                    res = self.client.call_tool_result(tool, args)
+                except (McpError, requests.RequestException) as exc:
+                    print(f"  [WARN] slow-switch fixture cleanup: {tool} failed: {exc}")
+                    continue
+                if isinstance(res, dict) and res.get("success") is False:
+                    print(f"  [WARN] slow-switch fixture cleanup: {tool} failed: {res.get('error')}")
 
 
     # ---- tests that keep their OWN rule (create/delete/lifecycle contracts) ----
@@ -13851,6 +14005,8 @@ def updated() {}
             triggers = disabled_rows(read("selectTriggers"))
             assert len(triggers) == 1 and "turns on" in triggers[0], \
                 f"selectTriggers should list exactly the disabled trigger, not its legend: {triggers}"
+            # With its only trigger disabled the rule has no subscription, and an edit still succeeds.
+            self._rm_update(app_id, [native_log("disabled trigger edit")])
         finally:
             self._delete_native(app_id)
 
@@ -15895,6 +16051,16 @@ def updated() {}
         assert src.get("chunkLength", 0) <= 30000 and src.get("hasMore") is True \
             and src.get("totalLength", 0) > 30000, \
             f"hub_get_source default chunk: {({k: src.get(k) for k in ('chunkLength', 'hasMore', 'totalLength')})}"
+        # The hub answers success with no source for built-in code and for an app ID that does not exist, and HTTP 500
+        # for a driver ID that does not exist.
+        types = self.client.call_tool("hub_list_apps", {"scope": "types", "nameFilter": "Rule Machine"})
+        built_in = next(a for a in types.get("apps") or [] if a.get("isBuiltIn"))
+        for code_type, code_id, expected, recovery in (("app", built_in["id"], "built-in", "isBuiltIn=false"),
+                                                       ("app", 999999, "was found", "hub_list_apps"),
+                                                       ("driver", 999999, "No driver code with ID 999999 was found", "hub_list_drivers")):
+            refused = self.client.call_tool_failure("hub_get_source", {"type": code_type, "id": str(code_id)})
+            assert refused.get("success") is False and expected in refused.get("error", "") \
+                and recovery in refused.get("note", ""), refused
         name = f"{PREFIX}chunk.txt"
         try:
             wr = self.client.call_tool("hub_manage_files", {"tool": "hub_write_file", "args": {
@@ -18117,7 +18283,7 @@ def updated() {}
         The suite runs with the cap OFF (main() pins maxConcurrentWrites=0), so this is the
         ONLY place it is exercised live. Cap 1 + one slow bulk variable create saturates it,
         and the second write must be refused BEFORE dispatch -- the refusal is what proves
-        the lease was taken, since nothing else on the wire reports an in-flight write.
+        the slot was held, since nothing else on the wire reports an in-flight write.
         Probes start after a head start and then fire every 0.1 s, each from its own client
         instance, so one slow relay round trip cannot leave the holder's window unprobed. A probe
         refused by another probe (the refusal names hub_set_variable) is ignored; only a refusal
@@ -18278,9 +18444,9 @@ def updated() {}
             active = refusal.get("active") or []
             assert [a.get("tool") for a in active] == ["hub_create_variable"], \
                 f"refusal did not name the in-flight tool: {refusal}"
-            # transport is stamped from the request era, so this also proves the refused call
-            # was accounted to the modern transport the suite speaks -- not to a default.
-            assert active[0].get("transport") == "modern", f"refusal transport mismatch: {refusal}"
+            # A modern write holds its slot through its continuation record, so this also proves
+            # the holder was accounted to the modern path the suite speaks, not a legacy lease.
+            assert active[0].get("transport") == "mrtr", f"refusal transport mismatch: {refusal}"
             assert isinstance(active[0].get("startedAt"), int), \
                 f"refusal did not carry the in-flight write's start time: {refusal}"
             assert "maxConcurrentWrites" in (refusal.get("note") or ""), \
@@ -18462,8 +18628,10 @@ def updated() {}
             except McpToolError as exc:
                 assert f"is not enabled for client '{label}'" in str(exc), str(exc)
 
-            bearer = requests.post(client.endpoint, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
-                                   headers={"Authorization": f"Bearer {token}"}, timeout=30)
+            bearer = requests.post(client.endpoint, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list",
+                                                          "params": _with_modern_meta({})},
+                                   headers={"Authorization": f"Bearer {token}", "MCP-Protocol-Version": MODERN_PROTOCOL_VERSION,
+                                            "Mcp-Method": "tools/list"}, timeout=30)
             assert bearer.status_code == 200, f"Bearer client token: HTTP {bearer.status_code}"
             assert {tool["name"] for tool in bearer.json()["result"]["tools"]} == names
 
@@ -18579,7 +18747,7 @@ def updated() {}
     @test("developer_mode")
     def test_t221_update_mcp_settings_ui_only_rejection(self) -> None:
         """T221: refuses the UI-only settings, and writes any other setting the app's pages show."""
-        for key, value in (("enableWrite", False), ("enforceOriginValidation", False)):
+        for key, value in (("enableWrite", False), ("additionalAllowedOrigins", "evil.example")):
             try:
                 self.client.call_tool("hub_manage_mcp", {
                     "tool": "hub_update_mcp_settings",
@@ -20620,9 +20788,8 @@ def updated() {}
     # and preserves the hub's status code, so the HTTP-status half of the contract is only
     # provable here.
     #
-    # Origin validation is deliberately NOT exercised here in any form: sending an Origin
-    # header to the test hub risks the suite's own connection to it, so that contract lives
-    # entirely in the Spock matrix.)
+    # Origin: one request with a foreign Origin proves the live 403. No other request sends an
+    # Origin, so the suite's own connection never depends on the check.)
     # -----------------------------------------------------------------------
 
     @test("protocol")
@@ -20715,10 +20882,17 @@ def updated() {}
         assert "wrapper" in client, f"every identity must carry a wrapper verdict: {client!r}"
         assert client["wrapper"] is False, \
             f"the probe name is not a stdio-to-HTTP bridge and must not be flagged: {client!r}"
-        # Identity is read from the request in hand and nothing is kept, so an ordinary call
-        # that declares no clientInfo names nobody -- it cannot inherit the probe's name, and
-        # there is no history for it to fall back on either.
-        info2 = self.client.call_tool("hub_get_info", {})
+        # Identity is read from the request in hand and nothing is kept, so a call that declares
+        # no clientInfo (it is only a SHOULD) names nobody -- it cannot inherit the probe's name,
+        # and there is no history for it to fall back on either.
+        resp2 = self.client.raw_request({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "hub_get_info", "arguments": {}, "_meta": {
+                "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSION,
+                "io.modelcontextprotocol/clientCapabilities": {}}},
+        }, meta=False)
+        assert resp2.status_code == 200, f"a request without clientInfo must be served: {resp2.text[:300]!r}"
+        info2 = json.loads(resp2.json()["result"]["content"][0]["text"])
         client2 = (info2.get("mcpClient") or {}).get("client") or {}
         assert client2.get("name") is None, \
             f"a request without clientInfo must name nobody: {client2!r}"
@@ -20766,6 +20940,23 @@ def updated() {}
         assert err.get("code") == -32020, f"Expected -32020 HeaderMismatch, got: {str(resp.json())[:300]}"
         assert "Mcp-Method" in err.get("message", ""), \
             f"the message must name the offending header: {err.get('message')!r}"
+
+        # Every modern request carries params._meta protocolVersion + clientCapabilities:
+        # without them it is malformed, 400 + -32602, and never dispatched.
+        bare = self.client.raw_request(
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            headers={"MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/list"}, meta=False)
+        assert bare.status_code == 400 and (bare.json().get("error") or {}).get("code") == -32602, \
+            f"a modern request without _meta must be 400 + -32602: {bare.status_code} {bare.text[:300]!r}"
+
+        # A present Origin naming no known identity is refused with 403 (DNS-rebinding guard).
+        # Only this request is refused: the suite's own requests send no Origin.
+        foreign = self.client.raw_request(
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}},
+            headers={"MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/list",
+                     "Origin": "https://e2e-foreign-origin.invalid"})
+        assert foreign.status_code == 403, \
+            f"a foreign Origin must be refused with 403: {foreign.status_code} {foreign.text[:300]!r}"
 
     @test("protocol")
     def test_modern_tools_call_requires_matching_mcp_name(self) -> None:
@@ -20865,6 +21056,13 @@ def updated() {}
         assert data.get("requested") == "2099-01-01", f"data.requested wrong: {data!r}"
         assert data.get("supported") == SUPPORTED_PROTOCOL_VERSIONS, \
             f"data.supported must be the live supported list {SUPPORTED_PROTOCOL_VERSIONS}, got: {data.get('supported')!r}"
+        # The revisions before 2025-11-25 are no longer served either.
+        dropped = self.client.raw_request(
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            headers={"MCP-Protocol-Version": "2025-06-18", "Mcp-Method": "tools/list"},
+        )
+        assert dropped.status_code == 400 and (dropped.json().get("error") or {}).get("code") == -32022, \
+            f"2025-06-18 must be refused as unsupported: {dropped.status_code} {dropped.text[:300]!r}"
 
     @test("protocol")
     def test_modern_unknown_method_returns_404(self) -> None:
@@ -21023,7 +21221,7 @@ def updated() {}
         resp = self.client.session.post(
             self.client.endpoint,
             headers={"Authorization": f"Bearer {self.client.access_token}", **modern_headers},
-            json={"jsonrpc": "2.0", "id": 1, "method": "server/discover"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": _with_modern_meta({})},
             timeout=60,
         )
         assert resp.status_code == 200, \
@@ -21039,7 +21237,7 @@ def updated() {}
             self.client.endpoint,
             headers={"Authorization": "Bearer 00000000-dead-beef-0000-000000000000",
                      **modern_headers},
-            json={"jsonrpc": "2.0", "id": 2, "method": "server/discover"},
+            json={"jsonrpc": "2.0", "id": 2, "method": "server/discover", "params": _with_modern_meta({})},
             timeout=60,
         )
         assert bad.status_code != 200, \
@@ -21048,9 +21246,9 @@ def updated() {}
     # -----------------------------------------------------------------------
     # GROUP 14: legacy_protocol (the OTHER era, over the live relay).
     #
-    # Every test above rides 2026-07-28, but every currently shipping production client
-    # speaks the LEGACY era: it negotiates 2025-06-18 / 2025-11-25 through `initialize`
-    # and sends MCP-Protocol-Version with NO Mcp-Method / Mcp-Name. The endpoint splits
+    # Every test above rides 2026-07-28, but many shipping clients still speak the LEGACY
+    # era: they negotiate 2025-11-25 through `initialize` and send MCP-Protocol-Version with
+    # NO Mcp-Method / Mcp-Name. The endpoint splits
     # the eras on that header's VALUE, never its presence -- reading presence as "modern"
     # would 400 every one of those clients -- and the legacy branch has its own dispatcher
     # (handleToolsCallLegacy) with its own write-lease accounting. None of it is reachable
@@ -21139,6 +21337,25 @@ def updated() {}
         assert capped.get("protocolVersion") == DEFAULT_PROTOCOL_VERSION, \
             (f"initialize must negotiate {MODERN_PROTOCOL_VERSION} DOWN to "
              f"{DEFAULT_PROTOCOL_VERSION}, got {capped.get('protocolVersion')!r}")
+        # A dropped revision negotiates to the one legacy revision still served.
+        dropped = legacy.initialize("2025-06-18")
+        assert dropped.get("protocolVersion") == LEGACY_PROTOCOL_VERSION, \
+            f"initialize must negotiate 2025-06-18 to {LEGACY_PROTOCOL_VERSION}: {dropped.get('protocolVersion')!r}"
+
+        # Only the handshake runs without a version header: a headerless tools/call never
+        # selects legacy execution, and a legacy header over a body that declares the modern
+        # revision is refused rather than run as legacy.
+        call = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "hub_get_info", "arguments": {}}}
+        headerless = LegacyEraClient(self.client, verbose=self.verbose)
+        conflicting = LegacyEraClient(self.client, verbose=self.verbose)
+        conflicting.protocol_version = LEGACY_PROTOCOL_VERSION
+        for label, probe, body in (
+                ("headerless tools/call", headerless, call),
+                ("legacy header + modern _meta", conflicting,
+                 {**call, "params": _with_modern_meta(call["params"])})):
+            resp = probe._post(body, replay_safe=True)
+            assert resp.status_code == 400 and (resp.json().get("error") or {}).get("code") == -32020, \
+                f"{label} must be refused with 400 + -32020: {resp.status_code} {resp.text[:300]!r}"
 
     @test("legacy_protocol")
     def test_legacy_read_carries_no_result_type(self) -> None:
@@ -21249,8 +21466,7 @@ def updated() {}
         takes. The lease brackets executeTool in a try/finally and is classified from the
         LEAF tool (hence the gateway envelope here, which is what a real gateway-mode
         client sends), so a mis-classification or a lease that is never released surfaces
-        here as a refused, failed, or hung write. Every write a shipping client makes
-        today goes down this path -- the modern MRTR dispatcher never runs for them.
+        here as a refused, failed, or hung write.
         """
         legacy = LegacyEraClient(self.client, verbose=self.verbose)
         init = legacy.initialize(LEGACY_PROTOCOL_VERSION)
@@ -21260,6 +21476,16 @@ def updated() {}
         assert "hub_get_logs" in instructions and "component='write'" in instructions \
             and "recentWrites" not in instructions, \
             f"legacy initialize instructions must point at the write log, not recentWrites: {instructions}"
+        # requestState belongs to 2026-07-28: a legacy request that carries one is refused, never run.
+        try:
+            legacy.rpc("tools/call", {"name": "hub_manage_variables", "requestState": "mrtr-not-a-legacy-thing",
+                                      "arguments": {"tool": "hub_get_variable", "args": {"name": "x"}}})
+        except McpError as exc:
+            refusal = exc.rpc_error or {}
+            assert refusal.get("code") == -32602 and "requestState requires MCP-Protocol-Version" in str(refusal.get("message")), \
+                f"wrong refusal for a legacy request carrying requestState: {refusal}"
+        else:
+            raise AssertionError("a legacy request carrying requestState was served")
         # Per-attempt nonce: a 504 re-run of this test must not match the earlier attempt's write records.
         var_name = f"{PREFIX}LegacyVar_{_run_artifact_suffix()}_{time.time_ns()}"
 
@@ -22564,6 +22790,16 @@ def main() -> None:
     assert _cap_res.get("success") is True, \
         f"could not disable the global write cap for the run: {_cap_res}"
     print("Write cap: maxConcurrentWrites=0 for the suite (the cap test sets and restores its own)\n")
+
+    # A LAN transport has no time budget by default, so a hub reached over the LAN would run every
+    # call in one request and never continue, while the relay lanes pace at 6 s. Pin the LAN budget
+    # to the relay's for the run so a LAN run continues the same way and its per-leg limits hold.
+    # The cloud transport ignores it. Left set at the end, like the cap above.
+    _budget_res = client.call_tool("hub_manage_mcp", {
+        "tool": "hub_update_mcp_settings",
+        "args": {"settings": {"lanBudgetMs": 6000}, "confirm": True}})
+    assert _budget_res.get("success") is True, f"could not pin the LAN time budget for the run: {_budget_res}"
+    print("LAN time budget: lanBudgetMs=6000 for the suite (matches the cloud relay's)\n")
 
     # Credential masking ON (its default) for the run, so a run that stopped inside the one test that
     # turns it off cannot fail the next run's masking assertions.

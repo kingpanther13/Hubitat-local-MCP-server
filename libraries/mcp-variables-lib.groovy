@@ -1193,128 +1193,131 @@ private String _hubVarsRenameDone(Map rule, String oldName, String newName) {
 }
 
 def toolSetVariable(Map args) {
-    args = args ?: [:]
-    def name = args.name
-    if (name == null || name.toString().trim() == "") {
-        throw new IllegalArgumentException("name is required")
-    }
-    // A `value` key that is PRESENT (even null) is a value write -- omitting the key entirely is the
-    // only way to skip the value leg. This preserves the legacy "set a rule_engine var to null" path
-    // while still letting meshShared stand alone.
-    boolean hasValue = args.containsKey("value")
-    boolean hasMeshShared = args.containsKey("meshShared")
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        args = args ?: [:]
+        def name = args.name
+        if (name == null || name.toString().trim() == "") {
+            throw new IllegalArgumentException("name is required")
+        }
+        // A `value` key that is PRESENT (even null) is a value write -- omitting the key entirely is the
+        // only way to skip the value leg. This preserves the legacy "set a rule_engine var to null" path
+        // while still letting meshShared stand alone.
+        boolean hasValue = args.containsKey("value")
+        boolean hasMeshShared = args.containsKey("meshShared")
 
-    // VALIDATION FIRST -- everything below throws before any hub call / state write, so a rejected
-    // call can be corrected and retried without a half-applied change.
-    if (args.containsKey("force")) {
-        if (!args.containsKey("newName")) throw new IllegalArgumentException("force applies only to a rename (newName); drop it from this call.")
-        if (!(args.force instanceof Boolean)) throw new IllegalArgumentException("force must be a boolean (true or false), got: ${args.force}")
-    }
-    if (args.containsKey("newName")) {
-        if (hasValue || hasMeshShared || args.containsKey("increment")) {
-            throw new IllegalArgumentException("newName runs on its own; send value, increment or meshShared on a separate call.")
+        // VALIDATION FIRST -- everything below throws before any hub call / state write, so a rejected
+        // call can be corrected and retried without a half-applied change.
+        if (args.containsKey("force")) {
+            if (!args.containsKey("newName")) throw new IllegalArgumentException("force applies only to a rename (newName); drop it from this call.")
+            if (!(args.force instanceof Boolean)) throw new IllegalArgumentException("force must be a boolean (true or false), got: ${args.force}")
         }
-        return _renameHubVariable(name.toString(), args.newName, args.force == true)
-    }
-    if (args.containsKey("increment")) {
-        if (hasValue || hasMeshShared) throw new IllegalArgumentException("increment runs on its own; send value or meshShared on a separate call.")
-        return _incrementHubVariable(name.toString(), args.increment)
-    }
-    if (!hasValue && !hasMeshShared) {
-        throw new IllegalArgumentException("Provide value, meshShared, or both (or increment or newName on its own).")
-    }
-    if (hasMeshShared && !(args.meshShared instanceof Boolean)) {
-        throw new IllegalArgumentException("meshShared must be a boolean (true or false), got: ${args.meshShared}")
-    }
-    // Hub Mesh sharing applies only to HUB variables -- reject it on a rule-only var up front (before
-    // the value leg runs), so meshShared never silently no-ops against a rule_engine variable. A THROW
-    // from getGlobalVar is transient/unknown, NOT proof the name is not a hub variable -- distinguish it
-    // from a genuine null so a lookup blip does not misreport the variable as absent.
-    if (hasMeshShared) {
-        def hv = null
-        boolean lookupThrew = false
-        String lookupErr = null
-        try { hv = getGlobalVar(name) } catch (Exception e) {
-            lookupThrew = true
-            lookupErr = e.message ?: e.toString()
-            mcpLog("debug", "hub-vars", "hub_set_variable: getGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
+        if (args.containsKey("newName")) {
+            if (hasValue || hasMeshShared || args.containsKey("increment")) {
+                throw new IllegalArgumentException("newName runs on its own; send value, increment or meshShared on a separate call.")
+            }
+            return _renameHubVariable(name.toString(), args.newName, args.force == true)
         }
-        if (lookupThrew) {
-            throw new IllegalArgumentException(
-                "Unable to verify whether '${name}' is a hub variable (getGlobalVar errored: ${lookupErr}). " +
-                "Retry, or drop meshShared.")
+        if (args.containsKey("increment")) {
+            if (hasValue || hasMeshShared) throw new IllegalArgumentException("increment runs on its own; send value or meshShared on a separate call.")
+            return _incrementHubVariable(name.toString(), args.increment)
         }
-        if (hv == null) {
-            throw new IllegalArgumentException(
-                "meshShared applies only to hub variables; '${name}' is not a hub variable. " +
-                "Create it with hub_create_variable first, or drop meshShared.")
+        if (!hasValue && !hasMeshShared) {
+            throw new IllegalArgumentException("Provide value, meshShared, or both (or increment or newName on its own).")
         }
-    }
+        if (hasMeshShared && !(args.meshShared instanceof Boolean)) {
+            throw new IllegalArgumentException("meshShared must be a boolean (true or false), got: ${args.meshShared}")
+        }
+        // Hub Mesh sharing applies only to HUB variables -- reject it on a rule-only var up front (before
+        // the value leg runs), so meshShared never silently no-ops against a rule_engine variable. A THROW
+        // from getGlobalVar is transient/unknown, NOT proof the name is not a hub variable -- distinguish it
+        // from a genuine null so a lookup blip does not misreport the variable as absent.
+        if (hasMeshShared) {
+            def hv = null
+            boolean lookupThrew = false
+            String lookupErr = null
+            try { hv = getGlobalVar(name) } catch (Exception e) {
+                lookupThrew = true
+                lookupErr = e.message ?: e.toString()
+                mcpLog("debug", "hub-vars", "hub_set_variable: getGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
+            }
+            if (lookupThrew) {
+                throw new IllegalArgumentException(
+                    "Unable to verify whether '${name}' is a hub variable (getGlobalVar errored: ${lookupErr}). " +
+                    "Retry, or drop meshShared.")
+            }
+            if (hv == null) {
+                throw new IllegalArgumentException(
+                    "meshShared applies only to hub variables; '${name}' is not a hub variable. " +
+                    "Create it with hub_create_variable first, or drop meshShared.")
+            }
+        }
 
-    def result = hasValue ? _setVariableValueLeg(name, args.value) : [success: true, name: name, source: "hub"]
-    if (result.success != true) return result
+        def result = hasValue ? _setVariableValueLeg(name, args.value) : [success: true, name: name, source: "hub"]
+        if (result.success != true) return result
 
-    if (hasMeshShared) {
-        boolean share = (args.meshShared == true)
-        // A throw is an UNKNOWN outcome (a read timeout can fire after the hub applied it), not proof the
-        // change did not happen -- capture it and let the sharedHubVariables read-back classify.
-        String meshThrew = null
-        try {
-            hubInternalGetEncoded("/hub2/${share ? 'addVarToMesh' : 'removeVarFromMesh'}/${_hubVarPathSegment(name)}")
-        } catch (Exception e) {
-            mcpLogError("variables", "hub_set_variable Hub Mesh ${share ? 'share' : 'unshare'} errored for '${name}'", e)
-            meshThrew = e.message ?: e.toString()
-        }
-        result.meshShared = share
-        // Read-back against sharedHubVariables (THIS hub's own state, so a readable disagreement is a real
-        // no-op, not lag). present: true/false readable, null unreadable.
-        def sharedNames = _meshSharedHubVarNames()
-        Boolean present = (sharedNames != null) ? sharedNames.contains(name.toString()) : null
-        String verb = share ? 'share' : 'unshare'
-        def valueLegNote = "The value leg${hasValue ? ' committed' : ' was not requested'}"
+        if (hasMeshShared) {
+            boolean share = (args.meshShared == true)
+            // A throw is an UNKNOWN outcome (a read timeout can fire after the hub applied it), not proof the
+            // change did not happen -- capture it and let the sharedHubVariables read-back classify.
+            String meshThrew = null
+            try {
+                hubInternalGetEncoded("/hub2/${share ? 'addVarToMesh' : 'removeVarFromMesh'}/${_hubVarPathSegment(name)}")
+            } catch (Exception e) {
+                mcpLogError("variables", "hub_set_variable Hub Mesh ${share ? 'share' : 'unshare'} errored for '${name}'", e)
+                meshThrew = e.message ?: e.toString()
+            }
+            result.meshShared = share
+            // Read-back against sharedHubVariables (THIS hub's own state, so a readable disagreement is a real
+            // no-op, not lag). present: true/false readable, null unreadable.
+            def sharedNames = _meshSharedHubVarNames()
+            Boolean present = (sharedNames != null) ? sharedNames.contains(name.toString()) : null
+            String verb = share ? 'share' : 'unshare'
+            def valueLegNote = "The value leg${hasValue ? ' committed' : ' was not requested'}"
 
-        if (meshThrew != null) {
-            if (present != null && present == share) {
-                // The call errored but the hub applied it anyway (timeout fired post-commit).
+            if (meshThrew != null) {
+                if (present != null && present == share) {
+                    // The call errored but the hub applied it anyway (timeout fired post-commit).
+                    result.meshShareConfirmed = true
+                    result.note = "The Hub Mesh ${verb} call errored (${meshThrew}) but the sharedHubVariables read-back confirms it applied."
+                } else if (present != null && present != share) {
+                    // Errored AND provably not applied -> a real failure.
+                    return [success: false, isError: true, name: name, meshShared: share, meshShareConfirmed: false,
+                            valueApplied: hasValue ? result.value : null,
+                            error: "Failed to ${verb} hub variable '${name}' over Hub Mesh: ${meshThrew}",
+                            note: "${valueLegNote}; the mesh ${verb} did not take (sharedHubVariables shows '${name}' is ${present ? 'still shared' : 'not shared'}). Retry, and verify Hub Mesh is enabled; read the state with hub_get_hub_mesh."]
+                } else {
+                    // Errored and unreadable -> UNKNOWN; may have applied, so do not claim it did not happen.
+                    return [success: false, isError: true, name: name, meshShared: share, meshShareConfirmed: null,
+                            valueApplied: hasValue ? result.value : null,
+                            error: "The Hub Mesh ${verb} of hub variable '${name}' errored: ${meshThrew}",
+                            note: "${valueLegNote}. The mesh ${verb} MAY have applied (a read timeout can fire after the hub commits) -- verify with hub_get_hub_mesh rather than assuming it failed. This is usually transient: Hub Mesh takes time to re-establish a peer connection after a peer reboots or updates."]
+                }
+            } else if (present == null) {
+                // No throw, but the read-back is unreadable -> warn-not-fail (confirmation unknown).
+                result.meshShareConfirmed = null
+                result.note = "Hub Mesh ${verb} was sent, but the sharedHubVariables list was unreadable so it could not be confirmed. Re-check with hub_get_hub_mesh."
+            } else if (present == share) {
                 result.meshShareConfirmed = true
-                result.note = "The Hub Mesh ${verb} call errored (${meshThrew}) but the sharedHubVariables read-back confirms it applied."
-            } else if (present != null && present != share) {
-                // Errored AND provably not applied -> a real failure.
+            } else {
+                // No throw, readable, and it DISAGREES with the request. This is this hub's own state, so a
+                // confirmed mismatch is a real failure (mirroring the link paths' confirmed no-op).
                 return [success: false, isError: true, name: name, meshShared: share, meshShareConfirmed: false,
                         valueApplied: hasValue ? result.value : null,
-                        error: "Failed to ${verb} hub variable '${name}' over Hub Mesh: ${meshThrew}",
-                        note: "${valueLegNote}; the mesh ${verb} did not take (sharedHubVariables shows '${name}' is ${present ? 'still shared' : 'not shared'}). Retry, and verify Hub Mesh is enabled; read the state with hub_get_hub_mesh."]
-            } else {
-                // Errored and unreadable -> UNKNOWN; may have applied, so do not claim it did not happen.
-                return [success: false, isError: true, name: name, meshShared: share, meshShareConfirmed: null,
-                        valueApplied: hasValue ? result.value : null,
-                        error: "The Hub Mesh ${verb} of hub variable '${name}' errored: ${meshThrew}",
-                        note: "${valueLegNote}. The mesh ${verb} MAY have applied (a read timeout can fire after the hub commits) -- verify with hub_get_hub_mesh rather than assuming it failed. This is usually transient: Hub Mesh takes time to re-establish a peer connection after a peer reboots or updates."]
+                        error: "Hub Mesh ${verb} of '${name}' did not take: sharedHubVariables shows it is ${present ? 'still shared' : 'not shared'} after the request.",
+                        note: "This is this hub's own state, so the change did not apply. Retry, and verify Hub Mesh is enabled; read the state with hub_get_hub_mesh."]
             }
-        } else if (present == null) {
-            // No throw, but the read-back is unreadable -> warn-not-fail (confirmation unknown).
-            result.meshShareConfirmed = null
-            result.note = "Hub Mesh ${verb} was sent, but the sharedHubVariables list was unreadable so it could not be confirmed. Re-check with hub_get_hub_mesh."
-        } else if (present == share) {
-            result.meshShareConfirmed = true
-        } else {
-            // No throw, readable, and it DISAGREES with the request. This is this hub's own state, so a
-            // confirmed mismatch is a real failure (mirroring the link paths' confirmed no-op).
-            return [success: false, isError: true, name: name, meshShared: share, meshShareConfirmed: false,
-                    valueApplied: hasValue ? result.value : null,
-                    error: "Hub Mesh ${verb} of '${name}' did not take: sharedHubVariables shows it is ${present ? 'still shared' : 'not shared'} after the request.",
-                    note: "This is this hub's own state, so the change did not apply. Retry, and verify Hub Mesh is enabled; read the state with hub_get_hub_mesh."]
+            if (!share) {
+                // Why warn on unshare: the owner hub cannot see which peers linked the variable, so a linking
+                // hub keeps a STALE local copy after unsharing. Warn, never block.
+                def caution = ("Unshared over Hub Mesh: this hub cannot see which peers linked '${name}', and any hub that linked it " +
+                    "keeps a STALE local copy (its last value, no orphan flag; a consuming app there keeps reading it). For a clean " +
+                    "teardown, unlink the copy on those hubs first (hub_delete_variable there), then unshare here.").toString()
+                result.note = result.note ? "${result.note} ${caution}".toString() : caution
+            }
         }
-        if (!share) {
-            // Why warn on unshare: the owner hub cannot see which peers linked the variable, so a linking
-            // hub keeps a STALE local copy after unsharing. Warn, never block.
-            def caution = ("Unshared over Hub Mesh: this hub cannot see which peers linked '${name}', and any hub that linked it " +
-                "keeps a STALE local copy (its last value, no orphan flag; a consuming app there keeps reading it). For a clean " +
-                "teardown, unlink the copy on those hubs first (hub_delete_variable there), then unshare here.").toString()
-            result.note = result.note ? "${result.note} ${caution}".toString() : caution
-        }
-    }
-    return result
+        return result
+    }.call(null)
 }
 
 // Value-write leg. An existing hub variable is written only as a hub variable: a write the hub refuses

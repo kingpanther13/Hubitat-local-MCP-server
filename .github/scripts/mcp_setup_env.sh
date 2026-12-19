@@ -20,15 +20,11 @@
 set -euo pipefail
 
 : "${MCP_URL:?MCP_URL env var required (full cloud OAuth URL with access_token)}"
+source "$(dirname "${BASH_SOURCE[0]}")/mcp_modern.sh"
 
+# $2 (the tool name) is kept for the callers; modern_post derives Mcp-Name from the body.
 mcp_call() {
-  local tool_name="$2"
-  curl -sS --fail --max-time 30 -X POST "$MCP_URL" \
-    -H "Content-Type: application/json" \
-    -H "MCP-Protocol-Version: 2026-07-28" \
-    -H "Mcp-Method: tools/call" \
-    -H "Mcp-Name: ${tool_name}" \
-    -d "$1"
+  modern_post "$MCP_URL" "$1" -sS --fail --max-time 30
 }
 
 # Pull the toggle state from hub_get_info. The settings-visibility block on
