@@ -9763,11 +9763,10 @@ def toolGetModes() {
     if (modeManager != null) result.modeManager = modeManager
     return result
 }
-private _resolveModeId(idOrName) {
+private _findMode(idOrName) {
     def s = idOrName?.toString()?.trim()
     if (!s) return null
-    def m = location.modes?.find { it?.id?.toString() == s || it?.name?.equalsIgnoreCase(s) }
-    return m ? m.id : null
+    return location.modes?.find { it?.id?.toString() == s } ?: location.modes?.find { it?.name?.equalsIgnoreCase(s) }
 }
 def toolManageMode(args) {
     def action = args?.action?.toString()?.trim()?.toLowerCase()
@@ -9787,18 +9786,16 @@ def toolManageMode(args) {
             return created
         case "rename":
             def name = args?.name?.toString()?.trim()
-            def modeId = _resolveModeId(args?.mode)
+            def mode = _findMode(args?.mode)
             if (!name) throw new IllegalArgumentException("name (the new mode name) is required to rename a mode")
-            if (modeId == null) throw new IllegalArgumentException("mode not found: '${args?.mode}'. Pass a mode id or current name (from hub_list_modes).")
-            def body = args?.icon ? [id: modeId, name: name, icon: args.icon.toString()] : [id: modeId, name: name]
-            def before = location.modes?.find { it?.id == modeId }?.name ?: modeId
-            return _modeWrite("rename", body, before.toString(), modeId)
+            if (mode?.id == null) throw new IllegalArgumentException("mode not found: '${args?.mode}'. Pass a mode id or current name (from hub_list_modes).")
+            def body = args?.icon ? [id: mode.id, name: name, icon: args.icon.toString()] : [id: mode.id, name: name]
+            return _modeWrite("rename", body, (mode.name ?: mode.id).toString(), mode.id)
         case "delete":
-            def modeId = _resolveModeId(args?.mode)
-            if (modeId == null) throw new IllegalArgumentException("mode not found: '${args?.mode}'. Pass a mode id or name (from hub_list_modes).")
+            def mode = _findMode(args?.mode)
+            if (mode?.id == null) throw new IllegalArgumentException("mode not found: '${args?.mode}'. Pass a mode id or name (from hub_list_modes).")
             requireDestructiveConfirm(args.confirm)
-            def before = location.modes?.find { it?.id == modeId }?.name ?: modeId
-            return _modeDelete(modeId, before.toString())
+            return _modeDelete(mode.id, (mode.name ?: mode.id).toString())
         case "activate":
             return _modeActivate(args?.mode?.toString()?.trim())
         default:
@@ -9847,8 +9844,8 @@ private _modeDelete(modeId, String name) {
                 : "The delete may or may not have landed: read the modes with hub_list_modes before trying again."]
 }
 private _modeActivate(String modeName) {
-    if (!modeName) throw new IllegalArgumentException("mode (the mode name to activate) is required")
-    def mode = location.modes?.find { it.name.equalsIgnoreCase(modeName) }
+    if (!modeName) throw new IllegalArgumentException("mode (the id or name of the mode to activate) is required")
+    def mode = _findMode(modeName)
     if (!mode) {
         def available = location.modes?.collect { it.name }
         throw new IllegalArgumentException("Mode '${modeName}' not found. Available: ${available}")
@@ -36520,6 +36517,7 @@ Create, rename, delete, or activate a hub location mode — the full mode-manage
 
 - **delete** is irreversible and breaks any app/rule referencing that mode, so it requires `confirm=true` + a recent backup. The `confirm` flag (must be `true` for `action=delete`) confirms a backup <24h AND that breaking those mode references is intended. The hub also deletes the mode it is currently in and then moves to another one, so activate the mode you want first.
 - **create / rename / activate** do NOT require confirm.
+- **mode** takes an id or a name. When a mode is named like another mode's id, the id wins.
 - **icon** (OPTIONAL, for create/rename) — a Font Awesome name, e.g. `fa-moon`, `fa-sun`.
 - A create, rename or delete the hub does not refuse drops every caller's kept `hub_set_rule` or `hub_set_native_app` form page of every app (a mode selector on any page lists the modes): reopen a form in progress once the call returns.
 
