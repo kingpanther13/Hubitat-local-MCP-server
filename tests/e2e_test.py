@@ -8046,6 +8046,8 @@ def mainPage() {
     dynamicPage(name: "mainPage", title: "Own name", install: true, uninstall: true) {
         section {
             input "note", "text", title: "Note", required: false
+            input "cCmd.1", "text", title: "Command", required: false
+            input "cpVal1.1", "text", title: "Code", required: false
             label title: "Name", required: false
             mode title: "Modes", required: false
             href "second", title: "Second", page: "second"
@@ -8190,9 +8192,11 @@ def updated() {
                 time.sleep(2)
             form = self._native_app_form(own_name, {"kind": "open"})
             assert lost or self._native_app_field(form, "label").get("value") == "Own Name Five", f"the failed read-back lost the name: {form['fields']}"
-            # The repair log names both labels, so a URL password in one is masked there.
+            # The repair log names both labels, so a URL password in one is masked there, and so is a lock code.
             saved = self._native_app("update", {"fields": {"note": "", "label": "http://u:E2EURLPW@h.example/", "mode[mode]": []}}, own_name)
             assert saved.get("success") is True and "E2EURLPW" not in str(saved), f"a label holding a URL password: {saved}"
+            saved = self._native_app("update", {"fields": {"cCmd.1": "setCode", "cpVal1.1": "739182", "label": "739182", "mode[mode]": [mode_id]}}, own_name)
+            assert saved.get("success") is True and "739182" not in str(saved), f"a label that is a lock code: {saved}"
             # An app that names itself in updated() keeps that name over the old one posted with the modes.
             saved = self._native_app("update", {"fields": {"note": "self", "mode[mode]": [mode_id]}}, own_name)
             assert saved.get("success") is True, f"a self-naming app's mode write: {saved}"
@@ -8201,8 +8205,8 @@ def updated() {
             # Neither does the page error the failed read-back above quoted reach the reply or the log with its password.
             unmasked = [f"{where}: {text}" for where, text in (
                 ("repair log", str(repairs())), ("read-back reply", str(unread)), ("read-back log", str(logged(f"reading back app {own_name} failed"))))
-                if "E2EURLPW" in text or "E2EPAGEPW" in text]
-            assert not unmasked, f"a URL password was returned or logged: {unmasked}"
+                if "E2EURLPW" in text or "E2EPAGEPW" in text or "739182" in text]
+            assert not unmasked, f"a URL password or lock code was returned or logged: {unmasked}"
         finally:
             for app_id in instances:
                 try:

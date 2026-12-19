@@ -960,6 +960,8 @@ private String _nfLabelText(Map field, Object value) {
 // A failed read or repair is reported as an unchecked label, so the Done, Next or link that follows is still sent.
 private Map _nfRelabel(Long id, Map plan, Map answer) {
     String wanted = _nfLabelText(plan.relabel.field, plan.relabel.value)
+    // A first submit, a create and an update come without lock; the answer's settings name the lock codes.
+    if (answer.settings instanceof Map) plan = plan + [lock: _ruleLockParams(answer.settings)]
     try { return _nfRelabelChecked(id, plan, answer, wanted) }
     catch (Exception unchecked) {
         // The repair page's error can quote a stored value, so it is masked as a failed step's is.
@@ -989,8 +991,9 @@ private Map _nfRelabelChecked(Long id, Map plan, Map answer, String wanted) {
     (shown == wanted ? [labelRestored: true] : [labelLost: [posted: _nfLabelMasked(wanted, plan), shown: _nfLabelMasked(shown, plan)]]) + current
 }
 
-// A label as it is logged or reported: a URL password or credential parameter in it is masked as in any page text.
-private String _nfLabelMasked(String label, Map plan) { _ruleSecretsMasked(label, plan.lock ?: [names: [], codes: []]) }
+// A label as it is logged or reported: a URL password or credential parameter in it is masked as in any page text, and
+// so is a lock code that is the whole label.
+private String _nfLabelMasked(String label, Map plan) { _ruleSecretsMasked([label: label], plan.lock ?: [names: [], codes: []]).label }
 
 private Map _nfStoredApp(Long id) {
     _nfJson(hubInternalGet("/installedapp/statusJson/${id}")).installedApp.subMap(['label', 'trueLabel', 'version'])

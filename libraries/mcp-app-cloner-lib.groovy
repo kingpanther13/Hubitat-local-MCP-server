@@ -882,7 +882,7 @@ Map _rmPriorNativeCopy(Map entry, Integer savedId, boolean exists, String fileNa
         try { _rmUnfinishedNoted(out, _rmUnfinishedModel(priorCopy.toLong(), [state: copyState, appSettings: _rmNativeCurrentSettings(priorCopy.toLong())], false)) }
         catch (Exception unread) {
             mcpLog("warn", "rm-native", "App ${priorCopy}: whether the restored rule is finished could not be read (${unread.message})")
-            out.note = "${out.note} Whether it is finished could not be read: check it with hub_get_rule_health.".toString()
+            out.note = "${out.note} Whether it is finished could not be read: check its health with hub_get_rule.".toString()
         }
     }
     return out

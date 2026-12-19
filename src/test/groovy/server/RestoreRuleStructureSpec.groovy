@@ -973,7 +973,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         rec.imports.isEmpty()
         out.structuralIssues?.size() == issues
         out.note.contains("repair what structuralIssues lists") == (issues == 1)
-        out.note.contains("Whether it is finished could not be read") == unread
+        out.note.contains("Whether it is finished could not be read: check its health with hub_get_rule.") == unread
 
         where:
         tokens       | unread | issues

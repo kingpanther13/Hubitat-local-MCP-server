@@ -1258,24 +1258,30 @@ class NativeFormsSpec extends ToolSpecBase {
         [:]                  | true    | ['Other', 'My App']              | true  | 'the end'
     }
 
-    // Both labels read the same once the URL password is masked.
-    def 'a lost label is not settled by the older one that differs only in a masked password'() {
+    // Both labels read the same once masked. A lock code can be the whole label.
+    @Unroll
+    def 'a lost label is not settled by the older one that differs only in a masked #secret'() {
         given:
         ownNameFields()
-        model.app.label = 'Cam http://u:old1@h'
+        model.app.label = older
+        model.settings.putAll(['cCmd.3': 'setCode', 'cpVal1.3': '735102', 'cCmd.4': 'setCode', 'cpVal1.4': '482913'])
         assert open().success
-        String older = 'Cam http://u:old1@h'
-        labelStored('Cam http://u:new1@h', [older, older, older])
+        labelStored(newer, [older, older, older])
         labelStored(older, [older])
         when:
         def result = script.toolCallAppForm([appId: 42, steps: [
-            [kind: 'submit', expectPage: 'edit', fields: ['mode[mode]': ['1'], label: 'Cam http://u:new1@h']],
+            [kind: 'submit', expectPage: 'edit', fields: ['mode[mode]': ['1'], label: newer]],
             [kind: 'submit', expectPage: 'edit', fields: ['mode[mode]': ['1']]]], confirm: true])
         then:
         result.completed.size() == 2
         !result.success
         result.fieldsNotLanded == ['label']
-        !JsonOutput.toJson(result).contains('old1') && !JsonOutput.toJson(result).contains('new1')
+        result.error.contains('***redacted (password)***')
+        !(JsonOutput.toJson(result) =~ /old1|new1|735102|482913/)
+        where:
+        secret      | older                 | newer
+        'password'  | 'Cam http://u:old1@h' | 'Cam http://u:new1@h'
+        'lock code' | '735102'              | '482913'
     }
 
     def 'a label the hub could not read back is no failure once a later mode write finds it right'() {
