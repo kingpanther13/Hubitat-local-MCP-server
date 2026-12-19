@@ -6104,9 +6104,9 @@ def getGatewayConfig() {
                     hub_set_native_app: "Create, update or drive the native forms of classic apps (Room Lighting, Button Controller and Button Rule, Basic Rule, Notifier, Groups and Scenes, Thermostat Scheduler and Controller, user and community apps). Args: operation?, appId?, args?, confirm?. Omit operation for help; unconfirmed writes return schemas. Rule Machine rules use hub_set_rule.",
                     hub_delete_native_app: "Delete any classic native app (soft by default, force=true for hard). Auto-backs-up first. Args: appId, force (opt), confirm",
                     hub_set_app_disabled: "Enable or disable any installed app without deleting it (reversible red-X). Args: appId, disabled (bool). Read-back verified. For RM rules prefer hub_call_rule pause/resume.",
-                    hub_clone_native_app: "Clone an existing rule/app via Hubitat's first-party appCloner (deep: child apps and pause state copy too, so a clone of an ACTIVE app lands ACTIVE). Cheaper than rebuilding from scratch via the wizard. Args: appId (alias sourceAppId), newName (opt), stageDisabled (opt: disable clone + every descendant immediately), confirm. Returns newAppId.",
+                    hub_clone_native_app: "Clone an existing rule/app via Hubitat's first-party appCloner (deep: child apps and pause state copy too, so a clone of an ACTIVE or stopped rule lands running). Cheaper than rebuilding from scratch via the wizard. Args: appId (alias sourceAppId), newName (opt), stageDisabled (opt: disable clone + every descendant immediately), confirm. Returns newAppId.",
                     hub_export_native_app: "Export a rule/app to its canonical JSON shape via Hubitat's first-party appCloner. Args: appId (alias sourceAppId), saveAs (opt File Manager filename). Returns the JSON content (and writes to File Manager if saveAs given).",
-                    hub_import_native_app: "Create a new rule/app from a previously-exported JSON via Hubitat's first-party appCloner (the import lands ACTIVE). Args: jsonContent | fromFile, parentHintAppId (existing rule under the target parent — used to seed the cloner), newName (opt), stageDisabled (opt: disable import + every descendant immediately), confirm. Returns newAppId.",
+                    hub_import_native_app: "Create a new rule/app from a previously-exported JSON via Hubitat's first-party appCloner (pause state is kept, so an import of an ACTIVE or stopped rule lands running). Args: jsonContent | fromFile, parentHintAppId (existing rule under the target parent — used to seed the cloner), newName (opt), stageDisabled (opt: disable import + every descendant immediately), confirm. Returns newAppId.",
                     hub_get_rule: "Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken, broken rows by native id, paused, stopped, private boolean, disabled rows, block structure, live subscription and job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. Args: ruleId, sections?, cursor?, limit?"
                 ],
                 searchHints: [
@@ -10706,6 +10706,67 @@ private Map _appStatusFlag(Map status, String name) {
     [present: entry != null, value: entry == null ? null : _appStateFlag(entry.value)]
 }
 
+// A rule's paused or stopped flag from its App Status page. A rule that was never paused or stopped has
+// no entry and reads false; an entry that is not a flag throws, so no toggle is clicked on a state that
+// cannot be read.
+private boolean _rmRuntimeFlag(Integer ruleId, String name) {
+    Map flag = _appStatusFlag(_appStatusFlagsRead(ruleId), name)
+    if (flag.missing) throw new IllegalStateException("its status page carried no appState")
+    if (flag.present && flag.value == null) throw new IllegalStateException("its ${name} state is neither true nor false")
+    return flag.value == true
+}
+
+// Drive the stopRule button, the hub UI's Stop/Start toggle. It is read first and left alone when
+// the rule is already in the target state, since a click would toggle it the wrong way.
+Map _rmToggleStopped(Integer ruleId, String action) {
+    return _rmToggleButton(ruleId, action, "stopped", "stopRule", action == "stop",
+        action == "stop" ? "stopRule button -> state.stopped=true" : "stopRule button -> state.stopped=false (initialize)")
+}
+
+// Pause and resume share one toggle, the rule's pausRule button.
+Map _rmTogglePaused(Integer ruleId, String action) {
+    return _rmToggleButton(ruleId, action, "paused", "pausRule", action == "pause",
+        action == "pause" ? "pausRule button -> state.paused=true" : "pausRule button -> state.paused=false")
+}
+
+// Tri-state disabled status for restore and the disabled-app guard: null means unverified.
+Boolean _rmIsAppDisabled(Integer appId) {
+    String why
+    // Two attempts, since each caller decides what null means: the edit guard proceeds (a blip must
+    // not block edits on a healthy hub, though RM then no-ops a write to a disabled rule), and a
+    // restore retry refuses. One cheap retry closes the transient-blip window.
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (attempt > 0) { try { pauseExecution(250) } catch (Exception ignore) { } }
+        why = null
+        try {
+            def txt = hubInternalGet("/installedapp/json/${appId}")
+            if (!txt) {
+                why = "empty /installedapp/json body"
+            } else {
+                def parsed = new groovy.json.JsonSlurper().parseText(txt)
+                if (parsed instanceof Map && parsed.containsKey("disabled")) return parsed.disabled == true
+                why = "/installedapp/json carried no 'disabled' key"
+            }
+        } catch (Exception e) {
+            why = "read failed (${e.message})"
+        }
+    }
+    mcpLog("warn", "rm-native", "_rmIsAppDisabled(${appId}): ${why} on two attempts -- disabled state UNKNOWN")
+    return null
+}
+
+Map _rmReadRuleState(Integer appId) {
+    try {
+        def text = hubInternalGet("/app/ruleBuilderJson/${appId}")
+        def parsed = text ? new groovy.json.JsonSlurper().parseText(text) : null
+        if (!(parsed instanceof Map)) mcpLog("warn", "rm-native", "the state of app ${appId} read as ${text ? 'non-JSON' : 'empty'}")
+        return (parsed instanceof Map) ? (parsed as Map) : null
+    } catch (Exception e) {
+        mcpLog("warn", "rm-native", "reading the state of app ${appId} failed: ${e.message}")
+        return null
+    }
+}
+
 /**
  * Read a rule's compiled state from its builder-JSON endpoint — the
  * health source across every rule engine (issue #254 + the VRB follow-up).
@@ -12841,9 +12902,9 @@ Native CRUD (also requires the Write master):
 - **hub_set_native_app** — create, update or drive the forms of every classic app other than Rule Machine rules (see set_native_app_reference). Rule Machine rules use hub_set_rule.
 - **hub_set_app_disabled** — the red-X enable or disable of any app; reversible, and read back after the write.
 - **hub_delete_native_app** — soft delete by default (refused while children exist), or force=true. It saves a snapshot first; hub_restore_backup re-creates the app from backup.backupKey.
-- **hub_clone_native_app** — Hubitat's appCloner copies the app with its child apps and pause state, so a clone of an active app is active; `stageDisabled` disables the clone and its descendants at once. A staging failure returns success:false with `stageFailures`: the clone exists, so do not clone again. Typical clones take tens of seconds.
+- **hub_clone_native_app** — Hubitat's appCloner copies the app with its child apps and pause state, so a clone of an active app is active. A copy of a stopped rule starts running: stop it with hub_call_rule(action='stop'). `stageDisabled` disables the clone and its descendants at once. A staging failure returns success:false with `stageFailures`: the clone exists, so do not clone again. Typical clones take tens of seconds.
 - **hub_export_native_app** — the appCloner's export JSON (appReplacements, deviceReplacements and the full app state), which hub_import_native_app re-creates.
-- **hub_import_native_app** — creates the app from that JSON under the parent of `parentHintAppId`; the import is active unless `stageDisabled`, with the same failure contract as clone.
+- **hub_import_native_app** — creates the app from that JSON under the parent of `parentHintAppId`; the import keeps the original's pause state, so a copy of an active or stopped rule runs (stop a stopped rule's copy with hub_call_rule(action='stop')); `stageDisabled` disables it and its descendants right after creation. Same failure contract as clone.
 
 - Clone and import read the parent's child apps first: if that read fails nothing is created and the call can be retried, and an ambiguous new child is never guessed at. When staging reaches its continuation limit, the error keeps newAppId, stagedDisabled, stageFailures and stageRemaining: disable those apps directly instead of creating again.
 - **hub_get_rule** — read-only: one rule's health, document and local variables; see hub_get_rule below.
@@ -12947,7 +13008,7 @@ The `force` flag selects which hub admin-layer endpoint performs the delete:
 
 - Preserves the full rule shape (conditions, expressions, IF/THEN/ELSE structure).
 - A lower-overhead alternative to rebuilding via the wizard: clone an existing rule that already has the shape you want, then adjust the copy.
-- `newName` defaults to `<source-label> clone` when omitted.
+- Without `newName` the clone keeps the source's name, and Rule Machine shows its status tag, such as (Paused), once.
 
 ### hub_export_native_app
 
@@ -12962,6 +13023,7 @@ Exports to the same JSON format Hubitat's UI Export button produces. Three use c
 
 - Pair with hub_export_native_app for backup/restore workflows.
 - `parentHintAppId` seeds the cloner instance from an existing rule under the target parent (e.g. another RM rule for an RM import). It has no semantic effect on the imported rule beyond placing it under the same parent.
+- Without `newName` the import keeps the original's name, and Rule Machine shows its status tag, such as (Paused), once.
 ''',
 
 
