@@ -1,9 +1,11 @@
 package server
 
+import support.HubHttpException
 import support.ToolSpecBase
 
 /**
- * Spec for the hub_read_apps_code gateway tools; hub_get_source lives in libraries/mcp-code-management-lib.groovy:
+ * Spec for the hub_read_apps_code gateway tools: the list and source tools live in libraries/mcp-code-management-lib.groovy,
+ * the backup tools in libraries/mcp-item-backups-lib.groovy:
  *
  * - toolListHubApps       -> hub_list_apps
  * - toolListHubDrivers    -> hub_list_drivers
@@ -831,8 +833,8 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         enableRead()
         hubGet.register('/app/ajax/code') { params ->
             params.id == '123'
-                ? '{"status": "ok", "version": 7, "source": "definition(name: \\"Hello\\")"}'
-                : '{"status": "error", "errorMessage": "unknown id"}'
+                ? '{"id": 123, "name": "Hello", "status": "success", "version": 7, "source": "definition(name: \\"Hello\\")"}'
+                : '{"id":null,"name":null,"version":null,"source":null,"status":"success"}'
         }
 
         when:
@@ -855,8 +857,8 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         enableRead()
         hubGet.register('/app/ajax/code') { params ->
             params.id == '123'
-                ? '{"status": "ok", "version": 7, "source": "definition(name: \\"Hello\\")"}'
-                : '{"status": "error", "errorMessage": "unknown id"}'
+                ? '{"id": 123, "name": "Hello", "status": "success", "version": 7, "source": "definition(name: \\"Hello\\")"}'
+                : '{"id":null,"name":null,"version":null,"source":null,"status":"success"}'
         }
 
         when:
@@ -878,42 +880,91 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         useGateways << [true, false]
     }
 
-    def "hub_get_source app reports hub-side error when the ajax endpoint returns status=error"() {
+    def "hub_get_source driver reports an unknown driver ID, which the hub answers with HTTP 500, as not found"() {
         given:
         enableRead()
-        hubGet.register('/app/ajax/code') { params ->
-            '{"status": "error", "errorMessage": "No such app"}'
-        }
+        hubGet.register('/driver/ajax/code') { params -> throw new HubHttpException(500, 'Server Error') }
 
         when:
-        def result = script.toolGetSource([type: 'app', id: '999'])
+        def result = script.toolGetSource([type: 'driver', id: '999999'])
 
         then:
         result.success == false
-        result.error.contains('No such app')
+        result.driverId == '999999'
+        result.error == 'No driver code with ID 999999 was found on the hub.'
+        result.note == 'Find the driver code ID with hub_list_drivers and call again.'
     }
 
     @spock.lang.Unroll
-    def "hub_get_source app via dispatch reports hub-side error envelope when ajax endpoint returns status=error (useGateways=#useGateways)"() {
+    def "hub_get_source via dispatch reports a hub read failure as #expected (useGateways=#useGateways)"() {
         given:
         settingsMap.useGateways = useGateways
         enableRead()
-        hubGet.register('/app/ajax/code') { params ->
-            '{"status": "error", "errorMessage": "No such app"}'
-        }
+        hubGet.register("/${type}/ajax/code".toString()) { params -> throw new HubHttpException(status, 'Server Error') }
 
         when:
-        def response = mcpDriver.callTool('hub_get_source', [type: 'app', id: '999'])
+        def response = mcpDriver.callTool('hub_get_source', [type: type, id: '999999'])
 
         then:
         response.error == null
         response.result.isError == true
         def inner = mcpDriver.parseInner(response)
         inner.success == false
-        inner.error.contains('No such app')
+        inner.error.contains(expected)
+
+        where: "only the driver read's 500 means not found; an app read never answers one, so it stays a read failure"
+        useGateways | type     | status || expected
+        true        | 'driver' | 500    || 'No driver code with ID 999999 was found'
+        false       | 'driver' | 500    || 'No driver code with ID 999999 was found'
+        true        | 'driver' | 404    || 'Failed to get driver source: status code: 404'
+        false       | 'app'    | 500    || 'Failed to get app source: status code: 500'
+    }
+
+    @spock.lang.Unroll
+    def "hub_get_source fails when the hub returns success with no source: #expected"() {
+        given: "the hub's own answers for built-in code and for an app ID that does not exist"
+        enableRead()
+        hubGet.register("/${type}/ajax/code".toString()) { params -> body }
+
+        when:
+        def response = mcpDriver.callTool('hub_get_source', [type: type, id: '1'])
+
+        then:
+        response.result.isError == true
+        def inner = mcpDriver.parseInner(response)
+        inner.success == false
+        inner[type + 'Id'] == '1'
+        inner.error.contains(expected)
+        !inner.containsKey('source')
 
         where:
-        useGateways << [true, false]
+        type     | body                                                                          || expected
+        'app'    | '{"id":1,"name":"ActionTiles","version":1,"source":"","status":"success"}'    || 'no source for app ID 1 (ActionTiles)'
+        'driver' | '{"id":1,"version":1,"source":"","status":"success"}'                         || 'no source for driver ID 1: it does not share'
+        'app'    | '{"id":null,"name":null,"version":null,"source":null,"status":"success"}'     || 'No app code with ID 1 was found'
+    }
+
+    @spock.lang.Unroll
+    def "toolGetSource returns success:false with a recovery note when the hub sends no source: #type #body"() {
+        given:
+        enableRead()
+        hubGet.register("/${type}/ajax/code".toString()) { params -> body }
+
+        when:
+        def result = script.toolGetSource([type: type, id: '1'])
+
+        then:
+        result.success == false
+        result[type + 'Id'] == '1'
+        result.error.contains(error)
+        result.note.contains(note)
+        !result.containsKey('source')
+
+        where:
+        type     | body                                                                          || error                              | note
+        'app'    | '{"id":1,"name":"ActionTiles","version":1,"source":"","status":"success"}'    || 'no source for app ID 1'          | 'isBuiltIn=false'
+        'driver' | '{"id":1,"version":1,"source":"","status":"success"}'                         || 'no source for driver ID 1'       | 'hub_list_drivers'
+        'app'    | '{"id":null,"name":null,"version":null,"source":null,"status":"success"}'     || 'No app code with ID 1 was found' | "hub_list_apps(scope='types')"
     }
 
     @spock.lang.Unroll
@@ -1036,9 +1087,8 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         given:
         enableRead()
         hubGet.register('/driver/ajax/code') { params ->
-            params.id == '88'
-                ? '{"status": "ok", "version": 1, "source": "metadata { }"}'
-                : '{"status": "error", "errorMessage": "unknown driver"}'
+            if (params.id != '88') throw new HubHttpException(500, 'Server Error')
+            '{"id": 88, "status": "success", "version": 1, "source": "metadata { }"}'
         }
 
         when:
@@ -1056,9 +1106,8 @@ class ToolAppsDriversSpec extends ToolSpecBase {
         settingsMap.useGateways = useGateways
         enableRead()
         hubGet.register('/driver/ajax/code') { params ->
-            params.id == '88'
-                ? '{"status": "ok", "version": 1, "source": "metadata { }"}'
-                : '{"status": "error", "errorMessage": "unknown driver"}'
+            if (params.id != '88') throw new HubHttpException(500, 'Server Error')
+            '{"id": 88, "status": "success", "version": 1, "source": "metadata { }"}'
         }
 
         when:

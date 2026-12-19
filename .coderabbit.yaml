@@ -40,7 +40,9 @@ reviews:
   in_progress_fortune: true
   poem: false
   enable_prompt_for_ai_agents: true
-  path_filters: []
+  path_filters:
+    # Verbatim upstream MCP schemas (provenance in their README); nothing in them is ours to review.
+    - "!src/test/resources/mcp-schema/**/schema.json"
   path_instructions: []
   abort_on_close: true
   disable_cache: false

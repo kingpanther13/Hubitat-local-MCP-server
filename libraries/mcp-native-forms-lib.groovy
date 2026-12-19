@@ -157,7 +157,14 @@ private void _nfHtml(String html, Map controls, List unsupported) {
 private void _nfControl(Map controls, Map control) {
     String key = [control.name, control.value ?: '', control.stateAttribute ?: ''].collect { _nfEncode(it) }.join('|')
     control.controlId = key
-    if (controls.containsKey(key) && controls[key] != control) throw new IllegalStateException('Native form contains ambiguous controls')
+    Map known = controls[key]
+    // A page may show one button under two titles (Rule Machine's Cancel and Done editing an action):
+    // the browser posts the same request for both, so they are one control.
+    if (known != null && control.kind == 'button' && known.kind == 'button' && known.findAll { it.key != 'title' } == control.findAll { it.key != 'title' }) {
+        if (control.title && !" / ${known.title} / ".contains(" / ${control.title} / ")) known.title = [known.title, control.title].findAll().join(' / ')
+        return
+    }
+    if (known != null && known != control) throw new IllegalStateException('Native form contains ambiguous controls')
     controls.put(key, control)
 }
 
@@ -231,7 +238,7 @@ private void _nfWalk(Object node, Map fields, Map controls, List messages, List 
                     checks.put(name, [type: type, range: field.range, pattern: node.pattern])
                     storedValue.put(name, current)
                     List problems = _uiNavigationViolations(checks, storedValue)
-                    if (problems) field.navProblem = _appConfigIsSecretSetting(name, type, current) ? 'the stored value fails the page check' : problems[0].problem.toString().take(200)
+                    if (problems) field.navProblem = _appConfigIsSecretSetting(name, type, current, _nfRuleMachine(model)) ? 'the stored value fails the page check' : problems[0].problem.toString().take(200)
                 }
                 field.options = _nfOptions(type == 'mode' ? model.modeMap : node.options)
                 if (device) {
@@ -265,9 +272,16 @@ private void _nfWalk(Object node, Map fields, Map controls, List messages, List 
     body.call(null)
 }
 
+// Whether a configure page belongs to a Rule Machine rule, matched on its type or app name as hub_get_app_config does.
+private boolean _nfRuleMachine(Map model) {
+    def type = model?.app?.appType instanceof Map ? model.app.appType : [:]
+    [type.name, model?.app?.name].any { _rmIsRuleAppType(type.namespace, it) }
+}
+
 // from: the parent page of a sub-page opened directly. A direct render carries no breadcrumb trail,
 // so the page's Done would have nowhere to return; the parent becomes the trail, as a link would make it.
 private Map _nfContext(Long id, Map model, String from = null) {
+    Closure body = { wrapped ->
     if (model.app?.id?.toString() != id.toString() || !(model.configPage instanceof Map)) throw new IllegalStateException('Native response does not identify the requested app and classic form')
     Map page = model.configPage
     Map fields = [:], controls = [:]
@@ -294,8 +308,10 @@ private Map _nfContext(Long id, Map model, String from = null) {
     if (model.cancelButton != null) envelope._cancellable = model.cancelButton
     if (model.paramsForPage instanceof Map) envelope.paramsForPage = _nfEncode(groovy.json.JsonOutput.toJson(model.paramsForPage))
     Map context = [appId: id, page: [name: page.name ?: '', title: _nfText(page.title)], fields: fields, controls: controls, messages: messages.unique(),
-                   unsupported: unsupported.unique(), envelope: envelope, expires: now() + 300000L]
+                   unsupported: unsupported.unique(), envelope: envelope, expires: now() + 300000L, ruleMachine: _nfRuleMachine(model)]
     context
+    }
+    body.call(null)
 }
 
 private String _nfReloadPath(Long id, Map context) {
@@ -449,8 +465,8 @@ private Map _nfPublic(Map context, List optionsFor) {
         if (field.type == 'password' && _redactsCredentials()) result.redacted = true
         // The whole-result pass keys on a setting's name, and here the token sits under value.
         else if (field.name ==~ /(?i)access_?token/ && result.value instanceof CharSequence && result.value && _redactsAccessTokens()) { result.value = _accessTokenRedactedMarker(); result.redacted = true }
-        // The same name rule as hub_get_app_config: a free-text apiKey or brokerPassword is a secret too.
-        else if (_appConfigMasksSetting(field.name, field.type, result.value)) { result.value = _appConfigRedactedMarker(); result.redacted = true }
+        // The same name rule as hub_get_app_config: a free-text apiKey or brokerPassword is a secret too, outside a rule.
+        else if (_appConfigMasksSetting(field.name, field.type, result.value, context.ruleMachine == true)) { result.value = _appConfigRedactedMarker(); result.redacted = true }
         if (field.device && field.name in optionsFor) result.options = _nfDevices(field)
         if (field.device) result.optionsAvailable = true
         result
@@ -473,12 +489,15 @@ void _nfLocalSecrets(Long id, Map hidden) {
     }
 }
 
-// What a form result is masked with, much as hub_get_app_config masks the same page: secret URL parameters, the lock-code
+// What a form result is masked with, much as hub_get_app_config masks the same page: credential-named URL parameters, the lock-code
 // parameters lock names, and the values masked elsewhere wherever the page prints them (a rule's hidden local variables,
-// and the value, stored or shown, of a field hidden by its type or name). unread says why a rule's locals could not be read.
+// and every stored secret, on any page of the app). unread says why a rule's locals could not be read, unchecked that
+// the settings' types were not; fetched is the App Status read, for a failure to reuse.
 private Map _nfPageMask(Long id, def nativeApp, Map lock, Map context, Map stored = null) {
-    Map hidden = [:]
+    Map hidden = [:], fetched = [:]
     String unread = null
+    // The page's own verdict, as its fields are masked with; a call that failed before any page opened has none.
+    boolean rm = context?.containsKey('ruleMachine') ? context.ruleMachine == true : _rmIsRuleAppType(nativeApp?.appType?.namespace, nativeApp?.appType?.name)
     if (_rmIsEditableRuleType(nativeApp?.appType?.namespace, nativeApp?.appType?.name)) {
         try { _nfLocalSecrets(id, hidden) }
         catch (Exception failure) {
@@ -488,18 +507,18 @@ private Map _nfPageMask(Long id, def nativeApp, Map lock, Map context, Map store
     }
     Map fields = context?.get('fields') instanceof Map ? context.get('fields') : [:]
     fields.values().each { Map field ->
-        if (_appConfigMasksSetting(field.name, field.type, field.value)) _appConfigMaskedLeaves(field.value, _appConfigRedactedMarker(), hidden, 1)
+        if (_appConfigMasksSetting(field.name, field.type, field.value, rm)) _appConfigMaskedLeaves(field.value, _appConfigRedactedMarker(), hidden, 1)
     }
-    // A password field carries no value here, yet the page can print the stored one (a paragraph quoting it).
-    _appConfigStoredSecrets(stored?.findAll { k, v -> fields.containsKey(k?.toString()) }, fields.collectEntries { k, f -> [(k): f.type] }, hidden)
-    [mask: (lock ?: [names: [], codes: []]) + [texts: hidden], unread: unread]
+    // A password field carries no value here, and another page's setting no field, yet the page can print either.
+    String unchecked = stored == null ? null : _appConfigPageSecrets(id as Integer, stored, fields.collectEntries { k, f -> [(k): f.type] }, fetched, hidden, rm)
+    [mask: (lock ?: [names: [], codes: []]) + [texts: hidden], unread: unread, unchecked: unchecked, fetched: fetched]
 }
 
 // mask with every stored secret App Status types added (see _appStatusSecrets): for a failure's text, which can quote
-// any stored value. The read is made only here, on a failure. unread says why it failed, and the log says so too.
-Map _nfFailureMask(Long id, Map mask, Map known = null) {
+// any stored value. unread says why it failed, and the log says so too.
+Map _nfFailureMask(Long id, Map mask, Map known = null, Map fetched = [:]) {
     Map hidden = [:] + (mask.texts ?: [:])
-    String unread = _appStatusSecrets(id as Integer, [:], hidden, known)
+    String unread = _appStatusSecrets(id as Integer, fetched, hidden, known)
     if (unread) mcpLog('warn', 'rm-native', "app ${id}: stored secrets could not be checked against a failure's text (${unread})")
     [mask: mask + [texts: hidden], unread: unread]
 }
@@ -514,28 +533,31 @@ String _nfUncheckedNote(String unread) {
 // names no secret input. With no id only URL secrets are masked. Returns [error], plus unchecked (a note for the
 // client) when App Status could not be read.
 Map _nfFailureLogged(Long id, String what, Throwable failure, Map lock = null, boolean locals = false, boolean always = false) {
-    String error
-    Map mask = null
-    String unread = null
-    try {
-        Map hidden = [:]
-        if (id != null && locals) {
-            try { _nfLocalSecrets(id, hidden) }
-            catch (Exception unreadLocals) { mcpLog('warn', 'rm-native', "app ${id}: local variables unreadable (${unreadLocals.message}); the failure's text not checked for them") }
+    Closure body = { wrapped ->
+        String error
+        Map mask = null
+        String unread = null
+        try {
+            Map hidden = [:]
+            if (id != null && locals) {
+                try { _nfLocalSecrets(id, hidden) }
+                catch (Exception unreadLocals) { mcpLog('warn', 'rm-native', "app ${id}: local variables unreadable (${unreadLocals.message}); the failure's text not checked for them") }
+            }
+            mask = (lock ?: [names: [], codes: []]) + [texts: hidden]
+            if (id != null && (always || failure.message?.contains('Native form reported an error'))) {
+                Map checked = _nfFailureMask(id, mask)
+                mask = checked.mask
+                unread = checked.unread
+            }
+            error = failure.message == null ? null : _ruleSecretsMasked(failure.message.toString(), mask)
+        } catch (Exception unmasked) {
+            mask = null
+            error = "The operation failed, and its error text could not be masked (${unmasked.class.name}), so it is left out.".toString()
         }
-        mask = (lock ?: [names: [], codes: []]) + [texts: hidden]
-        if (id != null && (always || failure.message?.contains('Native form reported an error'))) {
-            Map checked = _nfFailureMask(id, mask)
-            mask = checked.mask
-            unread = checked.unread
-        }
-        error = failure.message == null ? null : _ruleSecretsMasked(failure.message.toString(), mask)
-    } catch (Exception unmasked) {
-        mask = null
-        error = "The operation failed, and its error text could not be masked (${unmasked.class.name}), so it is left out.".toString()
+        _nfLogFailure("${what}: ${error}".toString(), failure, mask)
+        [error: error] + (unread ? [unchecked: _nfUncheckedNote(unread)] : [:])
     }
-    _nfLogFailure("${what}: ${error}".toString(), failure, mask)
-    [error: error] + (unread ? [unchecked: _nfUncheckedNote(unread)] : [:])
+    body.call(null)
 }
 
 // Logs a failure whose text can quote stored values, its message already masked. The stack is masked whole, then cut,
@@ -569,6 +591,7 @@ private String _nfFrames(Throwable failure) {
 private Map _nfMaskPage(Map pub, Map pageMask) {
     Map mask = pageMask.mask
     if (pageMask.unread) pub.localVariablesError = "The rule's local variables could not be read (${pageMask.unread}), so a credential-named local's value is not masked where the page prints it.".toString()
+    if (pageMask.unchecked) pub.pageTextNote = pageMask.unchecked
     Closure scrub = { Map row, List keys -> row + _ruleSecretsMasked(row.findAll { k, v -> k in keys || k == 'name' }, mask).findAll { k, v -> k != 'name' } }
     pub.put('fields', pub.get('fields').collect { Map field ->
         // A choice input's value is an option key, device or mode id, sent back as it stands (see _appConfigChoiceInput).
@@ -1047,11 +1070,12 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
         String unread = null
         Map mask = null
         try {
-            mask = _nfPageMask(id, nativeApp, pageLock, context, pageSettings).mask
+            Map pageMask = _nfPageMask(id, nativeApp, pageLock, context, pageSettings)
+            mask = pageMask.mask
             // A failed page renders no inputs to say which settings are secret, and a context cached by an earlier call
             // keeps no values.
             if (failure.message?.contains('Native form reported an error')) {
-                Map checked = _nfFailureMask(id, mask, pageSettings)
+                Map checked = _nfFailureMask(id, mask, pageSettings, pageMask.fetched)
                 mask = checked.mask
                 unread = checked.unread
             }

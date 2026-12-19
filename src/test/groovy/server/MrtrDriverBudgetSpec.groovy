@@ -81,7 +81,7 @@ class MrtrDriverBudgetSpec extends ToolSpecBase {
         when: 'the first request runs the first item and pauses at the worker target'
         def paused = modernCall(outer, args)
         String stateId = paused.result.requestState
-        Map record = atomicStateMap.mrtrRequests[stateId] as Map
+        Map record = mrtrRecords()[stateId] as Map
         Map remainingArgs = gateway ? record.nextArguments?.args : record.nextArguments
 
         then:
@@ -143,7 +143,7 @@ class MrtrDriverBudgetSpec extends ToolSpecBase {
         then: 'failure does not disable the safe boundary or retry the failed item'
         paused.result.resultType == 'input_required'
         saves.size() == 1
-        atomicStateMap.mrtrRequests[stateId].nextArguments[field] == items.drop(1)
+        mrtrRecords()[stateId].nextArguments[field] == items.drop(1)
 
         when:
         def complete = modernCall(leaf, args, stateId)
@@ -176,7 +176,7 @@ class MrtrDriverBudgetSpec extends ToolSpecBase {
 
         then:
         paused.result.resultType == 'input_required'
-        atomicStateMap.mrtrRequests[stateId].nextArguments.updates == items.drop(1)
+        mrtrRecords()[stateId].nextArguments.updates == items.drop(1)
 
         when:
         def complete = modernCall('hub_update_driver', args, stateId)
