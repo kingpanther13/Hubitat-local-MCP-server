@@ -1640,6 +1640,15 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         unit << ['- ', '> ', '- - ', '-\n', '2. ', '```\n', '<a ', '<a b="', '<!--\n', '<pre>\n', '> <div>\n', ' a=']
     }
 
+    def "an indented line under deeply nested list items is read in linear time"() {
+        when:
+        long started = System.currentTimeMillis()
+        script._bugReportProse(('- ' * 10000) + 'x\n' + (' ' * 20000) + 'y')
+
+        then:
+        System.currentTimeMillis() - started < 5000
+    }
+
     def "blank lines under deeply nested list items are read in linear time"() {
         given:
         script._bugReportProse('warm-up')
@@ -2349,7 +2358,6 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             '/x?key=status#details',
             'https://h/x?auth=none#top',
             'sort by key=label, then',
-            'auth=bob',
             '/x?auth=none&key=status',
             'signature=none',
             // A quoted flag word holds no credential.
@@ -2513,6 +2521,10 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         // A URL with an empty user name still loses its password.
         'https://:fakeEmptyU1@host/x'              | 'fakeEmptyU1'        | 'https://:<redacted>@host/x'
         'redis://:fakeEmptyU2@h:6379'              | 'fakeEmptyU2'        | 'redis://:<redacted>@h:6379'
+        'https://u:fake<Lt1@h/x'                   | 'fake<Lt1'           | 'https://u:<redacted>@h/x'
+        'https://u:fake>Gt2@h/x'                   | 'fake>Gt2'           | 'https://u:<redacted>@h/x'
+        'https://u<b:fakeLt3@h/x'                  | 'fakeLt3'            | 'https://u<b:<redacted>@h/x'
+        'see <https://u:fakeLt4@h/x> now'          | 'fakeLt4'            | 'see <https://u:<redacted>@h/x> now'
         // A password holding # / ? or @ runs to the last @ before whitespace or a quote.
         'rtsp://admin:abc#123@192.0.2.5/stream'    | 'abc#123'            | 'rtsp://admin:<redacted>@192.0.2.5/stream'
         // The cost: a URL with a port and an @ further on loses both, as nothing marks a user there.
@@ -2765,6 +2777,9 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         payload                          | secret          | expected
         'key=abc123'                     | 'abc123'        | 'key=<redacted>'
         'sig=Zx9fakeSig'                 | 'Zx9fakeSig'    | 'sig=<redacted>'
+        'auth=fakebob'                   | 'fakebob'       | 'auth=<redacted>'
+        'sig=fakesig tail'               | 'fakesig'       | 'sig=<redacted> tail'
+        'signature=fakesign,mode=on'     | 'fakesign'      | 'signature=<redacted>,mode=on'
         'auth=fake.Auth'                 | 'fake.Auth'     | 'auth=<redacted>'
         'signature=fake_Sig'             | 'fake_Sig'      | 'signature=<redacted>'
         'key=abcdefghijklmnopq'          | 'abcdefghijklmnopq' | 'key=<redacted>'

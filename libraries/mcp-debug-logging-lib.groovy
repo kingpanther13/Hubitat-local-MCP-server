@@ -513,7 +513,8 @@ private String _bugReportProse(String text) {
                     matched++
                     continue
                 }
-                List ws = _mdSkipSpace(line, pos, col)
+                // Read no further than this container needs: the whole indent each time would be quadratic.
+                List ws = _mdSkipSpace(line, pos, col, c == -1 ? col + 4 : c as int)
                 if (c == -1) {
                     if (ws[1] - col > 3 || ws[0] >= line.length() || line.charAt(ws[0]) != ('>' as char)) break
                     List after = _mdSkipSpace(line, ws[0] + 1, ws[1] + 1, ws[1] + 2)
@@ -521,9 +522,8 @@ private String _bugReportProse(String text) {
                     col = after[1]
                 } else {
                     if (ws[1] < (c as int)) break
-                    List at = _mdSkipSpace(line, pos, col, c as int)
-                    pos = at[0]
-                    col = at[1]
+                    pos = ws[0]
+                    col = ws[1]
                 }
                 matched++
             }
@@ -962,7 +962,7 @@ private String _bugReportScrubSecrets(String text) {
         String pwKeys = "password|passwd|pwd|${compoundHead}${pwSuffixes}))"
         String named = "access_token|refresh_token|id_token|auth_token|authtoken|access_key|accesskey|secret_key|secretkey|private_key|privatekey|api_key|apikey|api-key|client_secret|${camel}|secret|${pwKeys}|token|bearer"
         // The colon-separated forms below drop sig, auth and key, which are also prose words ("Unknown
-        // key:", "auth: failed"). The `=` form takes those and signature only with a credential-shaped
+        // key:", "auth: failed"). The `=` form takes them too, but key only with a credential-shaped
         // value, as `key=status` is an ordinary query parameter.
         String narrowKeys = "${named}|signature|authorization|cookie"
         // An environment variable or header carries the key as a SUFFIX (MCP_ACCESS_TOKEN=,
@@ -987,8 +987,9 @@ private String _bugReportScrubSecrets(String text) {
         // URL userinfo (https://user:pass@host, redis://:pass@host) loses only the password. The scheme
         // may not start inside a longer run of scheme characters, so a long dotted run is scanned once.
         // A pasted password can hold a raw # / ? or @, so it runs to the last @ before whitespace or a
-        // quote. The cost: host:port/path?mail=a@b loses its port and path, as no @ separates a user there.
-        String out = text.replaceAll(/(?i)((?<![a-z0-9+.-])[a-z][a-z0-9+.-]*+:\/\/[^\s\/?#@:"'<>]*+:)([^\s"'<>]*+)/) { String all, String head, String rest ->
+        // quote, an angle bracket included. The cost: host:port/path?mail=a@b loses its port and path, as
+        // no @ separates a user there.
+        String out = text.replaceAll(/(?i)((?<![a-z0-9+.-])[a-z][a-z0-9+.-]*+:\/\/[^\s\/?#@:"']*+:)([^\s"']*+)/) { String all, String head, String rest ->
             int at = rest.lastIndexOf("@")
             at > 0 ? head + "<redacted>" + rest.substring(at) : all
         }
@@ -1052,27 +1053,24 @@ private String _bugReportScrubSecrets(String text) {
         // body (user=bob&password=P@ss#1) included, `#` is part of a password. So a query is scrubbed
         // first, up to its `#`. A value opening with an escaped quote is left to the quoted rule.
         // A digit, a marker (+ / = _ ~) or an inner dot, or 16+ characters, is the credential shape a
-        // generic key needs. In a URL query auth and the signature names take any value but a flag
-        // (?auth=secretword); key still needs the shape, as ?key=status is an ordinary parameter.
+        // bare key needs, as ?key=status is an ordinary parameter. Every other name takes any value
+        // but a flag.
         String v = /[^&\s"',;]/
         // Only a whole placeholder is skipped: a value that merely starts with one is still taken.
         String lead = /${notFlag}(?!\\["']|<redacted>(?:(?![^&\s"'#])|[,;](?:(?!\S)|${nextField})))/
         String value = /(?:${v}|${sep})++/
         def scrubEquals = { String part ->
             part.replaceAll(/(?i)${start}(${pwKeys})=${lead}(?:${v}|[,;](?=\S))++/, '$1=<redacted>')
-                .replaceAll(/(?i)${start}(${named}|authorization|cookie)=${lead}${value}/, '$1=<redacted>')
-                .replaceAll(/(?i)${start}(signature|sig|auth|key)=${lead}(?=${v}{0,15}?(?:[0-9+\/=_~]|(?![a-zA-Z])${v}${v})|${v}{16})${value}/, '$1=<redacted>')
+                .replaceAll(/(?i)${start}(${named}|authorization|cookie|signature|sig|auth)=${lead}${value}/, '$1=<redacted>')
+                .replaceAll(/(?i)${start}(key)=${lead}(?=${v}{0,15}?(?:[0-9+\/=_~]|(?![a-zA-Z])${v}${v})|${v}{16})${value}/, '$1=<redacted>')
         }
         // A `?` after an earlier `=` may sit in a form value (q=why?&password=P@ss#1), so `#` ends nothing
         // there. The cost: url=https://host/x?token=abc#frag loses #frag.
-        def scrubQuery = { String query ->
-            scrubEquals(query).replaceAll(/(?i)${start}(signature|sig|auth)=${lead}${value}/, '$1=<redacted>')
-        }
         // A vertical tab holds a URL's fragment apart, so the later passes do not read it as more value.
         out = out.replaceAll(/(?<![^\s"'])[^\s"'?=&]*+\?[^\s"'#]++#?+/) { String url ->
-            url.endsWith('#') ? scrubQuery(url[0..-2]) + '\u000B#' : scrubQuery(url)
+            url.endsWith('#') ? scrubEquals(url[0..-2]) + '\u000B#' : scrubEquals(url)
         }
-        out = scrubEquals(out.replaceAll(/\?[^\s"']++/, scrubQuery)).replace('\u000B#', '#')
+        out = scrubEquals(out).replace('\u000B#', '#')
         // Escaped JSON ({\"clientSecret\":\"...\"}) gets its own pass: a quote inside such a value is
         // escaped twice (\\\"). The generic rule below pairs that doubled backslash as one escape and
         // takes the \" ending \\\" as the close, leaving the rest of the value behind. Here a doubled

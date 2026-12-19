@@ -16437,6 +16437,9 @@ def updated() {}
             'setCode(5, "48,fakeCma, x", "E2E guest") next59\n'
             '{"command":"setCode","parameters":[1,"48,fakeCmb","E2E guest"]} next60\n'
             "/devices?key=status#details next61\n"
+            # auth and sig take any value after =, and a URL password may hold an angle bracket.
+            "auth=fakeCmc next62\nsig=fakeCmd next63\n"
+            "https://e2e:fake<Cme>x@h.example/z next64\n"
             "https://h.example/y?auth=fakeLetters&mode=on\n"
             "statusCode: 404\n"
             '{\n  "name": "lockCodes",\n  "dataType": "JSON_OBJECT",\n  "value": "fake28Code"\n}\n'
@@ -16450,6 +16453,8 @@ def updated() {}
             "expected": long_expected,
             "actual": "addTrigger returned an error",
             "stepsToReproduce": "1. call hub_set_rule with a switch trigger",
+            # Named, so a retained error from an earlier test cannot supply the title's prefix.
+            "failingTool": "hub_set_rule",
             "llmClient": "hubitat-e2e-suite",
             "llmModel": "n/a (automated suite)",
             "verbatimToolCalls": verbatim,
@@ -16499,7 +16504,7 @@ def updated() {}
             f"expected prose was re-wrapped: {report[:1500]!r}"
         assert report.startswith("# Bug Report: E2E report-shape probe second line\n"), \
             f"a title line break was not flattened in the heading: {report[:200]!r}"
-        assert result.get("suggestedTitle") == "[bug] E2E report-shape probe second line", \
+        assert result.get("suggestedTitle") == "[bug] hub_set_rule: E2E report-shape probe second line", \
             f"a title line break was not flattened in suggestedTitle: {result.get('suggestedTitle')!r}"
         assert "access_token=<redacted>" in report, (
             f"the pasted access_token was not redacted: {report!r}")
@@ -16551,6 +16556,8 @@ def updated() {}
                          "next55", "next56", "next57", "key=<redacted> next58",
                          'setCode(5, "<redacted>", "E2E guest") next59',
                          '[1,"<redacted>","E2E guest"]} next60',
+                         "auth=<redacted> next62", "sig=<redacted> next63",
+                         "https://e2e:<redacted>@h.example/z next64",
                          'pin="<redacted>"', "y?auth=<redacted>&mode=on", "rtsp://e2e:<redacted>@192.0.2.5/stream",
                          "rtsp://e2e:<redacted>@cam/x", '{"userPin":"<redacted>"}', "alarmCode=<redacted>",
                          '"parameters":[1,"<redacted>","E2E guest"]', "setCode(2, <redacted>, E2E guest)",
@@ -16584,7 +16591,7 @@ def updated() {}
                        "4839210", "4839211", "fake48x", "fake49x", "fake50x",
                        "fake51x", "4839212", "fake52x", "4839213", "4839214",
                        "4839215", "4839216", "4839217", "4839218",
-                       "fakeLtr-wd", "fakeCma", "fakeCmb"):
+                       "fakeLtr-wd", "fakeCma", "fakeCmb", "fakeCmc", "fakeCmd", "Cme"):
             assert leaked not in report, (
                 f"credential {leaked!r} survived into the private-mode report: {report!r}")
 
