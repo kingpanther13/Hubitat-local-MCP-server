@@ -16079,23 +16079,34 @@ def updated() {}
     def test_mode_create_numeric_name_returns_its_own_id(self) -> None:
         # A mode named like another mode's id, then a second mode of that same name (the hub accepts
         # both): each create must report the NEW mode's id. A name the hub refuses changes nothing. The
-        # cleanup deletes by id (an id resolves before a name, so deleting by the name would hit the
-        # other mode).
+        # id used as the name belongs to an anchor mode this test makes, so modes left by a run stopped
+        # midway are recognisable. Deletes go by id: an id resolves before a name.
+        anchor_name = f"{PREFIX}ModeId"
+        too_long = "x" * 600
+
         def listed() -> list:
             return self.client.call_tool("hub_list_modes", {}).get("modes") or []
 
+        def delete(mode_id: str) -> None:
+            self.client.call_tool("hub_manage_mode", {"action": "delete", "mode": mode_id, "confirm": True})
+
         modes = listed()
-        # A run stopped midway leaves a mode named as another mode's id, which no other sweep recognises.
-        for left in [m for m in modes if str(m.get("name")) in {str(o.get("id")) for o in modes if o is not m}]:
-            self.client.call_tool("hub_manage_mode", {"action": "delete", "mode": str(left["id"]), "confirm": True})
+        for anchor in [str(m["id"]) for m in modes if m.get("name") == anchor_name]:
+            # The anchor goes last: without it the modes named after its id cannot be recognised.
+            for left in [str(m["id"]) for m in modes if str(m.get("name")) == anchor]:
+                delete(left)
+            delete(anchor)
         modes = listed()
-        names = {str(m.get("name")) for m in modes}
         known = {str(m.get("id")) for m in modes}
-        taken = next((i for i in sorted(known) if i not in names), None)
-        if taken is None:
-            raise SkipTest("every mode id is also a mode name on this hub")
-        seen = set(known)
+        taken = None
         try:
+            cr = self.client.call_tool("hub_manage_mode", {"action": "create", "name": anchor_name})
+            assert isinstance(cr, dict) and cr.get("success") is True, f"create of the anchor mode failed: {cr}"
+            taken = next(str(m["id"]) for m in listed() if m.get("name") == anchor_name)
+            assert str(cr.get("modeId")) == taken, f"the anchor mode has id {taken}: {cr}"
+            if taken in {str(m.get("name")) for m in modes}:
+                raise SkipTest(f"this hub already has a mode named {taken}, the id the anchor mode got")
+            seen = known | {taken}
             for label in ("first", "second"):
                 cr = self.client.call_tool("hub_manage_mode", {"action": "create", "name": taken})
                 assert isinstance(cr, dict) and cr.get("success") is True, f"{label} create of mode {taken!r} failed: {cr}"
@@ -16104,22 +16115,19 @@ def updated() {}
                 assert str(cr.get("modeId")) == new[0], \
                     f"{label} create of mode {taken!r} returned modeId {cr.get('modeId')!r}, not the new mode's id {new[0]}"
                 seen.add(new[0])
-            refused = self.client.call_tool_failure("hub_manage_mode", {"action": "create", "name": "x" * 600})
+            refused = self.client.call_tool_failure("hub_manage_mode", {"action": "create", "name": too_long})
             assert "Nothing was changed" in str(refused.get("note")), f"a refused create must say nothing changed: {refused}"
             assert {str(m.get("id")) for m in listed()} == seen, "a refused create must leave the modes as they were"
         finally:
-            # Only the modes this test made: named as it named them, and not there before.
+            # Only modes this test made: not there before, and named as it named them. The anchor goes
+            # last, and stays if another delete fails, so the next run can finish the job.
             try:
-                made = [str(m.get("id")) for m in listed()
-                        if str(m.get("id")) not in known and str(m.get("name")) in (taken, "x" * 600)]
+                made = [m for m in listed() if str(m.get("id")) not in known
+                        and str(m.get("name")) in (anchor_name, taken, too_long)]
+                for mode in sorted(made, key=lambda m: m.get("name") == anchor_name):
+                    delete(str(mode["id"]))
             except Exception as exc:
-                made = sorted(seen - known)
-                print(f"    [WARN] numeric-name mode cleanup could not list modes: {exc}")
-            for new_id in made:
-                try:
-                    self.client.call_tool("hub_manage_mode", {"action": "delete", "mode": new_id, "confirm": True})
-                except Exception as exc:
-                    print(f"    [WARN] numeric-name mode cleanup failed (delete id {new_id}): {exc}")
+                print(f"    [WARN] numeric-name mode cleanup failed: {exc}")
 
     @test("system_tools")
     def test_mode_lifecycle(self) -> None:
