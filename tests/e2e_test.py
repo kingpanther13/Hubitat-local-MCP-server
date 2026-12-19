@@ -844,7 +844,7 @@ class HubitatMcpClient:
         last_exc: Exception | None = None
         data: dict | None = None
         resp = None
-        # The flat catalog (about 111 KB) is the largest response the relay carries, so it sits
+        # The flat catalog (about 117 KB) is the largest response the relay carries, so it sits
         # nearest the time ceiling. Pure read: extra attempts cost only time.
         _attempts = 6 if method == "tools/list" else 3
         for attempt in range(_attempts):
