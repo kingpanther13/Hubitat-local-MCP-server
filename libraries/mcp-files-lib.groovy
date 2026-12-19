@@ -219,30 +219,9 @@ def toolReadFile(args) {
         ]
     }
 
-    def totalLength = content.length()
-    long requestedEnd = (long) requestedOffset + requestedLength
-    int endIndex = (int) Math.min(requestedEnd, (long) totalLength)
-    def chunk = (requestedOffset < totalLength) ? content.substring(requestedOffset, endIndex) : ""
-    def hasMore = endIndex < totalLength
-
-    def result = [
-        success: true,
-        fileName: fileName,
-        totalLength: totalLength,
-        offset: requestedOffset,
-        chunkLength: chunk.length(),
-        hasMore: hasMore,
-        content: chunk,
-        directDownload: _filesDownloadUrl(fileName)
-    ]
-    if (hasMore) {
-        result.nextOffset = endIndex
-        result.remainingChars = totalLength - endIndex
-        result.hint = "Call again with offset: ${endIndex} to get the next chunk."
-    }
-
-    mcpLog("info", "file-manager", "Read file '${fileName}' (${totalLength} chars total, returned offset ${requestedOffset}..${endIndex}${hasMore ? ', more available' : ''})")
-    return result
+    Map chunk = _textChunk(content, "content", requestedOffset, requestedLength)
+    mcpLog("info", "file-manager", "Read file '${fileName}' (${chunk.totalLength} chars total, returned ${chunk.chunkLength} from offset ${chunk.offset}${chunk.hasMore ? ', more available' : ''})")
+    return [success: true, fileName: fileName, directDownload: _filesDownloadUrl(fileName)] + chunk
 }
 
 def toolWriteFile(args) {
@@ -352,9 +331,9 @@ def toolDeleteFile(args) {
     _filesRequireRootName(fileName, "hub_delete_file")
     String missingError = "File '${fileName}' does not exist in File Manager; nothing was deleted."
 
-    // Skip auto-backup for files that are already backups (prevent infinite backup chains)
-    def isBackupFile = fileName.contains("_backup_") || fileName.startsWith("mcp-backup-") ||
-        fileName.startsWith("mcp-rm-backup-") || fileName.startsWith("mcp-prerestore-")
+    // No copy of a file the server named as a backup, which would chain copies of copies. A copy is known by its
+    // timestamp, so a user's own notes_backup_old.txt still gets one.
+    boolean isBackupFile = fileName ==~ /(mcp-backup-|mcp-rm-backup-|mcp-prerestore-|mcp_rule_backup_).*|.+_backup_\d{8}-\d{6}(-\d{3})?(\.[^.]*)?/
 
     // deleteHubFile does not fail for a missing name, so existence is checked first: through the
     // backup download for a normal file, and through the listing when that download fails for

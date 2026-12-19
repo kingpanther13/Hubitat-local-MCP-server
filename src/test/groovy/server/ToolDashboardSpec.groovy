@@ -57,7 +57,9 @@ class ToolDashboardSpec extends ToolSpecBase {
     // A legacy dashboard's design (tiles + grid + colors) as its layout endpoint returns it.
     // Serialized fresh on every stub call, so tests never mutate the shared fixture.
     private static final Map LEGACY_LAYOUT = [
-        name: 'Kitchen', cols: 6, rows: 4, bgColor: '#000000',
+        name: 'Kitchen', cols: 6, rows: 4, bgColor: '#000000', clockMode: true, cloudRefresh: 5, colWidth: '',
+        customColors: [], fontSize: '12', gridGap: 10, hsmPin: '', lanRefresh: 2, localization: null, modesPin: '',
+        noColors: false, readOnly: null, roundedCorners: 10, rowHeight: '', tempScale: 'F',
         tiles: [
             [id: 0, template: 'clock', col: 1, row: 1, colSpan: 1, rowSpan: 1],
             [id: 1, template: 'attribute', device: '16', col: 2, row: 1, colSpan: 1, rowSpan: 1]
@@ -649,6 +651,45 @@ class ToolDashboardSpec extends ToolSpecBase {
         'hub_update_dashboard' | [dashboardId: '412', name: 'Den', deviceIds: ['12'], showModeTile: true, dashboardPin: '1']
     }
 
+    def "#tool refuses options #options before any write (gateway=#gatewayMode)"() {
+        given:
+        enableWrite()
+        settingsMap.useGateways = gatewayMode
+
+        when:
+        def result = callDashboard(gatewayMode, 'hub_manage_dashboards', tool, target + [name: 'Den', deviceIds: ['12'], options: options])
+
+        then:
+        result.result.isError == true
+        resultText(result).contains(message)
+        !hubGet.calls.any { it.path in ['/dashboard/create', '/dashboard/update'] }
+
+        where:
+        [[tool, target], [options, message], gatewayMode] << [
+            [['hub_create_dashboard', [:]], ['hub_update_dashboard', [dashboardId: '412']]],
+            [[[showHsmTile: true, theme: 'dark'], 'options: unknown key showHsmTile. Allowed keys: showModeTile, showClockTile, showCalendarTile, showHSMTile'],
+             [[metaClass: [:], name: 'x'], 'options: unknown keys metaClass, name'],
+             ['{"showHSMTile":true}', 'options must be an object'],
+             [[showHSMTile: 'yes'], "options.showHSMTile must be true or false (got 'yes')"],
+             [[localOnly: 1], "options.localOnly must be true or false (got '1')"]],
+            [true, false]
+        ].combinations()
+    }
+
+    def "a toggle sent as the text true or false, or null, is accepted"() {
+        given:
+        enableWrite()
+
+        when:
+        script.toolCreateDashboard([name: 'New Dash', deviceIds: ['12'], options: [showHSMTile: 'True', showClockTile: 'false', showModeTile: null]])
+
+        then:
+        def call = hubGet.calls.find { it.path == '/dashboard/create' }
+        call.params.showHSMTile == 'true'
+        call.params.showClockTile == 'false'
+        call.params.showModeTile == 'false'
+    }
+
     def "create defaults theme to legacy, omitted tile toggles to false, and omitted showEdit/showNavigation to the hub's on"() {
         given:
         enableWrite()
@@ -681,6 +722,87 @@ class ToolDashboardSpec extends ToolSpecBase {
         then:
         def call = hubGet.calls.find { it.path == '/dashboard/create' }
         call.params.navigationSelection == '5,6'
+    }
+
+    @Unroll
+    def "create with navigationSelection follows with an update, since the hub's create drops it (stored: #stored)"() {
+        given:
+        enableWrite()
+        // The app's settings keep a missing id; only the dashboard list leaves it out.
+        hubGet.register('/installedapp/configure/json/777') { params -> easyConfigJson('New Dash', [navigationSelection: '[5,6]']) }
+        hubGet.register('/dashboard/all') { params -> JsonOutput.toJson([easyRow(777, 'New Dash', [navigationSelection: stored])]) }
+
+        when:
+        def r = script.toolCreateDashboard([name: 'New Dash', deviceIds: ['12'], options: [navigationSelection: ['5', '6']]])
+
+        then:
+        def upd = hubGet.calls.find { it.path == '/dashboard/update' }
+        upd.params.id == '777'
+        upd.params.navigationSelection == '5,6'
+        r.success == true
+        !r.containsKey('offAfterCreate')
+        r.warnings == warnings
+
+        where:
+        stored  | warnings
+        '[5,6]' | null
+        '[5]'   | ['navigationSelection 6 is not shown, because the hub has no such dashboard: use ids from hub_list_dashboards.']
+    }
+
+    @Unroll
+    def "update warns when a navigationSelection id is not a dashboard (list readable: #listed)"() {
+        given:
+        enableWrite()
+        hubGet.register('/installedapp/configure/json/412') { params -> easyConfigJson('Living Room', [navigationSelection: '[999]']) }
+        hubGet.register('/dashboard/all') { params -> listed ? JsonOutput.toJson([easyRow(412, 'Living Room')]) : '' }
+
+        when:
+        def r = script.toolUpdateDashboard([dashboardId: '412', name: 'Living Room', deviceIds: ['2'], options: [navigationSelection: ['999']]])
+
+        then:
+        r.success == true
+        r.warnings == warnings
+
+        where: 'an unreadable list says nothing about the id'
+        listed | warnings
+        true   | ['navigationSelection 999 is not shown, because the hub has no such dashboard: use ids from hub_list_dashboards.']
+        false  | null
+    }
+
+    @Unroll
+    def "a navigationSelection that is not dashboard ids is refused before any write (#value)"() {
+        given:
+        enableWrite()
+
+        when:
+        script.toolUpdateDashboard([dashboardId: '412', name: 'Living Room', deviceIds: ['2'], options: [navigationSelection: value]])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains('options.navigationSelection must be dashboard ids')
+        !hubGet.calls.any { it.path == '/dashboard/update' }
+
+        where:
+        value << [['Kitchen'], true, [a: 1], '1,x']
+    }
+
+    def "update keeps the stored PINs and localOnly when they are sent as null"() {
+        given:
+        enableWrite()
+        hubGet.register('/installedapp/configure/json/412') { params ->
+            easyConfigJson('Living Room', [dashboardPin: '4321', hsmPin: '8765', localOnly: 'true'])
+        }
+
+        when:
+        def r = script.toolUpdateDashboard([dashboardId: '412', name: 'Living Room', deviceIds: ['2'],
+                                            options: [dashboardPin: null, hsmPin: null, localOnly: null]])
+
+        then:
+        r.success == true
+        def upd = hubGet.calls.find { it.path == '/dashboard/update' }
+        upd.params.dashboardPin == '4321'
+        upd.params.hsmPin == '8765'
+        upd.params.localOnly == 'true'
     }
 
     def "create without name throws"() {
@@ -2210,18 +2332,158 @@ class ToolDashboardSpec extends ToolSpecBase {
         registerLegacyLayout('700', LEGACY_LAYOUT)
         def posts = captureLayoutPosts()
 
+        and: 'the fields the layout editor saves that a new layout does not hold'
+        def editorOnly = [iconSize: '24', hideLabels: false, hideIconText: true, hideTextShadow: true, hideEvents: true,
+                          hide3dot: true, goBack: false, dateFormat: 'YYYY-MM-DD', background: '', customCSS: '.tile {}']
+
         when:
         def r = script.toolUpdateDashboard([dashboardId: '700', setOptions: [
-            cols: 10, bgColor: '#123456', fields: false, metaClass: [Fields: [getClass: [0, null]]]
-        ]])
+            cols: 10, bgColor: '#123456'
+        ] + editorOnly])
 
         then:
         r.success == true
         posts[0].body.cols == 10
         posts[0].body.bgColor == '#123456'
         posts[0].body.tiles*.id == [0, 1]
-        posts[0].body.get('fields').is(false)
-        posts[0].body.get('metaClass') == [Fields: [getClass: [0, null]]]
+        posts[0].body.subMap(editorOnly.keySet()) == editorOnly
+    }
+
+    def "update legacy: setOptions takes any field the layout holds and refuses any other key before every write (gateway=#gatewayMode)"() {
+        given:
+        enableWrite()
+        registerLegacyStatus('700')
+        registerLegacyLayout('700', LEGACY_LAYOUT + [futureField: 1])
+        def posts = captureLayoutPosts()
+        settingsMap.useGateways = gatewayMode
+
+        when:
+        def bad = callDashboard(gatewayMode, 'hub_manage_dashboards', 'hub_update_dashboard',
+            [dashboardId: '700', name: 'Renamed', setOptions: [(key): 6, rows: 5]])
+
+        then:
+        bad.result.isError == true
+        resultText(bad).contains("setOptions: unknown key ${key}. Allowed keys: ".toString())
+        resultText(bad).contains('cols')
+        resultText(bad).contains('iconSize')
+        posts.isEmpty()
+        hubGet.calls.every { it.path.startsWith('/installedapp/statusJson/') || it.path.startsWith('/apps/api/') }
+
+        when:
+        def ok = script.toolUpdateDashboard([dashboardId: '700', setOptions: [futureField: 2]])
+
+        then:
+        ok.success == true
+        posts[0].body.futureField == 2
+
+        where:
+        key         | gatewayMode
+        'columns'   | true
+        'metaClass' | false
+    }
+
+    @Unroll
+    def "update legacy: a field the hub does not store fails and is named (#label)"() {
+        given: 'the hub answers a save with its own value for the fields it keeps as app settings'
+        enableWrite()
+        registerLegacyStatus('700')
+        registerLegacyLayout('700', LEGACY_LAYOUT)
+        script.metaClass.hubInternalPostJson = { String p, String body, int t = 420, boolean r = false, Map q = null ->
+            new JsonSlurper().parseText(body) + [tempScale: 'F', hsmPin: '']
+        }
+
+        when:
+        def r = script.toolUpdateDashboard([dashboardId: '700'] + edit)
+
+        then:
+        r.success == false
+        r.error == 'The hub kept its own value for tempScale. Everything else in this update was applied.'
+        r.note.contains("the dashboard's app page")
+        r.applied == applied
+        r.layout.cols == 5
+        r.warnings == warnings
+
+        where:
+        label        | edit                                                                                      | applied                     | warnings
+        'setOptions' | [setOptions: [tempScale: 'C', cols: 5], removeTileIds: [99]]                              | ['removeTileIds', 'setOptions'] | ['removeTileIds: no tile with id 99 (already removed?); skipped.']
+        'layout'     | [layout: LEGACY_LAYOUT + [tempScale: 'C', cols: 5]]                                       | ['layout']                  | null
+    }
+
+    def "update legacy: a layout sent back with its PINs masked is saved as a success"() {
+        given:
+        enableWrite()
+        registerLegacyChildAppList('700', 'Studio')
+        registerLegacyStatus('700')
+        settingsMap.enableRead = true
+        def hashed = LEGACY_LAYOUT + [hsmPin: 'b59c67bf196a4758191e42f76670ceba', modesPin: '934b535800b1cba8f96a5d72f72f1611']
+        registerLegacyLayout('700', hashed)
+        script.metaClass.hubInternalPostJson = { String p, String body, int t = 420, boolean r = false, Map q = null ->
+            new JsonSlurper().parseText(body) + hashed.subMap(['hsmPin', 'modesPin'])
+        }
+
+        when:
+        def read = script.executeTool('hub_get_dashboard', [dashboardId: '700'])
+        def r = script.executeTool('hub_update_dashboard', [dashboardId: '700', layout: read.layout])
+
+        then:
+        read.layout.hsmPin == '***redacted (password)***'
+        read.layout.modesPin == '***redacted (password)***'
+        r.success == true
+        r.layout.modesPin == '***redacted (password)***'
+    }
+
+    def "update legacy: a masked PIN sent to a dashboard that has none is named, and a changed layout.name is warned about"() {
+        given: 'the hub keeps its own PIN fields and stamps the app label as the name'
+        enableWrite()
+        registerLegacyStatus('700')
+        registerLegacyLayout('700', LEGACY_LAYOUT)
+        script.metaClass.hubInternalPostJson = { String p, String body, int t = 420, boolean r = false, Map q = null ->
+            new JsonSlurper().parseText(body) + [hsmPin: '', name: 'Kitchen']
+        }
+
+        when:
+        def r = script.toolUpdateDashboard([dashboardId: '700', layout: LEGACY_LAYOUT + [hsmPin: '***redacted (password)***', name: 'Downstairs']])
+
+        then:
+        r.success == false
+        r.error.contains('its own value for hsmPin.')
+        r.warnings.size() == 1
+        r.warnings[0].startsWith('layout.name was ignored')
+    }
+
+    def "update legacy: a wholesale layout over one that cannot be read is saved, with a warning that its keys were not checked"() {
+        given:
+        enableWrite()
+        registerLegacyStatus('700')
+        registerLegacyMint('700')
+        hubGet.register('/apps/api/700/dashboard/700/layout') { params -> '' }
+        def posts = captureLayoutPosts()
+
+        when:
+        def r = script.toolUpdateDashboard([dashboardId: '700', layout: LEGACY_LAYOUT + [columns: 6]])
+
+        then:
+        r.success == true
+        posts.size() == 1
+        r.warnings == ['The current layout could not be read, so the keys of the layout sent were not checked.']
+    }
+
+    def "update legacy: a wholesale layout refuses an unknown key before any write"() {
+        given:
+        enableWrite()
+        registerLegacyStatus('700')
+        registerLegacyLayout('700', LEGACY_LAYOUT)
+        def posts = captureLayoutPosts()
+        def forms = captureFormPosts()
+
+        when:
+        script.toolUpdateDashboard([dashboardId: '700', name: 'Renamed', layout: LEGACY_LAYOUT + [columns: 6]])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains('layout: unknown key columns')
+        posts.isEmpty()
+        forms.isEmpty()
     }
 
     def "update legacy: setOptions rejects the tiles and name keys"() {
@@ -2233,12 +2495,14 @@ class ToolDashboardSpec extends ToolSpecBase {
         when: 'tiles must go through the tile ops, not setOptions'
         script.toolUpdateDashboard([dashboardId: '700', setOptions: [tiles: []]])
         then:
-        thrown(IllegalArgumentException)
+        def tilesError = thrown(IllegalArgumentException)
+        tilesError.message.contains('use addTiles / updateTiles / removeTileIds')
 
         when: 'the name is the app label, not a layout field'
         script.toolUpdateDashboard([dashboardId: '700', setOptions: [name: 'X']])
         then:
-        thrown(IllegalArgumentException)
+        def nameError = thrown(IllegalArgumentException)
+        nameError.message.contains('pass the top-level name arg')
     }
 
     // ---------- update legacy: write-failure + partial-degradation branches ----------
@@ -2635,14 +2899,18 @@ class ToolDashboardSpec extends ToolSpecBase {
             JsonOutput.toJson([legacyRow(700, 'Studio', [deviceIds: [16, 4]])])
         }
         registerLegacyStatus('700', [label: 'Studio', deviceIds: [16, 4]])
-        registerLegacyLayout('700', LEGACY_LAYOUT)
+        registerLegacyLayout('700', LEGACY_LAYOUT + [hsmPin: 'b59c67bf196a4758191e42f76670ceba', lanRefresh: 7])
         registerLegacyParent(21)
         stubCreateChild('880')
         captureFormPosts()
         // the copy probes legacy:true with its own token + mint page so the source layout can be saved into it
         registerLegacyStatus('880', [accessToken: 'tok-880', label: 'Studio (copy)'])
         registerLegacyMint('880')
-        def posts = captureLayoutPosts()
+        def posts = []
+        script.metaClass.hubInternalPostJson = { String p, String body, int t = 420, boolean r = false, Map q = null ->
+            posts << [body: new JsonSlurper().parseText(body), query: q]
+            return posts[-1].body + LEGACY_LAYOUT.subMap(['hsmPin', 'lanRefresh'])
+        }
 
         when:
         def r = script.toolCreateDashboard([sourceId: '700'])
@@ -2653,6 +2921,10 @@ class ToolDashboardSpec extends ToolSpecBase {
         r.id == '880'
         r.type == 'legacy'
         r.message.toLowerCase().contains('copied')
+
+        and: 'the fields the hub keeps elsewhere did not follow, and the result names them'
+        r.warnings.size() == 1
+        r.warnings[0].startsWith('The copy did not take hsmPin, lanRefresh from the source.')
 
         and: "the source's layout was posted to the new dashboard, authorized by the copy's own token"
         posts.size() == 1
@@ -3398,7 +3670,7 @@ class ToolDashboardSpec extends ToolSpecBase {
         r.id == '777'
         !r.containsKey('offAfterCreate')
         r.warnings.size() == 1
-        r.warnings[0].startsWith('The dashboard was created with showEdit on')
+        r.warnings[0].startsWith('The dashboard was created, but showEdit may not have taken effect')
         !r.warnings[0].contains('showNavigation')
         r.warnings[0].contains('hub_update_dashboard')
 

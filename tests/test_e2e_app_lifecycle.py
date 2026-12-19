@@ -60,6 +60,13 @@ class AppCodeClient:
             result = {"appId": app_id, "version": 1}
         elif tool == "hub_get_source":
             result = deepcopy(self.apps[str(args["id"])])
+            if "offset" in args:
+                # Offsets count UTF-16 units, and an emoji cut by the end of a chunk stays whole in it.
+                units = result["source"].encode("utf-16-le")
+                start, end = args["offset"], args["offset"] + int(args["length"])
+                if 0xD8 <= units[2 * end - 1] <= 0xDB:
+                    end += 1
+                result.update(source=units[2 * start:2 * end].decode("utf-16-le"), nextOffset=end)
         elif tool == "hub_update_app":
             app_id = str(args["appId"])
             app = self.apps[app_id]
