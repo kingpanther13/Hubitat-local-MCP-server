@@ -502,7 +502,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         script.metaClass._rmUpdateAppSettings = { Integer id, Map st, Map schema -> rec.replays << st }
         script.metaClass._rmNativeCopyMismatch = { Integer id, Map snap -> opts.mismatch }
         script.metaClass._rmIsAppDisabled = { Integer id -> opts.liveDisabled == true }
-        script.metaClass._rmRecordNativeRestore = { String key, Integer id, boolean keep = false -> rec.recorded << [key, id, keep] }
+        script.metaClass._rmRecordNativeRestore = { String key, Integer id, boolean keep = false, boolean stopped = false -> rec.recorded << [key, id, keep]; rec.recordedStopped = stopped }
         script.metaClass._rmRestoreRequiredExpression = { Integer id, Map snap -> [:] }
         script.metaClass._rmReconcileRuleStructure = { Integer id, Map snap -> [:] }
         hubGet.register('/installedapp/configure/json/100') { params -> '{"app":{"id":100},"configPage":{"sections":[]},"settings":{}}' }
@@ -531,6 +531,65 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         rec.deletes == [100]
         rec.enables == [200]
         rec.replays.isEmpty()
+    }
+
+    @spock.lang.Unroll
+    def "a rule stopped at backup time is stopped again once its copy is enabled (#scenario)"() {
+        given: "the import starts a stopped rule, and a disabled rule cannot be stopped"
+        def rec = nativeStubs(liveDisabled: liveOff, deleteResult: [success: !deleteFails, backup: [backupKey: "k"]])
+        def order = []
+        script.metaClass.toolSetAppDisabled = { Map a -> order << "enable"; [success: !enableFails] }
+        script.metaClass._rmToggleStopped = { Integer id, String action ->
+            order << action + id
+            if (stopError == "threw") throw new IllegalStateException("threw")
+            stopError ? [success: false, error: stopError] : [success: true]
+        }
+        def snapshot = nativeSnapshot(
+            nativeExport: groovy.json.JsonOutput.toJson([deviceReplacements: [:], appReplacements: ["100": [appLabel: "r"]], appData: ["100": [state: [stopped: stopped]]]]),
+            configJson: [app: [id: 100, disabled: disabled], configPage: [sections: []], settings: [:]])
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], snapshot, false)
+
+        then:
+        rec.imports.size() == 1
+        order == steps
+        out.success == success
+        out.partial == (success ? null : true)
+        !stopError || out.error.contains("could not be stopped: ${stopError}")
+        out.note.contains("may be running: stop it now with hub_call_rule(action='stop')") == (told == "now")
+        out.note.contains("once app 200 is enabled, stop it with hub_call_rule(action='stop')") == (told == "later")
+        rec.recordedStopped == stopped
+
+        where:
+        scenario              | stopped | disabled | liveOff | deleteFails | enableFails | stopError      || steps                 | success | told
+        "stopped"             | true    | false    | false   | false       | false       | null           || ["enable", "stop200"] | true    | null
+        "not stopped"         | false   | false    | false   | false       | false       | null           || ["enable"]            | true    | null
+        "stop failed"         | true    | false    | false   | false       | false       | "click failed" || ["enable", "stop200"] | false   | "now"
+        "stop threw"          | true    | false    | false   | false       | false       | "threw"        || ["enable", "stop200"] | false   | "now"
+        "was disabled"        | true    | true     | false   | false       | false       | null           || []                    | true    | "later"
+        "is disabled now"     | true    | false    | true    | false       | false       | null           || []                    | true    | "later"
+        "enable failed"       | true    | false    | false   | false       | true        | null           || ["enable"]            | false   | "later"
+        "old rule not deleted" | true   | false    | false   | true        | false       | null           || []                    | false   | "later"
+    }
+
+    def "a stopped rule's copy is still stopped when only a child app fails to re-enable"() {
+        given:
+        def rec = nativeStubs(importResult: [success: true, newAppId: 200, stagedDisabled: [200, 201]])
+        def order = []
+        script.metaClass.toolSetAppDisabled = { Map a -> order << "enable" + a.appId; [success: a.appId != 201] }
+        script.metaClass._rmToggleStopped = { Integer id, String action -> order << action + id; [success: true] }
+        def snapshot = nativeSnapshot(
+            nativeExport: groovy.json.JsonOutput.toJson([deviceReplacements: [:], appReplacements: ["100": [appLabel: "r"]], appData: ["100": [state: [stopped: true]]]]))
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], snapshot, false)
+
+        then:
+        order == ["enable200", "enable201", "stop200"]
+        out.partial == true
+        out.note.contains("Re-enable app(s) [201]")
+        !out.note.contains("once app 200 is enabled")
     }
 
     def "an app that was disabled at backup time comes back disabled"() {
@@ -816,6 +875,21 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         rec.imports.isEmpty()
     }
 
+    def "a retry while the old rule still exists says the backed-up rule was stopped"() {
+        given:
+        def rec = nativeStubs()
+        hubGet.register('/app/ruleBuilderJson/200') { params -> '{"actionList":["1"]}' }
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json", restoredAppId: 200, restoredKeepStopped: true], nativeSnapshot(), false)
+
+        then:
+        out.success == false
+        out.error.contains("still exists")
+        out.note.contains("once app 200 is enabled, stop it with hub_call_rule(action='stop')")
+        rec.imports.isEmpty()
+    }
+
     def "a deleted rule restores through the App Cloner copy by default"() {
         given:
         def rec = nativeStubs()
@@ -905,6 +979,33 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         true  || true
     }
 
+    def "a retry reports a copy of a stopped rule that is not stopped (#scenario)"() {
+        given:
+        def rec = nativeStubs(liveDisabled: disabled)
+        hubGet.register('/app/ruleBuilderJson/200') { params -> '{"actionList":["1"]}' }
+        hubGet.register('/installedapp/configure/json/100') { params -> throw new RuntimeException("404") }
+        hubGet.register('/hub2/appsList') { params -> '{"apps":[{"data":{"id":21,"type":"Rule Machine","installed":true},"children":[]}]}' }
+        hubGet.register('/installedapp/statusJson/200') { params -> groovy.json.JsonOutput.toJson([appState: appState]) }
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json", restoredAppId: 200, restoredKeepDisabled: keepDisabled, restoredKeepStopped: true], nativeSnapshot())
+
+        then:
+        out.success == success
+        out.partial == (success ? null : true)
+        success || out.error.contains("not confirmed stopped")
+        out.note.contains("hub_call_rule(action='stop')") == (disabled || !success)
+        rec.imports.isEmpty()
+
+        where:
+        scenario           | disabled | keepDisabled | appState                          || success
+        "stopped"          | false    | false        | [[name: "stopped", value: true]]  || true
+        "running"          | false    | false        | [[name: "stopped", value: false]] || false
+        "unreadable"       | false    | false        | null                              || false
+        "kept disabled"    | true     | true         | [[name: "stopped", value: false]] || true
+        "enabled since"    | false    | true         | [[name: "stopped", value: false]] || false
+    }
+
     def "a rule disabled before the restore leaves its copy disabled"() {
         given:
         def rec = nativeStubs(liveDisabled: true)
@@ -951,6 +1052,79 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         rec.replays.size() == 1
     }
 
+    @spock.lang.Unroll
+    def "a settings replay of a rule stopped or paused at backup time puts that state back (#scenario)"() {
+        given: "the export names a deleted device, so the restore replays settings"
+        def rec = nativeStubs(deviceGone: true)
+        def toggles = []
+        def toggle = { Integer id, String action ->
+            toggles << action + id
+            if (toggleError == "threw") throw new IllegalStateException("threw")
+            toggleError ? [success: false, error: toggleError] : [success: true]
+        }
+        script.metaClass._rmToggleStopped = toggle
+        script.metaClass._rmTogglePaused = toggle
+        def snapshot = nativeSnapshot(statusJson: [appSettings: [[name: "tstate1", type: "enum"]], appState: appState])
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], snapshot, false)
+
+        then:
+        out.restoredVia == "settingsReplay"
+        rec.replays.size() == 1
+        toggles == expected
+        out.success == !(toggleError && expected)
+        out.partial == (toggleError && expected ? true : null)
+        expected.every { String t ->
+            String action = t - "100", flag = action == "stop" ? "stopped" : "paused"
+            !toggleError || (out.error.contains("The rule was ${flag} when it was backed up, and rule 100 could not be ${flag}: ${toggleError}") &&
+                out.note.contains("Rule 100 may be running: ${action} it now with hub_call_rule(action='${action}')."))
+        }
+        toggleError || !out.note.contains("may be running")
+
+        where:
+        scenario             | appState                                                          | toggleError    || expected
+        "stopped"            | [[name: "stopped", value: true]]                                  | null           || ["stop100"]
+        "stopped as text"    | [stopped: "true"]                                                 | null           || ["stop100"]
+        "paused"             | [[name: "paused", value: true], [name: "stopped", value: false]]  | null           || ["pause100"]
+        "paused as text"     | [paused: "true"]                                                  | null           || ["pause100"]
+        "stopped and paused" | [stopped: true, paused: true]                                     | null           || ["stop100", "pause100"]
+        "running"            | [[name: "stopped", value: false], [name: "paused", value: false]] | null           || []
+        "never stopped"      | []                                                                | null           || []
+        "running, toggle off"| []                                                                | "click failed" || []
+        "stop failed"        | [[name: "stopped", value: true]]                                  | "click failed" || ["stop100"]
+        "stop threw"         | [[name: "stopped", value: true]]                                  | "threw"        || ["stop100"]
+        "pause failed"       | [[name: "paused", value: true]]                                   | "click failed" || ["pause100"]
+    }
+
+    def "a restore from a backup without an App Cloner export says why the exact copy was not used"() {
+        given:
+        def rec = nativeStubs()
+        def snapshot = nativeSnapshot(nativeExport: null, nativeExportSkipped: "appCloner export fired but its page carried no export JSON")
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], snapshot, false)
+
+        then:
+        out.restoredVia == "settingsReplay"
+        out.nativeImportSkipped == "the backup holds none (appCloner export fired but its page carried no export JSON)"
+        out.note.contains("The backup's App Cloner copy was not used: the backup holds none (appCloner export fired")
+        rec.imports.isEmpty()
+        rec.replays.size() == 1
+    }
+
+    def "an in-place restore asked for by preserveRuleId does not report the missing export"() {
+        given:
+        nativeStubs()
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(nativeExport: null, nativeExportSkipped: "cloner failed"), true)
+
+        then:
+        out.restoredVia == "settingsReplay"
+        !out.containsKey("nativeImportSkipped")
+    }
+
     def "a non-Rule Machine backup never takes the App Cloner path"() {
         given:
         def rec = nativeStubs()
@@ -986,11 +1160,12 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         def rec = nativeStubs(importResult: [success: false, newAppId: 200, error: "could not disable 200", stageFailures: [[appId: 200]]])
 
         when:
-        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(), false)
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(nativeExport: '{"appReplacements":{"100":{"appLabel":"r"}},"appData":{"100":{"state":{"stopped":true}}}}'), false)
 
         then:
         out.success == false
         out.partial == true
+        out.note.contains("The backed-up rule was stopped")
         out.importedAppId == 200
         out.ruleId == 100
         out.stageFailures == [[appId: 200]]
@@ -1229,7 +1404,7 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         rec.enables.isEmpty()
     }
 
-    def "a rule backup carries the App Cloner export, except for a rule with a Required Expression"() {
+    def "a rule backup carries the App Cloner export, with or without a Required Expression"() {
         given:
         def uploads = [:]
         script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads[fn] = new String(b, "UTF-8") }
@@ -1245,14 +1420,29 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         def snap = new groovy.json.JsonSlurper().parseText(uploads.values().first())
 
         then:
-        (snap.nativeExport != null) == exported
-        exportCalls.size() == (exported ? 1 : 0)
-        exported || snap.nativeExportSkipped.contains("Required Expression")
+        snap.nativeExport != null
+        snap.nativeExportSkipped == null
+        exportCalls == [100]
 
         where:
-        tokens || exported
-        []     || true
-        [1]    || false
+        tokens << [[], [1]]
+    }
+
+    def "a rule whose App Cloner export fails is still backed up, with the reason"() {
+        given:
+        def uploads = [:]
+        script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads[fn] = new String(b, "UTF-8") }
+        script.metaClass._rmNativeExportForBackup = { Integer id -> [error: "cloner failed"] }
+        hubGet.register('/installedapp/configure/json/100') { params -> '{"app":{"id":100,"label":"r","appType":{"name":"Rule-5.1"}},"configPage":{"sections":[]},"settings":{}}' }
+        hubGet.register('/installedapp/statusJson/100') { params -> '{"appSettings":[],"appState":[]}' }
+
+        when:
+        script._rmBackupRuleSnapshot(100, "pre-test")
+        def snap = new groovy.json.JsonSlurper().parseText(uploads.values().first())
+
+        then:
+        !snap.containsKey("nativeExport")
+        snap.nativeExportSkipped == "cloner failed"
     }
 
     def "a classic app the registry does not know carries no App Cloner export"() {

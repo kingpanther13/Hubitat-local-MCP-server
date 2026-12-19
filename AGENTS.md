@@ -49,7 +49,7 @@ Run the ones your change touches before pushing, or rely on the matching CI lane
 - A write that changes another app refuses when that app is on the Protected apps list, and no `force` argument overrides it.
 - Measure a size budget the way the client receives the response: the whole envelope with escaping counted. An optional extra (history, details) never costs the main value.
 - Only the current stable Hubitat firmware is supported. Do not add version checks, fallbacks or alternate paths for older firmware. A beta-firmware feature is welcome when current stable keeps a working path. An existing older-firmware fallback that makes a new test or tool fail is removed, not fixed.
-- `hubitat-mcp-rule.groovy` and the `custom_*` tools are a legacy engine. Bug fixes are accepted; new features go to the native Rule Machine tools. Do not add e2e or BAT coverage for it. Its version header is frozen.
+- `hubitat-mcp-rule.groovy` and the `custom_*` tools are a frozen legacy engine: treat it as off. Change it only for a bug a user reports; new work goes to the native Rule Machine tools. No new e2e or BAT coverage. Its version header is frozen.
 - Only MCP 2026-07-28 and 2025-11-25 are supported. Every modern tool call continues through `requestState` with no registration; legacy continuation is frozen ([rules](docs/agents/mcp-protocol.md#legacy-compatibility-is-frozen)).
 
 ## Tools
