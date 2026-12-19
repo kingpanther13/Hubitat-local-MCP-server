@@ -911,17 +911,19 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
     }
 
     // A backup whose Required Expression was left ending in AND.
-    private String unfinishedExport() {
-        groovy.json.JsonOutput.toJson([deviceReplacements: [:], appReplacements: ["100": [appLabel: "r"]], appData: ["100": [
-            state: [capabsfalse: ["4": "A is on"], eval: ["0": ["4", "AND"]]], appSettings: [[name: "useST", type: "bool", value: "true"]]]]])
+    private String unfinishedExport(List tokens = ["4", "AND"], Map devices = [:]) {
+        groovy.json.JsonOutput.toJson([deviceReplacements: devices, appReplacements: ["100": [appLabel: "r"]], appData: ["100": [
+            state: [capabsfalse: ["4": "A is on"], eval: ["0": tokens]], appSettings: [[name: "useST", type: "bool", value: "true"]]]]])
     }
 
-    def "an unfinished backup does not replace a rule that is still there"() {
+    // With the device gone an older backup would go on to the settings replay.
+    @spock.lang.Unroll
+    def "an unfinished backup does not replace a rule that is still there (device gone: #deviceGone)"() {
         given:
-        def rec = nativeStubs()
+        def rec = nativeStubs(deviceGone: deviceGone)
 
         when:
-        script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(nativeExport: unfinishedExport()), false)
+        script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(nativeExport: unfinishedExport(["4", "AND"], ["8": [:]])), false)
 
         then:
         def refusal = thrown(IllegalArgumentException)
@@ -929,6 +931,55 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         refusal.message.contains("nothing was restored")
         rec.imports.isEmpty()
         rec.deletes.isEmpty()
+        rec.replays.isEmpty()
+
+        where:
+        deviceGone << [false, true]
+    }
+
+    def "a finished Required Expression does not stop the replacement"() {
+        given:
+        def rec = nativeStubs()
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json"], nativeSnapshot(nativeExport: unfinishedExport(tokens)), false)
+
+        then:
+        out.success == true
+        !out.containsKey("structuralIssues")
+        rec.imports.size() == 1
+
+        where:
+        tokens << [["4"], []]
+    }
+
+    def "a retry says the copy an earlier restore made is still unfinished"() {
+        given:
+        def rec = nativeStubs()
+        def state = [actionList: [], capabsfalse: ["4": "A is on"], eval: ["0": tokens]]
+        hubGet.register('/app/ruleBuilderJson/200') { params -> groovy.json.JsonOutput.toJson(state) }
+        hubGet.register('/installedapp/settings/200') { params ->
+            if (unread) throw new IllegalStateException("HTTP 500")
+            '{"settings":[{"name":"useST","type":"bool","multiple":false,"value":"true"}]}'
+        }
+        hubGet.register('/installedapp/configure/json/100') { params -> throw new RuntimeException("404") }
+        hubGet.register('/hub2/appsList') { params -> '{"apps":[{"data":{"id":21,"type":"Rule Machine","installed":true},"children":[]}]}' }
+
+        when:
+        def out = script._rmRestoreFromBackup([fileName: "f.json", restoredAppId: 200], nativeSnapshot(nativeExport: unfinishedExport()))
+
+        then:
+        out.success == true && out.alreadyRestored == true
+        rec.imports.isEmpty()
+        out.structuralIssues?.size() == issues
+        out.note.contains("repair what structuralIssues lists") == (issues == 1)
+        out.note.contains("Whether it is finished could not be read") == unread
+
+        where:
+        tokens       | unread | issues
+        ["4", "AND"] | false  | 1
+        ["4"]        | false  | null
+        ["4", "AND"] | true   | null
     }
 
     def "a deleted rule that was unfinished is recreated and says what to repair"() {

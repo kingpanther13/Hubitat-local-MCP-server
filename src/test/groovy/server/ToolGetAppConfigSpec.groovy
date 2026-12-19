@@ -1940,6 +1940,28 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         result.page.sections[0].inputs.find { it.name == 'editParam' }.options*.label == ['1', '***redacted (password)***']
     }
 
+    // Live: Rule Machine's action editor prints the open action's values in a Parameters line.
+    @spock.lang.Unroll
+    def "with a lock action in the rule, the Parameters line of open action #open reads #shown"() {
+        given:
+        settingsMap.enableRead = true
+        def sections = [[title: '', input: [[name: "cCmd.${open}".toString(), type: 'text', title: 'Command']], body: [
+            [element: 'paragraph', description: "Editing: ${command}(2700) on X".toString()], [element: 'paragraph', description: 'Parameters: 2700']]]]
+        hubGet.register('/installedapp/configure/json/35/doActPage') { params ->
+            makeAppConfigJson([configPage: [name: 'doActPage', title: 'Action', install: false, refreshInterval: null, sections: sections],
+                               settings: ['myCapab.5': 'Lock', 'cCmd.5': 'deleteCode', 'myCapab.3': 'SwitchLevel', 'cCmd.3': 'setLevel']])
+        }
+        registerStatusJson(['myCapab.5': 'enum', 'cCmd.5': 'enum', 'myCapab.3': 'enum', 'cCmd.3': 'enum'])
+
+        expect:
+        JsonOutput.toJson(script.toolGetAppConfig([appId: 35, pageName: 'doActPage']).page).contains("Parameters: ${shown}")
+
+        where:
+        open | command      | shown
+        3    | 'setLevel'   | '2700'
+        5    | 'deleteCode' | '***redacted'
+    }
+
     // A URL parameter is judged by the credential-name test settings use, as a device value is: key= reads as stored.
     def "a text setting's URL reads #url in settings and in the page text"() {
         given:

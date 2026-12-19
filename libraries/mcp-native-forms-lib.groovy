@@ -877,8 +877,9 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
         }
     }
     // Cancel posts no label check: the caller gives the page's changes up.
-    Map relabel = body.containsKey('mode[mode]') && body.containsKey('label') && control?.value != 'Cancel' ? [field: label, value: body.label, supplied: supplied.containsKey('label')] : null
-    [body: body, control: control, reload: reloadPath, defaults: defaults, rejected: rejected, envelope: context.envelope, relabel: relabel]
+    Map named = body.containsKey('label') && control?.value != 'Cancel' ? [field: label, value: body.label, supplied: supplied.containsKey('label')] : null
+    Map relabel = body.containsKey('mode[mode]') ? named : null
+    [body: body, control: control, reload: reloadPath, defaults: defaults, rejected: rejected, envelope: context.envelope, relabel: relabel, named: named]
     }.call(null)
 }
 
@@ -887,7 +888,8 @@ private Map _nfPrepare(Long id, Map context, Map supplied, String activate, Stri
 // for a child it created (with createdMismatch when that child is not the requested type under this
 // parent), navigation for an app link, posted when the page itself was posted, and the label repair
 // of a mode write (labelRestored or labelLost). plan.posted is set once the hub took the page post, so a caller
-// knows it even when the answer reports an error or the label repair throws.
+// knows it even when the answer reports an error or the label repair throws. plan.labelSeen gets the label check: the
+// label posted, unmasked, as wanted, whether the caller supplied it, and labelRestored or labelLost.
 private Map _nfExecute(Long id, Map plan) {
     Map control = plan.control
     Map body = plan.body
@@ -933,7 +935,7 @@ private Map _nfExecute(Long id, Map plan) {
     }
     Map model = _nfPost('/installedapp/update/json', body, plan)
     Map label = plan.relabel ? _nfRelabel(id, plan, model) : [:]
-    if (plan.relabel && plan.labelSeen instanceof Map) plan.labelSeen.putAll([posted: _nfLabelMasked(_nfLabelText(plan.relabel.field, plan.relabel.value), plan), supplied: plan.relabel.supplied] + label.findAll { k, v -> k in ['labelRestored', 'labelLost'] })
+    if (plan.relabel && plan.labelSeen instanceof Map) plan.labelSeen.putAll([wanted: _nfLabelText(plan.relabel.field, plan.relabel.value), supplied: plan.relabel.supplied] + label.findAll { k, v -> k in ['labelRestored', 'labelLost'] })
     [model: model, posted: true] + label
 }
 
@@ -1004,7 +1006,7 @@ private String _nfLabelLostError(Map lost) {
 // The label outcome so far, with a step's check added. A lost label is settled only by a check of that label or of a new
 // one the caller sent: the page shows the older label after a loss, so the next mode write posts and confirms that one.
 private Map _nfLabelSettled(Map earlier, Map step) {
-    if (!step || (earlier.labelLost && !step.supplied && step.posted != earlier.labelLost.posted)) return earlier
+    if (!step || (earlier.labelLost && !step.supplied && step.wanted != earlier.wanted)) return earlier
     step.labelLost || step.labelRestored || earlier.labelLost ? step : earlier
 }
 
@@ -1089,6 +1091,8 @@ Map toolCallAppForm(Map args, String toolName = 'hub_set_native_app') {
                 // again below. A link to another app writes nothing here.
                 if (plan.control?.kind != 'local_app') _nfForgetApp(id, true)
                 stepLabel = [:]
+                // After a loss, a label sent without a mode write is checked too, as it can settle it.
+                if (labelOutcome.labelLost && plan.named?.supplied) plan.relabel = plan.named
                 Map answer = _nfRun(id, plan + [lock: pageLock, locals: _rmIsEditableRuleType(nativeApp?.appType?.namespace, nativeApp?.appType?.name), labelSeen: stepLabel], defaultsPosted, defaultsNotPosted)
                 model = answer.model
                 if (answer.navigation) navigation = answer.navigation

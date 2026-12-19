@@ -10886,13 +10886,15 @@ def updated() {}
                 assert added["expressions"][expression_id] == [changed], added["expressions"]
                 assert marker in self._rm_page(app_id), marker
             assert self._rm_health(app_id)["ok"] is True, self._rm_health(app_id)
-            # Once the rule is deleted that backup is the only copy, so it comes back as it was and says what to repair.
-            self._delete_native(app_id)
+            # With the rule deleted there is nothing to overwrite, so it comes back as it was and says what to repair.
+            self._delete_native(app_id, inline=True)
             recreated = self._rm_restore(half_key)
             app_id = int(recreated["ruleId"])
             assert any("Native expression 0" in i for i in recreated["structuralIssues"]), recreated
             assert "repair what structuralIssues lists" in recreated["note"], recreated
             assert self._native_rule_document(app_id)["expressions"]["0"] == [changed, "AND"], recreated
+            again = self._rm_restore(half_key)
+            assert again["alreadyRestored"] is True and again["structuralIssues"] == recreated["structuralIssues"], again
             self._rm_update(app_id, [native_change("required", tokens=[changed])])
             assert self._rm_health(app_id)["ok"] is True, self._rm_health(app_id)
         finally:

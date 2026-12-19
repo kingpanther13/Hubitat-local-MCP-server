@@ -1236,23 +1236,46 @@ class NativeFormsSpec extends ToolSpecBase {
         when:
         def result = script.toolCallAppForm([appId: 42, steps: [
             [kind: 'submit', expectPage: 'edit', fields: ['mode[mode]': ['1']]],
-            [kind: 'submit', expectPage: 'edit', fields: ['mode[mode]': ['1']] + second]] +
+            [kind: 'submit', expectPage: 'edit', fields: (modeToo ? ['mode[mode]': ['1']] : [:]) + second]] +
             (last == 'a failed step' ? [[kind: 'submit', expectPage: 'elsewhere']] : []), confirm: true])
         then:
         result.completed.size() == 2
         result.success == (!lost && last == 'the end')
         result.fieldsNotLanded == (lost ? ['label'] : null)
-        (result.error?.contains("posting 'Porch' again on its own did not change it") == true) == lost
+        (result.error?.contains("posting '${second.label ?: 'Porch'}' again on its own did not change it".toString()) == true) == lost
         result.labelRestored == (!lost && stored.size() > 1 ? true : null)
         where:
-        second               | stored                  | lost  | last
-        [label: 'Porch']     | ['Porch']               | false | 'the end'
-        [label: 'Porch']     | ['Porch']               | false | 'a failed step'
-        [label: 'Back door'] | ['Back door']           | false | 'the end'
-        [label: 'Porch']     | ['My App', 'Porch']     | false | 'the end'
-        [:]                  | ['My App']              | true  | 'the end'
-        [:]                  | ['My App']              | true  | 'a failed step'
-        [:]                  | ['Other', 'My App']     | true  | 'the end'
+        second               | modeToo | stored                           | lost  | last
+        [label: 'Porch']     | true    | ['Porch']                        | false | 'the end'
+        [label: 'Porch']     | true    | ['Porch']                        | false | 'a failed step'
+        [label: 'Back door'] | true    | ['Back door']                    | false | 'the end'
+        [label: 'Back door'] | true    | ['My App', 'My App', 'My App']   | true  | 'the end'
+        [label: 'Porch']     | true    | ['My App', 'Porch']              | false | 'the end'
+        [label: 'Porch']     | false   | ['Porch']                        | false | 'the end'
+        [label: 'Porch']     | false   | ['My App', 'My App', 'My App']   | true  | 'the end'
+        [:]                  | true    | ['My App']                       | true  | 'the end'
+        [:]                  | true    | ['My App']                       | true  | 'a failed step'
+        [:]                  | true    | ['Other', 'My App']              | true  | 'the end'
+    }
+
+    // Both labels read the same once the URL password is masked.
+    def 'a lost label is not settled by the older one that differs only in a masked password'() {
+        given:
+        ownNameFields()
+        model.app.label = 'Cam http://u:old1@h'
+        assert open().success
+        String older = 'Cam http://u:old1@h'
+        labelStored('Cam http://u:new1@h', [older, older, older])
+        labelStored(older, [older])
+        when:
+        def result = script.toolCallAppForm([appId: 42, steps: [
+            [kind: 'submit', expectPage: 'edit', fields: ['mode[mode]': ['1'], label: 'Cam http://u:new1@h']],
+            [kind: 'submit', expectPage: 'edit', fields: ['mode[mode]': ['1']]]], confirm: true])
+        then:
+        result.completed.size() == 2
+        !result.success
+        result.fieldsNotLanded == ['label']
+        !JsonOutput.toJson(result).contains('old1') && !JsonOutput.toJson(result).contains('new1')
     }
 
     def 'a label the hub could not read back is no failure once a later mode write finds it right'() {
@@ -1790,7 +1813,7 @@ class NativeFormsSpec extends ToolSpecBase {
         'lock'       | 'deleteCode'
     }
 
-    // A command name was tried from each of its letters, so 'Code' repeated over 1,600 characters took a second.
+    // The pattern must try a command name once, not from each of its letters: that is quadratic on a long word.
     @spock.lang.Timeout(10)
     def 'a long word in a rule with a lock action is masked without rescanning it from every letter'() {
         given:
