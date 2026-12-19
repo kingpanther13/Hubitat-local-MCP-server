@@ -966,12 +966,11 @@ def toolGetModes() {
     return result
 }
 
-// Resolve a mode id or name to its numeric SDK id; null if no match.
-private _resolveModeId(idOrName) {
+// The mode with this id, else the one with this name: a mode can be named like another mode's id. Null if neither.
+private _findMode(idOrName) {
     def s = idOrName?.toString()?.trim()
     if (!s) return null
-    def m = location.modes?.find { it?.id?.toString() == s || it?.name?.equalsIgnoreCase(s) }
-    return m ? m.id : null
+    return location.modes?.find { it?.id?.toString() == s } ?: location.modes?.find { it?.name?.equalsIgnoreCase(s) }
 }
 
 def toolManageMode(args) {
@@ -994,19 +993,17 @@ def toolManageMode(args) {
             return created
         case "rename":
             def name = args?.name?.toString()?.trim()
-            def modeId = _resolveModeId(args?.mode)
+            def mode = _findMode(args?.mode)
             if (!name) throw new IllegalArgumentException("name (the new mode name) is required to rename a mode")
-            if (modeId == null) throw new IllegalArgumentException("mode not found: '${args?.mode}'. Pass a mode id or current name (from hub_list_modes).")
-            def body = args?.icon ? [id: modeId, name: name, icon: args.icon.toString()] : [id: modeId, name: name]
+            if (mode?.id == null) throw new IllegalArgumentException("mode not found: '${args?.mode}'. Pass a mode id or current name (from hub_list_modes).")
+            def body = args?.icon ? [id: mode.id, name: name, icon: args.icon.toString()] : [id: mode.id, name: name]
             // The log names the mode as it was before the rename.
-            def before = location.modes?.find { it?.id == modeId }?.name ?: modeId
-            return _modeWrite("rename", body, before.toString(), modeId)
+            return _modeWrite("rename", body, (mode.name ?: mode.id).toString(), mode.id)
         case "delete":
-            def modeId = _resolveModeId(args?.mode)
-            if (modeId == null) throw new IllegalArgumentException("mode not found: '${args?.mode}'. Pass a mode id or name (from hub_list_modes).")
+            def mode = _findMode(args?.mode)
+            if (mode?.id == null) throw new IllegalArgumentException("mode not found: '${args?.mode}'. Pass a mode id or name (from hub_list_modes).")
             requireDestructiveConfirm(args.confirm)
-            def before = location.modes?.find { it?.id == modeId }?.name ?: modeId
-            return _modeDelete(modeId, before.toString())
+            return _modeDelete(mode.id, (mode.name ?: mode.id).toString())
         case "activate":
             return _modeActivate(args?.mode?.toString()?.trim())
         default:
@@ -1067,8 +1064,8 @@ private _modeDelete(modeId, String name) {
 }
 
 private _modeActivate(String modeName) {
-    if (!modeName) throw new IllegalArgumentException("mode (the mode name to activate) is required")
-    def mode = location.modes?.find { it.name.equalsIgnoreCase(modeName) }
+    if (!modeName) throw new IllegalArgumentException("mode (the id or name of the mode to activate) is required")
+    def mode = _findMode(modeName)
     if (!mode) {
         def available = location.modes?.collect { it.name }
         throw new IllegalArgumentException("Mode '${modeName}' not found. Available: ${available}")

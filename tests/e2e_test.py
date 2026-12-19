@@ -16077,55 +16077,56 @@ def updated() {}
 
     @test("system_tools")
     def test_mode_create_numeric_name_returns_its_own_id(self) -> None:
-        # A mode named like another mode's id, then a second mode of that same name (the hub accepts
-        # both): each create must report the NEW mode's id. A name the hub refuses changes nothing. The
-        # id used as the name belongs to an anchor mode this test makes, so modes left by a run stopped
-        # midway are recognisable. Deletes go by id: an id resolves before a name.
-        anchor_name = f"{PREFIX}ModeId"
+        # Modes named like another mode's id (the hub accepts them, and several of one name): an id
+        # picks the mode with that id, and a create reports the NEW mode's id. A name the hub refuses
+        # changes nothing. The id used as the name belongs to an anchor mode this test makes, so modes
+        # left by a run stopped midway are recognisable.
+        anchor_name, early_name = f"{PREFIX}ModeId", f"{PREFIX}ModeEarly"
         too_long = "x" * 600
 
         def listed() -> list:
             return self.client.call_tool("hub_list_modes", {}).get("modes") or []
 
-        def delete(mode_id: str) -> None:
-            self.client.call_tool("hub_manage_mode", {"action": "delete", "mode": mode_id, "confirm": True})
+        def mode(action: str, **args: Any) -> dict:
+            res = self.client.call_tool("hub_manage_mode", {"action": action, **args})
+            assert isinstance(res, dict) and res.get("success") is True, f"{action} {args} failed: {res}"
+            return res
+
+        def delete_made(modes: list, names: set) -> None:
+            # The anchor goes last: without it the modes named after its id cannot be recognised.
+            for m in sorted((m for m in modes if str(m.get("name")) in names), key=lambda m: m.get("name") == anchor_name):
+                mode("delete", mode=str(m["id"]), confirm=True)
 
         modes = listed()
-        for anchor in [str(m["id"]) for m in modes if m.get("name") == anchor_name]:
-            # The anchor goes last: without it the modes named after its id cannot be recognised.
-            for left in [str(m["id"]) for m in modes if str(m.get("name")) == anchor]:
-                delete(left)
-            delete(anchor)
+        anchors = {str(m["id"]) for m in modes if m.get("name") == anchor_name}
+        delete_made(modes, anchors | {anchor_name, early_name})
         modes = listed()
         known = {str(m.get("id")) for m in modes}
         taken = None
         try:
-            cr = self.client.call_tool("hub_manage_mode", {"action": "create", "name": anchor_name})
-            assert isinstance(cr, dict) and cr.get("success") is True, f"create of the anchor mode failed: {cr}"
-            taken = next(str(m["id"]) for m in listed() if m.get("name") == anchor_name)
-            assert str(cr.get("modeId")) == taken, f"the anchor mode has id {taken}: {cr}"
+            # Made before the anchor, so it is listed before it: a lookup that takes the first match finds this one.
+            early = str(mode("create", name=early_name).get("modeId"))
+            taken = str(mode("create", name=anchor_name).get("modeId"))
+            made = {str(m["id"]): m.get("name") for m in listed() if str(m["id"]) not in known}
+            assert made == {early: early_name, taken: anchor_name}, f"the creates returned ids {early} and {taken}: {made}"
             if taken in {str(m.get("name")) for m in modes}:
                 raise SkipTest(f"this hub already has a mode named {taken}, the id the anchor mode got")
-            seen = known | {taken}
-            for label in ("first", "second"):
-                cr = self.client.call_tool("hub_manage_mode", {"action": "create", "name": taken})
-                assert isinstance(cr, dict) and cr.get("success") is True, f"{label} create of mode {taken!r} failed: {cr}"
-                new = [str(m.get("id")) for m in listed() if str(m.get("name")) == taken and str(m.get("id")) not in seen]
-                assert len(new) == 1, f"the {label} created mode {taken!r} is not listed under its own id: {new}"
-                assert str(cr.get("modeId")) == new[0], \
-                    f"{label} create of mode {taken!r} returned modeId {cr.get('modeId')!r}, not the new mode's id {new[0]}"
-                seen.add(new[0])
+            mode("rename", mode=early, name=taken)
+            mode("rename", mode=taken, name=anchor_name)
+            made = {str(m["id"]): str(m.get("name")) for m in listed() if str(m["id"]) not in known}
+            assert made == {early: taken, taken: anchor_name}, f"mode {taken!r} must be the mode with that id: {made}"
+
+            new_id = str(mode("create", name=taken).get("modeId"))
+            made = {str(m["id"]): str(m.get("name")) for m in listed() if str(m["id"]) not in known}
+            assert new_id not in (early, taken) and made == {early: taken, taken: anchor_name, new_id: taken}, \
+                f"a second mode {taken!r} must return its own id, not {new_id}: {made}"
             refused = self.client.call_tool_failure("hub_manage_mode", {"action": "create", "name": too_long})
             assert "Nothing was changed" in str(refused.get("note")), f"a refused create must say nothing changed: {refused}"
-            assert {str(m.get("id")) for m in listed()} == seen, "a refused create must leave the modes as they were"
+            assert {str(m.get("id")) for m in listed()} == known | set(made), "a refused create must leave the modes as they were"
         finally:
-            # Only modes this test made: not there before, and named as it named them. The anchor goes
-            # last, and stays if another delete fails, so the next run can finish the job.
+            # A failed delete stops here with the anchor still in place, so the next run can finish the job.
             try:
-                made = [m for m in listed() if str(m.get("id")) not in known
-                        and str(m.get("name")) in (anchor_name, taken, too_long)]
-                for mode in sorted(made, key=lambda m: m.get("name") == anchor_name):
-                    delete(str(mode["id"]))
+                delete_made([m for m in listed() if str(m.get("id")) not in known], {anchor_name, early_name, taken, too_long})
             except Exception as exc:
                 print(f"    [WARN] numeric-name mode cleanup failed: {exc}")
 
@@ -16139,7 +16140,7 @@ def updated() {}
         # Coverage by portion:
         #   1 create WITH icon -> list read-back asserts name+icon round-trip + modeManager block shape
         #   2 rename (by name) WITH a new icon -> read-back asserts new name landed, old gone, icon changed
-        #   3 resolve target by NUMERIC id (rename) + case-insensitive name (activate)
+        #   3 resolve target by NUMERIC id (rename, activate) + case-insensitive name (activate)
         #   4 currentMode read-back reflects the activate; restore original active mode
         #   5 set_mode_manager applies manager + conditions in ONE call (both asserted)
         #   6 rejection gates (cheap, fail before any hub write): delete-without-confirm, missing/unknown
@@ -16221,13 +16222,16 @@ def updated() {}
             ren = next((m for m in after if m.get("name") == renamed), None)
             assert ren and ren.get("icon") == "fa-sun", f"rename icon did not round-trip: {ren}"
 
-            # PORTION 3 -- resolve by NUMERIC id (rename), then case-insensitive name (activate)
+            # PORTION 3 -- resolve by NUMERIC id (rename, activate), then case-insensitive name (activate)
             _time.sleep(PORTION)
             print("    [MODE PORTION 3] numeric-id resolution + case-insensitive activate")
             rn2 = _mode_call("hub_manage_mode", {"action": "rename", "mode": created_id, "name": renamed2}, "rename by numeric id")
             assert rn2.get("success") is True, f"rename by numeric id ({created_id}) failed: {rn2}"
             _time.sleep(STEP)
             assert renamed2 in _mode_names(), "rename-by-id did not persist"
+            _time.sleep(STEP)
+            act = _mode_call("hub_manage_mode", {"action": "activate", "mode": created_id}, "activate by numeric id")
+            assert act.get("success") is True and act.get("newMode") == renamed2, f"activate by numeric id failed: {act}"
             _time.sleep(STEP)
             act = _mode_call("hub_manage_mode", {"action": "activate", "mode": renamed2.lower()}, "activate (case-insensitive)")
             assert act.get("success") is True and act.get("newMode") == renamed2, f"case-insensitive activate failed: {act}"

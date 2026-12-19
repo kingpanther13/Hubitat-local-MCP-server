@@ -221,6 +221,44 @@ class ToolModeSpec extends ToolSpecBase {
         sharedLocation.modeSetCalls.contains('Night')
     }
 
+    def "hub_manage_mode activate takes a mode id"() {
+        given:
+        enableWrite()
+        sharedLocation.modes = [[id: 1, name: 'Day'], [id: 2, name: 'Night'], [id: 3, name: 'Away']]
+
+        when:
+        def result = script.toolManageMode([action: 'activate', mode: '3'])
+
+        then:
+        result.success == true
+        result.newMode == 'Away'
+        sharedLocation.modeSetCalls == ['Away']
+    }
+
+    def "hub_manage_mode #action picks the mode with that id over an earlier mode named like it"() {
+        given:
+        enableWrite()
+        sharedLocation.modes = [[id: 1, name: '2'], [id: 2, name: 'Night']]
+        def calls = []
+        hubGet.register('/modes/jsonDelete/2') { params -> calls << 'delete 2'; '{"success":true}' }
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false ->
+            calls << "${path} ${new groovy.json.JsonSlurper().parseText(body).id}".toString(); [success: true]
+        }
+
+        when:
+        def result = script.toolManageMode([action: action, mode: '2'] + extra)
+
+        then:
+        result.success == true
+        calls + sharedLocation.modeSetCalls == expected
+
+        where:
+        action     | extra           | expected
+        'delete'   | [confirm: true] | ['delete 2']
+        'rename'   | [name: 'Late']  | ['/modes/jsonUpdate 2']
+        'activate' | [:]             | ['Night']
+    }
+
     def "hub_manage_mode rejects an unknown target mode"() {
         given:
         enableWrite()
