@@ -203,7 +203,7 @@ class LogMrtrContinuationSpec extends ToolSpecBase {
         def replay = call('hub_read_diagnostics', args, stateId)
 
         then:
-        atomicStateMap.mrtrRequests[stateId].finishedAt == readAt + 4000L
+        mrtrRecords()[stateId].finishedAt == readAt + 4000L
         mcpDriver.parseInner(replay).entries[0].message.endsWith('read 1')
         hubGet.calls.size() == 1
     }
