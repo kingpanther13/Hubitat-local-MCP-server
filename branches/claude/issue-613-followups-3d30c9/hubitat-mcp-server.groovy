@@ -5941,12 +5941,10 @@ private String _bugReportProse(String text) {
             List cs = open != null ? fenceContainers : containers
             int pos = 0
             int col = 0
-            int matched = 0
-            for (Object c in cs) {
-                if (blank && c != -1) {
-                    matched++
-                    continue
-                }
+            int quote = blank ? cs.indexOf(-1) : 0
+            int matched = !blank ? 0 : quote < 0 ? cs.size() : quote
+            List walked = blank ? [] : cs
+            for (Object c in walked) {
                 List ws = _mdSkipSpace(line, pos, col, c == -1 ? col + 4 : c as int)
                 if (c == -1) {
                     if (ws[1] - col > 3 || ws[0] >= line.length() || line.charAt(ws[0]) != ('>' as char)) break
@@ -6327,23 +6325,23 @@ private String _bugReportScrubSecrets(String text) {
         String colon = /\s*+:\s*+/
         String codeWords = "(?:lock|user|alarm|access|door|master|admin|guest|entry|security|keypad|arm|disarm|unlock|hsm)"
         String lockCodesKey = /(?i)${start}((?:[a-z0-9]*?${codeWords}${gap}(?:codes|pins|pin_?codes)|pass${gap}codes|pins|pin${gap}codes)(?:\\*["']${colon}|\\*["']?[ \t]*[:=]\s*+))/
-        out = out.replaceAll(/${lockCodesKey}((\\*)(["']))(?:(?!(?<!\\)\3\4)[^\n])*+((?<!\\)\3\4)?/, '$1$2<redacted>$5')
+        out = out.replaceAll(/${lockCodesKey}((\\*)(["']))(?:(?!(?<!\\)\3\4)[^\r\n])*+((?<!\\)\3\4)?/, '$1$2<redacted>$5')
         String flat = /(?:(?<!\\)"[^"\\]*+(?:\\[\s\S][^"\\]*+)*+"|(?<!\\)\\"(?:\\{4}|\\{3}"|(?!\\")[^\n])*+\\"|\\{3}"(?:\\{8}|\\{7}"|(?!\\{3}")[^\n])*+\\{3}"|\\"(?:(?!\\")[^\n])*+\\"|\\"|(?<=[\[{:, ])'[^'\n]*+'(?=[ \t]*[,:\]}])|[^\[\]{}"])/
         String inner = /[\[{](?:${flat}|[\[{]${flat}*+[\]}])*+[\]}]/
         out = out.replaceAll(/${lockCodesKey}(?:[\[{](?:${flat}|${inner})*+[\]}]|\{(?:[^}]*+\})*+(?:(?<!\})[\s\S]*+)?|\[(?:[^\]]*+\])*+(?:(?<!\])[\s\S]*+)?)/, '$1<redacted>')
         out = out.replaceAll(/(?i)${start}((?:lock_?codes\\*["']?[ \t]*[:=][ \t]*|lock${gap}codes\\*["']?[ \t]*[:=][ \t]*+(?:(?:\r\n?|\n)\s*+(?!\d++[.:\/-]\d))?+(?!\d{1,9}[.)](?!\S))(?=\S{0,64}?\d)))${notFlag}(?![\[{"'\\]|<redacted>)\S++/, '$1<redacted>')
         String codeKeys = /[a-z0-9]*?${codeWords}${gap}(?:codes?|pins?(?:_?codes?)?)|(?-i:[a-zA-Z][a-zA-Z0-9]*(?:Pin|(?<=[a-z0-9])PIN))(?:_?codes?|s)?/
         String rowName = /(?:pins?(?:${gap}codes?)?|pass${gap}codes?|password|passwd|pwd|${codeKeys}|[a-z0-9][a-z0-9_]*_pins?)/
-        String rowValue = /(?:(\2")(?:\2\\(?:\2\\|\2"|[^\\"\n])|(?!\2")[^\n])*+(\2")?|[^\s,}\]\\"]++)/
+        String rowValue = /(?:(\2")(?:\2\\(?:\2\\|\2"|[^\\"\r\n])|(?!\2")[^\r\n])*+(\2")?|[^\s,}\]\\"]++)/
         out = out.replaceAll(/(?i)((?<!\\)(\\*)"name\2"${colon}\2"${rowName}\2"(?:(?!\2"(?:current)?value\2"\s*+:)[^{}]){0,256}+\2"(?:current)?value\2"${colon})${rowValue}/, '$1$3<redacted>$4')
         out = out.replaceAll(/(?i)((?<!\\)(\\*)"(?:current)?value\2"${colon})(?!\2"<redacted>)${rowValue}(?=(?:(?!\2"name\2")[^{}]){0,256}+\2"name\2"${colon}\2"${rowName}\2")/, '$1$3<redacted>$4')
         String codeArg = /\[\s*+[^,\[\]{}()\n]{0,32}+,\s*+/
         def codeValue = { int n, String bare ->
             String level = "\\" + (n + 1)
             String close = level + "\\" + (n + 2)
-            /(?:((\\*+)(["']))(?!<redacted>)(?:${level}\\(?:${level}\\|${close}|[^\\"'\n])|(?!${close})[^\n])++|(\\*+["']?)(?!<redacted>)${bare}++)/
+            /(?:((\\*+)(["']))(?!<redacted>)(?:${level}\\(?:${level}\\|${close}|[^\\"'\r\n])|(?!${close})[^\r\n])++|(\\*+["']?)(?!<redacted>)${bare}++)/
         }
-        String listCode = codeValue(3, /[^,\]\\"'\n]/)
+        String listCode = codeValue(3, /[^,\]\\"'\r\n]/)
         String paramsLead = /"parameters\2"${colon}(?:\\*+"[ \t]*+)?${codeArg}/
         out = out.replaceAll(/(?i)((?<!\\)(\\*)"command\2"${colon}\2"setCode\2"(?:(?!\2"parameters\2")[^{}]){0,256}+\2${paramsLead})${listCode}/, '$1$3$6<redacted>')
         out = out.replaceAll(/(?i)((?<!\\)(\\*)${paramsLead})${listCode}(?=(?:(?!\2"command\2")[^{}]){0,256}+\2"command\2"${colon}\2"setCode\2")/, '$1$3$6<redacted>')
@@ -37208,7 +37206,7 @@ Rule routing: a legacy custom MCP rule-engine rule id goes in the `ruleId` param
 
 Issue-type routing: `issueType` picks the GitHub issue template behind `submitUrl` -- `bug` opens the bug-report template, `enhancement` the feature template, `agent_behavior` the agent-behavior template -- and sets the report heading and the title prefix (`[bug]` / `[feature]` / `[agent-behavior]`) with it. Filing a feature request as a bug lands the user on the wrong form, so pick the type before you call.
 
-**Before filing a bug.** The result carries `preflight` (bug and agent_behavior reports) and `missingContext`; resolve both before handing the user the link. On a bug, preflight asks you to raise the MCP log level to debug (`hub_set_log_level`), reproduce the failure, and then attach the debug lines from `hub_get_logs(mode='mcp')` via `clientLogs` -- the report itself only embeds error/warn entries, so debug output reaches the maintainer only if you paste it. That step is present only when the level is not already debug. Then attach logs from EVERY source -- `hub_get_logs(mode='past')` for the native hub log around the failure and the client host's own MCP log via `clientLogs`. In `privacyMode='public'` the verbatim and client-log sections and the raw log text are withheld unconditionally -- a placeholder names how many lines were held back, and there is no override; `includeRawLogs` only matters in private mode, where `false` withholds the same content. `privacyMode` takes only `private` (the default) or `public`, `issueType` only its listed types or a known alias, the two include flags only JSON booleans, and `logWindowSeconds` only a positive whole number; a null counts as left out and takes the default, and anything else is refused before the report is built, so a misspelt `public` never falls back to private mode. The link also prefills the MCP server version, hub firmware, client and failing tool, and labels the issue `diag-prefilled` so a tool-generated report is recognisable. In both modes credentials are redacted (including a URL's `user:password@` password, up to the last `@` before a space or quote; a PIN, passcode or lock, alarm or user code once it holds a digit, also under a compound key such as `userPin`, `master_pin`, `alarmCode` or `lock code`, though one on the line after its name goes only as a number of three or more digits, so remove any other yourself; a lock's lockCodes; and the code a setCode call carries; a short `key=` value of letters only, or with only a closing mark after them, is kept, as it reads like an ordinary parameter) -- the same redaction also runs over `expected`, `actual`, `stepsToReproduce`, the title and the embedded log block. The settings snapshot prints posture only (no hostname, no token), which is why it is kept in public mode.
+**Before filing a bug.** The result carries `preflight` (bug and agent_behavior reports) and `missingContext`; resolve both before handing the user the link. On a bug, preflight asks you to raise the MCP log level to debug (`hub_set_log_level`), reproduce the failure, and then attach the debug lines from `hub_get_logs(mode='mcp')` via `clientLogs` -- the report itself only embeds error/warn entries, so debug output reaches the maintainer only if you paste it. That step is present only when the level is not already debug. Then attach logs from EVERY source -- `hub_get_logs(mode='past')` for the native hub log around the failure and the client host's own MCP log via `clientLogs`. In `privacyMode='public'` the verbatim and client-log sections and the raw log text are withheld unconditionally -- a placeholder names how many lines were held back, and there is no override; `includeRawLogs` only matters in private mode, where `false` withholds the same content. `privacyMode` takes only `private` (the default) or `public`, `issueType` only its listed types or a known alias, the two include flags only JSON booleans, and `logWindowSeconds` only an integer from 1 to 2147483647 (`30.0` is refused); a null counts as left out and takes the default, and anything else is refused before the report is built, so a misspelt `public` never falls back to private mode. The link also prefills the MCP server version, hub firmware, client and failing tool, and labels the issue `diag-prefilled` so a tool-generated report is recognisable. In both modes credentials are redacted (including a URL's `user:password@` password, up to the last `@` before a space or quote; a PIN, passcode or lock, alarm or user code once it holds a digit, also under a compound key such as `userPin`, `master_pin`, `alarmCode` or `lock code`, though one on the line after its name goes only as a number of three or more digits, so remove any other yourself; a lock's lockCodes; and the code a setCode call carries; a short `key=` value of letters only, or with only a closing mark after them, is kept, as it reads like an ordinary parameter) -- the same redaction also runs over `expected`, `actual`, `stepsToReproduce`, the title and the embedded log block. The settings snapshot prints posture only (no hostname, no token), which is why it is kept in public mode.
 
 **What to pass.** `llmClient` is the host app plus version (`Claude Code 2.1`, `Claude Desktop`, `Claude.ai web`, `ChatGPT desktop`, `Cursor`); `Claude` alone is not enough -- ask the user. When the server has no client self-report, or it names a transport wrapper (mcp-remote, mcp-proxy, fastmcp-remote, supergateway, or the Python SDK default identity those bridges send -- `mcp 0.1.0`, or `mcp` with no version), the result says so in missingContext: ask the user and never infer the host app or model from context. Wrapper detection reads only what THIS request self-reported; nothing is carried over from an earlier one. A legacy client names itself on `initialize` alone, so an ordinary tool call from one reports `not reported on this request` and the tool asks the user instead. `llmModel` is the model behind it (`Claude Opus 5`, `Sonnet 5`, `Haiku 4.5`, `GPT-5`); ask if unknown. `verbatimToolCalls` takes the exact failing call (tool name and args JSON) and the exact raw response or error text copied from the transcript -- never a paraphrase, the real wording is usually the diagnosis. `clientLogs` takes raw log lines from the client host for the failure window (Claude Desktop writes `mcp-server-*.log`; Claude Code has its own debug log), and also takes pasted `hub_get_logs` output. An `agent_behavior` report asks for `stepsToReproduce`, `verbatimToolCalls` and `clientLogs` exactly as a bug does, and renders the same sections.
 
