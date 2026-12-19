@@ -15,19 +15,21 @@ import groovy.json.JsonSlurper
  *
  * Hub Mesh is Hubitat's hub-to-hub device/variable sharing between hubs on the same LAN --
  * NOT the Z-Wave/Zigbee radio mesh. Wire format RE'd from the Vue Hub Mesh page in
- * resources/hub2-source/vue-hub2.min.js, except the always-fetch switch, which is on no hub
+ * resources/hub2-source/vue-hub2.min.js, except the always-fetch routes, which are on no hub
  * page (all catalogued in that folder's README):
  *
  *   READ:  GET /hub2/hubMeshJson -> {hubList, hubMeshToken, hubMeshEnabled, fullRefreshInterval,
  *          sharedDevices, privateDevices, localLinkedDevices, availableLinkedDevices,
  *          localHubVariables, sharedHubVariables, localLinkedHubVariables,
- *          availableLinkedHubVariables, modeHubId, migrationSourceHubs, migrationDestinationHubs}
- *   WRITE: GET /hub/advanced/{enable,disable}HubMesh          (reboot required to take effect)
- *          GET /device/setHubMeshFullRefreshInterval/<0|120|300|3600>
+ *          availableLinkedHubVariables, modeHubId, modeHubName, migrationSourceHubs, migrationDestinationHubs}
+ *   WRITE: GET /hub/advanced/{enable,disable}HubMesh          (text: enabled|disabled, please reboot)
+ *          GET /device/setHubMeshFullRefreshInterval/<seconds>
  *          GET /hub/advanced/{enable,disable}HubMeshAlwaysFetchOnFullRefresh  (text: enabled / disabled)
+ *          GET /hub/advanced/isHubMeshAlwaysFetchOnFullRefreshEnabled         (text: true / false)
  *          GET /device/followModes/<hubId|none>
- *          POST /device/setHubMeshToken {"hubId": <number|string>, "token": "..."}
- *          GET /device/hubMeshFullRefreshNow, /device/hubMeshReconnect, /device/generateHubMeshToken
+ *          POST /device/setHubMeshToken {"hubId": "<uuid>", "token": "..."}
+ *          GET /device/hubMeshFullRefreshNow, /device/hubMeshReconnect  (text: ok)
+ *          GET /device/generateHubMeshToken  (text: the new token itself)
  *          GET /device/migrateAllLinkedDevices?sourceHub=<id>&targetHub=<id>  (text: empty = done)
  *
  * The read goes through the main app's _meshJson(), which returns null for any unreadable answer.
@@ -41,6 +43,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
     // key the Vue populatePage() reads, with the row keys the hub really sends.
     private static final String HUB_A = '6f1c2b9e-0d4a-4f3e-9a51-2c7d8e9f0a1b'
     private static final String HUB_B = 'a3b4c5d6-e7f8-4a9b-8c0d-1e2f3a4b5c6d'
+    private static final String ALWAYS_FETCH = '/hub/advanced/isHubMeshAlwaysFetchOnFullRefreshEnabled'
     private static final String MESH_JSON = """{
         "hubList": [
             {"active": true, "bootId": 7, "deviceIds": [401], "hubId": "${HUB_A}", "hubVarNames": ["loftMode"],
@@ -73,6 +76,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
         "availableLinkedHubVariables": [{"name": "loftMode", "type": "string", "hubName": "Loft Hub", "hubId": "${HUB_A}",
                                          "linkedLocally": false}],
         "modeHubId": "${HUB_A}",
+        "modeHubName": "Loft Hub",
         "migrationSourceHubs": [{"id": "${HUB_B}", "name": "Garage Hub"}],
         "migrationDestinationHubs": [{"id": "${HUB_A}", "name": "Loft Hub"}]
     }"""
@@ -105,10 +109,17 @@ class ToolHubMeshSpec extends ToolSpecBase {
         hubGet.register('/hub2/hubMeshJson') { params -> json }
     }
 
+    // The hub holds 300 seconds until the write, then `stored`.
+    private void stubInterval(int given, int stored) {
+        boolean sent = false
+        hubGet.register("/device/setHubMeshFullRefreshInterval/${given}".toString()) { params -> sent = true; 'ok' }
+        hubGet.register('/hub2/hubMeshJson') { params -> sent ? MESH_JSON.replace('"fullRefreshInterval": 300', "\"fullRefreshInterval\": ${stored}") : MESH_JSON }
+    }
+
     // The token is a new one once the regenerate call ran.
     private void stubTokenChange() {
         boolean changed = false
-        hubGet.register('/device/generateHubMeshToken') { params -> changed = true; "" }
+        hubGet.register('/device/generateHubMeshToken') { params -> changed = true; 'tok-new-456' }
         hubGet.register('/hub2/hubMeshJson') { params -> changed ? MESH_JSON.replace('tok-abc-123', 'tok-new-456') : MESH_JSON }
     }
 
@@ -127,7 +138,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
         then: 'every key but the token and the two long lists comes back unchanged, plus success and the counts'
         result.success == true
         result.keySet() == (hub.keySet() - ['hubMeshToken', 'privateDevices', 'localHubVariables']) +
-                ['success', 'privateDeviceCount', 'localHubVariableCount'] as Set
+                ['success', 'privateDeviceCount', 'localHubVariableCount', 'alwaysFetchOnFullRefresh'] as Set
         (hub.keySet() - ['hubMeshToken', 'privateDevices', 'localHubVariables']).every { result[it] == hub[it] }
 
         and: 'the peers are the hub\'s own hubList rows (no renamed copy)'
@@ -231,6 +242,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
 
         then:
         withToken.hubMeshToken == 'tok-abc-123'
+        !withToken.containsKey('tokenNote')
     }
 
     @Unroll
@@ -250,10 +262,11 @@ class ToolHubMeshSpec extends ToolSpecBase {
         bad << ['true', 1, 'yes']
     }
 
-    def "hub_get_hub_mesh maps a null modeHubId to 'none' (local modes), as the hub page does"() {
+    @Unroll
+    def "hub_get_hub_mesh maps a modeHubId of #raw to 'none' (local modes), as the hub page does"() {
         given:
         hubGet.register('/hub2/hubMeshJson') { params ->
-            '{"hubMeshEnabled": true, "fullRefreshInterval": 3600, "hubList": [], "modeHubId": null, ' +
+            '{"hubMeshEnabled": true, "fullRefreshInterval": 3600, "hubList": [], "modeHubId": ' + raw + ', ' +
             '"privateDevices": [], "localHubVariables": []}'
         }
 
@@ -270,6 +283,9 @@ class ToolHubMeshSpec extends ToolSpecBase {
         result.containsKey('hubMeshToken')
         result.hubMeshToken == null
         !result.containsKey('note')
+
+        where: 'the hub answers an empty id after /device/followModes/none'
+        raw << ['null', '""']
     }
 
     def "hub_get_hub_mesh notes the disable state and how to turn Hub Mesh on"() {
@@ -372,7 +388,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
         hubGet.calls.isEmpty()
 
         where:
-        bad << [42, -1, 60, 'soon', null, 3601, 300.7]   // 300.7: a fractional Number must not silently truncate to 300
+        bad << [-1, 'soon', null, '', 2147483648L, 300.7]   // 300.7: a fractional Number must not silently truncate to 300
     }
 
     @Unroll
@@ -430,10 +446,10 @@ class ToolHubMeshSpec extends ToolSpecBase {
     def "validation fires before ANY leg runs even when an earlier field is valid"() {
         given: 'a valid enabled leg paired with a bad interval'
         enableWrite()
-        hubGet.register('/hub/advanced/enableHubMesh') { params -> "" }
+        hubGet.register('/hub/advanced/enableHubMesh') { params -> 'enabled, please reboot' }
 
         when:
-        script.toolUpdateHubMesh([enabled: true, fullRefreshInterval: 42])
+        script.toolUpdateHubMesh([enabled: true, fullRefreshInterval: -1])
 
         then: 'the validation throw fires first, so the enable leg never reached the hub (safe to retry)'
         thrown(IllegalArgumentException)
@@ -447,7 +463,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
     def "enabled=true fires GET /hub/advanced/enableHubMesh and notes the reboot requirement"() {
         given:
         enableWrite()
-        hubGet.register('/hub/advanced/enableHubMesh') { params -> "" }
+        hubGet.register('/hub/advanced/enableHubMesh') { params -> 'enabled, please reboot' }
 
         when:
         def result = script.toolUpdateHubMesh([enabled: true])
@@ -466,7 +482,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
     def "enabled=false fires GET /hub/advanced/disableHubMesh"() {
         given:
         enableWrite()
-        hubGet.register('/hub/advanced/disableHubMesh') { params -> "" }
+        hubGet.register('/hub/advanced/disableHubMesh') { params -> 'disabled, please reboot' }
 
         when:
         def result = script.toolUpdateHubMesh([enabled: false])
@@ -483,7 +499,8 @@ class ToolHubMeshSpec extends ToolSpecBase {
     def "fullRefreshInterval=#given fires GET /device/setHubMeshFullRefreshInterval/#expected"() {
         given:
         enableWrite()
-        hubGet.register("/device/setHubMeshFullRefreshInterval/${expected}") { params -> "" }
+        hubGet.register("/device/setHubMeshFullRefreshInterval/${expected}") { params -> 'ok' }
+        stubMeshLists(MESH_JSON.replace('"fullRefreshInterval": 300', "\"fullRefreshInterval\": ${expected}"))
 
         when:
         def result = script.toolUpdateHubMesh([fullRefreshInterval: given])
@@ -505,27 +522,163 @@ class ToolHubMeshSpec extends ToolSpecBase {
     }
 
     @Unroll
-    def "alwaysFetchOnFullRefresh=#value with hub reply '#reply' gives success=#ok"() {
+    def "fullRefreshInterval=#given that the hub stores as #stored is reported in the note"() {
         given:
         enableWrite()
-        hubGet.register("/hub/advanced/${verb}HubMeshAlwaysFetchOnFullRefresh".toString()) { params -> reply }
+        stubInterval(given, stored)
+
+        when:
+        def result = script.toolUpdateHubMesh([fullRefreshInterval: given])
+
+        then:
+        result.success == true
+        result.applied == ['fullRefreshInterval']
+        result.note.contains('The hub stored a fullRefreshInterval of') == adjusted
+        !adjusted || result.note.contains("of ${stored} seconds, not ${given}.")
+
+        where:
+        given | stored | adjusted
+        42    | 60     | true
+        86400 | 3600   | true
+        600   | 600    | false
+    }
+
+    def "fullRefreshInterval fails when the hub keeps the old interval"() {
+        given:
+        enableWrite()
+        stubInterval(7200, 300)
+
+        when:
+        def result = script.toolUpdateHubMesh([fullRefreshInterval: 7200])
+
+        then:
+        result.success == false
+        result.applied == []
+        result.error.contains('the hub kept the interval at 300 seconds')
+    }
+
+    def "a later step's failure still reports the interval the hub stored"() {
+        given:
+        enableWrite()
+        stubInterval(42, 60)
+        hubGet.register('/device/hubMeshReconnect') { params -> throw new RuntimeException('Read timed out') }
+
+        when:
+        def result = script.toolUpdateHubMesh([fullRefreshInterval: 42, reconnect: true])
+
+        then:
+        result.success == false
+        result.applied == ['fullRefreshInterval']
+        result.note.contains('The hub stored a fullRefreshInterval of 60 seconds, not 42.')
+    }
+
+    def "a setting the tool read back is not called unproven"() {
+        given:
+        enableWrite()
+        stubInterval(600, 600)
+        hubGet.register('/device/hubMeshReconnect') { params -> 'ok' }
+
+        expect:
+        script.toolUpdateHubMesh([fullRefreshInterval: 600]).note == 'Read back from the hub.'
+        script.toolUpdateHubMesh([fullRefreshInterval: 600, reconnect: true]).note.startsWith('The hub accepted reconnect, which does not prove')
+    }
+
+    def "fullRefreshInterval fails when the interval cannot be read back"() {
+        given:
+        enableWrite()
+        hubGet.register('/device/setHubMeshFullRefreshInterval/300') { params -> 'ok' }
+        stubMeshLists('')
+
+        when:
+        def result = script.toolUpdateHubMesh([fullRefreshInterval: 300])
+
+        then:
+        result.success == false
+        result.applied == []
+        result.error.contains('the interval could not be read back')
+    }
+
+    @Unroll
+    def "alwaysFetchOnFullRefresh=#value read back as '#now' gives success=#ok"() {
+        given:
+        enableWrite()
+        String path = "/hub/advanced/${verb}HubMeshAlwaysFetchOnFullRefresh"
+        hubGet.register(path) { params -> "${verb}d".toString() }
+        hubGet.register(ALWAYS_FETCH) { params -> now }
 
         when:
         def result = script.toolUpdateHubMesh([alwaysFetchOnFullRefresh: value])
 
         then:
-        hubGet.calls*.path == ["/hub/advanced/${verb}HubMeshAlwaysFetchOnFullRefresh".toString()]
+        hubGet.calls*.path == [path, ALWAYS_FETCH]
         result.success == ok
         result.applied == (ok ? ['alwaysFetchOnFullRefresh'] : [])
-        ok ? result.note.contains("the hub's own reply confirmed it") : result.error.contains('unexpected hub reply')
-        ok || result.note.contains('send the same value again')
+        ok || result.error.contains(needle)
 
         where:
-        value | verb      | reply      | ok
-        true  | 'enable'  | 'enabled'  | true
-        false | 'disable' | 'disabled' | true
-        true  | 'enable'  | 'disabled' | false
-        false | 'disable' | null       | false
+        value | verb      | now     | ok    | needle
+        true  | 'enable'  | 'true'  | true  | null
+        false | 'disable' | 'false' | true  | null
+        true  | 'enable'  | 'false' | false | 'the setting did not change'
+        false | 'disable' | null    | false | 'could not be read back'
+    }
+
+    @Unroll
+    def "hub_get_hub_mesh returns alwaysFetchOnFullRefresh=#expected for a hub answer of '#answer'"() {
+        given:
+        stubMeshLists()
+        hubGet.register(ALWAYS_FETCH) { params -> answer }
+
+        when:
+        def result = script.toolGetHubMesh([:])
+
+        then:
+        result.success == true
+        result.containsKey('alwaysFetchOnFullRefresh')
+        result.alwaysFetchOnFullRefresh == expected
+
+        where:
+        answer   | expected
+        'true'   | true
+        'false'  | false
+        '<html>' | null
+    }
+
+    def "a failed always-fetch read does not cost the rest of hub_get_hub_mesh"() {
+        given:
+        stubMeshLists()
+        hubGet.register(ALWAYS_FETCH) { params -> throw new RuntimeException('404 Not Found') }
+
+        when:
+        def result = script.toolGetHubMesh([:])
+
+        then:
+        result.success == true
+        result.hubList.size() == 2
+        result.alwaysFetchOnFullRefresh == null
+    }
+
+    def "a hub with no mesh token yet says how to make one"() {
+        given:
+        stubMeshLists(MESH_JSON.replace('tok-abc-123', 'No token defined yet'))
+
+        expect:
+        script.toolGetHubMesh([includeToken: true]).tokenNote.contains('regenerateToken=true')
+        !script.toolGetHubMesh([:]).containsKey('tokenNote')
+    }
+
+    def "the no-token text is refused as a peerToken before any hub call"() {
+        given:
+        enableWrite()
+
+        when:
+        script.toolUpdateHubMesh([peerHubId: HUB_A, peerToken: 'No token defined yet'])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains('regenerateToken=true, confirm=true) on the peer')
+        hubGet.calls.isEmpty()
+        posted.isEmpty()
     }
 
     def "modeHubId='none' fires GET /device/followModes/none (back to local modes)"() {
@@ -557,25 +710,19 @@ class ToolHubMeshSpec extends ToolSpecBase {
         hubGet.calls.any { it.path == "/device/followModes/${HUB_B}" }
     }
 
-    @Unroll
-    def "the peer-token leg POSTs the hubId as the #label the hub's own list holds"() {
+    def "the peer-token leg POSTs the peer's hubId and token"() {
         given:
         enableWrite()
-        stubMeshLists("""{"hubList": [{"hubId": ${listed}}]}""")
+        stubMeshLists()
 
         when:
-        def result = script.toolUpdateHubMesh([peerHubId: given, peerToken: 'peer-tok-9'])
+        def result = script.toolUpdateHubMesh([peerHubId: HUB_A, peerToken: 'peer-tok-9'])
 
         then:
         result.success == true
         result.applied == ['peerToken']
         posted.path == '/device/setHubMeshToken'
-        posted.body == [hubId: expected, token: 'peer-tok-9']
-
-        where:
-        label    | listed           | given | expected
-        'string' | "\"${HUB_A}\""   | HUB_A | HUB_A
-        'number' | '12'             | '12'  | 12
+        posted.body == [hubId: HUB_A, token: 'peer-tok-9']
     }
 
     @Unroll
@@ -625,7 +772,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
     def "a failing leg mid-way returns success=false with the already-committed legs in applied"() {
         given: 'the enable leg succeeds, the interval leg 404s'
         enableWrite()
-        hubGet.register('/hub/advanced/enableHubMesh') { params -> "" }
+        hubGet.register('/hub/advanced/enableHubMesh') { params -> 'enabled, please reboot' }
         hubGet.register('/device/setHubMeshFullRefreshInterval/300') { params -> throw new RuntimeException('404 Not Found') }
         hubGet.register('/device/followModes/none') { params -> "" }
 
@@ -732,7 +879,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
         given:
         enableWrite()
         stubMeshLists()
-        hubGet.register(path) { params -> "" }
+        hubGet.register(path) { params -> 'ok' }
 
         when:
         def result = script.toolUpdateHubMesh([(key): true])
@@ -770,6 +917,9 @@ class ToolHubMeshSpec extends ToolSpecBase {
         given:
         enableWrite()
         stubTokenChange()
+        def logged = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null -> logged << message }
+        script.metaClass.mcpLogError = { String component, String message, Exception e = null, String ruleId = null -> logged << message }
 
         when:
         def result = script.toolUpdateHubMesh([regenerateToken: true, confirm: true])
@@ -780,7 +930,10 @@ class ToolHubMeshSpec extends ToolSpecBase {
         hubGet.calls*.path == ['/hub2/hubMeshJson', '/device/generateHubMeshToken', '/hub2/hubMeshJson']
         result.note.contains('includeToken=true')
         result.note.contains('every peer')
+
+        and: "the hub's reply is the new token: it reaches neither the result nor the log"
         !result.toString().contains('tok-')
+        !logged.toString().contains('tok-')
     }
 
     @Unroll
@@ -788,8 +941,10 @@ class ToolHubMeshSpec extends ToolSpecBase {
         given:
         enableWrite()
         boolean called = false
-        hubGet.register('/device/generateHubMeshToken') { params -> called = true; "" }
+        hubGet.register('/device/generateHubMeshToken') { params -> called = true; 'tok-new-456' }
         hubGet.register('/hub2/hubMeshJson') { params -> called ? after : MESH_JSON }
+        def logged = []
+        script.metaClass.mcpLogError = { String component, String message, Exception e = null, String ruleId = null -> logged << message }
 
         when:
         def result = script.toolUpdateHubMesh([regenerateToken: true, confirm: true])
@@ -802,6 +957,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
         result.note.contains('Do not regenerate again to check')
         result.note.contains('includeToken=true')
         !result.toString().contains('tok-')
+        logged.size() == 1 && !logged.toString().contains('tok-')
 
         where:
         label            | after     | needle
@@ -858,7 +1014,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
     def "#label without confirm=true is refused before any hub call, even after a valid earlier leg"() {
         given:
         enableWrite()
-        hubGet.register('/device/hubMeshFullRefreshNow') { params -> "" }
+        hubGet.register('/device/hubMeshFullRefreshNow') { params -> 'ok' }
 
         when:
         script.toolUpdateHubMesh([refreshNow: true] + args)
@@ -908,7 +1064,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
         given:
         enableWrite()
         stubMeshLists()
-        hubGet.register('/device/hubMeshFullRefreshNow') { params -> "" }
+        hubGet.register('/device/hubMeshFullRefreshNow') { params -> 'ok' }
         hubGet.register('/device/migrateAllLinkedDevices') { params -> "Invalid hub id\n" }
 
         when:
@@ -949,7 +1105,8 @@ class ToolHubMeshSpec extends ToolSpecBase {
         given:
         enableWrite()
         stubTokenChange()
-        ['/hub/advanced/enableHubMesh', '/device/setHubMeshFullRefreshInterval/120', '/device/followModes/none',
+        hubGet.register(ALWAYS_FETCH) { params -> 'true' }
+        ['/hub/advanced/enableHubMesh', '/device/setHubMeshFullRefreshInterval/300', '/device/followModes/none',
          '/device/hubMeshFullRefreshNow', '/device/hubMeshReconnect', '/device/migrateAllLinkedDevices'].each { p -> hubGet.register(p) { params -> "" } }
         hubGet.register('/hub/advanced/enableHubMeshAlwaysFetchOnFullRefresh') { params -> "enabled" }
 
@@ -957,15 +1114,15 @@ class ToolHubMeshSpec extends ToolSpecBase {
         def result = script.toolUpdateHubMesh([
             migrateLinkedDevices: [sourceHubId: HUB_B, targetHubId: HUB_A], regenerateToken: true,
             reconnect: true, refreshNow: true, peerToken: 'tok', peerHubId: HUB_B,
-            modeHubId: 'none', alwaysFetchOnFullRefresh: true, fullRefreshInterval: 120, enabled: true, confirm: true
+            modeHubId: 'none', alwaysFetchOnFullRefresh: true, fullRefreshInterval: 300, enabled: true, confirm: true
         ])
 
         then:
         result.success == true
         result.applied == ['enabled', 'fullRefreshInterval', 'alwaysFetchOnFullRefresh', 'modeHubId', 'peerToken',
                            'refreshNow', 'reconnect', 'migrateLinkedDevices', 'regenerateToken']
-        hubGet.calls*.path == ['/hub2/hubMeshJson', '/hub/advanced/enableHubMesh', '/device/setHubMeshFullRefreshInterval/120',
-                               '/hub/advanced/enableHubMeshAlwaysFetchOnFullRefresh',
+        hubGet.calls*.path == ['/hub2/hubMeshJson', '/hub/advanced/enableHubMesh', '/hub2/hubMeshJson', '/device/setHubMeshFullRefreshInterval/300', '/hub2/hubMeshJson',
+                               '/hub/advanced/enableHubMeshAlwaysFetchOnFullRefresh', ALWAYS_FETCH,
                                '/device/followModes/none', '/device/hubMeshFullRefreshNow',
                                '/device/hubMeshReconnect', '/device/migrateAllLinkedDevices',
                                '/device/generateHubMeshToken', '/hub2/hubMeshJson']
@@ -976,7 +1133,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
         given:
         enableWrite()
         stubMeshLists()
-        hubGet.register('/device/hubMeshFullRefreshNow') { params -> "" }
+        hubGet.register('/device/hubMeshFullRefreshNow') { params -> 'ok' }
         hubGet.register('/device/hubMeshReconnect') { params -> throw new RuntimeException('connection reset') }
 
         when:
@@ -1010,11 +1167,12 @@ class ToolHubMeshSpec extends ToolSpecBase {
         'migrateLinkedDevices' | [migrateLinkedDevices: [sourceHubId: HUB_B, targetHubId: HUB_A]]
     }
 
-    def "a later failure still reports that always-fetch was confirmed, and logs the failing step with its stack"() {
+    def "a later failure still reports the always-fetch step as applied, and logs the failing step with its stack"() {
         given:
         enableWrite()
         stubMeshLists()
         hubGet.register('/hub/advanced/enableHubMeshAlwaysFetchOnFullRefresh') { params -> "enabled" }
+        hubGet.register(ALWAYS_FETCH) { params -> 'true' }
         hubGet.register('/device/hubMeshReconnect') { params -> throw new RuntimeException('x' * 1000) }
         def logged = []
         script.metaClass.mcpLogError = { String component, String message, Exception e = null, String ruleId = null ->
@@ -1027,7 +1185,6 @@ class ToolHubMeshSpec extends ToolSpecBase {
         then:
         result.success == false
         result.applied == ['alwaysFetchOnFullRefresh']
-        result.note.contains("the hub's own reply confirmed it")
 
         and: 'a long hub answer is cut, so it cannot bury the note'
         result.error.length() < 400
@@ -1042,7 +1199,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
         given:
         enableWrite()
         stubMeshLists()
-        hubGet.register('/hub/advanced/enableHubMesh') { params -> "" }
+        hubGet.register('/hub/advanced/enableHubMesh') { params -> 'enabled, please reboot' }
         hubGet.register('/device/migrateAllLinkedDevices') { params -> throw new RuntimeException('Read timed out') }
 
         when:
@@ -1108,7 +1265,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
         settingsMap.useGateways = useGateways
         boolean readable = false
         hubGet.register('/hub2/hubMeshJson') { params -> readable ? MESH_JSON : '' }
-        hubGet.register('/device/hubMeshFullRefreshNow') { params -> "" }
+        hubGet.register('/device/hubMeshFullRefreshNow') { params -> 'ok' }
         hubGet.register('/device/hubMeshReconnect') { params -> throw new RuntimeException('connection reset') }
 
         when:
@@ -1166,7 +1323,8 @@ class ToolHubMeshSpec extends ToolSpecBase {
         given:
         settingsMap.useGateways = useGateways
         enableWrite()
-        hubGet.register('/device/setHubMeshFullRefreshInterval/300') { params -> "" }
+        stubMeshLists()
+        hubGet.register('/device/setHubMeshFullRefreshInterval/300') { params -> 'ok' }
 
         when:
         def response = mcpDriver.callTool('hub_update_hub_mesh', [fullRefreshInterval: 300])
@@ -1205,7 +1363,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
         enableWrite()
 
         when:
-        def response = mcpDriver.callTool('hub_update_hub_mesh', [fullRefreshInterval: 42])
+        def response = mcpDriver.callTool('hub_update_hub_mesh', [fullRefreshInterval: -1])
 
         then:
         response.error == null

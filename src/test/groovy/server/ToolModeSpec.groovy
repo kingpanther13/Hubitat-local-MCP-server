@@ -625,7 +625,7 @@ class ToolModeSpec extends ToolSpecBase {
         !(lost instanceof Exception) || result.error == "Mode ${args.action} failed: ${lost.message}".toString()
         lost == null || result.note == "The ${args.action} may or may not have landed: read the modes with hub_list_modes before trying again.".toString()
         formMap('NATIVE_FORM_CONTEXTS').isEmpty() && formMap('NATIVE_FORM_OVERSIZED').isEmpty()
-        entries.any { it.entry.level == 'info' && it.entry.message == "Dropped 2 kept form page(s) of every caller: a create, rename or delete of mode ${mode} may have landed".toString() }
+        entries.any { it.entry.level == 'info' && it.entry.message == "Dropped 2 kept form page(s) of every caller: a change to mode ${mode} may have landed".toString() }
 
         cleanup:
         ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_OVERSIZED'].each { formMap(it).clear() }

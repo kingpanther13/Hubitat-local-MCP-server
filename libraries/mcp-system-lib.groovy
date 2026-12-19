@@ -662,30 +662,43 @@ private _validateCoordinate(String key, Map args, Number lo, Number hi) {
 // ---------------------------------------------------------------------------
 // Hub Mesh (hub-to-hub device/variable sharing). Endpoints RE'd from the Vue
 // Hub Mesh page in resources/hub2-source/vue-hub2.min.js, except the always-fetch
-// switch, which is on no hub page -- see that folder's README endpoint inventory.
+// routes, which are on no hub page -- see that folder's README endpoint inventory.
 // NOT the Z-Wave/Zigbee radio mesh.
 // ---------------------------------------------------------------------------
 
-// The full-sync intervals the hub's own picker offers (seconds; 0 = Never). The hub returns no list.
-private List _meshRefreshIntervals() {
-    return [0, 120, 300, 3600]
+// What the hub returns as hubMeshToken until a token is generated.
+private String _meshNoToken() { "No token defined yet" }
+
+// The "always fetch on full refresh" switch; null when the hub's answer cannot be read.
+private Boolean _meshAlwaysFetch() {
+    return { wrapped ->
+        try {
+            // A short timeout: hub_get_hub_mesh already holds its main data when it asks.
+            String answer = hubInternalGet("/hub/advanced/isHubMeshAlwaysFetchOnFullRefreshEnabled", null, 10)?.toString()?.trim()
+            if (!(answer in ["true", "false"])) mcpLog("warn", "hub-admin", "The always-fetch switch answered neither true nor false: ${answer?.take(100)}")
+            return ["true": true, "false": false].get(answer)
+        } catch (Exception e) {
+            mcpLog("warn", "hub-admin", "Could not read the always-fetch switch: ${e.message}")
+            return null
+        }
+    }.call(null)
 }
 
 // What the caller still has to do after the steps in `applied`; a later step's failure must not hide it.
 private String _meshFollowUp(List applied) {
-    String note = ""
-    if ("enabled" in applied) {
-        note += " Enabling/disabling Hub Mesh requires a hub REBOOT to take effect " +
-                "(hub_reboot in hub_manage_destructive_ops) -- the tool itself does not reboot."
-    }
-    if ("alwaysFetchOnFullRefresh" in applied) {
-        note += " hub_get_hub_mesh cannot show alwaysFetchOnFullRefresh; the hub's own reply confirmed it."
-    }
-    if ("regenerateToken" in applied) {
-        note += " This hub's mesh token changed: every peer that stored the old one must be given the new one " +
-                "(read it with hub_get_hub_mesh(includeToken=true), store it on each peer with hub_update_hub_mesh(peerHubId, peerToken))."
-    }
-    return note
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        String note = ""
+        if ("enabled" in applied) {
+            note += " Enabling/disabling Hub Mesh requires a hub REBOOT to take effect " +
+                    "(hub_reboot in hub_manage_destructive_ops) -- the tool itself does not reboot."
+        }
+        if ("regenerateToken" in applied) {
+            note += " This hub's mesh token changed: every peer that stored the old one must be given the new one " +
+                    "(read it with hub_get_hub_mesh(includeToken=true), store it on each peer with hub_update_hub_mesh(peerHubId, peerToken))."
+        }
+        return note
+    }.call(null)
 }
 
 def toolGetHubMesh(args = null) {
@@ -709,16 +722,23 @@ def toolGetHubMesh(args = null) {
     }
     if (args.cursor != null) {
         // One cursor steps through every shared/linked list together; the settings and hub lists come on each page.
-        def paged = result.keySet().findAll { it =~ /^(shared|localLinked|availableLinked)/ && result.get(it) instanceof List }
+        def paged = ["sharedDevices", "localLinkedDevices", "availableLinkedDevices",
+                     "sharedHubVariables", "localLinkedHubVariables", "availableLinkedHubVariables"].findAll { result.get(it) instanceof List }
         int total = paged.collect { result.get(it).size() }.max() ?: 0
         int start = _parseListCursor(args.cursor, total, "hub_get_hub_mesh")
         paged.each { result.put(it, result.get(it).drop(start).take(50)) }
         if (start + 50 < total) result.nextCursor = (start + 50).toString()
     }
     result.modeHubId = parsed.modeHubId ?: "none"
+    result.alwaysFetchOnFullRefresh = _meshAlwaysFetch()
     result.privateDeviceCount = (parsed.privateDevices ?: []).size()
     result.localHubVariableCount = (parsed.localHubVariables ?: []).size()
-    if (args.includeToken == true) result.hubMeshToken = parsed.hubMeshToken
+    if (args.includeToken == true) {
+        result.hubMeshToken = parsed.hubMeshToken
+        if (parsed.hubMeshToken == _meshNoToken()) {
+            result.tokenNote = "This hub has no mesh token yet, so that text is not one. Make one with hub_update_hub_mesh(regenerateToken=true, confirm=true) on this hub."
+        }
+    }
     if (parsed.hubMeshEnabled == false) {
         result.note = "Hub Mesh is DISABLED on this hub. Enable it with hub_update_hub_mesh(enabled=true), " +
                       "then reboot the hub (hub_reboot) for the change to take effect."
@@ -760,10 +780,9 @@ def toolUpdateHubMesh(args) {
             def s = raw.toString().trim()
             if (s.isInteger()) interval = s.toInteger()
         }
-        if (!(interval in _meshRefreshIntervals())) {
+        if (interval == null || interval < 0) {
             throw new IllegalArgumentException(
-                "fullRefreshInterval must be one of ${_meshRefreshIntervals().join(', ')} seconds " +
-                "(0 = never full-sync), got: ${args.fullRefreshInterval}")
+                "fullRefreshInterval must be a whole number of seconds (0 = never full-sync), got: ${args.fullRefreshInterval}")
         }
     }
 
@@ -779,6 +798,10 @@ def toolUpdateHubMesh(args) {
     if (hasPeerId && (!peerHubId || !peerToken)) {
         throw new IllegalArgumentException(
             "peerHubId and peerToken must both be non-empty. Read peer hub ids from hub_get_hub_mesh hubList[].hubId.")
+    }
+    if (peerToken == _meshNoToken()) {
+        throw new IllegalArgumentException("peerToken '${peerToken}' is what a hub without a mesh token answers, not a token. Nothing was changed. " +
+            "Run hub_update_hub_mesh(regenerateToken=true, confirm=true) on the peer, read its token with hub_get_hub_mesh(includeToken=true), then retry.")
     }
 
     String modeHubId = args.modeHubId?.toString()?.trim()
@@ -812,7 +835,6 @@ def toolUpdateHubMesh(args) {
 
     // The hub answers 200 for a hub id it does not know, so check each id against its own lists.
     boolean followPeer = modeHubId && modeHubId != "none"
-    def peerRow = null
     Map mesh = null
     if (followPeer || hasPeerId || migrate || args.refreshNow || args.reconnect || args.regenerateToken) {
         List why = []
@@ -834,16 +856,17 @@ def toolUpdateHubMesh(args) {
                 "Known ids: ${mesh.get(listKey).collect { it.get(idKey) }.join(', ') ?: 'none'}. See hub_get_hub_mesh.")
         }
         if (followPeer) known("modeHubId", modeHubId, "hubList", "hubId")
-        if (hasPeerId) peerRow = known("peerHubId", peerHubId, "hubList", "hubId")
+        if (hasPeerId) known("peerHubId", peerHubId, "hubList", "hubId")
         if (migrate) {
             known("sourceHubId", migrate.sourceHub, "migrationSourceHubs", "id")
             known("targetHubId", migrate.targetHub, "migrationDestinationHubs", "id")
         }
     }
 
-    // Each step is its own hub call; `run` returns the problem text, empty or null when the hub took
-    // the call; a step without `run` is a plain GET of `path`.
+    // The steps run in order; `run` makes the hub calls and returns the problem text, empty or null when
+    // the step worked; a step without `run` is a plain GET of `path`.
     def steps = []
+    String adjusted = ""
     if (args.containsKey("enabled")) {
         steps << [key: "enabled", what: "${args.enabled ? 'enable' : 'disable'} Hub Mesh",
                   path: args.enabled ? "/hub/advanced/enableHubMesh" : "/hub/advanced/disableHubMesh",
@@ -851,16 +874,24 @@ def toolUpdateHubMesh(args) {
     }
     if (interval != null) {
         steps << [key: "fullRefreshInterval", what: "set the Hub Mesh full-refresh interval",
-                  path: "/device/setHubMeshFullRefreshInterval/${interval}"]
+                  run: {
+            def before = _meshJson()?.fullRefreshInterval
+            hubInternalGet("/device/setHubMeshFullRefreshInterval/${interval}".toString())
+            def stored = _meshJson()?.fullRefreshInterval
+            if (stored == null) return "the hub answered, but the interval could not be read back, so it may have changed"
+            if (stored != interval && stored == before) return "the hub kept the interval at ${stored} seconds".toString()
+            if (stored != interval) adjusted = " The hub stored a fullRefreshInterval of ${stored} seconds, not ${interval}."
+            return null
+        }]
     }
     if (args.containsKey("alwaysFetchOnFullRefresh")) {
-        // No hub page or endpoint shows this setting, so the hub's one-word reply is the only confirmation.
         String verb = args.alwaysFetchOnFullRefresh ? "enable" : "disable"
         steps << [key: "alwaysFetchOnFullRefresh", what: "${verb} always fetch on full refresh",
-                  hint: "hub_get_hub_mesh cannot show alwaysFetchOnFullRefresh: send the same value again to settle it.",
                   run: {
-            def res = hubInternalGet("/hub/advanced/${verb}HubMeshAlwaysFetchOnFullRefresh")
-            return res?.toString()?.trim() == "${verb}d".toString() ? null : "unexpected hub reply: ${res}".toString()
+            hubInternalGet("/hub/advanced/${verb}HubMeshAlwaysFetchOnFullRefresh".toString())
+            Boolean now = _meshAlwaysFetch()
+            if (now == null) return "the hub answered, but the setting could not be read back, so it may have changed"
+            return now == args.alwaysFetchOnFullRefresh ? null : "the hub answered, but the setting did not change"
         }]
     }
     if (modeHubId) {
@@ -872,9 +903,8 @@ def toolUpdateHubMesh(args) {
                   hint: "The store is unconfirmed: on this hub, check the warning in that peer's hub_get_hub_mesh hubList[] row, and that " +
                         "the token came from the peer's own hub_get_hub_mesh(includeToken=true).",
                   run: {
-            // The hub page posts the hubId with the JSON type it read.
             def res = hubInternalPostJson("/device/setHubMeshToken", groovy.json.JsonOutput.toJson(
-                [hubId: peerRow.hubId, token: peerToken]))
+                [hubId: peerHubId, token: peerToken]))
             // The endpoint answers 200 {} on success; anything else leaves the store unconfirmed.
             if (res == [:]) return null
             String got = res == null ? 'empty' : res instanceof Map && res._unparseable ? 'not JSON' : res.toString()
@@ -899,33 +929,37 @@ def toolUpdateHubMesh(args) {
         }]
     }
 
-    def applied = []
-    for (step in steps) {
-        String problem = null
-        Exception thrown = null
-        try {
-            if (step.run) problem = step.run.call()
-            else hubInternalGet(step.path.toString())
-        } catch (Exception e) {
-            thrown = e
-            problem = _hubErrorMessage(e)
+    // The steps run in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        def applied = []
+        for (step in steps) {
+            String problem = null
+            Exception thrown = null
+            try {
+                if (step.run) problem = step.run.call()
+                else hubInternalGet(step.path.toString())
+            } catch (Exception e) {
+                thrown = e
+                problem = _hubErrorMessage(e)
+            }
+            if (problem) {
+                String error = "Failed to ${step.what}: ${problem.take(300)}"
+                mcpLogError("hub-admin", "hub_update_hub_mesh: ${error}", thrown)
+                return [success: false, error: error, applied: applied,
+                        note: (applied ? "Already applied: ${applied.join(', ')}. " : "") +
+                              (thrown && !_hubRefused(thrown) ? "This step is unconfirmed: a timeout can fire after the hub made the change. " : "") +
+                              "Later steps were not attempted. Read the current state with hub_get_hub_mesh before retrying." +
+                              (step.hint ? " ${step.hint}" : "") + adjusted + _meshFollowUp(applied)]
+            }
+            applied << step.key
         }
-        if (problem) {
-            String error = "Failed to ${step.what}: ${problem.take(300)}"
-            mcpLogError("hub-admin", "hub_update_hub_mesh: ${error}", thrown)
-            return [success: false, error: error, applied: applied,
-                    note: (applied ? "Already applied: ${applied.join(', ')}. " : "") +
-                          (thrown && !_hubRefused(thrown) ? "This step is unconfirmed: a timeout can fire after the hub made the change. " : "") +
-                          "Later steps were not attempted. Read the current state with hub_get_hub_mesh before retrying." +
-                          (step.hint ? " ${step.hint}" : "") + _meshFollowUp(applied)]
-        }
-        applied << step.key
-    }
 
-    // Most replies carry no new value, so `applied` means the hub accepted the call, not that it was read back.
-    return [success: true, applied: applied,
-            note: "The hub accepted each entry in `applied`, which does not prove a setting changed: " +
-                  "read the current values back with hub_get_hub_mesh." + _meshFollowUp(applied)]
+        // These three read the new value back; the other replies carry none.
+        List unproven = applied - ["fullRefreshInterval", "alwaysFetchOnFullRefresh", "regenerateToken"]
+        return [success: true, applied: applied,
+                note: ((unproven ? "The hub accepted ${unproven.join(', ')}, which does not prove a setting changed: " +
+                      "read the current values back with hub_get_hub_mesh." : "Read back from the hub.") + adjusted + _meshFollowUp(applied)).toString()]
+    }.call(null)
 }
 
 def toolGetModes() {
@@ -1637,13 +1671,13 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_update_hub_mesh",
-            description: """Change Hub Mesh settings or run its maintenance actions (hub-to-hub sharing, NOT the Z-Wave/Zigbee radios). ⚠️ An `enabled` change needs a hub REBOOT (hub_reboot).[[FLAT_TRIM]] The tool never reboots. All parameters are optional; pass only what changes. Applied fields are echoed in `applied`. Peers auto-discover on the LAN; per-DEVICE sharing is hub_update_device (meshEnabled). Read ids via hub_get_hub_mesh; full write model in hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]""",
+            description: """Change Hub Mesh settings or run its maintenance actions (hub-to-hub sharing, NOT the Z-Wave/Zigbee radios). ⚠️ An `enabled` change needs a hub REBOOT (hub_reboot).[[FLAT_TRIM]] The tool never reboots. All parameters are optional; pass only what changes. Applied fields are echoed in `applied`. Peers on the same LAN find each other; per-DEVICE sharing is hub_update_device (meshEnabled). Read ids via hub_get_hub_mesh; full write model in hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
                     enabled: [type: "boolean", description: "Hub Mesh on/off."],
-                    fullRefreshInterval: [type: "integer", enum: _meshRefreshIntervals(), description: "Full-sync interval in seconds; 0 = never."],
-                    alwaysFetchOnFullRefresh: [type: "boolean", description: "Undocumented hub switch.[[FLAT_TRIM]] Cannot be read back.[[/FLAT_TRIM]]"],
+                    fullRefreshInterval: [type: "integer", minimum: 0, description: "Full-sync interval in seconds; 0 = never.[[FLAT_TRIM]] The hub's own page offers 0, 120, 300 and 3600.[[/FLAT_TRIM]]"],
+                    alwaysFetchOnFullRefresh: [type: "boolean", description: "Re-fetch everything on each full sync.[[FLAT_TRIM]] Going by the hub's name for it; Hubitat does not document it.[[/FLAT_TRIM]]"],
                     modeHubId: [type: "string", description: "Peer hubId whose modes to follow, or 'none' for local modes.[[FLAT_TRIM]] From hub_get_hub_mesh hubList[].hubId.[[/FLAT_TRIM]]"],
                     peerHubId: [type: "string", description: "Peer hubId that peerToken belongs to.[[FLAT_TRIM]] From hub_get_hub_mesh hubList[].hubId.[[/FLAT_TRIM]]"],
                     peerToken: [type: "string", description: "That peer's mesh token, stored here; needs peerHubId.[[FLAT_TRIM]] Read it on the peer via hub_get_hub_mesh(includeToken=true); needed when the peer has UI login security.[[/FLAT_TRIM]]"],

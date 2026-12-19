@@ -639,7 +639,7 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         variables.containsKey('Counter')
     }
 
-    def 'clean Hub Mesh mirror unlink acknowledges the mesh link without force'() {
+    def 'clean Hub Mesh linked variable unlink acknowledges the mesh link without force'() {
         given:
         String mirror = 'Counter on Peer'
         seed(mirror, 'Number', 1, [[id: 7, label: 'Hub Mesh']])
@@ -1045,18 +1045,19 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         variables.n.nativeRow.value == '105'
     }
 
-    def 'set on a Hub Mesh mirror fails before any request'() {
+    @spock.lang.Unroll
+    def 'a linked variable takes #args like any other variable'() {
         given:
         seed('m', 'Number', 5)
         variables.m.nativeRow.linked = true
         variables.m.nativeRow.sourceName = 'Upstairs'
         when:
-        def result = script.toolSetVariable([name: 'm', value: 7])
+        def result = script.toolSetVariable([name: 'm'] + args)
         then:
-        posts().isEmpty()
-        result.success == false
-        result.error.contains("'m' is a Hub Mesh mirror of a variable on Upstairs; change it on its source hub")
-        result.note.startsWith('Nothing was changed')
+        updates()*.body*.value == ['7']
+        result.success == true
+        where:
+        args << [[value: 7], [increment: 2]]
     }
 
     def 'set fails, writing nothing, when the Hub Variables page cannot be read'() {
@@ -1568,7 +1569,7 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         formMap('NATIVE_FORM_CONTEXTS').keySet() == kept as Set
         formMap('NATIVE_FORM_OVERSIZED').keySet() == oversized as Set
         !kept || !entries.any { it.entry.message.startsWith('Dropped') }
-        kept || entries.any { it.entry.level == 'info' && it.entry.message == "Dropped 3 kept form page(s) of every caller: a create, rename or delete of hub variable '${name}' may have landed".toString() }
+        kept || entries.any { it.entry.level == 'info' && it.entry.message == "Dropped 3 kept form page(s) of every caller: a change to hub variable '${name}' may have landed".toString() }
         cleanup:
         ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_OVERSIZED'].each { formMap(it).clear() }
         where:
@@ -1579,6 +1580,36 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         'no reply came'          | 'Fresh'    | true    | { new RuntimeException('Read timed out') }     | []                       | []        | { s -> s.toolCreateVariable([confirm: true, name: 'Fresh', type: 'Number', value: 1]) }
         'it was refused'         | 'Bad"Name' | true    | null                                           | ['a|50', 'b|50', 'a|77'] | ['c|77']  | { s -> s.toolCreateVariable([confirm: true, name: 'Bad"Name', type: 'Number', value: 1]) }
         'it failed validation'   | 'Fresh'    | false   | null                                           | ['a|50', 'b|50', 'a|77'] | ['c|77']  | { s -> s.toolCreateVariable([confirm: true, name: 'Fresh', type: 'Nope', value: 1]) }
+    }
+
+    def 'linking a variable to another source drops every caller\'s kept form page of every app unless the hub refused: #label'() {
+        given:
+        keepFormPages()
+        boolean moved = false
+        script.metaClass.hubInternalGetEncoded = { String path, int timeout = 30 ->
+            requests << [method: 'GET', path: path]
+            if (failure) throw failure
+            moved = lands
+            ''
+        }
+        script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30 ->
+            assert path == '/hub2/hubMeshJson'
+            JsonOutput.toJson([localLinkedHubVariables: [[name: 'temp on Peer', sourceVarName: moved ? 'new' : 'temp', sourceHubId: 'HUB-A']],
+                               availableLinkedHubVariables: [[hubId: 'HUB-A', name: 'new', linkedLocally: false]]])
+        }
+        when:
+        def result = script.toolSetVariable([name: 'temp on Peer', meshSourceHubId: 'HUB-A', meshSourceName: 'new'])
+        then:
+        result.success == lands
+        formMap('NATIVE_FORM_CONTEXTS').keySet() == kept as Set
+        cleanup:
+        ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_OVERSIZED'].each { formMap(it).clear() }
+        where:
+        label              | lands | failure                                         | kept
+        'it linked'        | true  | null                                            | []
+        'it was not shown' | false | null                                            | []
+        'no reply came'    | false | new RuntimeException('Read timed out')          | []
+        'it was refused'   | false | new HttpFailure(400, '{"message":"Unknown"}')   | ['a|50', 'b|50', 'a|77']
     }
 
     def 'a Hub Mesh link that may have landed drops every caller\'s kept form page of every app: #label'() {
@@ -1799,6 +1830,7 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         'with a value'        | [name: 'old', newName: 'n', value: 1]        | 'newName runs on its own'
         'with increment'      | [name: 'old', newName: 'n', increment: 1]    | 'newName runs on its own'
         'with meshShared'     | [name: 'old', newName: 'n', meshShared: true] | 'newName runs on its own'
+        'with a mesh source'  | [name: 'old', newName: 'n', meshSourceName: 's'] | 'newName runs on its own'
         'rule-engine name'    | [name: 'ruleOnly', newName: 'n']             | 'newName renames hub variables only'
     }
 
@@ -1864,19 +1896,6 @@ class NativeHubVariablesSpec extends ToolSpecBase {
         result.success == false
         result.error.contains('Could not read the Hub Variables model: busy')
         result.note.startsWith('Nothing was changed')
-    }
-
-    def 'an increment on a Hub Mesh mirror fails before any request'() {
-        given:
-        seed('m', 'Decimal', 1.5)
-        variables.m.nativeRow.linked = true
-        variables.m.nativeRow.sourceName = 'Upstairs'
-        when:
-        def result = script.toolSetVariable([name: 'm', increment: 1])
-        then:
-        posts().isEmpty()
-        result.success == false
-        result.error.contains("'m' is a Hub Mesh mirror of a variable on Upstairs")
     }
 
     def 'an increment on a stored Decimal too long to write out in digits writes nothing'() {

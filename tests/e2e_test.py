@@ -14765,7 +14765,7 @@ def updated() {}
                 f"a refused rename to a bad name changed the variable: {kept_bad}"
             # A set with nothing to do names what it takes.
             self._expect_tool_refusal("hub_set_variable", {"name": ren_new},
-                                      "Provide value, meshShared, or both (or increment or newName on its own).")
+                                      "Provide value, meshShared, or both (or increment, newName or meshSourceHubId + meshSourceName on its own).")
             self._expect_tool_refusal("hub_set_variable", {"name": ren_new, "value": "x", "force": True},
                                       "force applies only to a rename (newName)")
             # Sharing over Hub Mesh lists the hub's Hub Mesh app among the variable's users; that app is
@@ -15387,6 +15387,11 @@ def updated() {}
              "+ reboot) or this test cannot run.")
 
         var_name = self._ensure_perm_variables("mesh_share")["mesh_share"]
+        # Linking to another source needs a variable linked from a peer, which this hub lacks: only the refusals run.
+        for relink_args, needle in (({"meshSourceHubId": "e2e-no-such-hub"}, "needs BOTH meshSourceHubId and meshSourceName"),
+                                    ({"meshSourceHubId": "e2e-no-such-hub", "meshSourceName": "x"}, "is not a linked Hub Mesh variable"),
+                                    ({"meshSourceHubId": "e2e-no-such-hub", "meshSourceName": "x", "value": "y"}, "run on their own")):
+            self._expect_tool_refusal("hub_set_variable", {"name": var_name, **relink_args}, needle)
         unshared_ok = False
         try:
             # SHARE into the mesh.
@@ -15395,7 +15400,7 @@ def updated() {}
             assert shared.get("meshShared") is True, f"share did not report meshShared=true: {shared}"
             assert self._poll_mesh_shared(var_name, want=True), \
                 f"{var_name} never appeared in hub_get_hub_mesh sharedHubVariables after sharing"
-            # Both reads show the share from the Hub Variables page; a shared variable is not a linked mirror.
+            # Both reads show the share from the Hub Variables page; a shared variable is not a linked one.
             detailed = self.client.call_tool("hub_read_variables", {
                 "tool": "hub_get_variable", "args": {"name": var_name, "includeDependents": True}})
             assert detailed.get("meshShared") is True and detailed.get("linked") is False, \
@@ -16114,6 +16119,7 @@ def updated() {}
                 raise SkipTest(f"this hub already has a mode named {taken}, the id the anchor mode got")
             mode("rename", mode=taken, name=anchor_name)
             mode("rename", mode=early, name=taken)
+            # `early` is now named like the anchor's id: the id must still pick the anchor.
             mode("rename", mode=taken, name=anchor_name)
             made = {str(m["id"]): str(m.get("name")) for m in listed() if str(m["id"]) not in known}
             assert made == {early: taken, taken: anchor_name}, f"mode {taken!r} must be the mode with that id: {made}"
@@ -16123,7 +16129,12 @@ def updated() {}
             assert new_id not in (early, taken) and made == {early: taken, taken: anchor_name, new_id: taken}, \
                 f"a second mode {taken!r} must return its own id, not {new_id}: {made}"
             # The hub activates by name, so it cannot tell two modes of one name apart.
-            self._expect_tool_refusal("hub_manage_mode", {"action": "activate", "mode": new_id}, "shares the name")
+            current = self.client.call_tool("hub_list_modes", {}).get("currentMode")
+            try:
+                self._expect_tool_refusal("hub_manage_mode", {"action": "activate", "mode": new_id}, "shares the name")
+            finally:
+                if self.client.call_tool("hub_list_modes", {}).get("currentMode") != current:
+                    mode("activate", mode=current)
             refused = self.client.call_tool_failure("hub_manage_mode", {"action": "create", "name": too_long})
             assert "Nothing was changed" in str(refused.get("note")), f"a refused create must say nothing changed: {refused}"
             assert {str(m.get("id")) for m in listed()} == known | set(made), "a refused create must leave the modes as they were"
@@ -16679,7 +16690,7 @@ def updated() {}
 
         # The hub's own keys pass through under the hub's own names (hubList, not a renamed copy).
         for k in ("hubMeshEnabled", "fullRefreshInterval", "modeHubId", "hubList",
-                  "migrationSourceHubs", "migrationDestinationHubs",
+                  "migrationSourceHubs", "migrationDestinationHubs", "alwaysFetchOnFullRefresh",
                   "privateDeviceCount", "localHubVariableCount"):
             assert k in res, f"hub_get_hub_mesh missing '{k}': {sorted(res)}"
         assert "peers" not in res, "hub_get_hub_mesh still returns the retired 'peers' key"
@@ -16687,6 +16698,8 @@ def updated() {}
                   "sharedHubVariables", "localLinkedHubVariables", "availableLinkedHubVariables"):
             assert isinstance(res.get(k), list), f"{k} is not a list: {res.get(k)!r}"
         assert isinstance(res["modeHubId"], str), f"modeHubId is not a string: {res['modeHubId']!r}"
+        assert isinstance(res["alwaysFetchOnFullRefresh"], bool), \
+            f"the always-fetch switch was not read: {res['alwaysFetchOnFullRefresh']!r}"
         # A note appears only when Hub Mesh is off, and then says how to turn it on.
         if res["hubMeshEnabled"] is False:
             assert "hub_update_hub_mesh" in (res.get("note") or ""), f"disabled mesh without a note: {res.get('note')!r}"
@@ -16734,19 +16747,17 @@ def updated() {}
         # The shared CI hub's mesh settings are never changed: enable/disable needs a reboot, and
         # follow-modes / peer tokens are hub-wide. Every rejection must fire before any change and
         # surface as an isError validation result, so a caller can correct and retry safely.
-        print("    [E2E-GAP] hub_update_hub_mesh changes (enable/disable, a new sync interval, always-fetch, follow-modes, "
+        print("    [E2E-GAP] hub_update_hub_mesh changes (enable/disable, a new sync interval or always-fetch value, follow-modes, "
               "peer token, reconnect, regenerate token, migrate) are NOT e2e-tested -- they alter "
               "shared hub state; ToolHubMeshSpec covers them against a mocked hub.")
-        # Writing the current interval back runs the apply path on a live hub and changes nothing.
+        # Writing a current value back runs the apply path and its read-back on a live hub and changes nothing.
         before = self.client.call_tool("hub_get_hub_mesh", {})
-        if before.get("fullRefreshInterval") in (0, 120, 300, 3600):
-            res = self.client.call_tool("hub_update_hub_mesh", {"fullRefreshInterval": before["fullRefreshInterval"]})
-            assert res.get("success") is True and res.get("applied") == ["fullRefreshInterval"], \
-                f"same-value interval write did not apply: {res}"
-            after = self.client.call_tool("hub_get_hub_mesh", {})
-            assert after["fullRefreshInterval"] == before["fullRefreshInterval"], f"interval changed: {after}"
-        else:
-            print(f"    [E2E-GAP] current interval {before.get('fullRefreshInterval')!r} is not settable; no round-trip")
+        for key in ("fullRefreshInterval", "alwaysFetchOnFullRefresh"):
+            res = self.client.call_tool("hub_update_hub_mesh", {key: before[key]})
+            assert res.get("success") is True and res.get("applied") == [key], f"same-value {key} write did not apply: {res}"
+        after = self.client.call_tool("hub_get_hub_mesh", {})
+        for key in ("fullRefreshInterval", "alwaysFetchOnFullRefresh"):
+            assert after[key] == before[key], f"{key} changed from {before[key]!r} to {after[key]!r}"
         # A full sync changes no setting. While Hub Mesh is off the hub still answers ok, so the tool refuses.
         if before.get("hubMeshEnabled"):
             synced = self.client.call_tool("hub_update_hub_mesh", {"refreshNow": True})
@@ -16758,8 +16769,8 @@ def updated() {}
             # Each needle is the value check's own wording, which an unknown-argument refusal
             # naming the parameter would not carry.
             ({}, "at least one field", "no settable field"),
-            ({"fullRefreshInterval": 42}, "fullRefreshInterval must be one of", "out-of-set interval"),
-            ({"fullRefreshInterval": 300.5}, "fullRefreshInterval must be one of", "fractional interval"),
+            ({"fullRefreshInterval": -1}, "fullRefreshInterval must be a whole number", "negative interval"),
+            ({"fullRefreshInterval": 300.5}, "fullRefreshInterval must be a whole number", "fractional interval"),
             ({"peerHubId": "12"}, "must be provided TOGETHER", "peerHubId without peerToken"),
             ({"enabled": "true"}, "enabled must be a boolean", "non-boolean enabled"),
             ({"alwaysFetchOnFullRefresh": "true"}, "alwaysFetchOnFullRefresh must be a boolean", "non-boolean always-fetch"),
@@ -16779,6 +16790,7 @@ def updated() {}
              "unknown key(s): sourceHub", "migrateLinkedDevices unknown key"),
             ({"modeHubId": "e2e-no-such-hub"}, "is not in this hub's hubList", "unknown modeHubId"),
             ({"peerHubId": "e2e-no-such-hub", "peerToken": "x"}, "is not in this hub's hubList", "unknown peerHubId"),
+            ({"peerHubId": "e2e-no-such-hub", "peerToken": "No token defined yet"}, "not a token", "the no-token text as peerToken"),
             ({"reconnect": "true"}, "reconnect must be true when given", "non-boolean reconnect"),
             ({"regenerateToken": True, "modeHubId": "e2e-no-such-hub", "confirm": "true"}, "confirm must be a boolean", "non-boolean confirm"),
             ({"migrateLinkedDevices": "a", "confirm": True}, "migrateLinkedDevices must be an object",
