@@ -9682,8 +9682,8 @@ def toolUpdateHubMesh(args) {
     }
     if (hasPeerId) {
         steps << [key: "peerToken", what: "store the peer hub's mesh token",
-                  hint: "The store is unconfirmed: check that peer's hub_get_hub_mesh hubList[].warning, and that " +
-                        "the token came from that peer's own hub_get_hub_mesh(includeToken=true).",
+                  hint: "The store is unconfirmed: on this hub, check the warning in that peer's hub_get_hub_mesh hubList[] row, and that " +
+                        "the token came from the peer's own hub_get_hub_mesh(includeToken=true).",
                   run: {
             def res = hubInternalPostJson("/device/setHubMeshToken", groovy.json.JsonOutput.toJson(
                 [hubId: peerRow.hubId, token: peerToken]))
@@ -9700,7 +9700,7 @@ def toolUpdateHubMesh(args) {
     }
     if (args.regenerateToken) {
         steps << [key: "regenerateToken", what: "regenerate this hub's mesh token",
-                  hint: "If the token did change, every peer holding the old one has lost access: compare with hub_get_hub_mesh(includeToken=true).",
+                  hint: "If the token did change, every peer holding the old one has lost access. Do not regenerate again to check: read the current token with hub_get_hub_mesh(includeToken=true) and store it on each peer.",
                   run: {
             hubInternalGet("/device/generateHubMeshToken")
             def token = _meshJson()?.hubMeshToken
@@ -31906,7 +31906,7 @@ def _parseListCursor(cursor, int totalSize, String toolName) {
         throw new IllegalArgumentException("cursor ${safeCursor} is out of range (must be >= 0)")
     }
     if (offset > 0 && offset >= totalSize) {
-        throw new IllegalArgumentException("cursor ${safeCursor} is out of range (size=${totalSize})")
+        throw new IllegalArgumentException("cursor ${safeCursor} is out of range (size=${totalSize}): the list may have changed since the last page. Start again with cursor=''.")
     }
     return offset
 }
@@ -36630,7 +36630,7 @@ PATCH-like write over Hub Mesh's hub-level settings and maintenance actions. Eve
 - `fullRefreshInterval` → `/device/setHubMeshFullRefreshInterval/<s>`; only 0 (never), 120, 300, or 3600, the values the hub's own picker offers.
 - `alwaysFetchOnFullRefresh` → `/hub/advanced/enableHubMeshAlwaysFetchOnFullRefresh|disableHubMeshAlwaysFetchOnFullRefresh`: the hub's "always fetch on full refresh" switch, which is on no hub page and which Hubitat does not document. The hub confirms the change in its reply, but nothing reports the current value, so `hub_get_hub_mesh` cannot show it.
 - `modeHubId` → `/device/followModes/<hubId|none>`; a peer `hubId` from `hub_get_hub_mesh` `hubList[]` (any other id is refused), or `'none'` for local modes.
-- `peerHubId` + `peerToken` (TOGETHER) → `POST /device/setHubMeshToken`; stores that peer's mesh token here (`peerHubId` must be in `hubList[]`), needed when the peer has UI login security. Read the token on the PEER via its own `hub_get_hub_mesh(includeToken=true)`. Any answer other than the hub's plain confirmation is a failure with the store unconfirmed: check that peer's `hubList[].warning` before retrying.
+- `peerHubId` + `peerToken` (TOGETHER) → `POST /device/setHubMeshToken`; stores that peer's mesh token here (`peerHubId` must be in `hubList[]`), needed when the peer has UI login security. Read the token on the PEER via its own `hub_get_hub_mesh(includeToken=true)`. Any answer other than the hub's plain confirmation is a failure with the store unconfirmed: check the `warning` in that peer's `hubList[]` row on THIS hub before retrying.
 - `refreshNow: true` → `/device/hubMeshFullRefreshNow`: start a full sync now.
 - `reconnect: true` → `/device/hubMeshReconnect`: reconnect the mesh links; current connections drop briefly.
 - `migrateLinkedDevices: {sourceHubId, targetHubId}` (needs `confirm: true` and a hub backup under 24 hours old) → `/device/migrateAllLinkedDevices`: repoints every device linked from the source hub to the target hub, including devices not selected in the MCP app. ⚠️ Use it only after restoring the source hub's backup onto the target hub, which is what the hub's own page says; a target without those devices would leave the links pointing at nothing it has. Ids come from `hub_get_hub_mesh` `migrationSourceHubs[].id` / `migrationDestinationHubs[].id`; an id missing from those lists is refused before any change, because the hub itself answers success for a hub it does not know. The hub's own error text comes back as `success:false`.
