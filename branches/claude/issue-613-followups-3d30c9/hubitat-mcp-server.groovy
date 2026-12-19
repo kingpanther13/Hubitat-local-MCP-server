@@ -4,7 +4,7 @@
  * A native MCP (Model Context Protocol) server that runs directly on Hubitat
  * with a built-in custom rule engine for creating automations via Claude.
  *
- * Version: 6.0.0 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
+ * Version: 6.0.1 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
  *
  * Installation:
  * 1. Go to Hubitat > Apps Code > New App
@@ -5947,7 +5947,7 @@ private String _bugReportProse(String text) {
                     matched++
                     continue
                 }
-                List ws = _mdSkipSpace(line, pos, col)
+                List ws = _mdSkipSpace(line, pos, col, c == -1 ? col + 4 : c as int)
                 if (c == -1) {
                     if (ws[1] - col > 3 || ws[0] >= line.length() || line.charAt(ws[0]) != ('>' as char)) break
                     List after = _mdSkipSpace(line, ws[0] + 1, ws[1] + 1, ws[1] + 2)
@@ -5955,9 +5955,8 @@ private String _bugReportProse(String text) {
                     col = after[1]
                 } else {
                     if (ws[1] < (c as int)) break
-                    List at = _mdSkipSpace(line, pos, col, c as int)
-                    pos = at[0]
-                    col = at[1]
+                    pos = ws[0]
+                    col = ws[1]
                 }
                 matched++
             }
@@ -6320,7 +6319,7 @@ private String _bugReportScrubSecrets(String text) {
         String nextField = /\\*+["']?[\w.-]+\\*+["']?[ \t]*(?::|=(?=[^=\s,;&}\])]))/
         String flagWord = "(?:true|false|null|none)"
         String notFlag = /(?!${flagWord}(?:(?![^\s"'&}\])])|[,;](?:(?!\S)|[ \t]*${nextField})))/
-        String out = text.replaceAll(/(?i)((?<![a-z0-9+.-])[a-z][a-z0-9+.-]*+:\/\/[^\s\/?#@:"'<>]*+:)([^\s"'<>]*+)/) { String all, String head, String rest ->
+        String out = text.replaceAll(/(?i)((?<![a-z0-9+.-])[a-z][a-z0-9+.-]*+:\/\/[^\s\/?#@:"']*+:)([^\s"']*+)/) { String all, String head, String rest ->
             int at = rest.lastIndexOf("@")
             at > 0 ? head + "<redacted>" + rest.substring(at) : all
         }
@@ -6339,25 +6338,29 @@ private String _bugReportScrubSecrets(String text) {
         out = out.replaceAll(/(?i)((?<!\\)(\\*)"name\2"${colon}\2"${rowName}\2"(?:(?!\2"(?:current)?value\2"\s*+:)[^{}]){0,256}+\2"(?:current)?value\2"${colon})${rowValue}/, '$1$3<redacted>$4')
         out = out.replaceAll(/(?i)((?<!\\)(\\*)"(?:current)?value\2"${colon})(?!\2"<redacted>)${rowValue}(?=(?:(?!\2"name\2")[^{}]){0,256}+\2"name\2"${colon}\2"${rowName}\2")/, '$1$3<redacted>$4')
         String codeArg = /\[\s*+[^,\[\]{}()\n]{0,32}+,\s*+/
-        String codeValue = /(\\*+["']?)(?!<redacted>)[^,\]\\"'\n]++/
+        def codeValue = { int n, String bare ->
+            String level = "\\" + (n + 1)
+            String close = level + "\\" + (n + 2)
+            /(?:((\\*+)(["']))(?!<redacted>)(?:${level}\\(?:${level}\\|${close}|[^\\"'\n])|(?!${close})[^\n])++|(\\*+["']?)(?!<redacted>)${bare}++)/
+        }
+        String listCode = codeValue(3, /[^,\]\\"'\n]/)
         String paramsLead = /"parameters\2"${colon}(?:\\*+"[ \t]*+)?${codeArg}/
-        out = out.replaceAll(/(?i)((?<!\\)(\\*)"command\2"${colon}\2"setCode\2"(?:(?!\2"parameters\2")[^{}]){0,256}+\2${paramsLead})${codeValue}/, '$1$3<redacted>')
-        out = out.replaceAll(/(?i)((?<!\\)(\\*)${paramsLead})${codeValue}(?=(?:(?!\2"command\2")[^{}]){0,256}+\2"command\2"${colon}\2"setCode\2")/, '$1$3<redacted>')
-        out = out.replaceAll(/(?i)((?<![\w$])setCode[ \t]*:?[ \t]*(?:\(|(?=\[))(?:${codeArg}|[^,\[\]{}()\n]{0,32}+,\s*+)\\*+["']?)(?!<redacted>)(?:[^\s,()\[\]"'\\]|\\++(?!["']))++/, '$1<redacted>')
+        out = out.replaceAll(/(?i)((?<!\\)(\\*)"command\2"${colon}\2"setCode\2"(?:(?!\2"parameters\2")[^{}]){0,256}+\2${paramsLead})${listCode}/, '$1$3$6<redacted>')
+        out = out.replaceAll(/(?i)((?<!\\)(\\*)${paramsLead})${listCode}(?=(?:(?!\2"command\2")[^{}]){0,256}+\2"command\2"${colon}\2"setCode\2")/, '$1$3$6<redacted>')
+        out = out.replaceAll(/(?i)((?<![\w$])setCode[ \t]*:?[ \t]*(?:\(|(?=\[))(?:${codeArg}|[^,\[\]{}()\n]{0,32}+,\s*+))${codeValue(2, /(?:[^\s,()\[\]"'\\]|\\++(?!["']))/)}/, '$1$2$5<redacted>')
         String sep = /[,;](?=\S)(?!${nextField})/
         String v = /[^&\s"',;]/
         String lead = /${notFlag}(?!\\["']|<redacted>(?:(?![^&\s"'#])|[,;](?:(?!\S)|${nextField})))/
         String value = /(?:${v}|${sep})++/
         def scrubEquals = { String part ->
             part.replaceAll(/(?i)${start}(${pwKeys})=${lead}(?:${v}|[,;](?=\S))++/, '$1=<redacted>')
-                .replaceAll(/(?i)${start}(${named}|authorization|cookie)=${lead}${value}/, '$1=<redacted>')
-                .replaceAll(/(?i)${start}(signature|sig|auth|key)=${lead}(?=${v}{0,15}?(?:[0-9+\/=_~]|(?![a-zA-Z])${v}${v})|${v}{16})${value}/, '$1=<redacted>')
+                .replaceAll(/(?i)${start}(${named}|authorization|cookie|signature|sig|auth)=${lead}${value}/, '$1=<redacted>')
+                .replaceAll(/(?i)${start}(key)=${lead}(?=${v}{0,15}?(?:[0-9+\/=_~]|(?![a-zA-Z])${v}${v})|${v}{16})${value}/, '$1=<redacted>')
         }
-        def scrubQuery = { String query ->
-            scrubEquals(query).replaceAll(/(?i)${start}(signature|sig|auth)=${lead}${value}/, '$1=<redacted>')
+        out = out.replaceAll(/(?<![^\s"'])[^\s"'?=&]*+\?[^\s"'#]++#?+/) { String url ->
+            url.endsWith('#') ? scrubEquals(url[0..-2]) + '\u000B#' : scrubEquals(url)
         }
-        out = out.replaceAll(/(?<![^\s"'])[^\s"'?=&]*+\?[^\s"'#]++/, scrubQuery)
-        out = scrubEquals(out.replaceAll(/\?[^\s"']++/, scrubQuery))
+        out = scrubEquals(out).replace('\u000B#', '#')
         out = out.replaceAll(/(?i)${start}((?:\\")?(?:${narrowKeys})\\"${colon}\\")(?!${flagWord}\\")(?:\\\\(?:\\.|[^\\\r\n])|\\[^"\\\r\n]|[^\\"\r\n])*+(\\"|(?![^\r\n]))/, '$1<redacted>$2')
         String keyed = /(?:${start}\\?["']?(?:${narrowKeys})(?:\\?["']${colon}|\\?["']?[ \t]*[:=][ \t]*)|(?<![\w.-])\\?["']?(?:sig|auth|key)\\?["']?=)/
         out = out.replaceAll(/(?i)(${keyed})(\\?["'])(?!${flagWord}\2)(?:(?!\2)(?:\\[^\r\n]|[^\\\r\n]))*+\2/, '$1$2<redacted>$2')
@@ -15562,103 +15565,105 @@ private String _hubVarsRenameDone(Map rule, String oldName, String newName) {
     return null
 }
 def toolSetVariable(Map args) {
-    args = args ?: [:]
-    def name = args.name
-    if (name == null || name.toString().trim() == "") {
-        throw new IllegalArgumentException("name is required")
-    }
-    boolean hasValue = args.containsKey("value")
-    boolean hasMeshShared = args.containsKey("meshShared")
-    if (args.containsKey("force")) {
-        if (!args.containsKey("newName")) throw new IllegalArgumentException("force applies only to a rename (newName); drop it from this call.")
-        if (!(args.force instanceof Boolean)) throw new IllegalArgumentException("force must be a boolean (true or false), got: ${args.force}")
-    }
-    if (args.containsKey("newName")) {
-        if (hasValue || hasMeshShared || args.containsKey("increment")) {
-            throw new IllegalArgumentException("newName runs on its own; send value, increment or meshShared on a separate call.")
+    return { wrapped ->
+        args = args ?: [:]
+        def name = args.name
+        if (name == null || name.toString().trim() == "") {
+            throw new IllegalArgumentException("name is required")
         }
-        return _renameHubVariable(name.toString(), args.newName, args.force == true)
-    }
-    if (args.containsKey("increment")) {
-        if (hasValue || hasMeshShared) throw new IllegalArgumentException("increment runs on its own; send value or meshShared on a separate call.")
-        return _incrementHubVariable(name.toString(), args.increment)
-    }
-    if (!hasValue && !hasMeshShared) {
-        throw new IllegalArgumentException("Provide value, meshShared, or both (or increment or newName on its own).")
-    }
-    if (hasMeshShared && !(args.meshShared instanceof Boolean)) {
-        throw new IllegalArgumentException("meshShared must be a boolean (true or false), got: ${args.meshShared}")
-    }
-    if (hasMeshShared) {
-        def hv = null
-        boolean lookupThrew = false
-        String lookupErr = null
-        try { hv = getGlobalVar(name) } catch (Exception e) {
-            lookupThrew = true
-            lookupErr = e.message ?: e.toString()
-            mcpLog("debug", "hub-vars", "hub_set_variable: getGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
+        boolean hasValue = args.containsKey("value")
+        boolean hasMeshShared = args.containsKey("meshShared")
+        if (args.containsKey("force")) {
+            if (!args.containsKey("newName")) throw new IllegalArgumentException("force applies only to a rename (newName); drop it from this call.")
+            if (!(args.force instanceof Boolean)) throw new IllegalArgumentException("force must be a boolean (true or false), got: ${args.force}")
         }
-        if (lookupThrew) {
-            throw new IllegalArgumentException(
-                "Unable to verify whether '${name}' is a hub variable (getGlobalVar errored: ${lookupErr}). " +
-                "Retry, or drop meshShared.")
+        if (args.containsKey("newName")) {
+            if (hasValue || hasMeshShared || args.containsKey("increment")) {
+                throw new IllegalArgumentException("newName runs on its own; send value, increment or meshShared on a separate call.")
+            }
+            return _renameHubVariable(name.toString(), args.newName, args.force == true)
         }
-        if (hv == null) {
-            throw new IllegalArgumentException(
-                "meshShared applies only to hub variables; '${name}' is not a hub variable. " +
-                "Create it with hub_create_variable first, or drop meshShared.")
+        if (args.containsKey("increment")) {
+            if (hasValue || hasMeshShared) throw new IllegalArgumentException("increment runs on its own; send value or meshShared on a separate call.")
+            return _incrementHubVariable(name.toString(), args.increment)
         }
-    }
-    def result = hasValue ? _setVariableValueLeg(name, args.value) : [success: true, name: name, source: "hub"]
-    if (result.success != true) return result
-    if (hasMeshShared) {
-        boolean share = (args.meshShared == true)
-        String meshThrew = null
-        try {
-            hubInternalGet(share ? "/hub2/addVarToMesh/${name}" : "/hub2/removeVarFromMesh/${name}", null, 30)
-        } catch (Exception e) {
-            mcpLogError("variables", "hub_set_variable Hub Mesh ${share ? 'share' : 'unshare'} errored for '${name}'", e)
-            meshThrew = e.message ?: e.toString()
+        if (!hasValue && !hasMeshShared) {
+            throw new IllegalArgumentException("Provide value, meshShared, or both (or increment or newName on its own).")
         }
-        result.meshShared = share
-        def sharedNames = _meshSharedHubVarNames()
-        Boolean present = (sharedNames != null) ? sharedNames.contains(name.toString()) : null
-        String verb = share ? 'share' : 'unshare'
-        def valueLegNote = "The value leg${hasValue ? ' committed' : ' was not requested'}"
-        if (meshThrew != null) {
-            if (present != null && present == share) {
+        if (hasMeshShared && !(args.meshShared instanceof Boolean)) {
+            throw new IllegalArgumentException("meshShared must be a boolean (true or false), got: ${args.meshShared}")
+        }
+        if (hasMeshShared) {
+            def hv = null
+            boolean lookupThrew = false
+            String lookupErr = null
+            try { hv = getGlobalVar(name) } catch (Exception e) {
+                lookupThrew = true
+                lookupErr = e.message ?: e.toString()
+                mcpLog("debug", "hub-vars", "hub_set_variable: getGlobalVar('${name}') threw ${e.class.simpleName}: ${e.message}")
+            }
+            if (lookupThrew) {
+                throw new IllegalArgumentException(
+                    "Unable to verify whether '${name}' is a hub variable (getGlobalVar errored: ${lookupErr}). " +
+                    "Retry, or drop meshShared.")
+            }
+            if (hv == null) {
+                throw new IllegalArgumentException(
+                    "meshShared applies only to hub variables; '${name}' is not a hub variable. " +
+                    "Create it with hub_create_variable first, or drop meshShared.")
+            }
+        }
+        def result = hasValue ? _setVariableValueLeg(name, args.value) : [success: true, name: name, source: "hub"]
+        if (result.success != true) return result
+        if (hasMeshShared) {
+            boolean share = (args.meshShared == true)
+            String meshThrew = null
+            try {
+                hubInternalGet(share ? "/hub2/addVarToMesh/${name}" : "/hub2/removeVarFromMesh/${name}", null, 30)
+            } catch (Exception e) {
+                mcpLogError("variables", "hub_set_variable Hub Mesh ${share ? 'share' : 'unshare'} errored for '${name}'", e)
+                meshThrew = e.message ?: e.toString()
+            }
+            result.meshShared = share
+            def sharedNames = _meshSharedHubVarNames()
+            Boolean present = (sharedNames != null) ? sharedNames.contains(name.toString()) : null
+            String verb = share ? 'share' : 'unshare'
+            def valueLegNote = "The value leg${hasValue ? ' committed' : ' was not requested'}"
+            if (meshThrew != null) {
+                if (present != null && present == share) {
+                    result.meshShareConfirmed = true
+                    result.note = "The Hub Mesh ${verb} call errored (${meshThrew}) but the sharedHubVariables read-back confirms it applied."
+                } else if (present != null && present != share) {
+                    return [success: false, isError: true, name: name, meshShared: share, meshShareConfirmed: false,
+                            valueApplied: hasValue ? result.value : null,
+                            error: "Failed to ${verb} hub variable '${name}' over Hub Mesh: ${meshThrew}",
+                            note: "${valueLegNote}; the mesh ${verb} did not take (sharedHubVariables shows '${name}' is ${present ? 'still shared' : 'not shared'}). Retry, and verify Hub Mesh is enabled; read the state with hub_get_hub_mesh."]
+                } else {
+                    return [success: false, isError: true, name: name, meshShared: share, meshShareConfirmed: null,
+                            valueApplied: hasValue ? result.value : null,
+                            error: "The Hub Mesh ${verb} of hub variable '${name}' errored: ${meshThrew}",
+                            note: "${valueLegNote}. The mesh ${verb} MAY have applied (a read timeout can fire after the hub commits) -- verify with hub_get_hub_mesh rather than assuming it failed. This is usually transient: Hub Mesh takes time to re-establish a peer connection after a peer reboots or updates."]
+                }
+            } else if (present == null) {
+                result.meshShareConfirmed = null
+                result.note = "Hub Mesh ${verb} was sent, but the sharedHubVariables list was unreadable so it could not be confirmed. Re-check with hub_get_hub_mesh."
+            } else if (present == share) {
                 result.meshShareConfirmed = true
-                result.note = "The Hub Mesh ${verb} call errored (${meshThrew}) but the sharedHubVariables read-back confirms it applied."
-            } else if (present != null && present != share) {
+            } else {
                 return [success: false, isError: true, name: name, meshShared: share, meshShareConfirmed: false,
                         valueApplied: hasValue ? result.value : null,
-                        error: "Failed to ${verb} hub variable '${name}' over Hub Mesh: ${meshThrew}",
-                        note: "${valueLegNote}; the mesh ${verb} did not take (sharedHubVariables shows '${name}' is ${present ? 'still shared' : 'not shared'}). Retry, and verify Hub Mesh is enabled; read the state with hub_get_hub_mesh."]
-            } else {
-                return [success: false, isError: true, name: name, meshShared: share, meshShareConfirmed: null,
-                        valueApplied: hasValue ? result.value : null,
-                        error: "The Hub Mesh ${verb} of hub variable '${name}' errored: ${meshThrew}",
-                        note: "${valueLegNote}. The mesh ${verb} MAY have applied (a read timeout can fire after the hub commits) -- verify with hub_get_hub_mesh rather than assuming it failed. This is usually transient: Hub Mesh takes time to re-establish a peer connection after a peer reboots or updates."]
+                        error: "Hub Mesh ${verb} of '${name}' did not take: sharedHubVariables shows it is ${present ? 'still shared' : 'not shared'} after the request.",
+                        note: "This is this hub's own state, so the change did not apply. Retry, and verify Hub Mesh is enabled; read the state with hub_get_hub_mesh."]
             }
-        } else if (present == null) {
-            result.meshShareConfirmed = null
-            result.note = "Hub Mesh ${verb} was sent, but the sharedHubVariables list was unreadable so it could not be confirmed. Re-check with hub_get_hub_mesh."
-        } else if (present == share) {
-            result.meshShareConfirmed = true
-        } else {
-            return [success: false, isError: true, name: name, meshShared: share, meshShareConfirmed: false,
-                    valueApplied: hasValue ? result.value : null,
-                    error: "Hub Mesh ${verb} of '${name}' did not take: sharedHubVariables shows it is ${present ? 'still shared' : 'not shared'} after the request.",
-                    note: "This is this hub's own state, so the change did not apply. Retry, and verify Hub Mesh is enabled; read the state with hub_get_hub_mesh."]
+            if (!share) {
+                def caution = ("Unshared over Hub Mesh: this hub cannot see which peers linked '${name}', and any hub that linked it " +
+                    "keeps a STALE local copy (its last value, no orphan flag; a consuming app there keeps reading it). For a clean " +
+                    "teardown, unlink the copy on those hubs first (hub_delete_variable there), then unshare here.").toString()
+                result.note = result.note ? "${result.note} ${caution}".toString() : caution
+            }
         }
-        if (!share) {
-            def caution = ("Unshared over Hub Mesh: this hub cannot see which peers linked '${name}', and any hub that linked it " +
-                "keeps a STALE local copy (its last value, no orphan flag; a consuming app there keeps reading it). For a clean " +
-                "teardown, unlink the copy on those hubs first (hub_delete_variable there), then unshare here.").toString()
-            result.note = result.note ? "${result.note} ${caution}".toString() : caution
-        }
-    }
-    return result
+        return result
+    }.call(null)
 }
 private Map _setVariableValueLeg(name, value) {
     def hubVar = null
@@ -17019,14 +17024,22 @@ def toolGetItemSource(String type, String idParam, args) {
     def requestedOffset = args.offset ? args.offset as int : 0
     def requestedLength = args.length ? Math.min(args.length as int, maxChunkSize) : defaultReadChunkChars()
     def ajaxPath = (type == "app") ? "/app/ajax/code" : "/driver/ajax/code"
+    Map notFound = [success: false, (idParam): itemId, error: "No ${type} code with ID ${itemId} was found on the hub.".toString(),
+                    note: "Find the ${type} code ID with ${_codeListCall(type)} and call again.".toString()]
     try {
-        def responseText = hubInternalGet(ajaxPath, [id: itemId])
-        if (!responseText) return [success: false, error: "Empty response from hub"]
-        def parsed = new groovy.json.JsonSlurper().parseText(responseText)
-        if (parsed.status == "error") {
-            return [success: false, error: parsed.errorMessage ?: "Failed to get ${type} source"]
+        def responseText
+        try { responseText = hubInternalGet(ajaxPath, [id: itemId]) } catch (Exception readError) {
+            if (type == "driver" && _httpStatusOf(readError) == 500) return notFound
+            throw readError
         }
-        def fullSource = parsed.source ?: ""
+        def parsed = new groovy.json.JsonSlurper().parseText(responseText)
+        if (!parsed.source) {
+            return parsed.id == null ? notFound :
+                [success: false, (idParam): itemId, error: "The hub returned no source for ${type} ID ${itemId}${parsed.name ? " (${parsed.name})" : ''}: it does not share the code of its built-in apps and drivers.".toString(),
+                 note: (type == 'app' ? "Only user-installed code can be read: pick an app type with isBuiltIn=false from hub_list_apps(scope='types')." :
+                    "Only user-installed code can be read: hub_list_drivers lists the user drivers.")]
+        }
+        String fullSource = parsed.source
         def totalLength = fullSource.length()
         def savedToFile = null
         if (totalLength > maxChunkSize) {
@@ -20728,6 +20741,10 @@ private Integer _appClonerFindActionHrefIdx(Integer clonerAppId, String pageName
     def m = (body =~ /_action_href_name\|${java.util.regex.Pattern.quote(targetActionName)}\|(\d+)/)
     return m.find() ? (m[0][1] as Integer) : null
 }
+private String _appClonerOrigLabel(settings) {
+    def name = settings instanceof Map ? settings.origLabel : (settings instanceof List ? settings.find { it instanceof Map && it.name == 'origLabel' }?.value : null)
+    return name ? name.toString() : null
+}
 private void _appClonerCommitImportRule(Integer clonerAppId, Integer sourceAppId, String newName, String referrer, String configUrl) {
     Integer hrefIdx = null
     for (int attempt = 0; attempt < 4 && hrefIdx == null; attempt++) {
@@ -20869,10 +20886,10 @@ def toolCloneNativeApp(args) {
     String configUrl = initRes.configUrl
     try {
         _appClonerClickClone(clonerAppId, referrer, configUrl)
-        _appClonerCommitImportRule(clonerAppId, sourceAppId, newName, referrer, configUrl)
+        _appClonerCommitImportRule(clonerAppId, sourceAppId, newName ?: _appClonerOrigLabel(sourceCfg.settings), referrer, configUrl)
         Integer newAppId = _appClonerDiscoverNewChild(parentAppId, preIds, sourceLabel, newName)
         String note = newAppId
-            ? "Cloned source ${sourceAppId} -> new app ${newAppId}${newName ? " (renamed to '${newName}')" : ""}. Use hub_set_rule for RM rules and hub_set_native_app for other classic apps."
+            ? "Cloned source ${sourceAppId} -> new app ${newAppId}${newName ? " (renamed to '${newName}')" : ""}. Use hub_set_rule for RM rules and hub_set_native_app for other classic apps. A copy of a stopped rule runs: stop it with hub_call_rule(action='stop')."
             : "Clone fired but no new child appeared under parent ${parentAppId}. Re-check via hub_list_apps (scope='instances') shortly."
         def result = [
             success: newAppId != null,
@@ -20957,23 +20974,31 @@ Map _appClonerExportJson(Integer sourceAppId) {
         pauseExecution(500)
         def refreshResp = _appClonerSubmitForm(clonerAppId, "main", "source", referrer, configUrl, null)
         String jsonContent = _appClonerExtractJsonFromResponse(refreshResp?.data)
+        Map fileName = jsonContent ? null : _appClonerPageInput(refreshResp?.data, "fileName")
+        if (fileName) {
+            Map answer = ["fileName.type": fileName.type?.toString(), "settings[fileName]": "mcp-export-${sourceAppId}".toString()]
+            if (fileName.multiple != null) answer["fileName.multiple"] = fileName.multiple.toString()
+            refreshResp = _appClonerSubmitForm(clonerAppId, "main", "fileName", referrer, configUrl, answer)
+            jsonContent = _appClonerExtractJsonFromResponse(refreshResp?.data)
+        }
         if (!jsonContent) {
-            def reason
-            if (refreshResp?.data == null) {
-                reason = "the cloner response body was empty/unreadable (status ${refreshResp?.status})"
-            } else {
-                reason = "no JSON content could be extracted (looked for configPage.sections[].input[].filecontent). " +
-                    "Known cause: if the source rule has a Required Expression, appCloner export currently fails for it -- " +
-                    "delete the Required Expression in the Rule Machine UI, export, then re-add it (a hub_set_rule 'required' " +
-                    "change only swaps one expression for another); or edit the rule in place via hub_set_rule instead of export/import. " +
-                    "If the rule has NO Required Expression, the cloner wire format may have changed"
-            }
-            throw new IllegalStateException("appCloner export fired but ${reason} for cloner ${clonerAppId}")
+            def reason = refreshResp?.data == null ?
+                "the cloner response body was empty/unreadable (status ${refreshResp?.status})" :
+                "its page carried no export JSON (looked for configPage.sections[].input[].filecontent), so the cloner wire format may have changed. " +
+                    "to copy an app that still exists, hub_clone_native_app needs no export"
+            throw new IllegalStateException("appCloner export fired but ${reason} (cloner ${clonerAppId})")
         }
         return [json: jsonContent, clonerAppId: clonerAppId]
     } finally {
         _appClonerCleanup(clonerAppId)
     }
+}
+private Map _appClonerPageInput(responseBody, String name) {
+    def page
+    try { page = responseBody ? new groovy.json.JsonSlurper().parseText(responseBody.toString()) : null } catch (Exception ignored) { return null }
+    def sections = page instanceof Map ? page.configPage?.sections : null
+    if (!(sections instanceof List)) return null
+    return sections.findResult { section -> section instanceof Map && section.input instanceof List ? section.input.find { it instanceof Map && it.name == name } : null } as Map
 }
 private String _appClonerExtractJsonFromResponse(String responseBody) {
     if (!responseBody || !(responseBody instanceof String)) return null
@@ -21064,10 +21089,11 @@ def toolImportNativeApp(args) {
             ("settings[ruleUpload]".toString()): jsonContent
         ])
         pauseExecution(2000)
-        _appClonerCommitImportRule(clonerAppId, originalSourceId, newName, referrer, configUrl)
+        String origLabel = _appClonerOrigLabel(parsed.appData?.get(originalSourceId.toString())?.appSettings)
+        _appClonerCommitImportRule(clonerAppId, originalSourceId, newName ?: origLabel, referrer, configUrl)
         Integer newAppId = _appClonerDiscoverNewChild(parentAppId, preIds, originalLabel, newName)
         String note = newAppId
-            ? "Imported '${originalLabel ?: 'app'}' as new app ${newAppId}${newName ? " (renamed to '${newName}')" : ""}. Use hub_set_rule for RM rules and hub_set_native_app for other classic apps."
+            ? "Imported '${origLabel ?: originalLabel ?: 'app'}' as new app ${newAppId}${newName ? " (renamed to '${newName}')" : ""}. Use hub_set_rule for RM rules and hub_set_native_app for other classic apps."
             : "Import fired but no new child appeared under parent ${parentAppId}. Re-check via hub_list_apps (scope='instances') shortly."
         def result = [
             success: newAppId != null,
@@ -21229,12 +21255,14 @@ Map _rmPriorNativeCopy(Map entry, Integer savedId, boolean exists, String fileNa
     Integer priorCopy = recorded?.toString()?.isInteger() ? (recorded.toString() as Integer) : null
     if (priorCopy == null || priorCopy == savedId) return null
     if (!_rmReadRuleState(priorCopy)) return null
+    boolean keepStopped = entry?.restoredKeepStopped == true
+    String stopLater = keepStopped ? " The backed-up rule was stopped: once app ${priorCopy} is enabled, stop it with hub_call_rule(action='stop')." : ""
     def out = [type: "rm-rule", ruleId: priorCopy, originalRuleId: savedId, restoredVia: "nativeImport", backupFile: fileName, alreadyRestored: true]
     if (exists) {
         out.success = false
         out.partial = true
         out.error = "This backup was already imported as app ${priorCopy}, and rule ${savedId} still exists.".toString()
-        out.note = "Nothing was created. Keep one of the two: delete rule ${savedId} and enable app ${priorCopy} (hub_set_app_disabled(disabled=false)), or delete app ${priorCopy}, then retry the restore.".toString()
+        out.note = "Nothing was created. Keep one of the two: delete rule ${savedId} and enable app ${priorCopy} (hub_set_app_disabled(disabled=false)), or delete app ${priorCopy}, then retry the restore.${stopLater}".toString()
     } else if (entry?.restoredKeepDisabled != true && _rmIsAppDisabled(priorCopy) != false) {
         Boolean disabled = _rmIsAppDisabled(priorCopy)
         out.success = false
@@ -21242,12 +21270,23 @@ Map _rmPriorNativeCopy(Map entry, Integer savedId, boolean exists, String fileNa
         out.error = (disabled == true ?
             "This backup was already restored as app ${priorCopy}, but that app is still disabled." :
             "This backup was already restored as app ${priorCopy}, but whether that app is enabled could not be read.").toString()
-        out.note = "Nothing was created. Check app ${priorCopy} with hub_list_apps(scope='instances') and enable it with hub_set_app_disabled(disabled=false) if it is disabled.".toString()
+        out.note = "Nothing was created. Check app ${priorCopy} with hub_list_apps(scope='instances') and enable it with hub_set_app_disabled(disabled=false) if it is disabled.${stopLater}".toString()
+    } else if (keepStopped && _rmIsAppDisabled(priorCopy) != true && !_rmIsStopped(priorCopy)) {
+        out.success = false
+        out.partial = true
+        out.error = "This backup was already restored as app ${priorCopy}. The rule was stopped when it was backed up, but app ${priorCopy} is not confirmed stopped.".toString()
+        out.note = "Nothing was created. If app ${priorCopy} should not run, stop it with hub_call_rule(action='stop').".toString()
     } else {
         out.success = true
-        out.note = "This backup was already restored as app ${priorCopy}; nothing was created. To restore it again, delete app ${priorCopy} first.".toString()
+        out.note = "This backup was already restored as app ${priorCopy}; nothing was created. To restore it again, delete app ${priorCopy} first.${_rmIsAppDisabled(priorCopy) == true ? stopLater : ''}".toString()
     }
     return out
+}
+private boolean _rmIsStopped(Integer ruleId) {
+    try { return _rmRuntimeFlag(ruleId, "stopped") } catch (Exception unreadable) {
+        mcpLog("warn", "rm-native", "Rule ${ruleId}: its stopped state could not be read (${unreadable.message})")
+        return false
+    }
 }
 private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exists, String fileName, String backupKey = null) {
     def parsed
@@ -21314,13 +21353,15 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
             (exists ? "Rule ${savedId} was NOT deleted. " : "") + "Do not retry the restore until you have checked.").toString()
         return out
     }
+    boolean wasStopped = parsed?.appData?.get(savedId.toString())?.state?.stopped == true
+    String stopLater = wasStopped ? " The backed-up rule was stopped: once app ${newId} is enabled, stop it with hub_call_rule(action='stop')." : ""
     if (imp?.success != true) {
         def failed = [success: false, partial: true, type: "rm-rule", ruleId: savedId, originalRuleId: savedId, importedAppId: newId,
                       restoredVia: "nativeImport", backupFile: fileName,
                       error: "The backup was imported as app ${newId}, but staging it failed: ${imp?.error ?: imp?.note}".toString(),
-                      note: (exists ?
+                      note: ((exists ?
                           "Rule ${savedId} was NOT deleted, and app ${newId} may be running alongside it. Delete app ${newId} (hub_delete_native_app) to go back to rule ${savedId}, or delete rule ${savedId} to keep the copy. Do not retry the restore before one of them is gone." :
-                          "App ${newId} is the restored rule, but it may not be disabled as intended. Check it with hub_get_app_config(appId=${newId}); do not retry the restore, which would create another copy.").toString()]
+                          "App ${newId} is the restored rule, but it may not be disabled as intended. Check it with hub_get_app_config(appId=${newId}); do not retry the restore, which would create another copy.") + (wasStopped ? " The backed-up rule was stopped: if app ${newId} is enabled, stop it with hub_call_rule(action='stop')." : "")).toString()]
         if (imp?.stageFailures) failed.stageFailures = imp.stageFailures
         return failed
     }
@@ -21340,7 +21381,8 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
         return failed
     }
     boolean liveDisabled = exists && _rmIsAppDisabled(savedId) == true
-    _rmRecordNativeRestore(backupKey, newId, liveDisabled || snapshot?.configJson?.app?.disabled == true)
+    boolean stayDisabled = liveDisabled || snapshot?.configJson?.app?.disabled == true
+    _rmRecordNativeRestore(backupKey, newId, stayDisabled, wasStopped)
     def out = [success: true, type: "rm-rule", ruleId: newId, originalRuleId: savedId, recreated: true,
                restoredVia: "nativeImport", backupFile: fileName]
     if (exists) {
@@ -21352,14 +21394,14 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
             out.success = false
             out.partial = true
             out.error = "The backup was imported as app ${newId}, but the old rule ${savedId} could not be deleted: ${del?.hubMessage ?: del?.error}".toString()
-            out.note = "App ${newId} is the restored copy and is left DISABLED so the two never run together. Delete rule ${savedId} (hub_delete_native_app, force:true if it has children), then enable ${newId} with hub_set_app_disabled(disabled=false).".toString()
+            out.note = "App ${newId} is the restored copy and is left DISABLED so the two never run together. Delete rule ${savedId} (hub_delete_native_app, force:true if it has children), then enable ${newId} with hub_set_app_disabled(disabled=false).${stopLater}".toString()
             return out
         }
         out.replacedRuleBackup = del?.backup?.backupKey
     }
     def reenableFailed = []
     if (liveDisabled) out.leftDisabled = true
-    if (snapshot?.configJson?.app?.disabled != true && !liveDisabled) {
+    if (!stayDisabled) {
         def failed = (imp.stagedDisabled ?: [newId]).findAll { id ->
             try { toolSetAppDisabled([appId: id, disabled: false])?.success != true } catch (Exception enableExc) {
                 mcpLog("warn", "rm-native", "Restore of app ${savedId}: re-enabling app ${id} threw (${enableExc.message})")
@@ -21373,12 +21415,27 @@ private Map _rmRestoreViaNativeImport(Map snapshot, Integer savedId, boolean exi
             out.error = "The backup was restored as app ${newId}, but app(s) ${failed} could not be re-enabled.".toString()
         }
     }
+    boolean stopFailed = false
+    boolean copyDisabled = stayDisabled || reenableFailed.any { it.toString() == newId.toString() }
+    if (wasStopped && !copyDisabled) {
+        def stop
+        try { stop = _rmToggleStopped(newId, "stop") } catch (Exception stopExc) { stop = [success: false, error: stopExc.message ?: stopExc.toString()] }
+        if (stop?.success != true) {
+            mcpLog("warn", "rm-native", "Restore of app ${savedId}: stopping the copy ${newId} failed (${stop?.error})")
+            stopFailed = true
+            out.success = false
+            out.partial = true
+            out.error = "The backup was restored as app ${newId}, but the rule was stopped when it was backed up and the copy could not be stopped: ${stop?.error}".toString()
+        }
+    }
     out.note = ("Restored with Hubitat's App Cloner import as a NEW app ${newId} -- an exact copy of the backup, triggers and actions included" +
         (exists ? "; the old rule ${savedId} was deleted" : "") +
         ". Update anything that referenced rule ${savedId} (Run Rule actions, dashboards)." +
         (exists ? " Pass preserveRuleId:true to restore in place by settings replay instead." : "") +
         (reenableFailed ? " Re-enable app(s) ${reenableFailed} with hub_set_app_disabled(disabled=false)." : "") +
-        (liveDisabled ? " Rule ${savedId} was disabled, so app ${newId} is left disabled too." : "")).toString()
+        (liveDisabled ? " Rule ${savedId} was disabled, so app ${newId} is left disabled too." : "") +
+        (stopFailed ? " App ${newId} is enabled and may be running: stop it now with hub_call_rule(action='stop')." : "") +
+        (copyDisabled ? stopLater : "")).toString()
     _rmReportPasswords(out, snapshot, newId)
     return out
 }
@@ -21409,7 +21466,7 @@ String _rmNativeCopyMismatch(Integer copyId, Map snapshot) {
     if (list(copy.actionList) != list(snap.actionList)) problems << "actions ${list(copy.actionList)} vs the backup's ${list(snap.actionList)}".toString()
     return problems ? problems.join("; ") : null
 }
-void _rmRecordNativeRestore(String backupKey, Integer newId, boolean keepDisabled = false) {
+void _rmRecordNativeRestore(String backupKey, Integer newId, boolean keepDisabled = false, boolean keepStopped = false) {
     if (!backupKey) return
     try {
         _withBackupLock("record restore of ${backupKey}") {
@@ -21417,6 +21474,7 @@ void _rmRecordNativeRestore(String backupKey, Integer newId, boolean keepDisable
             if (manifest[backupKey] instanceof Map) {
                 (manifest[backupKey] as Map).restoredAppId = newId
                 (manifest[backupKey] as Map).restoredKeepDisabled = keepDisabled
+                (manifest[backupKey] as Map).restoredKeepStopped = keepStopped
                 _commitItemBackupManifest(manifest)
             }
         }
@@ -21751,6 +21809,8 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
                 if (nativeOut?.fallback) nativeSkipped = nativeOut.fallback.toString()
                 else return nativeOut
             }
+        } else if ((!preserveRuleId || !exists) && snapshot?.nativeExportSkipped) {
+            nativeSkipped = "the backup holds none (${snapshot.nativeExportSkipped})".toString()
         }
         def ruleId
         if (exists) {
@@ -21926,8 +21986,26 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
         } else if (reOutcome?.requiredExpressionRestored == true) {
             out.note = "${out.note} Required Expression confirmed to match the backup.".toString()
         }
+        if (isRm) {
+            [stop: "stopped", pause: "paused"].each { String action, String flag ->
+                if (!_rmSnapshotFlag(snapshot, flag)) return
+                def r
+                try { r = action == "stop" ? _rmToggleStopped(ruleId as Integer, action) : _rmTogglePaused(ruleId as Integer, action) } catch (Exception e) { r = [success: false, error: e.message ?: e.toString()] }
+                if (r?.success == true) return
+                mcpLog("warn", "rm-native", "Restore of rule ${savedId}: could not ${action} rule ${ruleId} (${r?.error})")
+                out.success = false
+                out.partial = true
+                out.error = [out.error, "The rule was ${flag} when it was backed up, and rule ${ruleId} could not be ${flag}: ${r?.error}"].findAll { it }.join(" ").toString()
+                out.note = "${out.note} Rule ${ruleId} may be running: ${action} it now with hub_call_rule(action='${action}').".toString()
+            }
+        }
         return out
     }.call(null)
+}
+private boolean _rmSnapshotFlag(Map snapshot, String name) {
+    def appState = snapshot?.statusJson?.appState
+    def v = appState instanceof Map ? appState.get(name) : (appState instanceof List ? appState.find { it instanceof Map && it.name == name }?.value : null)
+    return _appStateFlag(v) == true
 }
 List _rmClearSettingsNotInBackup(Integer appId, Map savedSettings, Collection keep = []) {
     def status = _rmFetchStatusJson(appId)
@@ -21978,8 +22056,8 @@ def _getAllToolDefinitions_partAppCloner() {
                 properties: [
                     sourceAppId: [type: "integer", description: "Installed-app ID of the rule/app to clone. (alias: appId) Either sourceAppId or appId is required."],
                     appId: [type: "integer", description: "Alias for sourceAppId."],
-                    newName: [type: "string", description: "Label for the new cloned app.[[FLAT_TRIM]] If omitted, the cloner default ('<source-label> clone') is kept.[[/FLAT_TRIM]]"],
-                    stageDisabled: [type: "boolean", description: "true = disable the new app AND every DESCENDANT under it right after the clone. Staged-migration safety: a clone of an ACTIVE rule lands ACTIVE, and a cloned Button Controller's child Button Rules react to live button events. Re-enable via hub_set_app_disabled(disabled=false)."],
+                    newName: [type: "string", description: "Label for the new cloned app.[[FLAT_TRIM]] If omitted, the clone keeps the source's name, and Rule Machine shows its status tag, such as (Paused), once.[[/FLAT_TRIM]]"],
+                    stageDisabled: [type: "boolean", description: "true = disable the new app AND every DESCENDANT under it right after the clone. Staged-migration safety: a clone of an ACTIVE or stopped rule lands ACTIVE, and a cloned Button Controller's child Button Rules react to live button events. Re-enable via hub_set_app_disabled(disabled=false)."],
                     confirm: [type: "boolean", description: "Must be true."]
                 ],
                 required: ["confirm"]
@@ -22006,8 +22084,8 @@ def _getAllToolDefinitions_partAppCloner() {
                     jsonContent: [type: "string", description: "The exported JSON content. Either jsonContent or fromFile is required."],
                     fromFile: [type: "string", description: "File Manager filename to read the JSON from."],
                     parentHintAppId: [type: "integer", description: "Any existing rule's id under the target parent app.[[FLAT_TRIM]] Used purely to seed the cloner instance — has no semantic effect on the imported rule beyond placing it under the same parent.[[/FLAT_TRIM]]"],
-                    newName: [type: "string", description: "Label for the imported app.[[FLAT_TRIM]] If omitted, the cloner default ('<original-label> import') is kept.[[/FLAT_TRIM]]"],
-                    stageDisabled: [type: "boolean", description: "true = disable the new app AND every DESCENDANT under it right after the import (staged-migration safety: an import lands ACTIVE). Re-enable via hub_set_app_disabled(disabled=false)."],
+                    newName: [type: "string", description: "Label for the imported app.[[FLAT_TRIM]] If omitted, the import keeps the original's name, and Rule Machine shows its status tag, such as (Paused), once.[[/FLAT_TRIM]]"],
+                    stageDisabled: [type: "boolean", description: "true = disable the new app AND every DESCENDANT under it right after the import (staged-migration safety: an import keeps the original's pause state, so a copy of an ACTIVE or stopped rule lands running until then). Re-enable via hub_set_app_disabled(disabled=false)."],
                     confirm: [type: "boolean", description: "Must be true."]
                 ],
                 required: ["parentHintAppId", "confirm"]
@@ -22060,7 +22138,7 @@ private Map _mrtrCloneNativeAppSlice(Map rec, Map outerArgs) {
         def initRes = _appClonerInit(sourceAppId)
         cp = [phase: "clone_clicks", clonerAppId: initRes.clonerAppId,
               referrer: initRes.referrer, configUrl: initRes.configUrl,
-              sourceAppId: sourceAppId, sourceLabel: sourceLabel,
+              sourceAppId: sourceAppId, sourceLabel: sourceLabel, origLabel: _appClonerOrigLabel(sourceCfg.settings),
               parentAppId: parentAppId, preIds: preIds, newName: newName,
               stageDisabled: args?.stageDisabled == true]
         return _mrtrControl("clone_native_app", cp)
@@ -22075,11 +22153,11 @@ private Map _mrtrCloneNativeAppSlice(Map rec, Map outerArgs) {
         }
         if (cp.phase == "clone_commit") {
             _appClonerCommitImportRule(clonerAppId, cp.sourceAppId as Integer,
-                cp.newName?.toString(), cp.referrer?.toString(), cp.configUrl?.toString())
+                cp.newName?.toString() ?: cp.origLabel?.toString(), cp.referrer?.toString(), cp.configUrl?.toString())
             Integer newAppId = _appClonerDiscoverNewChild(cp.parentAppId as Integer,
                 (cp.preIds ?: []) as Set, cp.sourceLabel?.toString(), cp.newName?.toString())
             String note = newAppId
-                ? "Cloned source ${cp.sourceAppId} -> new app ${newAppId}${cp.newName ? " (renamed to '${cp.newName}')" : ""}. Use hub_set_rule for RM rules and hub_set_native_app for other classic apps."
+                ? "Cloned source ${cp.sourceAppId} -> new app ${newAppId}${cp.newName ? " (renamed to '${cp.newName}')" : ""}. Use hub_set_rule for RM rules and hub_set_native_app for other classic apps. A copy of a stopped rule runs: stop it with hub_call_rule(action='stop')."
                 : "Clone fired but no new child appeared under parent ${cp.parentAppId}. Re-check via hub_list_apps (scope='instances') shortly."
             def baseResult = [success: newAppId != null, sourceAppId: cp.sourceAppId,
                               clonerAppId: clonerAppId, newAppId: newAppId, note: note]
@@ -22167,6 +22245,7 @@ private Map _mrtrImportNativeAppSlice(Map rec, Map outerArgs) {
                   referrer: configUrl, configUrl: configUrl,
                   parentAppId: parentAppId, preIds: preIds,
                   originalSourceId: originalSourceId, originalLabel: originalLabel,
+                  origLabel: _appClonerOrigLabel(parsed.appData?.get(originalSourceId.toString())?.appSettings),
                   contentLength: jsonContent.length(), newName: newName,
                   stageDisabled: args?.stageDisabled == true]
             return _mrtrControl("import_native_app", cp)
@@ -22180,11 +22259,11 @@ private Map _mrtrImportNativeAppSlice(Map rec, Map outerArgs) {
         if (cp.phase != "stage_disable") _requireUnprotectedAppMutation(cp.parentAppId, "clone or import a child app under")
         if (cp.phase == "import_commit") {
             _appClonerCommitImportRule(clonerAppId, cp.originalSourceId as Integer,
-                cp.newName?.toString(), cp.referrer?.toString(), cp.configUrl?.toString())
+                cp.newName?.toString() ?: cp.origLabel?.toString(), cp.referrer?.toString(), cp.configUrl?.toString())
             Integer newAppId = _appClonerDiscoverNewChild(cp.parentAppId as Integer,
                 (cp.preIds ?: []) as Set, cp.originalLabel?.toString(), cp.newName?.toString())
             String note = newAppId
-                ? "Imported '${cp.originalLabel ?: 'app'}' as new app ${newAppId}${cp.newName ? " (renamed to '${cp.newName}')" : ""}. Use hub_set_rule for RM rules and hub_set_native_app for other classic apps."
+                ? "Imported '${cp.origLabel ?: cp.originalLabel ?: 'app'}' as new app ${newAppId}${cp.newName ? " (renamed to '${cp.newName}')" : ""}. Use hub_set_rule for RM rules and hub_set_native_app for other classic apps."
                 : "Import fired but no new child appeared under parent ${cp.parentAppId}. Re-check via hub_list_apps (scope='instances') shortly."
             def baseResult = [success: newAppId != null, clonerAppId: clonerAppId,
                               newAppId: newAppId, originalSourceId: cp.originalSourceId,
@@ -23084,20 +23163,6 @@ private Map _rmRunActionsButton(Integer ruleId) {
     if (unread) { done.pausedUnread = true; done.note = "The rule's paused state could not be read (${unread}), so the click was sent; if the rule is paused, Rule Machine ran nothing. Check with hub_get_rule.".toString() }
     return done
 }
-private boolean _rmRuntimeFlag(Integer ruleId, String name) {
-    Map flag = _appStatusFlag(_appStatusFlagsRead(ruleId), name)
-    if (flag.missing) throw new IllegalStateException("its status page carried no appState")
-    if (flag.present && flag.value == null) throw new IllegalStateException("its ${name} state is neither true nor false")
-    return flag.value == true
-}
-private Map _rmToggleStopped(Integer ruleId, String action) {
-    return _rmToggleButton(ruleId, action, "stopped", "stopRule", action == "stop",
-        action == "stop" ? "stopRule button -> state.stopped=true" : "stopRule button -> state.stopped=false (initialize)")
-}
-private Map _rmTogglePaused(Integer ruleId, String action) {
-    return _rmToggleButton(ruleId, action, "paused", "pausRule", action == "pause",
-        action == "pause" ? "pausRule button -> state.paused=true" : "pausRule button -> state.paused=false")
-}
 private Map _rmToggleButton(Integer ruleId, String action, String flag, String button, boolean target, String clicked) {
     return { wrapped ->
         boolean current
@@ -23319,27 +23384,6 @@ private List _rmLiveActionIndicesFromSettings(Map status) {
         if (s?.value?.toString()?.trim()) live.put(idx, true)
     }
     return live.keySet().sort()
-}
-Boolean _rmIsAppDisabled(Integer appId) {
-    String why
-    for (int attempt = 0; attempt < 2; attempt++) {
-        if (attempt > 0) { try { pauseExecution(250) } catch (Exception ignore) { } }
-        why = null
-        try {
-            def txt = hubInternalGet("/installedapp/json/${appId}")
-            if (!txt) {
-                why = "empty /installedapp/json body"
-            } else {
-                def parsed = new groovy.json.JsonSlurper().parseText(txt)
-                if (parsed instanceof Map && parsed.containsKey("disabled")) return parsed.disabled == true
-                why = "/installedapp/json carried no 'disabled' key"
-            }
-        } catch (Exception e) {
-            why = "read failed (${e.message})"
-        }
-    }
-    mcpLog("warn", "rm-native", "_rmIsAppDisabled(${appId}): ${why} on two attempts -- disabled state UNKNOWN, proceeding")
-    return null
 }
 void _rmRejectDisabledAppEdit(Integer appId, String opName) {
     if (_rmIsAppDisabled(appId) != true) return
@@ -23962,16 +24006,11 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
     }
     boolean ruleMachineExport = detectedAppType == "rule_machine" && config != null && (configAppName?.toString() ==~ /Rule-[0-9.]+/)
     if (ruleMachineExport) {
-        def evalState = (status?.appState instanceof List) ? (status.appState as List).find { it instanceof Map && it.name == "eval" }?.value : null
-        if (evalState instanceof Map && (evalState as Map)["0"] instanceof List && !((evalState as Map)["0"] as List).isEmpty()) {
-            snapshot.nativeExportSkipped = "the rule has a Required Expression, which Hubitat's App Cloner does not export"
-        } else {
-            def nat = _rmNativeExportForBackup(ruleId)
-            if (nat?.json) {
-                try { snapshot.nativeExport = _rmRedactExportSecrets(nat.json.toString(), redacted) }
-                catch (Exception unreadable) { snapshot.nativeExportSkipped = "the App Cloner export could not be parsed (${unreadable.message})".toString() }
-            } else if (nat?.error || nat?.skipped) snapshot.nativeExportSkipped = (nat.error ?: nat.skipped).toString()
-        }
+        def nat = _rmNativeExportForBackup(ruleId)
+        if (nat?.json) {
+            try { snapshot.nativeExport = _rmRedactExportSecrets(nat.json.toString(), redacted) }
+            catch (Exception unreadable) { snapshot.nativeExportSkipped = "the App Cloner export could not be parsed (${unreadable.message})".toString() }
+        } else if (nat?.error) snapshot.nativeExportSkipped = nat.error.toString()
     }
     if (redacted) snapshot.redactedSettings = redacted.toList().sort()
     return [snapshot: snapshot]
@@ -24294,17 +24333,6 @@ private List _rmRenderExpression(List toks, Map texts) {
     return (toks ?: []).collect { t ->
         def v = _rmTokenValue(t)
         (v?.isInteger()) ? (texts?.get(v) ?: "#${v}".toString()) : v
-    }
-}
-Map _rmReadRuleState(Integer appId) {
-    try {
-        def text = hubInternalGet("/app/ruleBuilderJson/${appId}")
-        def parsed = text ? new groovy.json.JsonSlurper().parseText(text) : null
-        if (!(parsed instanceof Map)) mcpLog("warn", "rm-native", "the state of app ${appId} read as ${text ? 'non-JSON' : 'empty'}")
-        return (parsed instanceof Map) ? (parsed as Map) : null
-    } catch (Exception e) {
-        mcpLog("warn", "rm-native", "reading the state of app ${appId} failed: ${e.message}")
-        return null
     }
 }
 private List _rmRequiredTokens(Integer appId) {
@@ -26759,12 +26787,10 @@ private Map _ndApply(Long id, List changes, boolean created, Map before = null) 
         if (!(subscriptions instanceof List) || !(jobs instanceof List)) throw new IllegalStateException('Native activation status is malformed')
         if (stopped && (jobs || subscriptions)) throw new IllegalStateException('Stopped native rule retained jobs or subscriptions')
         def persistedState = _nrState(id)
-        def actualTriggers = persistedState.capabstrue instanceof Map ? persistedState.capabstrue.findAll { key, value -> key.toString().isInteger() && key.toString().toInteger() > 0 && value?.toString()?.trim() } : [:]
         def requiredTokens = persistedState.eval instanceof Map ? _nmEntry(persistedState.eval, '0') : null
         boolean suppressed = !stopped && !paused && _nrHandle(id).getSetting('useST') == true &&
             persistedState.hasPredicate == true && requiredTokens instanceof List && !requiredTokens.isEmpty() &&
             persistedState.stPrimed == false
-        if (actualTriggers && !stopped && !paused && !suppressed && subscriptions.empty && jobs.empty) throw new IllegalStateException('Native triggers have no active subscriptions or scheduled jobs')
         if (created && getAppByAppId(id)?.installed != true) throw new IllegalStateException('Native rule is not installed after Done')
         Map lists = _appStatusLists(subscriptions, jobs)
         Map written = [success: true, ruleId: id, created: created, results: outcomes, broken: false, stopped: stopped, paused: paused, eventSubscriptions: lists.eventSubscriptions, scheduledJobs: lists.scheduledJobs, verification: 'Native persistence, compilation and activation checks passed; verify intended device behavior independently.']
@@ -32398,9 +32424,9 @@ def getGatewayConfig() {
                     hub_set_native_app: "Create, update or drive the native forms of classic apps (Room Lighting, Button Controller and Button Rule, Basic Rule, Notifier, Groups and Scenes, Thermostat Scheduler and Controller, user and community apps). Args: operation?, appId?, args?, confirm?. Omit operation for help; unconfirmed writes return schemas. Rule Machine rules use hub_set_rule.",
                     hub_delete_native_app: "Delete any classic native app (soft by default, force=true for hard). Auto-backs-up first. Args: appId, force (opt), confirm",
                     hub_set_app_disabled: "Enable or disable any installed app without deleting it (reversible red-X). Args: appId, disabled (bool). Read-back verified. For RM rules prefer hub_call_rule pause/resume.",
-                    hub_clone_native_app: "Clone an existing rule/app via Hubitat's first-party appCloner (deep: child apps and pause state copy too, so a clone of an ACTIVE app lands ACTIVE). Cheaper than rebuilding from scratch via the wizard. Args: appId (alias sourceAppId), newName (opt), stageDisabled (opt: disable clone + every descendant immediately), confirm. Returns newAppId.",
+                    hub_clone_native_app: "Clone an existing rule/app via Hubitat's first-party appCloner (deep: child apps and pause state copy too, so a clone of an ACTIVE or stopped rule lands running). Cheaper than rebuilding from scratch via the wizard. Args: appId (alias sourceAppId), newName (opt), stageDisabled (opt: disable clone + every descendant immediately), confirm. Returns newAppId.",
                     hub_export_native_app: "Export a rule/app to its canonical JSON shape via Hubitat's first-party appCloner. Args: appId (alias sourceAppId), saveAs (opt File Manager filename). Returns the JSON content (and writes to File Manager if saveAs given).",
-                    hub_import_native_app: "Create a new rule/app from a previously-exported JSON via Hubitat's first-party appCloner (the import lands ACTIVE). Args: jsonContent | fromFile, parentHintAppId (existing rule under the target parent — used to seed the cloner), newName (opt), stageDisabled (opt: disable import + every descendant immediately), confirm. Returns newAppId.",
+                    hub_import_native_app: "Create a new rule/app from a previously-exported JSON via Hubitat's first-party appCloner (pause state is kept, so an import of an ACTIVE or stopped rule lands running). Args: jsonContent | fromFile, parentHintAppId (existing rule under the target parent — used to seed the cloner), newName (opt), stageDisabled (opt: disable import + every descendant immediately), confirm. Returns newAppId.",
                     hub_get_rule: getRuleSummary
                 ],
                 searchHints: [
@@ -35546,6 +35572,52 @@ private Map _appStatusFlag(Map status, String name) {
     def entry = (status?.appState ?: []).find { it?.name?.toString() == name }
     [present: entry != null, value: entry == null ? null : _appStateFlag(entry.value)]
 }
+private boolean _rmRuntimeFlag(Integer ruleId, String name) {
+    Map flag = _appStatusFlag(_appStatusFlagsRead(ruleId), name)
+    if (flag.missing) throw new IllegalStateException("its status page carried no appState")
+    if (flag.present && flag.value == null) throw new IllegalStateException("its ${name} state is neither true nor false")
+    return flag.value == true
+}
+Map _rmToggleStopped(Integer ruleId, String action) {
+    return _rmToggleButton(ruleId, action, "stopped", "stopRule", action == "stop",
+        action == "stop" ? "stopRule button -> state.stopped=true" : "stopRule button -> state.stopped=false (initialize)")
+}
+Map _rmTogglePaused(Integer ruleId, String action) {
+    return _rmToggleButton(ruleId, action, "paused", "pausRule", action == "pause",
+        action == "pause" ? "pausRule button -> state.paused=true" : "pausRule button -> state.paused=false")
+}
+Boolean _rmIsAppDisabled(Integer appId) {
+    String why
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (attempt > 0) { try { pauseExecution(250) } catch (Exception ignore) { } }
+        why = null
+        try {
+            def txt = hubInternalGet("/installedapp/json/${appId}")
+            if (!txt) {
+                why = "empty /installedapp/json body"
+            } else {
+                def parsed = new groovy.json.JsonSlurper().parseText(txt)
+                if (parsed instanceof Map && parsed.containsKey("disabled")) return parsed.disabled == true
+                why = "/installedapp/json carried no 'disabled' key"
+            }
+        } catch (Exception e) {
+            why = "read failed (${e.message})"
+        }
+    }
+    mcpLog("warn", "rm-native", "_rmIsAppDisabled(${appId}): ${why} on two attempts -- disabled state UNKNOWN")
+    return null
+}
+Map _rmReadRuleState(Integer appId) {
+    try {
+        def text = hubInternalGet("/app/ruleBuilderJson/${appId}")
+        def parsed = text ? new groovy.json.JsonSlurper().parseText(text) : null
+        if (!(parsed instanceof Map)) mcpLog("warn", "rm-native", "the state of app ${appId} read as ${text ? 'non-JSON' : 'empty'}")
+        return (parsed instanceof Map) ? (parsed as Map) : null
+    } catch (Exception e) {
+        mcpLog("warn", "rm-native", "reading the state of app ${appId} failed: ${e.message}")
+        return null
+    }
+}
 private Map _ruleCompiledState(Integer appId) {
     def text
     def readError = null
@@ -36115,7 +36187,7 @@ private Map _rmForceDeleteApp(Integer appId) {
     return resp
 }
 def currentVersion() {
-    return "6.0.0"
+    return "6.0.1"
 }
 def hubBpsGuideKey(String section, Long atMs = null) {
     long bucket = ((atMs != null ? atMs : now()) as long).intdiv(3600000L)
@@ -37136,7 +37208,7 @@ Rule routing: a legacy custom MCP rule-engine rule id goes in the `ruleId` param
 
 Issue-type routing: `issueType` picks the GitHub issue template behind `submitUrl` -- `bug` opens the bug-report template, `enhancement` the feature template, `agent_behavior` the agent-behavior template -- and sets the report heading and the title prefix (`[bug]` / `[feature]` / `[agent-behavior]`) with it. Filing a feature request as a bug lands the user on the wrong form, so pick the type before you call.
 
-**Before filing a bug.** The result carries `preflight` (bug and agent_behavior reports) and `missingContext`; resolve both before handing the user the link. On a bug, preflight asks you to raise the MCP log level to debug (`hub_set_log_level`), reproduce the failure, and then attach the debug lines from `hub_get_logs(mode='mcp')` via `clientLogs` -- the report itself only embeds error/warn entries, so debug output reaches the maintainer only if you paste it. That step is present only when the level is not already debug. Then attach logs from EVERY source -- `hub_get_logs(mode='past')` for the native hub log around the failure and the client host's own MCP log via `clientLogs`. In `privacyMode='public'` the verbatim and client-log sections and the raw log text are withheld unconditionally -- a placeholder names how many lines were held back, and there is no override; `includeRawLogs` only matters in private mode, where `false` withholds the same content. `privacyMode` takes only `private` (the default) or `public`, `issueType` only its listed types or a known alias, the two include flags only JSON booleans, and `logWindowSeconds` only a positive whole number: anything else is refused before the report is built, so a misspelt `public` never falls back to private mode. The link also prefills the MCP server version, hub firmware, client and failing tool, and labels the issue `diag-prefilled` so a tool-generated report is recognisable. In both modes credentials are redacted (including a URL's `user:password@` password, up to the last `@` before a space or quote; a PIN, passcode or lock, alarm or user code once it holds a digit, also under a compound key such as `userPin`, `master_pin`, `alarmCode` or `lock code`; a lock's lockCodes; and the code a setCode call carries; a short `key=` value of letters only, or with only a closing mark after them, is kept, as it reads like an ordinary parameter) -- the same redaction also runs over `expected`, `actual`, `stepsToReproduce`, the title and the embedded log block. The settings snapshot prints posture only (no hostname, no token), which is why it is kept in public mode.
+**Before filing a bug.** The result carries `preflight` (bug and agent_behavior reports) and `missingContext`; resolve both before handing the user the link. On a bug, preflight asks you to raise the MCP log level to debug (`hub_set_log_level`), reproduce the failure, and then attach the debug lines from `hub_get_logs(mode='mcp')` via `clientLogs` -- the report itself only embeds error/warn entries, so debug output reaches the maintainer only if you paste it. That step is present only when the level is not already debug. Then attach logs from EVERY source -- `hub_get_logs(mode='past')` for the native hub log around the failure and the client host's own MCP log via `clientLogs`. In `privacyMode='public'` the verbatim and client-log sections and the raw log text are withheld unconditionally -- a placeholder names how many lines were held back, and there is no override; `includeRawLogs` only matters in private mode, where `false` withholds the same content. `privacyMode` takes only `private` (the default) or `public`, `issueType` only its listed types or a known alias, the two include flags only JSON booleans, and `logWindowSeconds` only a positive whole number; a null counts as left out and takes the default, and anything else is refused before the report is built, so a misspelt `public` never falls back to private mode. The link also prefills the MCP server version, hub firmware, client and failing tool, and labels the issue `diag-prefilled` so a tool-generated report is recognisable. In both modes credentials are redacted (including a URL's `user:password@` password, up to the last `@` before a space or quote; a PIN, passcode or lock, alarm or user code once it holds a digit, also under a compound key such as `userPin`, `master_pin`, `alarmCode` or `lock code`, though one on the line after its name goes only as a number of three or more digits, so remove any other yourself; a lock's lockCodes; and the code a setCode call carries; a short `key=` value of letters only, or with only a closing mark after them, is kept, as it reads like an ordinary parameter) -- the same redaction also runs over `expected`, `actual`, `stepsToReproduce`, the title and the embedded log block. The settings snapshot prints posture only (no hostname, no token), which is why it is kept in public mode.
 
 **What to pass.** `llmClient` is the host app plus version (`Claude Code 2.1`, `Claude Desktop`, `Claude.ai web`, `ChatGPT desktop`, `Cursor`); `Claude` alone is not enough -- ask the user. When the server has no client self-report, or it names a transport wrapper (mcp-remote, mcp-proxy, fastmcp-remote, supergateway, or the Python SDK default identity those bridges send -- `mcp 0.1.0`, or `mcp` with no version), the result says so in missingContext: ask the user and never infer the host app or model from context. Wrapper detection reads only what THIS request self-reported; nothing is carried over from an earlier one. A legacy client names itself on `initialize` alone, so an ordinary tool call from one reports `not reported on this request` and the tool asks the user instead. `llmModel` is the model behind it (`Claude Opus 5`, `Sonnet 5`, `Haiku 4.5`, `GPT-5`); ask if unknown. `verbatimToolCalls` takes the exact failing call (tool name and args JSON) and the exact raw response or error text copied from the transcript -- never a paraphrase, the real wording is usually the diagnosis. `clientLogs` takes raw log lines from the client host for the failure window (Claude Desktop writes `mcp-server-*.log`; Claude Code has its own debug log), and also takes pasted `hub_get_logs` output. An `agent_behavior` report asks for `stepsToReproduce`, `verbatimToolCalls` and `clientLogs` exactly as a bug does, and renders the same sections.
 
@@ -37268,9 +37340,9 @@ Native CRUD (also requires the Write master):
 - **hub_set_native_app** — create, update or drive the forms of every classic app other than Rule Machine rules (see set_native_app_reference). Rule Machine rules use hub_set_rule.
 - **hub_set_app_disabled** — the red-X enable or disable of any app; reversible, and read back after the write.
 - **hub_delete_native_app** — soft delete by default (refused while children exist), or force=true. It saves a snapshot first; hub_restore_backup re-creates the app from backup.backupKey.
-- **hub_clone_native_app** — Hubitat's appCloner copies the app with its child apps and pause state, so a clone of an active app is active; `stageDisabled` disables the clone and its descendants at once. A staging failure returns success:false with `stageFailures`: the clone exists, so do not clone again. Typical clones take tens of seconds.
+- **hub_clone_native_app** — Hubitat's appCloner copies the app with its child apps and pause state, so a clone of an active app is active. A copy of a stopped rule starts running: stop it with hub_call_rule(action='stop'). `stageDisabled` disables the clone and its descendants at once. A staging failure returns success:false with `stageFailures`: the clone exists, so do not clone again. Typical clones take tens of seconds.
 - **hub_export_native_app** — the appCloner's export JSON (appReplacements, deviceReplacements and the full app state), which hub_import_native_app re-creates.
-- **hub_import_native_app** — creates the app from that JSON under the parent of `parentHintAppId`; the import is active unless `stageDisabled`, with the same failure contract as clone.
+- **hub_import_native_app** — creates the app from that JSON under the parent of `parentHintAppId`; the import keeps the original's pause state, so a copy of an active or stopped rule runs (stop a stopped rule's copy with hub_call_rule(action='stop')); `stageDisabled` disables it and its descendants right after creation. Same failure contract as clone.
 
 - Clone and import read the parent's child apps first: if that read fails nothing is created and the call can be retried, and an ambiguous new child is never guessed at. When staging reaches its continuation limit, the error keeps newAppId, stagedDisabled, stageFailures and stageRemaining: disable those apps directly instead of creating again.
 - **hub_get_rule** — read-only: one rule's health, document and local variables; see hub_get_rule below.
@@ -37374,7 +37446,7 @@ The `force` flag selects which hub admin-layer endpoint performs the delete:
 
 - Preserves the full rule shape (conditions, expressions, IF/THEN/ELSE structure).
 - A lower-overhead alternative to rebuilding via the wizard: clone an existing rule that already has the shape you want, then adjust the copy.
-- `newName` defaults to `<source-label> clone` when omitted.
+- Without `newName` the clone keeps the source's name, and Rule Machine shows its status tag, such as (Paused), once.
 
 ### hub_export_native_app
 
@@ -37389,6 +37461,7 @@ Exports to the same JSON format Hubitat's UI Export button produces. Three use c
 
 - Pair with hub_export_native_app for backup/restore workflows.
 - `parentHintAppId` seeds the cloner instance from an existing rule under the target parent (e.g. another RM rule for an RM import). It has no semantic effect on the imported rule beyond placing it under the same parent.
+- Without `newName` the import keeps the original's name, and Rule Machine shows its status tag, such as (Paused), once.
 ''',
         visual_rule_reference: _vrbGuideSection(),
         variables: '''## Hub Variables
