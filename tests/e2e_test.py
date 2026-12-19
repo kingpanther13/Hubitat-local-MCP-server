@@ -16433,6 +16433,10 @@ def updated() {}
             "pin: 4839217,\r4839218 next57\n"
             # A short key= value with a mark inside it is redacted.
             "key=fakeLtr-wd next58\n"
+            # A quoted setCode code goes whole; a URL's fragment is no part of the value before it.
+            'setCode(5, "48,fakeCma, x", "E2E guest") next59\n'
+            '{"command":"setCode","parameters":[1,"48,fakeCmb","E2E guest"]} next60\n'
+            "/devices?key=status#details next61\n"
             "https://h.example/y?auth=fakeLetters&mode=on\n"
             "statusCode: 404\n"
             '{\n  "name": "lockCodes",\n  "dataType": "JSON_OBJECT",\n  "value": "fake28Code"\n}\n'
@@ -16545,6 +16549,8 @@ def updated() {}
                          '{"name":"lockCode","value":"<redacted>"}] next53',
                          "lockCodes:\n2026-12-15 08:00 jammed next54",
                          "next55", "next56", "next57", "key=<redacted> next58",
+                         'setCode(5, "<redacted>", "E2E guest") next59',
+                         '[1,"<redacted>","E2E guest"]} next60',
                          'pin="<redacted>"', "y?auth=<redacted>&mode=on", "rtsp://e2e:<redacted>@192.0.2.5/stream",
                          "rtsp://e2e:<redacted>@cam/x", '{"userPin":"<redacted>"}', "alarmCode=<redacted>",
                          '"parameters":[1,"<redacted>","E2E guest"]', "setCode(2, <redacted>, E2E guest)",
@@ -16552,7 +16558,7 @@ def updated() {}
                          '{"userPIN":"<redacted>"} "passcode":"<redacted>"'):
             assert redacted in report, f"{redacted!r} missing from the report: {report!r}"
         for kept in ("/devices?key=status&limit=5", '{"signature":"none"}', "token: expired", "pin: high",
-                     "statusCode: 404", "if (token == null) next33", "lock codes:\n1. next41"):
+                     "statusCode: 404", "if (token == null) next33", "/devices?key=status#details next61", "lock codes:\n1. next41"):
             assert kept in report, f"{kept!r} was redacted as a credential: {report!r}"
 
         # A short quoted value after a prose key, an escaped-quote value after `=`, a header
@@ -16578,7 +16584,7 @@ def updated() {}
                        "4839210", "4839211", "fake48x", "fake49x", "fake50x",
                        "fake51x", "4839212", "fake52x", "4839213", "4839214",
                        "4839215", "4839216", "4839217", "4839218",
-                       "fakeLtr-wd"):
+                       "fakeLtr-wd", "fakeCma", "fakeCmb"):
             assert leaked not in report, (
                 f"credential {leaked!r} survived into the private-mode report: {report!r}")
 

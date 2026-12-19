@@ -814,6 +814,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             '{"parameters":["2","4823","Bob"],"command":"setCode"}',
             'lockCodes: {"1":{"name":"}}","code":"1234"}} tail', '{"value":"1358",\n "name":"pin"}',
             '{"name":"pin","value":\n"1357"}', 'q=what?&password=P@ss#1&x=1', 'https://h/x?token=abc1#frag', '(token=abc1) next',
+            '/x?key=status#details', '/x?token=abc1#key=a-b', 'setCode(1, "48, 21", "Guest")', 'setCode(1, "48,21',
             '{token=abc1}', '[password=abc1]', 'password=abc1. Next', 'password=<redacted>tail', '<a href=/x?token=abc1>go</a>',
         ]
     }
@@ -2344,6 +2345,9 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             'set key=status.',
             '(key=status)',
             '/x?key=on&auth=none',
+            // A URL's fragment is no part of the value before it.
+            '/x?key=status#details',
+            'https://h/x?auth=none#top',
             'sort by key=label, then',
             'auth=bob',
             '/x?auth=none&key=status',
@@ -2571,6 +2575,18 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'setCode(1, \\"4835\\")'                   | '4835'               | 'setCode(1, \\"<redacted>\\")'
         'setCode(1, \\\\\\"4836\\\\\\", Bob)'      | '4836'               | 'setCode(1, \\\\\\"<redacted>\\\\\\", Bob)'
         'setCode [\\"1\\", \\"4837\\"]'            | '4837'               | 'setCode [\\"1\\", \\"<redacted>\\"]'
+        // A quoted code goes whole, up to its own closing quote, whatever it holds.
+        '{"command":"setCode","parameters":[1,"48,fakeSc1","Guest"]}' | 'fakeSc1' | '[1,"<redacted>","Guest"]'
+        '{"parameters":[1,"48,fakeSc2","Guest"],"command":"setCode"}' | 'fakeSc2' | '[1,"<redacted>","Guest"]'
+        '{"command":"setCode","parameters":"[1,\\"48,fakeSc3\\",\\"Guest\\"]"}' | 'fakeSc3' | '[1,\\"<redacted>\\",\\"Guest\\"]'
+        '{"command":"setCode","parameters":[1,"48\\",fakeSc4","Guest"]}' | 'fakeSc4' | '[1,"<redacted>","Guest"]'
+        'setCode(1, "48, fakeSc5)", "Guest")'      | 'fakeSc5'            | 'setCode(1, "<redacted>", "Guest")'
+        'setCode(1, \'48 fakeSc6\', Guest)'        | 'fakeSc6'            | 'setCode(1, \'<redacted>\', Guest)'
+        'setCode(1, \\"48,fakeSc7\\", Bob)'        | 'fakeSc7'            | 'setCode(1, \\"<redacted>\\", Bob)'
+        'setCode(1, "48,fakeSc8'                   | 'fakeSc8'            | 'setCode(1, "<redacted>'
+        // Outside a URL, a # between letters is a mark inside the value.
+        'key=abc#fakeHsx tail'                     | 'fakeHsx'            | 'key=<redacted> tail'
+        '/x?token=fakeHsq#access_token=fakeHsf'    | 'fakeHsf'            | '/x?token=<redacted>#access_token=<redacted>'
         // A code key written as words.
         'lock code: 4838 now'                      | '4838'               | 'lock code: <redacted> now'
         'lock  code=4839 now'                      | '4839'               | 'lock  code=<redacted> now'
@@ -2866,6 +2882,10 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'passcode fragments'          | 'passcode=#'                      | ''
         'form passwords'              | 'user=b&password='                | ''
         'setCode lists'               | 'setCode [1,'                     | ''
+        'quoted setCode calls'        | 'setCode(1,"4,'                   | '\n'
+        'quoted setCode parameters'   | '"parameters":[1,"4,'             | '\n'
+        'quoted setCode apostrophes'  | '"parameters":[1,\'4,'            | '\n'
+        'query fragments'             | '/x?key=a#b '                     | ''
         'queries'                     | '?a=1&token='                     | ''
         'code words'                  | 'userpin'                         | ''
         'URL passwords'               | 'a://u:p@'                        | ''
@@ -2910,6 +2930,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'lockCodes list' | 'lockCodes: ["' + ('a' * 20000) + '"] next'             | 'lockCodes: <redacted> next'
         'lockCodes bare list' | 'lockCodes: [' + ('a' * 20000) + '] next'           | 'lockCodes: <redacted> next'
         'setCode code' | '{"command":"setCode","parameters":[1,"' + ('a' * 20000) + '"]}' | '{"command":"setCode","parameters":[1,"<redacted>"]}'
+        'setCode call' | 'setCode(1, "' + ('4,\\"' * 5000) + '", Bob)'            | 'setCode(1, "<redacted>", Bob)'
         'row name'     | '{"name":"' + ('a_' * 10000) + 'b","value":"on"}'          | '{"name":"' + ('a_' * 10000) + 'b","value":"on"}'
         'PIN'          | 'pin="1' + ('a' * 20000) + '" here'                        | 'pin="<redacted>" here'
         'PIN digit last' | 'pin="' + ('a ' * 10000) + '1" here'                    | 'pin="<redacted>" here'

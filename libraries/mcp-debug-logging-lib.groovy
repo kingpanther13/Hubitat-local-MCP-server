@@ -1030,11 +1030,18 @@ private String _bugReportScrubSecrets(String text) {
         // list, or a string holding one; either side of the command name, the run between bounded) or
         // in a call or log line.
         String codeArg = /\[\s*+[^,\[\]{}()\n]{0,32}+,\s*+/
-        String codeValue = /(\\*+["']?)(?!<redacted>)[^,\]\\"'\n]++/
+        // A quoted code runs to its own closing quote, or to the line end without one; a bare one stops
+        // at a delimiter. The opening quote is group n or n + 3.
+        def codeValue = { int n, String bare ->
+            String level = "\\" + (n + 1)
+            String close = level + "\\" + (n + 2)
+            /(?:((\\*+)(["']))(?!<redacted>)(?:${level}\\(?:${level}\\|${close}|[^\\"'\n])|(?!${close})[^\n])++|(\\*+["']?)(?!<redacted>)${bare}++)/
+        }
+        String listCode = codeValue(3, /[^,\]\\"'\n]/)
         String paramsLead = /"parameters\2"${colon}(?:\\*+"[ \t]*+)?${codeArg}/
-        out = out.replaceAll(/(?i)((?<!\\)(\\*)"command\2"${colon}\2"setCode\2"(?:(?!\2"parameters\2")[^{}]){0,256}+\2${paramsLead})${codeValue}/, '$1$3<redacted>')
-        out = out.replaceAll(/(?i)((?<!\\)(\\*)${paramsLead})${codeValue}(?=(?:(?!\2"command\2")[^{}]){0,256}+\2"command\2"${colon}\2"setCode\2")/, '$1$3<redacted>')
-        out = out.replaceAll(/(?i)((?<![\w$])setCode[ \t]*:?[ \t]*(?:\(|(?=\[))(?:${codeArg}|[^,\[\]{}()\n]{0,32}+,\s*+)\\*+["']?)(?!<redacted>)(?:[^\s,()\[\]"'\\]|\\++(?!["']))++/, '$1<redacted>')
+        out = out.replaceAll(/(?i)((?<!\\)(\\*)"command\2"${colon}\2"setCode\2"(?:(?!\2"parameters\2")[^{}]){0,256}+\2${paramsLead})${listCode}/, '$1$3$6<redacted>')
+        out = out.replaceAll(/(?i)((?<!\\)(\\*)${paramsLead})${listCode}(?=(?:(?!\2"command\2")[^{}]){0,256}+\2"command\2"${colon}\2"setCode\2")/, '$1$3$6<redacted>')
+        out = out.replaceAll(/(?i)((?<![\w$])setCode[ \t]*:?[ \t]*(?:\(|(?=\[))(?:${codeArg}|[^,\[\]{}()\n]{0,32}+,\s*+))${codeValue(2, /(?:[^\s,()\[\]"'\\]|\\++(?!["']))/)}/, '$1$2$5<redacted>')
         // A comma or semicolon inside a value is crossed, unless a space, the end of the text or the
         // next field follows it, so the rest of an inline object survives.
         String sep = /[,;](?=\S)(?!${nextField})/
@@ -1061,8 +1068,11 @@ private String _bugReportScrubSecrets(String text) {
         def scrubQuery = { String query ->
             scrubEquals(query).replaceAll(/(?i)${start}(signature|sig|auth)=${lead}${value}/, '$1=<redacted>')
         }
-        out = out.replaceAll(/(?<![^\s"'])[^\s"'?=&]*+\?[^\s"'#]++/, scrubQuery)
-        out = scrubEquals(out.replaceAll(/\?[^\s"']++/, scrubQuery))
+        // A vertical tab holds a URL's fragment apart, so the later passes do not read it as more value.
+        out = out.replaceAll(/(?<![^\s"'])[^\s"'?=&]*+\?[^\s"'#]++#?+/) { String url ->
+            url.endsWith('#') ? scrubQuery(url[0..-2]) + '\u000B#' : scrubQuery(url)
+        }
+        out = scrubEquals(out.replaceAll(/\?[^\s"']++/, scrubQuery)).replace('\u000B#', '#')
         // Escaped JSON ({\"clientSecret\":\"...\"}) gets its own pass: a quote inside such a value is
         // escaped twice (\\\"). The generic rule below pairs that doubled backslash as one escape and
         // takes the \" ending \\\" as the close, leaving the rest of the value behind. Here a doubled
