@@ -93,7 +93,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
     /** The single retained record's state id, for calls that returned terminal with no wire state. */
     private String onlyStateId() {
-        Map records = atomicStateMap.mrtrRequests as Map
+        Map records = mrtrRecords() as Map
         assert records.size() == 1
         return records.keySet().first()
     }
@@ -123,14 +123,14 @@ class MrtrContinuationSpec extends ToolSpecBase {
         input.keySet().toList() == ['z', 'fields', 'nested']
     }
 
-    private String nativeRuleConfig(int appId, String label, int parentAppId) {
+    private String nativeRuleConfig(int appId, String label, int parentAppId, Map settings = [:]) {
         return groovy.json.JsonOutput.toJson([
             app: [id: appId, name: 'Rule-5.1', label: label, trueLabel: label,
                   installed: true, parentAppId: parentAppId,
                   appType: [name: 'Rule-5.1', namespace: 'hubitat']],
             configPage: [name: 'mainPage', title: 'Edit Rule', install: true,
                          error: null, sections: [[title: '', input: []]]],
-            settings: [:], childApps: []
+            settings: settings, childApps: []
         ])
     }
 
@@ -181,7 +181,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         response.error == null
         response.result.resultType == 'input_required'
         requestState instanceof String
-        atomicStateMap.mrtrRequests[requestState].leafTool == leaf
+        mrtrRecords()[requestState].leafTool == leaf
         runInMillisCalls.size() == 1
         runInMillisCalls[0][0..1] == [50, 'runMrtrSlice']
 
@@ -216,7 +216,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         response.result.isError == true
         mcpDriver.parseInner(response).error.contains(expected)
         !mcpDriver.parseInner(response).error.toLowerCase().contains('periodic')
-        !(atomicStateMap.mrtrRequests instanceof Map) || atomicStateMap.mrtrRequests.isEmpty()
+        mrtrRecords().isEmpty()
         runInMillisCalls.isEmpty()
 
         where:
@@ -238,7 +238,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         response.error == null
         response.result.isError == true
         mcpDriver.parseInner(response).error.startsWith(expected)
-        !(atomicStateMap.mrtrRequests instanceof Map) || atomicStateMap.mrtrRequests.isEmpty()
+        mrtrRecords().isEmpty()
         runInMillisCalls.isEmpty()
 
         where:
@@ -256,7 +256,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         then:
         response.result.isError != true
         mcpDriver.parseInner(response).confirmRequired == true
-        !(atomicStateMap.mrtrRequests instanceof Map) || atomicStateMap.mrtrRequests.isEmpty()
+        mrtrRecords().isEmpty()
         runInMillisCalls.empty
         where:
         leaf                       | args
@@ -275,7 +275,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         then:
         response.result.isError != true
         mcpDriver.parseInner(response).operations == ['create', 'update', 'form']
-        !(atomicStateMap.mrtrRequests instanceof Map) || atomicStateMap.mrtrRequests.isEmpty()
+        mrtrRecords().isEmpty()
         runInMillisCalls.empty
     }
 
@@ -295,7 +295,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         response.error == null
         response.result.resultType == 'input_required'
         requestState instanceof String
-        atomicStateMap.mrtrRequests[requestState].leafTool == 'hub_set_native_app'
+        mrtrRecords()[requestState].leafTool == 'hub_set_native_app'
         runInMillisCalls.size() == 1
     }
 
@@ -315,7 +315,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         response.error == null
         response.result.resultType == 'input_required'
         requestState instanceof String
-        atomicStateMap.mrtrRequests[requestState].leafTool == leaf
+        mrtrRecords()[requestState].leafTool == leaf
         runInMillisCalls.size() == 1
 
         where:
@@ -339,7 +339,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         response.error == null
         response.result.resultType == 'input_required'
         requestState instanceof String
-        atomicStateMap.mrtrRequests[requestState].leafTool == 'hub_set_rule'
+        mrtrRecords()[requestState].leafTool == 'hub_set_rule'
         runInMillisCalls.size() == 1
     }
 
@@ -432,6 +432,183 @@ class MrtrContinuationSpec extends ToolSpecBase {
         mcpDriver.parseInner(second).success == true
     }
 
+    def "a hub_call_rule run batch continues through requestState and never runs a failed rule again"() {
+        given: 'slice one runs 11 (it fails) and pauses before 12 and 13'
+        settingsMap.enableWrite = true
+        def ranWith = []
+        script.metaClass.toolRunRmRule = { Map a ->
+            ranWith << new LinkedHashMap(a)
+            if (ranWith.size() == 1) {
+                return [success: false, partial: false, ruleIds: a.ruleId, rmAction: 'actions x1',
+                        results: [[success: false, ruleId: 11, error: 'answer lost']],
+                        failedRuleIds: [11], remainingRuleIds: [12, 13],
+                        note: 'Budget checkpoint -- re-issue with ruleId=[12, 13] to run the rules not yet reached']
+            }
+            return [success: true, partial: false, ruleIds: a.ruleId, rmAction: 'actions x2',
+                    results: a.ruleId.collect { [success: true, ruleId: it] }]
+        }
+        def original = [ruleId: [11, 12, 13], action: 'actions']
+
+        when:
+        def first = modernCall('hub_call_rule', original)
+        def terminal = modernCall('hub_call_rule', original, first.result.requestState as String)
+        def inner = mcpDriver.parseInner(terminal)
+
+        then: 'the modern client continues instead of being told to re-issue anything'
+        first.result.resultType == 'input_required'
+        ranWith[1].ruleId == [12, 13]
+        inner.results*.ruleId as Set == [11, 12, 13] as Set
+        inner.failedRuleIds == [11]
+        !inner.containsKey('remainingRuleIds')
+        !String.valueOf(inner.note).contains('re-issue')
+    }
+
+    def "a device command batch the budget stops continues with only its untried tail"() {
+        given: 'the first slice sends one entry and stops before the rest'
+        settingsMap.enableWrite = true
+        def sent = []
+        script.metaClass.toolSendCommand = { deviceId, command, parameters, waitFor = null, commands = null, reqT0 = null, includeState = true ->
+            List batch = commands as List
+            if (sent.isEmpty()) {
+                sent << batch
+                return [success: false, count: 1, sentCount: 1, failedCount: 0, stoppedEarly: true,
+                        results: [[success: true, deviceId: batch[0].deviceId, command: batch[0].command]],
+                        remainingCommands: batch.drop(1),
+                        error: 'Stopped after attempting 1 of 3 entries, nearing the relay time budget; the remaining 2 were NOT sent.',
+                        note: 'The 1 attempted entries were already dispatched (see results[]); re-send ONLY remainingCommands in a new call.']
+            }
+            sent << batch
+            return [success: true, count: batch.size(), sentCount: batch.size(), failedCount: 0,
+                    results: batch.collect { [success: true, deviceId: it.deviceId, command: it.command] }]
+        }
+        def original = [commands: [[deviceId: '1', command: 'on'], [deviceId: '2', command: 'on'], [deviceId: '3', command: 'on']]]
+
+        when:
+        def first = modernCall('hub_call_device_command', original)
+        def terminal = modernCall('hub_call_device_command', original, first.result.requestState as String)
+        def inner = mcpDriver.parseInner(terminal)
+
+        then: 'only the unsent entries run again, and the result reports the whole batch'
+        first.result.resultType == 'input_required'
+        sent[1]*.deviceId == ['2', '3']
+        inner.success == true
+        inner.count == 3 && inner.sentCount == 3 && inner.failedCount == 0
+        inner.results*.deviceId == ['1', '2', '3']
+        !inner.containsKey('remainingCommands') && !inner.containsKey('stoppedEarly') && !inner.containsKey('note')
+    }
+
+    def "a device command that failed in an earlier slice is not sent again and the batch keeps its recovery note"() {
+        given: 'entry 1 fails in the first slice, which then stops before the rest'
+        settingsMap.enableWrite = true
+        def sent = []
+        script.metaClass.toolSendCommand = { deviceId, command, parameters, waitFor = null, commands = null, reqT0 = null, includeState = true ->
+            List batch = commands as List
+            sent << batch
+            if (sent.size() == 1) {
+                return [success: false, count: 1, sentCount: 0, failedCount: 1, stoppedEarly: true,
+                        results: [[success: false, deviceId: batch[0].deviceId, command: batch[0].command, error: 'not found']],
+                        remainingCommands: batch.drop(1)]
+            }
+            return [success: true, count: batch.size(), sentCount: batch.size(), failedCount: 0,
+                    results: batch.collect { [success: true, deviceId: it.deviceId, command: it.command] }]
+        }
+        def original = [commands: [[deviceId: '1', command: 'on'], [deviceId: '2', command: 'on'], [deviceId: '3', command: 'on']]]
+
+        when:
+        def first = modernCall('hub_call_device_command', original)
+        def inner = mcpDriver.parseInner(modernCall('hub_call_device_command', original, first.result.requestState as String))
+
+        then: 'only the untried entries run again'
+        sent[1]*.deviceId == ['2', '3']
+
+        and: 'the merged result reports the failure with the same recovery note a one-request batch gets'
+        inner.success == false
+        inner.count == 3 && inner.sentCount == 2 && inner.failedCount == 1
+        inner.failedDeviceIds == ['1']
+        inner.partial == true
+        inner.error.startsWith('1 of 3 device command(s) failed')
+        inner.note == script._deviceBatchFailureNote()
+        !inner.containsKey('remainingCommands')
+    }
+
+    def "a legacy device command batch keeps its frozen remainder envelope"() {
+        given:
+        settingsMap.enableWrite = true
+        script.metaClass.toolSendCommand = { deviceId, command, parameters, waitFor = null, commands = null, reqT0 = null, includeState = true ->
+            [success: false, stoppedEarly: true, results: [[success: true, deviceId: '1', command: 'on']],
+             remainingCommands: (commands as List).drop(1), note: 're-send ONLY remainingCommands in a new call.']
+        }
+
+        when:
+        def response = mcpDriver.callTool('hub_call_device_command', [commands: [[deviceId: '1', command: 'on'], [deviceId: '2', command: 'on']]])
+        def inner = mcpDriver.parseInner(response)
+
+        then: 'no continuation envelope ever reaches a 2025-11-25 client'
+        response.result.resultType == null
+        !response.result.containsKey('requestState')
+        inner.remainingCommands == [[deviceId: '2', command: 'on']]
+        !inner.containsKey('mrtr')
+    }
+
+    def "a read on no list continues while its fetch is pending, as any new read tool would"() {
+        given: 'hub_get_logs, not a background tool, answers in_progress while its Logs page fetch runs'
+        int calls = 0
+        script.metaClass.toolGetHubLogs = { args ->
+            calls++
+            calls == 1 ? [status: 'in_progress', tool: 'hub_get_logs', retryable: true,
+                          note: 'Some tabs are still loading on the hub. Continue with requestState, or repeat the same call on a legacy client.']
+                       : [logs: [[message: 'L']], count: 1]
+        }
+
+        when:
+        def first = modernCall('hub_get_logs', [mode: 'hub'])
+        def done = modernCall('hub_get_logs', [mode: 'hub'], first.result.requestState as String)
+
+        then:
+        !script._mrtrBackgroundTools().contains('hub_get_logs')
+        first.result.resultType == 'input_required'
+        mcpDriver.parseInner(done).logs*.message == ['L']
+        mcpDriver.parseInner(done).mrtr.continued == true
+    }
+
+    def "MRTR records never touch atomicState, and a copy an earlier version stored is dropped"() {
+        given: 'an earlier version left records in atomicState; a rule batch pauses once after its first rule'
+        settingsMap.enableWrite = true
+        atomicStateMap.mrtrRequests = ['mrtr-from-earlier-version-0000000001': [status: 'active', leafTool: 'hub_call_rule',
+                                       claimId: 'gone', expiresAt: script.now() + 60000L]]
+        script._writeStateCacheInvalidate()
+        boolean paused = false
+        script.metaClass.toolRunRmRule = { Map a ->
+            if (!paused && a.ruleId.size() > 1) {
+                paused = true
+                return [success: false, partial: true, ruleIds: a.ruleId, results: [[success: true, ruleId: a.ruleId[0]]],
+                        remainingRuleIds: a.ruleId.drop(1)]
+            }
+            [success: true, ruleIds: a.ruleId, results: a.ruleId.collect { [success: true, ruleId: it] }]
+        }
+
+        when: 'a one-request write and a write that pauses'
+        def fast = modernCall('hub_call_rule', [ruleId: [5], action: 'stop'])
+        def pausedCall = modernCall('hub_call_rule', [ruleId: [1, 2], action: 'stop'])
+        String stateId = pausedCall.result.requestState
+
+        then: 'both are held in memory, the earlier stored copy is gone and nothing new was stored'
+        fast.result.resultType == 'complete'
+        !mcpDriver.parseInner(fast).containsKey('mrtr')
+        mrtrRecords().values().any { it.leafTool == 'hub_call_rule' && it.status == 'terminal' }
+        mrtrRecords()[stateId].status == 'active'
+        !mrtrRecords().containsKey('mrtr-from-earlier-version-0000000001')
+        !atomicStateMap.containsKey('mrtrRequests')
+
+        when: 'the class is reloaded'
+        script._writeStateCacheInvalidate()
+        def afterReload = modernCall('hub_call_rule', [ruleId: [1, 2], action: 'stop'], stateId)
+
+        then: 'its requestState is refused as expired, not rejoined to a dead record'
+        afterReload.error.code == -32602
+        afterReload.error.message.contains('Invalid or expired requestState')
+    }
+
     def "a re-queued rule refused before dispatch in a later slice keeps its earlier row, whose click may have landed"() {
         given: "slice one's pause click on 11 lands but its read-back fails; in slice two 11 cannot be looked up, so 12 and 11 are refused unrun"
         settingsMap.enableWrite = true
@@ -501,17 +678,20 @@ class MrtrContinuationSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "hub_call_rule action=#action on two rules #verdict continuation-eligible"() {
-        expect: 'a run whose answer was lost may have run, so actions never re-runs itself in a later slice'
-        script._mrtrEligibleCall('hub_call_rule', 'hub_call_rule', [ruleId: [1, 2], action: action]) == eligible
+    def "a paused hub_call_rule action=#action continues with #next"() {
+        expect: 'every action continues; a failed run may have run, so actions re-queues only the rules never reached'
+        def rec = [outerTool: 'hub_call_rule', leafTool: 'hub_call_rule']
+        def cont = script._mrtrContinuation('hub_call_rule', [ruleId: [1, 2, 3], action: action],
+            [remainingRuleIds: [3], failedRuleIds: [1]], rec)
+        cont.kind == 'call_rule'
+        cont.nextArguments.ruleId == next
 
         where:
-        action    | eligible
-        'actions' | false
-        'stop'    | true
-        'pause'   | true
-        'resume'  | true
-        verdict = eligible ? 'is' : 'is not'
+        action    | next
+        'actions' | [3]
+        'stop'    | [3, 1]
+        'pause'   | [3, 1]
+        'resume'  | [3, 1]
     }
 
     def "a continuation is not re-gated after its key rotates, while an initial call still is"() {
@@ -584,7 +764,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         then: 'the canonical route error arrives at round zero, and no requestState record pins a cap slot'
         response.result?.resultType != 'input_required'
         !(response.result?.containsKey('requestState'))
-        !(atomicStateMap.mrtrRequests instanceof Map) || atomicStateMap.mrtrRequests.isEmpty()
+        mrtrRecords().isEmpty()
 
         where:
         caseName           | useGateways | outer
@@ -618,7 +798,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         then: 'the persisted next-round arguments carry no budget stamp'
         first.result.resultType == 'input_required'
         ranWith.size() == 1
-        atomicStateMap.mrtrRequests[requestState].nextArguments.args.__reqT0 == null
+        mrtrRecords()[requestState].nextArguments.args.__reqT0 == null
 
         when: 'a later round arrives after round 1\'s budget would be long exhausted'
         virtualNow.addAndGet(60_000L)
@@ -673,7 +853,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         stateId instanceof String
         leafCalls.get() == 0
         observedWaitMs.get() ==
-            (script._mrtrScheduleObserveWaitMs('hub_set_rule') as Long) - schedulerElapsedMs
+            (script._mrtrScheduleObserveWaitMs() as Long) - schedulerElapsedMs
         runInMillisCalls.size() == 1
         runInMillisCalls[0][0..1] == [50, 'runMrtrSlice']
         runInMillisCalls[0][2].overwrite == false
@@ -707,7 +887,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         then: 'more polls than the SDK default and server slice cap do not release the owner'
         whileRunning.every { it.error == null && it.result.resultType == 'input_required' }
         whileRunning.every { it.result.requestState == stateId }
-        atomicStateMap.mrtrRequests[stateId].rounds == 0
+        mrtrRecords()[stateId].rounds == 0
         leafCalls.get() == 1
 
         when: 'the client stops polling past TTL while the worker remains alive'
@@ -735,6 +915,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         complete.result.isError != true
         inner.success == true
         inner.ruleId == 321
+        inner.mrtr?.continued == true
         inner.mrtr.rounds == 1
         leafCalls.get() == 1
 
@@ -767,6 +948,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         complete.result.isError != true
         !complete.result.containsKey('requestState')
         mcpDriver.parseInner(complete).ruleId == 322
+        !mcpDriver.parseInner(complete).containsKey('mrtr')
         replay.result.resultType == 'complete'
         mcpDriver.parseInner(replay).results == [[part: 'action', result: [success: true]]]
         leafCalls.get() == 1
@@ -1059,7 +1241,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         results.count { it.result?.resultType == 'input_required' } == 23
         results.findAll { it.result?.resultType == 'input_required' }
             .collect { it.result.requestState }.unique().size() == 1
-        (atomicStateMap.mrtrRequests as Map).size() == 1
+        (mrtrRecords() as Map).size() == 1
 
         cleanup:
         release.countDown()
@@ -1191,7 +1373,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         calls.get() == 1
         pauses.get() >= 3
         virtualNow.get() >= 1234567890000L +
-            3L * (script._mrtrContentionWaitMs('hub_call_rule') as Long)
+            3L * (script._mrtrContentionWaitMs(false) as Long)
 
         when: 'the next leg observes owner completion during its bounded wait'
         releaseOnPause.set(1)
@@ -1231,37 +1413,37 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
         expect: 'detached writes wait in-leg but preserve measured cloud-relay jitter headroom'
         // budget - 2000ms headroom = 4000, now under the 4500 detached cap
-        script._mrtrContentionWaitMs('hub_set_rule') == 4000L
+        script._mrtrContentionWaitMs(true) == 4000L
 
         and: 'the scheduling observer uses a lower cloud wait cap'
-        script._mrtrScheduleObserveWaitMs('hub_set_rule') == 3500L
+        script._mrtrScheduleObserveWaitMs() == 3500L
 
         and: 'synchronous slices retain half their request budget for actual leaf work'
-        script._mrtrContentionWaitMs('hub_call_rule') == 3000L
+        script._mrtrContentionWaitMs(false) == 3000L
 
         when: 'a budget large enough that the caps, not the budget, bind'
         settingsMap.relayBudgetMs = 12000
 
         then: 'the detached 4500 and synchronous 4000 caps are the ceiling -- nothing at the default reaches them'
-        script._mrtrContentionWaitMs('hub_set_rule') == 4500L
-        script._mrtrContentionWaitMs('hub_call_rule') == 4000L
-        script._mrtrScheduleObserveWaitMs('hub_set_rule') == 3500L
+        script._mrtrContentionWaitMs(true) == 4500L
+        script._mrtrContentionWaitMs(false) == 4000L
+        script._mrtrScheduleObserveWaitMs() == 3500L
 
         when: 'an operator configures a cloud budget below the supported minimum'
         settingsMap.relayBudgetMs = 5000
 
         then: 'the effective minimum preserves 2000ms for parsing, scheduling, and rendering'
-        script._mrtrContentionWaitMs('hub_set_rule') == 4000L
-        script._mrtrScheduleObserveWaitMs('hub_set_rule') == 3500L
-        script._mrtrContentionWaitMs('hub_call_rule') == 3000L
+        script._mrtrContentionWaitMs(true) == 4000L
+        script._mrtrScheduleObserveWaitMs() == 3500L
+        script._mrtrContentionWaitMs(false) == 3000L
 
         when: 'the same explicit budget is applied to a LAN request'
         script.metaClass._isCloudRequest = { -> false }
         settingsMap.lanBudgetMs = 5000
 
         then: 'LAN retains its prior 1500ms reserve because the measured defect is cloud-only'
-        script._mrtrContentionWaitMs('hub_set_rule') == 4500L
-        script._mrtrScheduleObserveWaitMs('hub_set_rule') == 4500L
+        script._mrtrContentionWaitMs(true) == 4500L
+        script._mrtrScheduleObserveWaitMs() == 4500L
     }
 
     def "a gateway first request observes the resolved leaf terminal result"() {
@@ -1517,7 +1699,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         }
     }
 
-    def "durable terminal replay survives #boundary without repeating the write"() {
+    def "after #boundary the terminal requestState #outcome, and the write never repeats"() {
         given:
         settingsMap.enableWrite = true
         def args = documentArgs(654, 'append action')
@@ -1543,145 +1725,17 @@ class MrtrContinuationSpec extends ToolSpecBase {
         }
         def replay = modernCall('hub_set_rule', args, stateId)
 
-        then:
-        replay.result.resultType == 'complete'
-        mcpDriver.parseInner(replay).success == true
-        mcpDriver.parseInner(replay).ruleId == 654
+        then: 'records live in the class memory: updated() keeps them, a class reload drops them'
+        replays ? replay.result.resultType == 'complete' && mcpDriver.parseInner(replay).ruleId == 654
+                : replay.error.code == -32602 && replay.error.message.contains('Invalid or expired requestState')
         calls == 1
         runInMillisCalls.size() == 1
 
         where:
-        boundary << ['updated', 'modeled class-static loss']
-    }
-
-    def "loss of coordination statics does not steal an already claimed generation"() {
-        given:
-        settingsMap.enableWrite = true
-        settingsMap.maxConcurrentWrites = 1
-        def virtualNow = new AtomicLong(1234567890000L)
-        NOW_OVERRIDE.set({ -> virtualNow.get() })
-        def args = documentArgs(654, 'append action')
-        int calls = 0
-        script.metaClass.toolUpdateRuleDocument = { Map actual -> calls++; [success: true] }
-        String stateId = modernCall('hub_set_rule', args).result.requestState
-        Map lateCallback = new LinkedHashMap(runInMillisCalls.last()[2].data as Map)
-        ['MRTR_TERMINAL_EVIDENCE', 'MRTR_WORK_ITEMS', 'WRITE_REQUEST_LEASES'].each {
-            (scriptStaticField(it) as Map).clear()
-        }
-        (scriptStaticField('LIVE_WRITE_EXECUTIONS') as Set).clear()
-        script._writeStateCacheInvalidate()
-
-        when: 'durable ownership survives, but queued arguments and liveness did not'
-        def waiting = modernCall('hub_set_rule', args, stateId)
-        script.runMrtrSlice(lateCallback)
-
-        then: 'absence of the worker is not proof it never committed'
-        waiting.result.resultType == 'input_required'
-        calls == 0
-        runInMillisCalls.size() == 1
-
-        when: 'the retained claim expires without live execution or terminal evidence'
-        virtualNow.addAndGet((script._mrtrActiveTtlMs() as Long) + 1L)
-        def expired = modernCall('hub_set_rule', args, stateId)
-
-        then: 'reject the state instead of guessing success or repeating the write'
-        expired.error.code == -32602
-        calls == 0
-        runInMillisCalls.size() == 1
-    }
-
-    def "terminal evidence repairs a synthetically restored active snapshot after cache-only reset"() {
-        // Deliberately manufacture stale durable state plus a cache-only reset.
-        // This proves defensive exact-generation repair, not a Hubitat bounce path.
-        given:
-        settingsMap.enableWrite = true
-        settingsMap.maxConcurrentWrites = 1
-        def args = documentArgs(654, 'append action')
-        def binding = script._mrtrBinding('hub_set_rule', 'hub_set_rule', args) as Map
-        def calls = 0
-        script.metaClass.toolUpdateRuleDocument = { Map actual ->
-            calls++
-            documentResult(actual)
-        }
-        def scheduled = modernCall('hub_set_rule', args)
-        String stateId = scheduled.result.requestState
-        Map activeSnapshot = script._mrtrCopyMap(
-            atomicStateMap.mrtrRequests[stateId] as Map) as Map
-        Map workerData = new LinkedHashMap(runInMillisCalls[0][2].data as Map)
-        script.runMrtrSlice(workerData)
-        def complete = modernCall('hub_set_rule', args, stateId)
-
-        expect: 'the original logical write completed exactly once before the synthetic reset'
-        scheduled.result.resultType == 'input_required'
-        complete.result.resultType == 'complete'
-        calls == 1
-
-        when: 'the test injects the older claimed-active snapshot'
-        atomicStateMap.mrtrRequests[stateId] = activeSnapshot
-        // Reloading atomicState is what makes the older snapshot the read path again;
-        // MRTR_TERMINAL_EVIDENCE deliberately survives, and is the only repair proof.
-        script._writeStateCacheInvalidate()
-        def recovered = script._mrtrClaim(stateId, 'hub_set_rule', 'hub_set_rule', binding) as Map
-
-        then: 'the exact terminal generation is recovered, never treated as still running'
-        recovered.outcome == 'terminal'
-        recovered.record.status == 'terminal'
-        recovered.record.terminalResult.success == true
-        calls == 1
-
-        when: 'a later identical action addition is a new logical operation'
-        def next = script._mrtrReserve('hub_set_rule', 'hub_set_rule', binding) as Map
-
-        then: 'the stale snapshot cannot cause duplicate_in_flight or consume the write cap'
-        next.accepted == true
-        next.stateId != stateId
-        calls == 1
-    }
-
-    def "terminal evidence does not repair an active snapshot with mismatched #field"() {
-        given:
-        settingsMap.enableWrite = true
-        settingsMap.maxConcurrentWrites = 1
-        def args = documentArgs(654, 'append action')
-        def binding = script._mrtrBinding('hub_set_rule', 'hub_set_rule', args) as Map
-        def calls = 0
-        script.metaClass.toolUpdateRuleDocument = { Map actual ->
-            calls++
-            documentResult(actual)
-        }
-        String stateId = modernCall('hub_set_rule', args).result.requestState
-        Map activeSnapshot = script._mrtrCopyMap(
-            atomicStateMap.mrtrRequests[stateId] as Map) as Map
-        Map workerData = new LinkedHashMap(runInMillisCalls[0][2].data as Map)
-        script.runMrtrSlice(workerData)
-        def complete = modernCall('hub_set_rule', args, stateId)
-
-        expect: 'terminal evidence exists for the actual claim and generation'
-        complete.result.resultType == 'complete'
-        calls == 1
-
-        when: 'the exposed active snapshot does not identify that exact execution'
-        activeSnapshot[field] = mismatch
-        atomicStateMap.mrtrRequests[stateId] = activeSnapshot
-        script._writeStateCacheInvalidate()
-        script._activeWrites()
-        Map afterSweep = atomicStateMap.mrtrRequests[stateId] as Map
-        def replay = script._mrtrReserve(
-            'hub_set_rule', 'hub_set_rule', binding) as Map
-
-        then: 'terminal proof is ignored and the active operation retains the write slot'
-        afterSweep.status == 'active'
-        afterSweep[field] == mismatch
-        replay.accepted == true
-        replay.rejoined == true
-        replay.stateId == stateId
-        calls == 1
-
-        where:
-        field               | mismatch
-        'claimId'           | 'different-claim'
-        'claimedGeneration' | 999
-        'generation'        | 999
+        boundary                    | replays
+        'updated'                   | true
+        'modeled class-static loss' | false
+        outcome = replays ? 'replays its result' : 'is refused as expired'
     }
 
     def "clone continuation checkpoints clicks then commits exactly once"() {
@@ -1689,7 +1743,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         settingsMap.enableWrite = true
         stateMap.lastBackupTimestamp = 1234567890000L
         hubGet.register('/installedapp/configure/json/100') { params ->
-            nativeRuleConfig(100, 'Source Rule', 21)
+            nativeRuleConfig(100, "Source Rule <span class='text-hubitat-danger'>(Paused)</span>", 21, [origLabel: 'Source Rule'])
         }
         hubGet.register('/apps/api/4242/app/100') { params -> '<html>source-context</html>' }
         hubGet.register('/installedapp/configure/json/4242/main') { params ->
@@ -1725,8 +1779,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
         initialized.result.resultType == 'input_required'
         requestState instanceof String
         autoContinueJobs().size() == 1
-        atomicStateMap.mrtrRequests[requestState].checkpoint.phase == 'clone_clicks'
-        atomicStateMap.mrtrRequests[requestState].checkpoint.clonerAppId == 4242
+        mrtrRecords()[requestState].checkpoint.phase == 'clone_clicks'
+        mrtrRecords()[requestState].checkpoint.clonerAppId == 4242
         posts.isEmpty()
 
         when: 'the next resume performs the click phase and checkpoints the commit'
@@ -1738,7 +1792,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         then:
         clicked.result.resultType == 'input_required'
         clicked.result.requestState == requestState
-        atomicStateMap.mrtrRequests[requestState].checkpoint.phase == 'clone_commit'
+        mrtrRecords()[requestState].checkpoint.phase == 'clone_commit'
         cloneClicks.size() == 2
         !posts.any { it.path == '/installedapp/btn' && it.body.name == 'importNow' }
 
@@ -1760,6 +1814,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
         completed.result.isError != true
         completedInner.success == true
         completedInner.newAppId == 250
+        posts.any { it.body['settings[newName100]'] == 'Source Rule' }
+        completedInner.note.contains("A copy of a stopped rule runs: stop it with hub_call_rule(action='stop').")
         completedInner.mrtr.rounds == 3
         commitNavigations.size() == 1
         importNowClicks.size() == 2
@@ -1772,7 +1828,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
         given:
         settingsMap.enableWrite = true
         stateMap.lastBackupTimestamp = 1234567890000L
-        String importJson = '{"deviceReplacements":{},"appReplacements":{"42":{"appLabel":"Source Rule","appTypeName":"Rule-5.1"}}}'
+        String importJson = groovy.json.JsonOutput.toJson([deviceReplacements: [:], appReplacements: ["42": [appLabel: "Source Rule <span class='text-hubitat-danger'>(Paused)</span>", appTypeName: "Rule-5.1"]],
+            appData: ["42": [appSettings: [[name: 'origLabel', type: 'text', value: 'Source Rule']]]]])
         hubGet.register('/installedapp/configure/json/100') { params ->
             nativeRuleConfig(100, 'Existing Rule', 21)
         }
@@ -1814,9 +1871,9 @@ class MrtrContinuationSpec extends ToolSpecBase {
         uploaded.result.resultType == 'input_required'
         requestState instanceof String
         autoContinueJobs().size() == 1
-        !(atomicStateMap.mrtrRequests[requestState].nextArguments.toString().contains('appData'))
-        atomicStateMap.mrtrRequests[requestState].checkpoint.phase == 'import_commit'
-        atomicStateMap.mrtrRequests[requestState].checkpoint.clonerAppId == 4242
+        !(mrtrRecords()[requestState].nextArguments.toString().contains('appData'))
+        mrtrRecords()[requestState].checkpoint.phase == 'import_commit'
+        mrtrRecords()[requestState].checkpoint.clonerAppId == 4242
         uploads.size() == 1
         !posts.any { it.path == '/installedapp/btn' && it.body.name == 'importNow' }
 
@@ -1838,6 +1895,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
         completed.result.isError != true
         completedInner.success == true
         completedInner.newAppId == 700
+        posts.any { it.body['settings[newName42]'] == 'Source Rule' }
+        completedInner.note.startsWith("Imported 'Source Rule' as new app 700.")
         completedInner.originalSourceId == 42
         completedInner.mrtr.rounds == 2
         uploads.size() == 1
@@ -1931,7 +1990,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         first.result.resultType == 'complete'
         first.result.isError == true
         !mcpDriver.parseInner(first).containsKey('isError')
-        (atomicStateMap.mrtrRequests as Map)[stateId].terminalIsError == true
+        (mrtrRecords() as Map)[stateId].terminalIsError == true
         script._mrtrRecentOperations()[0].status == 'finished_with_error'
 
         and:
@@ -1963,7 +2022,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         then:
         script.getDebugLogEntries().any {
             it.message?.toString()?.contains('hub_call_rule: finished in the background (with an error)') }
-        (atomicStateMap.mrtrRequests as Map)[stateId].terminalIsError == true
+        (mrtrRecords() as Map)[stateId].terminalIsError == true
         replay.result.resultType == 'complete'
         replay.result.isError == true
         mcpDriver.parseInner(replay).success == false
@@ -2088,6 +2147,42 @@ class MrtrContinuationSpec extends ToolSpecBase {
         mcpDriver.parseInner(firmwareWrite).status == 'too_many_writes_in_flight'
     }
 
+    def "turning the key gate off needs no key in either protocol era"() {
+        given: 'the gate on and Developer Mode off, so the call reaches the tool\'s own Developer Mode refusal'
+        settingsMap.enableWrite = true
+        settingsMap.enableMandatoryBPS = true
+        Map args = [settings: [enableMandatoryBPS: false], confirm: true]
+
+        when:
+        def modern = mcpDriver.parseInner(modernCall('hub_update_mcp_settings', args))
+        mcpDriver.pushHeaders(['MCP-Protocol-Version': '2025-11-25'])
+        def legacyResponse = mcpDriver.callTool('hub_update_mcp_settings', args)
+        def legacy = mcpDriver.parseInner(legacyResponse)
+
+        then:
+        legacyResponse.result.resultType == null
+        [modern, legacy].every { (it.error as String).contains('Developer Mode') && !(it.error as String).startsWith('Mandatory best-practice') }
+    }
+
+    def "a metrics snapshot is served under the Read master in either protocol era"() {
+        given:
+        settingsMap.enableRead = true
+        settingsMap.enableWrite = false
+        settingsMap.enableMandatoryBPS = true
+        def calls = []
+        script.metaClass.toolGetHubPerformance = { Map a -> calls << new LinkedHashMap(a); [success: true] }
+
+        when:
+        def modern = modernCall('hub_get_metrics', [recordSnapshot: true])
+        mcpDriver.pushHeaders(['MCP-Protocol-Version': '2025-11-25'])
+        def legacy = mcpDriver.callTool('hub_get_metrics', [recordSnapshot: true])
+
+        then:
+        legacy.result.resultType == null
+        [modern, legacy].every { it.result.isError != true && mcpDriver.parseInner(it).success == true }
+        calls*.recordSnapshot == [true, true]
+    }
+
     def "a nonexpired package marker with unrelated terminal evidence keeps its write slot"() {
         given:
         settingsMap.maxConcurrentWrites = 1
@@ -2158,7 +2253,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         settingsMap.maxConcurrentWrites = 0
         Map targetBinding = script._mrtrBinding('hub_call_rule', 'hub_call_rule',
             [ruleId: [921, 922], action: 'stop']) as Map
-        atomicStateMap.mrtrRequests = (0..<16).collectEntries { int index ->
+        Map seededMrtr = (0..<16).collectEntries { int index ->
             Map b = script._mrtrBinding('hub_call_rule', 'hub_call_rule',
                 [ruleId: [1000 + index, 2000 + index], action: 'stop']) as Map
             [("mrtr-seeded-active-${index}".toString()): [
@@ -2168,18 +2263,18 @@ class MrtrContinuationSpec extends ToolSpecBase {
                 expiresAt: 1234567990000L, rounds: 0, generation: 0
             ]]
         }
-        script._writeStateCacheInvalidate()
-        def before = atomicStateMap.mrtrRequests.keySet() as Set
+        seedMrtrRecords(seededMrtr)
+        def before = mrtrRecords().keySet() as Set
 
         when:
-        Map result = script._mrtrReserve('hub_call_rule', 'hub_call_rule', targetBinding) as Map
+        Map result = script._mrtrReserve('hub_call_rule', 'hub_call_rule', targetBinding, false) as Map
 
         then:
         result.accepted == false
         result.refusal.status == 'request_state_capacity'
-        atomicStateMap.mrtrRequests.size() == 16
-        atomicStateMap.mrtrRequests.keySet() as Set == before
-        atomicStateMap.mrtrRequests.values().every { it.status == 'active' }
+        mrtrRecords().size() == 16
+        mrtrRecords().keySet() as Set == before
+        mrtrRecords().values().every { it.status == 'active' }
     }
 
     def "terminal request-state records are evicted before a new active reservation"() {
@@ -2187,7 +2282,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         settingsMap.maxConcurrentWrites = 0
         Map targetBinding = script._mrtrBinding('hub_call_rule', 'hub_call_rule',
             [ruleId: [931, 932], action: 'stop']) as Map
-        atomicStateMap.mrtrRequests = (0..<15).collectEntries { int index ->
+        Map seededMrtr = (0..<15).collectEntries { int index ->
             [("mrtr-live-${index}".toString()): [
                 schemaVersion: 1, status: 'active', outerTool: 'hub_call_rule', leafTool: 'hub_call_rule',
                 argDigest: "seed-digest-${index}".toString(),
@@ -2195,21 +2290,21 @@ class MrtrContinuationSpec extends ToolSpecBase {
                 expiresAt: 1234567990000L, rounds: 0, generation: 0
             ]]
         }
-        atomicStateMap.mrtrRequests['mrtr-old-terminal'] = [
+        seededMrtr['mrtr-old-terminal'] = [
             schemaVersion: 1, status: 'terminal', outerTool: 'hub_call_rule', leafTool: 'hub_call_rule',
             startedAt: 1234567800000L, updatedAt: 1234567800000L,
             expiresAt: 1234567990000L, terminalResult: [success: true]
         ]
-        script._writeStateCacheInvalidate()
+        seedMrtrRecords(seededMrtr)
 
         when:
-        Map result = script._mrtrReserve('hub_call_rule', 'hub_call_rule', targetBinding) as Map
+        Map result = script._mrtrReserve('hub_call_rule', 'hub_call_rule', targetBinding, false) as Map
 
         then:
         result.accepted == true
-        atomicStateMap.mrtrRequests.size() == 16
-        !atomicStateMap.mrtrRequests.containsKey('mrtr-old-terminal')
-        atomicStateMap.mrtrRequests[result.stateId].status == 'active'
+        mrtrRecords().size() == 16
+        !mrtrRecords().containsKey('mrtr-old-terminal')
+        mrtrRecords()[result.stateId].status == 'active'
     }
 
     def "expired active request-state cleanup runs before its storage slot is reused"() {
@@ -2220,22 +2315,22 @@ class MrtrContinuationSpec extends ToolSpecBase {
             cleanupPaths << path
             [status: 302, data: '']
         }
-        atomicStateMap.mrtrRequests = ['mrtr-expired-with-helper': [
+        Map seededMrtr = ['mrtr-expired-with-helper': [
             schemaVersion: 1, status: 'active', outerTool: 'hub_clone_native_app',
             leafTool: 'hub_clone_native_app', startedAt: 1L, updatedAt: 1L, expiresAt: 2L,
             rounds: 0, generation: 0, checkpoint: [clonerAppId: 77]
         ]]
-        script._writeStateCacheInvalidate()
+        seedMrtrRecords(seededMrtr)
         Map binding = script._mrtrBinding('hub_call_rule', 'hub_call_rule',
             [ruleId: [941, 942], action: 'stop']) as Map
 
         when:
-        Map result = script._mrtrReserve('hub_call_rule', 'hub_call_rule', binding) as Map
+        Map result = script._mrtrReserve('hub_call_rule', 'hub_call_rule', binding, false) as Map
 
         then:
         result.accepted == true
         cleanupPaths == ['/installedapp/forcedelete/77/quiet']
-        !atomicStateMap.mrtrRequests.containsKey('mrtr-expired-with-helper')
+        !mrtrRecords().containsKey('mrtr-expired-with-helper')
     }
 
     def "requestState is bound to the exact leaf tool and original arguments"() {
@@ -2315,8 +2410,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
         when:
         Map admitted = script._mrtrReserve('hub_import_native_app',
-            'hub_import_native_app', binding) as Map
-        Map stored = atomicStateMap.mrtrRequests[admitted.stateId] as Map
+            'hub_import_native_app', binding, false) as Map
+        Map stored = mrtrRecords()[admitted.stateId] as Map
 
         then:
         admitted.accepted == true
@@ -2324,6 +2419,25 @@ class MrtrContinuationSpec extends ToolSpecBase {
         stored.argDigest == binding.argDigest
         !stored.toString().contains(importJson.substring(0, 100))
         stored.keySet().intersect(['canonicalArgs', 'originalArgs', 'importJson']).isEmpty()
+    }
+
+    def "a 2025-11-25 request that carries requestState is refused before any tool runs"() {
+        given:
+        settingsMap.enableWrite = true
+        def ran = 0
+        script.metaClass.toolRunRmRule = { Map a -> ran++; [success: true] }
+
+        when:
+        mcpDriver.pushHeaders(['MCP-Protocol-Version': '2025-11-25'])
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 31, method: 'tools/call', params: [name: 'hub_call_rule',
+            arguments: [ruleId: [41, 42], action: 'stop'], requestState: 'mrtr-anything-1234567890']])
+        script.handleMcpRequest()
+        def refused = mcpDriver.parseResponseJson() as Map
+
+        then:
+        refused.error.code == -32602
+        refused.error.message.contains('requestState requires MCP-Protocol-Version 2026-07-28 or later')
+        ran == 0
     }
 
     def "unknown and expired requestState fail without dispatching a write"() {
@@ -2344,11 +2458,12 @@ class MrtrContinuationSpec extends ToolSpecBase {
         when:
         def first = modernCall('hub_call_rule', original)
         String stateId = first.result.requestState
-        atomicStateMap.mrtrRequests[stateId].expiresAt = 1L
-        script._writeStateCacheInvalidate()
+        mrtrRecords()[stateId].expiresAt = 1L
+        boolean heldBeforeExpiry = mrtrRecords().containsKey(stateId)
         def expired = modernCall('hub_call_rule', original, stateId)
 
         then: 'the first slice ran once; the expired state dispatches nothing more'
+        heldBeforeExpiry
         expired.error.code == -32602
         expired.error.message.contains('Invalid or expired requestState')
         ran == 1
@@ -2371,7 +2486,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         response.result.resultType == null
         inner.remainingRuleIds == [52]
         ran == 1
-        !(atomicStateMap.mrtrRequests instanceof Map) || atomicStateMap.mrtrRequests.isEmpty()
+        mrtrRecords().isEmpty()
     }
 
 
@@ -2396,6 +2511,23 @@ class MrtrContinuationSpec extends ToolSpecBase {
         out.success == true
         out.partial == false
         out.failedRuleIds == null
+    }
+
+    def "a driver batch that installed some entries across slices ends partial; an all-failed one does not"() {
+        when:
+        def mixed = script._mrtrAggregateTerminal(
+            [aggregate: [kind: 'driver_installs', installs: [[success: true, driverId: '1']]]],
+            [success: false, installs: [[success: false, error: 'bad source']]])
+        def allFailed = script._mrtrAggregateTerminal(
+            [aggregate: [kind: 'driver_installs', installs: [[success: false, error: 'x']]]],
+            [success: false, installs: [[success: false, error: 'y']]])
+
+        then:
+        mixed.success == false
+        mixed.partial == true
+        script._writeOutcome(mixed).outcome == 'partial'
+        !allFailed.containsKey('partial')
+        script._writeOutcome(allFailed).outcome == 'failed'
     }
 
     def "a call_rule rule still failing after its retry keeps the terminal verdict failed"() {
@@ -2494,13 +2626,13 @@ class MrtrContinuationSpec extends ToolSpecBase {
         workItems['running'] = [stateId: 'alive', claimId: 'running', started: true,
                                 arguments: [driverSource: 'y' * 64]]
         live.add('running')
-        atomicStateMap.mrtrRequests = [
+        Map seededMrtr = [
             'moved': [status: 'active', claimId: 'claim-2', generation: 2, claimedGeneration: 2,
                       expiresAt: script.now() + 60000L],
             'alive': [status: 'active', claimId: 'claim-9', generation: 2, claimedGeneration: 2,
                       expiresAt: script.now() + 60000L]
         ]
-        script._writeStateCacheInvalidate()
+        seedMrtrRecords(seededMrtr)
 
         when: 'a sweep runs'
         script._activeWrites()
@@ -2584,8 +2716,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
         }
 
         then: 'the pre-cap checkpoint contains the earlier failure and has not attempted the final slice yet'
-        atomicStateMap.mrtrRequests[requestState].checkpoint.newAppId == 250
-        atomicStateMap.mrtrRequests[requestState].checkpoint.stageFailures*.appId == [251]
+        mrtrRecords()[requestState].checkpoint.newAppId == 250
+        mrtrRecords()[requestState].checkpoint.stageFailures*.appId == [251]
         disabled == expectedAttempted.take(expectedAttempted.size() - 1)
         cleaned.isEmpty()
 
@@ -2612,7 +2744,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         cleaned == ['/installedapp/forcedelete/4242/quiet']
         parentReads == 2
         posts.count { it.path == '/installedapp/btn' && it.body.name == 'importNow' } == 2
-        !atomicStateMap.mrtrRequests[requestState].containsKey('checkpoint')
+        !mrtrRecords()[requestState].containsKey('checkpoint')
 
         when: 'a dropped cap response is replayed using the same requestState'
         def replay = modernCall(tool, args, requestState)
@@ -2639,8 +2771,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
                    aggregate: [kind: 'call_rule',
                                results: [[ruleId: 11, success: true], [ruleId: 12, success: false]],
                                ruleIds: [11, 12]]]
-        atomicStateMap.mrtrRequests = ['cap': rec]
-        script._writeStateCacheInvalidate()
+        Map seededMrtr = ['cap': rec]
+        seedMrtrRecords(seededMrtr)
         Map execArgs = [tool: 'hub_call_rule', args: [ruleId: [13, 14], action: 'stop']]
         // ruleIds is the FULL list this slice was asked for and remainingRuleIds is a
         // subList of it -- the leaf derives one from the other, so a paused slice can never
@@ -2681,8 +2813,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
                    aggregate: [kind: 'call_rule',
                                results: [[ruleId: 21, success: true], [ruleId: 22, success: false]],
                                ruleIds: [21, 22]]]
-        atomicStateMap.mrtrRequests = ['cap4': rec]
-        script._writeStateCacheInvalidate()
+        Map seededMrtr = ['cap4': rec]
+        seedMrtrRecords(seededMrtr)
         Map execArgs = [tool: 'hub_call_rule', args: [ruleId: [23, 22], action: 'stop']]
         Map slice = [success: true, ruleIds: [23, 22], results: [[ruleId: 23, success: true]],
                      remainingRuleIds: [22], partial: true]
@@ -2700,6 +2832,61 @@ class MrtrContinuationSpec extends ToolSpecBase {
         outcome.result.note.contains('Re-issue [22]')
     }
 
+    def "a run batch at the continuation cap re-issues only the rules never reached"() {
+        given: 'rule 42 failed to run in an earlier slice; a failed run may still have run its actions'
+        Map claim = [claimId: 'cap5', generation: 1]
+        Map rec = [status: 'active', claimId: 'cap5', claimedGeneration: 1, generation: 1,
+                   rounds: script._mrtrMaxContinuationSlices() - 1,
+                   outerTool: 'hub_manage_rule_machine', leafTool: 'hub_call_rule',
+                   startedAt: script.now(), expiresAt: script.now() + 60000L,
+                   aggregate: [kind: 'call_rule',
+                               results: [[ruleId: 41, success: true], [ruleId: 42, success: false]],
+                               ruleIds: [41, 42]]]
+        Map seededMrtr = ['cap5': rec]
+        seedMrtrRecords(seededMrtr)
+        Map execArgs = [tool: 'hub_call_rule', args: [ruleId: [43, 44], action: 'actions']]
+        Map slice = [success: true, ruleIds: [43, 44], results: [[ruleId: 43, success: true]],
+                     remainingRuleIds: [44], partial: true]
+
+        when:
+        def outcome = script._mrtrCommitSlice('cap5', rec, claim, execArgs, slice)
+
+        then:
+        outcome.result.status == 'continuation_limit'
+        outcome.result.failedRuleIds == [42]
+        outcome.result.note.contains('Re-issue [44] to run the rules never reached')
+        !outcome.result.note.contains('42')
+    }
+
+    def "a device command batch at the continuation cap hands back its unsent entries"() {
+        given: 'one slice below the cap, with one entry already sent'
+        Map claim = [claimId: 'cap6', generation: 1]
+        Map rec = [status: 'active', claimId: 'cap6', claimedGeneration: 1, generation: 1,
+                   rounds: script._mrtrMaxContinuationSlices() - 1,
+                   outerTool: 'hub_call_device_command', leafTool: 'hub_call_device_command',
+                   startedAt: script.now(), expiresAt: script.now() + 60000L,
+                   aggregate: [kind: 'device_commands', results: [[success: true, deviceId: '1', command: 'on']]]]
+        Map seededMrtr = ['cap6': rec]
+        seedMrtrRecords(seededMrtr)
+        Map execArgs = [commands: [[deviceId: '2', command: 'on'], [deviceId: '3', command: 'on']]]
+        Map slice = [success: false, stoppedEarly: true, results: [[success: true, deviceId: '2', command: 'on']],
+                     remainingCommands: [[deviceId: '3', command: 'on']]]
+
+        when:
+        def outcome = script._mrtrCommitSlice('cap6', rec, claim, execArgs, slice)
+
+        then: 'the request ends terminally and names exactly the entries never sent'
+        outcome.outcome == 'terminal'
+        outcome.result.status == 'continuation_limit'
+        outcome.result.remainingCommands == [[deviceId: '3', command: 'on']]
+        outcome.result.note.contains('remainder')
+        outcome.result.mrtr?.continued == true
+
+        and: 'entries were sent, so the write is partial and its record must not read as safe to repeat'
+        outcome.result.partial == true
+        script._writeOutcome(outcome.result).outcome == 'partial'
+    }
+
     def "an all-SUCCESS batch at the continuation cap is still partial"() {
         given: 'the case the two siblings leave open. The cap formula deliberately differs from the ordinary terminal, and unifying them on the terminal formula would silently report this batch as complete with rules still un-actioned'
         Map claim = [claimId: 'cap3', generation: 1]
@@ -2709,8 +2896,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
                    startedAt: script.now(), expiresAt: script.now() + 60000L,
                    aggregate: [kind: 'call_rule',
                                results: [[ruleId: 31, success: true]], ruleIds: [31]]]
-        atomicStateMap.mrtrRequests = ['cap3': rec]
-        script._writeStateCacheInvalidate()
+        Map seededMrtr = ['cap3': rec]
+        seedMrtrRecords(seededMrtr)
         Map execArgs = [tool: 'hub_call_rule', args: [ruleId: [32, 33], action: 'stop']]
         Map slice = [success: true, ruleIds: [32, 33], results: [[ruleId: 32, success: true]],
                      remainingRuleIds: [33], partial: true]
@@ -2737,8 +2924,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
                    startedAt: script.now(), expiresAt: script.now() + 60000L,
                    aggregate: [kind: 'call_rule',
                                results: [[ruleId: 21, success: false]], ruleIds: [21]]]
-        atomicStateMap.mrtrRequests = ['cap2': rec]
-        script._writeStateCacheInvalidate()
+        Map seededMrtr = ['cap2': rec]
+        seedMrtrRecords(seededMrtr)
         Map execArgs = [tool: 'hub_call_rule', args: [ruleId: [22, 23], action: 'stop']]
         Map slice = [success: false, ruleIds: [22, 23], results: [[ruleId: 22, success: false]],
                      remainingRuleIds: [23], partial: true]
@@ -2759,8 +2946,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
         Map rec = [status: 'active', claimId: 'c1', claimedGeneration: 1, generation: 1,
                    outerTool: 'hub_set_rule', leafTool: 'hub_set_rule',
                    startedAt: script.now(), expiresAt: script.now() + 60000L]
-        atomicStateMap.mrtrRequests = ['s1': rec]
-        script._writeStateCacheInvalidate()
+        Map seededMrtr = ['s1': rec]
+        seedMrtrRecords(seededMrtr)
         workItems['c1'] = [stateId: 's1', claimId: 'c1', started: false,
                            arguments: documentArgs(31)]
 
@@ -2868,7 +3055,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         refused.result == null
         fetches.get() == 0
         runInMillisCalls.isEmpty()
-        !(atomicStateMap.mrtrRequests instanceof Map) || (atomicStateMap.mrtrRequests as Map).isEmpty()
+        mrtrRecords().isEmpty()
         script._activeWrites().isEmpty()
 
         where:
@@ -2901,7 +3088,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         script.runLogsJsonFetch(runInMillisCalls[0][2].data as Map)
         def done = modernCall('hub_read_diagnostics', args, stateId)
         def inner = mcpDriver.parseInner(done)
-        def rec = (atomicStateMap.mrtrRequests as Map)[stateId] as Map
+        def rec = (mrtrRecords() as Map)[stateId] as Map
 
         then: 'every tab answers from the one fetch, and the terminal record expires with that snapshot'
         done.result.resultType == 'complete'
@@ -2943,7 +3130,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         script.runLogsJsonFetch(jobsJob[2].data as Map)
         def done = modernCall('hub_read_diagnostics', args, stateId)
         def inner = mcpDriver.parseInner(done)
-        def rec = (atomicStateMap.mrtrRequests as Map)[stateId] as Map
+        def rec = (mrtrRecords() as Map)[stateId] as Map
 
         then:
         done.result.resultType == 'complete'
@@ -3013,7 +3200,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
         when: 'the final response is replayed under the same state'
         def replay = mcpDriver.parseInner(modernCall('hub_read_diagnostics', args, stateId))
-        def rec = (atomicStateMap.mrtrRequests as Map)[stateId] as Map
+        def rec = (mrtrRecords() as Map)[stateId] as Map
 
         then: 'the terminal record holds a marker, not the payload; the replay re-reads the cached snapshot; the record expires with that snapshot, clocked from its fetch'
         replay.total == 120
@@ -3052,12 +3239,12 @@ class MrtrContinuationSpec extends ToolSpecBase {
                 [status: 'terminal', terminalResult: [success: true], terminalIsError: false]
         }
         (1..readCap).each { pool["mrtr-read-${it}".toString()] = fakeRecord('hub_get_logs', 1234567890000L - it) }
-        atomicStateMap.mrtrRequests = pool
-        script._writeStateCacheInvalidate()
+        Map seededMrtr = pool
+        seedMrtrRecords(seededMrtr)
 
         when: 'a read arrives (its reserve runs the sweep) and is refused on the read cap'
         def refused = mcpDriver.parseInner(modernCall('hub_get_logs', [mode: 'devices', limit: 1]))
-        def after = atomicStateMap.mrtrRequests as Map
+        def after = mrtrRecords() as Map
 
         then: 'every write terminal survived; the combined count is over 16 by design'
         refused.status == 'request_state_capacity'
@@ -3085,7 +3272,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         inner.mrtr == null
         fetches.get() == 1
         runInMillisCalls.isEmpty()
-        !(atomicStateMap.mrtrRequests instanceof Map) || (atomicStateMap.mrtrRequests as Map).isEmpty()
+        mrtrRecords().isEmpty()
     }
 
     def "a budgeted read whose fetch lands inside round zero's observe window answers in one round trip"() {
@@ -3112,12 +3299,14 @@ class MrtrContinuationSpec extends ToolSpecBase {
         inner.uptime == '2d'
         inner.snapshot.background == true
         fetches.get() == 1
-        !(atomicStateMap.mrtrRequests instanceof Map) || (atomicStateMap.mrtrRequests as Map).isEmpty()
+        mrtrRecords().isEmpty()
     }
 
     private Map fakeRecord(String leaf, long at) {
-        [schemaVersion: 1, status: 'active', outerTool: leaf, leafTool: leaf, argDigest: "d-${at}".toString(),
+        Map rec = [schemaVersion: 1, status: 'active', outerTool: leaf, leafTool: leaf, argDigest: "d-${at}".toString(),
          startedAt: at, updatedAt: at, expiresAt: at + 600000L, rounds: 1, generation: 1]
+        if ((script.getReadOnlyToolNames() as Set).contains(leaf)) rec.read = true
+        return rec
     }
 
     def "read and write request-state records are capped separately, so neither class can starve the other"() {
@@ -3137,8 +3326,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
         int readCap = script._mrtrMaxReadRecords() as Integer
         (1..writeCap).each { pool["mrtr-write-${it}".toString()] = fakeRecord('hub_set_rule', 1234567890000L - it) }
         (1..readCap).each { pool["mrtr-read-${it}".toString()] = fakeRecord('hub_get_logs', 1234567890000L - it) }
-        atomicStateMap.mrtrRequests = pool
-        script._writeStateCacheInvalidate()
+        Map seededMrtr = pool
+        seedMrtrRecords(seededMrtr)
 
         when: 'a new read arrives with every read slot active'
         def readRefused = mcpDriver.parseInner(modernCall('hub_get_logs', [mode: 'scheduledJobs', cursor: '']))
@@ -3146,25 +3335,24 @@ class MrtrContinuationSpec extends ToolSpecBase {
         then: 'it is refused on the READ cap, and the write records were untouched'
         readRefused.status == 'request_state_capacity'
         readRefused.limit == readCap
-        readRefused.note.contains('This read was started in the background') && !readRefused.note.contains('Nothing was run') && !readRefused.note.contains('channel scan')
-        (atomicStateMap.mrtrRequests as Map).keySet().count { it.startsWith('mrtr-write-') } == writeCap
+        (mrtrRecords() as Map).keySet().count { it.startsWith('mrtr-write-') } == writeCap
 
         when: 'one read record finishes and a read arrives again'
-        def finished = [:] + (atomicStateMap.mrtrRequests as Map)
+        def finished = [:] + (mrtrRecords() as Map)
         finished['mrtr-read-1'] = [:] + (finished['mrtr-read-1'] as Map) + [status: 'terminal']
-        atomicStateMap.mrtrRequests = finished
-        script._writeStateCacheInvalidate()
+        seededMrtr = finished
+        seedMrtrRecords(seededMrtr)
         def readOk = modernCall('hub_get_logs', [mode: 'scheduledJobs', cursor: ''])
 
         then: 'the read pool made room among reads only; the full write pool did not block it'
         readOk.result.resultType == 'input_required'
-        (atomicStateMap.mrtrRequests as Map).keySet().count { it.startsWith('mrtr-write-') } == writeCap
+        (mrtrRecords() as Map).keySet().count { it.startsWith('mrtr-write-') } == writeCap
 
         when: 'a write arrives with every write slot active but read slots available'
-        def freed = [:] + (atomicStateMap.mrtrRequests as Map)
+        def freed = [:] + (mrtrRecords() as Map)
         freed.remove('mrtr-read-2')
-        atomicStateMap.mrtrRequests = freed
-        script._writeStateCacheInvalidate()
+        seededMrtr = freed
+        seedMrtrRecords(seededMrtr)
         def writeRefused = mcpDriver.parseInner(modernCall('hub_call_rule', [ruleId: [401, 402], action: 'stop']))
 
         then: 'it is refused on the WRITE cap; free read slots do not count for it'
@@ -3188,7 +3376,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         String stateId = modernCall('hub_get_logs', args).result.requestState
         script.runLogsJsonFetch(runInMillisCalls[0][2].data as Map)
         def terminal = modernCall('hub_get_logs', args, stateId)
-        def rec = (atomicStateMap.mrtrRequests as Map)[stateId] as Map
+        def rec = (mrtrRecords() as Map)[stateId] as Map
 
         then:
         terminal.result.resultType == 'complete'
@@ -3214,7 +3402,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         when:
         String stateId = modernCall('hub_get_info', [:]).result.requestState
         def terminal = modernCall('hub_get_info', [:], stateId)
-        def rec = (atomicStateMap.mrtrRequests as Map)[stateId] as Map
+        def rec = (mrtrRecords() as Map)[stateId] as Map
         def replay = modernCall('hub_get_info', [:], stateId)
 
         then: 'the failure itself is retained, not the re-run marker'
@@ -3251,7 +3439,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         only.result.resultType == 'complete'
         only.result.isError == true
         mcpDriver.parseInner(only).error == 'hub info unavailable'
-        !(atomicStateMap.mrtrRequests instanceof Map) || (atomicStateMap.mrtrRequests as Map).isEmpty()
+        mrtrRecords().isEmpty()
 
         where:
         useGateways << [true, false]
@@ -3313,7 +3501,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         refused.error == null
         refused.result.isError == true
         mcpDriver.parseInner(refused).error.contains('Read tools are disabled')
-        !(atomicStateMap.mrtrRequests instanceof Map) || (atomicStateMap.mrtrRequests as Map).isEmpty()
+        mrtrRecords().isEmpty()
     }
 
     def "an unbudgeted read is not continuation-eligible: one modern call, inline fetch, no worker"() {
@@ -3330,7 +3518,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         fetches.get() == 1
         runInMillisCalls.isEmpty()
         mcpDriver.parseInner(only).uptime == '2d'
-        !(atomicStateMap.mrtrRequests instanceof Map) || (atomicStateMap.mrtrRequests as Map).isEmpty()
+        mrtrRecords().isEmpty()
     }
 
     def "the mandatory best-practice gate never blocks a read preflight, and still blocks a write one"() {
@@ -3392,7 +3580,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
                 observation.nativeLines.any { it.startsWith('error:') }
         }
         executions.isEmpty()
-        !(atomicStateMap.mrtrRequests instanceof Map) || (atomicStateMap.mrtrRequests as Map).isEmpty()
+        mrtrRecords().isEmpty()
     }
 
     def "continuation-eligible write surfaces and the server instructions carry the client-error hint in #mode mode"() {
@@ -3407,7 +3595,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         def tools = script.getToolDefinitions() as List
         def byName = tools.collectEntries { [(it.name): it] }
 
-        Set writeLeaves = script._mrtrWriteTools() as Set
+        Set writeLeaves = (script._mrtrBackgroundTools() as Set) - (script.getReadOnlyToolNames() as Set)
         Map gatewayConfig = script.getGatewayConfig() as Map
         // Every advertised surface that IS a continuation write, or a gateway that exposes one.
         List expectedHinted = gateways
@@ -3454,7 +3642,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         repeat.result.resultType == 'complete'
         !repeat.result.containsKey('rejoined')
         ran.get() == 2
-        (atomicStateMap.mrtrRequests as Map).size() == 2
+        (mrtrRecords() as Map).size() == 2
     }
 
     def "a coalescing slow read carries the rejoined marker on its state-only reply"() {
@@ -3532,7 +3720,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
         and: 'the marker is on the duplicate\'s copy only: the owner and the retained terminal stay unmarked'
         mcpDriver.parseInner(winner.get()).rejoined == null
-        ((atomicStateMap.mrtrRequests as Map).values().first() as Map).terminalResult.rejoined == null
+        ((mrtrRecords() as Map).values().first() as Map).terminalResult.rejoined == null
 
         cleanup:
         release.countDown()
@@ -3542,9 +3730,11 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
     private List autoContinueJobs() { runInCalls.findAll { it[1] == 'runMrtrAutoContinue' } }
 
-    def "the server resumes a paused synchronous multi-rule write inline"() {
+    @spock.lang.Unroll
+    def "the server resumes a paused synchronous multi-rule write inline (#shape call)"() {
         given:
         settingsMap.enableWrite = true
+        settingsMap.useGateways = (shape == 'gateway')
         def ranWith = []
         script.metaClass.toolRunRmRule = { Map a ->
             ranWith << new LinkedHashMap(a)
@@ -3552,19 +3742,23 @@ class MrtrContinuationSpec extends ToolSpecBase {
                 ? [success: false, partial: true, ruleIds: [81, 82], results: [[success: true, ruleId: 81]], remainingRuleIds: [82]]
                 : [success: true, partial: false, ruleIds: [82], results: [[success: true, ruleId: 82]]]
         }
-        def args = [ruleId: [81, 82], action: 'stop']
+        String tool = shape == 'gateway' ? 'hub_manage_rule_machine' : 'hub_call_rule'
+        def leaf = [ruleId: [81, 82], action: 'stop']
+        def args = shape == 'gateway' ? [tool: 'hub_call_rule', args: leaf] : leaf
 
         when:
-        def first = modernCall('hub_call_rule', args)
+        def first = modernCall(tool, args)
         String stateId = first.result.requestState
+        Map stored = new LinkedHashMap(mrtrRecords()[stateId].nextArguments as Map)
         def jobs = autoContinueJobs()
         script.runMrtrAutoContinue(new LinkedHashMap(jobs[0][2].data as Map))
-        def replay = modernCall('hub_call_rule', args, stateId)
+        def replay = modernCall(tool, args, stateId)
         def inner = mcpDriver.parseInner(replay)
 
-        then:
+        then: 'no slice inherits round 1 budget clock, at the gateway level or the leaf level'
         first.result.resultType == 'input_required'
         jobs.size() == 1
+        !stored.containsKey('__reqT0')
         ranWith.size() == 2
         ranWith[1].ruleId == [82]
         !ranWith[1].containsKey('__reqT0')
@@ -3572,6 +3766,26 @@ class MrtrContinuationSpec extends ToolSpecBase {
         inner.success == true
         inner.results*.ruleId == [81, 82]
         inner.mrtr.rounds == 2
+
+        where:
+        shape << ['flat', 'gateway']
+    }
+
+    def "a settings save schedules the server's resume of a paused write again"() {
+        given: 'a paused write whose resume job initialize() is about to cancel, and a paused read the server never resumes'
+        settingsMap.enableWrite = true
+        script.metaClass.toolRunRmRule = pausingMultiRuleWrite()
+        String stateId = modernCall('hub_call_rule', [ruleId: [93, 94], action: 'stop']).result.requestState
+        mrtrRecords().put('mrtr-paused-read-0000000001', [status: 'active', read: true, generation: 1,
+            outerTool: 'hub_get_logs', leafTool: 'hub_get_logs', nextArguments: [mode: 'jobs'],
+            startedAt: script.now(), expiresAt: script.now() + 60000L])
+        runInCalls.clear()
+
+        when:
+        script.initialize()
+
+        then:
+        autoContinueJobs()*.getAt(2)*.data*.stateId == [stateId]
     }
 
     def "an expired or already-terminal record is not resumed by the server"() {
@@ -3585,12 +3799,42 @@ class MrtrContinuationSpec extends ToolSpecBase {
         script.metaClass.toolRunRmRule = { Map a -> ranBefore++; [success: true] }
 
         when: 'the record expired while nobody resumed it'
-        atomicStateMap.mrtrRequests[stateId].expiresAt = 1L
-        script._writeStateCacheInvalidate()
+        mrtrRecords()[stateId].expiresAt = 1L
+        boolean heldBeforeExpiry = mrtrRecords().containsKey(stateId)
         script.runMrtrAutoContinue(job)
 
         then:
+        heldBeforeExpiry
         ranBefore == 0
+    }
+
+    def "a continuation refused before it runs names what did not run, on both continuation paths"() {
+        given:
+        settingsMap.enableWrite = true
+        script.metaClass.toolRunRmRule = pausingMultiRuleWrite()
+        def slurp = { Map r -> new groovy.json.JsonSlurper().parseText(r.result.content[0].text as String) as Map }
+
+        when: 'the client continues after Write was turned off'
+        String clientState = modernCall('hub_call_rule', [ruleId: [61, 62, 63], action: 'stop']).result.requestState
+        settingsMap.enableWrite = false
+        Map client = slurp(modernCall('hub_call_rule', [ruleId: [61, 62, 63], action: 'stop'], clientState))
+
+        then:
+        client.remainingRuleIds == [62, 63]
+        client.aggregate != null
+        client.note.contains('ran nothing')
+
+        when: "the server's own continuation is refused the same way"
+        settingsMap.enableWrite = true
+        runInCalls.clear()
+        String serverState = modernCall('hub_call_rule', [ruleId: [71, 72], action: 'stop']).result.requestState
+        settingsMap.enableWrite = false
+        script.runMrtrAutoContinue(new LinkedHashMap(autoContinueJobs()[0][2].data as Map))
+        Map stored = mrtrRecords()[serverState].terminalResult as Map
+
+        then:
+        stored.remainingRuleIds == [72]
+        stored.note.contains('ran nothing')
     }
 
     def "a validation refusal keeps the rejoined marker on both rendering paths"() {
@@ -3633,13 +3877,13 @@ class MrtrContinuationSpec extends ToolSpecBase {
                    outerTool: 'hub_manage_rule_machine', leafTool: 'hub_call_rule',
                    startedAt: script.now(), expiresAt: script.now() + 60000L,
                    aggregate: [kind: 'call_rule', results: [[ruleId: 11, success: true]], ruleIds: [11]]]
-        atomicStateMap.mrtrRequests = ['cap-unstorable': rec]
-        script._writeStateCacheInvalidate()
+        Map seededMrtr = ['cap-unstorable': rec]
+        seedMrtrRecords(seededMrtr)
         // The durable record is gone by the time the cap tries to retain its outcome, so the
         // real _mrtrStoreTerminal cannot own it. Stubbing is not an option: it is private, and
         // Groovy dispatches an internal call to a private method without the metaClass.
-        atomicStateMap.mrtrRequests = [:]
-        script._writeStateCacheInvalidate()
+        seededMrtr = [:]
+        seedMrtrRecords(seededMrtr)
         Map execArgs = [tool: 'hub_call_rule', args: [ruleId: [13, 14], action: 'stop']]
         Map slice = [success: true, ruleIds: [13, 14], results: [[ruleId: 13, success: true]],
                      remainingRuleIds: [14], partial: true]
@@ -3697,11 +3941,11 @@ class MrtrContinuationSpec extends ToolSpecBase {
         runInMillisCalls.count { it[1] == 'runLogsJsonFetch' } == 1
     }
 
-    def "every continuation-eligible read is a canonical read-only tool"() {
+    def "every background read is a canonical read-only, budget-aware tool"() {
         expect:
-        (script._mrtrReadTools() as Set).every { (script.getReadOnlyToolNames() as Set).contains(it) }
-        (script._mrtrReadTools() as Set).every { (script._budgetAwareTools() as Set).contains(it) }
-        (script._mrtrReadTools() as Set).intersect(script._mrtrWriteTools() as Set).isEmpty()
+        Set reads = (script._mrtrBackgroundTools() as Set).intersect(script.getReadOnlyToolNames() as Set)
+        !reads.isEmpty()
+        reads.every { (script._budgetAwareTools() as Set).contains(it) }
     }
 
 
@@ -3721,8 +3965,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
         given: 'a multi-rule write whose leaf sweeps the durable record while it runs'
         settingsMap.enableWrite = true
         script.metaClass.toolRunRmRule = { Map a ->
-            atomicStateMap.mrtrRequests = [:]
-            script._writeStateCacheInvalidate()
+            Map seededMrtr = [:]
+            seedMrtrRecords(seededMrtr)
             [success: false, partial: true, ruleIds: a.ruleId,
              results: [[success: true, ruleId: a.ruleId[0]]], remainingRuleIds: a.ruleId.drop(1)]
         }
@@ -3751,8 +3995,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
         settingsMap.useGateways = useGateways
         settingsMap.enableWrite = true
         script.metaClass.toolRunRmRule = { Map a ->
-            atomicStateMap.mrtrRequests = [:]
-            script._writeStateCacheInvalidate()
+            Map seededMrtr = [:]
+            seedMrtrRecords(seededMrtr)
             [success: false, ruleIds: a.ruleId, results: a.ruleId.collect { [success: false, ruleId: it, error: 'rule not found'] }]
         }
 
@@ -3791,8 +4035,9 @@ class MrtrContinuationSpec extends ToolSpecBase {
         response.result.isError == true
         inner.error.contains('Rule 72 is locked')
         inner.aggregate.results*.ruleId == [71]
-        inner.note.contains('Do not repeat the whole operation')
-        (atomicStateMap.mrtrRequests as Map)[stateId].status == 'abandoned'
+        inner.remainingRuleIds == [72]
+        inner.note.contains('this refusal ran nothing')
+        (mrtrRecords() as Map)[stateId].status == 'abandoned'
     }
 
     def "a runtime failure on a later request-path slice hands back the committed ledger"() {
@@ -3824,7 +4069,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
         when: 'nobody has a request in flight, so the stored terminal is the only channel'
         script.runMrtrAutoContinue(job)
-        def stored = new LinkedHashMap((atomicStateMap.mrtrRequests as Map)[stateId] as Map)
+        def stored = new LinkedHashMap((mrtrRecords() as Map)[stateId] as Map)
         def replay = modernCall('hub_call_rule', args, stateId)
         def inner = mcpDriver.parseInner(replay)
 
@@ -3835,7 +4080,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
         replay.result.isError == true
         inner.error.contains('Rule 74 is locked')
         inner.aggregate.results*.ruleId == [73]
-        inner.note.contains('Do not repeat the whole operation')
+        inner.remainingRuleIds == [74]
+        inner.note.contains('this refusal ran nothing')
     }
 
     def "a server-side continuation that fails at runtime stores the failure with its ledger"() {
@@ -3852,7 +4098,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         def inner = mcpDriver.parseInner(replay)
 
         then:
-        (atomicStateMap.mrtrRequests as Map)[stateId].status == 'terminal'
+        (mrtrRecords() as Map)[stateId].status == 'terminal'
         replay.result.isError == true
         inner.error.contains('Tool error: hub timed out')
         inner.aggregate.results*.ruleId == [77]
@@ -3877,7 +4123,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         then: 'it runs nothing: the record is at generation 2 and a stale job may not claim it'
         second.result.resultType == 'input_required'
         ranAfter == 0
-        (atomicStateMap.mrtrRequests as Map)[stateId].status == 'active'
+        (mrtrRecords() as Map)[stateId].status == 'active'
         autoContinueJobs().size() == 2
 
         when: 'the generation-2 job is the one entitled to resume'
@@ -3892,7 +4138,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         settingsMap.enableRead = true
         settingsMap.enableWrite = true
         settingsMap.useGateways = true
-        Set writeLeaves = script._mrtrWriteTools() as Set
+        Set writeLeaves = (script._mrtrBackgroundTools() as Set) - (script.getReadOnlyToolNames() as Set)
         List gatewayWrites = ((script.getGatewayConfig() as Map)['hub_manage_devices'].tools as List)
             .findAll { writeLeaves.contains(it) }
         script.metaClass.getHiddenToolNames = { -> gatewayWrites as Set }
@@ -3915,13 +4161,13 @@ class MrtrContinuationSpec extends ToolSpecBase {
         Map claim = [claimId: 'read-cap-unstorable', generation: 1]
         Map rec = [status: 'active', claimId: 'read-cap-unstorable', claimedGeneration: 1, generation: 1,
                    rounds: script._mrtrMaxContinuationSlices() - 1,
-                   outerTool: 'hub_get_logs', leafTool: 'hub_get_logs',
+                   outerTool: 'hub_get_logs', leafTool: 'hub_get_logs', read: true,
                    startedAt: script.now(), expiresAt: script.now() + 60000L]
-        atomicStateMap.mrtrRequests = ['read-cap-unstorable': rec]
-        script._writeStateCacheInvalidate()
+        Map seededMrtr = ['read-cap-unstorable': rec]
+        seedMrtrRecords(seededMrtr)
         // Same technique as the write cap: the durable record is gone before the cap stores it.
-        atomicStateMap.mrtrRequests = [:]
-        script._writeStateCacheInvalidate()
+        seededMrtr = [:]
+        seedMrtrRecords(seededMrtr)
 
         when:
         def outcome = script._mrtrCommitSlice('read-cap-unstorable', rec, claim, [:],
@@ -3955,8 +4201,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
         script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 ->
             // The cloner is being initialized, i.e. the first slice is mid-flight: sweep the
             // durable record so the checkpoint has nowhere to go.
-            atomicStateMap.mrtrRequests = [:]
-            script._writeStateCacheInvalidate()
+            Map seededMrtr = [:]
+            seedMrtrRecords(seededMrtr)
             [status: 302, location: '/apps/api/4242/app/100', data: '']
         }
         def posts = []
@@ -4011,8 +4257,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         pendingLine.message.toString().contains('read the target before repeating')
 
         when: 'nobody resumes it and the record expires'
-        atomicStateMap.mrtrRequests[stateId].expiresAt = 1L
-        script._writeStateCacheInvalidate()
+        mrtrRecords()[stateId].expiresAt = 1L
         script.runMrtrCleanup()
         def expiredLine = script.getDebugLogEntries().find {
             it.message?.toString()?.contains("requestState ${stateId} expired without being resumed") }
@@ -4074,7 +4319,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         fired >= 2
         cloneClicks.size() == 2
         posts.any { it.path == '/installedapp/btn' && it.body.name == 'importNow' }
-        atomicStateMap.mrtrRequests[requestState].status == 'terminal'
+        mrtrRecords()[requestState].status == 'terminal'
         replay.result.resultType == 'complete'
         inner.success == true
         inner.newAppId == 250
@@ -4105,16 +4350,43 @@ class MrtrContinuationSpec extends ToolSpecBase {
         done.size() == 1
         done[0].status == 'finished'
         done[0].success == true
-        (atomicStateMap.mrtrRequests as Map)[stateId].status == 'terminal'
+        (mrtrRecords() as Map)[stateId].status == 'terminal'
+    }
+
+    def "recentWrites shows a write that only accepted background work as accepted, not finished"() {
+        given:
+        long t = System.currentTimeMillis()
+        seedMrtrRecords(['mrtr-accepted-0000000001': [status: 'terminal', outerTool: 'hub_update_package',
+            leafTool: 'hub_update_package', terminalIsError: false, terminalResult: [success: true, status: 'in_progress'],
+            startedAt: t, updatedAt: t, expiresAt: t + 600000L, rounds: 0]])
+
+        expect:
+        (script._mrtrRecentOperations() as List)*.status == ['accepted']
+    }
+
+    def "recentWrites drops a finished write once its record has expired, swept or not"() {
+        given: 'a fast write is swept only by the next write, so its expired record can still be in memory'
+        long t = script.now()
+        seedMrtrRecords([
+            'mrtr-expired-0000000001': [status: 'terminal', outerTool: 'hub_set_variable', leafTool: 'hub_set_variable',
+                terminalIsError: false, terminalResult: [success: true], startedAt: t - 900000L, updatedAt: t - 900000L,
+                expiresAt: t - 300000L, rounds: 0],
+            'mrtr-fresh-00000000001': [status: 'terminal', outerTool: 'hub_create_variable', leafTool: 'hub_create_variable',
+                terminalIsError: false, terminalResult: [success: true], startedAt: t, updatedAt: t,
+                expiresAt: t + 600000L, rounds: 0]])
+
+        expect:
+        (script._mrtrRecentOperations() as List)*.tool == ['hub_create_variable']
     }
 
     def "recentWrites cuts a long error so ten finished writes cannot push hub_get_info past the response limit"() {
         given:
         String longError = 'H' * 400 + '"' * 30000 + 'T' * 100
-        atomicStateMap.mrtrRequests = (1..10).collectEntries { i ->
+        Map seededMrtr = (1..10).collectEntries { i ->
             ["s${i}".toString(), [leafTool: 'hub_set_native_app', status: 'terminal', terminalIsError: true, startedAt: 1000L + i, updatedAt: 2000L + i,
                                   terminalResult: [success: false, appId: 42, error: longError]]]
         }
+        seedMrtrRecords(seededMrtr)
         when:
         List rows = script._mrtrRecentOperations() as List
         then:
@@ -4125,8 +4397,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
     def "recentWrites keeps a short error whole"() {
         given:
-        atomicStateMap.mrtrRequests = [s1: [leafTool: 'hub_set_native_app', status: 'terminal', terminalIsError: true, startedAt: 1L, updatedAt: 2L,
-                                            terminalResult: [success: false, appId: 42, error: 'E' * 500]]]
+        seedMrtrRecords([s1: [leafTool: 'hub_set_native_app', status: 'terminal', terminalIsError: true, startedAt: 1L, updatedAt: 2L,
+                                            terminalResult: [success: false, appId: 42, error: 'E' * 500]]])
         expect:
         (script._mrtrRecentOperations() as List)[0].error == 'E' * 500
     }
@@ -4148,8 +4420,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
         then: 'the resume claimed the record under Alpha, so it completed'
         stateId != null
-        (atomicStateMap.mrtrRequests as Map)[stateId].status == 'terminal'
-        (atomicStateMap.mrtrRequests as Map)[stateId].client == '1'
+        (mrtrRecords() as Map)[stateId].status == 'terminal'
+        (mrtrRecords() as Map)[stateId].client == '1'
 
         when:
         script.callerClient = null
@@ -4191,7 +4463,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         then: 'the refusal names the client and nothing was reserved or scheduled'
         refused.result.isError == true
         mcpDriver.parseInner(refused).error.contains("Write tools are disabled for client 'Alpha'")
-        !(atomicStateMap.mrtrRequests instanceof Map) || (atomicStateMap.mrtrRequests as Map).isEmpty()
+        mrtrRecords().isEmpty()
         runInMillisCalls.isEmpty()
         seenByLeaf.isEmpty()
 

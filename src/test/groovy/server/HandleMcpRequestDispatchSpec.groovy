@@ -334,6 +334,90 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
 
         and: 'no rooms leak through the envelope (the whole point of fail-soft)'
         inner.rooms == null
+
+        and: 'a read without an outcome key gets none and keeps the narrowing advice'
+        !inner.containsKey('success')
+        inner.suggestion.toLowerCase().contains('narrow your query')
+    }
+
+    // Issue 607 item 4. hub_update_device no longer echoes long values, so the stub stands in for any write whose
+    // result passes the cap; it has hub_update_device's real shape (errors[] and message, no top-level error).
+    def "an oversized write result keeps its outcome and reason, and says to read back instead of repeating (success=#success)"() {
+        given:
+        settingsMap.enableWrite = true
+        script.metaClass.toolUpdateDevice = { Map updateArgs ->
+            Map result = [success: success, device: 'Big', deviceId: '88',
+                changes: [[property: 'dataValue.big', newValue: 'Q' * 200000]]]
+            if (!success) result += [errors: [[property: 'label', error: 'Saved, but label reads back as "Big"; inspect the device before retrying.']],
+                isError: true, message: 'Updated 1 of 2; inspect errors and the device before retrying.']
+            result
+        }
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 102, method: 'tools/call',
+            params: [name: 'hub_update_device', arguments: [deviceId: '88', fields: [dataValues: [big: 'Q']]]]])
+
+        when:
+        script.handleMcpRequest()
+
+        then:
+        def response = mcpDriver.parseResponseJson()
+        response.error == null
+        (response.result.isError == true) == !success
+        def inner = new groovy.json.JsonSlurper().parseText(response.result.content[0].text)
+        inner.responseTooLarge == true
+        inner.tool == 'hub_update_device'
+        inner.success == success
+        (inner.isError == true) == !success
+        inner.message == (success ? null : 'Updated 1 of 2; inspect errors and the device before retrying.')
+        inner.errors == (success ? null : [[property: 'label', error: 'Saved, but label reads back as "Big"; inspect the device before retrying.']])
+        !inner.containsKey('changes') && !inner.containsKey('device') && !inner.containsKey('deviceId')
+        inner.suggestion == script._responseTooLargeSuggestion('hub_update_device')
+        inner.suggestion.contains('instead of repeating the write')
+        !inner.suggestion.toLowerCase().contains('narrow')
+
+        where:
+        success << [true, false]
+    }
+
+    def "an oversized read result keeps success:true and the read's own advice, with no isError"() {
+        given:
+        script.metaClass.toolReadFile = { Map readArgs -> [success: true, fileName: 'big.txt', content: 'x' * 120000] }
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 103, method: 'tools/call',
+            params: [name: 'hub_read_file', arguments: [fileName: 'big.txt']]])
+
+        when:
+        script.handleMcpRequest()
+
+        then:
+        def response = mcpDriver.parseResponseJson()
+        response.result.isError != true
+        def inner = new groovy.json.JsonSlurper().parseText(response.result.content[0].text)
+        inner.responseTooLarge == true
+        inner.success == true
+        !inner.containsKey('content')
+        inner.suggestion == script._responseTooLargeSuggestion('hub_read_file')
+    }
+
+    def "a token in the reason the too-large envelope keeps is redacted"() {
+        given:
+        settingsMap.enableWrite = true
+        settingsMap.redactAccessTokens = true
+        script.metaClass.toolUpdateDevice = { Map updateArgs ->
+            [success: false, isError: true, changes: [[property: 'dataValue.big', newValue: 'Q' * 200000]],
+             message: 'failed {"accessToken":"' + 'S' * 40 + '"}']
+        }
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 104, method: 'tools/call',
+            params: [name: 'hub_update_device', arguments: [deviceId: '88', fields: [dataValues: [big: 'Q']]]]])
+
+        when:
+        script.handleMcpRequest()
+
+        then:
+        def response = mcpDriver.parseResponseJson()
+        response.result.isError == true
+        def inner = new groovy.json.JsonSlurper().parseText(response.result.content[0].text)
+        inner.responseTooLarge == true
+        inner.message.contains('***redacted')
+        !response.result.content[0].text.contains('SSS')
     }
 
     def "tools/list keeps the 124,000-byte limit over the cloud; only the relay's escaped limit is extra there (cloud=#cloud, #pad x #per)"() {
@@ -810,7 +894,96 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         'hub_get_source'      | 'File Manager'
         'hub_set_rule'        | 'do NOT resend it'
         'hub_get_rule'        | "sections:['localVariables']"
-        'unknown_tool_xyz'    | 'narrow your query'
+        'hub_list_rooms'      | 'narrow your query'
+        'hub_update_device'   | 'instead of repeating the write'
+        'unknown_tool_xyz'    | 'instead of repeating the write'
+        'hub_read_devices'    | 'narrow your query'
+        'hub_manage_devices'  | 'narrow your query'
+    }
+
+    def "the too-large envelope keeps boolean outcomes, a true isError and rejoined, and its reason and batch detail (#label)"() {
+        expect:
+        Map envelope = script._responseTooLargeEnvelope('hub_update_device', 1, 1, input)
+        (envelope.keySet() - ['responseTooLarge', 'truncated', 'estimatedBytes', 'sizeLimitBytes', 'tool', 'suggestion']) == kept as Set
+
+        where:
+        label                 | input                                                                | kept
+        'outcomes'            | [success: true, partial: false, deviceId: '1', changes: []]          | ['success', 'partial']
+        'string outcome'      | [success: 'true', partial: 'false']                                  | []
+        'isError true'        | [isError: true]                                                      | ['isError']
+        'isError false'       | [isError: false, rejoined: false]                                    | []
+        'rejoined'            | [success: true, rejoined: true]                                      | ['success', 'rejoined']
+        'batch counts'        | [createdCount: 1, sentCount: 2, failedCount: 0, count: 2, results: []] | ['createdCount', 'sentCount', 'failedCount']
+        'batch detail'        | [stoppedEarly: true, failedDeviceIds: ['5'], remainingCommands: [[deviceId: '6', command: 'on']]] | ['stoppedEarly', 'failedDeviceIds', 'remainingCommands']
+        'command wait'        | [success: true, waitFor: [converged: false], outcomeUnknown: true, parameters: ['x']] | ['success', 'waitFor', 'outcomeUnknown']
+        'reason strings'      | [status: 'in_progress', error: 'e', message: 'm', note: 'n', stateError: 's'] | ['status', 'error', 'message', 'note', 'stateError']
+        'non-string reason'   | [status: [s: 1], error: [code: 1], message: 2, note: [text: 'n']]    | []
+        'errors list'         | [errors: [[property: 'label', error: 'e']]]                          | ['errors']
+        'errors not a list'   | [errors: 'e']                                                        | []
+        'not a map'           | ['a', 'b']                                                           | []
+    }
+
+    def "the too-large envelope keeps a long reason whole while it fits, then trades errors for a count, then drops the longest text"() {
+        when:
+        Map fits = script._responseTooLargeEnvelope('hub_update_device', 1, 1,
+            [success: false, isError: true, rejoined: true, message: 'M' * 5000, errors: [[property: 'p', error: 'E' * 5000]]])
+        Map manyErrors = script._responseTooLargeEnvelope('hub_update_device', 1, 1,
+            [success: false, partial: true, isError: true, status: 'partial', message: 'Updated 3 of 400',
+             errors: (1..400).collect { [property: "p${it}", error: 'E' * 300] }])
+        Map longMessage = script._responseTooLargeEnvelope('hub_update_device', 1, 1,
+            [success: false, partial: true, isError: true, rejoined: true, status: 'partial', note: 'short', message: 'M' * 120000,
+             errors: [[property: 'p', error: 'e'], [property: 'q', error: 'e']]])
+
+        then:
+        fits.message == 'M' * 5000
+        fits.errors[0].error == 'E' * 5000
+        manyErrors.message == 'Updated 3 of 400'
+        manyErrors.status == 'partial'
+        manyErrors.errorCount == 400
+        !manyErrors.containsKey('errors')
+        (longMessage.keySet() - ['responseTooLarge', 'truncated', 'estimatedBytes', 'sizeLimitBytes', 'tool', 'suggestion']) ==
+            ['success', 'partial', 'isError', 'rejoined', 'errorCount', 'status', 'note'] as Set
+        longMessage.errorCount == 2
+        script._responseFitsSizeLimits(longMessage, 0)
+    }
+
+    def "the fit check counts the request's own id"() {
+        given:
+        String longId = 'i' * 600
+        Map content = [responseTooLarge: true, message: 'M' * (script._responseSizeLimitBytes() - 500)]
+
+        expect:
+        script._responseFitsSizeLimits(content, 0)
+        !script._responseFitsSizeLimits(content, longId)
+    }
+
+    // A replayed oversized write must keep rejoined: true, or it reads as a first run and the caller may repeat it.
+    def "an oversized rejoined replay keeps rejoined in the envelope"() {
+        when:
+        def response = script._renderToolResult(9, 'hub_update_device', 'hub_update_device', [:],
+            script._mrtrMarkRejoined([success: true, changes: [[property: 'dataValue.big', newValue: 'Q' * 200000]]], true))
+
+        then:
+        def inner = new groovy.json.JsonSlurper().parseText(response.result.content[0].text)
+        inner.responseTooLarge == true
+        inner.rejoined == true
+        inner.success == true
+    }
+
+    def "a command's wait result keeps converged when the final value itself is too long"() {
+        expect:
+        script._responseTooLargeEnvelope('hub_call_device_command', 1, 1,
+            [success: true, waitFor: [attribute: 'variable', converged: false, finalValue: 'S' * 105000]]).waitFor == [attribute: 'variable', converged: false]
+    }
+
+    def "a reason that fits the LAN limit but escapes past the relay limit is dropped"() {
+        when:
+        Map envelope = script._responseTooLargeEnvelope('hub_update_device', 1, 1, [success: false, error: '\\' * 20000])
+
+        then:
+        !envelope.containsKey('error')
+        !envelope.containsKey('errorCount')
+        envelope.success == false
     }
 
     def "_responseTooLargeSuggestion for hub_get_rule never suggests the health-only read, which a rule with large locals cannot fit"() {
@@ -899,11 +1072,11 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         where:
         requested      || expected
         '2025-11-25'   || '2025-11-25'
-        '2025-06-18'   || '2025-06-18'
-        '2025-03-26'   || '2025-03-26'
-        '2024-11-05'   || '2024-11-05'
-        // Unknown / omitted both negotiate DOWN to the newest LEGACY version this
-        // server speaks rather than erroring -- pre-2026 clients depend on that.
+        // The revisions before 2025-11-25 are no longer served: they negotiate to the one
+        // legacy revision, as does an unknown or omitted value.
+        '2025-06-18'   || '2025-11-25'
+        '2025-03-26'   || '2025-11-25'
+        '2024-11-05'   || '2025-11-25'
         'garbage-9999' || '2025-11-25'
         null           || '2025-11-25'
         // 2026-07-28 is supported on the transport but is NOT negotiable through
@@ -921,8 +1094,8 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         // so a future revision cannot drift the two apart.
         expect:
         script.modernProtocolVersion() == '2026-07-28'
-        script.supportedProtocolVersions() == ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
-        script.initializeProtocolVersions() == ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
+        script.supportedProtocolVersions() == ['2026-07-28', '2025-11-25']
+        script.initializeProtocolVersions() == ['2025-11-25']
 
         and: 'the modern revision heads the supported list'
         script.supportedProtocolVersions()[0] == script.modernProtocolVersion()
@@ -952,7 +1125,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
 
     def "every legacy entry of supportedProtocolVersions is outside the modern era"() {
         expect:
-        script.supportedProtocolVersions().findAll { !script._modernEraVersion(it) } == ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
+        script.supportedProtocolVersions().findAll { !script._modernEraVersion(it) } == ['2025-11-25']
     }
 
     def "a header naming a modern-era version newer than 2026-07-28 is validated as modern, not served as legacy"() {
@@ -1037,7 +1210,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         // error. `_meta` is a modeled key in every revision's Result schema, so it
         // survives that same strict parse and stays unconditional.
         given:
-        if (headers != null) mcpDriver.pushHeaders(headers)
+        if (headers) mcpDriver.pushHeaders(headers) else mcpDriver.headers.clear()
         mcpDriver.pushBody([jsonrpc: '2.0', id: 600, method: method, params: [:]])
 
         when:
@@ -1051,10 +1224,9 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
 
         where:
         scenario                        | headers                                   | method
-        'headerless ping'               | null                                      | 'ping'
-        'headerless initialize'         | null                                      | 'initialize'
-        'headerless tools/list'         | null                                      | 'tools/list'
-        'legacy-versioned ping'         | ['MCP-Protocol-Version': '2025-06-18']    | 'ping'
+        'headerless initialize'         | [:]                                       | 'initialize'
+        'legacy-versioned ping'         | ['MCP-Protocol-Version': '2025-11-25']    | 'ping'
+        'legacy-versioned initialize'   | ['MCP-Protocol-Version': '2025-11-25']    | 'initialize'
         'legacy-versioned tools/list'   | ['MCP-Protocol-Version': '2025-11-25']    | 'tools/list'
     }
 
@@ -1189,10 +1361,9 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         response.error == null
 
         and: 'the DiscoverResult shape -- the modern revision leads the advertised list'
-        // The FULL list is advertised, legacy entries included: a client that picks a
-        // legacy version off it and sends that as its MCP-Protocol-Version header is
-        // served correctly and statelessly, because nothing here requires initialize.
-        response.result.supportedVersions == ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
+        // Both supported revisions are advertised: a client that picks the legacy one and
+        // sends it as its MCP-Protocol-Version header is served without the handshake.
+        response.result.supportedVersions == ['2026-07-28', '2025-11-25']
         response.result.capabilities.tools == [:]
         response.result.serverInfo.name == 'hubitat-mcp-rule-server'
         response.result.serverInfo.version ==~ /\d+\.\d+\.\d+.*/
@@ -1207,13 +1378,11 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
 
 
     @spock.lang.Unroll
-    def "no non-200 status leaks onto a HEADERLESS #scenario"() {
+    def "no non-200 status leaks onto a legacy-versioned #scenario"() {
         // Guards the enumeration in handleMcpRequest's transport-contract comment for
-        // the LEGACY era: with no MCP-Protocol-Version header the only explicit
-        // statuses are 405 (GET) and 202 (all-notifications POST), and every
-        // application-level JSON-RPC error rides the bare default-200 render. The
-        // 400/404 mappings are scoped to header-bearing (modern) requests -- pinned in
-        // the modern-era features below.
+        // the LEGACY era (the driver's default 2025-11-25 header): every application-level
+        // JSON-RPC error rides the bare default-200 render. The 404 mapping and the
+        // metadata 400s are scoped to modern requests -- pinned in the modern-era features below.
         given:
         mcpDriver.pushBody(body)
 
@@ -1232,12 +1401,11 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "a HEADERLESS request whose _meta protocolVersion is #scenario dispatches normally"() {
-        // On the headerless (legacy) path EVERY per-request _meta version is tolerated,
-        // including unknown ones. A headerless POST never claimed the modern transport,
-        // so answering it with -32022 would tell a dual-era client "modern server -- do
-        // not fall back to initialize" and wedge it out of the handshake it still
-        // needs. The -32022 rejection lives on the header path only (below).
+    def "a legacy-versioned request whose _meta protocolVersion is #scenario is #verdict"() {
+        // On the legacy revision a per-request _meta version that is not modern is tolerated
+        // (that key does not exist before 2026-07-28). One that declares a modern-era version
+        // contradicts the header, and a malformed modern request must never run as legacy, so it
+        // is refused with -32020.
         given:
         mcpDriver.pushBody([jsonrpc: '2.0', id: 14, method: 'tools/list', params: requestParams])
 
@@ -1246,32 +1414,82 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
 
         then:
         def response = mcpDriver.parseResponseJson()
-        response.error == null
-        response.result.tools instanceof List
-
-        and: 'and it stays on the JSON-RPC-native 200 -- no modern status mapping'
-        mcpDriver.lastRenderArgs.status == null
+        mcpDriver.lastRenderArgs.status == (served ? null : 400)
+        served ? response.result.tools instanceof List : response.error.code == -32020
 
         where:
-        scenario                     | requestParams
-        'supported'                  | ['_meta': ['io.modelcontextprotocol/protocolVersion': '2025-11-25']]
-        'an older supported one'     | ['_meta': ['io.modelcontextprotocol/protocolVersion': '2024-11-05']]
-        'unknown (tolerated)'        | ['_meta': ['io.modelcontextprotocol/protocolVersion': '2099-01-01']]
-        'the modern one (tolerated)' | ['_meta': ['io.modelcontextprotocol/protocolVersion': '2026-07-28']]
-        'absent'                     | [:]
-        // A malformed _meta must fall through to the legacy path, not throw: the
-        // check reads it defensively because it runs outside the dispatch try/catch.
-        'a non-Map _meta'            | ['_meta': 'not-an-object']
+        scenario                 | requestParams                                                        || served
+        'the legacy one'         | ['_meta': ['io.modelcontextprotocol/protocolVersion': '2025-11-25']] || true
+        'an older one'           | ['_meta': ['io.modelcontextprotocol/protocolVersion': '2024-11-05']] || true
+        'absent'                 | [:]                                                                  || true
+        // A malformed _meta must not throw: the check reads it defensively.
+        'a non-Map _meta'        | ['_meta': 'not-an-object']                                           || true
+        'the modern one'         | ['_meta': ['io.modelcontextprotocol/protocolVersion': '2026-07-28']] || false
+        'a later modern one'     | ['_meta': ['io.modelcontextprotocol/protocolVersion': '2099-01-01']] || false
+        verdict = served ? 'served as legacy' : 'refused with -32020'
+    }
+
+    @spock.lang.Unroll
+    def "a request with no version header is refused unless it is initialize: #scenario"() {
+        // 2025-11-25 requires the negotiated header on every request after the handshake, and
+        // the modern revision on every request. A missing header must never select legacy
+        // execution, so only initialize (and a notification, which is never validated) gets through.
+        given:
+        mcpDriver.headers.clear()
+        mcpDriver.pushBody(body)
+
+        when:
+        script.handleMcpRequest()
+
+        then:
+        def response = mcpDriver.parseResponseJson()
+        if (served) {
+            assert mcpDriver.lastRenderArgs.status == (body.id == null ? 202 : null)
+            assert body.id == null || response.result.protocolVersion == '2025-11-25'
+        } else {
+            assert mcpDriver.lastRenderArgs.status == 400
+            assert response.id == body.id
+            assert response.error.code == -32020
+            assert response.error.message.contains('MCP-Protocol-Version header is required')
+            assert response.error.data.supported == ['2026-07-28', '2025-11-25']
+        }
+
+        where:
+        scenario          | body                                                                                    || served
+        'initialize'      | [jsonrpc: '2.0', id: 30, method: 'initialize', params: [protocolVersion: '2025-11-25']] || true
+        'a notification'  | [jsonrpc: '2.0', method: 'notifications/initialized']                                   || true
+        'tools/list'      | [jsonrpc: '2.0', id: 31, method: 'tools/list', params: [:]]                             || false
+        'tools/call'      | [jsonrpc: '2.0', id: 32, method: 'tools/call', params: [name: 'hub_get_info', arguments: [:]]] || false
+        'ping'            | [jsonrpc: '2.0', id: 33, method: 'ping', params: [:]]                                   || false
+        'server/discover' | [jsonrpc: '2.0', id: 34, method: 'server/discover', params: [:]]                        || false
+    }
+
+    @spock.lang.Unroll
+    def "a revision before 2025-11-25 in the header is refused as unsupported: #version"() {
+        given:
+        mcpDriver.pushHeaders(['MCP-Protocol-Version': version])
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 35, method: 'tools/list', params: [:]])
+
+        when:
+        script.handleMcpRequest()
+
+        then:
+        mcpDriver.lastRenderArgs.status == 400
+        def response = mcpDriver.parseResponseJson()
+        response.error.code == -32022
+        response.error.data.requested == version
+        response.error.data.supported == ['2026-07-28', '2025-11-25']
+
+        where:
+        version << ['2025-06-18', '2025-03-26', '2024-11-05']
     }
 
     // ---- Era switch: the header's VALUE, never its presence ----
     //
-    // MCP-Protocol-Version has been REQUIRED on every POST since 2025-06-18, so a
-    // client that negotiated 2025-06-18 or 2025-11-25 through initialize sends it on
-    // every request -- with NO Mcp-Method / Mcp-Name, because those headers do not
-    // exist before 2026-07-28. Reading presence as "modern" would 400 every one of
-    // those requests, i.e. every current production client. These features are the
-    // regression pin for that; the modern-era block follows.
+    // A client that negotiated 2025-11-25 through initialize sends MCP-Protocol-Version on
+    // every request -- with NO Mcp-Method / Mcp-Name, because those headers do not exist
+    // before 2026-07-28. Reading presence as "modern" would 400 every one of those requests.
+    // These features are the regression pin for that; the modern-era block follows.
 
     @spock.lang.Unroll
     def "a request whose MCP-Protocol-Version names the LEGACY revision #version is served as legacy with NO mirrored-header requirement"() {
@@ -1295,13 +1513,13 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         !response.result.containsKey('resultType')
 
         where:
-        version << ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
+        version << ['2025-11-25']
     }
 
     def "a legacy-versioned tools/call needs no Mcp-Name (that header does not exist before the modern revision)"() {
         given:
         script.metaClass.getRooms = { -> [[id: 1L, name: 'Den']] }
-        mcpDriver.pushHeaders(['MCP-Protocol-Version': '2025-06-18'])
+        mcpDriver.pushHeaders(['MCP-Protocol-Version': '2025-11-25'])
         mcpDriver.pushBody([jsonrpc: '2.0', id: 501, method: 'tools/call',
                             params: [name: 'hub_list_rooms', arguments: [:]]])
 
@@ -1347,14 +1565,28 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         response.every { it.error == null }
     }
 
-    def "a legacy-versioned request whose _meta version disagrees with the header is NOT cross-checked"() {
-        // The per-request _meta protocol version is a 2026-07-28 construct. On a legacy
-        // revision there is nothing to reconcile, so the disagreement is ignored rather
-        // than answered with -32020.
+    def "a legacy batch body with a message declaring a modern _meta version is refused with -32020"() {
         given:
-        mcpDriver.pushHeaders(['MCP-Protocol-Version': '2025-06-18'])
+        mcpDriver.pushBody([[jsonrpc: '2.0', id: 15, method: 'tools/list', params: [:]],
+                            [jsonrpc: '2.0', id: 16, method: 'tools/list',
+                             params: ['_meta': ['io.modelcontextprotocol/protocolVersion': '2026-07-28']]]])
+
+        when:
+        script.handleMcpRequest()
+
+        then:
+        mcpDriver.lastRenderArgs.status == 400
+        mcpDriver.parseResponseJson().error.code == -32020
+    }
+
+    def "a legacy-versioned request whose non-modern _meta version disagrees with the header is NOT cross-checked"() {
+        // The per-request _meta protocol version is a 2026-07-28 construct. On a legacy
+        // revision a non-modern value has nothing to reconcile, so the disagreement is ignored
+        // rather than answered with -32020.
+        given:
+        mcpDriver.pushHeaders(['MCP-Protocol-Version': '2025-11-25'])
         mcpDriver.pushBody([jsonrpc: '2.0', id: 505, method: 'tools/list',
-                            params: ['_meta': ['io.modelcontextprotocol/protocolVersion': '2099-01-01']]])
+                            params: ['_meta': ['io.modelcontextprotocol/protocolVersion': '2025-06-18']]])
 
         when:
         script.handleMcpRequest()
@@ -1365,9 +1597,9 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
     }
 
     def "an unsupported MCP-Protocol-Version is rejected even with NO Mcp-Method -- the -32022 spans both eras"() {
-        // 2025-06-18 already required 400 for an unsupported MCP-Protocol-Version, so
-        // this rejection is not gated on the modern era. A legacy client that sends a
-        // version this server dropped gets the supported list to retry from.
+        // Both revisions require 400 for an unsupported MCP-Protocol-Version, so this
+        // rejection is not gated on the modern era. A legacy client that sends a version
+        // this server dropped gets the supported list to retry from.
         given:
         mcpDriver.pushHeaders(['MCP-Protocol-Version': '2019-01-01'])
         mcpDriver.pushBody([jsonrpc: '2.0', id: 506, method: 'tools/list', params: [:]])
@@ -1414,6 +1646,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         // quietly coupled to one particular spelling. Values stay List-wrapped, as
         // the hub sends them.
         given:
+        mcpDriver.headers.clear()
         mcpDriver.headers['MCP-PROTOCOL-VERSION'] = ['2026-07-28']
         mcpDriver.headers['mcp-method'] = ['ping']
         mcpDriver.pushBody([jsonrpc: '2.0', id: 330, method: 'ping', params: [:]])
@@ -1433,6 +1666,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         // The hub List-wraps every value, but _requestHeader unwraps defensively rather
         // than assuming: a firmware that handed back a bare String must still work.
         given:
+        mcpDriver.headers.clear()
         mcpDriver.headers['Mcp-protocol-version'] = '2026-07-28'
         mcpDriver.headers['Mcp-method'] = 'ping'
         mcpDriver.pushBody([jsonrpc: '2.0', id: 331, method: 'ping', params: [:]])
@@ -1447,18 +1681,19 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
 
     def "a header staged as an EMPTY List reads as absent, not as an empty-string mismatch"() {
         // An empty List must not unwrap to "" -- that would turn a header the hub could
-        // not populate into a bogus value comparison. Absent is the correct reading, so
-        // this lands on the headerless legacy path.
+        // not populate into a bogus value comparison (a -32022 for version ""). Absent is the
+        // correct reading, which is the missing-header refusal.
         given:
+        mcpDriver.headers.clear()
         mcpDriver.headers['Mcp-protocol-version'] = []
         mcpDriver.pushBody([jsonrpc: '2.0', id: 332, method: 'tools/list', params: [:]])
 
         when:
         script.handleMcpRequest()
 
-        then: 'legacy path -- no 400 for a "missing Mcp-Method" it was never modern enough to need'
-        mcpDriver.lastRenderArgs.status == null
-        mcpDriver.parseResponseJson().result.tools instanceof List
+        then:
+        mcpDriver.lastRenderArgs.status == 400
+        mcpDriver.parseResponseJson().error.code == -32020
     }
 
     def "an unsupported MCP-Protocol-Version header returns 400 with -32022 and the schema-shaped requested/supported data"() {
@@ -1673,17 +1908,53 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         response.result.tools instanceof List
     }
 
-    def "a modern request with no _meta at all dispatches normally (the header is the only REQUIRED copy)"() {
+    @spock.lang.Unroll
+    def "a modern request missing #missing in params._meta is refused with 400 + -32602 before dispatch"() {
+        // Base protocol: protocolVersion and clientCapabilities MUST be in every modern
+        // request's _meta; a request missing either is malformed. A state-bearing
+        // continuation is no exception, and nothing runs for a refused one.
         given:
+        mcpDriver.autoMeta = false
+        def ran = 0
+        script.metaClass.processJsonRpcMessage = { msg -> ran++; null }
+        mcpDriver.pushHeaders(['MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': method] + (method == 'tools/call' ? ['Mcp-Name': 'hub_get_info'] : [:]))
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 312, method: method, params: params])
+
+        when:
+        script.handleMcpRequest()
+
+        then:
+        mcpDriver.lastRenderArgs.status == 400
+        def error = mcpDriver.parseResponseJson().error
+        error.code == -32602
+        error.message.contains(missingText)
+        ran == 0
+
+        where:
+        missing                 | method       | params                                                                                                      | missingText
+        'the whole _meta'       | 'tools/list' | [:]                                                                                                          | 'protocolVersion'
+        'clientCapabilities'    | 'tools/list' | ['_meta': ['io.modelcontextprotocol/protocolVersion': '2026-07-28']]                                        | 'clientCapabilities'
+        'protocolVersion'       | 'ping'       | ['_meta': ['io.modelcontextprotocol/clientCapabilities': [:]]]                                              | 'protocolVersion'
+        'it on a continuation'  | 'tools/call' | [name: 'hub_get_info', arguments: [:], requestState: 'mrtr-00000000-0000-0000-0000-000000000000']          | 'clientCapabilities'
+        'a numeric version'     | 'tools/list' | ['_meta': ['io.modelcontextprotocol/protocolVersion': 20260728, 'io.modelcontextprotocol/clientCapabilities': [:]]] | 'protocolVersion'
+        'string capabilities'   | 'tools/list' | ['_meta': ['io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': 'none']] | 'clientCapabilities'
+        'list capabilities'     | 'tools/list' | ['_meta': ['io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': []]] | 'clientCapabilities'
+        'null capabilities'     | 'tools/list' | ['_meta': ['io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': null]] | 'clientCapabilities'
+    }
+
+    def "an empty clientCapabilities object is a valid declaration and clientInfo is optional"() {
+        given:
+        mcpDriver.autoMeta = false
         mcpDriver.pushHeaders(['MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/list'])
-        mcpDriver.pushBody([jsonrpc: '2.0', id: 312, method: 'tools/list', params: [:]])
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 313, method: 'tools/list', params: ['_meta': [
+            'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': [:]]]])
 
         when:
         script.handleMcpRequest()
 
         then:
         mcpDriver.lastRenderArgs.status == null
-        mcpDriver.parseResponseJson().error == null
+        mcpDriver.parseResponseJson().result.tools instanceof List
     }
 
     def "a modern BATCH is rejected with 400 + -32600 -- the modern transport forbids a multi-message body"() {
@@ -1838,39 +2109,36 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         'null'                    | null                               | null
     }
 
-    def "request.headers reading back null degrades to the legacy path"() {
-        // Older/unknown firmware may not expose the header map. _requestHeader must
-        // answer null rather than throw, which lands the request on the legacy path --
-        // never a 400 and never a hub 500.
+    @spock.lang.Unroll
+    def "an unreadable header map (#how) serves only initialize and never a legacy tool call"() {
+        // Firmware that does not expose the header map cannot show the version header, so the
+        // request is treated as headerless: initialize is served, anything else is refused with a
+        // message naming the cause -- never a hub 500, and never silently run as legacy.
         given:
+        if (how == 'null') mcpDriver.nullHeaders = true
+        else mcpDriver.throwingHeaders = new MissingPropertyException('headers', Object)
         mcpDriver.pushBody([jsonrpc: '2.0', id: 320, method: 'tools/list', params: [:]])
-        mcpDriver.nullHeaders = true
 
         when:
         script.handleMcpRequest()
 
         then:
-        mcpDriver.lastRenderArgs.status == null
-        def response = mcpDriver.parseResponseJson()
-        response.error == null
-        response.result.tools instanceof List
+        mcpDriver.lastRenderArgs.status == 400
+        def refused = mcpDriver.parseResponseJson()
+        refused.error.code == -32020
+        refused.error.message.contains('did not expose the request headers')
         stateMap.headersReadable == false
-    }
-
-    def "request.headers throwing degrades to the legacy path"() {
-        given: 'firmware that does not expose the property at all'
-        mcpDriver.pushBody([jsonrpc: '2.0', id: 321, method: 'tools/list', params: [:]])
-        mcpDriver.throwingHeaders = new MissingPropertyException('headers', Object)
 
         when:
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 321, method: 'initialize', params: [protocolVersion: '2025-11-25']])
         script.handleMcpRequest()
 
         then:
         mcpDriver.lastRenderArgs.status == null
-        def response = mcpDriver.parseResponseJson()
-        response.error == null
-        response.result.tools instanceof List
-        stateMap.headersReadable == false
+        mcpDriver.parseResponseJson().result.protocolVersion == '2025-11-25'
+
+        where:
+        how << ['null', 'throwing']
     }
 
     def "a header read outside a request records nothing, so a background job cannot mark readable headers unreadable"() {
@@ -1968,7 +2236,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         version         | extraHeaders                | modernExpected
         '2026-07-28 '   | ['Mcp-Method': 'tools/list'] | true
         ' 2026-07-28'   | ['Mcp-Method': 'tools/list'] | true
-        '2025-06-18 '   | [:]                          | false
+        '2025-11-25 '   | [:]                          | false
         ' 2025-11-25 '  | [:]                          | false
     }
 
@@ -2024,16 +2292,15 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
     // domain, so they agree. The Host-match rows below are therefore localIP-match rows,
     // and the harness seeds localIP in setup().
     //
-    // This matrix is the ONLY coverage of Origin handling: the e2e suite deliberately
-    // carries no Origin scenarios, so connectivity to the live test hub can never depend
-    // on Origin behavior. Anything provable about Origin has to be proven here.
+    // A mismatch is a 403 in both eras. The e2e suite proves one live 403 with a foreign
+    // Origin and sends no Origin otherwise, so its connection never depends on this check;
+    // the allowlist matrix is proven here.
 
     def "a present Origin naming none of the server's known identities is rejected with 403"() {
         // Streamable HTTP: "servers MUST validate the Origin header on all incoming
         // connections to prevent DNS rebinding attacks... respond with HTTP 403
         // Forbidden. The body MAY comprise a JSON-RPC error response that has no id."
-        given: 'enforcement ON (opt-in; the default is log-only) and the attacker sends a matching Host too -- exactly what a rebinding browser does'
-        settingsMap.enforceOriginValidation = true
+        given: 'the attacker sends a matching Host too -- exactly what a rebinding browser does'
         mcpDriver.pushHeaders(['Origin': 'http://evil.example', 'Host': 'evil.example'])
         mcpDriver.pushBody([jsonrpc: '2.0', id: 400, method: 'tools/list', params: [:]])
 
@@ -2047,12 +2314,31 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         response.jsonrpc == '2.0'
         response.id == null
         response.error.message.contains('Origin')
+        response.error.message.contains('Extra Origin hostnames')
+    }
+
+    def "an opaque Origin (#origin) is rejected without advice to allow a host it does not have"() {
+        given:
+        settingsMap.additionalAllowedOrigins = 'null, file'
+        mcpDriver.pushHeaders(['Origin': origin])
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 401, method: 'tools/list', params: [:]])
+
+        when:
+        script.handleMcpRequest()
+
+        then:
+        mcpDriver.lastRenderArgs.status == 403
+        def message = mcpDriver.parseResponseJson().error.message as String
+        message.contains('names no host')
+        !message.contains('Extra Origin hostnames')
+
+        where:
+        origin << ['null', 'file://']
     }
 
     @spock.lang.Unroll
     def "Origin #origin gives allowed=#allowed when the hub's localIP is 192.168.1.133"() {
-        given: 'enforcement ON so a mismatch is observable as a status, plus a Host that always AGREES with the Origin to prove Host plays no part'
-        settingsMap.enforceOriginValidation = true
+        given: 'a Host that always AGREES with the Origin, to prove Host plays no part'
         mcpDriver.pushHeaders(['Origin': origin, 'Host': 'whatever.example'])
         mcpDriver.pushBody([jsonrpc: '2.0', id: 401, method: 'ping', params: [:]])
 
@@ -2087,8 +2373,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
     }
 
     def "an unreadable hub localIP narrows the allowed set to the static identities instead of failing open"() {
-        given: 'enforcement ON, and firmware with no localIP -- location.hub present but the property is null'
-        settingsMap.enforceOriginValidation = true
+        given: 'firmware with no localIP -- location.hub present but the property is null'
         sharedLocation.hub = new TestHub()
         mcpDriver.pushHeaders(['Origin': 'https://cloud.hubitat.com'])
         mcpDriver.pushBody([jsonrpc: '2.0', id: 403, method: 'ping', params: [:]])
@@ -2127,8 +2412,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         // Additive escape hatch for reverse-proxy / remote-access fronting, where a browser
         // client's Origin is neither the hub's LAN address nor cloud.hubitat.com. Deny-by-default
         // is unchanged: only names listed here are added.
-        given: 'enforcement ON, so an allow verdict is observable as "not 403"'
-        settingsMap.enforceOriginValidation = true
+        given:
         settingsMap.additionalAllowedOrigins = setting
         mcpDriver.pushHeaders(['Origin': origin])
         mcpDriver.pushBody([jsonrpc: '2.0', id: 410, method: 'ping', params: [:]])
@@ -2152,7 +2436,6 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
 
     def "an origin NOT in additionalAllowedOrigins is still rejected (the hatch is additive, not a bypass)"() {
         given:
-        settingsMap.enforceOriginValidation = true
         settingsMap.additionalAllowedOrigins = 'mcp.example.com'
         mcpDriver.pushHeaders(['Origin': 'http://evil.example'])
         mcpDriver.pushBody([jsonrpc: '2.0', id: 411, method: 'ping', params: [:]])
@@ -2165,8 +2448,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
     }
 
     def "an unset additionalAllowedOrigins changes nothing"() {
-        given: 'enforcement ON and the setting absent entirely -- the default allowlist still governs'
-        settingsMap.enforceOriginValidation = true
+        given: 'the setting absent entirely -- the default allowlist still governs'
         settingsMap.remove('additionalAllowedOrigins')
         mcpDriver.pushHeaders(['Origin': 'https://mcp.example.com'])
         mcpDriver.pushBody([jsonrpc: '2.0', id: 412, method: 'ping', params: [:]])
@@ -2184,32 +2466,26 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         mcpDriver.lastRenderArgs.status == null
     }
 
-    def "by DEFAULT a mismatched Origin is SERVED, not rejected (validation is log-only)"() {
-        // Deliberate deviation from the spec MUST, recorded on _originAllowed: the token lives in
-        // the request URL, so a rebound page cannot authenticate and a tokenless request never
-        // reaches this handler -- while enforcing by default would newly 403 working reverse-proxy
-        // and browser-client setups that no shipped version ever rejected.
-        given: 'enforceOriginValidation unset -- the shipped default'
-        settingsMap.remove('enforceOriginValidation')
+    def "a mismatched Origin is rejected even where the retired enforceOriginValidation setting is still stored as false"() {
+        // Both supported revisions require a 403 for a present, invalid Origin. The old opt-in
+        // toggle is gone (updated() removes it), so a value an upgraded hub still holds changes nothing.
+        given:
+        settingsMap.enforceOriginValidation = false
         mcpDriver.pushHeaders(['Origin': 'http://evil.example', 'Host': 'evil.example'])
         mcpDriver.pushBody([jsonrpc: '2.0', id: 420, method: 'tools/list', params: [:]])
 
         when:
         script.handleMcpRequest()
 
-        then: 'served normally -- no 403, and the request actually dispatched'
-        mcpDriver.lastRenderArgs.status == null
-        def response = mcpDriver.parseResponseJson()
-        response.id == 420
-        response.error == null
-        response.result.tools instanceof List
+        then:
+        mcpDriver.lastRenderArgs.status == 403
+        mcpDriver.parseResponseJson().error.message.contains('Extra Origin hostnames')
     }
 
-    def "the log-only mismatch is still reported at error level with both sides named"() {
-        // Log-only must not mean silent: the mismatch is the only trace, so it carries the offending
-        // origin, the allowed set, and the fact that enforcement is off.
+    def "the rejection is reported at error level with both sides named"() {
+        // The log is the operator's only trace of why a browser client got a 403, so it carries
+        // the offending origin, the allowed set, and where to add a legitimate host.
         given:
-        settingsMap.enforceOriginValidation = false
         seedDebugLogHistory([entries: [], config: [logLevel: 'debug', maxEntries: 100]])
         settingsMap.mcpLogLevel = 'debug'
         mcpDriver.pushHeaders(['Origin': 'http://evil.example'])
@@ -2218,28 +2494,13 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         when:
         script.handleMcpRequest()
 
-        then: 'served, and an error-level entry explains why it was not rejected'
-        mcpDriver.lastRenderArgs.status == null
-        // Match the MISMATCH line specifically. 'Origin' alone also matches the header-readability
-        // entry, which is how this originally picked up an info-level record and failed.
-        def entry = script.getDebugLogEntries().find { it.message?.contains('Origin MISMATCH') }
+        then:
+        mcpDriver.lastRenderArgs.status == 403
+        def entry = script.getDebugLogEntries().find { it.message?.contains('Origin REJECTED') }
         entry != null
         entry.level == 'error'
         entry.message.contains('evil.example')
-        entry.message.contains('enforceOriginValidation is off')
-    }
-
-    def "explicitly enabling enforcement restores the 403"() {
-        given:
-        settingsMap.enforceOriginValidation = true
-        mcpDriver.pushHeaders(['Origin': 'http://evil.example'])
-        mcpDriver.pushBody([jsonrpc: '2.0', id: 422, method: 'ping', params: [:]])
-
-        when:
-        script.handleMcpRequest()
-
-        then:
-        mcpDriver.lastRenderArgs.status == 403
+        entry.message.contains('additionalAllowedOrigins')
     }
 
     def "an absent Origin always passes -- server-to-server MCP clients never send one"() {
@@ -2256,8 +2517,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
     }
 
     def "the Origin check runs before the body is parsed -- a rebinding POST cannot reach dispatch"() {
-        given: 'enforcement ON, a bad Origin, AND a body whose read would throw'
-        settingsMap.enforceOriginValidation = true
+        given: 'a bad Origin AND a body whose read would throw'
         mcpDriver.pushHeaders(['Origin': 'http://evil.example'])
         mcpDriver.pushBodyThrowing(new RuntimeException('body must never be read'))
 

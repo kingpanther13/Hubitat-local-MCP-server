@@ -188,7 +188,7 @@ class RadioGatewaySpec extends ToolSpecBase {
     def "hub_call_zwave per-node action '#action' requires nodeId"() {
         when: script.toolCallZwave([action: action])
         then: thrown(IllegalArgumentException)
-        where: action << ['repair_node', 'node_refresh', 'node_rediscover', 'node_reinitialize', 'node_replace']
+        where: action << ['repair_node', 'node_refresh', 'node_rediscover', 'node_reinitialize', 'node_replace', 'node_ping']
     }
 
     def "hub_call_zwave exclusion_start is confirm-gated"() {
@@ -1276,7 +1276,7 @@ class RadioGatewaySpec extends ToolSpecBase {
         mcpDriver.parseInner(response).error.contains("includeChannelScan applies to radio 'zigbee' or an omitted radio.")
         hubGet.calls.isEmpty()
         runInMillisCalls.isEmpty()
-        !(atomicStateMap.mrtrRequests)
+        mrtrRecords().isEmpty()
 
         where:
         outer                   | radio
@@ -2288,6 +2288,81 @@ class RadioGatewaySpec extends ToolSpecBase {
     }
 
     // ---- Z-Wave legacy stack: failed_node_check and the includeStatus reads ----
+
+    private List stubPostForm(Closure reply) {
+        def posted = []
+        script.metaClass.hubInternalPostForm = { String path, Map body, int t = 420, boolean retry = false ->
+            posted << [path, body]; reply.call()
+        }
+        return posted
+    }
+
+    @spock.lang.Unroll
+    def "dispatch: hub_call_zwave node_ping POSTs the node on the legacy stack (useGateways=#useGateways, #label)"() {
+        given:
+        enableWrite()
+        settingsMap.useGateways = useGateways
+        hubGet.register('/hub/zwaveDetails/json') { p -> stack.call() }
+        def posted = stubPostForm { [status: 200, data: ''] }
+        Map args = [action: 'node_ping', nodeId: '7']
+
+        when:
+        def response = useGateways ?
+            mcpDriver.callTool('hub_manage_radio', [tool: 'hub_call_zwave', args: args]) : mcpDriver.callTool('hub_call_zwave', args)
+        def r = mcpDriver.parseInner(response)
+
+        then:
+        posted == [['/hub/zwave/pingNode', [zwaveNodeId: '7']]]
+        response.result.isError != true
+        r.success == true
+        r.nodeId == '7'
+        r.note.contains('does not say whether the node answered')
+
+        where:
+        useGateways | label              | stack
+        true        | 'legacy stack'     | { JsonOutput.toJson([zwaveJS: false]) }
+        false       | 'legacy stack'     | { JsonOutput.toJson([zwaveJS: false]) }
+        true        | 'unreadable stack' | { throw new FakeHttpException(500) }
+    }
+
+    def "hub_call_zwave node_ping is refused on Z-Wave JS before the request and names node_refresh"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/zwaveDetails/json') { p -> JsonOutput.toJson([enabled: true, zwaveJS: true]) }
+        def posted = stubPostForm { [status: 200, data: ''] }
+
+        when:
+        def r = script.toolCallZwave([action: 'node_ping', nodeId: '7'])
+
+        then:
+        posted.isEmpty()
+        r.success == false
+        r.error == 'node_ping needs the legacy Z-Wave stack; this hub runs Z-Wave JS.'
+        r.note.contains("action='node_refresh'")
+    }
+
+    @spock.lang.Unroll
+    def "hub_call_zwave node_ping reports #label as success:false"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub/zwaveDetails/json') { p -> JsonOutput.toJson([zwaveJS: false]) }
+        stubPostForm(reply)
+
+        when:
+        def r = script.toolCallZwave([action: 'node_ping', nodeId: '7'])
+
+        then:
+        r.success == false
+        r.error.contains(error)
+        r.note
+        !r.toString().contains('Login')
+
+        where:
+        label            | reply                                                            | error
+        'a refusal'      | { [status: 200, data: '{"success":false,"message":"no node"}'] } | 'no node'
+        'a login page'   | { [status: 200, data: '<html><body>Login</body></html>'] }       | 'it answered with a web page'
+        'a hub HTTP 500' | { throw new FakeHttpException(500) }                             | "Z-Wave action 'node_ping' failed: HTTP 500"
+    }
 
     private List stubRawGet(Closure reply) {
         def raw = []

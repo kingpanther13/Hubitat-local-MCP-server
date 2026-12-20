@@ -554,7 +554,7 @@ private Map _hubReadSnapshot(Map query, Map args, Map deviceRead) {
                 throw new IllegalArgumentException("Device access changed during this read; start a fresh call.")
             }
             if (!(current instanceof Map) && deviceRead.fresh != true) {
-                throw new IllegalArgumentException("Device read snapshot expired or was lost; start a fresh call.")
+                throw new IllegalArgumentException("Background read snapshot expired or was lost; start a fresh call.")
             }
         }
         // Returning a continuation reserves its snapshot through terminal replay.
@@ -664,8 +664,7 @@ def _runNativeLogFetchBody(Map job = [:]) {
             int bytes = text.getBytes("UTF-8").length
             int limit = _responseSizeLimitBytes()
             boolean fits = bytes <= limit
-            if (!fits) text = groovy.json.JsonOutput.toJson(
-                _responseTooLargeEnvelope(work.tool.toString(), bytes, limit))
+            if (!fits) text = groovy.json.JsonOutput.toJson(_responseTooLargeEnvelope(work.tool.toString(), bytes, limit, payload))
             // The hub's JSON parser sorts keys, so the leaf's top-level order (hub_get_rule's health first) is kept beside the text.
             result = [text: text, scope: work.scope, keys: fits && payload instanceof Map ? payload.keySet().collect { it.toString() } : null]
         } else {
@@ -2361,7 +2360,7 @@ def toolCallZwave(args) {
         def action = args.action?.toString()
         if (!action) throw new IllegalArgumentException("action is required. See hub_get_tool_guide for the full action list.")
         def nodeId = args.nodeId?.toString()?.trim()
-        def needsNode = action in ["repair_node", "node_refresh", "node_rediscover", "node_reinitialize", "node_remove", "node_replace"]
+        def needsNode = action in ["repair_node", "node_refresh", "node_rediscover", "node_reinitialize", "node_remove", "node_replace", "node_ping"]
         if (needsNode && !nodeId) {
             throw new IllegalArgumentException("nodeId is required for action '${action}'.")
         }
@@ -2532,11 +2531,24 @@ def toolCallZwave(args) {
                     resp = _radioPost("/mobileapi/zwave/smartstart/delete", groovy.json.JsonOutput.toJson([nodeDSK: args.nodeDsk.toString()]))
                     return [success: true, action: action, message: "SmartStart entry deleted.", response: resp]
                 case "failed_node_check":
-                    // Legacy stack only (Z-Wave JS answers 500). An unreadable stack still sends the request.
+                case "node_ping":
+                    // Legacy stack only (Z-Wave JS answers the check 500). An unreadable stack still sends the request.
                     def stack = _radioGetSafe("/hub/zwaveDetails/json")
                     if (stack instanceof Map && stack.zwaveJS == true) {
-                        return [success: false, action: action, error: "failed_node_check needs the legacy Z-Wave stack; this hub runs Z-Wave JS.",
-                                note: "On Z-Wave JS read each node's state with hub_get_radio_details(radio='zwave', nodeId=N) (nodeState)."]
+                        return [success: false, action: action, error: "${action} needs the legacy Z-Wave stack; this hub runs Z-Wave JS.",
+                                note: action == "node_ping" ? "On Z-Wave JS use action='node_refresh' with the same nodeId." : "On Z-Wave JS read each node's state with hub_get_radio_details(radio='zwave', nodeId=N) (nodeState)."]
+                    }
+                    if (action == "node_ping") {
+                        resp = _radioPost("/hub/zwave/pingNode", [zwaveNodeId: nodeId])
+                        // A web page is a login or error page, not the hub's answer; never hand it back.
+                        boolean page = resp instanceof String && resp =~ /<[^>]+>/
+                        if (page || (resp instanceof Map && (resp.success == false || resp.error))) {
+                            return [success: false, action: action, nodeId: nodeId,
+                                    error: "The hub did not accept the ping: ${page ? 'it answered with a web page' : _radioReason(resp)}",
+                                    note: "Check the nodeId, that the Z-Wave radio is enabled and that Hub Security credentials are set."]
+                        }
+                        return [success: true, action: action, nodeId: nodeId, message: "Ping requested for node ${nodeId}.",
+                                note: "This does not say whether the node answered: read it again in hub_get_radio_details(radio='zwave').", response: resp]
                     }
                     // The legacy hub answers with a redirect to its Z-Wave page and no body; a 4xx/5xx throws.
                     // A redirect elsewhere, or a 2xx page (a followed redirect to the login page), is not that answer.
@@ -2559,7 +2571,7 @@ def toolCallZwave(args) {
         } catch (Exception e) {
             mcpLogError("hub-admin", "hub_call_zwave action '${action}' failed", e)
             def zwJsOnly = action in ["reinterview", "link_test_start", "link_test_stop", "cc_command", "local_backup_create", "local_backup_download", "local_backup_import", "local_backup_keys"]
-            def note = action == "failed_node_check" ? "failed_node_check needs the legacy Z-Wave stack with the radio enabled: check hub_get_radio_details(radio='zwave')." :
+            def note = action in ["failed_node_check", "node_ping"] ? "${action} needs the legacy Z-Wave stack with the radio enabled: check hub_get_radio_details(radio='zwave')." :
                 "Check Hub Security credentials and that the radio is enabled."
             if (zwJsOnly) {
                 def details = _radioGetSafe("/hub/zwaveDetails/json")
@@ -3460,7 +3472,7 @@ def _getAllToolDefinitions_partDiagnostics() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    action: [type: "string", enum: ["repair_start", "repair_cancel", "repair_node", "inclusion_start", "inclusion_stop", "grant_keys", "grant_code", "exclusion_start", "exclusion_stop", "node_refresh", "node_rediscover", "node_reinitialize", "refresh_stats", "node_replace", "node_replace_stop", "node_remove", "antenna_test_start", "antenna_test_continue", "smartstart_delete", "reinterview", "link_test_start", "link_test_stop", "cc_command", "local_backup_create", "local_backup_download", "local_backup_import", "local_backup_keys", "failed_node_check"], description: "The Z-Wave operation.[[FLAT_TRIM]] reinterview, link_test_*, cc_command and local_backup_* need the Z-Wave JS stack; failed_node_check needs the legacy stack.[[/FLAT_TRIM]]"],
+                    action: [type: "string", enum: ["repair_start", "repair_cancel", "repair_node", "inclusion_start", "inclusion_stop", "grant_keys", "grant_code", "exclusion_start", "exclusion_stop", "node_refresh", "node_rediscover", "node_reinitialize", "refresh_stats", "node_replace", "node_replace_stop", "node_remove", "antenna_test_start", "antenna_test_continue", "smartstart_delete", "reinterview", "link_test_start", "link_test_stop", "cc_command", "local_backup_create", "local_backup_download", "local_backup_import", "local_backup_keys", "failed_node_check", "node_ping"], description: "The Z-Wave operation.[[FLAT_TRIM]] reinterview, link_test_*, cc_command and local_backup_* need the Z-Wave JS stack; failed_node_check and node_ping need the legacy stack.[[/FLAT_TRIM]]"],
                     nodeId: [type: "string", description: "Z-Wave node id for the per-node actions."],
                     securityKeys: [type: "object", description: "grant_keys: S2 grant booleans; local_backup_keys: the network keys as hex.[[FLAT_TRIM]] grant_keys e.g. {S2Authenticated:true}; local_backup_keys {S0_Legacy, S2_Unauthenticated, S2_Authenticated, S2_AccessControl, longRange: {S2_Authenticated, S2_AccessControl}}.[[/FLAT_TRIM]]"],
                     securityCode: [type: "object", description: "grant_code only: S2 DSK, e.g. {accept:true, securityCode:'12345'}."],
@@ -3632,4 +3644,39 @@ def _toolDisplayMeta_partDiagnostics() {
         hub_list_captured_states: [title: "List Captured States", summary: "List saved device state snapshots."],
         hub_delete_captured_state: [title: "Delete Captured State", summary: "Delete one or all captured device state snapshots."]
     ]
+}
+
+// Returned in place of the real result when the size guard trips. A write has already run by then, so the cut result's
+// outcome survives (success, partial, isError, rejoined, the batch counts, stoppedEarly, outcomeUnknown) with as much
+// of its detail as still fits: the texts, errors, and a command's waitFor, failedDeviceIds and remainingCommands. Past
+// the limit, errors becomes errorCount first, then the longest detail goes.
+def _responseTooLargeEnvelope(String toolName, int actualBytes, int limitBytes, result, rpcId = 0) {
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        Map envelope = [responseTooLarge: true, truncated: true, estimatedBytes: actualBytes, sizeLimitBytes: limitBytes, tool: _externalToolName(toolName)]
+        String suggestion = _responseTooLargeSuggestion(toolName)
+        if (!(result instanceof Map)) return envelope + [suggestion: suggestion]
+        Map cut = result as Map
+        ["success", "partial"].each { if (cut.get(it) instanceof Boolean) envelope.put(it, cut.get(it)) }
+        ["createdCount", "sentCount", "failedCount"].each { if (cut.get(it) instanceof Number) envelope.put(it, cut.get(it)) }
+        ["isError", "rejoined", "stoppedEarly", "outcomeUnknown"].each { if (cut.get(it) == true) envelope.put(it, true) }
+        Map reason = [:]
+        ["status", "error", "message", "note", "stateError"].each { if (cut.get(it) instanceof CharSequence) reason.put(it, cut.get(it).toString()) }
+        ["errors", "failedDeviceIds", "remainingCommands"].each { if (cut.get(it) instanceof List) reason.put(it, cut.get(it)) }
+        // finalValue can be the long value itself; converged must outlive it.
+        if (cut.waitFor instanceof Map) reason.waitFor = cut.waitFor.findAll { groovy.json.JsonOutput.toJson(it.value).length() <= 1000 }
+        while (reason && !_responseFitsSizeLimits(envelope + reason + [suggestion: suggestion], rpcId)) {
+            if (reason.remove("errors") != null) envelope.errorCount = (cut.errors as List).size()
+            else reason.remove(reason.max { it.value.toString().length() }.key)
+        }
+        return envelope + reason + [suggestion: suggestion]
+    }.call(null)
+}
+
+// The whole JSON-RPC response, and that response escaped once more as the cloud relay carries it. A background read has
+// no request id, so it measures with 0.
+private boolean _responseFitsSizeLimits(Map content, rpcId) {
+    String wire = groovy.json.JsonOutput.toJson(jsonRpcResult(rpcId, [content: [[type: "text", text: groovy.json.JsonOutput.toJson(content)]], isError: true]))
+    return wire.getBytes("UTF-8").length <= _responseSizeLimitBytes() &&
+        groovy.json.JsonOutput.toJson(wire).getBytes("UTF-8").length <= _relayMessageLimitBytes()
 }

@@ -22,8 +22,7 @@ class NativeAppRestorationSpec extends ToolSpecBase {
         script.getAllToolDefinitions().count { it.name == 'hub_set_rule' } == 1
         script.getGatewayConfig().hub_manage_native_rules_and_apps.tools.contains('hub_set_native_app')
         script._guideSectionForTool('hub_set_native_app') == 'set_native_app_reference'
-        script._mrtrWriteTools().contains('hub_set_native_app')
-        script._mrtrDetachedWorkerTools().contains('hub_set_native_app')
+        script._mrtrBackgroundWrite('hub_set_native_app', [:])
         !script._budgetAwareTools().contains('hub_set_native_app')
         !script.getReadOnlyToolNames().contains('hub_set_native_app')
         !script.getIdempotentWriteToolNames().contains('hub_set_native_app')

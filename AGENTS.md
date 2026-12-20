@@ -16,15 +16,15 @@ When you are unsure about anything (what a request or a rule means, whether a la
 ## Commands
 
 ```bash
-./gradlew test                                                      # Spock suite
-./gradlew test --tests "<spec>"                                     # one spec
-./gradlew -p ci/groovy2x-spock test -PharnessStrictMetaClass=true   # Groovy 2.5 lane
-./gradlew -p ci/groovy24-parse parse24                              # hub Groovy 2.4 parse, sandbox-allowlist and size guard
-python tests/sandbox_lint.py                                        # Groovy sandbox lint
-pytest tests/ .github/scripts/release_bump.py --doctest-modules     # Python tests
+./gradlew test  # Spock suite
+./gradlew test --tests "<spec>"  # one spec
+./gradlew -p ci/groovy2x-spock test -PharnessStrictMetaClass=true  # Groovy 2.5 lane
+./gradlew -p ci/groovy24-parse parse24  # hub Groovy 2.4 parse, sandbox-allowlist and size guard
+python tests/sandbox_lint.py  # Groovy sandbox lint
+pytest tests/ .github/scripts/release_bump.py --doctest-modules  # Python tests
 ruff check .
-python tools/build-tool-guide.py                                    # regenerate TOOL_GUIDE.md
-python tools/build-release-app.py                                   # build the two shipped files into dist/
+python tools/build-tool-guide.py  # regenerate TOOL_GUIDE.md
+python tools/build-release-app.py  # build the two shipped files into dist/
 ```
 
 Run the ones your change touches before pushing, or rely on the matching CI lanes. Gradle needs JDK 17 or newer.
@@ -44,12 +44,13 @@ Run the ones your change touches before pushing, or rely on the matching CI lane
 - Read from the hub instead of hand-writing. Accepted types, option lists, control and button catalogs and thresholds come from what the hub returns. Hand-written data that can go stale is allowed only when the hub returns nothing usable, and the PR says why. Instructions in the tool guide are fine; hand-written schemas and catalogs are not.
 - A tool does its own job. A caller should not need a second tool to get a schema or to read what a result left out. Workflows that really need several tools are fine.
 - Several clients may connect, each with its own token and permissions, but only one client making calls at a time is supported. Do not write code for two clients calling at once, and do not treat a problem that needs that as a defect.
-- One client may send reads in parallel. Writes are sent one at a time: say so in the tool description and guide. Do not add locks, retries or read-backs to protect a write from another writer, in the hub UI or elsewhere.
+- A client makes its tool calls one at a time: say so in the guide. Parallel calls are not officially supported and not blocked, and a result that is wrong only because two calls overlapped is not a defect (`hub_get_info` failing during a long write is one). A tool may read and write in one call. Do not add locks, retries or read-backs for overlapping calls or for another writer, in the hub UI or elsewhere.
 - A result that claims success for a write that did not land is a bug. Refuse the call, or read from the hub what it accepts.
 - A write that changes another app refuses when that app is on the Protected apps list, and no `force` argument overrides it.
 - Measure a size budget the way the client receives the response: the whole envelope with escaping counted. An optional extra (history, details) never costs the main value.
 - Only the current stable Hubitat firmware is supported. Do not add version checks, fallbacks or alternate paths for older firmware. A beta-firmware feature is welcome when current stable keeps a working path. An existing older-firmware fallback that makes a new test or tool fail is removed, not fixed.
-- `hubitat-mcp-rule.groovy` and the `custom_*` tools are a legacy engine. Bug fixes are accepted; new features go to the native Rule Machine tools. Do not add e2e or BAT coverage for it. Its version header is frozen.
+- `hubitat-mcp-rule.groovy` and the `custom_*` tools are a frozen legacy engine: treat it as off. Change it only for a bug a user reports; new work goes to the native Rule Machine tools. No new e2e or BAT coverage. Its version header is frozen.
+- Only MCP 2026-07-28 and 2025-11-25 are supported. Every modern tool call continues through `requestState` with no registration; legacy continuation is frozen ([rules](docs/agents/mcp-protocol.md#legacy-compatibility-is-frozen)).
 
 ## Tools
 

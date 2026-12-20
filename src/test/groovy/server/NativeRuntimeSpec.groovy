@@ -3,6 +3,7 @@ package server
 import support.ToolSpecBase
 import support.TestLocation
 import spock.lang.Shared
+import spock.lang.Unroll
 
 class NativeRuntimeSpec extends ToolSpecBase {
     @Shared TestLocation sharedLocation = new TestLocation()
@@ -232,6 +233,25 @@ class NativeRuntimeSpec extends ToolSpecBase {
         then:
         thrown(IllegalArgumentException)
         calls.empty
+    }
+
+    @Unroll
+    def 'a #type input takes any value although Rule Machine leaves a Boolean options list on it'() {
+        expect:
+        script._nrValidateInput([name: 'varValue', type: type, multiple: false] + options, value) == null
+
+        where:
+        type       | value   | options
+        'number'   | 5       | [options: ['true', 'false']]
+        'textarea' | 'hello' | [optionKeys: ['true', 'false']]
+    }
+
+    def 'an enum input still refuses a value outside its options'() {
+        when:
+        script._nrValidateInput([name: 'varValue', type: 'enum', multiple: false, optionKeys: ['true', 'false']], 'hello')
+        then:
+        def error = thrown(IllegalArgumentException)
+        error.message == 'Invalid native choice for varValue'
     }
 
     def 'all settings validate before the first update'() {

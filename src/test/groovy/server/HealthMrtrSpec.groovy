@@ -122,7 +122,7 @@ class HealthMrtrSpec extends ToolSpecBase {
         mcpDriver.parseInner(replay) == payload
         hubGet.calls*.path.sort() == ['/hub/advanced/blinkLED', '/hub/networkTest/ping/gateway',
             '/hub/networkTest/traceroute/8.8.8.8']
-        !JsonOutput.toJson(atomicStateMap.mrtrRequests).contains('original route')
+        !JsonOutput.toJson(mrtrRecords()).contains('original route')
         !JsonOutput.toJson(payload).contains('readSnapshotFetchedAt')
         script._activeWrites().empty
 
@@ -285,7 +285,7 @@ class HealthMrtrSpec extends ToolSpecBase {
 
         then:
         complete.result.resultType == 'complete'
-        atomicStateMap.mrtrRequests[token].expiresAt == fetchedAt + 30000L
+        mrtrRecords()[token].expiresAt == fetchedAt + 30000L
 
         when:
         clock.set(fetchedAt + 30001L)
@@ -312,7 +312,7 @@ class HealthMrtrSpec extends ToolSpecBase {
         changed.error.code == -32602
         lost.error == null
         lost.result.isError == true
-        mcpDriver.parseInner(lost).error.contains('snapshot expired or was lost')
+        mcpDriver.parseInner(lost).error.contains('Background read snapshot expired or was lost')
         hubGet.calls.empty
     }
 
@@ -358,10 +358,10 @@ class HealthMrtrSpec extends ToolSpecBase {
         RADIO                  | 'LAN'
     }
 
-    // A one-response tools/call: the modern era through scan(), a legacy era (null = headerless) directly.
+    // A one-response tools/call: the modern era through scan(), the legacy era directly.
     private Map oneCall(String version, Map args, String outer = RADIO) {
         if (version == '2026-07-28') return scan(null, outer, args)
-        if (version != null) mcpDriver.pushHeaders(['MCP-Protocol-Version': version])
+        mcpDriver.pushHeaders(['MCP-Protocol-Version': version])
         mcpDriver.pushBody([jsonrpc: '2.0', id: ++mcpDriver.lastSentId, method: 'tools/call',
             params: [name: outer, arguments: outer == RADIO ? args : [tool: RADIO, args: args]]])
         script.handleMcpRequest()
@@ -390,18 +390,16 @@ class HealthMrtrSpec extends ToolSpecBase {
         hubGet.calls*.path.count(SCAN_PATH) == scans
         scanTimeouts == (scans ? [90] : [])
         runInMillisCalls.empty
-        // Eligibility needs the scan and a transport budget; a legacy-era request is still served inline.
-        script._mrtrEligibleCall('hub_read_diagnostics', RADIO, [tool: RADIO, args: args]) == (scans == 1 && cloud && relayBudgetMs > 0)
         script._deviceSnapshotRead(RADIO, args) == (scans == 1)
 
         where:
         label                      | cloud | relayBudgetMs | version      | args                                         | scans
         'LAN without lanBudgetMs'  | false | 6000          | '2026-07-28' | SCAN                                         | 1
-        'LAN legacy headerless'    | false | 6000          | null         | SCAN                                         | 1
+        'LAN legacy'               | false | 6000          | '2025-11-25' | SCAN                                         | 1
         'no includeChannelScan'    | true  | 6000          | '2026-07-28' | [radio: 'zigbee']                            | 0
         'includeChannelScan false' | true  | 6000          | '2026-07-28' | [radio: 'zigbee', includeChannelScan: false] | 0
         'Z-Wave over cloud'        | true  | 6000          | '2026-07-28' | [radio: 'zwave']                             | 0
-        'Thread over cloud legacy' | true  | 6000          | null         | [radio: 'Thread']                            | 0
+        'Thread over cloud legacy' | true  | 6000          | '2025-11-25' | [radio: 'Thread']                            | 0
     }
 
     // Only a Zigbee or omitted radio takes a scan: any other radio is refused inline, before a requestState is reserved.
@@ -415,14 +413,13 @@ class HealthMrtrSpec extends ToolSpecBase {
         mcpDriver.parseInner(response).error.contains("includeChannelScan applies to radio 'zigbee' or an omitted radio.")
         hubGet.calls.empty
         runInMillisCalls.empty
-        !(atomicStateMap.mrtrRequests instanceof Map) || (atomicStateMap.mrtrRequests as Map).isEmpty()
-        !script._mrtrEligibleCall(outer, RADIO, outer == RADIO ? args : [tool: RADIO, args: args])
+        mrtrRecords().isEmpty()
 
         where:
         label                    | version      | args                                         | outer
-        'Z-Wave, legacy'         | null         | [radio: 'zwave', includeChannelScan: true]   | RADIO
+        'Z-Wave, legacy'         | '2025-11-25' | [radio: 'zwave', includeChannelScan: true]   | RADIO
         'capitalised Z-Wave'     | '2026-07-28' | [radio: 'ZWave', includeChannelScan: true]   | RADIO
-        'Thread, legacy'         | null         | [radio: 'Thread', includeChannelScan: true]  | 'hub_read_diagnostics'
+        'Thread, legacy'         | '2025-11-25' | [radio: 'Thread', includeChannelScan: true]  | 'hub_read_diagnostics'
         'Thread, modern'         | '2026-07-28' | [radio: 'thread', includeChannelScan: true]  | 'hub_manage_radio'
         'Matter, modern'         | '2026-07-28' | [radio: 'MATTER', includeChannelScan: true]  | RADIO
     }
@@ -444,13 +441,11 @@ class HealthMrtrSpec extends ToolSpecBase {
         where:
         label                | relayBudgetMs | version      | args                       | outer
         'no relay budget'    | 0             | '2026-07-28' | SCAN                       | RADIO
-        'legacy headerless'  | 6000          | null         | SCAN                       | RADIO
         'legacy 2025-11-25'  | 6000          | '2025-11-25' | SCAN                       | RADIO
-        'omitted radio'      | 6000          | null         | [includeChannelScan: true] | RADIO
+        'omitted radio'      | 6000          | '2025-11-25' | [includeChannelScan: true] | RADIO
         'no relay budget'    | 0             | '2026-07-28' | SCAN                       | 'hub_read_diagnostics'
-        'legacy headerless'  | 6000          | null         | SCAN                       | 'hub_manage_radio'
         'legacy 2025-11-25'  | 6000          | '2025-11-25' | SCAN                       | 'hub_manage_diagnostics'
-        'omitted radio'      | 6000          | null         | [includeChannelScan: true] | 'hub_read_diagnostics'
+        'omitted radio'      | 6000          | '2025-11-25' | [includeChannelScan: true] | 'hub_read_diagnostics'
     }
 
     // A budgeted modern call takes the background path; the worker's validation refusal still comes back.
@@ -469,28 +464,22 @@ class HealthMrtrSpec extends ToolSpecBase {
         mcpDriver.parseInner(response).error.contains("radio must be 'zwave', 'zigbee', 'matter', or 'thread'")
         !hubGet.calls*.path.contains(SCAN_PATH)
         scanTimeouts.empty
-        !(atomicStateMap.mrtrRequests instanceof Map) || (atomicStateMap.mrtrRequests as Map).isEmpty()
+        mrtrRecords().isEmpty()
     }
 
-    // The scan reserves its requestState before it starts; a start that fails hands that record back.
-    def 'a channel scan whose start fails after its requestState is reserved returns the error and keeps no record'() {
+    def 'a channel scan that cannot be scheduled returns the error and keeps no record'() {
         given:
-        List recordsAtStart = []
-        RUN_IN_MILLIS_OVERRIDE.set({ List scheduled ->
-            recordsAtStart << ((atomicStateMap.mrtrRequests ?: [:]) as Map).size()
-            throw new IllegalStateException('scheduler unavailable')
-        })
+        RUN_IN_MILLIS_OVERRIDE.set({ List scheduled -> throw new IllegalStateException('scheduler unavailable') })
 
         when:
         def response = scan()
 
-        then: 'the record was held when the scan tried to start'
-        recordsAtStart == [1]
+        then:
         response.result.isError == true
         response.result.requestState == null
         mcpDriver.parseInner(response).error != null
         hubGet.calls.empty
-        !(atomicStateMap.mrtrRequests instanceof Map) || (atomicStateMap.mrtrRequests as Map).isEmpty()
+        mrtrRecords().isEmpty()
     }
 
     // A worker fault is named by tool and exception class only; its text can quote what the read fetched.
@@ -529,21 +518,20 @@ class HealthMrtrSpec extends ToolSpecBase {
         runInMillisCalls.size() == 1
         hubGet.calls*.path.count(SCAN_PATH) == 1
 
-        and: 'the requestState reserved ahead of the scan is dropped once it answers inline'
-        !(atomicStateMap.mrtrRequests instanceof Map) || (atomicStateMap.mrtrRequests as Map).isEmpty()
+        and: 'a scan that answers inline reserves no requestState'
+        mrtrRecords().isEmpty()
     }
 
-    def 'a channel scan with every read requestState record active is refused before any scan starts'() {
+    def 'a channel scan with every read requestState record active is refused and says it was already started'() {
         given:
         long at = clock.get()
         def pool = [:]
         (1..(script._mrtrMaxReadRecords() as Integer)).each {
-            pool["mrtr-read-${it}".toString()] = [schemaVersion: 1, status: 'active', outerTool: 'hub_get_logs',
+            pool["mrtr-read-${it}".toString()] = [schemaVersion: 1, status: 'active', read: true, outerTool: 'hub_get_logs',
                 leafTool: 'hub_get_logs', argDigest: "d-${it}".toString(), startedAt: at - it, updatedAt: at - it,
                 expiresAt: at + 600000L, rounds: 1, generation: 1]
         }
-        atomicStateMap.mrtrRequests = pool
-        script._writeStateCacheInvalidate()
+        seedMrtrRecords(pool)
 
         when:
         def response = scan()
@@ -553,10 +541,10 @@ class HealthMrtrSpec extends ToolSpecBase {
         response.result.isError == true
         response.result.requestState == null
         payload.status == 'request_state_capacity'
-        payload.note == "All 8 retained read requestState records are active, so no channel scan was started. Let an existing read finish or expire, then call again."
-        runInMillisCalls.empty
+        payload.note == "All 8 retained read requestState records are active. This read was started in the background, but its result cannot be handed back. Let an existing read finish or expire, then call again."
+        runInMillisCalls.size() == 1
         hubGet.calls.empty
-        (atomicStateMap.mrtrRequests as Map).keySet() == pool.keySet()
+        mrtrRecords().keySet() == pool.keySet()
     }
 
     def 'a channel scan still running after 20 s of continuation legs is returned complete by the next leg'() {
@@ -758,7 +746,7 @@ class HealthMrtrSpec extends ToolSpecBase {
         then:
         changed.result == null
         changed.error.code == -32602
-        changed.error.message == 'Invalid params: requestState is not valid for this tool call.'
+        changed.error.message == 'Invalid params: requestState does not match this tool and its original arguments'
         hubGet.calls.empty
         runInMillisCalls.size() == 1
 

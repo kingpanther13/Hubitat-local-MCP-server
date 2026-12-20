@@ -74,7 +74,7 @@ PRs authored by `dependabot[bot]` or `renovate[bot]` are automatic dependency up
 
 ## Custom review checks
 
-A mismatch found by one of the checks below is a finding like any other (see [Review state](#review-state)). Checks 3, 4 and 7 are judgement calls: say what in the diff led you to the finding, so the author can show where you misread it.
+A mismatch found by one of the checks below is a finding like any other (see [Review state](#review-state)). Checks 3, 4, 7 and 8 are judgement calls: say what in the diff led you to the finding, so the author can show where you misread it.
 
 ### 1. Release Notes section presence
 
@@ -143,6 +143,14 @@ Generally a PR closes its issue (`AGENTS.md` § One issue, one PR). Read the lin
 
 Judge a PR in a stack together with the rest of its stack, not against the whole issue on its own. Name the item you believe is missing.
 
+### 8. No new hand-written handling of what the hub returns
+
+Flag any new pattern, list or copied string that recognises or rewrites what the hub or an app returns (`AGENTS.md` § Design principles). Examples: a regex over page or label HTML, a list of tag, setting or attribute names, or a copy of an app's own text such as a status marker. Ask the PR to show that the hub offers nothing that does the job: a native method, a returned field, or the app's output used as it comes. A finding that says a native route exists names it and what it returns. When none exists, the PR body says why.
+
+- This covers code a review asks for too: before you ask for a pattern, check for a native route yourself.
+- An existing piece of this kind that the change touches is a finding under the Boy Scout rule.
+- Not a finding: a pattern over text the server builds itself, or over input it validates.
+
 ## What not to raise
 
 Each bullet below is a settled project decision. Do not raise a finding that only restates it. Each is scoped: outside that scope, review normally, and a real bug is still a real bug. If you believe a case below does happen, name the hub response or tool call that triggers it so the author can reproduce it live.
@@ -150,7 +158,7 @@ Each bullet below is a settled project decision. Do not raise a finding that onl
 ### Concurrency and timing
 
 - Several clients may connect, each with its own token, but only one client making calls at a time is supported. Do not raise a finding whose trigger needs two clients calling at once.
-- The served guide tells a client to make its tool calls one at a time, and bulk arrays (`installs[]`, `updates[]` and the like) run their entries in order. The guards the code already has for one client's overlapping calls (the concurrent-write cap, a tool's own busy flag) are the intended protection. When a finding needs two tool calls to overlap, do not ask for more locks, busy flags, per-item reservations, serialization, retries, or "did it really save" read-backs. Still raise a wrong result that a single call, sent on its own, can produce, and a change that breaks one of the existing guards.
+- The served guide tells a client to make its tool calls one at a time. Parallel calls are not officially supported and not blocked, and a result that is wrong only because two calls overlapped is not a defect, except `hub_get_info` failing while a long write is running. Bulk arrays (`installs[]`, `updates[]` and the like) run their entries in order. The guards the code already has for one client's overlapping calls (the concurrent-write cap, a tool's own busy flag) are the intended protection. When a finding needs two tool calls to overlap, do not ask for more locks, busy flags, per-item reservations, serialization, retries, or "did it really save" read-backs. Still raise a wrong result that a single call, sent on its own, can produce, and a change that breaks one of the existing guards.
 - A second writer (someone in the hub UI, or another client) changing an object between two reads inside one call, or between a read and its save, is not guarded in code. Where it matters, the served guide says so (a dashboard update overwrites a change made on the Dashboards page in between). Do not ask for a guard. A tool that has such a check today is an exception, not a precedent: do not cite it to ask for the same elsewhere.
 - A non-static `@Field` holds one execution's value and is not shared between requests, so it is not a cross-request race. A `static` `@Field` is shared; races on those are in scope.
 - The server's hub reads go to the hub's own `127.0.0.1:8080`. Do not ask for guards against a second local read in the same call failing after the first succeeded; if the hub's web stack fails mid-call, the call fails anyway.
@@ -174,7 +182,7 @@ Each bullet below is a settled project decision. Do not raise a finding that onl
 
 - Renamed or merged tools, parameters and result keys ship with no aliases or migration shims, and a per-tool override saved under a retired tool name is not carried over. A rename is not a breaking change: clients refresh their tool list, and the AI reading the result adapts. Do check that the release notes name the replacement (check 1).
 - Only current stable firmware is supported (check 5), and only Rule Machine 5.1. Older Rule Machine versions are deprecated and not supported. Do not cite an older Rule Machine or Visual Rules Builder version in a finding, and do not ask for handling, fallbacks, backups or BAT grading branches for one.
-- `hubitat-mcp-rule.groovy` and the `custom_*` tools are a legacy engine: bug fixes only, no new features, no new E2E or BAT coverage. Do not ask for new behaviour or tests there, or for new code that handles interplay with it; suggest the native Rule Machine side instead.
+- `hubitat-mcp-rule.groovy` and the `custom_*` tools are a frozen legacy engine, treated as off: changes only for a bug a user reports, no new features, no new E2E or BAT coverage. Do not ask for new behaviour or tests there, or for new code that handles interplay with it; suggest the native Rule Machine side instead.
 - Do not ask for `outputSchema` or `structuredContent`; the project does not use them.
 - When the PR body says the PR supersedes or folds in other work, or a `Closes` link is intentional, treat that scope as approved. Do not ask to split it out, and do not ask for a large PR to be split into smaller ones: one larger diff is preferred to several PRs.
 
