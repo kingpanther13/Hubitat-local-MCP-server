@@ -2570,8 +2570,7 @@ class ToolHubVariablesSpec extends ToolSpecBase {
         'time'     | '9999-99-99T08:15:00.000-0500'
     }
 
-    // Unverified shape: no linked variable has been captured live; linked/sourceName follow the page row's field names.
-    def "hub_get_variable names the source hub of a Hub Mesh linked variable (unverified shape)"() {
+    def "hub_get_variable names the source hub of a Hub Mesh linked variable"() {
         given:
         script.metaClass.getGlobalVar = { String n -> [name: n, type: 'integer', value: 4, deviceId: null, attribute: null] }
         modelRows['T on Peer'] = modelRow('T on Peer', [linked: true, sourceName: 'Peer', sourceIp: '192.0.2.7'])

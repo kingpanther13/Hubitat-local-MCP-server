@@ -428,6 +428,17 @@ private Map _hubVarsGoneFailure(String name) {
     return failure
 }
 
+// A linked variable's row has no sourceIp while its source hub is unreachable. The hub still takes a write then,
+// and puts the source's value back when that hub returns.
+private boolean _hubVarSourceGone(Map row) { return row.linked == true && !row.sourceIp }
+
+private Map _hubVarsSourceGoneFailure(String name) {
+    Map failure = _hubVarsFailureWithNote("hub_set_variable", "'${name}' is a linked variable and this hub cannot reach its source hub, so nothing was written: the source's value would replace it.",
+        "Nothing was changed. Retry when hub_get_hub_mesh localLinkedHubVariables[] shows hubAvailable true for it.")
+    failure.name = name
+    return failure
+}
+
 def toolCreateVariable(args) {
     args = args ?: [:]
     requireDestructiveConfirm(args.confirm)
@@ -1053,6 +1064,7 @@ private Map _incrementHubVariable(String name, increment) {
         try { row = _hubVarsCurrentRow(name) }
         catch (Exception e) { return _hubVarsNativeFailure("hub_set_variable", _hubVarsModelError(e), true) }
         if (row == null) return _hubVarsGoneFailure(name)
+        if (_hubVarSourceGone(row)) return _hubVarsSourceGoneFailure(name)
         String before = row.value?.toString()
         String setFirst = "Nothing was changed. Set a number with value first, then increment."
         if (before == null) return _hubVarsFailureWithNote("hub_set_variable", "'${name}' holds no value, so nothing was added.", setFirst)
@@ -1483,6 +1495,7 @@ private Map _setHubVariableValue(String name, hubVar, value) {
     try { row = _hubVarsCurrentRow(name) }
     catch (Exception e) { return _hubVarsNativeFailure("hub_set_variable", _hubVarsModelError(e), true) }
     if (row == null) return _hubVarsGoneFailure(name)
+    if (_hubVarSourceGone(row)) return _hubVarsSourceGoneFailure(name)
     // The DateTime kind comes from the same read as expectedValue, so a kind changed after this read fails with 409.
     if (type == "datetime") {
         Map dt = _dateTimeForKind(name, value, row.value)

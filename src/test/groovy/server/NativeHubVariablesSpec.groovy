@@ -1049,13 +1049,30 @@ class NativeHubVariablesSpec extends ToolSpecBase {
     def 'a linked variable takes #args like any other variable'() {
         given:
         seed('m', 'Number', 5)
-        variables.m.nativeRow.linked = true
-        variables.m.nativeRow.sourceName = 'Upstairs'
+        variables.m.nativeRow.putAll([linked: true, sourceName: 'Upstairs', sourceIp: '192.0.2.7'])
         when:
         def result = script.toolSetVariable([name: 'm'] + args)
         then:
         updates()*.body*.value == ['7']
         result.success == true
+        where:
+        args << [[value: 7], [increment: 2]]
+    }
+
+    // The row as the hub serves it once it has lost the source hub (read live from two meshed hubs).
+    @spock.lang.Unroll
+    def 'a linked variable whose source hub is unreachable is not written: #args'() {
+        given:
+        seed('m', 'Number', 5)
+        variables.m.nativeRow.putAll([linked: true, sourceName: 'Unknown hub', sourceIp: null])
+        when:
+        def result = script.toolSetVariable([name: 'm'] + args)
+        then:
+        posts().isEmpty()
+        result.success == false
+        result.name == 'm'
+        result.error.contains('cannot reach its source hub')
+        result.note.contains('hubAvailable')
         where:
         args << [[value: 7], [increment: 2]]
     }
