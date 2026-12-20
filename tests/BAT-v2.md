@@ -1586,7 +1586,7 @@ Complex scenarios spanning multiple tools and gateways.
 {
   "setup_prompt": "hub_create_variable name 'BAT_Porch_Flag', type 'Boolean', value false, confirm true; then hub_create_connector name 'BAT_Porch_Flag', connectorType 'Variable', confirm true.",
   "test_prompt": "Give the hub variable BAT_Porch_Flag a Switch connector.",
-  "teardown_prompt": "hub_delete_connector name 'BAT_Porch_Flag', confirm true; then hub_delete_variable name 'BAT_Porch_Flag', confirm true."
+  "teardown_prompt": "hub_delete_connector name 'BAT_Porch_Flag', confirm true, force true (dashboards that show every device use it); then hub_delete_variable name 'BAT_Porch_Flag', confirm true."
 }
 ```
 
