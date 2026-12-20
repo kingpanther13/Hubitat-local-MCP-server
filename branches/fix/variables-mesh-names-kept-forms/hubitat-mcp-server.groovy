@@ -9501,23 +9501,32 @@ private _validateCoordinate(String key, Map args, Number lo, Number hi) {
     args.put(key, v)
     return v
 }
-private List _meshRefreshIntervals() {
-    return [0, 120, 300, 3600]
+private String _meshNoToken() { "No token defined yet" }
+private Boolean _meshAlwaysFetch() {
+    return { wrapped ->
+        try {
+            String answer = hubInternalGet("/hub/advanced/isHubMeshAlwaysFetchOnFullRefreshEnabled", null, 10)?.toString()?.trim()
+            if (!(answer in ["true", "false"])) mcpLog("warn", "hub-admin", "The always-fetch switch answered neither true nor false: ${answer?.take(100)}")
+            return ["true": true, "false": false].get(answer)
+        } catch (Exception e) {
+            mcpLog("warn", "hub-admin", "Could not read the always-fetch switch: ${e.message}")
+            return null
+        }
+    }.call(null)
 }
 private String _meshFollowUp(List applied) {
-    String note = ""
-    if ("enabled" in applied) {
-        note += " Enabling/disabling Hub Mesh requires a hub REBOOT to take effect " +
-                "(hub_reboot in hub_manage_destructive_ops) -- the tool itself does not reboot."
-    }
-    if ("alwaysFetchOnFullRefresh" in applied) {
-        note += " hub_get_hub_mesh cannot show alwaysFetchOnFullRefresh; the hub's own reply confirmed it."
-    }
-    if ("regenerateToken" in applied) {
-        note += " This hub's mesh token changed: every peer that stored the old one must be given the new one " +
-                "(read it with hub_get_hub_mesh(includeToken=true), store it on each peer with hub_update_hub_mesh(peerHubId, peerToken))."
-    }
-    return note
+    return { wrapped ->
+        String note = ""
+        if ("enabled" in applied) {
+            note += " Enabling/disabling Hub Mesh requires a hub REBOOT to take effect " +
+                    "(hub_reboot in hub_manage_destructive_ops) -- the tool itself does not reboot."
+        }
+        if ("regenerateToken" in applied) {
+            note += " This hub's mesh token changed: every peer that stored the old one must be given the new one " +
+                    "(read it with hub_get_hub_mesh(includeToken=true), store it on each peer with hub_update_hub_mesh(peerHubId, peerToken))."
+        }
+        return note
+    }.call(null)
 }
 def toolGetHubMesh(args = null) {
     args = args ?: [:]
@@ -9537,16 +9546,23 @@ def toolGetHubMesh(args = null) {
         if (!(k in ["hubMeshToken", "privateDevices", "localHubVariables"])) result.put(k, v)
     }
     if (args.cursor != null) {
-        def paged = result.keySet().findAll { it =~ /^(shared|localLinked|availableLinked)/ && result.get(it) instanceof List }
+        def paged = ["sharedDevices", "localLinkedDevices", "availableLinkedDevices",
+                     "sharedHubVariables", "localLinkedHubVariables", "availableLinkedHubVariables"].findAll { result.get(it) instanceof List }
         int total = paged.collect { result.get(it).size() }.max() ?: 0
         int start = _parseListCursor(args.cursor, total, "hub_get_hub_mesh")
         paged.each { result.put(it, result.get(it).drop(start).take(50)) }
         if (start + 50 < total) result.nextCursor = (start + 50).toString()
     }
     result.modeHubId = parsed.modeHubId ?: "none"
+    result.alwaysFetchOnFullRefresh = _meshAlwaysFetch()
     result.privateDeviceCount = (parsed.privateDevices ?: []).size()
     result.localHubVariableCount = (parsed.localHubVariables ?: []).size()
-    if (args.includeToken == true) result.hubMeshToken = parsed.hubMeshToken
+    if (args.includeToken == true) {
+        result.hubMeshToken = parsed.hubMeshToken
+        if (parsed.hubMeshToken == _meshNoToken()) {
+            result.tokenNote = "This hub has no mesh token yet, so that text is not one. Make one with hub_update_hub_mesh(regenerateToken=true, confirm=true) on this hub."
+        }
+    }
     if (parsed.hubMeshEnabled == false) {
         result.note = "Hub Mesh is DISABLED on this hub. Enable it with hub_update_hub_mesh(enabled=true), " +
                       "then reboot the hub (hub_reboot) for the change to take effect."
@@ -9583,10 +9599,9 @@ def toolUpdateHubMesh(args) {
             def s = raw.toString().trim()
             if (s.isInteger()) interval = s.toInteger()
         }
-        if (!(interval in _meshRefreshIntervals())) {
+        if (interval == null || interval < 0) {
             throw new IllegalArgumentException(
-                "fullRefreshInterval must be one of ${_meshRefreshIntervals().join(', ')} seconds " +
-                "(0 = never full-sync), got: ${args.fullRefreshInterval}")
+                "fullRefreshInterval must be a whole number of seconds (0 = never full-sync), got: ${args.fullRefreshInterval}")
         }
     }
     boolean hasPeerId = args.containsKey("peerHubId")
@@ -9601,6 +9616,10 @@ def toolUpdateHubMesh(args) {
     if (hasPeerId && (!peerHubId || !peerToken)) {
         throw new IllegalArgumentException(
             "peerHubId and peerToken must both be non-empty. Read peer hub ids from hub_get_hub_mesh hubList[].hubId.")
+    }
+    if (peerToken == _meshNoToken()) {
+        throw new IllegalArgumentException("peerToken '${peerToken}' is what a hub without a mesh token answers, not a token. Nothing was changed. " +
+            "Run hub_update_hub_mesh(regenerateToken=true, confirm=true) on the peer, read its token with hub_get_hub_mesh(includeToken=true), then retry.")
     }
     String modeHubId = args.modeHubId?.toString()?.trim()
     if (args.containsKey("modeHubId") && !modeHubId) {
@@ -9630,7 +9649,6 @@ def toolUpdateHubMesh(args) {
     }
     if (args.regenerateToken || migrate) requireDestructiveConfirm(args.confirm)
     boolean followPeer = modeHubId && modeHubId != "none"
-    def peerRow = null
     Map mesh = null
     if (followPeer || hasPeerId || migrate || args.refreshNow || args.reconnect || args.regenerateToken) {
         List why = []
@@ -9651,13 +9669,14 @@ def toolUpdateHubMesh(args) {
                 "Known ids: ${mesh.get(listKey).collect { it.get(idKey) }.join(', ') ?: 'none'}. See hub_get_hub_mesh.")
         }
         if (followPeer) known("modeHubId", modeHubId, "hubList", "hubId")
-        if (hasPeerId) peerRow = known("peerHubId", peerHubId, "hubList", "hubId")
+        if (hasPeerId) known("peerHubId", peerHubId, "hubList", "hubId")
         if (migrate) {
             known("sourceHubId", migrate.sourceHub, "migrationSourceHubs", "id")
             known("targetHubId", migrate.targetHub, "migrationDestinationHubs", "id")
         }
     }
     def steps = []
+    String adjusted = ""
     if (args.containsKey("enabled")) {
         steps << [key: "enabled", what: "${args.enabled ? 'enable' : 'disable'} Hub Mesh",
                   path: args.enabled ? "/hub/advanced/enableHubMesh" : "/hub/advanced/disableHubMesh",
@@ -9665,15 +9684,24 @@ def toolUpdateHubMesh(args) {
     }
     if (interval != null) {
         steps << [key: "fullRefreshInterval", what: "set the Hub Mesh full-refresh interval",
-                  path: "/device/setHubMeshFullRefreshInterval/${interval}"]
+                  run: {
+            def before = _meshJson()?.fullRefreshInterval
+            hubInternalGet("/device/setHubMeshFullRefreshInterval/${interval}".toString())
+            def stored = _meshJson()?.fullRefreshInterval
+            if (stored == null) return "the hub answered, but the interval could not be read back, so it may have changed"
+            if (stored != interval && stored == before) return "the hub kept the interval at ${stored} seconds".toString()
+            if (stored != interval) adjusted = " The hub stored a fullRefreshInterval of ${stored} seconds, not ${interval}."
+            return null
+        }]
     }
     if (args.containsKey("alwaysFetchOnFullRefresh")) {
         String verb = args.alwaysFetchOnFullRefresh ? "enable" : "disable"
         steps << [key: "alwaysFetchOnFullRefresh", what: "${verb} always fetch on full refresh",
-                  hint: "hub_get_hub_mesh cannot show alwaysFetchOnFullRefresh: send the same value again to settle it.",
                   run: {
-            def res = hubInternalGet("/hub/advanced/${verb}HubMeshAlwaysFetchOnFullRefresh")
-            return res?.toString()?.trim() == "${verb}d".toString() ? null : "unexpected hub reply: ${res}".toString()
+            hubInternalGet("/hub/advanced/${verb}HubMeshAlwaysFetchOnFullRefresh".toString())
+            Boolean now = _meshAlwaysFetch()
+            if (now == null) return "the hub answered, but the setting could not be read back, so it may have changed"
+            return now == args.alwaysFetchOnFullRefresh ? null : "the hub answered, but the setting did not change"
         }]
     }
     if (modeHubId) {
@@ -9686,7 +9714,7 @@ def toolUpdateHubMesh(args) {
                         "the token came from the peer's own hub_get_hub_mesh(includeToken=true).",
                   run: {
             def res = hubInternalPostJson("/device/setHubMeshToken", groovy.json.JsonOutput.toJson(
-                [hubId: peerRow.hubId, token: peerToken]))
+                [hubId: peerHubId, token: peerToken]))
             if (res == [:]) return null
             String got = res == null ? 'empty' : res instanceof Map && res._unparseable ? 'not JSON' : res.toString()
             return "the hub did not confirm the store (response: ${got})".toString()
@@ -9708,31 +9736,34 @@ def toolUpdateHubMesh(args) {
             return token == mesh.hubMeshToken ? "the hub answered, but the token did not change" : null
         }]
     }
-    def applied = []
-    for (step in steps) {
-        String problem = null
-        Exception thrown = null
-        try {
-            if (step.run) problem = step.run.call()
-            else hubInternalGet(step.path.toString())
-        } catch (Exception e) {
-            thrown = e
-            problem = _hubErrorMessage(e)
+    return { wrapped ->
+        def applied = []
+        for (step in steps) {
+            String problem = null
+            Exception thrown = null
+            try {
+                if (step.run) problem = step.run.call()
+                else hubInternalGet(step.path.toString())
+            } catch (Exception e) {
+                thrown = e
+                problem = _hubErrorMessage(e)
+            }
+            if (problem) {
+                String error = "Failed to ${step.what}: ${problem.take(300)}"
+                mcpLogError("hub-admin", "hub_update_hub_mesh: ${error}", thrown)
+                return [success: false, error: error, applied: applied,
+                        note: (applied ? "Already applied: ${applied.join(', ')}. " : "") +
+                              (thrown && !_hubRefused(thrown) ? "This step is unconfirmed: a timeout can fire after the hub made the change. " : "") +
+                              "Later steps were not attempted. Read the current state with hub_get_hub_mesh before retrying." +
+                              (step.hint ? " ${step.hint}" : "") + adjusted + _meshFollowUp(applied)]
+            }
+            applied << step.key
         }
-        if (problem) {
-            String error = "Failed to ${step.what}: ${problem.take(300)}"
-            mcpLogError("hub-admin", "hub_update_hub_mesh: ${error}", thrown)
-            return [success: false, error: error, applied: applied,
-                    note: (applied ? "Already applied: ${applied.join(', ')}. " : "") +
-                          (thrown && !_hubRefused(thrown) ? "This step is unconfirmed: a timeout can fire after the hub made the change. " : "") +
-                          "Later steps were not attempted. Read the current state with hub_get_hub_mesh before retrying." +
-                          (step.hint ? " ${step.hint}" : "") + _meshFollowUp(applied)]
-        }
-        applied << step.key
-    }
-    return [success: true, applied: applied,
-            note: "The hub accepted each entry in `applied`, which does not prove a setting changed: " +
-                  "read the current values back with hub_get_hub_mesh." + _meshFollowUp(applied)]
+        List unproven = applied - ["fullRefreshInterval", "alwaysFetchOnFullRefresh", "regenerateToken"]
+        return [success: true, applied: applied,
+                note: ((unproven ? "The hub accepted ${unproven.join(', ')}, which does not prove a setting changed: " +
+                      "read the current values back with hub_get_hub_mesh." : "Read back from the hub.") + adjusted + _meshFollowUp(applied)).toString()]
+    }.call(null)
 }
 def toolGetModes() {
     def currentMode = location.mode
@@ -9849,6 +9880,9 @@ private _modeActivate(String modeName) {
     if (!mode) {
         def available = location.modes?.collect { it.name }
         throw new IllegalArgumentException("Mode '${modeName}' not found. Available: ${available}")
+    }
+    if (mode.id?.toString() == modeName && location.modes.count { it.name == mode.name } > 1) {
+        throw new IllegalArgumentException("Mode ${modeName} shares the name '${mode.name}' with another mode, and the hub can only activate by name. Nothing was changed. Rename one of them, then retry.")
     }
     def previousMode = location.mode
     location.setMode(mode.name)
@@ -10317,13 +10351,13 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_update_hub_mesh",
-            description: """Change Hub Mesh settings or run its maintenance actions (hub-to-hub sharing, NOT the Z-Wave/Zigbee radios). ⚠️ An `enabled` change needs a hub REBOOT (hub_reboot).[[FLAT_TRIM]] The tool never reboots. All parameters are optional; pass only what changes. Applied fields are echoed in `applied`. Peers auto-discover on the LAN; per-DEVICE sharing is hub_update_device (meshEnabled). Read ids via hub_get_hub_mesh; full write model in hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]""",
+            description: """Change Hub Mesh settings or run its maintenance actions (hub-to-hub sharing, NOT the Z-Wave/Zigbee radios). ⚠️ An `enabled` change needs a hub REBOOT (hub_reboot).[[FLAT_TRIM]] The tool never reboots. All parameters are optional; pass only what changes. Applied fields are echoed in `applied`. Peers on the same LAN find each other; per-DEVICE sharing is hub_update_device (meshEnabled). Read ids via hub_get_hub_mesh; full write model in hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
                     enabled: [type: "boolean", description: "Hub Mesh on/off."],
-                    fullRefreshInterval: [type: "integer", enum: _meshRefreshIntervals(), description: "Full-sync interval in seconds; 0 = never."],
-                    alwaysFetchOnFullRefresh: [type: "boolean", description: "Undocumented hub switch.[[FLAT_TRIM]] Cannot be read back.[[/FLAT_TRIM]]"],
+                    fullRefreshInterval: [type: "integer", minimum: 0, description: "Full-sync interval in seconds; 0 = never.[[FLAT_TRIM]] The hub's own page offers 0, 120, 300 and 3600.[[/FLAT_TRIM]]"],
+                    alwaysFetchOnFullRefresh: [type: "boolean", description: "Re-fetch everything on each full sync.[[FLAT_TRIM]] Going by the hub's name for it; Hubitat does not document it.[[/FLAT_TRIM]]"],
                     modeHubId: [type: "string", description: "Peer hubId whose modes to follow, or 'none' for local modes.[[FLAT_TRIM]] From hub_get_hub_mesh hubList[].hubId.[[/FLAT_TRIM]]"],
                     peerHubId: [type: "string", description: "Peer hubId that peerToken belongs to.[[FLAT_TRIM]] From hub_get_hub_mesh hubList[].hubId.[[/FLAT_TRIM]]"],
                     peerToken: [type: "string", description: "That peer's mesh token, stored here; needs peerHubId.[[FLAT_TRIM]] Read it on the peer via hub_get_hub_mesh(includeToken=true); needed when the peer has UI login security.[[/FLAT_TRIM]]"],
@@ -14764,11 +14798,12 @@ private Map _hubVarsGoneFailure(String name) {
     failure.name = name
     return failure
 }
-private Map _hubVarsLinkedFailure(String name, Map row) {
-    if (row.linked != true) return null
-    String text = "hub_set_variable: '${name}' is a Hub Mesh mirror of a variable${row.sourceName ? " on ${row.sourceName}" : ''}; change it on its source hub."
-    mcpLog("warn", "hub-vars", text)
-    return [success: false, isError: true, name: name, error: text, note: "Nothing was changed. See hub_get_tool_guide(section='variables')."]
+private boolean _hubVarSourceGone(Map row) { return row.linked == true && !row.sourceIp }
+private Map _hubVarsSourceGoneFailure(String name) {
+    Map failure = _hubVarsFailureWithNote("hub_set_variable", "'${name}' is a linked variable and this hub cannot reach its source hub, so nothing was written: the source's value would replace it.",
+        "Nothing was changed. Retry when hub_get_hub_mesh localLinkedHubVariables[] shows hubAvailable true for it.")
+    failure.name = name
+    return failure
 }
 def toolCreateVariable(args) {
     args = args ?: [:]
@@ -14840,9 +14875,9 @@ private Map _createLinkedMeshVariable(String meshHubId, String meshName) {
             sourceHubId: meshHubId,
             linked: true,
             message: "Hub Mesh variable '${meshName}' shared by hub ${meshHubId} was already linked here${existing ? " as '${existing.name}'" : ''}.",
-            note: "This is a local mirror of a variable on the peer hub. Read all linked variables via hub_get_hub_mesh."
+            note: "This is a linked variable: its source is on the peer hub. Read all linked variables via hub_get_hub_mesh."
         ]
-        if (existing == null) already.warnings = ["Already linked, but the local mirror name did not resolve from hub_get_hub_mesh localLinkedHubVariables; the returned name is the bare source name and may not identify the mirror. Verify it with hub_get_hub_mesh."]
+        if (existing == null) already.warnings = ["Already linked, but the linked variable's local name did not resolve from hub_get_hub_mesh localLinkedHubVariables; the returned name is the bare source name and may not identify the linked variable. Verify it with hub_get_hub_mesh."]
         return already
     }
     if (availBefore != null && !sourceWasOffered) {
@@ -14891,7 +14926,7 @@ private Map _createLinkedMeshVariable(String meshHubId, String meshName) {
     if (linked == null) {
         warnings << "Sent the link request, but could not confirm it against hub_get_hub_mesh (read-back lag or an unreadable mesh list). Verify with hub_get_hub_mesh."
     } else if (matchedLocalRow == null) {
-        warnings << "The link was confirmed, but the local mirror name did not resolve within the retry window; the returned name is the bare source name and may not identify the mirror in hub_get_variable / hub_delete_variable. Verify the mirror's actual name with hub_get_hub_mesh (localLinkedHubVariables[])."
+        warnings << "The link was confirmed, but the linked variable's local name did not resolve within the retry window; the returned name is the bare source name and may not identify the linked variable in hub_get_variable / hub_delete_variable. Verify its actual name with hub_get_hub_mesh (localLinkedHubVariables[])."
     }
     def localName = matchedLocalRow?.name?.toString()
     mcpLog("info", "variables", "hub_create_variable: linked Hub Mesh variable '${meshName}' from hub ${meshHubId}")
@@ -14903,8 +14938,54 @@ private Map _createLinkedMeshVariable(String meshHubId, String meshName) {
         linked: true,
         warnings: warnings ?: null,
         message: "Linked the Hub Mesh variable '${meshName}' shared by hub ${meshHubId}." + (warnings ? " WARNING: see warnings." : ""),
-        note: "This is a local mirror of a variable on the peer hub. Read all linked variables via hub_get_hub_mesh."
+        note: "This is a linked variable: its source is on the peer hub. Read all linked variables via hub_get_hub_mesh."
     ]
+}
+private Map _relinkMeshVariable(String name, String hubId, String source) {
+    return { wrapped ->
+        if (!hubId || !source) throw new IllegalArgumentException("Linking '${name}' to another source needs BOTH meshSourceHubId and meshSourceName (the hubId + name of one hub_get_hub_mesh availableLinkedHubVariables[] row).")
+        List why = []
+        Map mesh = _meshJson(why)
+        if (mesh == null) {
+            return [success: false, name: name, error: "Could not read the Hub Mesh lists to check the request (${why.join()}); nothing was changed.".toString(),
+                    note: "Retry shortly; the hub may be busy or restarting."]
+        }
+        def isSource = { row -> row.sourceHubId?.toString() == hubId && row.sourceVarName?.toString() == source }
+        def current = mesh.localLinkedHubVariables.find { it.name?.toString() == name }
+        if (current == null) {
+            throw new IllegalArgumentException("'${name}' is not a linked Hub Mesh variable on this hub. Nothing was changed. " +
+                "Linked: ${mesh.localLinkedHubVariables.collect { it.name }.join(', ') ?: 'none'}. To make a new link, use hub_create_variable.")
+        }
+        if (isSource(current)) throw new IllegalArgumentException("'${name}' is already linked to '${source}' on that hub; nothing to change.")
+        if (!mesh.availableLinkedHubVariables.any { it.hubId?.toString() == hubId && it.name?.toString() == source }) {
+            throw new IllegalArgumentException("No shared variable with hubId ${hubId} + name '${source}' is offered in hub_get_hub_mesh availableLinkedHubVariables[]. Nothing was changed.")
+        }
+        List others = mesh.localLinkedHubVariables.findAll(isSource).collect { it.name }
+        String threw = null
+        try { hubInternalGetEncoded("/hub2/updateLinkedHubVar/${_hubVarPathSegment(name)}/${_hubVarPathSegment(hubId)}/${_hubVarPathSegment(source)}".toString()) }
+        catch (Exception e) {
+            mcpLogError("variables", "hub_set_variable: linking '${name}' to another source errored", e)
+            threw = _hubErrorMessage(e)
+            if (_hubRefused(e)) return [success: false, name: name, error: "The hub refused to link '${name}' to '${source}': ${threw}".toString(), note: "Nothing was changed."]
+        }
+        _nfForgetAllApps(name)
+        def linked = null
+        Map after = null
+        for (int attempt = 0; attempt < 3 && linked == null; attempt++) {
+            if (attempt > 0) pauseExecution(500)
+            after = _meshJson()
+            linked = after?.localLinkedHubVariables?.find { isSource(it) && !(it.name in others) }
+        }
+        if (linked == null) {
+            return [success: false, name: name,
+                    error: ((threw ? "The call to link '${name}' to '${source}' failed (${threw})" : "The hub answered the call to link '${name}' to '${source}'") +
+                        (after == null ? ", and the Hub Mesh lists could not be read back." : ", but the hub does not show the new source.")).toString(),
+                    note: "Read localLinkedHubVariables[] with hub_get_hub_mesh before retrying: the change may still land."]
+        }
+        mcpLog("info", "hub-vars", "Linked hub variable '${name}' to '${source}' on hub ${hubId}")
+        Map result = [success: true, name: linked.name, sourceName: source, sourceHubId: hubId, linked: true, previousSourceName: current.sourceVarName, previousSourceHubId: current.sourceHubId]
+        return linked.name == name ? result : result + [previousName: name, note: "The hub also renamed the variable: check the apps that used it under its old name."]
+    }.call(null)
 }
 private Map _createVariablesBulk(variables) {
     return { wrapped ->
@@ -15234,8 +15315,7 @@ private Map _incrementHubVariable(String name, increment) {
         try { row = _hubVarsCurrentRow(name) }
         catch (Exception e) { return _hubVarsNativeFailure("hub_set_variable", _hubVarsModelError(e), true) }
         if (row == null) return _hubVarsGoneFailure(name)
-        Map linked = _hubVarsLinkedFailure(name, row)
-        if (linked != null) return linked
+        if (_hubVarSourceGone(row)) return _hubVarsSourceGoneFailure(name)
         String before = row.value?.toString()
         String setFirst = "Nothing was changed. Set a number with value first, then increment."
         if (before == null) return _hubVarsFailureWithNote("hub_set_variable", "'${name}' holds no value, so nothing was added.", setFirst)
@@ -15400,18 +15480,25 @@ def toolSetVariable(Map args) {
             if (!args.containsKey("newName")) throw new IllegalArgumentException("force applies only to a rename (newName); drop it from this call.")
             if (!(args.force instanceof Boolean)) throw new IllegalArgumentException("force must be a boolean (true or false), got: ${args.force}")
         }
+        boolean hasMeshSource = args.containsKey("meshSourceHubId") || args.containsKey("meshSourceName")
         if (args.containsKey("newName")) {
-            if (hasValue || hasMeshShared || args.containsKey("increment")) {
-                throw new IllegalArgumentException("newName runs on its own; send value, increment or meshShared on a separate call.")
+            if (hasValue || hasMeshShared || args.containsKey("increment") || hasMeshSource) {
+                throw new IllegalArgumentException("newName runs on its own; send value, increment, meshShared or a new mesh source on a separate call.")
             }
             return _renameHubVariable(name.toString(), args.newName, args.force == true)
         }
         if (args.containsKey("increment")) {
-            if (hasValue || hasMeshShared) throw new IllegalArgumentException("increment runs on its own; send value or meshShared on a separate call.")
+            if (hasValue || hasMeshShared || hasMeshSource) {
+                throw new IllegalArgumentException("increment runs on its own; send value, meshShared or a new mesh source on a separate call.")
+            }
             return _incrementHubVariable(name.toString(), args.increment)
         }
+        if (hasMeshSource) {
+            if (hasValue || hasMeshShared) throw new IllegalArgumentException("meshSourceHubId and meshSourceName run on their own; send value or meshShared on a separate call.")
+            return _relinkMeshVariable(name.toString(), args.meshSourceHubId?.toString()?.trim(), args.meshSourceName?.toString()?.trim())
+        }
         if (!hasValue && !hasMeshShared) {
-            throw new IllegalArgumentException("Provide value, meshShared, or both (or increment or newName on its own).")
+            throw new IllegalArgumentException("Provide value, meshShared, or both (or increment, newName or meshSourceHubId + meshSourceName on its own).")
         }
         if (hasMeshShared && !(args.meshShared instanceof Boolean)) {
             throw new IllegalArgumentException("meshShared must be a boolean (true or false), got: ${args.meshShared}")
@@ -15580,8 +15667,7 @@ private Map _setHubVariableValue(String name, hubVar, value) {
     try { row = _hubVarsCurrentRow(name) }
     catch (Exception e) { return _hubVarsNativeFailure("hub_set_variable", _hubVarsModelError(e), true) }
     if (row == null) return _hubVarsGoneFailure(name)
-    Map linked = _hubVarsLinkedFailure(name, row)
-    if (linked != null) return linked
+    if (_hubVarSourceGone(row)) return _hubVarsSourceGoneFailure(name)
     if (type == "datetime") {
         Map dt = _dateTimeForKind(name, value, row.value)
         body.putAll(_dateTimeBody(dt))
@@ -15634,12 +15720,12 @@ def toolDeleteHubVariable(args) {
     Boolean platformInUse = null
     List registryApps = null
     String registryError = null
-    def linkedMirrorRow = null
+    def linkedRow = null
     if (isHubVar) {
         Map meshJson = _meshJson()
         def meshRows = (meshJson?.localLinkedHubVariables instanceof List) ? meshJson.localLinkedHubVariables : null
         if (meshRows != null) {
-            linkedMirrorRow = meshRows.find { it instanceof Map && it.name?.toString() == varName }
+            linkedRow = meshRows.find { it instanceof Map && it.name?.toString() == varName }
         }
         try {
             registryApps = _hubVarsNativeAppsUsing(_hubVarsNativeRow(_hubVarsNativeModel(), varName)).all
@@ -15648,15 +15734,15 @@ def toolDeleteHubVariable(args) {
             registryError = e.message ?: e.class.simpleName
             mcpLog("warn", "hub-vars", "hub_delete_variable: platform in-use check failed: ${e.class.simpleName}: ${e.message}")
         }
-        if (linkedMirrorRow != null) {
-            def srcHub = linkedMirrorRow.sourceHubName?.toString() ?: 'the source hub'
-            if (linkedMirrorRow.inUseByApps != false && !force) {
-                String why = (linkedMirrorRow.inUseByApps == true) ?
-                    "But at least one real app on this hub uses the mirror and will break when it is removed." :
-                    "This hub could not confirm whether a real app uses the mirror, so it is treated as in use."
+        if (linkedRow != null) {
+            def srcHub = linkedRow.sourceHubName?.toString() ?: 'the source hub'
+            if (linkedRow.inUseByApps != false && !force) {
+                String why = (linkedRow.inUseByApps == true) ?
+                    "But at least one real app on this hub uses it and will break when it is removed." :
+                    "This hub could not confirm whether a real app uses it, so it is treated as in use."
                 throw new IllegalArgumentException(
-                    "Hub Variable '${varName}' is a Hub Mesh linked mirror of '${linkedMirrorRow.sourceVarName}' on ${srcHub}: " +
-                    "deleting it UNLINKS the mirror -- only this hub's local copy is removed, the source variable on ${srcHub} is untouched. " +
+                    "Hub Variable '${varName}' is a Hub Mesh variable linked to '${linkedRow.sourceVarName}' on ${srcHub}: " +
+                    "deleting it UNLINKS it -- only this hub's local copy is removed, the source variable on ${srcHub} is untouched. " +
                     "${why} Update or remove the consuming apps first, or pass force=true to unlink anyway.")
             }
         } else if (platformInUse != false && !force) {
@@ -15680,7 +15766,7 @@ def toolDeleteHubVariable(args) {
         def previousValue = hubVar.value
         def previousType  = hubVar.type
         def hadConnector  = hubVar.deviceId != null
-        try { _hubVarsNativePost("remove", [name: varName, acknowledgeUse: force || linkedMirrorRow != null]) }
+        try { _hubVarsNativePost("remove", [name: varName, acknowledgeUse: force || linkedRow != null]) }
         catch (Exception e) {
             if (!_hubVarsRefused(e)) _nfForgetAllApps(varName)
             return _hubVarsPostFailure("hub_delete_variable", e)
@@ -15706,13 +15792,13 @@ def toolDeleteHubVariable(args) {
             def cc = consumers.size()
             consumerNote = " (forced; ${cc} ${cc == 1 ? 'rule' : 'rules'} now broken: ${consumers.collect { "id=${it.id}" }.join(', ')})"
         }
-        boolean unlinked = (linkedMirrorRow != null)
+        boolean unlinked = (linkedRow != null)
         String unlinkNote = null
         String meshNote = ""
         if (unlinked) {
-            def srcHub = linkedMirrorRow.sourceHubName?.toString() ?: 'the source hub'
+            def srcHub = linkedRow.sourceHubName?.toString() ?: 'the source hub'
             unlinkNote = "Unlinked the Hub Mesh variable '${varName}' — removed this hub's local copy; the source variable on ${srcHub} is untouched.".toString()
-            meshNote = " (mesh unlink; source '${linkedMirrorRow.sourceVarName}' on ${srcHub} untouched)"
+            meshNote = " (mesh unlink; source '${linkedRow.sourceVarName}' on ${srcHub} untouched)"
         }
         String registryState = platformInUse == null ? "unreadable${registryError ? ": ${registryError}" : ''}" :
             _hubVarsConsumerText(registryApps)
@@ -15758,7 +15844,7 @@ def _getAllToolDefinitions_partVariables() {
     def defs = { [
         [
             name: "hub_list_variables",
-            description: "List all hub variables and rule-engine variables.[[FLAT_TRIM]] Includes every type, even ones without connectors. A hub variable also carries connectorType/connectorLabel when it has a connector, meshShared, and linked (with sourceHubName) for a Hub Mesh mirror of another hub's variable.[[/FLAT_TRIM]]",
+            description: "List all hub variables and rule-engine variables.[[FLAT_TRIM]] Includes every type, even ones without connectors. A hub variable also carries connectorType/connectorLabel when it has a connector, meshShared, and linked (with sourceHubName) for a variable linked to another hub's over Hub Mesh.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -15782,7 +15868,7 @@ def _getAllToolDefinitions_partVariables() {
         ],
         [
             name: "hub_set_variable",
-            description: "Set an existing variable's value[[FLAT_TRIM]], add to a Number/Decimal hub variable with increment, or rename a hub variable with newName[[/FLAT_TRIM]].[[FLAT_TRIM]] For hub variables, the hub checks the value against the variable's type and refuses it, changing nothing, when it does not fit. A DateTime keeps its kind: date-and-time takes 2026-02-04T14:00, date-only 2026-02-04, time-only 14:00 (hub-local; {date,time} and the stored form from hub_get_variable also work). A name that is not a hub variable falls back to the rule_engine namespace. Creating new hub variables requires hub_create_variable. meshShared shares/unshares a HUB variable over Hub Mesh (rule-only vars rejected); provide value, meshShared, or both; increment and newName each run alone — see hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
+            description: "Set an existing variable's value[[FLAT_TRIM]], add to a Number/Decimal hub variable with increment, or rename a hub variable with newName[[/FLAT_TRIM]].[[FLAT_TRIM]] For hub variables, the hub checks the value against the variable's type and refuses it, changing nothing, when it does not fit. A DateTime keeps its kind: date-and-time takes 2026-02-04T14:00, date-only 2026-02-04, time-only 14:00 (hub-local; {date,time} and the stored form from hub_get_variable also work). A name that is not a hub variable falls back to the rule_engine namespace. Creating new hub variables requires hub_create_variable. meshShared shares/unshares a HUB variable over Hub Mesh (rule-only vars rejected); provide value, meshShared, or both; increment, newName and a new mesh source each run alone — see hub_get_tool_guide(section='variables').[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -15791,7 +15877,9 @@ def _getAllToolDefinitions_partVariables() {
                     increment: [type: "number", description: "[[FLAT_TRIM]]Add this amount to a Number/Decimal hub variable (instead of value; send alone). A Number takes a whole amount only.[[/FLAT_TRIM]]"],
                     newName: [type: "string", description: "Rename this hub variable.[[FLAT_TRIM]] Send alone (force may go with it). The hub keeps the value and connector and repoints Rule Machine rules to the new name; the tool then presses Done on each running or paused rule that uses it so it listens on the new name. Refused when another kind of app uses it, unless force=true; always refused when it is the current name or an app using it is protected. Change events from before the rename stay under the old name. A rename that may have landed drops every kept hub_set_rule or hub_set_native_app form page, so reopen a form in progress once this call returns (see Native Rule Forms in hub_get_tool_guide section='set_rule_reference').[[/FLAT_TRIM]]"],
                     force: [type: "boolean", description: "With newName only: rename even when apps other than Rule Machine rules use the variable.[[FLAT_TRIM]] Their handling of a rename is not verified; they come back in appsNotUpdated. Does not override Protected apps.[[/FLAT_TRIM]]"],
-                    meshShared: [type: "boolean", description: "Hub Mesh: share/unshare this hub variable.[[FLAT_TRIM]] true shares into the mesh, false unshares; hub variables only; may accompany value or stand alone.[[/FLAT_TRIM]]"]
+                    meshShared: [type: "boolean", description: "Hub Mesh: share/unshare this hub variable.[[FLAT_TRIM]] true shares into the mesh, false unshares; hub variables only; may accompany value or stand alone.[[/FLAT_TRIM]]"],
+                    meshSourceHubId: [type: "string", description: "Hub Mesh: link this linked variable to another source, with meshSourceName.[[FLAT_TRIM]] Both from one hub_get_hub_mesh availableLinkedHubVariables[] row (hubId + name); send alone. Drops kept form pages, as newName does.[[/FLAT_TRIM]]"],
+                    meshSourceName: [type: "string", description: "Hub Mesh: the new source variable's name on that peer."]
                 ],
                 required: ["name"]
             ]
@@ -26912,7 +27000,7 @@ The context expires after five minutes or an app reload and keeps no messages or
 
 A reply that would pass the response limit is shortened rather than replaced, so completed always arrives, with remainingSteps when an error stopped the steps. A reply with a page says what it left out in oversizedNote for a page not kept between calls, otherwise in responseLimitNote; the minimal reply, the last step, always says it in responseLimitNote. A reply without a page first gives the defaults reports as counts, then, as far as it must, cuts a long note or error in the middle, marking the cut in that text, before it becomes the minimal reply. compact:true means fields without descriptions and controls with only what using them needs; on its own it does not mean the page was dropped (notRetained does). A shortened reply can give optionCount in place of an option list of more than 32 entries (a field named in optionsFor keeps its list), valueLength in place of a long text value or a download-only file's content (which also has supported:false), defaultsPostedCount and defaultsNotPostedCount in place of the defaults reports, a page title over 360 characters and control titles cut in the middle, and controlIds (a list) in place of the controls; a control named in controlsFor keeps its title, kind and flags, and the page title is left out (page has only its name) before a named control is. A control title shows a button's state only where the app puts it there, as Room Lighting's per-mode activation buttons do at its end. When titles are cut or missing, open the page again with the controls you need named in controlsFor (at most 32, matching a reply's controlIds exactly) and read them before pressing any; when even those cannot fit, name fewer, or change the page in the hub's own UI. A reply that shortens or drops control titles, short of the minimal reply, says in its note when none of the named controlIds is on the page. For a button that switches a setting its title does not show, change that setting in the hub's own UI.
 
-Opening another app replaces only that caller's context; reopen the previous app before submitting it again. A form submit (not a local link, which writes nothing), a native app update, a hub_set_native_app create (on the parent it creates under), a Button Rule creation that writes to the app, a rule document update or a restore drops every caller's context of that app (a submit then keeps the page it returns for its own caller); a hub variable create, rename or delete made with hub_create_variable (a Hub Mesh link included), hub_set_variable newName or hub_delete_variable, and a mode create, rename or delete made with hub_manage_mode, drop every caller's context of every app, since a variable or mode selector on any page lists them. A submit with no context left is refused with reopenRequired:true: open the page again. A create, rename or delete made any other way (the hub's own UI, another app) drops nothing. expectPage guards the caller's latest context, not edits in a browser, so avoid editing concurrently. After an error, completed operations stay and the last can be uncertain: inspect the app and reopen instead of replaying buttons. When an error stops the steps, partial says whether any step was attempted (an open included), reopenRequired:true means open the page again before submitting, and reopenRequired:false means no step was attempted and the kept page is still kept, so correct the submit and send it again. A call refused before its steps start (a bad argument, a disabled or protected app, or another operation already running for this caller or on this app) has neither field and changed nothing. defaultsNotPosted lists each rejected default as its name and reason, once per distinct pair. Terminal navigation closes the context without following redirects; a local link or script navigation to the same app or its direct child returns navigatedAppId and navigatedPage with closed:true, to open separately. No script is evaluated: app JavaScript, custom HTML inputs, external links and other unsupported browser controls are listed in unsupported. Success means the native form operation returned, not that the app's intended runtime behavior was independently verified.'''
+Opening another app replaces only that caller's context; reopen the previous app before submitting it again. A form submit (not a local link, which writes nothing), a native app update, a hub_set_native_app create (on the parent it creates under), a Button Rule creation that writes to the app, a rule document update or a restore drops every caller's context of that app (a submit then keeps the page it returns for its own caller); a hub variable create, rename, delete or Hub Mesh link made with hub_create_variable, hub_set_variable newName or meshSourceName, or hub_delete_variable, and a mode create, rename or delete made with hub_manage_mode, drop every caller's context of every app, since a variable or mode selector on any page lists them. A submit with no context left is refused with reopenRequired:true: open the page again. A create, rename or delete made any other way (the hub's own UI, another app) drops nothing. expectPage guards the caller's latest context, not edits in a browser, so avoid editing concurrently. After an error, completed operations stay and the last can be uncertain: inspect the app and reopen instead of replaying buttons. When an error stops the steps, partial says whether any step was attempted (an open included), reopenRequired:true means open the page again before submitting, and reopenRequired:false means no step was attempted and the kept page is still kept, so correct the submit and send it again. A call refused before its steps start (a bad argument, a disabled or protected app, or another operation already running for this caller or on this app) has neither field and changed nothing. defaultsNotPosted lists each rejected default as its name and reason, once per distinct pair. Terminal navigation closes the context without following redirects; a local link or script navigation to the same app or its direct child returns navigatedAppId and navigatedPage with closed:true, to open separately. No script is evaluated: app JavaScript, custom HTML inputs, external links and other unsupported browser controls are listed in unsupported. Success means the native form operation returned, not that the app's intended runtime behavior was independently verified.'''
 }
 @groovy.transform.Field static final Map NATIVE_FORM_CONTEXTS = new java.util.concurrent.ConcurrentHashMap()
 @groovy.transform.Field static final Map NATIVE_FORM_BUSY = new java.util.concurrent.ConcurrentHashMap()
@@ -27259,7 +27347,7 @@ void _nfForgetAllApps(String name, String kind = 'hub variable', Object id = nul
     int dropped = NATIVE_FORM_CONTEXTS.size()
     NATIVE_FORM_CONTEXTS.clear()
     NATIVE_FORM_OVERSIZED.clear()
-    if (dropped) { try { _mcpLogRecord(initDebugLogs(), "info", "rm-native", "Dropped ${dropped} kept form page(s) of every caller: a create, rename or delete of ${kind} '${name}'${id == null ? '' : " (id ${id})"} may have landed".toString(), null, null) } catch (Exception ignored) { } }
+    if (dropped) { try { _mcpLogRecord(initDebugLogs(), "info", "rm-native", "Dropped ${dropped} kept form page(s) of every caller: a change to ${kind} '${name}'${id == null ? '' : " (id ${id})"} may have landed".toString(), null, null) } catch (Exception ignored) { } }
 }
 private String _nfOneCallAdvice() {
     'Open it again and send the open, the submits and the Done (or Dones) that save the page in one call, using the controlIds from that page (args.controlsFor returns the controls it names whole); a call holds at most 16 steps, so a larger change goes in several such calls, each with its own open and Dones. See Native Rule Forms in hub_get_tool_guide(section=\'set_rule_reference\').'
@@ -31999,7 +32087,7 @@ def getGatewayConfig() {
                 summaries: [
                     hub_list_variables: "List all hub variables (with type, connector and Hub Mesh sharing) and rule-engine variables. Args: type, cursor",
                     hub_get_variable: "Get a variable's value + metadata (type, deviceId, attribute). includeDependents=true also lists the apps that reference a hub variable plus its connector and Hub Mesh details; includeHistory=true adds its changes from the last 24 hours. Other windows: hub_list_device_events(attribute='variable:<name>'), no deviceId/appId. Args: name, includeDependents?, includeHistory?",
-                    hub_set_variable: "Set an existing variable's value (the hub checks it against the type), add to a Number/Decimal hub variable, or rename a hub variable. Falls back to rule_engine namespace when no hub var matches. meshShared shares a hub variable over Hub Mesh. Args: name, value | increment | newName (+force?), meshShared?",
+                    hub_set_variable: "Set an existing variable's value (the hub checks it against the type), add to a Number/Decimal hub variable, or rename a hub variable. Falls back to rule_engine namespace when no hub var matches. meshShared shares a hub variable over Hub Mesh. meshSourceHubId + meshSourceName link a linked variable to another source. Args: name, value | increment | newName (+force?) | meshSourceHubId + meshSourceName, meshShared?",
                     hub_create_variable: "Create a new hub variable, or several at once. Single: name, type (Number|Decimal|String|Boolean|DateTime), value, confirm=true. Bulk: variables=[{name,type,value},...], confirm=true (mutually exclusive with the single form)",
                     hub_delete_variable: "Permanently delete a variable (DESTRUCTIVE — also removes its connector if any). Args: name, confirm=true, [force=true if apps or rules use it]",
                     hub_create_connector: "Create a virtual-device connector for an existing hub variable. connectorType picks a device type the hub offers for it (Number/Decimal: Dimmer|Variable|Volume|ColorTemp|Humidity|Illuminance; default Variable). Args: name, connectorType?, confirm=true",
@@ -32336,7 +32424,7 @@ def getGatewayConfig() {
                     hub_get_device: "Inspect one device. Args: deviceId, mode? (summary/configuration/details), sections? (details mode), fields? (configuration/details field selector), cursor? (continue one oversized scalar), dependentsCursor? (page relationships.appsUsing), waitFor? (summary mode: block until an attribute matches). Configuration mode discovers editable fields and preference definitions/current values before an update.",
                     hub_list_device_events: "Recent device events, a time-windowed history, an absolute bookmark (since) with an optional end (until), per-app events (appId), or location and hub events (reboots, low memory). Args: deviceId?, appId?, hoursBack?, since?, until?, attribute?, limit?",
                     hub_get_hub_mesh: "Read Hub Mesh (hub-to-hub device/variable sharing on the LAN) as the hub reports it: enabled state, peer hubs (hubList), shared/linked devices + hub variables, sync interval, mode-following hub. Args: includeToken?, cursor?",
-                    hub_update_hub_mesh: "Change Hub Mesh settings or run its maintenance actions (enable/disable needs a hub reboot; per-device sharing is hub_update_device fields.meshEnabled). Args: enabled?, fullRefreshInterval? (0/120/300/3600), alwaysFetchOnFullRefresh?, modeHubId? ('none'=local modes), peerHubId?+peerToken?, refreshNow?, reconnect?, regenerateToken? + confirm, migrateLinkedDevices? {sourceHubId, targetHubId} + confirm"
+                    hub_update_hub_mesh: "Change Hub Mesh settings or run its maintenance actions (enable/disable needs a hub reboot; per-device sharing is hub_update_device fields.meshEnabled). Args: enabled?, fullRefreshInterval? (seconds, 0=never), alwaysFetchOnFullRefresh?, modeHubId? ('none'=local modes), peerHubId?+peerToken?, refreshNow?, reconnect?, regenerateToken? + confirm, migrateLinkedDevices? {sourceHubId, targetHubId} + confirm"
                 ],
                 searchHints: [
                     hub_call_device_command: "send command control turn on off set level dim lock unlock device run batch multiple several devices mixed commands ad hoc one call",
@@ -36515,9 +36603,9 @@ Create, rename, delete, or activate a hub location mode — the full mode-manage
 
 **Actions:** `create` | `rename` | `delete` | `activate` a location mode.
 
-- **delete** is irreversible and breaks any app/rule referencing that mode, so it requires `confirm=true` + a recent backup. The `confirm` flag (must be `true` for `action=delete`) confirms a backup <24h AND that breaking those mode references is intended. The hub also deletes the mode it is currently in and then moves to another one, so activate the mode you want first.
+- **delete** is irreversible and breaks any app/rule referencing that mode, so it requires `confirm=true` + a recent backup. The `confirm` flag (must be `true` for `action=delete`) confirms a backup <24h AND that breaking those mode references is intended. The hub also deletes the mode it is currently in. It then reports its first mode as the current one, without a mode change event, so rules that trigger on modes do not run: activate the mode you want first.
 - **create / rename / activate** do NOT require confirm.
-- **mode** takes an id or a name. When a mode is named like another mode's id, the id wins.
+- **mode** takes an id or a name. When a mode is named like another mode's id, the id wins. The hub activates by name, so activating by id is refused while another mode has the same name: rename one first.
 - **icon** (OPTIONAL, for create/rename) — a Font Awesome name, e.g. `fa-moon`, `fa-sun`.
 - A create, rename or delete the hub does not refuse drops every caller's kept `hub_set_rule` or `hub_set_native_app` form page of every app (a mode selector on any page lists the modes): reopen a form in progress once the call returns.
 
@@ -36608,9 +36696,9 @@ A setting the page shows only while another is on (`hubToolNumber` under `enable
 
 Reads `/hub2/hubMeshJson` — Hub Mesh is Hubitat's hub-to-hub DEVICE/VARIABLE sharing between hubs on the same LAN, NOT the Z-Wave/Zigbee radio mesh (that is `hub_get_radio_details`). Every key comes back as the hub names it, except the token and the two counts below. Main keys:
 
-- `hubMeshEnabled`, `fullRefreshInterval` (seconds: 0 = never, 120, 300, 3600).
-- `hubList` — the auto-discovered peer hubs: `hubId` (a UUID), `name`, `ipAddress`, `active`, `offline`, `lastActive`, `deviceIds`, `hubVarNames`, and `warning` when the hub flags one (e.g. a missing mesh token).
-- `modeHubId` — the peer whose location modes this hub follows; `'none'` = this hub's own local modes. Round-trips into `hub_update_hub_mesh(modeHubId)`.
+- `hubMeshEnabled`, `fullRefreshInterval` (seconds; 0 = never), `alwaysFetchOnFullRefresh` (null when the hub did not answer that read).
+- `hubList` — the peer hubs: `hubId` (a UUID), `name`, `ipAddress`, `active`, `offline`, `lastActive`, `deviceIds`, `hubVarNames`, and `warning` when the hub flags one (e.g. a missing mesh token).
+- `modeHubId` — the peer whose location modes this hub follows; `'none'` = this hub's own local modes. Round-trips into `hub_update_hub_mesh(modeHubId)`. `modeHubName` is that peer's name as the hub reports it.
 - `sharedDevices` (this hub's devices shared INTO the mesh), `localLinkedDevices` (peer devices linked ONTO this hub), `availableLinkedDevices` (peer shared devices: `hubId`, `hubName`, `deviceId`, `deviceDisplayName`, `linkedLocally`), and the hub-variable analogues `sharedHubVariables` / `localLinkedHubVariables` / `availableLinkedHubVariables`.
 - `migrationSourceHubs` / `migrationDestinationHubs` — the `{id, name}` choices for `hub_update_hub_mesh(migrateLinkedDevices)`.
 - `privateDeviceCount` / `localHubVariableCount` replace the hub's `privateDevices` / `localHubVariables` lists, which can run to hundreds of rows; read the full lists with `hub_list_devices` / `hub_list_variables`.
@@ -36625,16 +36713,16 @@ When the hub cannot be read the call returns `success:false`; retry shortly.
 PATCH-like write over Hub Mesh's hub-level settings and maintenance actions. Every parameter is optional; validation fires before any change, and each applied field is echoed in `applied` (a mid-way failure returns `success:false` with `applied` carrying what already committed). Legs, in apply order:
 
 - `enabled` → `/hub/advanced/enableHubMesh|disableHubMesh`. ⚠️ Takes effect only after a hub REBOOT (`hub_reboot`); the tool never reboots on its own.
-- `fullRefreshInterval` → `/device/setHubMeshFullRefreshInterval/<s>`; only 0 (never), 120, 300, or 3600, the values the hub's own picker offers.
-- `alwaysFetchOnFullRefresh` → `/hub/advanced/enableHubMeshAlwaysFetchOnFullRefresh|disableHubMeshAlwaysFetchOnFullRefresh`: the hub's "always fetch on full refresh" switch, which is on no hub page and which Hubitat does not document. The hub confirms the change in its reply, but nothing reports the current value, so `hub_get_hub_mesh` cannot show it.
+- `fullRefreshInterval` → `/device/setHubMeshFullRefreshInterval/<s>`; a whole number of seconds, 0 = never. The hub's own page offers 0, 120, 300 and 3600. The hub moves a value outside its own range to the nearest one it accepts; the tool reads the interval back, and the `note` says so when the hub stored another number.
+- `alwaysFetchOnFullRefresh` → `/hub/advanced/enableHubMeshAlwaysFetchOnFullRefresh|disableHubMeshAlwaysFetchOnFullRefresh`: the hub's "always fetch on full refresh" switch. It is on no hub page and Hubitat does not document it; by its name, each full sync fetches every linked item again instead of only what changed. Read back to confirm the change, and shown by `hub_get_hub_mesh`.
 - `modeHubId` → `/device/followModes/<hubId|none>`; a peer `hubId` from `hub_get_hub_mesh` `hubList[]` (any other id is refused), or `'none'` for local modes.
-- `peerHubId` + `peerToken` (TOGETHER) → `POST /device/setHubMeshToken`; stores that peer's mesh token here (`peerHubId` must be in `hubList[]`), needed when the peer has UI login security. Read the token on the PEER via its own `hub_get_hub_mesh(includeToken=true)`. Any answer other than the hub's plain confirmation is a failure with the store unconfirmed: check the `warning` in that peer's `hubList[]` row on THIS hub before retrying.
+- `peerHubId` + `peerToken` (TOGETHER) → `POST /device/setHubMeshToken`; stores that peer's mesh token here (`peerHubId` must be in `hubList[]`), needed when the peer has UI login security. Read the token on the PEER via its own `hub_get_hub_mesh(includeToken=true)`. A peer that has none yet answers `No token defined yet`, which is refused here: run `regenerateToken` on that peer first. Any answer other than the hub's plain confirmation is a failure with the store unconfirmed: check the `warning` in that peer's `hubList[]` row on THIS hub before retrying.
 - `refreshNow: true` → `/device/hubMeshFullRefreshNow`: start a full sync now.
 - `reconnect: true` → `/device/hubMeshReconnect`: reconnect the mesh links; current connections drop briefly.
 - `migrateLinkedDevices: {sourceHubId, targetHubId}` (needs `confirm: true` and a hub backup under 24 hours old) → `/device/migrateAllLinkedDevices`: repoints every device linked from the source hub to the target hub, including devices not selected in the MCP app. ⚠️ Use it only after restoring the source hub's backup onto the target hub, which is what the hub's own page says; a target without those devices would leave the links pointing at nothing it has. Ids come from `hub_get_hub_mesh` `migrationSourceHubs[].id` / `migrationDestinationHubs[].id`; an id missing from those lists is refused before any change, because the hub itself answers success for a hub it does not know. The hub's own error text comes back as `success:false`.
 - `regenerateToken: true` (needs `confirm: true` and a hub backup under 24 hours old) → `/device/generateHubMeshToken`: a new token for THIS hub, read back to confirm that it changed. Every peer that stored the old token loses access until it is given the new one: read it with `hub_get_hub_mesh(includeToken=true)` and store it on each peer with that peer's `hub_update_hub_mesh(peerHubId, peerToken)`.
 
-`refreshNow`, `reconnect` and `regenerateToken` take only `true`; omit them otherwise. `refreshNow` and `reconnect` are refused while Hub Mesh is off, because the hub answers ok to both even then. Writes are sent one at a time. Peer hubs are auto-discovered on the LAN; there is no "add peer" write, and enabling mesh on both hubs is what makes them peers. Per-DEVICE sharing is `hub_update_device` (`fields.meshEnabled`), not this tool; `fields.meshFullSync` there applies to a LINKED device (with Hub Mesh refresh enabled), keeping the local proxy synced on the periodic refresh.
+`refreshNow`, `reconnect` and `regenerateToken` take only `true`; omit them otherwise. `refreshNow` and `reconnect` are refused while Hub Mesh is off, because the hub answers ok to both even then. Writes are sent one at a time. Hubs on the same LAN find each other once Hub Mesh is on in both. A peer that is not found (another subnet) can only be added by IP address outside this tool, with the hub's `/hub/advanced/setInitialHubMeshPeers?<ip>`. Per-DEVICE sharing is `hub_update_device` (`fields.meshEnabled`), not this tool; `fields.meshFullSync` there applies to a LINKED device (with Hub Mesh refresh enabled), keeping the local proxy synced on the periodic refresh.
 
 ### Per-device and per-variable Hub Mesh linking & sharing
 
@@ -36645,7 +36733,7 @@ The hub-LEVEL settings above are `hub_update_hub_mesh`; the per-entity share/lin
 - **Unlink a device**: `hub_delete_device(deviceId, confirm=true)` — removes only the local proxy; warns on `appsUsing`, and distinctly when it could not check.
 - **Share a variable**: `hub_set_variable(name, meshShared=true|false)` (hub variables only).
 - **Link a variable** a peer shares: `hub_create_variable(meshSourceHubId, meshSourceName, confirm=true)` — pair from `hub_get_hub_mesh` `availableLinkedHubVariables[]`. The variable references are in `hub_get_tool_guide(section='variables')`.
-- **Unlink a variable**: `hub_delete_variable(name, confirm=true)` on the local mirror (its DECORATED `"<var> on <peer>"` name) — removes only the local copy, peer untouched; needs `force=true` when a real local app uses it OR when that use can't be confirmed (`inUseByApps` true or unreadable), not when `inUseByApps` is confirmed false. Teardown order: unlink on the linking hub(s) first, THEN unshare on the owner (unsharing first strands the mirrors). Full reference in `hub_get_tool_guide(section='variables')`.
+- **Unlink a variable**: `hub_delete_variable(name, confirm=true)` on the linked variable (its DECORATED `"<var> on <peer>"` name) — removes only the local copy, peer untouched; needs `force=true` when a real local app uses it OR when that use can't be confirmed (`inUseByApps` true or unreadable), not when `inUseByApps` is confirmed false. Teardown order: unlink on the linking hub(s) first, THEN unshare on the owner (unsharing first strands the linked copies). Full reference in `hub_get_tool_guide(section='variables')`.
 
 The `createLinked` GET returns 200 with an empty body even when nothing links, so the link tools read mesh state back: a confirmed non-link (the source still shows `linkedLocally:false` in `hub_get_hub_mesh`) returns a FAILURE, not a soft warning; only an unreadable mesh list warns. A no-op is usually transient — the mesh takes time to re-establish a peer connection after that peer reboots/updates and briefly no-ops during that window, then clears — so wait and retry. If it persists, confirm the peer is online in `hub_get_hub_mesh` `hubList[]` (`offline:false`, `warning:null`) and that this hub holds its mesh token (store it with `hub_update_hub_mesh(peerHubId, peerToken)`, read from the peer's OWN `hub_get_hub_mesh(includeToken=true)`).
 
@@ -37339,15 +37427,15 @@ The hub records each hub-variable change as a location event named `variable:<na
 
 For an existing hub variable the tool sends the value to the hub's Hub Variables page, which checks it against the variable's type and refuses it when it does not fit: the result is `success:false` with the hub's reason in `error` (for example "The value does not match the variable type.", followed by what a Number, Decimal or Boolean takes) and nothing is changed. The value is text, a number, or `true`/`false`; the tool itself refuses null, a JSON object or a JSON array before anything is sent (a DateTime also takes a `{date, time}` map). The hub stores the text as sent, so the tool sends one canonical form: Number a whole number in the 64-bit (Java Long) range (`"+7"` is sent as `7`, and `5.0` or `"5.0"` as `5`, as `hub_create_variable` does; a fraction is refused by the hub), Decimal plain digits (`1e3` as `1000`, `0.0000001` as is; the exponent form only when the plain digits would exceed the hub's 1024-character limit), Boolean `true`/`false` in any case, String any text. A DateTime keeps its kind (see "DateTime kinds"), hub-local with offsets ignored and seconds dropped: a date-and-time variable takes `2026-03-05T08:15` or `{date, time}`, a date-only one `2026-03-05` or `{date}` (stored as `2026-03-05T99:99:99.999-9999`), a time-only one `08:15` or `{time}` (stored as `9999-99-99T08:15:00.000` plus the hub zone's current offset). Each also takes its own stored form, so a value read with `hub_get_variable` can be written back unchanged. A value of another kind is refused rather than changing the kind.
 
-The write carries the stored text the tool read just before it; if another write changed the variable in between, the hub changes nothing and the result says so: read the variable again, then retry. The result's `value` is what the tool sent, in the variable's type as `hub_get_variable` returns it: a Number or Decimal is a JSON number and a Boolean a JSON boolean (`"+7"` comes back as `7`), a String or DateTime the stored text. If the variable was deleted or renamed after the tool's first read, the result says it no longer exists and nothing is changed. A variable linked from another hub over Hub Mesh is changed on its source hub, so a set on the mirror fails and changes nothing. A name that is not a hub variable is stored as a rule-engine variable.
+The write carries the stored text the tool read just before it; if another write changed the variable in between, the hub changes nothing and the result says so: read the variable again, then retry. The result's `value` is what the tool sent, in the variable's type as `hub_get_variable` returns it: a Number or Decimal is a JSON number and a Boolean a JSON boolean (`"+7"` comes back as `7`), a String or DateTime the stored text. If the variable was deleted or renamed after the tool's first read, the result says it no longer exists and nothing is changed. Setting a linked variable (one a peer hub shares over Hub Mesh) also changes it on its source hub: the hub passes the value on. While this hub cannot reach the source hub the write is refused, because the source's value would replace it later. This hub takes about half a minute to notice a lost hub, and the tool does not read the source hub, so check there if it may have just gone offline. A name that is not a hub variable is stored as a rule-engine variable.
 
 ### hub_set_variable: increment
 
-`increment` (a number, negative to subtract) adds to a Number or Decimal hub variable. Send it alone (not with `value`, `newName` or `meshShared`). A Number takes a whole amount only; a fraction is refused before anything is sent. The tool reads the stored value and writes the sum on condition that the value is still the one read; when another write lands in between, it reads again and retries, up to five attempts. An amount longer than 1024 characters written out in digits (such as `1e999999999`) is refused before anything is sent, and a stored value that is not a number, empty, or that long is reported without a write; set a number with `value` first. The result carries `previousValue` and `value` from the write that applied. Because a retried call adds again, check `value` before repeating a call whose response was lost.
+`increment` (a number, negative to subtract) adds to a Number or Decimal hub variable. Send it alone (not with `value`, `newName`, `meshShared` or a new mesh source). A Number takes a whole amount only; a fraction is refused before anything is sent. The tool reads the stored value and writes the sum on condition that the value is still the one read; when another write lands in between, it reads again and retries, up to five attempts. An amount longer than 1024 characters written out in digits (such as `1e999999999`) is refused before anything is sent, and a stored value that is not a number, empty, or that long is reported without a write; set a number with `value` first. The result carries `previousValue` and `value` from the write that applied. Because a retried call adds again, check `value` before repeating a call whose response was lost.
 
 ### hub_set_variable: newName
 
-`newName` renames a hub variable. Send it alone (not with `value`, `increment` or `meshShared`; `force` may go with it); a rule-engine variable cannot be renamed. The hub keeps the value and the connector (its label follows the new name), and repoints each Rule Machine rule's triggers, conditions, set-variable actions and `%name%` text to the new name. It does not move a running rule's subscription, which stays on `variable:<old name>` until the rule's Done runs again, so the tool first reads which apps use the variable directly (what `hub_get_variable(includeDependents=true)` lists; apps that use only its connector device are unaffected, since the device keeps its id) and, after the rename, presses Done once on each running or paused Rule Machine rule among them, then checks that it no longer subscribes to `variable:<old name>`, subscribes to `variable:<new name>` if the old name was one of its triggers, and is still running or paused as before. A paused rule stays paused. A stopped rule is left alone: Done would start it, and Start subscribes to the new name. When an app that is not a Rule Machine rule uses the variable (a Button Rule, the Hub Mesh app of a shared variable, any other app), or an app's status page or the list of apps cannot be read, the rename is refused and nothing is changed, naming those apps; pass `force=true` to rename anyway (their handling of a rename is not verified). A rename is always refused when `newName` is the current name (a case-only change is allowed) or when an app that uses the variable is in Protected apps; `force` does not override protection. The hub checks the new name and refuses a bad one or one already in use, with its reason in `error`. When the outcome is unknown, check both names with hub_get_variable: if only the new name exists, the rename landed, so do not rename again; open each rule in `rulesPendingDone` and press Done so it listens on the new name. If the old name still exists, retry the rename. The tool does not refuse a rename of a Hub Mesh mirror; the hub's own rename decides. The result carries `name` (the new name), `previousName`, and, when not empty, `rulesUpdated` (rules whose Done ran and moved the subscription), `rulesStopped` (stopped rules left alone) and `appsNotUpdated` (other apps, only with `force`), each as `[{id, label}]`. When a rule's Done is rejected or fails, or afterwards its subscriptions cannot be read, it still subscribes to the old name, or a rule triggered by the variable does not subscribe to the new name, the result is `success:false` with `renamed:true` and `rulesNotUpdated` (`[{id, label, reason}]`): the variable WAS renamed, so do not rename it again; open each listed rule and press Done (or Stop, then Start). Done is never sent twice. Change events from before the rename stay under `variable:<old name>`; later ones are under the new name. A rename that may have landed drops every caller's kept `hub_set_rule` or `hub_set_native_app` form page of every app (a variable selector on any page lists the old name): reopen a form in progress once the rename's call returns. A rename made any other way (the hub's own UI, another app) drops nothing.
+`newName` renames a hub variable. Send it alone (not with `value`, `increment`, `meshShared` or a new mesh source; `force` may go with it); a rule-engine variable cannot be renamed. The hub keeps the value and the connector (its label follows the new name), and repoints each Rule Machine rule's triggers, conditions, set-variable actions and `%name%` text to the new name. It does not move a running rule's subscription, which stays on `variable:<old name>` until the rule's Done runs again, so the tool first reads which apps use the variable directly (what `hub_get_variable(includeDependents=true)` lists; apps that use only its connector device are unaffected, since the device keeps its id) and, after the rename, presses Done once on each running or paused Rule Machine rule among them, then checks that it no longer subscribes to `variable:<old name>`, subscribes to `variable:<new name>` if the old name was one of its triggers, and is still running or paused as before. A paused rule stays paused. A stopped rule is left alone: Done would start it, and Start subscribes to the new name. When an app that is not a Rule Machine rule uses the variable (a Button Rule, the Hub Mesh app of a shared variable, any other app), or an app's status page or the list of apps cannot be read, the rename is refused and nothing is changed, naming those apps; pass `force=true` to rename anyway (their handling of a rename is not verified). A rename is always refused when `newName` is the current name (a case-only change is allowed) or when an app that uses the variable is in Protected apps; `force` does not override protection. The hub checks the new name and refuses a bad one or one already in use, with its reason in `error`. When the outcome is unknown, check both names with hub_get_variable: if only the new name exists, the rename landed, so do not rename again; open each rule in `rulesPendingDone` and press Done so it listens on the new name. If the old name still exists, retry the rename. The tool does not refuse a rename of a linked variable; the hub's own rename decides. The result carries `name` (the new name), `previousName`, and, when not empty, `rulesUpdated` (rules whose Done ran and moved the subscription), `rulesStopped` (stopped rules left alone) and `appsNotUpdated` (other apps, only with `force`), each as `[{id, label}]`. When a rule's Done is rejected or fails, or afterwards its subscriptions cannot be read, it still subscribes to the old name, or a rule triggered by the variable does not subscribe to the new name, the result is `success:false` with `renamed:true` and `rulesNotUpdated` (`[{id, label, reason}]`): the variable WAS renamed, so do not rename it again; open each listed rule and press Done (or Stop, then Start). Done is never sent twice. Change events from before the rename stay under `variable:<old name>`; later ones are under the new name. A rename that may have landed drops every caller's kept `hub_set_rule` or `hub_set_native_app` form page of every app (a variable selector on any page lists the old name): reopen a form in progress once the rename's call returns. A rename made any other way (the hub's own UI, another app) drops nothing.
 
 ### hub_list_variables
 
@@ -37356,7 +37444,7 @@ The write carries the stored text the tool read just before it; if another write
 Each hub variable row carries `name`, `value`, `type`, `deviceId`/`attribute` (its connector device, null without one) and `source:"hub"`, plus from the Hub Variables page:
 - `connectorType` and `connectorLabel` when a connector exists;
 - `meshShared` — this hub shares the variable over Hub Mesh;
-- `linked` — the variable is a Hub Mesh mirror of another hub's variable, with `sourceHubName` naming that hub.
+- `linked` — the variable is linked to another hub's variable over Hub Mesh, with `sourceHubName` naming that hub.
 
 A DateTime row also carries `dateTimeKind` (`datetime`, `date` or `time`), read from its stored value; see "DateTime kinds".
 
@@ -37413,7 +37501,7 @@ DESTRUCTIVE, no undo; requires `confirm=true` plus a backup <24h. Detects whethe
 
 Apps that never register their use, such as webCoRE pistons, cannot be seen by any of these checks; the response's `coverageNote` says so and `platformInUse` reports what the registry said. Pass `force=true` to proceed anyway after acknowledging the breakage.
 
-Deleting a Hub Mesh **linked mirror** (a local copy of a peer's shared variable) is an UNLINK — see the "Hub Mesh: sharing and linking hub variables" subsection below. There the generic in-use refusal is relaxed (a clean mirror unlinks without `force`); `force=true` is needed when a real local app uses the mirror OR when that use can't be confirmed (`inUseByApps` true or unreadable), not when `inUseByApps` is confirmed false.
+Deleting a Hub Mesh **linked variable** (a local copy of a peer's shared variable) is an UNLINK — see the "Hub Mesh: sharing and linking hub variables" subsection below. There the generic in-use refusal is relaxed (a clean one unlinks without `force`); `force=true` is needed when a real local app uses it OR when that use can't be confirmed (`inUseByApps` true or unreadable), not when `inUseByApps` is confirmed false.
 
 ### hub_create_connector
 
@@ -37429,12 +37517,13 @@ The hub reports which apps use the connector device. Without `force=true` the to
 
 ### Hub Mesh: sharing and linking hub variables
 
-Hub Mesh shares hub variables between Hubitat hubs on the same LAN (not the Z-Wave/Zigbee radio mesh). Two variable operations, folded into the existing tools:
+Hub Mesh shares hub variables between Hubitat hubs on the same LAN (not the Z-Wave/Zigbee radio mesh). The variable operations, folded into the existing tools:
 
 - **Share / unshare** one of THIS hub's variables into the mesh: `hub_set_variable(name, meshShared=true|false)`. `meshShared` may stand alone or accompany a `value` write. It applies only to HUB variables — a rule_engine-only name is rejected. The result reports `meshShared` and `meshShareConfirmed` (null when the `sharedHubVariables` read-back is unavailable).
 - **Link** a variable a PEER hub shares onto this hub: `hub_create_variable(meshSourceHubId, meshSourceName, confirm=true)` — the pair comes from `hub_get_hub_mesh` `availableLinkedHubVariables[]` (`hubId` + `name`), and is mutually exclusive with the create forms (`name`/`type`/`value` or `variables`). The `createLinkedHubVar` GET returns 200 with an empty body even when nothing links, so the tool reads mesh state back and keys on the source: if the variable links (its name appears in `localLinkedHubVariables[]`, or its `availableLinkedHubVariables[]` row flips `linkedLocally:true`) you get `success`; if it stays present with `linkedLocally:false` (a confirmed silent no-op) you get a `success:false` FAILURE, NOT a soft warning; only an unreadable mesh list is a warn-not-fail. A no-op is usually transient — Hub Mesh takes time to re-establish a peer connection after that peer reboots or updates and a link briefly no-ops during that window before clearing itself — so wait and retry. If it persists, confirm the peer is online in `hub_get_hub_mesh` `hubList[]` (`offline:false`, `warning:null`) and that this hub holds its mesh token (store it with `hub_update_hub_mesh(peerHubId, peerToken)`, read from the peer's OWN `hub_get_hub_mesh(includeToken=true)`).
-- **Unlink** a variable a peer shares (remove this hub's local mirror): `hub_delete_variable(name, confirm=true)` on the LOCAL mirror. The mirror shows up as an ordinary local hub variable whose display name is DECORATED (`"<sourceVar> on <peerName>"`) — pass that decorated name. Unlinking removes only THIS hub's local copy; the peer's source variable is untouched. It needs `force=true` when a real local app uses the mirror (the mesh row's `inUseByApps` is `true`) OR when that use can't be confirmed (the row is missing / `inUseByApps` unreadable); only a clean unlink (`inUseByApps:false`) does NOT require force, even though the hub's generic in-use registry always marks a mirror in-use (that registration is the mesh link itself, not a consumer). A successful unlink returns `unlinked:true`.
-- **Teardown ORDER matters.** To fully undo a shared→linked variable, unlink on the linking hub(s) FIRST (`hub_delete_variable` there), THEN unshare on the owner (`hub_set_variable(name, meshShared=false)`). Unsharing first silently STRANDS the mirrors: the owner hub cannot see or notify who linked its variable, so each linking hub keeps a stale local copy (last value, no orphan flag) that consuming apps keep reading. The unshare result carries a caution to this effect.
+- **Link to another source**: `hub_set_variable(name, meshSourceHubId, meshSourceName)` on a variable that is already linked, with the new source's pair from `availableLinkedHubVariables[]`. Send it alone. The tool reads the link back; the result's `name` is the linked variable's local name afterwards, and `previousSourceName` / `previousSourceHubId` the old source. If the hub gave it another name, `previousName` is the old one: check the apps that used it. Like a create, it drops every caller's kept form pages, so reopen a form in progress.
+- **Unlink** a variable a peer shares: `hub_delete_variable(name, confirm=true)` on the LINKED variable. It shows up as an ordinary local hub variable whose display name is DECORATED (`"<sourceVar> on <peerName>"`) — pass that decorated name. Unlinking removes only THIS hub's local copy; the peer's source variable is untouched. It needs `force=true` when a real local app uses it (the mesh row's `inUseByApps` is `true`) OR when that use can't be confirmed (the row is missing / `inUseByApps` unreadable); only a clean unlink (`inUseByApps:false`) does NOT require force, even though the hub's generic in-use registry always marks a linked variable in-use (that registration is the mesh link itself, not a consumer). A successful unlink returns `unlinked:true`.
+- **Teardown ORDER matters.** To fully undo a shared→linked variable, unlink on the linking hub(s) FIRST (`hub_delete_variable` there), THEN unshare on the owner (`hub_set_variable(name, meshShared=false)`). Unsharing first silently STRANDS the linked copies: the owner hub cannot see or notify who linked its variable, so each linking hub keeps a stale local copy (last value, no orphan flag) that consuming apps keep reading. The unshare result carries a caution to this effect.
 
 Read the current mesh variable state (shared/linked/available lists) with `hub_get_hub_mesh`.
 '''
