@@ -985,11 +985,16 @@ private String _bugReportScrubSecrets(String text) {
         // URL userinfo (https://user:pass@host, redis://:pass@host) loses only the password. The scheme
         // may not start inside a longer run of scheme characters, so a long dotted run is scanned once.
         // A pasted password can hold a raw # / ? or @, so it runs to the last @ before whitespace or a
-        // quote, an angle bracket included. The cost: host:port/path?mail=a@b loses its port and path, as
+        // quote, an angle bracket included. The cost: host:port/path/a@b loses its port and path, as
         // no @ separates a user there.
         String out = text.replaceAll(/(?i)((?<![a-z0-9+.-])[a-z][a-z0-9+.-]*+:\/\/[^\s\/?#@:"']*+:)([^\s"']*+)/) { String all, String head, String rest ->
             int at = rest.lastIndexOf("@")
-            at > 0 ? head + "<redacted>" + rest.substring(at) : all
+            if (at <= 0) return all
+            // An @ inside a query or fragment value (host:80/x?token=a@b) takes the rest of that value along:
+            // its name is gone, so no later rule would know it.
+            String field = rest.substring(Math.max(rest.lastIndexOf("&", at), 0), at)
+            String tail = rest.substring(at)
+            head + "<redacted>" + (field =~ /[?&#][^=&?#]*+=/ ? tail.replaceFirst(/^[^&#]*+/, '') : tail)
         }
         // A lock's lockCodes value holds every user code under a bare "code" key, which no rule here
         // takes alone ("code": 404 is not a credential), so the whole value goes. A quoted value
@@ -1060,7 +1065,7 @@ private String _bugReportScrubSecrets(String text) {
         def scrubEquals = { String part ->
             part.replaceAll(/(?i)${start}(${pwKeys})=${lead}(?:${v}|[,;](?=\S))++/, '$1=<redacted>')
                 .replaceAll(/(?i)${start}(${named}|authorization|cookie|signature|sig|auth)=${lead}${value}/, '$1=<redacted>')
-                .replaceAll(/(?i)${start}(key)=${lead}(?!(?:[a-z]{0,15}|[a-z]{0,14}[.!?:)\]}>*`|\\])(?!${v}))${value}/, '$1=<redacted>')
+                .replaceAll(/(?i)${start}(key)=${lead}(?!(?:[a-z]{0,15}|[a-z]{0,14}[.!?:)\]}>*`|\\])(?!${v}|${sep}))${value}/, '$1=<redacted>')
         }
         // A `?` after an earlier `=` may sit in a form value (q=why?&password=P@ss#1), so `#` ends nothing
         // there. The cost: url=https://host/x?token=abc#frag loses #frag.

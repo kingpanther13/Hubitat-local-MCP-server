@@ -2376,6 +2376,8 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
             '*key=status*',
             '`key=status`',
             '{\\"url\\":\\"/x?key=status\\"}',
+            'key=status,deviceId=5',
+            'key=status;deviceId=6',
             '/x?key=on&auth=none',
             // A URL's fragment is no part of the value before it.
             '/x?key=status#details',
@@ -2551,7 +2553,15 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         // A password holding # / ? or @ runs to the last @ before whitespace or a quote.
         'rtsp://admin:abc#123@192.0.2.5/stream'    | 'abc#123'            | 'rtsp://admin:<redacted>@192.0.2.5/stream'
         // The cost: a URL with a port and an @ further on loses both, as nothing marks a user there.
-        'http://host:8080/x?mail=a@b'              | '8080/x'             | 'http://host:<redacted>@b'
+        'http://host:8080/x/a@b'                   | '8080/x'             | 'http://host:<redacted>@b'
+        // An @ inside a query or fragment value: the rest of that value goes too, the next field stays.
+        'http://host:8080/x?mail=a@b.example'      | 'b.example'          | 'http://host:<redacted>'
+        'http://host:8080/x?token=abc@fakeQa1'     | 'fakeQa1'            | 'http://host:<redacted>'
+        'http://host:8080/x?a=1&key=b@fakeQa2&c=3' | 'fakeQa2'            | 'http://host:<redacted>&c=3'
+        'http://host:8080/x?token=abc@fakeQa3#top' | 'fakeQa3'            | 'http://host:<redacted>#top'
+        'http://host:8080/x#access_token=a@fakeQa4' | 'fakeQa4'           | 'http://host:<redacted>'
+        'https://u:pw1@h/x?token=abc@fakeQa5 end'  | 'fakeQa5'            | 'https://u:<redacted> end'
+        'https://u:fakeEq=@h/x'                    | 'fakeEq'             | 'https://u:<redacted>@h/x'
         'rtsp://admin:P@ss/w0rd@cam/x'             | 'w0rd'               | 'rtsp://admin:<redacted>@cam/x'
         '"https://u:fake?Pw/5@h/x" next'           | 'fake?Pw'            | '"https://u:<redacted>@h/x" next'
         // A compound PIN or lock/alarm code key.
@@ -2820,6 +2830,10 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         '/x?key=fakepwb$&mode=on'        | 'fakepwb'       | '/x?key=<redacted>&mode=on'
         'key=fakepwc%,deviceId=5'        | 'fakepwc'       | 'key=<redacted>,deviceId=5'
         'key=fakepwd-'                   | 'fakepwd'       | 'key=<redacted>'
+        // Nor is a plain word with more value glued on by a comma or semicolon.
+        'key=status,def123 tail'         | 'def123'        | 'key=<redacted> tail'
+        'key=status;def124&mode=on'      | 'def124'        | 'key=<redacted>&mode=on'
+        'key=status.,def125'             | 'def125'        | 'key=<redacted>'
         // In a URL query, auth and the signature names take any value; key still needs the shape.
         '/x?auth=secretword&mode=on'     | 'secretword'    | '/x?auth=<redacted>&mode=on'
         '/x?mode=on&sig=secretword'      | 'secretword'    | '/x?mode=on&sig=<redacted>'
