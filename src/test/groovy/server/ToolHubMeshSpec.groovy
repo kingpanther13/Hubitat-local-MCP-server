@@ -323,8 +323,25 @@ class ToolHubMeshSpec extends ToolSpecBase {
         'an empty body'        | 'empty answer'         | { params -> '' }
         'null'                 | 'empty answer'         | { params -> null }
         'a JSON array'         | 'not a JSON object'    | { params -> '[1, 2, 3]' }
-        'a non-JSON HTML page' | 'Unable to determine'  | { params -> '<html>Not Found</html>' }
+        'a non-JSON HTML page' | 'not valid JSON'       | { params -> '<html>Not Found</html>' }
         'a failed request'     | '404 Not Found'        | { params -> throw new RuntimeException('404 Not Found') }
+    }
+
+    def "a mesh answer that cannot be parsed never puts the hub's text, mesh token included, in the error"() {
+        given: 'a cut-off answer: the parser quotes the text around where it stopped'
+        hubGet.register('/hub2/hubMeshJson') { params -> '{"hubMeshEnabled":true,"hubMeshToken":"tok-SECRET-123","hubList":[{"name":"x",' }
+        def logged = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null -> logged << message }
+
+        when:
+        def result = script.toolGetHubMesh([:])
+
+        then:
+        result.success == false
+        result.error.contains('not valid JSON')
+        !result.toString().contains('tok-SECRET-123')
+        logged.any { it.contains('not valid JSON') }
+        !logged.any { it.contains('tok-SECRET-123') }
     }
 
     // -----------------------------------------------------------------------

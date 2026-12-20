@@ -8412,13 +8412,16 @@ private Map _meshJson(List why = null) {
     // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     def read = {
         String problem
+        boolean parsing = false
         try {
             def raw = hubInternalGet("/hub2/hubMeshJson")
+            parsing = true
             def parsed = raw?.trim() ? new groovy.json.JsonSlurper().parseText(raw) : null
             if (parsed instanceof Map) return parsed
             problem = raw?.trim() ? "the answer is not a JSON object" : "empty answer"
         } catch (Exception e) {
-            problem = (e.message ?: e.toString()).take(300)
+            // A parse error quotes the answer, which holds the mesh token.
+            problem = parsing ? "the answer is not valid JSON" : (e.message ?: e.toString()).take(300)
         }
         mcpLog("warn", "server", "Could not read Hub Mesh JSON (/hub2/hubMeshJson): ${problem}")
         why?.add(problem)
