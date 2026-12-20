@@ -875,11 +875,9 @@ def toolUpdateHubMesh(args) {
     if (interval != null) {
         steps << [key: "fullRefreshInterval", what: "set the Hub Mesh full-refresh interval",
                   run: {
-            def before = _meshJson()?.fullRefreshInterval
             hubInternalGet("/device/setHubMeshFullRefreshInterval/${interval}".toString())
             def stored = _meshJson()?.fullRefreshInterval
             if (stored == null) return "the hub answered, but the interval could not be read back, so it may have changed"
-            if (stored != interval && stored == before) return "the hub kept the interval at ${stored} seconds".toString()
             if (stored != interval) adjusted = " The hub stored a fullRefreshInterval of ${stored} seconds, not ${interval}."
             return null
         }]

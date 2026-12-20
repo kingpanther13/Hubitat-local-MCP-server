@@ -543,18 +543,19 @@ class ToolHubMeshSpec extends ToolSpecBase {
         600   | 600    | false
     }
 
-    def "fullRefreshInterval fails when the hub keeps the old interval"() {
-        given:
+    def "an interval the hub moves to the one it already had is reported, not refused"() {
+        given: 'the fixture holds 300, and the hub stores 300 again'
         enableWrite()
         stubInterval(7200, 300)
+        hubGet.register('/device/hubMeshReconnect') { params -> 'ok' }
 
         when:
-        def result = script.toolUpdateHubMesh([fullRefreshInterval: 7200])
+        def result = script.toolUpdateHubMesh([fullRefreshInterval: 7200, reconnect: true])
 
-        then:
-        result.success == false
-        result.applied == []
-        result.error.contains('the hub kept the interval at 300 seconds')
+        then: 'the later step still runs'
+        result.success == true
+        result.applied == ['fullRefreshInterval', 'reconnect']
+        result.note.contains('The hub stored a fullRefreshInterval of 300 seconds, not 7200.')
     }
 
     def "a later step's failure still reports the interval the hub stored"() {
@@ -1121,7 +1122,7 @@ class ToolHubMeshSpec extends ToolSpecBase {
         result.success == true
         result.applied == ['enabled', 'fullRefreshInterval', 'alwaysFetchOnFullRefresh', 'modeHubId', 'peerToken',
                            'refreshNow', 'reconnect', 'migrateLinkedDevices', 'regenerateToken']
-        hubGet.calls*.path == ['/hub2/hubMeshJson', '/hub/advanced/enableHubMesh', '/hub2/hubMeshJson', '/device/setHubMeshFullRefreshInterval/300', '/hub2/hubMeshJson',
+        hubGet.calls*.path == ['/hub2/hubMeshJson', '/hub/advanced/enableHubMesh', '/device/setHubMeshFullRefreshInterval/300', '/hub2/hubMeshJson',
                                '/hub/advanced/enableHubMeshAlwaysFetchOnFullRefresh', ALWAYS_FETCH,
                                '/device/followModes/none', '/device/hubMeshFullRefreshNow',
                                '/device/hubMeshReconnect', '/device/migrateAllLinkedDevices',
