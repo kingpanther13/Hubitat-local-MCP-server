@@ -2223,7 +2223,7 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         where:
         flags                     || expected
         [:]                       || "backupKey='k'"
-        [settingsOnly: true]      || 'reinstall the app from its code'
+        [settingsOnly: true]      || 'add the app again (a built-in app with Add Built-In App, a user app from its code)'
         [definitionMissing: true] || 'cannot bring it back'
     }
 

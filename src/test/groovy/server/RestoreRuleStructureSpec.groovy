@@ -660,9 +660,9 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
 
         then:
         out.success == false
-        out.error.contains("is not a built-in app type")
+        out.error.contains("is not one this server can create")
         out.error.contains("BAT555 Stateful Wizard")
-        out.note.contains("Reinstall the app")
+        out.note.contains("reinstall a user app from its code")
         created.isEmpty()
 
         where:

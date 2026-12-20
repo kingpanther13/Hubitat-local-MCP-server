@@ -1710,7 +1710,7 @@ private Map _vrbRestoreFromSnapshot(Map snapshot, String fileName) {
         return [success: false, type: "visual-rule", originalRuleId: savedId, backupFile: fileName,
                 error: snapshot.vrbGraphEmpty == true ?
                         "This Visual Rule had no stored graph document when the backup was taken, so the snapshot carries nothing to restore." :
-                        "This Visual Rule snapshot carries no captured rule definition (the backup predates VRB-aware snapshots).",
+                        "This Visual Rule snapshot carries no rule definition: the rule had none when the backup was taken, or the backup is from an older server version.",
                 note: "Recreate the rule manually with hub_set_visual_rule -- see hub_get_tool_guide(section='visual_rule_reference')."]
     }
     def name = snapshot.appLabel?.toString()?.trim() ?: "restored-visual-rule-${savedId}"

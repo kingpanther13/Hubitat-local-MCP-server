@@ -63,7 +63,7 @@ def _getAllToolDefinitions_partNativeRM() {
             name: "hub_delete_native_app",
             description: """Delete any classic native automation app (RM rule, Room Lighting instance, Button Controller / Button Rule, Basic Rule, Notifier, Group, Scene, etc.). Same endpoint family across all of them.[[FLAT_TRIM]] force=false (default) soft-deletes (hub refuses if the app has child apps/devices); force=true hard-deletes with no child safety checks.[[/FLAT_TRIM]]
 
-BEFORE DELETE: full snapshot saved to File Manager (backup.backupKey).[[FLAT_TRIM]] Call hub_restore_backup (in hub_manage_backup) with that key to recreate the app with all its settings re-applied.[[/FLAT_TRIM]]
+BEFORE DELETE: full snapshot saved to File Manager (backup.backupKey).[[FLAT_TRIM]] hub_restore_backup (in hub_manage_backup) with that key recreates a rule or another app type this server can create. Any other app, built-in or user, must be added again by hand first; the backup then gives back its settings only.[[/FLAT_TRIM]]
 
 Requires Write master + confirm=true + recent hub backup.""",
             inputSchema: [
@@ -2693,7 +2693,7 @@ def toolDeleteNativeApp(args) {
                 appId: appId,
                 mode: "forcedelete",
                 backup: backup,
-                note: ("App force-deleted. " + (backup.settingsOnly ? "hub_restore_backup cannot create this app type again: reinstall the app from its code, then set its settings from the backup (hub_get_backup shows them)." :
+                note: ("App force-deleted. " + (backup.settingsOnly ? "hub_restore_backup cannot create this app type again: add the app again (a built-in app with Add Built-In App, a user app from its code), then set its settings from the backup (hub_get_backup shows them)." :
                     backup.definitionMissing ? "The rule had no readable definition, so its backup cannot bring it back." :
                     "To restore, call hub_restore_backup with backupKey='${backup.backupKey}' (the app comes back under a new id).") + _rmRetentionSuffix(backup)).toString()
             ]

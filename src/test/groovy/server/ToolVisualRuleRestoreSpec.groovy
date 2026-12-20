@@ -593,7 +593,7 @@ class ToolVisualRuleRestoreSpec extends ToolSpecBase {
         then:
         result.success == false
         result.originalRuleId == 620
-        result.error.contains('no captured rule definition')
+        result.error.contains('carries no rule definition')
         result.note.contains('hub_set_visual_rule')
 
         and: 'nothing was created or written'
