@@ -16445,6 +16445,7 @@ def updated() {}
             # A short key= value that ends in a mark no sentence puts there is redacted.
             "key=fakeCmg@ next66\n"
             "http://h.example:8080/x?token=a@fakeCmh next67\nkey=status,fakeCmi next68\n"
+            "devicePasscode=4839219 next69\n"
             "https://h.example/y?auth=fakeLetters&mode=on\n"
             "statusCode: 404\n"
             '{\n  "name": "lockCodes",\n  "dataType": "JSON_OBJECT",\n  "value": "fake28Code"\n}\n'
@@ -16565,6 +16566,7 @@ def updated() {}
                          "https://e2e:<redacted>@h.example/z next64", "after the code next65",
                          "key=<redacted> next66",
                          "http://h.example:<redacted> next67", "key=<redacted> next68",
+                         "devicePasscode=<redacted> next69",
                          'pin="<redacted>"', "y?auth=<redacted>&mode=on", "rtsp://e2e:<redacted>@192.0.2.5/stream",
                          "rtsp://e2e:<redacted>@cam/x", '{"userPin":"<redacted>"}', "alarmCode=<redacted>",
                          '"parameters":[1,"<redacted>","E2E guest"]', "setCode(2, <redacted>, E2E guest)",
@@ -16599,7 +16601,7 @@ def updated() {}
                        "fake51x", "4839212", "fake52x", "4839213", "4839214",
                        "4839215", "4839216", "4839217", "4839218",
                        "fakeLtr-wd", "fakeCma", "fakeCmb", "fakeCmc", "fakeCmd", "Cme", "fakeCmf", "fakeCmg", "fakeCmh",
-                       "fakeCmi"):
+                       "fakeCmi", "4839219"):
             assert leaked not in report, (
                 f"credential {leaked!r} survived into the private-mode report: {report!r}")
 

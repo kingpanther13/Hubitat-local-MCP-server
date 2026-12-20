@@ -1023,9 +1023,10 @@ private String _bugReportScrubSecrets(String text) {
         // before or after it, on one line or several. The run between them stays inside the row and is
         // bounded, so a long paste stays linear.
         // A compound PIN or code key (userPin, HSMPIN, master_pin, lockUserCode) names a credential too;
-        // a code key with any other head (statusCode, zipCode) does not. The words may be apart (lock
-        // code, pin-code). The cost: a board pin (ledPin: 13) is hidden.
-        String codeKeys = /[a-z0-9]*?${codeWords}${gap}(?:codes?|pins?(?:_?codes?)?)|(?-i:[a-zA-Z][a-zA-Z0-9]*(?:Pin|(?<=[a-z0-9])PIN))(?:_?codes?|s)?/
+        // a code key with any other head (statusCode, zipCode) does not, but a passcode under any head
+        // (devicePasscode) does. The words may be apart (lock code, pin-code). The cost: a board pin
+        // (ledPin: 13) is hidden.
+        String codeKeys = /[a-z0-9]*?(?:${codeWords}${gap}(?:codes?|pins?(?:_?codes?)?)|pass${gap}codes?)|(?-i:[a-zA-Z][a-zA-Z0-9]*(?:Pin|(?<=[a-z0-9])PIN))(?:_?codes?|s)?/
         String rowName = /(?:pins?(?:${gap}codes?)?|pass${gap}codes?|password|passwd|pwd|${codeKeys}|[a-z0-9][a-z0-9_]*_pins?)/
         String rowValue = /(?:(\2")(?:\2\\(?:\2\\|\2"|[^\\"\r\n])|(?!\2")[^\r\n])*+(\2")?|[^\s,}\]\\"]++)/
         out = out.replaceAll(/(?i)((?<!\\)(\\*)"name\2"${colon}\2"${rowName}\2"(?:(?!\2"(?:current)?value\2"\s*+:)[^{}]){0,256}+\2"(?:current)?value\2"${colon})${rowValue}/, '$1$3<redacted>$4')
