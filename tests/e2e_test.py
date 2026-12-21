@@ -19384,9 +19384,9 @@ def updated() {}
                 failure = f"{name}: baseline restore failed: {exc}"
                 print(f"  [ERROR] {stage}: {failure}")
                 self._fixture_reset_failures.append(failure)
-        # Canonical-label check: a fixture left under its temporary "<label>_Changed" identity (a
-        # kill between the rename and the recipe write, or a recipe that could not be applied) is
-        # renamed back so the lookups find it, then every profile is reconciled against the
+        # Canonical-label check: a fixture left under a temporary "<label>_Changed" or
+        # "<label> _BWTEST" identity (a kill between the rename and the recipe write, a lost restore,
+        # or a recipe that could not be applied) is renamed back so the lookups find it, then every profile is reconciled against the
         # documented canonical baseline (manifest "canonical"); identity fields the manifest leaves
         # null are reported, never guessed.
         try:
@@ -19401,7 +19401,7 @@ def updated() {}
                 label = profile["label"]
                 if len([d for d in devices if d.get("label") == label]) == 1:
                     continue
-                candidates = [d for d in devices if str(d.get("label") or "").startswith(f"{label}_")]
+                candidates = [d for d in devices if str(d.get("label") or "").startswith((f"{label}_", f"{label} "))]
                 if len(candidates) != 1:
                     print(f"  [ERROR] {stage}: permanent fixture '{label}' is missing and no single renamed "
                           f"candidate exists (found {[d.get('label') for d in candidates]}); provision it per "
@@ -20073,7 +20073,13 @@ def updated() {}
                 })
                 assert next(row["value"] for row in observed["editableFields"] if row["name"] == "label") == f"{orig_label} _BWTEST"
             finally:
-                restore = self.client.call_tool("hub_update_device", {"deviceId": unauth, "fields": {"label": orig_label}})
+                restore_args = {"deviceId": unauth, "fields": {"label": orig_label}}
+                try:
+                    restore = self.client.call_tool("hub_update_device", restore_args)
+                except RelayLostResponseError:
+                    # Setting the same label twice is harmless, and a lost restore strands the fixture.
+                    self._settle_before_504_retry("bypass label restore")
+                    restore = self.client.call_tool("hub_update_device", restore_args)
                 assert restore.get("success") is True, f"bypass label restore did not succeed: {restore}"
                 observed = self.client.call_tool("hub_get_device", {
                     "deviceId": unauth, "mode": "configuration", "fields": ["label"],

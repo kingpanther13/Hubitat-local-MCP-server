@@ -746,8 +746,8 @@ def test_room_stale_device_checks_clean_up_a_device_still_selected_when_setup_fa
 
 
 @pytest.mark.parametrize("native_label", ["Native original", ""])
-@pytest.mark.parametrize("failure", ["reported", "exception"])
-def test_bypass_boundary_restores_exact_native_label_after_a_committed_rename_failure(native_label, failure):
+@pytest.mark.parametrize("failure", ["reported", "exception", "restore-lost"])
+def test_bypass_boundary_restores_exact_native_label_after_a_committed_rename_failure(native_label, failure, monkeypatch):
     current_label = native_label
     label_attempts = []
     bypass_changes = []
@@ -808,10 +808,12 @@ def test_bypass_boundary_restores_exact_native_label_after_a_committed_rename_fa
             if name == "hub_list_device_events":
                 return {"events": [], "count": 0}
             if name == "hub_update_device" and "label" in arguments.get("fields", {}):
+                label_attempts.append(arguments["fields"]["label"])
+                if failure == "restore-lost" and len(label_attempts) == 2:
+                    raise et.RelayLostResponseError("504 on the restore, which never reached the hub")
                 current_label = arguments["fields"]["label"]
-                label_attempts.append(current_label)
                 if len(label_attempts) == 1:
-                    if failure == "exception":
+                    if failure != "reported":
                         raise et.McpError("Reply lost after committed rename")
                     return {"success": False}
                 return {"success": True}
@@ -827,11 +829,15 @@ def test_bypass_boundary_restores_exact_native_label_after_a_committed_rename_fa
     runner.client = FakeClient()
     runner.created_device_dnis = []
     runner._driver_type_ids = {"Virtual Switch": "9"}
-    error_type = et.McpError if failure == "exception" else AssertionError
+    settles = []
+    monkeypatch.setattr(runner, "_settle_before_504_retry", settles.append)
+    error_type = AssertionError if failure == "reported" else et.McpError
     with pytest.raises(error_type, match=r"Reply lost|rename did not succeed"):
         runner._bypass_boundary_checks("10", set_bypass)
 
-    assert label_attempts == [f"{native_label} _BWTEST", native_label]
+    restores = 2 if failure == "restore-lost" else 1
+    assert label_attempts == [f"{native_label} _BWTEST"] + [native_label] * restores
+    assert len(settles) == restores - 1
     assert current_label == native_label
     assert log_bypasses == [False, True]
     assert dashboard_calls == _BOUNDARY_DASHBOARD_CALLS

@@ -227,6 +227,33 @@ def test_canonical_reconcile_patches_only_what_drifted(drift):
     assert not any(k in w for w in writes for k in ("name", "zigbeeId", "deviceNetworkId"))
 
 
+@pytest.mark.parametrize("suffix", ["_Changed", " _BWTEST"])
+def test_the_pre_run_pass_renames_a_stranded_fixture_back(suffix, monkeypatch):
+    """Both temporary names a test gives a permanent fixture are undone by the next run's pre-run pass."""
+    label = "BAT_E2E_KEEP_Configuration_StandaloneBypass"
+    renames = []
+
+    def call_tool(name, args=None):
+        args = args or {}
+        if name == "hub_list_devices":
+            return {"devices": [{"id": "10", "label": label + suffix},
+                                {"id": "11", "label": "BAT_E2E_KEEP_Configuration_StandaloneSDK"}]}
+        assert (name, args.get("tool")) == ("hub_manage_devices", "hub_update_device"), (name, args)
+        renames.append(args["args"])
+        return {"success": True}
+
+    runner = et.TestRunner(SimpleNamespace(call_tool=call_tool, app_id="38"))
+    monkeypatch.setattr(runner, "_list_all_file_names", lambda prefix: ([], True))
+    monkeypatch.setattr(runner, "_set_device_bypass", lambda value: {"success": True})
+    reconciled = []
+    monkeypatch.setattr(runner, "_reconcile_canonical_configuration",
+                        lambda stage, profile, device_id, canonical: reconciled.append(device_id))
+    runner._restore_permanent_configuration_fixtures("pre-run")
+
+    assert renames == [{"deviceId": "10", "fields": {"label": label}}]
+    assert "10" in reconciled and not runner._fixture_reset_failures
+
+
 @pytest.mark.parametrize("rows,expected", [
     ([{"id": "512", "name": et.CONFIGURATION_DASHBOARD, "type": "legacy"}], [512]),
     ([{"id": "7", "name": et.CONFIGURATION_DASHBOARD, "type": "easy"}], [36461]),
