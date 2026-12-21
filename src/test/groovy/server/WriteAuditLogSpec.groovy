@@ -4,11 +4,10 @@ import spock.lang.Unroll
 import support.ToolSpecBase
 
 /**
- * Write audit records (issue #530): every lease-backed (non-continuation) write leaves
- * started/finished records in the MCP log under component "write", at info level and
- * regardless of the configured MCP log level. Continuation writes stay covered by
- * hub_get_info.recentWrites and leave none. The recovery hint served to clients names
- * recentWrites only for a modern-era caller.
+ * Write audit records (issue #530): every write, in both protocol eras, leaves started/finished
+ * records in the MCP log under component "write", at info level and regardless of the configured
+ * MCP log level. A modern write is also listed in hub_get_info.recentWrites, which the recovery
+ * hint names only for a modern-era caller.
  */
 class WriteAuditLogSpec extends ToolSpecBase {
 
@@ -24,15 +23,16 @@ class WriteAuditLogSpec extends ToolSpecBase {
         return (logs.entries as List<Map>).findAll { it.component == 'write' }
     }
 
-    private Map modernCall(String toolName, Map args) {
+    private Map modernCall(String toolName, Map args, String requestState = null) {
         int id = ++mcpDriver.lastSentId
         mcpDriver.pushHeaders([
             'MCP-Protocol-Version': '2026-07-28',
             'Mcp-Method': 'tools/call',
             'Mcp-Name': toolName
         ])
-        mcpDriver.pushBody([jsonrpc: '2.0', id: id, method: 'tools/call',
-                            params: [name: toolName, arguments: args]])
+        Map params = [name: toolName, arguments: args]
+        if (requestState != null) params.requestState = requestState
+        mcpDriver.pushBody([jsonrpc: '2.0', id: id, method: 'tools/call', params: params])
         script.handleMcpRequest()
         return mcpDriver.parseResponseJson() as Map
     }
@@ -109,6 +109,61 @@ class WriteAuditLogSpec extends ToolSpecBase {
         'outcome unknown'      | 'unknown'   | { Map a -> [success: false, outcome: 'unknown', error: 'x'] }          | { it == 'the hub did not confirm the write' }
         'state readback error' | 'unknown'   | { Map a -> [success: true, stateError: 'readback timed out'] }         | { it?.contains('resulting state failed') }
         'null result'          | 'unknown'   | { Map a -> null }                                                      | { it == 'tool returned no result' }
+    }
+
+    @spock.lang.Unroll
+    def "a modern write result #label is recorded as #expected"() {
+        given:
+        settingsMap.useGateways = false
+        script.metaClass.toolSetVariable = stub
+
+        when:
+        modernCall('hub_set_variable', [name: 'AuditVar', value: '1'])
+        def records = writeRecords()
+        def finished = records.find { it.details.phase == 'finished' }
+
+        then:
+        records*.details*.phase == ['started', 'finished']
+        finished.details.transport == 'modern'
+        finished.details.outcome == expected
+        script._activeWrites().isEmpty()
+
+        where:
+        label                   | expected    | stub
+        'success'               | 'completed' | { Map a -> [success: true] }
+        'background requestId'  | 'accepted'  | { Map a -> [success: true, status: 'in_progress', requestId: 'r1'] }
+        'partial flag'          | 'partial'   | { Map a -> [success: false, partial: true] }
+        'isError'               | 'failed'    | { Map a -> [isError: true, error: 'x'] }
+        'failed after applying' | 'partial'   | { Map a -> [success: false, error: 'x', applied: ['darkMode']] }
+        'validation throw'      | 'failed'    | { Map a -> throw new IllegalArgumentException('name is required') }
+        'runtime throw'         | 'unknown'   | { Map a -> throw new IllegalStateException('hub said no') }
+        'outcomeUnknown'        | 'unknown'   | { Map a -> [success: false, outcomeUnknown: true, error: 'x'] }
+        'state readback error'  | 'unknown'   | { Map a -> [success: true, stateError: 'readback timed out'] }
+    }
+
+    def "an Error that escapes a modern write closes it as unknown and frees its slot"() {
+        given:
+        settingsMap.useGateways = false
+        settingsMap.maxConcurrentWrites = 1
+        script.metaClass.toolSetVariable = { Map a -> throw new StackOverflowError() }
+        script.metaClass.toolCreateVariable = { Map a -> [success: true] }
+
+        when:
+        modernCall('hub_set_variable', [name: 'AuditVar', value: '1'])
+
+        then:
+        thrown(StackOverflowError)
+
+        when:
+        def records = writeRecords()
+        def next = modernCall('hub_create_variable', [name: 'AfterError', type: 'string', value: 'v'])
+
+        then: 'the write is closed, not left running, and the next write is not refused at the cap'
+        records*.details*.phase == ['started', 'finished']
+        records[1].details.outcome == 'unknown'
+        (script._mrtrRecentOperations() as List).find { it.tool == 'hub_set_variable' }.status == 'finished_with_error'
+        next.result.resultType == 'complete'
+        !next.result.isError
     }
 
     def "an Error that escapes the tool records an unknown outcome and still releases the lease"() {
@@ -200,14 +255,17 @@ class WriteAuditLogSpec extends ToolSpecBase {
         script.metaClass.toolGetVariable = { Map a -> [name: a.name, value: '1'] }
         script.metaClass.toolCreateVariable = { Map a -> [success: true] }
 
-        when:
+        when: 'a read, a catalog call, and a tool name the read gateway does not hold, in either era'
         mcpDriver.callTool('hub_read_variables', [tool: 'hub_get_variable', args: [name: 'AuditVar']])
         mcpDriver.callTool('hub_manage_variables', [:])
+        mcpDriver.callTool('hub_read_variables', [tool: 'hub_get_mcp_settings', args: [:]])
+        modernCall('hub_read_variables', [tool: 'hub_get_mcp_settings', args: [:]])
 
         then:
         writeRecords().isEmpty()
 
         when:
+        mcpDriver.pushHeaders(['MCP-Protocol-Version': '2025-11-25'])
         mcpDriver.callTool('hub_manage_variables', [tool: 'hub_create_variable', args: [name: 'GwVar', type: 'string', value: 'v']])
         def records = writeRecords()
 
@@ -217,7 +275,7 @@ class WriteAuditLogSpec extends ToolSpecBase {
         records.every { it.details.target == [name: 'GwVar', type: 'string'] }
     }
 
-    def "a modern continuation write leaves no write records; a modern ordinary write does"() {
+    def "a modern write leaves started and finished records and is also listed in recentWrites"() {
         given:
         settingsMap.useGateways = false
         script.metaClass.toolRunRmRule = { Map a -> [success: true, ruleIds: a.ruleId,
@@ -226,20 +284,46 @@ class WriteAuditLogSpec extends ToolSpecBase {
 
         when:
         def continuation = modernCall('hub_call_rule', [ruleId: [21, 22], action: 'stop'])
+        def ruleRecords = writeRecords()
 
-        then:
+        then: 'the records carry the target, the request id and the continuation record as write id'
         continuation.result.resultType == 'complete'
         !continuation.result.isError
-        writeRecords().isEmpty()
+        ruleRecords*.details*.phase == ['started', 'finished']
+        ruleRecords.every { it.details.tool == 'hub_call_rule' && it.details.transport == 'modern' }
+        ruleRecords.every { it.details.rpcId != null && it.details.writeId?.startsWith('mrtr-') }
+        ruleRecords[1].details.outcome == 'completed'
 
         when:
-        modernCall('hub_create_variable', [name: 'ModernVar', type: 'string', value: 'v'])
-        def records = writeRecords()
+        def created = modernCall('hub_create_variable', [name: 'ModernVar', type: 'string', value: 'v'])
 
-        then:
+        then: 'it finished in its first request, so it carries no continuation block and nothing was persisted'
+        created.result.resultType == 'complete'
+        !mcpDriver.parseInner(created).containsKey('mrtr')
+        writeRecords().findAll { it.details.tool == 'hub_create_variable' }*.details*.target == [[name: 'ModernVar', type: 'string']] * 2
+        !atomicStateMap.containsKey('mrtrRequests')
+
+        and: 'hub_get_info lists both writes, newest first'
+        ((script._mrtrRecentOperations() as List)*.tool as Set) == ['hub_create_variable', 'hub_call_rule'] as Set
+        (script._mrtrRecentOperations() as List).every { it.status == 'finished' && it.success == true }
+    }
+
+    def "a modern write refused on a later slice still leaves its finished record"() {
+        given: 'the first slice runs one rule and pauses'
+        settingsMap.useGateways = false
+        script.metaClass.toolRunRmRule = { Map a -> [success: false, partial: true, ruleIds: a.ruleId,
+            results: [[success: true, ruleId: a.ruleId[0]]], remainingRuleIds: a.ruleId.drop(1)] }
+        def args = [ruleId: [31, 32], action: 'stop']
+        String stateId = modernCall('hub_call_rule', args).result.requestState
+
+        when: 'Write is turned off before the client continues'
+        settingsMap.enableWrite = false
+        modernCall('hub_call_rule', args, stateId)
+        def records = writeRecords().findAll { it.details.writeId == stateId }
+
+        then: 'the write that already ran a rule is closed as partial, not left open'
         records*.details*.phase == ['started', 'finished']
-        records.every { it.details.transport == 'modern' }
-        records[1].message.contains('outcome=completed')
+        records[1].details.outcome == 'partial'
     }
 
     def "initialize serves the legacy recovery hint and server/discover the modern one"() {
@@ -262,16 +346,14 @@ class WriteAuditLogSpec extends ToolSpecBase {
         legacy.contains('its outcome is uncertain')
         modern.endsWith(script._writeRecoveryHint(true) as String)
         modern.contains('check recentWrites')
-        modern.contains("For every other write, call hub_get_logs(mode='mcp', component='write')")
+        modern.contains("component='write'")
 
-        when: 'discover under a legacy header, and headerless as a compat probe'
+        when: 'discover under a legacy header'
         String legacyHeader = rpc('server/discover', [:], ['MCP-Protocol-Version': '2025-11-25']).result.instructions
-        String headerless = rpc('server/discover', [:], [:]).result.instructions
 
-        then: 'a legacy header selects the legacy hint; no header keeps the modern one'
+        then: 'a legacy header selects the legacy hint'
         legacyHeader.endsWith(script._writeRecoveryHint(false) as String)
         !legacyHeader.contains('recentWrites')
-        headerless.endsWith(script._writeRecoveryHint(true) as String)
     }
 
     def "tools/list chooses the recovery hint by the request's era on leaves and gateways"() {
@@ -285,7 +367,7 @@ class WriteAuditLogSpec extends ToolSpecBase {
         def gwModern = rpc('tools/list', [:], ['MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/list'])
             .result.tools.collectEntries { [(it.name): it] }
 
-        then: 'a continuation-eligible top-level leaf and a gateway exposing one'
+        then: 'a long-running top-level write and a gateway exposing one'
         ['hub_manage_virtual_device', 'hub_manage_native_rules_and_apps'].every { String n ->
             (gwLegacy[n].description as String).endsWith(legacyHint) &&
                 !(gwLegacy[n].description as String).contains('recentWrites') &&

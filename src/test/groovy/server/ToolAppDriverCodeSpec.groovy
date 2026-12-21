@@ -2703,6 +2703,33 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.updates[1].note.contains("section='hub_admin_write_code'")
     }
 
+    def "a bulk driver write where some entries succeed and some fail is partial, not a plain failure"() {
+        given:
+        enableWrite()
+        hubGet.register('/driver/ajax/code') { params -> '{"status": "ok", "version": 4, "source": "old"}' }
+        script.metaClass.uploadHubFile = { String name, byte[] content -> }
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 ->
+            def sent = new groovy.json.JsonSlurper().parseText(body)
+            [success: true, id: (sent.id ?: 5) as Integer, version: 5] }
+
+        when:
+        def installed = script.toolCreateDriver([installs: [[source: 'a'], [sorce: 'b']], confirm: true])
+        def updated = script.toolUpdateDriverCode([confirm: true, updates: [[driverId: '55', source: 'new'], [driverid: '56', source: 'new']]])
+        def noneInstalled = script.toolCreateDriver([installs: [[sorce: 'a'], [sorce: 'b']], confirm: true])
+
+        then: 'the hub changed, so the write log must not call either one failed'
+        installed.installs*.success == [true, false]
+        installed.success == false && installed.partial == true
+        updated.updates*.success == [true, false]
+        updated.success == false && updated.partial == true
+        script._writeOutcome(installed).outcome == 'partial'
+        script._writeOutcome(updated).outcome == 'partial'
+
+        and: 'nothing landed, so that batch is a plain failure'
+        !noneInstalled.containsKey('partial')
+        script._writeOutcome(noneInstalled).outcome == 'failed'
+    }
+
     def "a stale lock on the server's own app is a conflict before any post, not a confirmed save"() {
         given: 'Developer Mode on and the code row at 174'
         enableWrite()

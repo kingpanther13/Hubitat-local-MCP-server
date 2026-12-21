@@ -48,13 +48,15 @@ class SnapshotPasswordRedactionSpec extends ToolSpecBase {
         hubGet.register('/installedapp/configure/json/78') { params ->
             JsonOutput.toJson([
                 app: [id: 78, name: 'Bridge', label: 'Bridge', trueLabel: 'Bridge', installed: true, appType: [name: 'Bridge', namespace: 'someDeveloper']],
-                configPage: [name: 'mainPage', sections: [[input: [[name: 'apiKey', type: 'text', value: 'ak-live-1'], [name: 'disarmPin', type: 'text', value: '4321'], [name: 'zipCode', type: 'text', value: '02134']]]]],
-                settings: [apiKey: 'ak-live-1', disarmPin: '4321', zipCode: '02134'],
+                configPage: [name: 'mainPage', sections: [[input: [[name: 'apiKey', type: 'text', value: 'ak-live-1'], [name: 'disarmPin', type: 'text', value: '4321'], [name: 'zipCode', type: 'text', value: '02134'],
+                    [name: 'valToken.1', type: 'text', value: 'vt-live-1']]]]],
+                settings: [apiKey: 'ak-live-1', disarmPin: '4321', zipCode: '02134', 'valToken.1': 'vt-live-1'],
                 childApps: []])
         }
         hubGet.register('/installedapp/statusJson/78') { params ->
             JsonOutput.toJson([installedApp: [id: 78], appState: [],
-                appSettings: [[name: 'apiKey', type: 'text', value: 'ak-live-1'], [name: 'disarmPin', type: 'text', value: '4321'], [name: 'zipCode', type: 'text', value: '02134']]])
+                appSettings: [[name: 'apiKey', type: 'text', value: 'ak-live-1'], [name: 'disarmPin', type: 'text', value: '4321'], [name: 'zipCode', type: 'text', value: '02134'],
+                    [name: 'valToken.1', type: 'text', value: 'vt-live-1']]])
         }
 
         when:
@@ -64,11 +66,42 @@ class SnapshotPasswordRedactionSpec extends ToolSpecBase {
         then:
         !uploads[0].contains('ak-live-1')
         !uploads[0].contains('4321')
-        snap.redactedSettings == ['apiKey', 'disarmPin']
+        // Only a rule's setting names come from the app; this app's valToken.1 is a credential.
+        !uploads[0].contains('vt-live-1')
+        snap.redactedSettings == ['apiKey', 'disarmPin', 'valToken.1']
         snap.configJson.settings == [zipCode: '02134']
 
         where:
         toggle << [null, false]
+    }
+
+    // A Set Variable "Token" action's position is no credential, so the pre-delete copy a restore uses keeps it.
+    def "a Rule Machine pre-delete snapshot keeps a token position in its settings and export"() {
+        given:
+        List uploads = []
+        script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads << new String(b, 'UTF-8') }
+        String export = JsonOutput.toJson([
+            appReplacements: ['42': [appTypeNamespace: 'hubitat', appTypeName: 'Rule-5.1', parentAppInstalledAppId: '28', appLabel: 'Hall']],
+            deviceReplacements: [:],
+            appData: ['42': [state: [actionList: []], subscriptions: [], appSettings: [[name: 'valToken.1', type: 'number', value: '2']]]]])
+        script.metaClass._rmNativeExportForBackup = { Integer id -> [json: export] }
+        hubGet.register('/installedapp/configure/json/42') { params ->
+            JsonOutput.toJson([app: [id: 42, name: 'Rule-5.1', label: 'Hall', trueLabel: 'Hall', installed: true, appType: [name: 'Rule-5.1', namespace: 'hubitat']],
+                configPage: [name: 'mainPage', sections: [[input: [[name: 'valToken.1', type: 'number', value: '2']]]]],
+                settings: ['valToken.1': '2'], childApps: []])
+        }
+        hubGet.register('/installedapp/statusJson/42') { params ->
+            JsonOutput.toJson([installedApp: [id: 42], appState: [], appSettings: [[name: 'valToken.1', type: 'number', value: '2']]])
+        }
+
+        when:
+        script._rmBackupRuleSnapshot(42, 'pre-delete')
+        def snap = new JsonSlurper().parseText(uploads[0])
+
+        then:
+        !(snap.redactedSettings ?: []).contains('valToken.1')
+        snap.configJson.settings['valToken.1'] == '2'
+        new JsonSlurper().parseText(snap.nativeExport).appData['42'].appSettings.find { it.name == 'valToken.1' }.value == '2'
     }
 
     @spock.lang.Unroll
@@ -156,11 +189,11 @@ class SnapshotPasswordRedactionSpec extends ToolSpecBase {
         script.metaClass._rmNativeExportForBackup = { Integer id -> [skipped: 'not under test'] }
         hubGet.register('/installedapp/configure/json/82') { params ->
             JsonOutput.toJson([app: [id: 82, name: 'Rule-5.1', label: 'R', trueLabel: 'R', installed: true, appType: [name: 'Rule-5.1', namespace: 'hubitat']],
-                configPage: [name: 'mainPage', sections: [[input: [[name: 'apiKey', type: 'text', value: 'ak-live-9']], body: [[element: 'paragraph', description: 'key ak-live-9']]]]],
+                configPage: [name: 'mainPage', sections: [[input: [[name: 'apiKey', type: 'password', value: 'ak-live-9']], body: [[element: 'paragraph', description: 'key ak-live-9']]]]],
                 settings: [apiKey: 'ak-live-9'], childApps: []])
         }
         hubGet.register('/installedapp/statusJson/82') { params ->
-            JsonOutput.toJson([installedApp: [id: 82], appState: [[name: 'actions', value: [1: [text: 'GET ak-live-9']]]], appSettings: [[name: 'apiKey', type: 'text', value: 'ak-live-9']]])
+            JsonOutput.toJson([installedApp: [id: 82], appState: [[name: 'actions', value: [1: [text: 'GET ak-live-9']]]], appSettings: [[name: 'apiKey', type: 'password', value: 'ak-live-9']]])
         }
 
         when:
@@ -178,12 +211,12 @@ class SnapshotPasswordRedactionSpec extends ToolSpecBase {
         script.metaClass.uploadHubFile = { String fn, byte[] b -> uploads << new String(b, 'UTF-8') }
         hubGet.register('/installedapp/configure/json/83') { params ->
             JsonOutput.toJson([app: [id: 83, name: 'Button Rule-5.1', label: 'B', trueLabel: 'B', installed: true, appType: [name: 'Button Rule-5.1', namespace: 'hubitat']],
-                configPage: [name: 'selectActions', sections: [[input: [[name: 'apiKey', type: 'text', value: 'ak-live-8']], body: [[element: 'paragraph', description: 'key ak-live-8']]]]],
+                configPage: [name: 'selectActions', sections: [[input: [[name: 'apiKey', type: 'password', value: 'ak-live-8']], body: [[element: 'paragraph', description: 'key ak-live-8']]]]],
                 settings: [apiKey: 'ak-live-8'], childApps: []])
         }
         hubGet.register('/installedapp/statusJson/83') { params ->
             JsonOutput.toJson([installedApp: [id: 83], appState: [[name: 'actions', value: [1: [text: 'GET ak-live-8']]]],
-                eventSubscriptions: [[name: 'pushed', data: 'ak-live-8']], appSettings: [[name: 'apiKey', type: 'text', value: 'ak-live-8']]])
+                eventSubscriptions: [[name: 'pushed', data: 'ak-live-8']], appSettings: [[name: 'apiKey', type: 'password', value: 'ak-live-8']]])
         }
 
         when:
@@ -313,7 +346,7 @@ class SnapshotPasswordRedactionSpec extends ToolSpecBase {
             deviceReplacements: [:],
             appData: ['42': [state: [actionList: []], subscriptions: [], appSettings: [
                 [name: 'origLabel', type: 'text', value: 'Hall'], [name: 'token', type: 'password', value: 'live-secret'],
-                [name: 'apiKey', type: 'text', value: 'ak-live-2']]]]])
+                [name: 'apiKey', type: 'text', value: 'ak-live-2'], [name: 'valToken.1', type: 'number', value: '2']]]]])
 
         when:
         def built = script._rmBuildNativeEditSnapshot(42, 'pre-native-form', export)
@@ -321,12 +354,14 @@ class SnapshotPasswordRedactionSpec extends ToolSpecBase {
 
         then:
         !snap.nativeExport.contains('live-secret')
-        !snap.nativeExport.contains('ak-live-2')
         new JsonSlurper().parseText(snap.nativeExport).appData['42'].appSettings.find { it.name == 'token' }.value == null
-        new JsonSlurper().parseText(snap.nativeExport).appData['42'].appSettings.find { it.name == 'apiKey' }.value == null
-        snap.redactedSettings.sort() == ['apiKey', 'token']
+        new JsonSlurper().parseText(snap.nativeExport).appData['42'].appSettings.find { it.name == 'apiKey' }.value == 'ak-live-2'
+        snap.redactedSettings == ['token']
         !snap.configJson.settings.containsKey('token')
         snap.configJson.settings.origLabel == 'Hall'
+
+        and: "a Set Variable token position is kept, so a restore brings it back"
+        new JsonSlurper().parseText(snap.nativeExport).appData['42'].appSettings.find { it.name == 'valToken.1' }.value == '2'
 
         and: "an export without secrets is stored byte for byte"
         String plain = export.replace('"password"', '"text"').replace('"token"', '"note"').replace('"apiKey"', '"memo"')

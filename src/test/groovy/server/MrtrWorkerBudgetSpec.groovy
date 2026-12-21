@@ -48,7 +48,7 @@ class MrtrWorkerBudgetSpec extends ToolSpecBase {
 
         when:
         def completed = modernCall('hub_set_rule', args)
-        String stateId = atomicStateMap.mrtrRequests.keySet().first()
+        String stateId = mrtrRecords().keySet().first()
         def terminal = mcpDriver.parseInner(completed)
         def replay = modernCall('hub_set_rule', args, stateId)
 
@@ -61,8 +61,8 @@ class MrtrWorkerBudgetSpec extends ToolSpecBase {
         terminal.results*.part == ['variable', 'action']
         mcpDriver.parseInner(replay) == terminal
         runInMillisCalls.size() == 1
-        atomicStateMap.mrtrRequests[stateId].status == 'terminal'
-        !atomicStateMap.mrtrRequests[stateId].containsKey('nextArguments')
+        mrtrRecords()[stateId].status == 'terminal'
+        !mrtrRecords()[stateId].containsKey('nextArguments')
         script._activeWrites().isEmpty()
     }
 

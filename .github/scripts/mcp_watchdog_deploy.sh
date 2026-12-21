@@ -48,8 +48,13 @@ echo "App #includes ${#INCLUDES[@]} library(ies): ${INCLUDES[*]:-<none>} -- inli
 mcp_probe() {
   local url="$1" payload="$2" max_time="$3" body_file err_file meta curl_err head rc=0
   body_file=$(mktemp); err_file=$(mktemp)
-  meta=$(curl -sS --max-time "$max_time" -X POST "$url" -H "Content-Type: application/json" \
-    --data-binary "$payload" -o "$body_file" \
+  # Only the legacy initialize handshake goes without a version header; anything else is a
+  # 2026-07-28 request (see mcp_modern.sh).
+  local send=(modern_post "$url" "$payload")
+  if [ "$(jq -r '.method' <<<"$payload")" = "initialize" ]; then
+    send=(curl -X POST "$url" -H "Content-Type: application/json" --data-binary "$payload")
+  fi
+  meta=$("${send[@]}" -sS --max-time "$max_time" -o "$body_file" \
     -w 'http=%{http_code} bytes=%{size_download} time=%{time_total}s type=%{content_type}' 2>"$err_file") || rc=$?
   PROBE_BODY=$(cat "$body_file")
   curl_err=$(tr '\r\n' '  ' < "$err_file")
@@ -163,7 +168,7 @@ else
     MAIN_MCP_URL="${HUBITAT_HUB_URL}/apps/${SERVER_APP_ID}/mcp?access_token=${HUBITAT_ACCESS_TOKEN}"
     READY="false"
     for ATTEMPT in 1 2 3 4 5 6 7 8 9; do
-      mcp_probe "$MAIN_MCP_URL" '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"e2e-deploy-readiness","version":"1"}}}' 30
+      mcp_probe "$MAIN_MCP_URL" '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"e2e-deploy-readiness","version":"1"}}}' 30
       INIT_RESP=$PROBE_BODY
       if printf '%s' "$INIT_RESP" | jq -e '.result.protocolVersion // empty' >/dev/null 2>&1; then
         READY="true"
