@@ -4730,7 +4730,7 @@ Pre-flight: backup <24h (hub_create_backup) + user OK.""",
                         type: [type: "string", enum: ["ha", "zigbee", "tasmota", "manual"]],
                         sourceKey: [type: "string"],
                         deviceId: [type: "string"],
-                        cursor: [type: "string", description: "Pages a connection's list: \"\" first, then nextCursor (page size 50)."]
+                        cursor: [type: "string", description: "Pages a connection's list[[FLAT_TRIM]]: \"\" first, then nextCursor (page size 50)[[/FLAT_TRIM]]."]
                     ]],
                     mqttImport: [type: "object", description: "Import MQTT devices (needs confirm): {type, sourceKey} plus the type's fields, with values from mqttRead.[[FLAT_TRIM]] ha: sourceIds, labelsBySourceId?; zigbee: rootTopic, label, capabilities; tasmota: those + commandPrefix, relayCount; manual: rootTopic, label, capabilities, stateMappings, stateValueMappings?, commandMappings?, commandPayloads?; add deviceId to change an existing manual import.[[/FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_write_devices')."],
                     confirm: [type: "boolean", description: "REQUIRED to create or import (omit for mqttRead): must be true."]
