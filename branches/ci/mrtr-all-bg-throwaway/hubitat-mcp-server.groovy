@@ -30238,19 +30238,23 @@ def _budgetAwareTools() {
             "hub_list_rules", "hub_get_rule"] as Set
 }
 def _mrtrInRequestTools() {
-    return ["hub_get_info", "hub_get_logs", "hub_report_issue", "hub_reboot", "hub_shutdown", "hub_update_firmware", "hub_update_package", "hub_update_app",
-            "hub_set_zwave", "hub_set_zigbee", "hub_call_zwave", "hub_call_zigbee", "hub_call_matter"] as Set
+    return { wrapped ->
+        ["hub_get_info", "hub_get_logs", "hub_report_issue", "hub_reboot", "hub_shutdown", "hub_update_firmware", "hub_update_package",
+         "hub_update_app", "hub_set_zwave", "hub_set_zigbee", "hub_call_zwave", "hub_call_zigbee", "hub_call_matter"] as Set
+    }.call(null)
 }
 private boolean _mrtrRunsInRequest(leaf, leafArgs) {
-    String name = leaf?.toString()
-    Map a = leafArgs instanceof Map ? leafArgs as Map : [:]
-    if (_mrtrInRequestTools().contains(name)) return true
-    if (name == "hub_delete_item") return a.type?.toString() == "app"
-    if (name == "hub_restore_backup") {
-        return !((a.scope == null || a.scope.toString() == "source") &&
-            (a.backupKey?.toString()?.startsWith("rm-rule_") || a.containsKey('sourceFile')))
-    }
-    return false
+    return { wrapped ->
+        String name = leaf?.toString()
+        Map a = leafArgs instanceof Map ? leafArgs as Map : [:]
+        if (_mrtrInRequestTools().contains(name)) return true
+        if (name == "hub_delete_item") return a.type?.toString() == "app"
+        if (name == "hub_restore_backup") {
+            return !((a.scope == null || a.scope.toString() == "source") &&
+                (a.backupKey?.toString()?.startsWith("rm-rule_") || a.containsKey('sourceFile')))
+        }
+        return false
+    }.call(null) as boolean
 }
 private boolean _deviceSnapshotRead(leaf, leafArgs) {
     return getReadOnlyToolNames().contains(leaf?.toString()) && !_mrtrRunsInRequest(leaf, leafArgs) &&
@@ -31296,65 +31300,67 @@ private Map _mrtrScheduleSlice(String stateId, Map rec, Map claim, Map execution
 }
 def runMrtrSlice(Map job = [:]) { _loadGuardTimed { _runMrtrSliceBody(job) } }
 def _runMrtrSliceBody(Map job = [:]) {
-    String stateId = job?.stateId?.toString()
-    String claimId = job?.claimId?.toString()
-    def generationRaw = job?.generation
-    Integer generation = (generationRaw instanceof Number) ? generationRaw.intValue() : null
-    Map work = null
-    Map rec = null
-    Map claim = [outcome: "claimed", claimId: claimId, generation: generation]
-    synchronized (WRITE_RESERVATION_LOCK) {
-        def current = MRTR_WORK_ITEMS.get(claimId)
-        if (current instanceof Map && current.started != true
-                && current.stateId?.toString() == stateId
-                && current.generation == generation) {
-            rec = _mrtrOwnedRecordLocked(stateId, claim)
-            if (rec != null && rec.expiresAt != null && (rec.expiresAt as Long) > now()) {
-                LIVE_WRITE_EXECUTIONS.add(claimId)
-                current = [:] + (current as Map)
-                current.started = true
-                MRTR_WORK_ITEMS.put(claimId, current)
-                work = current
-                claim.record = rec
-            } else {
-                MRTR_WORK_ITEMS.remove(claimId)
-                _mrtrReleaseExecutionLocked(claimId)
-            }
-        }
-    }
-    if (work == null || rec == null) return
-    if (rec.client != null) callerClient = [id: rec.client.toString(), label: rec.clientLabel?.toString()]
-    Long previousWorkerStart = mrtrWorkerSliceStartedAt
-    mrtrWorkerSliceStartedAt = now()
-    try {
-        Map executionArgs = _mrtrCopyMap(work.arguments as Map)
-        _keepRequestSettings(work.requestSettings as Map)
-        def result = _mrtrExecuteSlice(stateId, rec, executionArgs)
-        _mrtrLogBackgroundCommit(stateId, rec, _mrtrCommitSlice(stateId, rec, claim, executionArgs, result))
-    } catch (Exception workerErr) {
-        if (workerErr instanceof IllegalArgumentException) {
-            Map refusal = [__workerValidation: workerErr.message]
-            _mrtrAttachLedger(refusal, rec, true)
-            _mrtrCleanupRecord(rec)
-            _mrtrStoreTerminalOrLog(stateId, rec, claim, refusal, rec.leafTool)
-            return
-        }
-        mcpLog("error", "mrtr", "Detached write worker failed for ${rec.leafTool}: ${workerErr.message}")
-        def failure = _mrtrFailureWithLedger(rec, rec.leafTool, "Tool error: ${workerErr.message}".toString())
-        _mrtrCleanupRecord(rec)
-        _mrtrStoreTerminalOrLog(stateId, rec, claim, failure, rec.leafTool, _threwOutcome(workerErr))
-    } finally {
-        _keepRequestSettings(null)
-        mrtrWorkerSliceStartedAt = previousWorkerStart
+    return { wrapped ->
+        String stateId = job?.stateId?.toString()
+        String claimId = job?.claimId?.toString()
+        def generationRaw = job?.generation
+        Integer generation = (generationRaw instanceof Number) ? generationRaw.intValue() : null
+        Map work = null
+        Map rec = null
+        Map claim = [outcome: "claimed", claimId: claimId, generation: generation]
         synchronized (WRITE_RESERVATION_LOCK) {
             def current = MRTR_WORK_ITEMS.get(claimId)
-            if (current instanceof Map && current.stateId?.toString() == stateId
+            if (current instanceof Map && current.started != true
+                    && current.stateId?.toString() == stateId
                     && current.generation == generation) {
-                MRTR_WORK_ITEMS.remove(claimId)
+                rec = _mrtrOwnedRecordLocked(stateId, claim)
+                if (rec != null && rec.expiresAt != null && (rec.expiresAt as Long) > now()) {
+                    LIVE_WRITE_EXECUTIONS.add(claimId)
+                    current = [:] + (current as Map)
+                    current.started = true
+                    MRTR_WORK_ITEMS.put(claimId, current)
+                    work = current
+                    claim.record = rec
+                } else {
+                    MRTR_WORK_ITEMS.remove(claimId)
+                    _mrtrReleaseExecutionLocked(claimId)
+                }
             }
-            if (MRTR_WORK_ITEMS.get(claimId) == null) _mrtrReleaseExecutionLocked(claimId)
         }
-    }
+        if (work == null || rec == null) return
+        if (rec.client != null) callerClient = [id: rec.client.toString(), label: rec.clientLabel?.toString()]
+        Long previousWorkerStart = mrtrWorkerSliceStartedAt
+        mrtrWorkerSliceStartedAt = now()
+        try {
+            Map executionArgs = _mrtrCopyMap(work.arguments as Map)
+            _keepRequestSettings(work.requestSettings as Map)
+            def result = _mrtrExecuteSlice(stateId, rec, executionArgs)
+            _mrtrLogBackgroundCommit(stateId, rec, _mrtrCommitSlice(stateId, rec, claim, executionArgs, result))
+        } catch (Exception workerErr) {
+            if (workerErr instanceof IllegalArgumentException) {
+                Map refusal = [__workerValidation: workerErr.message]
+                _mrtrAttachLedger(refusal, rec, true)
+                _mrtrCleanupRecord(rec)
+                _mrtrStoreTerminalOrLog(stateId, rec, claim, refusal, rec.leafTool)
+                return
+            }
+            mcpLog("error", "mrtr", "Detached write worker failed for ${rec.leafTool}: ${workerErr.message}")
+            def failure = _mrtrFailureWithLedger(rec, rec.leafTool, "Tool error: ${workerErr.message}".toString())
+            _mrtrCleanupRecord(rec)
+            _mrtrStoreTerminalOrLog(stateId, rec, claim, failure, rec.leafTool, _threwOutcome(workerErr))
+        } finally {
+            _keepRequestSettings(null)
+            mrtrWorkerSliceStartedAt = previousWorkerStart
+            synchronized (WRITE_RESERVATION_LOCK) {
+                def current = MRTR_WORK_ITEMS.get(claimId)
+                if (current instanceof Map && current.stateId?.toString() == stateId
+                        && current.generation == generation) {
+                    MRTR_WORK_ITEMS.remove(claimId)
+                }
+                if (MRTR_WORK_ITEMS.get(claimId) == null) _mrtrReleaseExecutionLocked(claimId)
+            }
+        }
+    }.call(null)
 }
 private void _mrtrNoteIfUnstorable(Map result, boolean stored) {
     if (stored) return
