@@ -6859,7 +6859,11 @@ private void _stripFlatTrimDeep(Object node, boolean dropContent) {
     if (!(node instanceof Map)) return
     def m = node as Map
     if (m.description instanceof String) {
-        m.description = stripFlatTrim(m.description as String, dropContent)
+        String stripped = stripFlatTrim(m.description as String, dropContent)
+        // A description that was wholly trimmed ships no key at all: an empty string costs
+        // flat-catalog bytes and tells the model nothing.
+        if (dropContent && stripped.isEmpty()) m.remove('description')
+        else m.description = stripped
     }
     m.each { k, v ->
         if (k != 'description' && (v instanceof Map || v instanceof List)) {
