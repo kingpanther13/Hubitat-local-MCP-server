@@ -119,7 +119,6 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
     def "native authoring guides describe the public document and form surfaces"() {
         expect:
         (script.toolGetToolGuide('set_rule_reference').content as String).contains('hub_set_rule')
-        (script.toolGetToolGuide('set_rule_reference').content as String).contains('hub_set_rule')
     }
 
     def "toolGetToolGuide serves a sub-section with its parent named, and the parent still serves the whole section"() {
@@ -148,6 +147,21 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
 
         and: 'every block of the sub-section body is verbatim parent text (the served key header is not body), and the sub-section costs under half of it'
         script.guideSectionBlocks(script.guideSubSectionLookup('hub_admin_write_devices').content).every { (parent.content as String).contains(it as String) }
+        (sub.content as String).length() < (parent.content as String).length() / 2
+    }
+
+    def "the rule diagnostics sub-section names its parent, holds only the rule reads and costs under half of the parent"() {
+        when:
+        def parent = script.toolGetToolGuide('builtin_app_tools')
+        def sub = script.toolGetToolGuide('builtin_app_tools_rules')
+
+        then:
+        parent.success == true
+        'builtin_app_tools_rules' in parent.subSections
+        sub.success == true
+        sub.parentSection == 'builtin_app_tools'
+        (sub.content as String).contains('### hub_get_rule')
+        !(sub.content as String).contains('### Safety model for native CRUD')
         (sub.content as String).length() < (parent.content as String).length() / 2
     }
 

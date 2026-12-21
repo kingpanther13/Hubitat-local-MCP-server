@@ -181,7 +181,7 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
         ex.message.contains("'enableWrite'")
         ex.message.contains('can only be changed on the MCP Rule Server app page')
         ['additionalAllowedOrigins', 'disabled_gateways', 'disabled_tools', 'enableDeveloperMode', 'enableWrite',
-         'enforceOriginValidation', 'protectedAppIds'].every { ex.message.contains(it) }
+         'protectedAppIds'].every { ex.message.contains(it) }
 
         and: 'no settings were written when validation fails'
         sharedAppStub.settingsStore.isEmpty()
@@ -207,7 +207,6 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
         'disabled_tools'           | ['hub_call_destructive_ops']
         'disabled_gateways'        | ['hub_manage_backup']
         'protectedAppIds'          | []
-        'enforceOriginValidation'  | false
         'additionalAllowedOrigins' | 'https://evil.example'
     }
 

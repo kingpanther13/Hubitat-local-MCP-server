@@ -883,9 +883,16 @@ Map peerEndpointStatus() {
         def entry = (status instanceof Map ? (status.appState ?: []) : []).find { it?.name?.toString() == "accessToken" }
         String token = entry?.value?.toString()
         if (!token) return [available: false, appId: id, reason: "could not read the MCP server's access token"]
-        def answer = _parseJsonBody(peerPost(id, token, '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'))
+        // The MCP server refuses a request without its protocol version header and _meta.
+        def answer = _parseJsonBody(peerPost(id, token, '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":' +
+            '{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'))
         def tools = (answer instanceof Map && answer.result instanceof Map) ? answer.result.tools : null
-        if (!(tools instanceof List)) return [available: false, appId: id, reason: "the MCP server endpoint did not answer tools/list"]
+        if (!(tools instanceof List)) {
+            // The server's own refusal says why (a missing header, a disabled master); it carries no token.
+            def refusal = (answer instanceof Map && answer.error instanceof Map) ? answer.error.message?.toString() : null
+            if (!refusal && answer instanceof Map && answer.httpStatus != null) refusal = "HTTP ${answer.httpStatus}".toString()
+            return [available: false, appId: id, reason: "the MCP server endpoint did not answer tools/list" + (refusal ? ": ${refusal.take(200)}" : "")]
+        }
         if (!tools.any { it?.name in ["hub_manage_code", "hub_update_app"] })
             return [available: false, appId: id, reason: "the MCP server lists no code-update tool"]
         return [available: true, appId: id]
@@ -900,9 +907,15 @@ String peerPost(String appId, String token, String json) {
     String out = null
     try {
         httpPost([uri: "http://127.0.0.1:8080", path: "/apps/api/${appId}/mcp".toString(), query: [access_token: token],
+                  headers: ["MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/list"],
                   body: json, requestContentType: "application/json", textParser: true,
                   ignoreSSLIssues: true, timeout: 7]) { resp -> out = respText(resp) }
-    } catch (Exception ignore) { log.warn "The MCP server endpoint did not answer the peer check." }
+    } catch (Exception e) {
+        log.warn "The MCP server endpoint did not answer the peer check."
+        // httpPost throws on a 4xx/5xx answer; its status says the server refused, not that it is down.
+        Integer status = httpStatusOf(e)
+        if (status != null) out = '{"httpStatus":' + status + '}'
+    }
     return out
 }
 
