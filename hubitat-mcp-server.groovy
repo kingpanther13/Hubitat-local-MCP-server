@@ -35,7 +35,8 @@
 // scheduled job, and on some hub builds that job reads a setting changed since the app loaded
 // as its old value; the request's view travels with the work item instead.
 private Map _requestSettingsSnapshot() {
-    [backupBeforeRuleEdits: settings?.backupBeforeRuleEdits?.toString(), backupEveryRuleWrite: settings?.backupEveryRuleWrite?.toString()]
+    [backupBeforeRuleEdits: settings?.backupBeforeRuleEdits?.toString(), backupEveryRuleWrite: settings?.backupEveryRuleWrite?.toString(),
+     cloud: _isCloudRequest()]
 }
 private void _keepRequestSettings(Map snap) { REQUEST_SETTINGS = snap ?: null }
 private String _requestSetting(String key) { (REQUEST_SETTINGS ?: [:]).get(key)?.toString() }
@@ -3057,7 +3058,7 @@ def handleToolsCall(msg) {
             // at all, so a write that finishes within this request's budget must not depend
             // on one. A rejoined replay observes the running owner here instead of executing twice.
             claim = _mrtrClaimWithWait(stateId, toolName, reactiveToolName,
-                binding, reqT0, _mrtrBackgroundTools().contains(leafName))
+                binding, reqT0, !_mrtrRunsInRequest(leafName, _mrtrLeafArguments(toolName?.toString(), leafName, args as Map)))
             rec = claim.record as Map
             if (claim.outcome == "terminal") {
                 if (rec.terminalResult instanceof Map && rec.terminalResult.__slowReadReplay == true && rec.read == true) {
@@ -3463,6 +3464,8 @@ private String _writeOutcomeCode(Map r, String fallback) {
 // non-request context) reads as local, which selects the LAN budget (inert at its
 // default 0).
 def _isCloudRequest() {
+    // A background worker has no request; it keeps the transport of the request that started it.
+    if (REQUEST_SETTINGS instanceof Map && REQUEST_SETTINGS.containsKey("cloud")) return REQUEST_SETTINGS.cloud == true
     try { return request?.requestSource?.toString() == "cloud" }
     catch (Exception e) { return false }
 }
@@ -3534,37 +3537,38 @@ def _budgetAwareTools() {
 
 // ==================== MCP 2026-07-28 request-to-request continuation ====================
 
-// Tools with a single hub step that can outlast a request's time budget, so they run in the
-// background while the request waits up to that budget -- a read through the snapshot store, a
-// write in a detached worker. This only picks how a call runs: every tool continues through
-// requestState without being listed here. The background path costs time and an extra app
-// execution per call (measured in docs/agents/mcp-protocol.md), so a tool is listed only when a
-// step it cannot pause inside has outrun the cloud relay.
-private Set _mrtrBackgroundTools() {
-    return ["hub_get_device", "hub_list_devices", "hub_get_device_health", "hub_list_rules", "hub_get_rule",
-            "hub_set_native_app", "hub_set_rule", "hub_create_driver", "hub_update_driver", "hub_delete_item",
-            "hub_manage_virtual_device", "hub_update_device", "hub_restore_backup", "hub_create_backup"] as Set
+// Every other call runs in the background -- a read through the snapshot store, a write in a
+// detached worker -- while the request waits up to its budget, so no single hub step can outlive
+// the relay. These stay in their request: hub_get_info reports the request's own client and
+// headers, and the others reboot the hub, restart a radio stack, or can recompile this server.
+private Set _mrtrInRequestTools() {
+    return ["hub_get_info", "hub_reboot", "hub_shutdown", "hub_update_firmware", "hub_update_package", "hub_update_app",
+            "hub_set_zwave", "hub_set_zigbee", "hub_call_zwave", "hub_call_zigbee", "hub_call_matter"] as Set
 }
 
-// A background read, served from the snapshot store. A waitFor runs inline on the request clock,
-// so a budgeted transport ends it by the deadline.
-private boolean _deviceSnapshotRead(leaf, leafArgs) {
+// Also in its request: an app delete, which can target this server, and every restore but a rule
+// snapshot's (an app code restore can target this server, a hub database restore reboots the hub).
+private boolean _mrtrRunsInRequest(leaf, leafArgs) {
     String name = leaf?.toString()
-    return _mrtrBackgroundTools().contains(name) && getReadOnlyToolNames().contains(name) &&
+    Map a = leafArgs instanceof Map ? leafArgs as Map : [:]
+    if (_mrtrInRequestTools().contains(name)) return true
+    if (name == "hub_delete_item") return a.type?.toString() == "app"
+    if (name == "hub_restore_backup") {
+        return !((a.scope == null || a.scope.toString() == "source") &&
+            (a.backupKey?.toString()?.startsWith("rm-rule_") || a.containsKey('sourceFile')))
+    }
+    return false
+}
+
+// A background read. A waitFor runs inline on the request clock, so a budgeted transport ends it
+// by the deadline.
+private boolean _deviceSnapshotRead(leaf, leafArgs) {
+    return getReadOnlyToolNames().contains(leaf?.toString()) && !_mrtrRunsInRequest(leaf, leafArgs) &&
         !(leafArgs instanceof Map && leafArgs.waitFor != null)
 }
 
-// A background write. Of hub_delete_item and hub_restore_backup, only a driver delete and a rule
-// snapshot restore: an app delete or an app code restore can target this server, and a hub
-// database restore reboots the hub.
 private boolean _mrtrBackgroundWrite(String leaf, leafArgs) {
-    if (!_mrtrBackgroundTools().contains(leaf) || getReadOnlyToolNames().contains(leaf) || !(leafArgs instanceof Map)) return false
-    if (leaf == "hub_delete_item") return leafArgs.type?.toString() == "driver"
-    if (leaf == "hub_restore_backup") {
-        return (leafArgs.scope == null || leafArgs.scope.toString() == "source") &&
-            (leafArgs.backupKey?.toString()?.startsWith("rm-rule_") || leafArgs.containsKey('sourceFile'))
-    }
-    return true
+    return leafArgs instanceof Map && !_mrtrRunsInRequest(leaf, leafArgs)
 }
 
 private def _executeWithDeviceReadContext(tool, Map args, Map context, boolean bpsChecked = false) {
@@ -3576,9 +3580,10 @@ private def _executeWithDeviceReadContext(tool, Map args, Map context, boolean b
 }
 
 // A read only continues when the request's transport carries a time budget; without one the
-// fetch runs inline and a modern client gets the ordinary single-response shape.
+// fetch runs inline and a modern client gets the ordinary single-response shape. A background
+// worker has no request to hand a pending fetch back to, so it fetches inline.
 def _mrtrReadContinuationActive() {
-    return (_isCloudRequest() ? _relayBudgetMs() : _lanBudgetMs()) > 0L
+    return mrtrWorkerSliceStartedAt == null && (_isCloudRequest() ? _relayBudgetMs() : _lanBudgetMs()) > 0L
 }
 
 private boolean _isActualWriteCall(outerToolName, leafToolName, args) {
@@ -6971,10 +6976,8 @@ def getToolDefinitions() {
     // tokens (base-tool descriptions carry them) and prefixes write surfaces with
     // the guide-first sentence.
     def transformed = applyDescriptionTransform(baseTools + gatewayTools, false)
-    // Surfaces holding a write whose single step can outlast the relay, where a lost response is
-    // most likely; a write that pauses continues in time. The server instructions carry the hint
-    // for every write.
-    Set writeLeaves = _mrtrBackgroundTools() - readOnlyNames
+    // Surfaces holding a background write. The server instructions carry the hint for every write.
+    Set writeLeaves = (getAllToolDefinitions()*.name as Set) - readOnlyNames - _mrtrInRequestTools()
     // Built per request, never cached: the hint names recentWrites only for a modern-era caller.
     boolean modern = _modernEraRequest() as boolean
     return transformed.collect { tool ->

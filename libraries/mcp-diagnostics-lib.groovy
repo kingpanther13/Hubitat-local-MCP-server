@@ -417,7 +417,7 @@ private def _deviceReadSnapshot(String tool, Map args, Map context) {
     // settings and locals) still apply there.
     Map work = [id: context.id, fresh: context.fresh, tool: tool,
                 outerTool: context.outerTool ?: tool,
-                args: workArgs, scope: _deviceReadAccessScope(), client: callerClient]
+                args: workArgs, scope: _deviceReadAccessScope(), client: callerClient, cloud: _isCloudRequest()]
     Map snapshot = _hubReadSnapshot(null, args, work)
     if (work.scope != _deviceReadAccessScope()) {
         throw new IllegalArgumentException("Device access changed during this read; start a fresh call.")
@@ -554,8 +554,11 @@ def _runNativeLogFetchBody(Map job = [:]) {
     }
     Map result
     Map caller = callerClient
+    Long previousWorkerStart = mrtrWorkerSliceStartedAt
     try {
         if (work != null) {
+            _keepRequestSettings([cloud: work.cloud == true])
+            mrtrWorkerSliceStartedAt = now()
             if (work.scope != _deviceReadAccessScope()) {
                 throw new IllegalArgumentException("Device access changed during this read; start a fresh call.")
             }
@@ -587,6 +590,10 @@ def _runNativeLogFetchBody(Map job = [:]) {
         if (work != null) result.scope = work.scope
     } finally {
         callerClient = caller
+        if (work != null) {
+            _keepRequestSettings(null)
+            mrtrWorkerSliceStartedAt = previousWorkerStart
+        }
     }
     synchronized (NATIVE_LOG_SNAPSHOTS) {
         if (NATIVE_LOG_SNAPSHOTS[job.key]?.fetchId == job.fetchId) {

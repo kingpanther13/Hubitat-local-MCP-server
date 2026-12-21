@@ -550,8 +550,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
         !inner.containsKey('mrtr')
     }
 
-    def "a read on no list continues while its fetch is pending, as any new read tool would"() {
-        given: 'hub_get_logs, not a background tool, answers in_progress while its Logs page fetch runs'
+    def "a read that runs in its request continues while its fetch is pending"() {
+        given: 'with no transport budget hub_get_logs runs in its request and answers in_progress while its Logs page fetch runs'
         int calls = 0
         script.metaClass.toolGetHubLogs = { args ->
             calls++
@@ -565,7 +565,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         def done = modernCall('hub_get_logs', [mode: 'hub'], first.result.requestState as String)
 
         then:
-        !script._mrtrBackgroundTools().contains('hub_get_logs')
+        !script._mrtrReadContinuationActive()
         first.result.resultType == 'input_required'
         mcpDriver.parseInner(done).logs*.message == ['L']
         mcpDriver.parseInner(done).mrtr.continued == true
@@ -3594,7 +3594,8 @@ class MrtrContinuationSpec extends ToolSpecBase {
         def tools = script.getToolDefinitions() as List
         def byName = tools.collectEntries { [(it.name): it] }
 
-        Set writeLeaves = (script._mrtrBackgroundTools() as Set) - (script.getReadOnlyToolNames() as Set)
+        Set writeLeaves = (script.getAllToolDefinitions()*.name as Set) - (script.getReadOnlyToolNames() as Set) -
+            (script._mrtrInRequestTools() as Set)
         Map gatewayConfig = script.getGatewayConfig() as Map
         // Every advertised surface that IS a continuation write, or a gateway that exposes one.
         List expectedHinted = gateways
@@ -3617,7 +3618,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
 
         where:
         mode      | gateways | unhinted
-        'gateway' | true     | ['hub_read_devices', 'hub_read_rules', 'hub_get_info', 'hub_manage_mode']
+        'gateway' | true     | ['hub_read_devices', 'hub_read_rules', 'hub_get_info', 'hub_update_package']
         'flat'    | false    | ['hub_manage_virtual_device', 'hub_update_device', 'hub_set_rule',
                                'hub_get_info', 'hub_list_devices', 'hub_call_device_command']
     }
@@ -3940,11 +3941,24 @@ class MrtrContinuationSpec extends ToolSpecBase {
         runInMillisCalls.count { it[1] == 'runLogsJsonFetch' } == 1
     }
 
-    def "every background read is a canonical read-only, budget-aware tool"() {
-        expect:
-        Set reads = (script._mrtrBackgroundTools() as Set).intersect(script.getReadOnlyToolNames() as Set)
-        !reads.isEmpty()
-        reads.every { (script._budgetAwareTools() as Set).contains(it) }
+    def "every call runs in the background but hub_get_info, a waitFor read and the self, reboot and radio exceptions"() {
+        expect: 'reads, any tool'
+        script._deviceSnapshotRead('hub_list_libraries', [:])
+        script._deviceSnapshotRead('hub_get_logs', [mode: 'past'])
+        !script._deviceSnapshotRead('hub_get_info', [:])
+        !script._deviceSnapshotRead('hub_get_device', [deviceId: '1', waitFor: [attribute: 'switch', value: 'on']])
+
+        and: 'writes, any tool, except those that can reboot the hub, restart a radio or recompile this server'
+        script._mrtrBackgroundWrite('hub_set_variable', [name: 'x', value: 1])
+        script._mrtrBackgroundWrite('hub_call_device_command', [deviceId: '1', command: 'on'])
+        script._mrtrBackgroundWrite('hub_delete_item', [type: 'library', itemId: '1'])
+        script._mrtrBackgroundWrite('hub_restore_backup', [backupKey: 'rm-rule_5_x'])
+        !script._mrtrBackgroundWrite('hub_delete_item', [type: 'app', itemId: '1'])
+        !script._mrtrBackgroundWrite('hub_restore_backup', [scope: 'hub_local'])
+        ['hub_reboot', 'hub_shutdown', 'hub_update_firmware', 'hub_update_package', 'hub_update_app',
+         'hub_set_zwave', 'hub_set_zigbee', 'hub_call_zwave', 'hub_call_zigbee', 'hub_call_matter'].every {
+            !script._mrtrBackgroundWrite(it, [confirm: true])
+        }
     }
 
 
@@ -4137,7 +4151,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         settingsMap.enableRead = true
         settingsMap.enableWrite = true
         settingsMap.useGateways = true
-        Set writeLeaves = (script._mrtrBackgroundTools() as Set) - (script.getReadOnlyToolNames() as Set)
+        Set writeLeaves = (script.getAllToolDefinitions()*.name as Set) - (script.getReadOnlyToolNames() as Set)
         List gatewayWrites = ((script.getGatewayConfig() as Map)['hub_manage_devices'].tools as List)
             .findAll { writeLeaves.contains(it) }
         script.metaClass.getHiddenToolNames = { -> gatewayWrites as Set }
