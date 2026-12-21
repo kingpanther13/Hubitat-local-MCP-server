@@ -468,6 +468,8 @@ class ModernMrtrScenario:
         self.config = config
         self.trace = trace
         self.result: tuple[str, bool, str] | None = None
+        # (name, id) of a fixture whose cleanup failed; the capacity retry must delete it first.
+        self.leftover: tuple[str, str | None] | None = None
 
     async def run(self, client: Client) -> bool:
         name = "one high-level Client.call_tool completes a >10s modern MRTR write"
@@ -525,6 +527,10 @@ class ModernMrtrScenario:
             self.trace.mark_capacity_recovery()
             print("         [CAPACITY] runtime statistics reset -- retrying the MRTR proof once "
                   "on a fresh fixture")
+            if self.leftover is not None:
+                # The limiter that failed the proof can fail its cleanup too. A retry that passed
+                # over the first fixture would hide the rule left behind.
+                await self._cleanup_fixture(client, *self.leftover, bps_keys["hub_delete_native_app"])
         await self._prove_once(client, bps_keys)
 
     @staticmethod
@@ -693,6 +699,7 @@ class ModernMrtrScenario:
                 primary_error,
             )
             if cleanup_error is not None:
+                self.leftover = (fixture_name, fixture_id)
                 print(
                     "         [WARN] fixture cleanup also failed: "
                     f"{_failure_detail(cleanup_error, self.config['safe_endpoint'])}"
