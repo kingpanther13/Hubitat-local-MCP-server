@@ -265,13 +265,13 @@ action="delete": provide the target deviceNetworkId.
                     deviceType: [type: "string", description: "Built-in Virtual driver name for create, e.g. 'Virtual Switch'; mutually exclusive with customDriver."],
                     customDriver: [type: "object", description: "User-installed custom driver for create; mutually exclusive with deviceType.",
                         properties: [
-                            namespace: [type: "string", description: "Driver namespace (e.g., 'level99-vesync')."],
-                            name: [type: "string", description: "Driver type name as registered on the hub (e.g., 'Levoit Classic 200S Humidifier')."]
+                            namespace: [type: "string", description: "Driver namespace[[FLAT_TRIM]] (e.g., 'level99-vesync')[[/FLAT_TRIM]]."],
+                            name: [type: "string", description: "Driver type name[[FLAT_TRIM]] as registered on the hub (e.g., 'Levoit Classic 200S Humidifier')[[/FLAT_TRIM]]."]
                         ],
                         required: ["namespace", "name"]
                     ],
                     deviceLabel: [type: "string", description: "Display label (required for create)"],
-                    deviceNetworkId: [type: "string", description: "Device network ID; auto-generated on create when omitted, REQUIRED for delete (find via hub_list_devices(scope='owned'))."],
+                    deviceNetworkId: [type: "string", description: "Device network ID; auto-generated on create when omitted, REQUIRED for delete[[FLAT_TRIM]] (find via hub_list_devices(scope='owned'))[[/FLAT_TRIM]]."],
                     confirm: [type: "boolean", description: "REQUIRED: Must be true to confirm the operation."],
                     args: [type: "object"]
                 ],

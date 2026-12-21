@@ -4587,9 +4587,9 @@ def _getAllToolDefinitions_partDevices() {
         ],
         [
             name: "hub_call_device_command",
-            description: """Send a command (e.g. on, off, setLevel) to one device, or to SEVERAL at once via `commands`. Use to actuate or control a device; for read-only checks use hub_get_device instead.
+            description: """Send a command (e.g. on, off, setLevel) to one device, or to SEVERAL at once via `commands`. [[FLAT_TRIM]]Use to actuate or control a device; for read-only checks use hub_get_device instead.[[/FLAT_TRIM]]
 
-For more than one device pass `commands` (max 20) rather than calling this repeatedly: one round trip instead of N.[[FLAT_TRIM]] Entries are independent -- one failing entry does not stop the others; check results[] for per-entry success. Confirm a batch with hub_list_devices' deviceIds + waitFor. The round trip, not the hub actuating the device, is most of the wall-clock time, so this is the biggest win available on a multi-device intent; mixed devices and mixed commands go in one batch. For a set commanded repeatedly a group or scene is better still - one device to command, with the hub fanning out; `commands` is for the ad-hoc set nobody defined in advance.[[/FLAT_TRIM]]
+For more than one device pass `commands` (max 20)[[FLAT_TRIM]] rather than calling this repeatedly: one round trip instead of N[[/FLAT_TRIM]].[[FLAT_TRIM]] Entries are independent -- one failing entry does not stop the others; check results[] for per-entry success. Confirm a batch with hub_list_devices' deviceIds + waitFor. The round trip, not the hub actuating the device, is most of the wall-clock time, so this is the biggest win available on a multi-device intent; mixed devices and mixed commands go in one batch. For a set commanded repeatedly a group or scene is better still - one device to command, with the hub fanning out; `commands` is for the ad-hoc set nobody defined in advance.[[/FLAT_TRIM]]
 
 If no exact device match: suggest similar devices and get user confirmation before sending any command.""",
             inputSchema: [
@@ -4603,7 +4603,7 @@ If no exact device match: suggest similar devices and get user confirmation befo
                     // tool's schema bytes against the flat catalog's ~124KB cap.
                     commands: [
                         type: "array",
-                        description: "Several devices in ONE call. Mutually exclusive with deviceId/command; no waitFor. Entries return no state snapshot. A bad entry is reported in its own results[] slot while the rest still go; malformed input is rejected before anything is sent.[[FLAT_TRIM]] Entries are sent in the order given.[[/FLAT_TRIM]]",
+                        description: "Several devices in ONE call. Mutually exclusive with deviceId/command; no waitFor.[[FLAT_TRIM]] Entries return no state snapshot. A bad entry is reported in its own results[] slot while the rest still go; malformed input is rejected before anything is sent. Entries are sent in the order given.[[/FLAT_TRIM]]",
                         minItems: 1,
                         maxItems: 20,
                         items: [
@@ -4616,7 +4616,7 @@ If no exact device match: suggest similar devices and get user confirmation befo
                             required: ["deviceId", "command"]
                         ]
                     ],
-                    parameters: [type: "array", description: "Ordered command arguments as an array of strings, in the order the command declares them, e.g. [\"75\"] for setLevel[[FLAT_TRIM]] or [\"#FF0000\"] for setColor[[/FLAT_TRIM]].", items: [type: "string"]],
+                    parameters: [type: "array", description: "Command arguments as strings[[FLAT_TRIM]], in the order the command declares them[[/FLAT_TRIM]], e.g. [\"75\"] for setLevel[[FLAT_TRIM]] or [\"#FF0000\"] for setColor[[/FLAT_TRIM]].", items: [type: "string"]],
                     includeState: [type: "boolean", description: "false skips the state read-back after the command. Default true."],
                     waitFor: [type: "object", description: "Optional: after firing the command, block-poll an attribute for an expected value; check waitFor.converged to confirm the resulting state.[[FLAT_TRIM]] The native `state` snapshot is read after dispatch and any poll. Without waitFor it is an immediate read that may show the prior or resulting value.[[/FLAT_TRIM]]", properties: [
                         attribute: [type: "string", description: "Attribute to poll until it converges, e.g. switch. NOT checked before the command fires: a wrong name times out with neverReported after the command ran.[[FLAT_TRIM]] The hub's metadata lists reported attributes only.[[/FLAT_TRIM]]"],
@@ -4624,8 +4624,8 @@ If no exact device match: suggest similar devices and get user confirmation befo
                         expectedValues: [type: "array", items: [type: "string"], description: "Awaited set: eq/ne value list (OR), or between's two bounds [low, high]."],
                         comparator: [type: "string", enum: ["eq", "ne", "gt", "gte", "lt", "lte", "between"], description: "Match operator. Default eq.", default: "eq"],
                         stableForMs: [type: "integer", description: "Debounce ms; match must hold this long before converging. Default 0, < timeoutMs.", default: 0, minimum: 0],
-                        timeoutMs: [type: "integer", description: "Max wait in MILLISECONDS. Default 5000, min 100, max 30000. BLOCKS a hub thread for the full timeout, so keep it tight.", default: 5000, minimum: 100, maximum: 30000],
-                        pollIntervalMs: [type: "integer", description: "Re-check interval in MILLISECONDS. Default 250, min 50, max 5000. Clamped to timeoutMs if larger.[[FLAT_TRIM]] Target cadence: read latency is subtracted from the sleep down to a floor of half the interval; the final tick can still sleep less than that floor because the remaining timeoutMs window clamps it.[[/FLAT_TRIM]]", default: 250, minimum: 50, maximum: 5000]
+                        timeoutMs: [type: "integer", description: "Max wait in MILLISECONDS.[[FLAT_TRIM]] Default 5000, min 100, max 30000.[[/FLAT_TRIM]] BLOCKS a hub thread for the full timeout, so keep it tight.", default: 5000, minimum: 100, maximum: 30000],
+                        pollIntervalMs: [type: "integer", description: "Re-check interval in MILLISECONDS.[[FLAT_TRIM]] Default 250, min 50, max 5000. Clamped to timeoutMs if larger. Target cadence: read latency is subtracted from the sleep down to a floor of half the interval; the final tick can still sleep less than that floor because the remaining timeoutMs window clamps it.[[/FLAT_TRIM]]", default: 250, minimum: 50, maximum: 5000]
                     ], required: ["attribute"]]
                 ]
 
@@ -4743,12 +4743,12 @@ Pre-flight: backup <24h (hub_create_backup) + user OK.""",
             inputSchema: [
                 type: "object",
                 properties: [
-                    query: [type: "string", description: "Free-text match across brand, name, product number, device type, and driver name."],
+                    query: [type: "string", description: "Free-text match[[FLAT_TRIM]] across brand, name, product number, device type, and driver name[[/FLAT_TRIM]]."],
                     brand: [type: "string", description: "Filter by brand (substring, case-insensitive)."],
                     protocol: [type: "string", description: "Filter by protocol (substring), e.g. 'Zigbee'."],
                     deviceType: [type: "string", description: "Filter by device type (substring), e.g. 'Dimmer'."],
                     includeInstructions: [type: "boolean", description: "Include join/exclude/factory-reset instructions[[FLAT_TRIM]] (HTML stripped) + notes[[/FLAT_TRIM]]. Default false (summaries)."],
-                    cursor: [type: "string", description: "Pagination cursor. Pass \"\" (or omit) for the first page; iterate nextCursor."]
+                    cursor: [type: "string", description: "Pagination cursor.[[FLAT_TRIM]] Pass \"\" (or omit) for the first page; iterate nextCursor.[[/FLAT_TRIM]]"]
                 ]
             ]
         ],

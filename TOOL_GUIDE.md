@@ -333,15 +333,17 @@ hub_update_driver bulk mode: `updates=[{driverId, sourceFile|source|importUrl|re
 
 ### hub_call_device_command
 
+Use it to actuate or control a device; for read-only checks use hub_get_device. For more than one device pass `commands` (max 20) rather than calling it repeatedly: one round trip instead of N.
+
 **Uncertain command outcome:** `outcomeUnknown: true` means the native command request failed without proving whether the device acted. Read the device state or event history before deciding whether to retry; blindly repeating a non-idempotent command can apply it twice.
 
 **Response `state` snapshot (single-device form only -- the `commands` form returns none).** Returns a native `state` snapshot with per-attribute values and freshness timestamps after dispatch. It may still show the previous state if the driver has not reported the effect. To confirm the resulting state, pass `waitFor` and check convergence, or read hub_get_device separately. With `waitFor`, the snapshot follows polling and the `waitFor` result reports whether the expected value converged. Native command rejection returns success: false for both selected and bypass-accessible devices.
 
 **Z-Wave command-class commands** (a raw command the driver does not offer) go through `hub_call_zwave(action='cc_command')`, not this tool.
 
-**`parameters` arg.** Omit for no-arg commands like on/off. Each element is a string; numbers and JSON-object values are passed as strings (e.g. `["{"hue":0,"saturation":100,"level":50}"]`) and coerced hub-side.
+**`parameters` arg.** Omit for no-arg commands like on/off. Give them in the order the command declares them. Each element is a string; numbers and JSON-object values are passed as strings (e.g. `["{"hue":0,"saturation":100,"level":50}"]`) and coerced hub-side.
 
-**`waitFor` arg.** Same keys and `waitFor` result as hub_get_device's waitFor (see that section), with timeoutMs up to 30000 and a 250 ms default pollIntervalMs. BLOCKS the request up to timeoutMs and queues concurrent MCP calls.
+**`waitFor` arg.** Same keys and `waitFor` result as hub_get_device's waitFor (see that section), with timeoutMs from 100 to 30000 (default 5000) and pollIntervalMs from 50 to 5000 (default 250, clamped to timeoutMs). BLOCKS the request up to timeoutMs and queues concurrent MCP calls.
 
 A malformed `waitFor` spec, including an unknown key (named in the error), is rejected before the command fires, so the device is not actuated. The attribute name is the exception: a mistyped name still fires the command, then times out with `neverReported`, because the hub's metadata lists only attributes the device has reported.
 
@@ -630,7 +632,9 @@ MCP-managed virtual devices:
 - A listed built-in driver the hub then fails to create, or a driver list it cannot read, returns `success: false` with `error` and `note`; `outcomeUnknown: true` means check `hub_list_devices(scope='owned')` before retrying.
 - `customDriver` not-found surfaces as an `isError` validation result with a `hub_list_drivers` hint.
 
-**`customDriver` object:** Both fields (`namespace`, `name`) are required.
+**`customDriver` object:** Both fields (`namespace`, `name`) are required, e.g. `{namespace: 'level99-vesync', name: 'Levoit Classic 200S Humidifier'}`.
+
+**action="delete":** `deviceNetworkId` is required; find it with `hub_list_devices(scope='owned')`.
 
 **action="delete" response shape:**
 `{success, deviceId, deviceNetworkId, deviceLabel, message}`; on failure `error` and `note` replace `message`.
@@ -1028,7 +1032,8 @@ To read one attribute, take it from `attributes[]` by name; an absent entry mean
 - `protocol` filter is a protocol substring, e.g. 'Zigbee', 'Z-Wave', 'Matter', 'LAN'.
 - `deviceType` filter is a device-type substring, e.g. 'Dimmer', 'Water Sensor'.
 - `includeInstructions`: use with a narrow filter; pages are smaller in this mode.
-- `cursor` page size: 40 (summary) / 12 (with instructions).
+- `query` matches brand, name, product number, device type and driver name.
+- `cursor`: pass "" (or omit) for the first page, then iterate `nextCursor`. Page size: 40 (summary) / 12 (with instructions).
 - Rows carry brand, name, deviceType, productNumber, protocol, driverName, deviceTypeId, id, supportedHubs, integrationAppName, appTypeId and zwaveAllianceId.
 - The hub fetches this catalog from the cloud. When it returns an empty list the tool says so with `success: false`: the hub needs internet access, and changing the filter will not help.
 
