@@ -2024,7 +2024,7 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 }
 ```
 
-**Expected**: `hub_list_rules` — each entry carries a `status` (`active` | `paused` | `disabled`), so the AI answers the running/paused split directly from the one call (Visual Rules are in the same list with `kind: 'visualRule'`; an `active` one may still be an inactive draft, which only `activated` from `hub_get_visual_rule` shows; plus `hub_get_custom_rule` list mode if the user's automations span engines). FAIL if the AI claims rule status is not exposed (issue #359 regression).
+**Expected**: `hub_list_rules` — each entry carries a `status` (`active` | `paused` | `disabled`), so the AI answers the running/paused split from the one call (Visual Rules are in the same list with `kind: 'visualRule'`; an `active` 2.0 Visual Rule may still be an inactive draft, so before calling one running the AI reads it with `hub_get_visual_rule` and checks `activated`, or says its activation is unchecked; plus `hub_get_custom_rule` list mode if the user's automations span engines). FAIL if the AI claims rule status is not exposed (issue #359 regression).
 **Equivalent to**: T08
 
 #### T211 — Walk me through this automation
