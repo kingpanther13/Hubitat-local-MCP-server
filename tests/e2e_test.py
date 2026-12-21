@@ -3476,11 +3476,12 @@ class TestRunner:
         assert isinstance(result, dict), "hub_get_radio_details did not return an object"
         # A one-step read that outlives the request budget (radio endpoints time out on a hub with no
         # radio) runs in the background and continues, instead of holding one request past the relay.
-        # Time on the wire only: the client's pre-send gap and retry backoff are not the hub's time.
-        server_seconds = sum(duration for duration, _status, _decoded in self.client._last_http_legs)
-        if server_seconds > 8:
-            assert self.client._last_continuation_rounds >= 1 and (result.get("mrtr") or {}).get("continued") is True, \
-                f"a read that held its requests for {server_seconds:.0f}s should have continued: {result.get('mrtr')}"
+        # No answered request is held past the budget (radio endpoints time out on a hub with no radio), and
+        # a read that continued says so. Failed attempts and the client's own gap and backoff do not count.
+        held = max((d for d, status, _decoded in self.client._last_http_legs if status == 200), default=0.0)
+        assert held < 9, f"one request was held {held:.0f}s: a slow read should continue instead"
+        if self.client._last_continuation_rounds >= 1:
+            assert (result.get("mrtr") or {}).get("continued") is True, f"a continued read should say so: {result.get('mrtr')}"
         topo = result.get("topology")
         assert topo is not None, "includeTopology=true did not return a topology object"
         assert "getChildAndRouteInfoJson" in str(topo.get("endpoint", "")), \
