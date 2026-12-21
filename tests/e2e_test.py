@@ -22890,6 +22890,13 @@ def main() -> None:
         "args": {"settings": {"redactCredentials": True}, "confirm": True}})
     assert _mask_res.get("success") is True, f"could not pin redactCredentials ON for the run: {_mask_res}"
 
+    # Token masking OFF (its default) for the run: a run that stopped while a test had it on would
+    # leave every later rule export unusable for import.
+    _token_res = client.call_tool("hub_manage_mcp", {
+        "tool": "hub_update_mcp_settings",
+        "args": {"settings": {"redactAccessTokens": False}, "confirm": True}})
+    assert _token_res.get("success") is True, f"could not pin redactAccessTokens OFF for the run: {_token_res}"
+
     _grps = [s.strip() for s in args.groups.split(",") if s.strip()] if args.groups else None
     _tsts = [s.strip() for s in args.tests.split(",") if s.strip()] if args.tests else None
     all_passed = runner.run(filter_group=args.group, filter_test=args.test,
