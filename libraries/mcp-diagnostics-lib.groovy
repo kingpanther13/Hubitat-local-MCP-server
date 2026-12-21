@@ -3411,7 +3411,7 @@ def _getAllToolDefinitions_partDiagnostics() {
         ],
         [
             name: "hub_get_radio_details",
-            description: """Get Z-Wave/Zigbee/Matter/Thread radio info and the read-only radio surface.[[FLAT_TRIM]] The include* flags and nodeId attach extra read blocks. Requires Read master.[[/FLAT_TRIM]]""",
+            description: """Get Z-Wave/Zigbee/Matter/Thread radio info (read-only).[[FLAT_TRIM]] The include* flags and nodeId attach extra read blocks. Requires Read master.[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -3420,7 +3420,7 @@ def _getAllToolDefinitions_partDiagnostics() {
                     nodeId: [type: "string", description: "Per-node status for this id (Z-Wave, or Matter commissioning with radio='matter').[[FLAT_TRIM]] On Z-Wave JS it adds the interview details and link-test status.[[/FLAT_TRIM]]"],
                     includeStatus: [type: "boolean", description: "Attach lifecycle status pollers under result.status.[[FLAT_TRIM]] Repair, join, exclude, antenna test, node replace, Zigbee, Z-Wave JS readiness, Z-Wave local backup, batch firmware.[[/FLAT_TRIM]]"],
                     includeLogs: [type: "boolean", description: "Matter chip-tool logs under result.matterLogs."],
-                    includeChannelScan: [type: "boolean", description: "Run a fresh Zigbee channel energy scan (about 20 seconds); rows land in result.channelScan. Zigbee or omitted radio only. Send one at a time: an overlapping scan returns partial results. A failed scan returns channelScan.error, not rows. A one-response call over the cloud relay is refused.[[FLAT_TRIM]] On MCP 2026-07-28 over a time-budgeted transport a scan that ends within the first wait comes back inline; one still pending returns a requestState to continue with, within 3 minutes of the original call (each continuation that finds it still running restarts the 3 minutes). Over the cloud a scan gets eight continuations, about 40 seconds of waiting in all; pauses between them do not count. A scan still running at the eighth ends in slow_read_timeout and its rows are lost. Other clients wait for the whole scan in one response over the LAN; over the cloud relay their call is refused before any scan starts.[[/FLAT_TRIM]]"],
+                    includeChannelScan: [type: "boolean", description: "Run a fresh Zigbee channel energy scan (about 20 seconds); rows land in result.channelScan. Send one at a time: an overlapping scan returns partial results.[[FLAT_TRIM]] Zigbee or omitted radio only. A failed scan returns channelScan.error, not rows. On MCP 2026-07-28 over a time-budgeted transport a scan that ends within the first wait comes back inline; one still pending returns a requestState to continue with, within 3 minutes of the original call (each continuation that finds it still running restarts the 3 minutes). Over the cloud a scan gets eight continuations, about 40 seconds of waiting in all; pauses between them do not count. A scan still running at the eighth ends in slow_read_timeout and its rows are lost. Other clients wait for the whole scan in one response over the LAN; over the cloud relay their call is refused before any scan starts.[[/FLAT_TRIM]]"],
                     includeSmartStart: [type: "boolean", description: "Z-Wave SmartStart list under result.smartStart."],
                     includeFirmware: [type: "boolean", description: "Attach firmware-eligible Z-Wave devices + files under result.firmware.[[FLAT_TRIM]] With nodeId also that node's targets, offered updates (updateId), progress, and batch candidates.[[/FLAT_TRIM]]"],
                     includeDevices: [type: "boolean", description: "[[FLAT_TRIM]]Attach Zigbee devices with their last-message time under result.zigbeeDevices.[[/FLAT_TRIM]]"],
@@ -3442,7 +3442,7 @@ def _getAllToolDefinitions_partDiagnostics() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    enabled: [type: "boolean", description: "Enable (true) or disable (false) the Z-Wave radio."],
+                    enabled: [type: "boolean", description: "Turn the Z-Wave radio on or off."],
                     region: [type: "string", description: "Z-Wave RF region (e.g. 'US', 'EU').[[FLAT_TRIM]] Must match a region your hub hardware supports.[[/FLAT_TRIM]]"],
                     longRangeChannel: [type: "integer", enum: [0, 1, 255], description: "Z-Wave Long Range channel: 255=Auto, 0=Channel A, 1=Channel B (US_LR hubs)."],
                     zwaveJs: [type: "boolean", description: "true=Z-Wave JS, false=legacy stack. REBOOTS the hub.[[FLAT_TRIM]] Send alone with confirm=true.[[/FLAT_TRIM]]"],
@@ -3456,12 +3456,12 @@ def _getAllToolDefinitions_partDiagnostics() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    enabled: [type: "boolean", description: "Enable (true) or disable (false) the Zigbee radio. Disable requires confirm=true."],
+                    enabled: [type: "boolean", description: "Turn the Zigbee radio on or off."],
                     channel: [description: "Zigbee channel (typically 11-26). Set together with powerLevel."],
                     powerLevel: [description: "Zigbee transmit power level (hub-dependent dBm scale). Set together with channel."],
-                    rebuildOnReboot: [type: "boolean", description: "Radio setting: rebuild the Zigbee network on each hub reboot."],
-                    pingInactive: [type: "boolean", description: "Radio setting: keep-alive ping inactive Zigbee devices."],
-                    pingDevice: [type: "object", description: "Keep-alive ping for one authorized device: {deviceId, enabled}; deviceId is the numeric Hubitat device ID.[[FLAT_TRIM]] Allowlist bypass permits unselected devices.[[/FLAT_TRIM]]"],
+                    rebuildOnReboot: [type: "boolean", description: "Rebuild the Zigbee network on each hub reboot."],
+                    pingInactive: [type: "boolean", description: "Keep-alive ping inactive Zigbee devices."],
+                    pingDevice: [type: "object", description: "Keep-alive ping for one authorized device: {deviceId (numeric Hubitat ID), enabled}.[[FLAT_TRIM]] Allowlist bypass permits unselected devices.[[/FLAT_TRIM]]"],
                     confirm: [type: "boolean", description: "Required true to DISABLE the radio (backup <24h also enforced)."]
                 ]
             ]
@@ -3472,7 +3472,7 @@ def _getAllToolDefinitions_partDiagnostics() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    action: [type: "string", enum: ["repair_start", "repair_cancel", "repair_node", "inclusion_start", "inclusion_stop", "grant_keys", "grant_code", "exclusion_start", "exclusion_stop", "node_refresh", "node_rediscover", "node_reinitialize", "refresh_stats", "node_replace", "node_replace_stop", "node_remove", "antenna_test_start", "antenna_test_continue", "smartstart_delete", "reinterview", "link_test_start", "link_test_stop", "cc_command", "local_backup_create", "local_backup_download", "local_backup_import", "local_backup_keys", "failed_node_check", "node_ping"], description: "The Z-Wave operation.[[FLAT_TRIM]] reinterview, link_test_*, cc_command and local_backup_* need the Z-Wave JS stack; failed_node_check and node_ping need the legacy stack.[[/FLAT_TRIM]]"],
+                    action: [type: "string", enum: ["repair_start", "repair_cancel", "repair_node", "inclusion_start", "inclusion_stop", "grant_keys", "grant_code", "exclusion_start", "exclusion_stop", "node_refresh", "node_rediscover", "node_reinitialize", "refresh_stats", "node_replace", "node_replace_stop", "node_remove", "antenna_test_start", "antenna_test_continue", "smartstart_delete", "reinterview", "link_test_start", "link_test_stop", "cc_command", "local_backup_create", "local_backup_download", "local_backup_import", "local_backup_keys", "failed_node_check", "node_ping"], description: "[[FLAT_TRIM]]The Z-Wave operation. reinterview, link_test_*, cc_command and local_backup_* need the Z-Wave JS stack; failed_node_check and node_ping need the legacy stack.[[/FLAT_TRIM]]"],
                     nodeId: [type: "string", description: "Z-Wave node id for the per-node actions."],
                     securityKeys: [type: "object", description: "grant_keys: S2 grant booleans; local_backup_keys: the network keys as hex.[[FLAT_TRIM]] grant_keys e.g. {S2Authenticated:true}; local_backup_keys {S0_Legacy, S2_Unauthenticated, S2_Authenticated, S2_AccessControl, longRange: {S2_Authenticated, S2_AccessControl}}.[[/FLAT_TRIM]]"],
                     securityCode: [type: "object", description: "grant_code only: S2 DSK, e.g. {accept:true, securityCode:'12345'}."],
@@ -3493,7 +3493,7 @@ def _getAllToolDefinitions_partDiagnostics() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    action: [type: "string", enum: ["radio_reboot", "rebuild_network", "clear_trust_center_keys"], description: "The Zigbee operation.[[FLAT_TRIM]] radio_reboot (restart the Zigbee chip), rebuild_network (rebuild the mesh), or clear_trust_center_keys (changes radio security).[[/FLAT_TRIM]]"],
+                    action: [type: "string", enum: ["radio_reboot", "rebuild_network", "clear_trust_center_keys"], description: "[[FLAT_TRIM]]The Zigbee operation. radio_reboot (restart the Zigbee chip), rebuild_network (rebuild the mesh), or clear_trust_center_keys (changes radio security).[[/FLAT_TRIM]]"],
                     confirm: [type: "boolean", description: "Required true for clear_trust_center_keys, which changes the radio's security state (backup <24h also enforced)."]
                 ],
                 required: ["action"]
@@ -3505,7 +3505,7 @@ def _getAllToolDefinitions_partDiagnostics() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    action: [type: "string", enum: ["enable", "disable", "pair", "cancel_pair", "open_pairing_window", "reinstall", "unpair"], description: "The Matter operation.[[FLAT_TRIM]] enable/disable (needs a hub reboot), pair by setupCode, cancel_pair, open_pairing_window to share a commissioned node, reinstall the hub's Matter software, unpair one device by deviceId.[[/FLAT_TRIM]]"],
+                    action: [type: "string", enum: ["enable", "disable", "pair", "cancel_pair", "open_pairing_window", "reinstall", "unpair"], description: "[[FLAT_TRIM]]The Matter operation. enable/disable (needs a hub reboot), pair by setupCode, cancel_pair, open_pairing_window to share a commissioned node, reinstall the hub's Matter software, unpair one device by deviceId.[[/FLAT_TRIM]]"],
                     setupCode: [type: "string", description: "pair only: the 11- or 21-digit Matter setup code, or the MT: QR payload."],
                     wifiSsid: [type: "string", description: "[[FLAT_TRIM]]pair: Wi-Fi SSID (default: the hub's selected network). Thread devices ignore it; the stored network is in hub_get_radio_details(radio='matter') wifiCredentials.[[/FLAT_TRIM]]"],
                     wifiPassword: [type: "string", description: "[[FLAT_TRIM]]pair: Wi-Fi password; omit only for the network the hub stores a password for.[[/FLAT_TRIM]]"],
@@ -3522,10 +3522,10 @@ def _getAllToolDefinitions_partDiagnostics() {
             inputSchema: [
                 type: "object",
                 properties: [
-                    action: [type: "string", enum: ["enable", "disable", "set_channel", "network_create", "network_join", "network_detach", "log_snapshot", "discover_border_routers", "stop_discovery"], description: "The Thread operation.[[FLAT_TRIM]] network_join imports the network of another border router; network_detach leaves the current network.[[/FLAT_TRIM]]"],
-                    channel: [type: "integer", description: "Thread channel 11 to 26 (set_channel, network_create)."],
-                    ipAddress: [type: "string", description: "network_join only: a border router's IP address.[[FLAT_TRIM]] Take it from action='discover_border_routers'.[[/FLAT_TRIM]]"],
-                    confirm: [type: "boolean", description: "Required true for disable and network_detach."]
+                    action: [type: "string", enum: ["enable", "disable", "set_channel", "network_create", "network_join", "network_detach", "log_snapshot", "discover_border_routers", "stop_discovery"], description: "[[FLAT_TRIM]]The Thread operation. network_join imports the network of another border router; network_detach leaves the current network.[[/FLAT_TRIM]]"],
+                    channel: [type: "integer", description: "11 to 26 (set_channel, network_create)."],
+                    ipAddress: [type: "string", description: "network_join: a border router's IP address.[[FLAT_TRIM]] Take it from action='discover_border_routers'.[[/FLAT_TRIM]]"],
+                    confirm: [type: "boolean", description: "[[FLAT_TRIM]]Required true for disable and network_detach.[[/FLAT_TRIM]]"]
                 ],
                 required: ["action"]
             ]
