@@ -247,7 +247,7 @@ def toolRestoreItemBackup(args) {
         throw new IllegalArgumentException("scope must be 'source' (default), 'hub_local', 'hub_cloud', or 'hub_uploaded'.")
     }
     requireDestructiveConfirm(args.confirm)
-    try { return _toolRestoreSourceBackup(args) }
+    try { return args.containsKey('sourceFile') ? _restoreRuleSnapshotFile(args) : _toolRestoreSourceBackup(args, _liveCodeForRestore(args.backupKey)) }
     catch (Exception e) {
         Map unavailable = _itemBackupIndexUnavailableResult(e)
         if (unavailable == null) throw e
@@ -255,8 +255,7 @@ def toolRestoreItemBackup(args) {
     }
 }
 
-private Map _toolRestoreSourceBackup(args) {
-    if (args.containsKey('sourceFile')) return _restoreRuleSnapshotFile(args)
+private Map _toolRestoreSourceBackup(args, Map live) {
     if (!args.backupKey) throw new IllegalArgumentException("backupKey is required (e.g., 'app_123', 'driver_456', 'library_42', or 'rm-rule_<id>_<ts>')")
 
     def entry
@@ -267,14 +266,6 @@ private Map _toolRestoreSourceBackup(args) {
     boolean undoAvailable = false
     String undoWarning = null
     def currentVersion = null
-    // Read before taking the lock: inside it, a library read overflowed the hub's small thread stack
-    // when a library save had just reloaded this app.
-    def target = _itemBackupManifest().get(args.backupKey)
-    Map live = null
-    Exception liveError = null
-    if (target && target.type != "rm-rule") {
-        try { live = _readCurrentItemCode(target.type.toString(), target.id) } catch (Exception e) { liveError = e }
-    }
     // Resolve the manifest entry, recover pending metadata, read its file, and
     // capture undo as one transaction. Release before source saves or rule replay:
     // self-restore can recompile this app, and rule wizards can take minutes.
@@ -345,7 +336,7 @@ private Map _toolRestoreSourceBackup(args) {
         if (preRestoreBackupKey == args.backupKey.toString()) preRestoreBackupKey += "_undo"
         try {
             String restoreSourceHash = _mrtrSha256(source)
-            if (liveError != null) throw liveError
+            if (live.error != null) throw live.error
             Map parsed = live
             currentVersion = parsed.version
             if (parsed.source == source) {
@@ -431,8 +422,7 @@ private Map _toolRestoreSourceBackup(args) {
         // The version read with the undo capture locks the save; id present => in-place update.
         def saveVersion = currentVersion ?: entry.version
         def savePath = "/${entry.type}/saveOrUpdateJson"
-        def parsed = (entry.type == "library") ? _postLibrarySave(entry.id, source, saveVersion) :
-            hubInternalPostJson(savePath, groovy.json.JsonOutput.toJson([id: entry.id as Integer, source: source, version: saveVersion]))
+        def parsed = hubInternalPostJson(savePath, groovy.json.JsonOutput.toJson([id: entry.id as Integer, source: source, version: saveVersion]))
 
         def success = false
         def errorMsg = null
@@ -537,17 +527,23 @@ private Map _restoreSaveFailed(entry, backupKey, error, boolean unconfirmed, und
     return out
 }
 
-// The live source and version of an app, driver or library, read the way hub_get_source reads them.
-private Map _readCurrentItemCode(String type, id) {
-    boolean lib = type == "library"
-    def responseText = lib ? hubInternalGet("/library/list/single/data/${id}") : hubInternalGet("/${type}/ajax/code", [id: id])
-    if (!responseText) throw new IllegalStateException("Current source fetch returned an empty response")
-    def parsed = new groovy.json.JsonSlurper().parseText(responseText)
-    if (lib) parsed = (parsed instanceof List && !parsed.isEmpty()) ? parsed[0] : null
-    if (!(parsed instanceof Map) || !(parsed.source instanceof String) || !parsed.source) {
-        throw new IllegalStateException("Current source fetch did not return source code")
-    }
-    return parsed
+// The live code (source, version) a restore replaces, or [error: why it could not be read]; empty for a
+// rule or an unknown key. Read before the backup lock, with few calls in between: right after a library
+// save the hub reloads this app, and a read made deeper than this overflowed its small thread stack.
+private Map _liveCodeForRestore(backupKey) {
+    def target = backupKey ? _itemBackupManifest().get(backupKey) : null
+    if (!target || target.type == "rm-rule") return [:]
+    try {
+        boolean lib = target.type == "library"
+        def responseText = lib ? hubInternalGet("/library/list/single/data/${target.id}") : hubInternalGet("/${target.type}/ajax/code", [id: target.id])
+        if (!responseText) throw new IllegalStateException("Current source fetch returned an empty response")
+        def parsed = new groovy.json.JsonSlurper().parseText(responseText)
+        if (lib) parsed = (parsed instanceof List && !parsed.isEmpty()) ? parsed[0] : null
+        if (!(parsed instanceof Map) || !(parsed.source instanceof String) || !parsed.source) {
+            throw new IllegalStateException("Current source fetch did not return source code")
+        }
+        return [source: parsed.source, version: parsed.version]
+    } catch (Exception e) { return [error: e] }
 }
 
 private Map _restoreRuleSnapshotFile(Map args) {
