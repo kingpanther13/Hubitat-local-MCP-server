@@ -3474,6 +3474,11 @@ class TestRunner:
         result = self.client.call_tool("hub_get_radio_details", {
             "radio": "zwave", "includeTopology": True, "includeStatus": True, "includeFirmware": True})
         assert isinstance(result, dict), "hub_get_radio_details did not return an object"
+        # A one-step read that outlives the request budget (radio endpoints time out on a hub with no
+        # radio) runs in the background and continues, instead of holding one request past the relay.
+        if self.client._last_logical_elapsed > 8:
+            assert self.client._last_continuation_rounds >= 1 and (result.get("mrtr") or {}).get("continued") is True, \
+                f"a {self.client._last_logical_elapsed:.0f}s read should have continued: {result.get('mrtr')}"
         topo = result.get("topology")
         assert topo is not None, "includeTopology=true did not return a topology object"
         assert "getChildAndRouteInfoJson" in str(topo.get("endpoint", "")), \

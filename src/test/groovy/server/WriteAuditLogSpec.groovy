@@ -16,6 +16,7 @@ class WriteAuditLogSpec extends ToolSpecBase {
         settingsMap.enableWrite = true
         script.initDebugLogs().entries.clear()
         script.log.messages.clear()
+        runBackgroundWorkersAtOnce()
     }
 
     private List<Map> writeRecords() {

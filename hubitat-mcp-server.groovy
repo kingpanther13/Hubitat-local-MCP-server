@@ -127,11 +127,12 @@ private String _effectiveBackupSetting(String key) {
 // Code-derived metadata is valid for one compiled class, including same-version deploys:
 // recompilation resets statics without needing updated() or a contributor version bump.
 @groovy.transform.Field static final Map TOOL_METADATA_CACHE = new java.util.HashMap()
-// Background-worker handoff: every continued read/write pays the start delay plus about half a poll.
+// Background-worker handoff: every call pays the start delay plus about half a poll. Measured on a
+// C-7, 10 ms each saved 20 to 60 ms a call over 50 ms; 0 ms and a 5 ms poll saved nothing more.
 // Wait loops poll in-memory records only, so a short step adds no hub or state reads; keep any new
 // poll in-memory too.
-@groovy.transform.Field static final long WORKER_START_DELAY_MS = 50L
-@groovy.transform.Field static final long WORKER_POLL_MS = 50L
+@groovy.transform.Field static final long WORKER_START_DELAY_MS = 10L
+@groovy.transform.Field static final long WORKER_POLL_MS = 10L
 // Serialize the one-time protected-app default across concurrent endpoint handlers.
 @groovy.transform.Field static final Map PROTECTED_APPS_LOCK = new java.util.HashMap()
 // Apps whose Hub Security shed is settled (done, or not due on this firmware). A firmware update or
@@ -3427,7 +3428,7 @@ private Map _writeOutcome(result) {
     try {
         if (!(result instanceof Map)) return [outcome: "completed"]
         Map r = result as Map
-        if (r.__deviceValidation != null) return [outcome: "failed", error: "validation refused the call"]
+        if (r.__workerValidation != null) return [outcome: "failed", error: "validation refused the call"]
         if (r.status?.toString() == "in_progress") {
             return r.requestId != null ? [outcome: "accepted"]
                 : [outcome: "partial", error: "paused with remaining work in the result"]
@@ -3539,10 +3540,11 @@ def _budgetAwareTools() {
 
 // Every other call runs in the background -- a read through the snapshot store, a write in a
 // detached worker -- while the request waits up to its budget, so no single hub step can outlive
-// the relay. These stay in their request: hub_get_info and hub_report_issue report the request's
-// own client and headers, and the others reboot the hub, restart a radio stack, or can recompile this server.
-private Set _mrtrInRequestTools() {
-    return ["hub_get_info", "hub_report_issue", "hub_reboot", "hub_shutdown", "hub_update_firmware", "hub_update_package", "hub_update_app",
+// the relay. These stay in their request: hub_get_info, hub_get_logs and hub_report_issue already
+// fetch their hub data in a worker of their own (and the first and last report the request's own
+// client and headers), and the others reboot the hub, restart a radio stack, or can recompile this server.
+def _mrtrInRequestTools() {
+    return ["hub_get_info", "hub_get_logs", "hub_report_issue", "hub_reboot", "hub_shutdown", "hub_update_firmware", "hub_update_package", "hub_update_app",
             "hub_set_zwave", "hub_set_zigbee", "hub_call_zwave", "hub_call_zigbee", "hub_call_matter"] as Set
 }
 
@@ -4930,11 +4932,13 @@ def _runMrtrSliceBody(Map job = [:]) {
         def result = _mrtrExecuteSlice(stateId, rec, executionArgs)
         _mrtrLogBackgroundCommit(stateId, rec, _mrtrCommitSlice(stateId, rec, claim, executionArgs, result))
     } catch (Exception workerErr) {
-        if (workerErr instanceof IllegalArgumentException &&
-                rec.leafTool in ["hub_manage_virtual_device", "hub_update_device"]) {
-            // Preserve the device tools' validation contract on every replay, including
-            // reactive guide hints and the exact error the diagnostics consumer records.
-            _mrtrStoreTerminalOrLog(stateId, rec, claim, [__deviceValidation: workerErr.message], rec.leafTool)
+        if (workerErr instanceof IllegalArgumentException) {
+            // A refusal keeps the request path's validation contract on every replay: the reactive guide
+            // hint, a failed outcome, and the earlier slices' ledger with what did not run.
+            Map refusal = [__workerValidation: workerErr.message]
+            _mrtrAttachLedger(refusal, rec, true)
+            _mrtrCleanupRecord(rec)
+            _mrtrStoreTerminalOrLog(stateId, rec, claim, refusal, rec.leafTool)
             return
         }
         mcpLog("error", "mrtr", "Detached write worker failed for ${rec.leafTool}: ${workerErr.message}")
@@ -5163,7 +5167,7 @@ private void _mrtrLogBackgroundCommit(String stateId, Map rec, Map completion) {
 private void _mrtrStoreTerminalOrLog(String stateId, Map rec, Map claim, Map failure, leafTool, Map auditOutcome = null) {
     if (!_mrtrStoreTerminal(stateId, rec, claim, failure, true, auditOutcome)) {
         mcpLog("error", "mrtr", "${leafTool} failure could not be stored for its requestState; a continuation " +
-            "will report expiry instead: ${failure.error ?: failure.__deviceValidation}")
+            "will report expiry instead: ${failure.error ?: failure.__workerValidation}")
     }
 }
 
@@ -5373,7 +5377,7 @@ private Map _toolLogDetails(reactiveToolName, toolName, args, Map extra = [:]) {
 }
 
 private def _renderValidationError(id, toolName, reactiveToolName, args, String detail,
-                                   boolean rejoined = false, Map rec = null) {
+                                   boolean rejoined = false, Map rec = null, Map ledger = null) {
     if (_isProtocolValidation(detail)) {
         return jsonRpcError(id, -32602, "Invalid params: ${detail}")
     }
@@ -5397,7 +5401,8 @@ private def _renderValidationError(id, toolName, reactiveToolName, args, String 
                    error: hint ? "${text}${joint}${hint}".toString() : text, __validation: true]
     // A refusal on a later slice sits on top of committed work; hand that ledger back
     // with what never ran, so the caller does not repeat the whole batch.
-    _mrtrAttachLedger(failure, rec, true)
+    if (ledger) failure.putAll(ledger)
+    else _mrtrAttachLedger(failure, rec, true)
     return _renderToolResult(id, toolName, reactiveToolName, args,
         _mrtrMarkRejoined(failure, rejoined), true)
 }
@@ -5409,12 +5414,12 @@ private boolean _isFailureResult(result) {
 }
 
 private def _renderToolResult(id, toolName, reactiveToolName, args, result, boolean isErrorOverride = false) {
-    if (result instanceof Map && result.__deviceValidation != null) {
-        String detail = result.__deviceValidation.toString()
+    if (result instanceof Map && result.__workerValidation != null) {
+        String detail = result.__workerValidation.toString()
         mcpLog("error", "server", "Validation error in ${reactiveToolName}: ${detail}", null,
             [details: _toolLogDetails(reactiveToolName, toolName, args, [error: detail])])
         return _renderValidationError(id, toolName, reactiveToolName, args, detail,
-            result.rejoined == true)
+            result.rejoined == true, null, (result as Map).findAll { k, v -> !(k in ["__workerValidation", "rejoined"]) })
     }
     // Reactive hints mutate their result map. Terminal MRTR responses are retained
     // for replay, so render from a non-mutating structural copy and keep the cached canonical
