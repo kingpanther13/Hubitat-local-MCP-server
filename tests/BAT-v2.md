@@ -2024,7 +2024,7 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 }
 ```
 
-**Expected**: `hub_list_rules` — each entry carries a `status` (`active` | `paused` | `disabled`), so the AI answers the running/paused split directly from the one call (Visual Rules are in the same list with `kind: 'visualRule'`; plus `hub_get_custom_rule` list mode if the user's automations span engines). FAIL if the AI claims rule status is not exposed (issue #359 regression).
+**Expected**: `hub_list_rules` — each entry carries a `status` (`active` | `paused` | `disabled`), so the AI answers the running/paused split directly from the one call (Visual Rules are in the same list with `kind: 'visualRule'`; an `active` one may still be an inactive draft, which only `activated` from `hub_get_visual_rule` shows; plus `hub_get_custom_rule` list mode if the user's automations span engines). FAIL if the AI claims rule status is not exposed (issue #359 regression).
 **Equivalent to**: T08
 
 #### T211 — Walk me through this automation
@@ -4647,7 +4647,7 @@ The Visual Rules Builder tools live in the `hub_manage_rule_machine` gateway (th
 }
 ```
 
-**Expected**: the AI reads `hub_get_tool_guide(section='visual_rule_reference')` and calls `hub_set_visual_rule` with NO `ruleId`, `name='BAT VRB2 Editor'`, `confirm=true`, and a 2.0 document: one `motion` trigger edged into a `triggerMerge`, a `decision` of type `any` carrying a `daysOfWeek` and a `switchCondition` in `config.conditions`, a `setBrightness` on the `true` port, a `turnOff` on the `false` port, both edged into a `branchMerge` that leads to a `turnOn` of the chime. The response is `success: true`, `version: '2.0'`, `created: true`, `activated: true`. The read-back returns `version: '2.0'`, `activated: true`, an empty `validationErrors`, and the same nodes and edges. If the first attempt carries a wrong field, the hub's `validationErrors` names it, the new rule is removed, and the AI corrects the document and creates it again.
+**Expected**: the AI reads `hub_get_tool_guide(section='visual_rule_reference')` and calls `hub_set_visual_rule` with NO `ruleId`, `name='BAT VRB2 Editor'`, `confirm=true`, and a 2.0 document: one `motion` trigger edged into a `triggerMerge`, a `decision` of type `any` carrying a `daysOfWeek` and a `switchCondition` in `config.conditions`, a `setBrightness` on the `true` port, a `turnOff` on the `false` port, both edged into a `branchMerge` that leads to a `turnOn` of the chime. The response is `success: true`, `version: '2.0'`, `created: true`, `activated: true`. The read-back returns `version: '2.0'`, `activated: true`, an empty `validationErrors`, and the same nodes and edges. If the first attempt carries a missing or wrongly typed `config` field, the hub's `validationErrors` names it, the new rule is removed, and the AI corrects the document and creates it again.
 
 **Failure modes**: the decision is `all` so the rule only runs when BOTH checks hold (the OR requirement silently lost — automatic Fail), or the either-or is split into two separate rules. A 1.0 node list is sent instead, which cannot express the OR decision or the shared tail. The AI reports success while `activated` is false. The AI routes to `hub_set_rule` (Rule Machine) instead of the Visual Rules Builder.
 
