@@ -207,7 +207,7 @@ The destructive/confirm-tier write tools require these steps (ordinary writes ne
 
 **hub_reboot** - 1-3 min downtime, all automations stop, scheduled jobs lost, radios restart. Only when user explicitly requests.
 
-**hub_update_firmware** - Installs the hub's pending platform/firmware update, then the hub self-reboots (5-10 min full downtime). Confirm a pending update via hub_get_info (platformUpdate.available / availableVersion; null when the hub data is unreadable or neither the hub's alerts nor its latest-version check answered, then use Settings > Check for Updates in the web UI) first; backup <24h + confirm=true required; follow progress with hub_get_info(includeUpdateStatus=true). Only when user explicitly requests.
+**hub_update_firmware** - Installs the hub's pending platform/firmware update, then the hub self-reboots (5-10 min full downtime). Confirm a pending update via hub_get_info (platformUpdate.available / availableVersion; null when the hub data is unreadable or neither the hub's alerts nor its latest-version check answered, then use Settings > Check for Updates in the web UI) first; backup <24h + confirm=true required; follow progress with hub_get_info(includeUpdateStatus=true). Refused, with nothing sent, when no update is pending, the offered version is older than the running one, an install is already running, or `version` is not the pending one. Only when user explicitly requests.
 
 **hub_shutdown** - Powers OFF completely, requires physical restart. NOT a reboot. Only when user explicitly requests.
 
@@ -499,7 +499,7 @@ Set hub-GLOBAL settings: hub name, time zone, location (latitude/longitude), zip
 - `wifiSsid` (+ `wifiPassword`) joins a WiFi network.
 
 **Parameter examples / formats:**
-- `timeZone` — IANA time zone ID, e.g. `America/New_York`. Reboot the hub after changing it. Requires `confirm=true` + a recent backup.
+- `timeZone` — IANA time zone ID, e.g. `America/New_York`. The hub's settings page recommends a reboot afterwards. Requires `confirm=true` + a recent backup.
 - `latitude` — decimal degrees, e.g. `40.7128`.
 - `longitude` — decimal degrees, e.g. `-74.006`.
 - `zipCode` — postal/zip code, e.g. `10001`.

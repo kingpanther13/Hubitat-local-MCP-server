@@ -231,7 +231,7 @@ def _getAllToolDefinitions_partHpm() {
         // HPM Package State Tools
         [
             name: "hub_list_hpm_packages",
-            description: """List the packages Hubitat Package Manager (HPM) tracks, as HPM recorded them: name, version, beta, author, and the apps, drivers, bundles and files each installed (heID = the hub code id). HPM must be installed.[[FLAT_TRIM]] includeDrift=true also checks those records against Apps Code and Drivers Code. Guide: hub_get_tool_guide(section='builtin_app_tools_apps').[[/FLAT_TRIM]]""",
+            description: """List the packages Hubitat Package Manager (HPM) tracks, as HPM recorded them: name, version, beta, author, and the apps, drivers, bundles and files each installed[[FLAT_TRIM]] (heID = the hub code id)[[/FLAT_TRIM]]. HPM must be installed.[[FLAT_TRIM]] includeDrift=true also checks those records against Apps Code and Drivers Code. Guide: hub_get_tool_guide(section='builtin_app_tools_apps').[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
