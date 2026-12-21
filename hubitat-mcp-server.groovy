@@ -3539,10 +3539,10 @@ def _budgetAwareTools() {
 
 // Every other call runs in the background -- a read through the snapshot store, a write in a
 // detached worker -- while the request waits up to its budget, so no single hub step can outlive
-// the relay. These stay in their request: hub_get_info reports the request's own client and
-// headers, and the others reboot the hub, restart a radio stack, or can recompile this server.
+// the relay. These stay in their request: hub_get_info and hub_report_issue report the request's
+// own client and headers, and the others reboot the hub, restart a radio stack, or can recompile this server.
 private Set _mrtrInRequestTools() {
-    return ["hub_get_info", "hub_reboot", "hub_shutdown", "hub_update_firmware", "hub_update_package", "hub_update_app",
+    return ["hub_get_info", "hub_report_issue", "hub_reboot", "hub_shutdown", "hub_update_firmware", "hub_update_package", "hub_update_app",
             "hub_set_zwave", "hub_set_zigbee", "hub_call_zwave", "hub_call_zigbee", "hub_call_matter"] as Set
 }
 
@@ -4777,7 +4777,8 @@ private def _mrtrAggregateTerminal(Map rec, result, String stateId = null) {
             }
             break
     }
-    out.remove("status")
+    // Only the pause marker: a tool's own status field (hub_get_radio_details' pollers) is a result.
+    if (out.status == "in_progress") out.remove("status")
     out.remove("resume")
     out.mrtr = [continued: true, rounds: ((rec.rounds ?: 0) as Integer) + 1,
                 startedAt: rec.startedAt]
