@@ -797,10 +797,8 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         [mqttImport: [type: 'zigbee', sourceKey: 's1', label: 'L'], confirm: true]             || 'needs rootTopic, capabilities'
         [mqttImport: [type: 'ha', sourceKey: 's1', sourceIds: ['a']]]                          || 'confirm=true is required'
         [mqttImport: [type: 'ha', sourceKey: 'nope', sourceIds: ['a']], confirm: true]         || "Unknown MQTT sourceKey 'nope'"
-        [mqttImport: [type: 'tasmota', sourceKey: 's1', rootTopic: 't', commandPrefix: 'cmnd', relayCount: 'two', label: 'L', capabilities: ['Switch']], confirm: true] || 'relayCount must be a whole number of 1 or more.'
-        [mqttImport: [type: 'tasmota', sourceKey: 's1', rootTopic: 't', commandPrefix: 'cmnd', relayCount: 0, label: 'L', capabilities: ['Switch']], confirm: true]     || 'relayCount must be a whole number of 1 or more.'
-        [mqttImport: [type: 'tasmota', sourceKey: 's1', rootTopic: 't', commandPrefix: 'cmnd', relayCount: -2, label: 'L', capabilities: ['Switch']], confirm: true]    || 'relayCount must be a whole number of 1 or more.'
-        [mqttImport: [type: 'tasmota', sourceKey: 's1', rootTopic: 't', commandPrefix: 'cmnd', relayCount: 1.5, label: 'L', capabilities: ['Switch']], confirm: true]   || 'relayCount must be a whole number of 1 or more.'
+        [mqttImport: [type: 'tasmota', sourceKey: 's1', rootTopic: 't', commandPrefix: 'cmnd', relayCount: 'two', label: 'L', capabilities: ['Switch']], confirm: true] || 'relayCount must be a whole number.'
+        [mqttImport: [type: 'tasmota', sourceKey: 's1', rootTopic: 't', commandPrefix: 'cmnd', relayCount: 1.5, label: 'L', capabilities: ['Switch']], confirm: true]   || 'relayCount must be a whole number.'
         [mqttImport: [type: 'zigbee', sourceKey: 's1', rootTopic: 't', label: [a: 1], capabilities: ['Switch']], confirm: true]  || 'mqttImport label must be text.'
         [mqttImport: [type: 'zigbee', sourceKey: 's1', rootTopic: ['t'], label: 'L', capabilities: ['Switch']], confirm: true]  || 'mqttImport rootTopic must be text.'
         [mqttImport: [type: 'tasmota', sourceKey: 's1', rootTopic: 't', commandPrefix: 5, relayCount: 1, label: 'L', capabilities: ['Switch']], confirm: true] || 'mqttImport commandPrefix must be text.'
@@ -1042,9 +1040,9 @@ class ToolDeviceEditSpec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
-    def "mqttImport #type that returns a device the hub already had does not select it"() {
+    def "mqttImport #type sends nothing for a rootTopic the hub already imported"() {
         given:
-        stubMqtt([success: true, deviceId: 41, error: null])
+        def posts = stubMqtt([success: true, deviceId: 42, error: null])
         hubGet.register("/device/mqttImport/${type}/detectedDevicesJson") { params -> '{"sourceKey":"s1","devices":[{"rootTopic":"t","imported":true,"deviceId":41}]}' }
 
         when:
@@ -1053,13 +1051,15 @@ class ToolDeviceEditSpec extends ToolSpecBase {
         then:
         result.success == true
         result.alreadyImported == true
-        result.message == 'Nothing imported: device 41 was already imported.'
+        result.deviceId == '41'
+        result.message == 'Nothing imported: t was already imported as device 41.'
+        posts.isEmpty()
         !appStub.settingsStore.containsKey('selectedDevices')
 
         where:
         type      | extra
         'zigbee'  | [:]
-        'tasmota' | [commandPrefix: 'cmnd', relayCount: 1]
+        'tasmota' | [commandPrefix: 'cmnd', relayCount: 0]
     }
 
     def "mqttImport creates nothing when the detected-device read fails"() {

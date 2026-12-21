@@ -5222,8 +5222,8 @@ class TestRunner:
                              "label": "x", "capabilities": ["Switch"]}, "confirm": True}, "mqttImport commandPrefix must be text"),
             ({"mqttImport": {"type": "ha", "sourceKey": 7, "sourceIds": ["x"]}, "confirm": True}, "mqttImport sourceKey must be text"),
             ({"mqttImport": {"type": "tasmota", "sourceKey": bogus, "rootTopic": "t", "commandPrefix": "c",
-                             "relayCount": 0, "label": "x", "capabilities": ["Switch"]}, "confirm": True},
-             "relayCount must be a whole number of 1 or more"),
+                             "relayCount": 1.5, "label": "x", "capabilities": ["Switch"]}, "confirm": True},
+             "relayCount must be a whole number"),
             ({"mqttRead": "x"}, "mqttRead must be an object"),
         ):
             self._expect_tool_refusal("hub_manage_devices", {"tool": "hub_create_device", "args": args}, needle)

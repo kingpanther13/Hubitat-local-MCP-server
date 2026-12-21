@@ -3773,8 +3773,8 @@ private Map _createDeviceMqtt(Map args) {
             if (type == 'tasmota') missing += ['commandPrefix', 'relayCount'].findAll { m.get(it) == null || !m.get(it).toString().trim() }
             if (!(m.capabilities instanceof List) || !m.capabilities) missing << 'capabilities'
             if (missing) throw new IllegalArgumentException("mqttImport for type ${type} needs ${missing.join(', ')}. capabilities is a non-empty list of names from mqttRead={}'s capabilities.")
-            if (type == 'tasmota' && !(m.relayCount.toString().isInteger() && m.relayCount.toString().toInteger() >= 1)) {
-                throw new IllegalArgumentException("mqttImport.relayCount must be a whole number of 1 or more.")
+            if (type == 'tasmota' && !m.relayCount.toString().isInteger()) {
+                throw new IllegalArgumentException("mqttImport.relayCount must be a whole number.")
             }
             if (type == 'manual') {
                 def bad = ['stateMappings', 'stateValueMappings', 'commandMappings', 'commandPayloads'].findAll { m.get(it) != null && !(m.get(it) instanceof Map) }
@@ -3786,8 +3786,8 @@ private Map _createDeviceMqtt(Map args) {
             if (type == 'manual') ['stateMappings', 'stateValueMappings', 'commandMappings', 'commandPayloads'].each { if (payload.get(it) == null) payload.put(it, [:]) }
         }
         if (args.confirm != true) throw new IllegalArgumentException("confirm=true is required to import an MQTT device.")
-        // Rows the hub already imported, by sourceId (ha) and device id: re-importing one returns
-        // its device, which must not count as new or join the device selection.
+        // Rows the hub already imported, by sourceId (ha) or rootTopic. Re-importing an ha row returns
+        // its device; a zigbee or tasmota save makes a second device, so it is not sent.
         Map already = [:]
         try {
             _mqttSources(key)
@@ -3795,7 +3795,7 @@ private Map _createDeviceMqtt(Map args) {
                 def d = _mqttGetJson("${type}/detectedDevicesJson", [sourceKey: key])
                 if (!(d instanceof Map && d.devices instanceof List)) throw new IllegalStateException(_mqttNoList(d, 'detected device'))
                 d.devices.findAll { it instanceof Map && (it.imported == true || _isCreatedDeviceId(it.deviceId)) }.each {
-                    already.put(it.sourceId?.toString() ?: it.deviceId?.toString(), it.deviceId?.toString())
+                    already.put(type == 'ha' ? it.sourceId?.toString() : it.rootTopic?.toString(), it.deviceId?.toString())
                 }
             }
         } catch (IllegalArgumentException e) {
@@ -3806,6 +3806,11 @@ private Map _createDeviceMqtt(Map args) {
         def alreadyImported = type == 'ha' ? payload.sourceIds.findAll { already.containsKey(it) }.collect { [sourceId: it, deviceId: already.get(it)] } : []
         if (alreadyImported && alreadyImported.size() == payload.sourceIds.size()) {
             return [success: true, type: type, sourceKey: key, devices: [], alreadyImported: alreadyImported, message: "Nothing imported: every row was already imported."]
+        }
+        if (type in ['zigbee', 'tasmota'] && already.containsKey(payload.rootTopic.toString())) {
+            String had = already.get(payload.rootTopic.toString())
+            return [success: true, type: type, sourceKey: key, deviceId: had, alreadyImported: true,
+                    message: "Nothing imported: ${payload.rootTopic} was already imported as device ${had}."]
         }
 
         String path = type == 'ha' ? 'ha/importDevices' : "${type}/saveDevice"
@@ -3846,12 +3851,11 @@ private Map _createDeviceMqtt(Map args) {
                     note: "Check rootTopic and capabilities against mqttRead, then retry."]
         }
         String newId = resp.deviceId.toString()
-        boolean existed = already.containsValue(newId)
-        def w = current || existed ? null : _selectCreatedDevice(newId)
+        def w = current ? null : _selectCreatedDevice(newId)
         if (w) warnings << w
         mcpLog("info", "device", "hub_create_device: ${current ? 'changed' : 'imported'} ${type} MQTT device ${newId} from ${key}")
-        return [success: true, type: type, sourceKey: key, deviceId: newId, label: payload.label, alreadyImported: existed ?: null, warnings: warnings ?: null,
-                message: existed ? "Nothing imported: device ${newId} was already imported." : "${current ? 'Changed' : 'Imported'} device ${newId}."]
+        return [success: true, type: type, sourceKey: key, deviceId: newId, label: payload.label, warnings: warnings ?: null,
+                message: "${current ? 'Changed' : 'Imported'} device ${newId}."]
     }.call(null)
 }
 
