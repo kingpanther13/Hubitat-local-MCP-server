@@ -20779,6 +20779,7 @@ Map _rmPriorNativeCopy(Map entry, Integer savedId, boolean exists, String fileNa
     if (priorCopy == null || priorCopy == savedId) return null
     if (!_rmReadRuleState(priorCopy)) return null
     boolean keepStopped = entry?.restoredKeepStopped == true
+    boolean keepDisabled = entry?.restoredKeepDisabled == true
     String stopLater = keepStopped ? " The backed-up rule was stopped: once app ${priorCopy} is enabled, stop it with hub_call_rule(action='stop')." : ""
     def out = [type: "rm-rule", ruleId: priorCopy, originalRuleId: savedId, backupFile: fileName, alreadyRestored: true]
     if (exists) {
@@ -20786,19 +20787,16 @@ Map _rmPriorNativeCopy(Map entry, Integer savedId, boolean exists, String fileNa
         out.partial = true
         out.error = "This backup was already imported as app ${priorCopy}, and rule ${savedId} still exists.".toString()
         out.note = "Nothing was created. Keep one of the two: delete rule ${savedId} and enable app ${priorCopy} (hub_set_app_disabled(disabled=false)), or delete app ${priorCopy}, then retry the restore.${stopLater}".toString()
-    } else if (entry?.restoredKeepDisabled != true && _rmIsAppDisabled(priorCopy) != false) {
-        Boolean disabled = _rmIsAppDisabled(priorCopy)
-        out.success = false
-        out.partial = true
-        out.error = (disabled == true ?
-            "This backup was already restored as app ${priorCopy}, but that app is still disabled." :
-            "This backup was already restored as app ${priorCopy}, but whether that app is enabled could not be read.").toString()
-        out.note = "Nothing was created. Check app ${priorCopy} with hub_list_apps(scope='instances') and enable it with hub_set_app_disabled(disabled=false) if it is disabled.${stopLater}".toString()
     } else if (keepStopped && _rmIsAppDisabled(priorCopy) != true && !_rmIsStopped(priorCopy)) {
         out.success = false
         out.partial = true
         out.error = "This backup was already restored as app ${priorCopy}. The rule was stopped when it was backed up, but app ${priorCopy} is not confirmed stopped.".toString()
         out.note = "Nothing was created. If app ${priorCopy} should not run, stop it with hub_call_rule(action='stop').".toString()
+    } else if (_rmIsAppDisabled(priorCopy) != keepDisabled) {
+        out.success = false
+        out.partial = true
+        out.error = "This backup was already restored as app ${priorCopy}, but that app is not confirmed ${keepDisabled ? 'disabled, as the rule was when it was backed up' : 'enabled'}.".toString()
+        out.note = "Nothing was created. Check app ${priorCopy} with hub_list_apps(scope='instances') and set it with hub_set_app_disabled(disabled=${keepDisabled}).${stopLater}".toString()
     } else {
         out.success = true
         out.note = "This backup was already restored as app ${priorCopy}; nothing was created. To restore it again, delete app ${priorCopy} first.${_rmIsAppDisabled(priorCopy) == true ? stopLater : ''}".toString()
@@ -21046,8 +21044,9 @@ private Map _rmFinishAppRestore(Integer appId, Map savedApp) {
         def differs = { Map model, String key ->
             boolean mode = key != 'label'
             Map shape = [name: key, type: mode ? 'mode' : 'text', multiple: mode, supported: true]
-            def saved = _nfAppValue(backup, mode)
-            (!mode && !saved) || _naComparable(shape, saved, true) == _naComparable(shape, _nfAppValue(model, mode), false) ? null : (saved ?: [])
+            def saved = _nfAppValue(backup, mode), live = _nfAppValue(model, mode)
+            if (!mode) (saved, live) = [_rmLabelName(saved), _rmLabelName(live)]
+            (!mode && !saved) || _naComparable(shape, saved, true) == _naComparable(shape, live, false) ? null : (saved ?: [])
         }
         Map gone = [:], want = [:]
         String reason = null
@@ -21069,7 +21068,9 @@ private Map _rmFinishAppRestore(Integer appId, Map savedApp) {
             }
             Map after = _nfPage(id)
             List left = ['label', 'mode[mode]'].findAll { String key -> differs(after, key) != null }
-            return [reason: reason, restored: want.keySet().findAll { !left.contains(it) }.collect { it == 'label' ? 'name' : 'mode restriction' },
+            def paused = { Map read -> String name = _nfAppValue(read, false); name?.contains('Paused') && _rmLabelName(name) != name }
+            return [reason: reason, unpaused: paused(backup) && !paused(after),
+                restored: want.keySet().findAll { !left.contains(it) }.collect { it == 'label' ? 'name' : 'mode restriction' },
                 left: left.collect { String key ->
                     def saved = _nfAppValue(backup, key != 'label')
                     (key == 'label' ? "name (backup: '${saved}')" : "mode restriction (backup: ${saved ? 'mode ids ' + saved.join(', ') : 'none'}${gone.get(key) ? '; no longer on the hub: ' + gone.get(key).join(', ') : ''})").toString()
@@ -21562,6 +21563,10 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
         ]
         _rmReportOwnId(out, [settings: own.keySet().toList()], savedId)
         if (!isRm && finished.restored) out.note = "${out.note} Put back from the backup: ${finished.restored.join(' and ')}.".toString()
+        if (!isRm && finished.unpaused) {
+            out.partial = true
+            out.note = "${out.note} The app was paused when it was backed up and is not paused now: pause it on its page if it should not run.".toString()
+        }
         if (settingsCleared) {
             out.settingsCleared = settingsCleared
             out.note = "${out.note} Settings the app gained after the backup were emptied: ${settingsCleared.join(', ')}.".toString()
@@ -24093,6 +24098,7 @@ def toolDeleteNativeApp(args) {
             }
             String answer = null
             Exception lost = null
+            _nfForgetApp(appId, true)
             try { answer = hubInternalGet("/installedapp/deleteState/${appId}")?.toString()?.trim() } catch (Exception failed) { lost = failed }
             if (answer != 'state deleted') {
                 mcpLogError("rm-native", "hub_delete_native_app: clearing the state of app ${appId} was not confirmed (answer: ${answer?.take(200)})", lost)
@@ -24559,18 +24565,16 @@ private Map _naCreate(Map args) {
     } finally { _nfForgetApp(parentId, createSent); _nfRelease(parentId) }
 }
 private Map _naSetBut(Map context, String name) { context.controls.values().find { it.kind == 'button' && it.stateAttribute == 'setBut' && it.name == name } }
-private boolean _naForgetDeadButtonRule(Object controller, String event) {
-    if (controller.parentAppId == null) return false
+private Map _naDeadButtonRule(Object controller, String event) {
+    if (controller.parentAppId == null) return null
     def handle = getChildAppsByParentId(controller.parentAppId.toString().toLong())?.find { it.id?.toString() == controller.id.toString() }
     def saved = handle?.getState()
     def ruleId = saved?.childApps instanceof Map ? saved.childApps.get(event) : null
-    if (!ruleId?.toString()?.isLong() || getAppByAppId(ruleId.toString().toLong()) != null) return false
+    if (!ruleId?.toString()?.isLong() || getAppByAppId(ruleId.toString().toLong()) != null) return null
     Map kept = [childApps: saved.childApps.findAll { key, value -> key != event }]
     if (saved.buttons instanceof Map) kept.buttons = saved.buttons.findAll { key, value -> value?.toString() != event.replace('.', ' ') }
-    handle.setState([:] + saved + kept)
-    handle.saveState()
-    mcpLog('info', 'rm-native', "Button Controller ${controller.id} still listed deleted rule ${ruleId} for ${event}; that entry was removed")
-    true
+    mcpLog('info', 'rm-native', "Button Controller ${controller.id} still lists deleted rule ${ruleId} for ${event}; removing that entry")
+    [handle: handle, state: [:] + saved + kept]
 }
 Map _naCreateButtonRule(Map args) {
     Long controllerId = args.controllerId.toString().toLong()
@@ -24594,7 +24598,11 @@ Map _naCreateButtonRule(Map args) {
         backup = _nfBackup(controllerId, controller, null)
         Map context = _nfContext(controllerId, _nfPage(controllerId))
         Map setBut = _naSetBut(context, wanted)
-        if (!setBut && _naForgetDeadButtonRule(controller, "${number}.${event}".toString())) {
+        Map dead = setBut ? null : _naDeadButtonRule(controller, "${number}.${event}".toString())
+        if (dead) {
+            attempted = true
+            dead.handle.setState(dead.state)
+            dead.handle.saveState()
             context = _nfContext(controllerId, _nfPage(controllerId))
             setBut = _naSetBut(context, wanted)
         }
@@ -35369,7 +35377,7 @@ private List _rmDisabledRowIds(Map compiled, String key, List checkErrors) {
     return null
 }
 private String _rmLabelName(label) {
-    (label?.toString() ?: '').replaceAll(/(?:\s*<span\b[^>]*>\s*(?:\*BROKEN\*|\((?:Not Installed|Stopped|Paused|Required Expression false|Repeating)\))\s*<\/span>)+\s*$/, '')
+    (label?.toString() ?: '').replaceAll(/(?:\s*<span\b[^>]*>\s*(?:\*BROKEN\*|Paused|\((?:Not Installed|Stopped|Paused|Required Expression false|Repeating)\))\s*<\/span>)+\s*$/, '')
 }
 Map _rmCheckRuleHealth(Integer appId, Map marked = null) {
     def issues = []
@@ -36614,7 +36622,7 @@ Reads the saved source from one backup -- use it to inspect or diff a prior vers
 - Native rule restore requires confirmed absence from the app inventory before recreating an unreadable rule. If the config read fails and absence cannot be confirmed, inspect the rule/inventory and retry when readable.
 - Native rule snapshots made before hub_set_rule edits contain the complete native state and typed settings. Restoring one to its existing rule keeps the rule ID and rebuilds deleted rows, expressions and variables, then runs the native lifecycle and verifies the recovered configuration. The restore first saves an undo snapshot; capture or validation failure stops before changing the rule.
 - To restore an edited copy, read the backup with hub_get_backup (or hub_read_file for its full JSON), save a separate unindexed File Manager JSON file with hub_write_file, then pass `sourceFile` instead of `backupKey`. This accepts complete `native-rule-edit-v1` snapshots for their existing original rule; `preserveRuleId` must be true or omitted. Already indexed files require their `backupKey`. The copy is read without changing or indexing it. No device substitution is performed: the caller edits the nativeExport payload and keeps its device references, typed settings and compiled configuration consistent. Target identity, referenced devices, structure and recovered state still undergo native verification. A missing device refuses restoration before mutation; inspect the saved configuration and fix the copy or edit the existing rule.
-- A restore of any other classic app replays its settings, puts back its name and mode restriction where its page shows them, and presses its Done. What could not be put back makes it `success:false` with `partial:true`, named in `error`.
+- A restore of any other classic app replays its settings, puts back its name and mode restriction where its page shows them, and presses its Done. A name or restriction it could not put back makes it `success:false` with `partial:true`, named in `error`. A setting it left out is in `settingsSkipped`, with `partial:true` when it was a map value or a deleted device.
 - Older snapshots use their original restore path. A settings-only replay cannot reconstruct missing actions or triggers; inspect partial results and missing rows. Do not treat a successful settings write as proof of full recovery.
 - A deleted rule cannot retain its old ID. Native import creates a new rule from an available export; `preserveRuleId:false` also explicitly selects replacement. A backup with no export, as for a Button Rule, restores an existing rule in place either way. A deleted Button Rule is created again by its own Button Controller, which must still exist and be enabled, and then gets its saved state back. Check the returned `ruleId` and update references when it changes; the rule's own actions that named it (`ownReferencesUpdated`) already name the new id. Missing devices or an unusable export can prevent complete restoration.
 
@@ -36952,7 +36960,7 @@ The `force` flag selects which hub admin-layer endpoint performs the delete:
 - **force=false (default)** — soft delete via `/installedapp/delete`. The hub refuses if the app has child apps or devices; the response includes `hubMessage` explaining why.
 - **force=true** — hard delete via `/installedapp/forcedelete/quiet` — the same path the hub UI uses internally for its own "Delete" buttons. No child safety checks.
 
-`stateOnly` deletes nothing: it keeps the app and its settings and clears only its stored state, for an app stuck on bad state. It takes the same snapshot first, but only a Rule Machine 5.1 rule or Button Rule gets its state back from it, and a Visual Rule its definition: a restore of any other app puts back its settings, not its state. An unfinished rule (an IF or Repeat with no end) whose backup holds no App Cloner export, as for every Button Rule, is refused with nothing cleared. A disabled rule must be enabled before it is restored in place. A Rule Machine rule loses its compiled triggers and actions, so restore an earlier backup rather than clearing it.
+`stateOnly` deletes nothing: it keeps the app and its settings and clears only its stored state, for an app stuck on bad state. It takes the same snapshot first, but only a Rule Machine 5.1 rule or Button Rule gets its state back from it, and a Visual Rule its definition: a restore of any other app puts back its settings, not its state. An unfinished rule (an IF or Repeat with no end) whose backup holds no App Cloner export, as for every Button Rule, is refused with nothing cleared. Enable a disabled rule before it is restored in place, then disable it again. A Rule Machine rule loses its compiled triggers and actions, so restore an earlier backup rather than clearing it.
 
 ### hub_list_hpm_packages
 
