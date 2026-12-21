@@ -2967,6 +2967,11 @@ private Map _vrbNotVisualRuleError(Integer appId) {
                 note: "Call hub_get_visual_rule with no appId to list Visual Rules Builder rules, or hub_list_rules for Rule Machine rules."]
     }
     def info = existence.info
+    if (info.type?.toString()?.startsWith("Visual Rule Builder")) {
+        return [success: false, appId: appId, appName: info.name, appType: info.type,
+                error: "Visual Rule ${appId} ('${info.name}') has no readable definition: its state was cleared, or it was never saved.",
+                note: "Bring a cleared rule back with hub_restore_backup, or delete it with hub_delete_native_app."]
+    }
     return [success: false, appId: appId, appName: info.name, appType: info.type,
             error: "App ${appId} ('${info.name}') is type '${info.type}', not a Visual Rules Builder rule.",
             note: info.type?.toString()?.startsWith("Rule") ?
@@ -3367,7 +3372,7 @@ private Map _vrbRestoreFromSnapshot(Map snapshot, String fileName) {
         return [success: false, type: "visual-rule", originalRuleId: savedId, backupFile: fileName,
                 error: snapshot.vrbGraphEmpty == true ?
                         "This Visual Rule had no stored graph document when the backup was taken, so the snapshot carries nothing to restore." :
-                        "This Visual Rule snapshot carries no captured rule definition (the backup predates VRB-aware snapshots).",
+                        "This Visual Rule snapshot carries no rule definition: the rule had none when the backup was taken, or the backup is from an older server version.",
                 note: "Recreate the rule manually with hub_set_visual_rule -- see hub_get_tool_guide(section='visual_rule_reference')."]
     }
     def name = snapshot.appLabel?.toString()?.trim() ?: "restored-visual-rule-${savedId}"
@@ -3389,6 +3394,8 @@ private Map _vrbRestoreFromSnapshot(Map snapshot, String fileName) {
                         note: "Retry once the hub answers, or delete the rule first (hub_delete_visual_rule) and re-run the restore to recreate it."]
             }
             def installedType = existence.info?.type?.toString() ?: ""
+            if (existing == null && installedType == "Visual Rule Builder 1.0" && hubInternalGet("/app/ruleBuilderJson/${savedId}")?.toString()?.trim() == "{}")
+                existing = [format: "classic", data: [:]]
             if (existing == null && installedType.startsWith("Visual Rule Builder")) {
                 return [success: false, type: "visual-rule", originalRuleId: savedId, backupFile: fileName,
                         error: "App ${savedId} still exists as a ${installedType} but its definition could not be read; nothing was written.",
@@ -20497,6 +20504,9 @@ private Map _appClonerStart(String op, Map args) {
     if (!importing && args?.appId == null) throw new IllegalArgumentException("appId is required")
     Map source = importing ? _appClonerReadUpload(args) : [id: normalizeRuleId(args.appId)]
     boolean stageDisabled = _booleanArg("stageDisabled", args?.stageDisabled)
+    String newName = args?.newName?.toString()?.trim()
+    String kept = newName ? _nfValue([name: 'newName', type: 'text', supported: true, multiple: false], newName) : newName
+    if (newName && kept != newName.replace('<', '&lt;')) throw new IllegalArgumentException("newName cannot hold HTML markup: the hub drops it, which would leave '${kept.replace('&lt;', '<')}'. Nothing was created.".toString())
     Map apps = _collectLiveApps()
     if (apps == null) return _appClonerRefused(op, new IllegalStateException("the hub's list of installed apps could not be read"))
     if (!importing) {
@@ -20521,7 +20531,7 @@ private Map _appClonerStart(String op, Map args) {
         return refused
     }
     [phase: "commit", op: op, clonerAppId: clonerAppId, sourceAppId: source.id, sourceLabel: source.label, sourceType: source.type,
-     parentAppId: parentAppId, newName: args?.newName?.toString()?.trim(), stageDisabled: stageDisabled] +
+     parentAppId: parentAppId, newName: newName, stageDisabled: stageDisabled] +
         (importing ? [contentLength: source.json.length()] : [:])
 }
 private Map _appClonerReadUpload(Map args) {
@@ -20597,7 +20607,7 @@ private Map _appClonerCommit(Map cp) {
         result.error = "App ${found.newAppId} was created, but the hub did not confirm the ${cp.op} finished: ${broken}".toString()
     }
     result.note = ((importing ? "Imported '${_rmLabelName(label) ?: 'app'}' as new app ${found.newAppId}" : "Cloned app ${cp.sourceAppId} as new app ${found.newAppId}") +
-        (newName ? " (renamed to '${found.name}')" : "") +
+        (newName ? " (renamed to '${found.name?.toString()?.replace('&lt;', '<')}')" : "") +
         (found.newParentAppId != null ? " under app ${found.newParentAppId}, which the hub created for it" : "") +
         (broken ? ". Check the new app before using it, and delete it before trying again." :
             ". Use hub_set_rule for RM rules and hub_set_native_app for other classic apps." + (importing ? "" : " A copy of a stopped rule runs: stop it with hub_call_rule(action='stop')."))).toString()
@@ -20636,7 +20646,8 @@ def toolExportNativeApp(args) {
     }
     Map result = [success: true, sourceAppId: appId, sourceLabel: source.label?.toString() ?: "app-${appId}".toString(),
                   contentLength: json.length(), jsonContent: json, note: "Pass jsonContent to hub_import_native_app to create the app again. ${leftover.note ?: ''}".toString().trim()]
-    if (_redactsAccessTokens() && _isRedactionMarker(_redactAccessTokens(json)))
+    boolean masked = _redactsAccessTokens() && _isRedactionMarker(_redactAccessTokens(json))
+    if (masked)
         result.note = "jsonContent has an access token hidden, so it cannot be imported. ${saveAs ? 'Pass the saved file to hub_import_native_app as fromFile' : 'Export again with saveAs, then import that file with fromFile'}. ${leftover.note ?: ''}".toString().trim()
     if (!saveAs && !_responseFitsSizeLimits(result, 0))
         result.note = "The export is too large to return here. Export again with saveAs, then import that file with fromFile. ${leftover.note ?: ''}".toString().trim()
@@ -20656,6 +20667,8 @@ def toolExportNativeApp(args) {
             if (!fits) {
                 result.remove('jsonContent')
                 result.note = "Free space with hub_list_files and hub_delete_file, then export again with saveAs. ${leftover.note ?: ''}".toString().trim()
+            } else if (masked) {
+                result.note = "No file was saved, and jsonContent has an access token hidden, so it cannot be imported. Export again with saveAs, and import that file with fromFile once savedAs names it. ${leftover.note ?: ''}".toString().trim()
             }
             result.putAll([success: false, partial: fits, error: ((fits ? "The export is in jsonContent, but it" : "The export is too large to return here, and it") + " could not be saved as '${saveAs}': ${fileErr.message}").toString()])
         }
@@ -21277,8 +21290,8 @@ private Map _rmRestoreFromBackup(Map entry, Map preparedSnapshot = null, boolean
         }
         if (savedAppType == "app" && !exists) {
             return [success: false, type: "rm-rule", originalRuleId: savedId,
-                    error: "App ${savedId} no longer exists and its type '${savedTypeName}' is not a built-in app type, so this backup cannot recreate it. Nothing was created.".toString(),
-                    note: "Reinstall the app from its app code, then set its settings again from this backup (hub_get_backup shows them) with hub_set_native_app(operation:'update'). See hub_get_tool_guide(section='set_native_app_reference')."]
+                    error: "App ${savedId} no longer exists and its type '${savedTypeName}' is not one this server can create, so this backup cannot recreate it. Nothing was created.".toString(),
+                    note: "Add the app again (a built-in app with Add Built-In App; reinstall a user app from its code), then set its settings again from this backup (hub_get_backup shows them) with hub_set_native_app(operation:'update'). See hub_get_tool_guide(section='set_native_app_reference')."]
         }
         String nativeSkipped = null
         def priorCopy = _rmPriorNativeCopy(entry, savedId, exists, fileName?.toString())
@@ -22040,7 +22053,7 @@ def _getAllToolDefinitions_partNativeRM() {
             name: "hub_delete_native_app",
             description: """Delete any classic native automation app (RM rule, Room Lighting instance, Button Controller / Button Rule, Basic Rule, Notifier, Group, Scene, etc.). Same endpoint family across all of them.[[FLAT_TRIM]] force=false (default) soft-deletes (hub refuses if the app has child apps/devices); force=true hard-deletes with no child safety checks.[[/FLAT_TRIM]]
 
-BEFORE DELETE: full snapshot saved to File Manager (backup.backupKey).[[FLAT_TRIM]] Call hub_restore_backup (in hub_manage_backup) with that key to recreate the app with all its settings re-applied.[[/FLAT_TRIM]]
+BEFORE DELETE: full snapshot saved to File Manager (backup.backupKey).[[FLAT_TRIM]] hub_restore_backup (in hub_manage_backup) with that key recreates a rule or another app type this server can create. Any other app, built-in or user, must be added again by hand first; the backup then gives back its settings only.[[/FLAT_TRIM]]
 
 Requires Write master + confirm=true + recent hub backup.""",
             inputSchema: [
@@ -23293,7 +23306,7 @@ private Map _rmBuildRuleSnapshot(Integer ruleId, String reason, String activePag
                 mcpLog("warn", "vrb", "Backup for Visual Rule ${ruleId}: no readable definition (never-saved shell?) -- snapshot is a husk; restore will refuse it")
             }
         } catch (Exception e) {
-            mcpLog("warn", "vrb", "Backup for Visual Rule ${ruleId}: definition capture failed -- ${e.message}")
+            throw new IllegalStateException("Cannot back up Visual Rule ${ruleId}: its definition could not be read (${e.message})".toString(), e)
         }
         if (vrb != null) {
             snapshot.vrbFormat = vrb.format
@@ -23376,7 +23389,9 @@ private Map _rmWriteRuleSnapshotLocked(Integer ruleId, String reason, Map snapsh
     ]
     _publishUploadedItemBackup(backupKey, entry, protectedKey)
     mcpLog("info", "rm-native", "Backed up rule ${ruleId} (${reason}) to ${fileName} (${jsonBytes.length} bytes)")
-    return [backupKey: backupKey,
+    return (snapshot.appType == 'app' ? [settingsOnly: true] : [:]) +
+        (snapshot.appType == 'visual_rule' && !snapshot.vrbDefinition && !snapshot.vrbRuleJson ? [definitionMissing: true] : [:]) +
+        [backupKey: backupKey,
             baselineReused: false,
             rollbackScope: "Restoring this baseline returns rule ${ruleId} to its state at ${formatTimestamp(snapshot.timestamp as Long)}."] +
         entry + [retentionNote: _itemBackupRetentionNote()]
@@ -23913,6 +23928,9 @@ def toolDeleteNativeApp(args) {
     try {
         if (stateOnly) {
             def appType = getAppByAppId(appId as Long)?.appType
+            if (backup.definitionMissing) return [success: false, appId: appId, mode: "clearState", backup: backup,
+                error: "Visual Rule ${appId} has no readable definition, so its backup could not bring one back".toString(),
+                note: "Nothing was cleared. Read the rule with hub_get_visual_rule(appId=${appId}); to remove it, delete it.".toString()]
             String answer = null
             Exception lost = null
             try { answer = hubInternalGet("/installedapp/deleteState/${appId}")?.toString()?.trim() } catch (Exception failed) { lost = failed }
@@ -23936,7 +23954,9 @@ def toolDeleteNativeApp(args) {
                 appId: appId,
                 mode: "forcedelete",
                 backup: backup,
-                note: "App force-deleted. To restore, call hub_restore_backup with backupKey='${backup.backupKey}' (the app comes back under a new id).${_rmRetentionSuffix(backup)}"
+                note: ("App force-deleted. " + (backup.settingsOnly ? "hub_restore_backup cannot create this app type again: add the app again (a built-in app with Add Built-In App, a user app from its code), then set its settings from the backup (hub_get_backup shows them)." :
+                    backup.definitionMissing ? "The rule had no readable definition, so its backup cannot bring it back." :
+                    "To restore, call hub_restore_backup with backupKey='${backup.backupKey}' (the app comes back under a new id).") + _rmRetentionSuffix(backup)).toString()
             ]
         } else {
             def resp = _rmSoftDeleteApp(appId)
@@ -36679,12 +36699,12 @@ Rule runtime control surface (hub_list_rules = Read master; hub_call_rule and th
 Native CRUD (also requires the Write master):
 - **hub_set_native_app** — create, update or drive the forms of every classic app other than Rule Machine rules (see set_native_app_reference). Rule Machine rules use hub_set_rule.
 - **hub_set_app_disabled** — the red-X enable or disable of any app; reversible, and read back after the write.
-- **hub_delete_native_app** — soft delete by default (refused while children exist), or force=true. It saves a snapshot first; hub_restore_backup re-creates the app from backup.backupKey. `stateOnly` clears only the app's stored state; read the limits under hub_delete_native_app in builtin_app_tools_crud first.
-- **hub_clone_native_app** — Hubitat's appCloner copies the app with its child apps and pause state, so a clone of an active app is active. A copy of a stopped rule starts running: stop it with hub_call_rule(action='stop'). `stageDisabled` disables the clone and its descendants at once. A staging failure returns success:false with `stageFailures`: the clone exists, so do not clone again.
+- **hub_delete_native_app** — soft delete by default (refused while children exist), or force=true. It saves a snapshot first; hub_restore_backup re-creates a rule or another app type this server can create from backup.backupKey. Any other app, built-in or user, must be added again by hand first; the backup then gives back its settings only. `stateOnly` clears only the app's stored state; read the limits under hub_delete_native_app in builtin_app_tools_crud first.
+- **hub_clone_native_app** — Hubitat's appCloner copies the app with its child apps and pause state, so a clone of an active app is active. A copy of a stopped rule starts running: stop it with hub_call_rule(action='stop'). `stageDisabled` disables the clone and its descendants right after the hub creates them, so they can run briefly first. When staging does not finish, the result is success:false: `stageFailures` lists the apps that could not be disabled and `stageRemaining` those not reached, each only when there are any. Disable those apps and do not clone again. With no newAppId, neither list names the clone: follow the error.
 - **hub_export_native_app** — the appCloner's export JSON (appReplacements, deviceReplacements and the full app state), which hub_import_native_app re-creates.
 - **hub_import_native_app** — creates the app from that JSON. The hub chooses the parent. The import keeps the original's pause state, so a copy of an active or stopped rule runs (stop a stopped rule's copy with hub_call_rule(action='stop')); `stageDisabled` disables it and its descendants right after creation. Same failure contract as clone.
 
-- Clone and import read the hub's app list first: if that read fails nothing is created and the call can be retried, and an ambiguous new app is never guessed at. When staging reaches its continuation limit, the error keeps newAppId, stagedDisabled, stageFailures and stageRemaining: disable those apps directly instead of creating again.
+- Clone and import read the hub's app list first: if that read fails nothing is created and the call can be retried, and an ambiguous new app is never guessed at. When staging reaches its continuation limit, the result keeps newAppId, stagedDisabled and any stageFailures and stageRemaining: disable those apps directly instead of creating again.
 - **hub_get_rule** — read-only: one rule's health, document and local variables; see hub_get_rule below.
 
 hub_get_app_config remains available for native configuration diagnostics; with includeStatus=true it also returns any app's appState, eventSubscriptions and scheduledJobs.
