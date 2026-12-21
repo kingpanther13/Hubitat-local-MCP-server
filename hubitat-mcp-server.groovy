@@ -4899,76 +4899,80 @@ private Map _mrtrScheduleSlice(String stateId, Map rec, Map claim, Map execution
 def runMrtrSlice(Map job = [:]) { _loadGuardTimed { _runMrtrSliceBody(job) } }
 
 def _runMrtrSliceBody(Map job = [:]) {
-    return { wrapped ->
-        String stateId = job?.stateId?.toString()
-        String claimId = job?.claimId?.toString()
-        def generationRaw = job?.generation
-        Integer generation = (generationRaw instanceof Number) ? generationRaw.intValue() : null
-        Map work = null
-        Map rec = null
-        Map claim = [outcome: "claimed", claimId: claimId, generation: generation]
+    String stateId = job?.stateId?.toString()
+    String claimId = job?.claimId?.toString()
+    def generationRaw = job?.generation
+    Integer generation = (generationRaw instanceof Number) ? generationRaw.intValue() : null
+    Map claim = [outcome: "claimed", claimId: claimId, generation: generation]
+    // The claim and the slice run in closures, whose classes carry their call sites. The @Field writes stay
+    // in this body: a closure's write to an @Field lands in the script binding, not the field.
+    Map work = { wrapped ->
         synchronized (WRITE_RESERVATION_LOCK) {
             def current = MRTR_WORK_ITEMS.get(claimId)
-            if (current instanceof Map && current.started != true
+            if (!(current instanceof Map && current.started != true
                     && current.stateId?.toString() == stateId
-                    && current.generation == generation) {
-                rec = _mrtrOwnedRecordLocked(stateId, claim)
-                if (rec != null && rec.expiresAt != null && (rec.expiresAt as Long) > now()) {
-                    LIVE_WRITE_EXECUTIONS.add(claimId)
-                    current = [:] + (current as Map)
-                    current.started = true
-                    MRTR_WORK_ITEMS.put(claimId, current)
-                    work = current
-                    claim.record = rec
-                } else {
-                    MRTR_WORK_ITEMS.remove(claimId)
-                    _mrtrReleaseExecutionLocked(claimId)
-                }
+                    && current.generation == generation)) return null
+            Map owned = _mrtrOwnedRecordLocked(stateId, claim)
+            if (owned != null && owned.expiresAt != null && (owned.expiresAt as Long) > now()) {
+                LIVE_WRITE_EXECUTIONS.add(claimId)
+                current = [:] + (current as Map)
+                current.started = true
+                MRTR_WORK_ITEMS.put(claimId, current)
+                claim.record = owned
+                return current
             }
+            MRTR_WORK_ITEMS.remove(claimId)
+            _mrtrReleaseExecutionLocked(claimId)
+            return null
         }
-        if (work == null || rec == null) return
-        // Run as the client that started the write, so its access and log label still apply.
-        if (rec.client != null) callerClient = [id: rec.client.toString(), label: rec.clientLabel?.toString()]
+    }.call(null) as Map
+    Map rec = claim.record as Map
+    if (work == null || rec == null) return
+    // Run as the client that started the write, so its access and log label still apply.
+    if (rec.client != null) callerClient = [id: rec.client.toString(), label: rec.clientLabel?.toString()]
 
-        Long previousWorkerStart = mrtrWorkerSliceStartedAt
-        mrtrWorkerSliceStartedAt = now()
-        try {
-            Map executionArgs = _mrtrCopyMap(work.arguments as Map)
-            _keepRequestSettings(work.requestSettings as Map)
-            def result = _mrtrExecuteSlice(stateId, rec, executionArgs)
-            _mrtrLogBackgroundCommit(stateId, rec, _mrtrCommitSlice(stateId, rec, claim, executionArgs, result))
-        } catch (Exception workerErr) {
-            if (workerErr instanceof IllegalArgumentException) {
-                // A refusal keeps the request path's validation contract on every replay: the reactive guide
-                // hint, a failed outcome, and the earlier slices' ledger with what did not run.
-                Map refusal = [__workerValidation: workerErr.message]
-                _mrtrAttachLedger(refusal, rec, true)
-                _mrtrCleanupRecord(rec)
-                _mrtrStoreTerminalOrLog(stateId, rec, claim, refusal, rec.leafTool)
-                return
-            }
-            mcpLog("error", "mrtr", "Detached write worker failed for ${rec.leafTool}: ${workerErr.message}")
-            def failure = _mrtrFailureWithLedger(rec, rec.leafTool, "Tool error: ${workerErr.message}".toString())
-            _mrtrCleanupRecord(rec)
-            _mrtrStoreTerminalOrLog(stateId, rec, claim, failure, rec.leafTool, _threwOutcome(workerErr))
-        } finally {
-            _keepRequestSettings(null)
-            mrtrWorkerSliceStartedAt = previousWorkerStart
-            synchronized (WRITE_RESERVATION_LOCK) {
-                def current = MRTR_WORK_ITEMS.get(claimId)
-                if (current instanceof Map && current.stateId?.toString() == stateId
-                        && current.generation == generation) {
-                    MRTR_WORK_ITEMS.remove(claimId)
+    Long previousWorkerStart = mrtrWorkerSliceStartedAt
+    mrtrWorkerSliceStartedAt = now()
+    try {
+        return { wrapped ->
+            try {
+                Map executionArgs = _mrtrCopyMap(work.arguments as Map)
+                _keepRequestSettings(work.requestSettings as Map)
+                def result = _mrtrExecuteSlice(stateId, rec, executionArgs)
+                _mrtrLogBackgroundCommit(stateId, rec, _mrtrCommitSlice(stateId, rec, claim, executionArgs, result))
+            } catch (Exception workerErr) {
+                if (workerErr instanceof IllegalArgumentException) {
+                    // A refusal keeps the request path's validation contract on every replay: the reactive guide
+                    // hint, a failed outcome, and the earlier slices' ledger with what did not run.
+                    Map refusal = [__workerValidation: workerErr.message]
+                    _mrtrAttachLedger(refusal, rec, true)
+                    _mrtrCleanupRecord(rec)
+                    _mrtrStoreTerminalOrLog(stateId, rec, claim, refusal, rec.leafTool)
+                    return
                 }
-                // A worker dying outside catch(Exception) -- an Error, or a platform
-                // kill during unwind -- must not stay "live": that pins its cap slot
-                // and keeps its requestState record unsweepable until recompile. Only
-                // when no successor work item exists; a rescheduled slice manages its
-                // own liveness marker.
-                if (MRTR_WORK_ITEMS.get(claimId) == null) _mrtrReleaseExecutionLocked(claimId)
+                mcpLog("error", "mrtr", "Detached write worker failed for ${rec.leafTool}: ${workerErr.message}")
+                def failure = _mrtrFailureWithLedger(rec, rec.leafTool, "Tool error: ${workerErr.message}".toString())
+                _mrtrCleanupRecord(rec)
+                _mrtrStoreTerminalOrLog(stateId, rec, claim, failure, rec.leafTool, _threwOutcome(workerErr))
             }
+        }.call(null)
+    } finally {
+        mrtrWorkerSliceStartedAt = previousWorkerStart
+        _keepRequestSettings(null)
+        synchronized (WRITE_RESERVATION_LOCK) {
+            def current = MRTR_WORK_ITEMS.get(claimId)
+            if (current instanceof Map && current.stateId?.toString() == stateId
+                    && current.generation == generation) {
+                MRTR_WORK_ITEMS.remove(claimId)
+            }
+            // A worker dying outside catch(Exception) -- an Error, or a platform
+            // kill during unwind -- must not stay "live": that pins its cap slot
+            // and keeps its requestState record unsweepable until recompile. Only
+            // when no successor work item exists; a rescheduled slice manages its
+            // own liveness marker.
+            if (MRTR_WORK_ITEMS.get(claimId) == null) _mrtrReleaseExecutionLocked(claimId)
         }
-    }.call(null)
+    }
 }
 
 // A capped terminal carries the per-item ledger the caller needs, so a storage failure

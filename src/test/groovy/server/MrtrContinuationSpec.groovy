@@ -4487,11 +4487,17 @@ class MrtrContinuationSpec extends ToolSpecBase {
         settingsMap['clientWrite_1'] = false
         script.metaClass._requestAccessToken = { -> 'client-a' }
         List seenByLeaf = []
-        script.metaClass.toolUpdateRuleDocument = { Map actual -> seenByLeaf << script.callerClient?.id; documentResult(actual) }
+        List workerClocks = []
+        // .@ reads the fields themselves: script.callerClient would read the script binding first.
+        script.metaClass.toolUpdateRuleDocument = { Map actual ->
+            seenByLeaf << script.@callerClient?.id
+            workerClocks << script.@mrtrWorkerSliceStartedAt
+            documentResult(actual)
+        }
         RUN_IN_MILLIS_OVERRIDE.set({ List call ->
             runInMillisCalls << call
             // A scheduled worker is a fresh execution: nothing carries over from the request.
-            script.callerClient = null
+            script.@callerClient = null
             script.runMrtrSlice(new LinkedHashMap(call[2].data as Map))
         })
         def args = documentArgs(331, 'client write')
@@ -4510,10 +4516,12 @@ class MrtrContinuationSpec extends ToolSpecBase {
         settingsMap['clientWrite_1'] = true
         def done = modernCall('hub_set_rule', args)
 
-        then: 'the detached worker ran the leaf as Alpha'
+        then: 'the detached worker ran the leaf as Alpha, on its own worker clock'
         done.error == null
         runInMillisCalls.size() == 1
         seenByLeaf == ['1']
+        workerClocks.size() == 1 && workerClocks[0] != null
+        script.@mrtrWorkerSliceStartedAt == null
     }
 
 
